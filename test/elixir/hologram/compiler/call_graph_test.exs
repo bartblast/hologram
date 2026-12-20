@@ -311,6 +311,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       beam_path: ~c"/my_module.beam",
       compiled: Map.new(compiled, fn {function, calls} -> {function, MapSet.new(calls)} end),
       digest: "my_digest",
+      pause_targets: Map.new(compiled, fn {function, _calls} -> {function, MapSet.new()} end),
       records?: Keyword.get(opts, :records?, false),
       skipped: MapSet.new(opts[:skipped] || [])
     }

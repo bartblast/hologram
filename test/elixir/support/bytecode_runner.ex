@@ -8,14 +8,17 @@ defmodule Hologram.Test.BytecodeRunner do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Commons.PLT
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
   alias Hologram.Test.MadeFun
@@ -129,8 +132,11 @@ defmodule Hologram.Test.BytecodeRunner do
     * `:pausable` - the functions to compile as pausable: a list of `{module, function, arity}`,
       or `:all` for every compiled function of the run's modules, the one of made-up funs
       included, except the ones that can't be: functions of the async set, skipped functions,
-      table lookups and the function JS makes made-up funs with (default: none). A call to a pausable function runs as a process, which starts at the
-      function's entry. A call whose process is left waiting crashes
+      table lookups and the function JS makes made-up funs with, or `:listed` for the ones of
+      `:all` that can pause (see `Hologram.Compiler.PausableFunctions`), worked out from the run's
+      modules alone, so hand ports of a build count as compiled (default: none). A call to a
+      pausable function runs as a process, which starts at the function's entry. A call whose
+      process is left waiting crashes
     * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
       ones the module refers to, for calls that reach them dynamically (default: none)
     * `:timeout` - the milliseconds the node run may take (default: 30 000)
@@ -245,6 +251,27 @@ defmodule Hologram.Test.BytecodeRunner do
   defp pausable_mfas(nil, _beam_files, _opts), do: MapSet.new()
 
   defp pausable_mfas(mfas, _beam_files, _opts) when is_list(mfas), do: MapSet.new(mfas)
+
+  # A skipped function isn't compiled in a build, so its targets are left out.
+  defp pausable_mfas(:listed, [main_beam_file | other_beam_files] = beam_files, opts) do
+    async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
+    skipped = MapSet.to_list(opts[:skip] || MapSet.new())
+
+    main_targets =
+      main_beam_file
+      |> PauseTargets.list()
+      |> Map.drop(skipped)
+
+    other_infos =
+      Enum.map(other_beam_files, &{&1.module, %{pause_targets: PauseTargets.list(&1)}})
+
+    infos = [{main_beam_file.module, %{pause_targets: main_targets}} | other_infos]
+    plt = PLT.start(items: infos)
+    listed = PausableFunctions.list(plt, async_mfas)
+    PLT.stop(plt)
+
+    MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
+  end
 
   # JS calls MadeFun.build/2 to make the args, and it can't call a pausable function. A skipped
   # function is a JS port, which isn't pausable either.

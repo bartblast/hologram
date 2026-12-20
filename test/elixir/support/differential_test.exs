@@ -251,6 +251,13 @@ defmodule Hologram.Test.DifferentialTest do
              {:different, {:ok, 1}, {:crash, "TypeError: x"}}
   end
 
+  test "a call that failed because JS code called a pausable function is skipped" do
+    message =
+      "HologramInterpreterError: JS code can't call :m.f/1, because it can't start pausable code yet"
+
+    assert compare({:ok, 1}, {:crash, message}) == {:skipped, :js_call_to_pausable}
+  end
+
   # Functions for module runs, each picked with :only.
   @run_source """
   -module(differential_test_run).
@@ -665,6 +672,54 @@ defmodule Hologram.Test.DifferentialTest do
 
     assert [{{:rev, [_list]}, {:ok, _beam}, {:crash, "TypeError: planted"}} | _different] =
              run.different
+  end
+
+  test "a module run takes the functions to compile as pausable", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(differential_test_pausable).
+    -export([f/1]).
+    f(X) -> differential_test_pausable_js:f(X).
+    """
+
+    binary = compile_erlang(source, [:debug_info])
+
+    # What a hand-written function that calls a pausable one gives.
+    setup_js = """
+    Interpreter.definePausableFunction("differential_test_pausable_js", "g", 0, () => null);
+
+    Interpreter.defineErlangFunction("differential_test_pausable_js", "f", 1, (x) =>
+      Scheduler.state.process === null ? x : Erlang_Differential_Test_Pausable_Js["g/0"](),
+    );
+    """
+
+    load_beam(
+      compile_erlang("""
+      -module(differential_test_pausable_js).
+      -export([f/1]).
+      f(X) -> X.
+      """)
+    )
+
+    opts = [args: %{{:f, 1} => [[1]]}, setup_js: setup_js]
+    plain_run = run_module(binary, tmp_dir, opts)
+
+    assert plain_run.passed > 0
+    assert plain_run.skipped_calls == %{}
+
+    pausable_run =
+      run_module(
+        binary,
+        tmp_dir,
+        [{:pausable, [{:differential_test_pausable, :f, 1}]} | opts]
+      )
+
+    count = plain_run.passed
+
+    assert pausable_run.skipped_calls == %{js_call_to_pausable: count}
+
+    assert pausable_run.skipped_functions == %{
+             {:f, 1} => {:no_passing_value, %{js_call_to_pausable: count}}
+           }
   end
 
   # grow/1 builds a list of 24 M words in a few hundred ms, so it's dropped by the heap limit, not

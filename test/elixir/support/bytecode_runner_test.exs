@@ -528,6 +528,64 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              ) == [{:ok, {@spawned}}]
     end
 
+    test "takes :listed", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_listed).
+      -export([caller/1, loop/1, plain/0, ported/1, ported_caller/1]).
+      caller(F) -> {bytecode_runner_test_listed_other:call(F)}.
+      loop(0) -> self();
+      loop(N) -> loop(N - 1).
+      plain() -> {self()}.
+      ported(F) -> F().
+      ported_caller(F) -> {ported(F), self()}.
+      """
+
+      other_source = """
+      -module(bytecode_runner_test_listed_other).
+      -export([call/1]).
+      call(0) -> self();
+      call(F) -> F().
+      """
+
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_listed", "ported", 1, () => Type.atom("ported"));
+      """
+
+      calls = [{:caller, [0]}, {:loop, [2]}, {:plain, []}, {:ported_caller, [0]}]
+
+      assert [
+               {:ok, {{:js_term, :pid, caller_pid}}},
+               {:ok, {:js_term, :pid, loop_pid}},
+               {:ok, {@root}},
+               {:ok, {:ported, @root}}
+             ] =
+               run_js(compile_erlang(source), calls, tmp_dir,
+                 other_modules: [compile_erlang(other_source)],
+                 pausable: :listed,
+                 setup_js: setup_js,
+                 skip: MapSet.new(ported: 1)
+               )
+
+      {:js_term, :pid, root_pid} = @root
+
+      assert caller_pid != root_pid
+      assert loop_pid != root_pid
+    end
+
+    test ":listed leaves out async functions", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_listed_async).
+      -export([a/1]).
+      a(0) -> self();
+      a(N) -> a(N - 1).
+      """
+
+      assert run_js(compile_erlang(source), [{:a, [1]}], tmp_dir,
+               async_mfas: MapSet.new([{:bytecode_runner_test_listed_async, :a, 1}]),
+               pausable: :listed
+             ) == [{:ok, @root}]
+    end
+
     test "a made-up fun in the args comes back", %{tmp_dir: tmp_dir} do
       fun = MadeFun.build(1, {{:value, 1}})
 

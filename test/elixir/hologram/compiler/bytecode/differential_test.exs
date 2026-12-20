@@ -17,19 +17,22 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # listed. Each comment names everything the function waits on.
 
   test ":lists", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:lists, tmp_dir, args: lists_args())
+    assert_runs_like_beam_in_both_modes(:lists, tmp_dir, args: lists_args())
   end
 
   test ":ordsets", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:ordsets, tmp_dir, other_modules: [:lists])
+    assert_runs_like_beam_in_both_modes(:ordsets, tmp_dir, other_modules: [:lists])
   end
 
   test ":orddict", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:orddict, tmp_dir, args: orddict_args(), other_modules: [:lists])
+    assert_runs_like_beam_in_both_modes(:orddict, tmp_dir,
+      args: orddict_args(),
+      other_modules: [:lists]
+    )
   end
 
   test ":proplists", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:proplists, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:proplists, tmp_dir,
       other_modules: [:lists],
       skipped: [
         # every call reaches sets:new/0, which this test's runtime doesn't load
@@ -42,18 +45,21 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # calls erts_internal:mc_iterator/1, which this test's runtime doesn't load and a real bundle
   # compiles.
   test ":sets", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:sets, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:sets, tmp_dir,
       args: sets_args(),
       other_modules: [:lists, :proplists]
     )
   end
 
   test ":maps", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:maps, tmp_dir, args: maps_args(), other_modules: [:lists])
+    assert_runs_like_beam_in_both_modes(:maps, tmp_dir,
+      args: maps_args(),
+      other_modules: [:lists]
+    )
   end
 
   test ":gb_trees", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:gb_trees, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:gb_trees, tmp_dir,
       args: gb_trees_args(),
       other_modules: [:lists],
       skipped:
@@ -65,7 +71,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":gb_sets", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:gb_sets, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:gb_sets, tmp_dir,
       args: gb_sets_args(),
       other_modules: [:lists],
       skipped: [
@@ -82,19 +88,22 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":queue", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:queue, tmp_dir, other_modules: [:lists])
+    assert_runs_like_beam_in_both_modes(:queue, tmp_dir, other_modules: [:lists])
   end
 
   test ":unicode_util", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:unicode_util, tmp_dir, other_modules: [:lists])
+    assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir, other_modules: [:lists])
   end
 
   test ":unicode", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:unicode, tmp_dir, other_modules: [:lists, :unicode_util])
+    assert_runs_like_beam_in_both_modes(:unicode, tmp_dir,
+      js_calls_pausable: [characters_to_list_int: 2],
+      other_modules: [:lists, :unicode_util]
+    )
   end
 
   test ":string", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:string, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:string, tmp_dir,
       other_modules: [:lists, :unicode, :unicode_util]
     )
   end
@@ -124,7 +133,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # the client.
   @tag :skip_on_windows
   test ":filename", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:filename, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:filename, tmp_dir,
       args: filename_args(),
       known: %{
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
@@ -149,7 +158,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     writing = [ensure_dir: 1, ensure_path: 1]
     only = :filelib.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ writing)
 
-    assert_module_runs_like_beam(:filelib, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:filelib, tmp_dir,
       only: only,
       args: filelib_args(),
       other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util],
@@ -188,8 +197,9 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   test ":uri_string", %{tmp_dir: tmp_dir} do
     run =
-      assert_module_runs_like_beam(:uri_string, tmp_dir,
+      assert_runs_like_beam_in_both_modes(:uri_string, tmp_dir,
         args: uri_string_args(),
+        js_calls_pausable: [],
         # These report the first bad part of a map, and the BEAM and the client each number atom keys in
         # the order they first see them, so with several bad parts each can report another one.
         known: %{
@@ -267,7 +277,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:elixir_aliases, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:elixir_aliases, tmp_dir,
       args: elixir_aliases_args(),
       skipped: [
         # every call that doesn't raise reaches erlang:get/1, which the client lacks
@@ -281,13 +291,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # Its other exports write to the running compiler's config server.
   test ":elixir_config", %{tmp_dir: tmp_dir} do
-    assert_module_runs_like_beam(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
+    assert_runs_like_beam_in_both_modes(:elixir_config, tmp_dir, only: [identifier_tokenizer: 0])
   end
 
   # Elixir 1.20 dropped jaro_similarity/2.
   if Version.match?(System.version(), "< 1.20.0") do
     test ":elixir_utils", %{tmp_dir: tmp_dir} do
-      assert_module_runs_like_beam(:elixir_utils, tmp_dir,
+      assert_runs_like_beam_in_both_modes(:elixir_utils, tmp_dir,
         only: [jaro_similarity: 2],
         args: %{
           {:jaro_similarity, 2} => [
@@ -304,6 +314,28 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     end
   end
 
+  # Runs the module as plain code, then with the functions that can pause compiled as pausable (see
+  # :listed in BytecodeRunner.run_js/4). Returns the plain run.
+  #
+  # With :js_calls_pausable some calls of the second run reach a pausable function through a
+  # hand-written one, and are skipped until #2303. It lists the functions with no other calls.
+  defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do
+    {js_calls_pausable, opts} = Keyword.pop(opts, :js_calls_pausable)
+    run = assert_module_runs_like_beam(module, tmp_dir, opts)
+
+    pausable_opts =
+      opts
+      |> Keyword.put(:pausable, :listed)
+      |> Keyword.update(:skipped, js_calls_pausable || [], &(&1 ++ (js_calls_pausable || [])))
+
+    pausable_run = assert_module_runs_like_beam(module, tmp_dir, pausable_opts)
+
+    assert Map.has_key?(pausable_run.skipped_calls, :js_call_to_pausable) ==
+             (js_calls_pausable != nil)
+
+    run
+  end
+
   defp assert_os_runs_like_beam(tmp_dir, platform_known \\ %{}) do
     # The run calls each function that compiles on the BEAM too. cmd/1 and cmd/2 would run drawn strings
     # in a shell once os:do_cmd/2 compiles, and internal_init_cmd_shell/0 sets the shell they use for
@@ -311,7 +343,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     with_side_effects = [cmd: 1, cmd: 2, internal_init_cmd_shell: 0]
     only = :os.module_info(:exports) -- ([module_info: 0, module_info: 1] ++ with_side_effects)
 
-    assert_module_runs_like_beam(:os, tmp_dir,
+    assert_runs_like_beam_in_both_modes(:os, tmp_dir,
       only: only,
       known:
         Map.merge(
