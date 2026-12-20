@@ -11236,6 +11236,102 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "read_timer/1" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler"
+
+    test "returns the milliseconds left and keeps the timer running" do
+      ref = :erlang.send_after(100, self(), @message)
+
+      assert :erlang.read_timer(ref) in 0..100
+      assert_receive @message, 5_000
+    end
+
+    test "returns false if the timer has fired" do
+      ref = :erlang.send_after(0, self(), @message)
+      assert_receive @message, 5_000
+
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "returns false if the reference was never a timer" do
+      assert :erlang.read_timer(make_ref()) == false
+    end
+
+    test "raises ArgumentError if the argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :read_timer, [:a]}
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      assert timer_error_frame(:read_timer, [:a]) == {:erlang, :read_timer, [:a], @erts_info}
+    end
+  end
+
+  describe "read_timer/2" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler"
+
+    setup do
+      [ref: :erlang.send_after(60_000, self(), @message)]
+    end
+
+    test "returns the milliseconds left and keeps the timer running", %{ref: ref} do
+      for options <- [[], [async: false]] do
+        assert :erlang.read_timer(ref, options) in 1..60_000
+      end
+
+      assert :erlang.read_timer(ref) in 1..60_000
+    end
+
+    test "returns ok and sends the milliseconds left with {async, true}", %{ref: ref} do
+      assert :erlang.read_timer(ref, async: true) == :ok
+
+      assert_receive {:read_timer, ^ref, time_left}, 5_000
+      assert time_left in 1..60_000
+      assert :erlang.read_timer(ref) in 1..60_000
+    end
+
+    test "returns ok and sends false with {async, true} if there is no active timer" do
+      ref = make_ref()
+
+      assert :erlang.read_timer(ref, async: true) == :ok
+      assert_receive {:read_timer, ^ref, false}, 5_000
+    end
+
+    test "raises ArgumentError if the first argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :read_timer, [:a, []]}
+    end
+
+    test "raises ArgumentError if the options are not a list", %{ref: ref} do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :read_timer, [ref, :a]}
+    end
+
+    test "raises ArgumentError if the options include {info, _}", %{ref: ref} do
+      for value <- [true, false] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :read_timer, [ref, [async: true, info: value]]}
+      end
+
+      refute_received {:read_timer, _ref, _result}
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      assert timer_error_frame(:read_timer, [:a, [:b]]) ==
+               {:erlang, :read_timer, [:a, [:b]], @erts_info}
+    end
+  end
+
   describe "ref_to_list/1" do
     test "reference for local node" do
       result =

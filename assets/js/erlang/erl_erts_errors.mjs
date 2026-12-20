@@ -381,7 +381,8 @@ const Erlang_Erl_Erts_Errors = {
       case "byte_size":
         return ["not_bitstring"];
 
-      case "cancel_timer": {
+      case "cancel_timer":
+      case "read_timer": {
         if (args?.length === 1) {
           return ["not_ref"];
         }

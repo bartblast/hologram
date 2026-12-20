@@ -961,6 +961,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
     end
 
+    test "erlang read_timer/1: not a reference" do
+      stacktrace = [{:erlang, :read_timer, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a reference"}
+    end
+
+    test "erlang read_timer/2: bad option" do
+      stacktrace = [{:erlang, :read_timer, [make_ref(), [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang read_timer/2: not a reference and options not a list" do
+      stacktrace = [{:erlang, :read_timer, [:a, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a reference",
+               2 => "not a list"
+             }
+    end
+
     test "erlang ref_to_list: not a reference" do
       stacktrace = [{:erlang, :ref_to_list, [:a], @error_info}]
 

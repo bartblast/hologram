@@ -2158,6 +2158,51 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang read_timer/1: not a reference", () => {
+      const stacktrace = erlangStacktrace(
+        "read_timer",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a reference")]]),
+      );
+    });
+
+    it("erlang read_timer/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "read_timer",
+        Type.list([ERTS.uniqueReference(), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang read_timer/2: not a reference and options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "read_timer",
+        Type.list([Type.atom("a"), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a reference")],
+          [Type.integer(2), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
     it("erlang ref_to_list: not a reference", () => {
       const stacktrace = erlangStacktrace(
         "ref_to_list",

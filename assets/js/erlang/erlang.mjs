@@ -1483,14 +1483,15 @@ const Erlang = {
   // End _start_timer/5
   // Deps: []
 
-  // Stops the timer with the given reference, for the public function with the given name (a JS
-  // string), and returns the milliseconds it had left, or false if the reference has no active
-  // timer. options is a boxed term, or JS null when the public function takes none. With
-  // {async, true} the result is sent to the caller as a message, and with {info, false} it's left
-  // out. Both return ok.
+  // Stops or reads the timer with the given reference, for the public function with the given name
+  // (the JS string "cancel_timer" or "read_timer"), and returns the milliseconds it has left, or
+  // false if the reference has no active timer. options is a boxed term, or JS null when the public
+  // function takes none. With {async, true} the result is sent to the caller as a message, and with
+  // {info, false}, which only cancel_timer takes, it's left out. Both return ok.
   // Start _stop_or_read_timer/3
   "_stop_or_read_timer/3": (functionName, ref, options) => {
     const scheduler = Interpreter.scheduler();
+    const isCancel = functionName === "cancel_timer";
 
     // The BEAM gives no cause for any of these errors.
     const raiseBadarg = () => {
@@ -1523,6 +1524,10 @@ const Erlang = {
             break;
 
           case "info":
+            if (!isCancel) {
+              raiseBadarg();
+            }
+
             hasInfo = Type.isTrue(value);
             break;
 
@@ -1536,7 +1541,9 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const timeLeft = scheduler.cancelTimer(ref);
+    const timeLeft = isCancel
+      ? scheduler.cancelTimer(ref)
+      : scheduler.readTimer(ref);
 
     if (!hasInfo) {
       return Type.atom("ok");
@@ -5862,6 +5869,20 @@ const Erlang = {
   },
   // End raise/3
   // Deps: []
+
+  // Start read_timer/1
+  "read_timer/1": (ref) => {
+    return Erlang["_stop_or_read_timer/3"]("read_timer", ref, null);
+  },
+  // End read_timer/1
+  // Deps: [:erlang._stop_or_read_timer/3]
+
+  // Start read_timer/2
+  "read_timer/2": (ref, options) => {
+    return Erlang["_stop_or_read_timer/3"]("read_timer", ref, options);
+  },
+  // End read_timer/2
+  // Deps: [:erlang._stop_or_read_timer/3]
 
   // Start ref_to_list/1
   "ref_to_list/1": (reference) => {

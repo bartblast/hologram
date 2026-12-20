@@ -21490,6 +21490,203 @@ describe("Erlang", () => {
     });
   });
 
+  describe("read_timer/1", () => {
+    const read_timer = Erlang["read_timer/1"];
+    const message = Type.tuple([Type.atom("my_message"), integer1]);
+
+    let clock;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+      clock.restore();
+    });
+
+    function startTimer() {
+      return Erlang["send_after/3"](Type.integer(100), ERTS.INIT_PID, message);
+    }
+
+    it("returns the milliseconds left and keeps the timer running", () => {
+      const ref = startTimer();
+      clock.tick(40);
+
+      assert.deepStrictEqual(read_timer(ref), Type.integer(60));
+
+      clock.tick(61);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("returns false if the timer has fired", () => {
+      const ref = startTimer();
+      clock.tick(101);
+
+      assertBoxedFalse(read_timer(ref));
+    });
+
+    it("returns false if the reference was never a timer", () => {
+      assertBoxedFalse(read_timer(Erlang["make_ref/0"]()));
+    });
+
+    it("raises ArgumentError if the argument is not a reference", () => {
+      assertBoxedError(
+        () => read_timer(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a reference"),
+      );
+    });
+
+    it("error frame carries args and error_info without a cause", () => {
+      assert.deepStrictEqual(catchError(() => read_timer(atomA)).stacktrace, [
+        ertsErrorFrame("read_timer", Type.list([atomA])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => read_timer(Erlang["make_ref/0"]()),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+    });
+  });
+
+  describe("read_timer/2", () => {
+    const read_timer = Erlang["read_timer/2"];
+    const message = Type.tuple([Type.atom("my_message"), integer1]);
+
+    let clock;
+
+    beforeEach(() => {
+      clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+      clock.restore();
+    });
+
+    function startTimer() {
+      return Erlang["send_after/3"](Type.integer(100), ERTS.INIT_PID, message);
+    }
+
+    // Builds the options from [name, boolean] pairs.
+    function buildOptions(...pairs) {
+      return Type.keywordList(
+        pairs.map(([name, value]) => [Type.atom(name), Type.boolean(value)]),
+      );
+    }
+
+    function buildReply(ref, result) {
+      return Type.tuple([Type.atom("read_timer"), ref, result]);
+    }
+
+    function assertInvalid(args, errors) {
+      assertBoxedError(
+        () => read_timer(...args),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg(errors),
+      );
+    }
+
+    it("returns the milliseconds left and keeps the timer running", () => {
+      const ref = startTimer();
+
+      for (const options of [Type.list(), buildOptions(["async", false])]) {
+        assert.deepStrictEqual(read_timer(ref, options), Type.integer(100));
+      }
+
+      clock.tick(101);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("returns ok and sends the milliseconds left with {async, true}", () => {
+      const ref = startTimer();
+
+      assert.deepStrictEqual(
+        read_timer(ref, buildOptions(["async", true])),
+        Type.atom("ok"),
+      );
+
+      clock.tick(101);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        buildReply(ref, Type.integer(100)),
+        message,
+      ]);
+    });
+
+    it("returns ok and sends false with {async, true} if there is no active timer", () => {
+      const ref = Erlang["make_ref/0"]();
+
+      assert.deepStrictEqual(
+        read_timer(ref, buildOptions(["async", true])),
+        Type.atom("ok"),
+      );
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        buildReply(ref, Type.boolean(false)),
+      ]);
+    });
+
+    it("raises ArgumentError if the first argument is not a reference", () => {
+      assertInvalid([atomA, Type.list()], [[1, "not a reference"]]);
+    });
+
+    it("raises ArgumentError if the options are not a list", () => {
+      assertInvalid([startTimer(), atomA], [[2, "not a list"]]);
+    });
+
+    it("raises ArgumentError if the options include {info, _}", () => {
+      const ref = startTimer();
+
+      for (const value of [true, false]) {
+        assertInvalid(
+          [ref, buildOptions(["async", true], ["info", value])],
+          [[2, "invalid option in list"]],
+        );
+      }
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("error frame carries args and error_info without a cause", () => {
+      const args = [atomA, Type.list([atomB])];
+
+      assert.deepStrictEqual(catchError(() => read_timer(...args)).stacktrace, [
+        ertsErrorFrame("read_timer", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => read_timer(Erlang["make_ref/0"](), Type.list()),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+    });
+  });
+
   describe("ref_to_list/1", () => {
     const ref_to_list = Erlang["ref_to_list/1"];
 
