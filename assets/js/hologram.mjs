@@ -437,7 +437,12 @@ export default class Hologram {
     }
 
     const startTime = performance.now();
-    globalThis.Hologram.isProfilingEnabled = true;
+
+    // Profiling logs a line per call of an IR-encoded function and none for a compiled one, so a
+    // benchmark that records timings would measure the logging. See #recordTiming().
+    globalThis.Hologram.isProfilingEnabled = !Array.isArray(
+      globalThis.Hologram.timings,
+    );
 
     const name = Erlang_Maps["get/2"](Type.atom("name"), action);
     const params = Erlang_Maps["get/2"](Type.atom("params"), action);
@@ -1336,6 +1341,8 @@ export default class Hologram {
       $.isRendering = false;
     }
 
+    $.#recordTiming({kind: "render", ms: performance.now() - startTime});
+
     console.log("Hologram: page rendered in", PerformanceTimer.diff(startTime));
 
     // Over the page rather than in it: what the data layer puts in front of the person is its own
@@ -2133,6 +2140,17 @@ export default class Hologram {
       headVnode.children = headVnode.children.filter(
         (childVnode) => childVnode?.key !== key,
       );
+    }
+  }
+
+  // Records a timing when a benchmark asked for them by putting an array at
+  // globalThis.Hologram.timings before the page script ran. The time is unrounded, and "at" is
+  // the time of the push since the navigation started.
+  static #recordTiming(entry) {
+    const timings = globalThis.Hologram.timings;
+
+    if (Array.isArray(timings)) {
+      timings.push({...entry, at: performance.now()});
     }
   }
 
@@ -3452,6 +3470,12 @@ export default class Hologram {
       );
 
       globalThis.Hologram.isProfilingEnabled = false;
+
+      $.#recordTiming({
+        kind: "action",
+        name: Type.atomToString(name),
+        ms: performance.now() - startTime,
+      });
 
       console.log(
         "Hologram: action",
