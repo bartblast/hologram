@@ -13,7 +13,8 @@
 // - onExpire: the function to call when it expires. Null once it has expired or been cancelled.
 // - timeoutId: the ID of the pending JS timeout. Null once it has expired or been cancelled.
 
-// The longest delay setTimeout takes. It runs the callback at once for a longer one.
+// The longest delay setTimeout takes. Browsers convert the delay to a signed 32-bit integer, so a
+// longer one wraps, and the callback can run at once or at some wrong time.
 const MAX_DELAY = 2 ** 31 - 1;
 
 // The deadline is usually performance.now() plus a whole number of milliseconds, and the time left
@@ -55,13 +56,16 @@ export default class Timer {
 
   // The extra millisecond matches the BEAM, which rounds a timeout up to its next clock tick. It
   // also covers Node and Firefox, where a JS timeout can fire up to 1 ms early by performance.now().
+  //
+  // The delay can't be negative, because one below -2^31 would wrap to a positive one, and a deadline
+  // that passed that long ago would expire late instead of at once.
   schedule() {
     const timeLeft = this.deadline - performance.now();
     const delay = Math.ceil(timeLeft - ROUNDING_ERROR) + 1;
 
     this.timeoutId = setTimeout(
       () => this.handleTimeout(),
-      Math.min(delay, MAX_DELAY),
+      Math.min(Math.max(delay, 0), MAX_DELAY),
     );
   }
 

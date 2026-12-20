@@ -61,6 +61,18 @@ describe("Timer", () => {
       sinon.assert.calledOnce(onExpire);
     });
 
+    // Browsers wrap a delay below -2^31 to a positive one. Node doesn't, so this checks the delay itself.
+    it("sets no negative delay for a deadline that passed longer ago than the longest JS timeout", () => {
+      stubNow(MAX_DELAY + 1_000);
+      const setTimeoutSpy = sinon.spy(globalThis, "setTimeout");
+      new Timer(0, onExpire);
+
+      sinon.assert.calledOnceWithExactly(setTimeoutSpy, sinon.match.func, 0);
+
+      clock.tick(0);
+      sinon.assert.calledOnce(onExpire);
+    });
+
     it("waits again when the JS timeout fires before the deadline", () => {
       const now = stubNow(0);
       new Timer(10, onExpire);
