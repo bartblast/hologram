@@ -77,23 +77,56 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   """
   @spec wait(Context.t(), pos_integer) :: {iodata, Context.t()}
   def wait(context, loop_label) do
-    # Not a resume label, because no callee raises into the function while it waits.
-    {label, label_context} = Context.new_label(context)
-    {saved, saved_context} = saved(label_context, "the receive")
-    {jump_js, new_context} = Context.jump(saved_context, loop_label)
+    {saved, saved_context} = saved(context, "the receive")
+    {label, message_js, new_context} = message_case(saved_context, saved, loop_label)
 
-    # The scheduler is given the label itself, as the next block to run when a message arrives.
+    {[push_for_wait_js(saved), " return $.waitForMessage(#{label});\n", message_js], new_context}
+  end
+
+  @doc """
+  Returns the JS that makes the process wait for a message until the timeout in the given operand
+  passes. With a message it goes on at the given label of the function in another block. When the
+  timeout has passed, it goes on at the code that follows, also in another block.
+
+  A bad timeout raises before anything is pushed. Raises `ArgumentError` when the wait is reached
+  with different frame sizes.
+  """
+  @spec wait_timeout(Context.t(), pos_integer, term) :: {iodata, Context.t()}
+  def wait_timeout(context, loop_label, src) do
+    {timeout, timeout_context} = Context.operand(context, src)
+    {frame, saved_context} = saved(timeout_context, "the receive")
+
+    # A receive without clauses can have its timeout in an x register. The BEAM doesn't keep it
+    # either, but it reads the timeout only on the first wait, and this code reads it on each one.
+    kept_timeout = if x_register?(src), do: [timeout], else: []
+    saved = frame ++ kept_timeout
+
+    {label, message_js, message_context} = message_case(saved_context, saved, loop_label)
+    {timeout_label, new_context} = Context.new_label(message_context)
+
     js = [
-      "S.push(",
-      Enum.map(saved, &[&1, ", "]),
-      "p); return $.waitForMessage(#{label});\ncase #{label}:",
-      restore_js(saved),
-      "\n",
-      jump_js
+      "{const timeout = Interpreter.receiveTimeout(#{timeout});\n",
+      push_for_wait_js(saved),
+      " return $.waitForMessage(#{label}, timeout, #{timeout_label});}\n",
+      message_js,
+      "\ncase #{timeout_label}:",
+      restore_js(saved)
     ]
 
     {js, new_context}
   end
+
+  # The case a waiting function goes on at when a message arrives, which jumps back to the receive.
+  # The scheduler is given the label itself, as the next block to run. It isn't a resume label,
+  # because no callee raises into the function while it waits.
+  defp message_case(context, saved, loop_label) do
+    {label, label_context} = Context.new_label(context)
+    {jump_js, new_context} = Context.jump(label_context, loop_label)
+
+    {label, ["case #{label}:", restore_js(saved), "\n", jump_js], new_context}
+  end
+
+  defp push_for_wait_js(saved), do: ["S.push(", Enum.map(saved, &[&1, ", "]), "p);"]
 
   # The y registers of the stack frame go on the process's stack, under the function itself (p) and
   # the label it goes on at after the call. That block starts at the case after the return, with the
@@ -145,4 +178,8 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   end
 
   defp frame_size!(%Context{frame_size: size}, _callee), do: size
+
+  defp x_register?({:tr, register, _type}), do: x_register?(register)
+
+  defp x_register?(operand), do: match?({:x, _n}, operand)
 end

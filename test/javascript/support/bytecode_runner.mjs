@@ -190,7 +190,7 @@ export async function callResult(moduleProxy, name, args, isAwaited) {
     const entry = key in moduleProxy ? moduleProxy[key].entry : undefined;
 
     if (entry !== undefined) {
-      return {ok: encodeTerm(processResult(entry, args))};
+      return {ok: encodeTerm(await processResult(entry, args))};
     }
 
     const result = moduleProxy[key](...args);
@@ -208,10 +208,15 @@ export async function callResult(moduleProxy, name, args, isAwaited) {
 }
 
 // JS can't call a pausable function, so it runs as a process, started at its entry block. Returns
-// the process's result or throws its error.
-function processResult(entry, args) {
+// the process's result or throws its error. While a timer is pending, like the one of a receive with
+// a timeout, the process can still be woken, so it's waited for.
+async function processResult(entry, args) {
   const process = Scheduler.spawn(entry, args);
   Scheduler.run();
+
+  while (process.status === "waiting" && hasPendingTimeout()) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
 
   switch (process.status) {
     case "done":
@@ -225,6 +230,11 @@ function processResult(entry, args) {
         `the call's process is ${process.status}, with nothing left to run`,
       );
   }
+}
+
+// Whether a JS timeout is set, as node sees it. The scheduler doesn't say which timers it has.
+function hasPendingTimeout() {
+  return globalThis.process.getActiveResourcesInfo().includes("Timeout");
 }
 
 // Checking a thrown value's class can itself throw, like for a revoked proxy, so such a value
@@ -307,7 +317,7 @@ export async function runCalls(module, calls) {
     Interpreter.missingModule(module);
 
   for (const [name, args, isAwaited] of calls) {
-    // So a message an earlier call left isn't in the mailbox.
+    // So a message or a timer an earlier call left doesn't reach this one.
     Scheduler.reset();
 
     console.log(
@@ -315,6 +325,9 @@ export async function runCalls(module, calls) {
         resultJson(await callResult(moduleProxy, name, args, isAwaited)),
     );
   }
+
+  // So a timer the last call left pending doesn't keep node running.
+  Scheduler.reset();
 }
 
 // A result can hold a value JSON can't serialize, like a BigInt in a malformed term, so such a
