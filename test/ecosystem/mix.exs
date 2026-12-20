@@ -19,8 +19,7 @@ defmodule HologramEcosystemTests.MixProject do
       {:ecto_sql, "~> 3.0"},
       {:ex_money_sql, "~> 2.0"},
       {:hologram,
-       git: "https://github.com/bartblast/hologram.git",
-       ref: "2ce158f549901754cdbae7ed521217f554805290"},
+       if(url = System.get_env("HOLOGRAM_GIT"), do: [git: url], else: [path: "../.."])},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"},
       {:wallaby, "~> 0.30", only: :test}

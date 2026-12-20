@@ -29,56 +29,42 @@ updates:
     multi-ecosystem-group: "dependencies"
     patterns:
       - "*"
-    ignore:
-      - dependency-name: "hologram"
 
   - package-ecosystem: "mix"
     directory: "/test/cowboy"
     multi-ecosystem-group: "dependencies"
     patterns:
       - "*"
-    ignore:
-      - dependency-name: "hologram"
 
   - package-ecosystem: "mix"
     directory: "/test/ecosystem"
     multi-ecosystem-group: "dependencies"
     patterns:
       - "*"
-    ignore:
-      - dependency-name: "hologram"
 
   - package-ecosystem: "mix"
     directory: "/test/features"
     multi-ecosystem-group: "dependencies"
     patterns:
       - "*"
-    ignore:
-      - dependency-name: "hologram"
 
   - package-ecosystem: "mix"
     directory: "/test/minimal"
     multi-ecosystem-group: "dependencies"
     patterns:
       - "*"
-    ignore:
-      - dependency-name: "hologram"
 
   - package-ecosystem: "mix"
     directory: "/test/sync"
     multi-ecosystem-group: "dependencies"
     patterns:
       - "*"
-    ignore:
-      - dependency-name: "hologram"
 
   - package-ecosystem: "mix"
     directory: "/test/umbrella"
     multi-ecosystem-group: "dependencies"
     patterns:
       - "*"
-    ignore:
-      - dependency-name: "hologram"
 
   - package-ecosystem: "github-actions"
     directory: "/"
