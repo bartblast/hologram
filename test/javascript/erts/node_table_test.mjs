@@ -54,6 +54,24 @@ describe("NodeTable", () => {
     });
   });
 
+  describe("getKnownNodes()", () => {
+    it("returns an empty array when no node is registered", () => {
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
+    });
+
+    it("returns the registered nodes, first registered first", () => {
+      NodeTable.registerNode("server2");
+      NodeTable.registerNode("server1");
+      NodeTable.registerNode("server3");
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), [
+        "server2",
+        "server1",
+        "server3",
+      ]);
+    });
+  });
+
   describe("getNodeAndCreation()", () => {
     it("returns node and creation number for client node (localIncarnationId 0)", () => {
       const result = NodeTable.getNodeAndCreation(0);
@@ -77,21 +95,40 @@ describe("NodeTable", () => {
     });
   });
 
+  describe("registerNode()", () => {
+    it("registers a node once, at its first place", () => {
+      NodeTable.registerNode("server1");
+      NodeTable.registerNode("server2");
+      NodeTable.registerNode("server1");
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), ["server1", "server2"]);
+    });
+
+    it("doesn't register the client node", () => {
+      NodeTable.registerNode(NodeTable.CLIENT_NODE);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
+    });
+  });
+
   describe("reset()", () => {
     it("clears the data and resets the sequence", () => {
       // Populate the NodeTable with some data
       NodeTable.getLocalIncarnationId("server1", 1);
       NodeTable.getLocalIncarnationId("server2", 2);
+      NodeTable.registerNode("server1");
 
       // Verify data was added
       assert.equal(NodeTable.data.size, 2);
       assert.equal(NodeTable.reverseData.size, 3);
+      assert.equal(NodeTable.knownNodes.size, 1);
       assert.equal(NodeTable.sequence, 2);
 
       NodeTable.reset();
 
       assert.equal(NodeTable.data.size, 0);
       assert.equal(NodeTable.reverseData.size, 1);
+      assert.equal(NodeTable.knownNodes.size, 0);
       assert.equal(NodeTable.sequence, 0);
     });
   });

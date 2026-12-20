@@ -80,6 +80,18 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Decodes a call's result from the JSON the JS side made of it (see `resultJson` in
+  bytecode_runner.mjs). JSON that isn't a result Elixir can read gives a crash, like a JS exception
+  does.
+  """
+  @spec decode_js_result(String.t()) :: js_result_with_stacktrace
+  def decode_js_result(json) do
+    decode_result(json)
+  rescue
+    error -> {:crash, "undecodable result: " <> Exception.message(error)}
+  end
+
+  @doc """
   Returns the keys of the instructions the module's functions use, without module_info/0,1:
   the opcode, or `{opcode, name}` for named instructions like `{:test, :is_list, ...}`.
   """
@@ -201,7 +213,7 @@ defmodule Hologram.Test.BytecodeRunner do
     results =
       for line <- String.split(output, ["\r\n", "\n"]),
           String.starts_with?(line, @result_marker),
-          do: decode_line(String.replace_prefix(line, @result_marker, ""))
+          do: decode_js_result(String.replace_prefix(line, @result_marker, ""))
 
     if length(results) != length(calls) do
       raise "expected #{length(calls)} results from node, got #{length(results)}:\n#{output}"
@@ -444,7 +456,9 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Loads the BEAM binary and returns its module. A module whose loaded code is this binary is left
   as it is, and one whose BEAM file on the code path is this binary is loaded from there, so its
-  on_load function runs at most once. Reloading a sticky module, like an OTP one, fails, so this
+  on_load function runs at most once. A preloaded module, like `:erlang`, can't be loaded again, and
+  its running code can have another md5 than its BEAM file, so it's left as it is when the binary is
+  the one `:code.get_object_code/1` gives. Reloading a sticky module, like an OTP one, fails, so this
   raises for other code of a sticky module.
   """
   @spec load_beam(binary) :: module
@@ -457,6 +471,9 @@ defmodule Hologram.Test.BytecodeRunner do
 
       :code.is_loaded(module) == false and code_path_md5(module) == md5 ->
         {:module, ^module} = Code.ensure_loaded(module)
+
+      preloaded_object_code?(module, binary) ->
+        :ok
 
       true ->
         load_other_code(module, binary)
@@ -472,6 +489,11 @@ defmodule Hologram.Test.BytecodeRunner do
     else
       _not_found -> nil
     end
+  end
+
+  defp preloaded_object_code?(module, binary) do
+    :code.which(module) == :preloaded and
+      match?({^module, ^binary, _file}, :code.get_object_code(module))
   end
 
   defp load_other_code(module, binary) do
@@ -773,14 +795,6 @@ defmodule Hologram.Test.BytecodeRunner do
       |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
 
     if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
-  end
-
-  # A line node printed that isn't a result Elixir can read crashes its call only, like a JS
-  # exception does.
-  defp decode_line(json) do
-    decode_result(json)
-  rescue
-    error -> {:crash, "undecodable result: " <> Exception.message(error)}
   end
 
   defp decode_result(json) do

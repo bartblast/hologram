@@ -111,7 +111,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     in_list([_, F], Args) -> apply(F, Args).
     in_improper_list([_ | F], Args) -> apply(F, Args).
     in_tuple({_, {F}}, Args) -> apply(F, Args).
-    in_map(Map, Args) -> [{F, G}] = maps:to_list(Map), {apply(F, Args), apply(G, Args)}.
+    in_map(Map, Args) -> [F] = maps:keys(Map), [G] = maps:values(Map), {apply(F, Args), apply(G, Args)}.
     nested(F, Args) -> apply(apply(F, []), Args).
     """
 
@@ -1163,6 +1163,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     assert {:file, path} = :code.is_loaded(:win32reg)
     assert is_list(path)
+  end
+
+  test "run_beam/3 runs a preloaded module given as its BEAM file" do
+    {:erlang, binary, _file} = :code.get_object_code(:erlang)
+
+    assert run_beam(binary, [{:binary_to_integer, ["12"]}]) == [{:ok, 12}]
+    assert :code.which(:erlang) == :preloaded
+  end
+
+  test "run_beam/3 refuses other code for a preloaded module" do
+    binary = compile_erlang("-module(erlang).\n-export([f/0]).\nf() -> a.\n")
+
+    assert_raise ArgumentError, ~r/sticky module :erlang/, fn -> run_beam(binary, [{:f, []}]) end
   end
 
   test "run_beam_with_stacktrace/3 gives the stacktrace of an error" do

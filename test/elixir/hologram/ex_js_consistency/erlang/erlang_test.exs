@@ -7,7 +7,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   use Hologram.Test.BasicCase, async: true
 
-  alias Hologram.Commons.SystemUtils
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module2
   alias Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module3
@@ -2454,27 +2453,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  if SystemUtils.otp_version() >= 23 do
-    describe "atom_to_binary/1" do
-      test "delegates to atom_to_binary/2" do
-        assert :erlang.atom_to_binary(:全息图) == :erlang.atom_to_binary(:全息图, :utf8)
-      end
-
-      test "error frame carries args and error_info" do
-        arg = wrap_term(1)
-
-        top_frame =
-          try do
-            :erlang.atom_to_binary(arg)
-          rescue
-            _error -> hd(wrap_term(__STACKTRACE__))
-          end
-
-        assert top_frame == {:erlang, :atom_to_binary, [1], @erts_info}
-      end
-    end
-  end
-
   describe "atom_to_binary/2" do
     test "utf8 encoding" do
       assert :erlang.atom_to_binary(:全息图, :utf8) == "全息图"
@@ -2724,13 +2702,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  if SystemUtils.otp_version() >= 23 do
-    test "binary_to_atom/1" do
-      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-      assert :erlang.binary_to_atom("全息图") == :erlang.binary_to_atom("全息图", :utf8)
-    end
-  end
-
   describe "binary_to_atom/2" do
     test "converts a binary bitstring to an already existing atom" do
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -2765,6 +2736,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :binary_to_atom, [:abc, :utf8]}
     end
 
+    test "raises ArgumentError if the first argument is not valid UTF-8" do
+      for binary <- [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid UTF8 encoding"),
+                     {:erlang, :binary_to_atom, [binary, :utf8]}
+      end
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(1)
 
@@ -2782,12 +2761,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
-  # The client version works exactly the same as binary_to_atom/1.
-  # test "binary_to_existing_atoms/1"
-
-  # Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   # The client version works exactly the same as binary_to_atom/2.
-  # test "binary_to_existing_atom/2"
+  # The tests cover only the errors both versions raise.
+  describe "binary_to_existing_atom/2" do
+    test "raises ArgumentError if the first argument is not valid UTF-8" do
+      for binary <- [<<255>>, <<0xC0, 0x80>>, <<0xED, 0xA0, 0x80>>, <<"a", 0xC3>>] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid UTF8 encoding"),
+                     {:erlang, :binary_to_existing_atom, [binary, :utf8]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.binary_to_existing_atom(<<255>>, :utf8)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :binary_to_existing_atom, [<<255>>, :utf8],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
 
   describe "binary_to_float/1" do
     test "positive float without sign in decimal notation" do
@@ -2995,162 +2992,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert top_frame ==
                {:erlang, :binary_to_float, [:abc], [error_info: %{module: :erl_erts_errors}]}
-    end
-  end
-
-  describe "binary_to_integer/1" do
-    test "delegates to binary_to_integer/2 with base 10" do
-      assert :erlang.binary_to_integer("123") == :erlang.binary_to_integer("123", 10)
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term("abc")
-
-      top_frame =
-        try do
-          :erlang.binary_to_integer(arg)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :binary_to_integer, ["abc"], [error_info: %{module: :erl_erts_errors}]}
-    end
-  end
-
-  describe "binary_to_integer/2" do
-    test "base 2" do
-      assert :erlang.binary_to_integer("1111", 2) == 15
-    end
-
-    test "base 8" do
-      assert :erlang.binary_to_integer("177", 8) == 127
-    end
-
-    test "base 10" do
-      assert :erlang.binary_to_integer("123", 10) == 123
-    end
-
-    test "base 16" do
-      assert :erlang.binary_to_integer("3FF", 16) == 1023
-    end
-
-    test "base 36" do
-      assert :erlang.binary_to_integer("ZZ", 36) == 1295
-    end
-
-    test "big integer in base 16" do
-      assert :erlang.binary_to_integer("ffffffffffffffffff", 16) == 4_722_366_482_869_645_213_695
-    end
-
-    test "big integer in base 36" do
-      assert :erlang.binary_to_integer("zzzzzzzzzzzzzzzz", 36) ==
-               7_958_661_109_946_400_884_391_935
-    end
-
-    test "big negative integer in base 2" do
-      binary = "-" <> String.duplicate("1", 70)
-
-      assert :erlang.binary_to_integer(binary, 2) == -1_180_591_620_717_411_303_423
-    end
-
-    test "positive integer without sign" do
-      assert :erlang.binary_to_integer("123", 10) == 123
-    end
-
-    test "positive integer with plus sign" do
-      assert :erlang.binary_to_integer("+123", 10) == 123
-    end
-
-    test "negative integer" do
-      assert :erlang.binary_to_integer("-123", 10) == -123
-    end
-
-    test "zero" do
-      assert :erlang.binary_to_integer("0", 10) == 0
-    end
-
-    test "positive zero" do
-      assert :erlang.binary_to_integer("+0", 10) == 0
-    end
-
-    test "negative zero" do
-      assert :erlang.binary_to_integer("-0", 10) == 0
-    end
-
-    test "lowercase letters" do
-      assert :erlang.binary_to_integer("abcd", 16) == 43_981
-    end
-
-    test "uppercase letters" do
-      assert :erlang.binary_to_integer("ABCD", 16) == 43_981
-    end
-
-    test "mixed case letters" do
-      assert :erlang.binary_to_integer("aBcD", 16) == 43_981
-    end
-
-    test "raises ArgumentError if the first argument is not a binary" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a binary"),
-                   {:erlang, :binary_to_integer, [:abc, 10]}
-    end
-
-    test "raises ArgumentError if the first argument is a non-binary bitstring" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a binary"),
-                   {:erlang, :binary_to_integer, [<<5::size(3)>>, 10]}
-    end
-
-    test "raises ArgumentError if binary is empty" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :binary_to_integer, ["", 10]}
-    end
-
-    test "raises ArgumentError if binary contains characters outside of the alphabet" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :binary_to_integer, ["123", 2]}
-    end
-
-    test "raises ArgumentError if binary is not valid UTF-8" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :binary_to_integer, [<<255>>, 36]}
-    end
-
-    test "raises ArgumentError if the second argument is not an integer" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "not an integer in the range 2 through 36"),
-                   {:erlang, :binary_to_integer, ["123", :abc]}
-    end
-
-    test "raises ArgumentError if base is less than 2" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "not an integer in the range 2 through 36"),
-                   {:erlang, :binary_to_integer, ["123", 1]}
-    end
-
-    test "raises ArgumentError if base is greater than 36" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "not an integer in the range 2 through 36"),
-                   {:erlang, :binary_to_integer, ["123", 37]}
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term("abc")
-
-      top_frame =
-        try do
-          :erlang.binary_to_integer(arg, 50)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :binary_to_integer, ["abc", 50],
-                [error_info: %{module: :erl_erts_errors}]}
     end
   end
 
@@ -5778,130 +5619,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  describe "convert_time_unit/3" do
-    test "converts seconds to milliseconds" do
-      assert :erlang.convert_time_unit(2, :second, :millisecond) == 2000
-    end
-
-    test "converts milliseconds to seconds using floor rounding" do
-      assert :erlang.convert_time_unit(1500, :millisecond, :second) == 1
-    end
-
-    test "converts negative values using floor rounding" do
-      assert :erlang.convert_time_unit(-1500, :millisecond, :second) == -2
-    end
-
-    test "supports deprecated symbolic time units" do
-      assert :erlang.convert_time_unit(1, :seconds, :milli_seconds) == 1000
-    end
-
-    test "supports integer time units" do
-      assert :erlang.convert_time_unit(3, 1, 1000) == 3000
-    end
-
-    test "converts zero time" do
-      assert :erlang.convert_time_unit(0, :second, :millisecond) == 0
-    end
-
-    test "handles same unit conversion (identity)" do
-      assert :erlang.convert_time_unit(42, :millisecond, :millisecond) == 42
-    end
-
-    test "handles same unit conversion with negative value (identity)" do
-      assert :erlang.convert_time_unit(-42, :millisecond, :millisecond) == -42
-    end
-
-    test "supports native time unit" do
-      # :native is the time unit of :erlang.monotonic_time/0. It's technically
-      # platform-dependent, but is nanoseconds on all major platforms (Linux,
-      # macOS, Windows). The JS port standardizes on nanoseconds.
-      assert :erlang.convert_time_unit(1, :second, :native) == 1_000_000_000
-    end
-
-    test "supports perf_counter time unit" do
-      # :perf_counter is the time unit of :os.perf_counter/0 (high-resolution OS timer
-      # used for micro-benchmarking). Like :native, it's technically platform-dependent
-      # but is nanoseconds on all major platforms. 2_000_000 nanoseconds = 2 milliseconds.
-      assert :erlang.convert_time_unit(2_000_000, :perf_counter, :millisecond) == 2
-    end
-
-    test "supports nanosecond time unit" do
-      assert :erlang.convert_time_unit(1, :second, :nanosecond) == 1_000_000_000
-    end
-
-    test "supports microsecond time unit" do
-      # 1 microsecond < 1 millisecond, floor(1/1000) = 0
-      assert :erlang.convert_time_unit(1, :microsecond, :millisecond) == 0
-    end
-
-    test "supports all deprecated time unit forms" do
-      # 1 nanosecond < 1 microsecond, floor(1/1000) = 0
-      assert :erlang.convert_time_unit(1, :nano_seconds, :micro_seconds) == 0
-    end
-
-    test "handles large integer values" do
-      # Number.MAX_SAFE_INTEGER == 9_007_199_254_740_991
-      large_value = 9_007_199_254_740_992
-
-      assert :erlang.convert_time_unit(large_value, :second, :second) == large_value
-    end
-
-    test "raises ArgumentError if time is not an integer" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not an integer"),
-                   {:erlang, :convert_time_unit, [1.0, :second, :second]}
-    end
-
-    test "raises ArgumentError if fromUnit is invalid" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "invalid time unit"),
-                   {:erlang, :convert_time_unit, [1, :banana, :second]}
-    end
-
-    test "raises ArgumentError if toUnit is invalid" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(3, "invalid time unit"),
-                   {:erlang, :convert_time_unit, [1, :second, 0]}
-    end
-
-    test "raises ArgumentError if fromUnit is a negative integer" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "invalid time unit"),
-                   {:erlang, :convert_time_unit, [1, -1, :second]}
-    end
-
-    test "raises ArgumentError if fromUnit is zero" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "invalid time unit"),
-                   {:erlang, :convert_time_unit, [1, 0, :second]}
-    end
-
-    test "raises ArgumentError if toUnit is a float" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(3, "invalid time unit"),
-                   {:erlang, :convert_time_unit, [1, :second, 1.5]}
-    end
-
-    test "raises ArgumentError if fromUnit is not an atom or positive integer" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "invalid time unit"),
-                   {:erlang, :convert_time_unit, [1, "second", :second]}
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:a)
-
-      top_frame =
-        try do
-          :erlang.convert_time_unit(arg, :second, :second)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame == {:erlang, :convert_time_unit, [:a, :second, :second], @erts_info}
-    end
-  end
-
   describe "date/0" do
     test "returns a 3-tuple" do
       assert {year, month, day} = :erlang.date()
@@ -5983,6 +5700,203 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :delete_element, [:a, :b], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_get_data/1" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data, [handle]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_get_data(handle)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_get_data, [handle], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_get_data_notification/1" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data_notification, [handle]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_data_notification, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_get_data_notification(handle)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_get_data_notification, [handle], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_get_opt/2" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_opt, [handle, :get_size]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_get_opt, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_get_opt(handle, :get_size)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_get_opt, [handle, :get_size], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_input_handler/2" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_input_handler, [handle, self()]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_input_handler, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_input_handler(handle, self())
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_input_handler, [handle, self()], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_put_data/2" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :dist_ctrl_put_data, [handle, "abc"]}
+    end
+
+    test "args of wrong types" do
+      assert_error ArgumentError, "argument error", {:erlang, :dist_ctrl_put_data, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_put_data(handle, "abc")
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_put_data, [handle, "abc"], @erts_info}
+    end
+  end
+
+  describe "dist_ctrl_set_opt/3" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_set_opt, [handle, :get_size, true]}
+    end
+
+    test "args of wrong types" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notsup"),
+                   {:erlang, :dist_ctrl_set_opt, [1, 2, 3]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_ctrl_set_opt(handle, :get_size, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_ctrl_set_opt, [handle, :get_size, true], @erts_info}
+    end
+  end
+
+  describe "dist_get_stat/1" do
+    test "plausible args" do
+      handle = make_ref()
+
+      assert_error ArgumentError, "argument error", {:erlang, :dist_get_stat, [handle]}
+    end
+
+    test "args of wrong types" do
+      assert_error ArgumentError, "argument error", {:erlang, :dist_get_stat, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      handle = make_ref()
+
+      top_frame =
+        try do
+          :erlang.dist_get_stat(handle)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :dist_get_stat, [handle], @erts_info}
     end
   end
 
@@ -8017,6 +7931,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "is_alive/0" do
+    test "returns false" do
+      assert :erlang.is_alive() == false
+    end
+  end
+
   describe "is_atom/1" do
     test "atom" do
       assert :erlang.is_atom(:abc) == true
@@ -8937,194 +8857,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
-  describe "list_to_integer/1" do
-    test "delegates to list_to_integer/2 with base 10" do
-      assert :erlang.list_to_integer([49, 50, 51]) ==
-               :erlang.list_to_integer([49, 50, 51], 10)
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:abc)
-
-      top_frame =
-        try do
-          :erlang.list_to_integer(arg)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :list_to_integer, [:abc], [error_info: %{module: :erl_erts_errors}]}
-    end
-  end
-
-  describe "list_to_integer/2" do
-    test "base 2" do
-      # 0b1010 = 10
-      assert :erlang.list_to_integer([49, 48, 49, 48], 2) == 10
-    end
-
-    test "base 10" do
-      assert :erlang.list_to_integer([49, 50, 51], 10) == 123
-    end
-
-    test "base 16" do
-      # 0x3AF = 943
-      assert :erlang.list_to_integer([51, 65, 70], 16) == 943
-    end
-
-    test "base 36" do
-      # "YZ" = 1259
-      assert :erlang.list_to_integer([89, 90], 36) == 1259
-    end
-
-    test "positive integer with plus sign" do
-      assert :erlang.list_to_integer([43, 49, 50, 51], 10) == 123
-    end
-
-    test "negative integer" do
-      assert :erlang.list_to_integer([45, 49, 50, 51], 10) == -123
-    end
-
-    test "zero" do
-      assert :erlang.list_to_integer([48], 10) == 0
-    end
-
-    test "lowercase letters" do
-      assert :erlang.list_to_integer([97, 98, 99, 100], 16) == 43_981
-    end
-
-    test "uppercase letters" do
-      assert :erlang.list_to_integer([65, 66, 67, 68], 16) == 43_981
-    end
-
-    test "mixed case letters" do
-      assert :erlang.list_to_integer([97, 66, 99, 68], 16) == 43_981
-    end
-
-    test "leading zeros" do
-      assert :erlang.list_to_integer([48, 48, 49, 50, 51], 10) == 123
-    end
-
-    test "very large (above Number.MAX_SAFE_INTEGER) base 10 integer" do
-      # Number.MAX_SAFE_INTEGER = 9007199254740991
-      large_list = List.duplicate(57, 30)
-      large_int = :erlang.list_to_integer(large_list, 10)
-
-      assert large_int == 999_999_999_999_999_999_999_999_999_999
-    end
-
-    test "very large (below Number.MIN_SAFE_INTEGER) negative base 10 integer" do
-      # Number.MIN_SAFE_INTEGER = -9007199254740991
-      large_list = List.duplicate(57, 30)
-      large_int = :erlang.list_to_integer([?- | large_list], 10)
-
-      assert large_int == -999_999_999_999_999_999_999_999_999_999
-    end
-
-    test "very large (above Number.MAX_SAFE_INTEGER) integer with letter digits" do
-      # Number.MAX_SAFE_INTEGER = 9007199254740991
-      large_list = List.duplicate(?F, 20)
-      large_int = :erlang.list_to_integer(large_list, 16)
-
-      assert large_int == 0xFFFFFFFFFFFFFFFFFFFF
-    end
-
-    test "very large (below Number.MIN_SAFE_INTEGER) negative integer with letter digits" do
-      # Number.MIN_SAFE_INTEGER = -9007199254740991
-      large_list = List.duplicate(?F, 20)
-      large_int = :erlang.list_to_integer([?- | large_list], 16)
-
-      assert large_int == -0xFFFFFFFFFFFFFFFFFFFF
-    end
-
-    test "raises ArgumentError if the first argument is not a list" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a list"),
-                   {:erlang, :list_to_integer, [:abc, 10]}
-    end
-
-    test "raises ArgumentError if the first argument is not a proper list" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a proper list"),
-                   {:erlang, :list_to_integer, [[49, 50 | 51], 10]}
-    end
-
-    test "raises ArgumentError if list is empty" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :list_to_integer, [[], 10]}
-    end
-
-    test "raises ArgumentError if list contains non-integer element" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :list_to_integer, [[49, :abc, 51], 10]}
-    end
-
-    test "raises ArgumentError if list contains characters outside of the alphabet" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :list_to_integer, [[50], 2]}
-    end
-
-    test "raises ArgumentError on sign in non-leading position" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :list_to_integer, [[49, 50, 45, 51], 10]}
-    end
-
-    test "raises ArgumentError on multiple signs" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :list_to_integer, [[43, 45, 49, 50, 51], 10]}
-    end
-
-    test "raises ArgumentError on minus sign only" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :list_to_integer, [[45], 10]}
-    end
-
-    test "raises ArgumentError on plus sign only" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a textual representation of an integer"),
-                   {:erlang, :list_to_integer, [[43], 10]}
-    end
-
-    test "raises ArgumentError if the second argument is not an integer" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "not an integer in the range 2 through 36"),
-                   {:erlang, :list_to_integer, [[49], :abc]}
-    end
-
-    test "raises ArgumentError if base is less than 2" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "not an integer in the range 2 through 36"),
-                   {:erlang, :list_to_integer, [[49, 50, 51], 1]}
-    end
-
-    test "raises ArgumentError if base is greater than 36" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "not an integer in the range 2 through 36"),
-                   {:erlang, :list_to_integer, [[49, 50, 51], 37]}
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:abc)
-
-      top_frame =
-        try do
-          :erlang.list_to_integer(arg, 10)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame ==
-               {:erlang, :list_to_integer, [:abc, 10], [error_info: %{module: :erl_erts_errors}]}
-    end
-  end
-
   describe "list_to_pid/1" do
     test "valid textual representation of PID" do
       assert :erlang.list_to_pid(~c"<0.11.222>") == pid("0.11.222")
@@ -9420,108 +9152,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert hour in 0..23
       assert minute in 0..59
       assert second in 0..59
-    end
-  end
-
-  describe "localtime_to_universaltime/1" do
-    # No time zone changes its offset near noon on these dates
-    test "reverses universaltime_to_localtime/1 in January" do
-      datetime = {{2026, 1, 15}, {12, 0, 0}}
-      localtime = :erlang.universaltime_to_localtime(datetime)
-
-      assert :erlang.localtime_to_universaltime(localtime) == datetime
-    end
-
-    test "reverses universaltime_to_localtime/1 in July" do
-      datetime = {{2026, 7, 15}, {12, 0, 0}}
-      localtime = :erlang.universaltime_to_localtime(datetime)
-
-      assert :erlang.localtime_to_universaltime(localtime) == datetime
-    end
-
-    test "raises ArgumentError if the year is below 1902" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{1901, 12, 31}, {23, 59, 59}}]}
-    end
-
-    test "raises ArgumentError if the year is above 2147483646" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2_147_483_647, 1, 1}, {0, 0, 0}}]}
-    end
-
-    test "raises ArgumentError if the month is out of range" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2023, 13, 1}, {0, 0, 0}}]}
-    end
-
-    test "raises ArgumentError if the day doesn't exist" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2023, 2, 29}, {0, 0, 0}}]}
-    end
-
-    test "raises ArgumentError if the hour is 24" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {24, 0, 0}}]}
-    end
-
-    test "raises ArgumentError if the minute is 60" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 60, 0}}]}
-    end
-
-    test "raises ArgumentError if the second is 60" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0, 60}}]}
-    end
-
-    test "raises ArgumentError if the argument is not a tuple" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [:a]}
-    end
-
-    test "raises ArgumentError if the argument has the wrong shape" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}}]}
-    end
-
-    test "raises ArgumentError if the date has the wrong shape" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2023, 1}, {0, 0, 0}}]}
-    end
-
-    test "raises ArgumentError if the time has the wrong shape" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0}}]}
-    end
-
-    test "raises ArgumentError if an element is not an integer" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "not a valid local time"),
-                   {:erlang, :localtime_to_universaltime, [{{2023, 1, 1}, {0, 0, 1.0}}]}
-    end
-
-    test "error frame carries args and error_info" do
-      arg = wrap_term(:a)
-
-      top_frame =
-        try do
-          :erlang.localtime_to_universaltime(arg)
-        rescue
-          _error -> hd(wrap_term(__STACKTRACE__))
-        end
-
-      assert top_frame == {:erlang, :localtime_to_universaltime, [:a], @erts_info}
     end
   end
 
@@ -10253,6 +9883,172 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`.
+  describe "monitor_node/2" do
+    test "local node, turned on" do
+      assert :erlang.monitor_node(:nonode@nohost, true) == true
+    end
+
+    test "local node, turned off" do
+      assert :erlang.monitor_node(:nonode@nohost, false) == true
+    end
+
+    test "another node" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notalive"),
+                   {:erlang, :monitor_node, [:a@host, true]}
+    end
+
+    # The client's message has a hint about the flag that the server's rescue doesn't show.
+    test "another node and flag is not a boolean" do
+      flag = wrap_term(2)
+
+      assert catch_error(:erlang.monitor_node(:a@host, flag)) == :notalive
+    end
+
+    test "node is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :monitor_node, [1, true]}
+    end
+
+    test "flag is not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a boolean ('true' or 'false')"),
+                   {:erlang, :monitor_node, [:nonode@nohost, 2]}
+    end
+
+    test "node is not an atom and flag is not a boolean" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not an atom"},
+                     {2, "not a boolean ('true' or 'false')"}
+                   ]),
+                   {:erlang, :monitor_node, [1, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.monitor_node(:a@host, true)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :monitor_node, [:a@host, true], @erts_info}
+    end
+  end
+
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`.
+  describe "monitor_node/3" do
+    test "local node, no options" do
+      assert :erlang.monitor_node(:nonode@nohost, true, []) == true
+    end
+
+    test "local node, allow_passive_connect option" do
+      assert :erlang.monitor_node(:nonode@nohost, true, [:allow_passive_connect]) == true
+    end
+
+    test "local node, turned off" do
+      assert :erlang.monitor_node(:nonode@nohost, false, []) == true
+    end
+
+    test "another node" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":notalive"),
+                   {:erlang, :monitor_node, [:a@host, true, []]}
+    end
+
+    # The client's message has a hint about the flag that the server's rescue doesn't show.
+    test "another node and flag is not a boolean" do
+      flag = wrap_term(2)
+
+      assert catch_error(:erlang.monitor_node(:a@host, flag, [])) == :notalive
+    end
+
+    test "another node and unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :monitor_node, [:a@host, true, [:bad]]}
+    end
+
+    test "node is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :monitor_node, [1, true, []]}
+    end
+
+    test "flag is not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a boolean ('true' or 'false')"),
+                   {:erlang, :monitor_node, [:nonode@nohost, 2, []]}
+    end
+
+    test "unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :monitor_node,
+                    [:nonode@nohost, true, [:allow_passive_connect, :bad]]}
+    end
+
+    test "option is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :monitor_node, [:nonode@nohost, true, [1]]}
+    end
+
+    test "options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :monitor_node, [:nonode@nohost, true, :allow_passive_connect]}
+    end
+
+    test "options are an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :monitor_node,
+                    [:nonode@nohost, true, [:allow_passive_connect | :bad]]}
+    end
+
+    test "node, flag and options are all wrong" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not an atom"},
+                     {2, "not a boolean ('true' or 'false')"},
+                     {3, "invalid option in list"}
+                   ]),
+                   {:erlang, :monitor_node, [1, 2, [:bad]]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.monitor_node(:a@host, true, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :monitor_node, [:a@host, true, []], @erts_info}
+    end
+
+    test "error frame carries the badopt cause for bad options" do
+      top_frame =
+        try do
+          :erlang.monitor_node(:nonode@nohost, true, [:bad])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :monitor_node, [:nonode@nohost, true, [:bad]],
+                [
+                  error_info: %{cause: :badopt, module: :erl_erts_errors}
+                ]}
+    end
+  end
+
   describe "monotonic_time/0" do
     test "returns an integer" do
       assert is_integer(:erlang.monotonic_time())
@@ -10331,6 +10127,355 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "node/0" do
     test "returns local node" do
       assert :erlang.node() == :nonode@nohost
+    end
+  end
+
+  # On the server, the local node's identifiers give `nonode@nohost` if the node is not alive,
+  # or the actual node name if it is. On the client they always give `hologram_client`.
+  describe "node/1" do
+    test "local node's PID" do
+      term = pid("0.11.222")
+
+      assert :erlang.node(term) == :nonode@nohost
+    end
+
+    test "another node's PID" do
+      term = build_pid(:a@host, 11, 222, 1)
+
+      assert :erlang.node(term) == :a@host
+    end
+
+    test "local node's port" do
+      term = port("0.5")
+
+      assert :erlang.node(term) == :nonode@nohost
+    end
+
+    test "another node's port" do
+      term = build_port(:a@host, 5, 1)
+
+      assert :erlang.node(term) == :a@host
+    end
+
+    test "local node's reference" do
+      term = make_ref()
+
+      assert :erlang.node(term) == :nonode@nohost
+    end
+
+    test "another node's reference" do
+      term = build_ref(:a@host, 1, [1, 2, 3])
+
+      assert :erlang.node(term) == :a@host
+    end
+
+    test "not a PID, port or reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :node, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.node(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :node, [:abc], @erts_info}
+    end
+  end
+
+  describe "nodes/0" do
+    test "returns an empty list" do
+      assert :erlang.nodes() == []
+    end
+  end
+
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  # are checked by membership.
+  describe "nodes/1" do
+    test "visible" do
+      assert :erlang.nodes(:visible) == []
+    end
+
+    test "hidden" do
+      assert :erlang.nodes(:hidden) == []
+    end
+
+    test "connected" do
+      assert :erlang.nodes(:connected) == []
+    end
+
+    test "this" do
+      assert :erlang.nodes(:this) == [:nonode@nohost]
+    end
+
+    test "known, with a PID of another node" do
+      pid = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes(:known)
+
+      assert :a@host in nodes
+      assert List.last(nodes) == :nonode@nohost
+      assert :erlang.node(pid) == :a@host
+    end
+
+    test "known, with PIDs of two other nodes" do
+      pid_1 = build_pid(:b@host, 11, 222, 1)
+      pid_2 = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes(:known)
+
+      assert :b@host in nodes
+      assert :a@host in nodes
+      assert List.last(nodes) == :nonode@nohost
+      assert :erlang.node(pid_1) == :b@host
+      assert :erlang.node(pid_2) == :a@host
+    end
+
+    test "empty list" do
+      assert :erlang.nodes([]) == []
+    end
+
+    test "list of types" do
+      assert :erlang.nodes([:visible, :this]) == [:nonode@nohost]
+    end
+
+    test "list with a duplicated type" do
+      assert :erlang.nodes([:this, :this]) == [:nonode@nohost]
+    end
+
+    test "list of types with a node in common" do
+      pid = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes([:this, :known])
+
+      assert :a@host in nodes
+      assert Enum.count(nodes, &(&1 == :nonode@nohost)) == 1
+      assert List.last(nodes) == :nonode@nohost
+      assert :erlang.node(pid) == :a@host
+    end
+
+    test "invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid node type"),
+                   {:erlang, :nodes, [:abc]}
+    end
+
+    test "list with an invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:this, :abc]]}
+    end
+
+    test "list with an item that isn't an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[1]]}
+    end
+
+    test "improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:this | :known]]}
+    end
+
+    test "not an atom or a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "not a valid node type or list of valid node types"
+                   ),
+                   {:erlang, :nodes, [1]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.nodes(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :nodes, [:abc], @erts_info}
+    end
+  end
+
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`. Other tests leave nodes behind on the server, so there the known nodes
+  # are checked by membership.
+  describe "nodes/2" do
+    test "empty options" do
+      assert :erlang.nodes(:this, %{}) == [{:nonode@nohost, %{}}]
+    end
+
+    test "connection_id" do
+      assert :erlang.nodes(:this, %{connection_id: true}) == [
+               {:nonode@nohost, %{connection_id: :undefined}}
+             ]
+    end
+
+    test "node_type" do
+      assert :erlang.nodes(:this, %{node_type: true}) == [{:nonode@nohost, %{node_type: :this}}]
+    end
+
+    test "both options" do
+      assert :erlang.nodes(:this, %{connection_id: true, node_type: true}) == [
+               {:nonode@nohost, %{connection_id: :undefined, node_type: :this}}
+             ]
+    end
+
+    test "options set to false" do
+      assert :erlang.nodes(:this, %{connection_id: false, node_type: false}) == [
+               {:nonode@nohost, %{}}
+             ]
+    end
+
+    test "known, with a PID of another node" do
+      pid = build_pid(:a@host, 11, 222, 1)
+      nodes = :erlang.nodes(:known, %{connection_id: true, node_type: true})
+
+      assert {:a@host, %{connection_id: :undefined, node_type: :known}} in nodes
+
+      assert List.last(nodes) ==
+               {:nonode@nohost, %{connection_id: :undefined, node_type: :this}}
+
+      assert :erlang.node(pid) == :a@host
+    end
+
+    test "type with no nodes" do
+      assert :erlang.nodes(:visible, %{node_type: true}) == []
+    end
+
+    test "list of types" do
+      assert :erlang.nodes([:visible, :this], %{node_type: true}) == [
+               {:nonode@nohost, %{node_type: :this}}
+             ]
+    end
+
+    test "invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a valid node type"),
+                   {:erlang, :nodes, [:abc, %{}]}
+    end
+
+    test "list with an invalid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:this, :abc], %{}]}
+    end
+
+    test "list with an item that isn't an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[1], %{}]}
+    end
+
+    test "types not an atom or a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "not a valid node type or list of valid node types"
+                   ),
+                   {:erlang, :nodes, [1, %{}]}
+    end
+
+    test "improper list of valid types" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :nodes, [[:this | :known], %{}]}
+    end
+
+    test "improper list with an invalid tail" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :nodes, [[:this | :abc], %{}]}
+    end
+
+    test "improper list of valid types, options not a map" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :nodes, [[:this | :known], 1]}
+    end
+
+    test "improper list with an invalid type before the tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list of valid node types"),
+                   {:erlang, :nodes, [[:abc | :this], %{}]}
+    end
+
+    test "improper list with an invalid type before the tail, options not a map" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a list of valid node types"},
+                     {2, "not a map"}
+                   ]),
+                   {:erlang, :nodes, [[:abc | :this], 1]}
+    end
+
+    test "options not a map" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a map"),
+                   {:erlang, :nodes, [:this, 1]}
+    end
+
+    test "unknown option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{abc: true}]}
+    end
+
+    test "unknown option next to a valid one" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{abc: true, node_type: true}]}
+    end
+
+    test "option key not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{1 => true}]}
+    end
+
+    test "option value not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options in map"),
+                   {:erlang, :nodes, [:this, %{node_type: 1}]}
+    end
+
+    test "invalid type, options not a map" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a valid node type"},
+                     {2, "not a map"}
+                   ]),
+                   {:erlang, :nodes, [:abc, 1]}
+    end
+
+    test "list with an invalid type, unknown option" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "not a list of valid node types"},
+                     {2, "invalid options in map"}
+                   ]),
+                   {:erlang, :nodes, [[:abc], %{abc: true}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.nodes(arg, %{})
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :nodes, [:abc, %{}], @erts_info}
     end
   end
 
@@ -11966,6 +12111,59 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
+  # always `hologram_client`.
+  describe "set_cookie/2" do
+    test "local node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the node name is not part of a distributed system"
+                   ),
+                   {:erlang, :set_cookie, [:nonode@nohost, :my_cookie]}
+    end
+
+    test "another node" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":distribution_not_started"),
+                   {:erlang, :set_cookie, [:a@host, :my_cookie]}
+    end
+
+    test "node is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :set_cookie, [1, :my_cookie]}
+    end
+
+    test "cookie is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :set_cookie, [:a@host, 2]}
+    end
+
+    test "local node and cookie is not an atom" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "the node name is not part of a distributed system"},
+                     {2, "not an atom"}
+                   ]),
+                   {:erlang, :set_cookie, [:nonode@nohost, 2]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.set_cookie(arg, :my_cookie)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :set_cookie, [1, :my_cookie], @erts_info}
+    end
+  end
+
   describe "setelement/3" do
     test "replaces a middle element" do
       assert :erlang.setelement(2, {1, 2, 3}, :a) === {1, :a, 3}
@@ -12014,6 +12212,27 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :setelement, [0, {:a}, :x], @erts_info}
+    end
+  end
+
+  describe "setnode/2" do
+    test "plausible args" do
+      assert_error ArgumentError, "argument error", {:erlang, :setnode, [:a@host, 1]}
+    end
+
+    test "args of wrong types" do
+      assert_error ArgumentError, "argument error", {:erlang, :setnode, [1, :a]}
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :erlang.setnode(:a@host, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :setnode, [:a@host, 1], @erts_info}
     end
   end
 

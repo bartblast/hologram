@@ -115,10 +115,10 @@ const Erlang_Os = {
     }
     const nativeTime = Erlang_Os["system_time/0"]();
 
-    return Erlang["convert_time_unit/3"](nativeTime, Type.atom("native"), unit);
+    return Erlang["_convert_native_time/2"](nativeTime, unit);
   },
   // End system_time/1
-  // Deps: [:erlang._is_valid_time_unit/1, :erlang.convert_time_unit/3, :os.system_time/0]
+  // Deps: [:erlang._convert_native_time/2, :erlang._is_valid_time_unit/1, :os.system_time/0]
 
   // Start timestamp/0
   // See: docs/erlang_time_functions_porting_strategy.md

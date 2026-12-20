@@ -2680,6 +2680,36 @@ describe("Erlang_Binary", () => {
         binaryErrorFrame("match", Type.list([subject, pattern, options])),
       ]);
     });
+
+    describe("client-only behaviour", () => {
+      it("doesn't copy the subject's bytes", () => {
+        // Bytes rather than text, so that encoding the text isn't counted
+        const subject = Bitstring.fromBytes([97, 98, 99, 97, 98, 99]);
+        const pattern = Bitstring.fromText("bc");
+
+        const options = Type.list([
+          Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(2), Type.integer(4)]),
+          ]),
+        ]);
+
+        const spy = sinon.spy(Uint8Array.prototype, "slice");
+        let result;
+
+        try {
+          result = match(subject, pattern, options);
+          sinon.assert.notCalled(spy);
+        } finally {
+          spy.restore();
+        }
+
+        assertBoxedStrictEqual(
+          result,
+          Type.tuple([Type.integer(4), Type.integer(2)]),
+        );
+      });
+    });
   });
 
   describe("matches/2", () => {
@@ -3639,76 +3669,6 @@ describe("Erlang_Binary", () => {
     });
   });
 
-  describe("replace/3", () => {
-    const replace = Erlang_Binary["replace/3"];
-
-    it("delegates to replace/4 with empty options list", () => {
-      const subject = Bitstring.fromText("hello world");
-      const pattern = Bitstring.fromText("world");
-      const replacement = Bitstring.fromText("universe");
-      const result = replace(subject, pattern, replacement);
-
-      assertBoxedStrictEqual(result, Bitstring.fromText("hello universe"));
-    });
-
-    it("raises ArgumentError if function arity is not 1 and the pattern has no match", () => {
-      const subject = Bitstring.fromText("hello");
-      const pattern = Bitstring.fromText("z");
-
-      const replacement = Type.anonymousFunction(
-        2,
-        [
-          {
-            params: (_context) => [
-              Type.variablePattern("_matched"),
-              Type.variablePattern("_extra"),
-            ],
-            guards: [],
-            body: (_context) => Bitstring.fromText("X"),
-          },
-        ],
-        contextFixture(),
-      );
-
-      assertBoxedError(
-        () => replace(subject, pattern, replacement),
-        "ArgumentError",
-        buildArgumentErrorMsg(3, "not a valid replacement"),
-      );
-    });
-
-    it("error frame carries args and error_info", () => {
-      const subject = Type.bitstring("abc");
-      const pattern = Type.bitstring("b");
-
-      let caught;
-
-      try {
-        replace(subject, pattern, Type.atom("bad"));
-      } catch (e) {
-        caught = e;
-      }
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        binaryErrorFrame(
-          "replace",
-          Type.list([subject, pattern, Type.atom("bad")]),
-        ),
-      ]);
-    });
-
-    // Client-only, with no Elixir consistency twin - nothing on the server waits.
-    it("raises when the fun waits", () => {
-      const fun = waitingFunFixture(["matched"], (_context) =>
-        Bitstring.fromText("x"),
-      );
-
-      assertCallbackCantWaitError(() =>
-        replace(Bitstring.fromText("abc"), Bitstring.fromText("b"), fun),
-      );
-    });
-  });
-
   describe("replace/4", () => {
     const replace = Erlang_Binary["replace/4"];
 
@@ -3923,6 +3883,59 @@ describe("Erlang_Binary", () => {
         assertBoxedStrictEqual(result, Bitstring.fromText("ab[cdcd]e"));
       });
 
+      it("uses the last of repeated options", () => {
+        const options = Type.list([
+          Type.tuple([Type.atom("insert_replaced"), Type.atom("invalid")]),
+          Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(-1), Type.atom("invalid")]),
+          ]),
+          Type.tuple([Type.atom("insert_replaced"), Type.integer(1)]),
+          Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(0), Type.integer(3)]),
+          ]),
+        ]);
+
+        const result = replace(
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          Bitstring.fromText("[]"),
+          options,
+        );
+
+        assertBoxedStrictEqual(result, Bitstring.fromText("a[b]c"));
+      });
+
+      it("is ignored with a function replacement, whatever its value is", () => {
+        const fun = syncFunFixture(["_matched"], (_context) =>
+          Bitstring.fromText("X"),
+        );
+
+        const values = [
+          Type.integer(5),
+          Type.integer(-1),
+          Type.atom("invalid"),
+          Type.list([Type.integer(1), Type.atom("invalid")]),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        ];
+
+        for (const value of values) {
+          const options = Type.list([
+            Type.tuple([Type.atom("insert_replaced"), value]),
+          ]);
+
+          const result = replace(
+            Bitstring.fromText("abc"),
+            Bitstring.fromText("b"),
+            fun,
+            options,
+          );
+
+          assertBoxedStrictEqual(result, Bitstring.fromText("aXc"));
+        }
+      });
+
       it("works with :global and :insert_replaced", () => {
         const subject = Bitstring.fromText("a-a-a");
         const pattern = Bitstring.fromText("a");
@@ -4020,7 +4033,197 @@ describe("Erlang_Binary", () => {
         );
       });
 
-      it("raises error if function returns non-binary", () => {
+      it("accepts a list with the matched part and a byte from the function", () => {
+        const fun = syncFunFixture(["matched"], (context) => {
+          const matched = context.vars.matched;
+          return Type.list([matched, Type.integer(122)]);
+        });
+        const result = replace(
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        );
+
+        assertBoxedStrictEqual(result, Bitstring.fromBytes([97, 98, 122, 99]));
+      });
+
+      it("accepts nested lists from the function", () => {
+        const fun = syncFunFixture(["matched"], (context) => {
+          const matched = context.vars.matched;
+          return Type.list([
+            Type.list([Type.integer(122), Type.list([matched])]),
+            Type.integer(122),
+          ]);
+        });
+        const result = replace(
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        );
+
+        assertBoxedStrictEqual(
+          result,
+          Bitstring.fromBytes([97, 122, 98, 122, 99]),
+        );
+      });
+
+      it("accepts an improper list that ends with a binary from the function", () => {
+        const fun = syncFunFixture(["matched"], (context) => {
+          const matched = context.vars.matched;
+          return Type.improperList([Type.integer(122), matched]);
+        });
+        const result = replace(
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        );
+
+        assertBoxedStrictEqual(result, Bitstring.fromBytes([97, 122, 98, 99]));
+      });
+
+      it("accepts an empty list from the function", () => {
+        const fun = syncFunFixture(["_matched"], (_context) => Type.list());
+        const result = replace(
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        );
+
+        assertBoxedStrictEqual(result, Bitstring.fromBytes([97, 99]));
+      });
+
+      it("accepts a bare byte from the function", () => {
+        const fun = syncFunFixture(["_matched"], (_context) => Type.integer(5));
+        const result = replace(
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        );
+
+        assertBoxedStrictEqual(result, Bitstring.fromBytes([97, 5, 99]));
+      });
+
+      it("raises ArgumentError if the function returns a bitstring", () => {
+        const fun = syncFunFixture(["_matched"], (_context) =>
+          Type.bitstring([1, 0, 1]),
+        );
+
+        assertBoxedError(
+          () =>
+            replace(
+              Bitstring.fromText("abc"),
+              Bitstring.fromText("b"),
+              fun,
+              Type.list(),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid options"),
+        );
+      });
+
+      it("raises ArgumentError if the function returns an integer that isn't a byte", () => {
+        const fun = syncFunFixture(["_matched"], (_context) =>
+          Type.integer(300),
+        );
+
+        assertBoxedError(
+          () =>
+            replace(
+              Bitstring.fromText("abc"),
+              Bitstring.fromText("b"),
+              fun,
+              Type.list(),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid options"),
+        );
+      });
+
+      it("raises ArgumentError if the function returns an improper list that ends with an atom", () => {
+        const fun = syncFunFixture(["matched"], (context) => {
+          const matched = context.vars.matched;
+          return Type.improperList([matched, Type.atom("foo")]);
+        });
+
+        assertBoxedError(
+          () =>
+            replace(
+              Bitstring.fromText("abc"),
+              Bitstring.fromText("b"),
+              fun,
+              Type.list(),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid options"),
+        );
+      });
+
+      it("raises ArgumentError if the function returns a list with an integer that isn't a byte", () => {
+        const fun = syncFunFixture(["matched"], (context) => {
+          const matched = context.vars.matched;
+          return Type.list([matched, Type.integer(300)]);
+        });
+
+        assertBoxedError(
+          () =>
+            replace(
+              Bitstring.fromText("abc"),
+              Bitstring.fromText("b"),
+              fun,
+              Type.list(),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid options"),
+        );
+      });
+
+      it("returns a new binary when the matched part is the whole subject", () => {
+        const large = Bitstring.fromBytes(new Uint8Array(1000));
+        const part = Erlang_Binary["part/3"](
+          large,
+          Type.integer(0),
+          Type.integer(100),
+        );
+        const fun = syncFunFixture(["_matched"], (_context) => part);
+        const matched = Bitstring.fromText("b");
+
+        const result = replace(matched, matched, fun, Type.list());
+
+        assertBoxedStrictEqual(
+          Erlang_Binary["referenced_byte_size/1"](result),
+          Type.integer(100),
+        );
+      });
+
+      it("calls the function for every match before a bad result raises", () => {
+        let callCount = 0;
+
+        const fun = syncFunFixture(["_matched"], (_context) => {
+          callCount++;
+          return Type.atom("foo");
+        });
+
+        assertBoxedError(
+          () =>
+            replace(
+              Bitstring.fromText("abcb"),
+              Bitstring.fromText("b"),
+              fun,
+              Type.list([Type.atom("global")]),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid options"),
+        );
+
+        assert.equal(callCount, 2);
+      });
+
+      it("raises ArgumentError if the function returns an atom", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
 
@@ -4865,6 +5068,74 @@ describe("Erlang_Binary", () => {
         );
       });
 
+      describe("when nothing matches", () => {
+        const subject = Bitstring.fromText("abc");
+        const pattern = Bitstring.fromText("x");
+        const replacement = Bitstring.fromText("[]");
+
+        const insertReplaced = (value) =>
+          Type.tuple([Type.atom("insert_replaced"), value]);
+
+        const scope = (start, length) =>
+          Type.tuple([
+            Type.atom("scope"),
+            Type.tuple([Type.integer(start), Type.integer(length)]),
+          ]);
+
+        const assertInvalidOptions = (options) => {
+          assertBoxedError(
+            () => replace(subject, pattern, replacement, options),
+            "ArgumentError",
+            buildArgumentErrorMsg(4, "invalid options"),
+          );
+        };
+
+        it("raises ArgumentError when insert_replaced position exceeds replacement length", () => {
+          assertInvalidOptions(Type.list([insertReplaced(Type.integer(5))]));
+        });
+
+        it("raises ArgumentError when the only position in the insert_replaced list exceeds replacement length", () => {
+          assertInvalidOptions(
+            Type.list([insertReplaced(Type.list([Type.integer(5)]))]),
+          );
+        });
+
+        it("raises ArgumentError when one position in the insert_replaced list exceeds replacement length", () => {
+          assertInvalidOptions(
+            Type.list([
+              insertReplaced(Type.list([Type.integer(1), Type.integer(5)])),
+            ]),
+          );
+        });
+
+        it("raises ArgumentError when the last of repeated insert_replaced options exceeds replacement length", () => {
+          assertInvalidOptions(
+            Type.list([
+              insertReplaced(Type.integer(1)),
+              insertReplaced(Type.integer(5)),
+            ]),
+          );
+        });
+
+        it("raises ArgumentError when insert_replaced position exceeds replacement length, with a scope", () => {
+          assertInvalidOptions(
+            Type.list([scope(0, 2), insertReplaced(Type.integer(5))]),
+          );
+        });
+
+        it("raises ArgumentError when insert_replaced position exceeds replacement length, with an empty scope", () => {
+          assertInvalidOptions(
+            Type.list([scope(0, 0), insertReplaced(Type.integer(5))]),
+          );
+        });
+
+        it("raises ArgumentError when insert_replaced position is a huge integer", () => {
+          assertInvalidOptions(
+            Type.list([insertReplaced(Type.integer(10n ** 30n))]),
+          );
+        });
+      });
+
       it("raises ArgumentError when scope start is negative", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("l");
@@ -4925,6 +5196,102 @@ describe("Erlang_Binary", () => {
           "replace",
           Type.list([subject, pattern, replacement, options]),
           "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries the badopt cause for an unknown option with a subject that is not a binary", () => {
+      const subject = Type.atom("abc");
+      const pattern = Type.bitstring("b");
+      const replacement = Type.bitstring("[]");
+      const options = Type.list([Type.atom("bad")]);
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
+          "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries the badopt cause for an unknown option with a subject that is a non-binary bitstring", () => {
+      const subject = Type.bitstring([1, 0, 1]);
+      const pattern = Type.bitstring("b");
+      const replacement = Type.bitstring("[]");
+      const options = Type.list([Type.atom("bad")]);
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
+          "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries the badopt cause for an unknown option after an invalid insert_replaced value", () => {
+      const subject = Type.bitstring("abc");
+      const pattern = Type.bitstring("b");
+      const replacement = Type.bitstring("[]");
+      const options = Type.list([
+        Type.tuple([Type.atom("insert_replaced"), Type.atom("invalid")]),
+        Type.atom("bad"),
+      ]);
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
+          "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries no cause for an insert_replaced position past the replacement when nothing matches", () => {
+      const subject = Type.bitstring("abc");
+      const pattern = Type.bitstring("x");
+      const replacement = Type.bitstring("[]");
+      const options = Type.list([
+        Type.tuple([Type.atom("insert_replaced"), Type.integer(5)]),
+      ]);
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
         ),
       ]);
     });
@@ -4990,6 +5357,105 @@ describe("Erlang_Binary", () => {
       ]);
     });
 
+    it("error frame carries the badopt cause for a replacement function that throws :badopt", () => {
+      const subject = Type.bitstring("abc");
+      const pattern = Type.bitstring("b");
+      const options = Type.list();
+      const replacement = syncFunFixture(["_matched"], (_context) =>
+        Erlang["throw/1"](Type.atom("badopt")),
+      );
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
+          "badopt",
+        ),
+      ]);
+    });
+
+    it("error frame carries no cause for a replacement function that exits with :badopt", () => {
+      const subject = Type.bitstring("abc");
+      const pattern = Type.bitstring("b");
+      const options = Type.list();
+      const replacement = syncFunFixture(["_matched"], (_context) =>
+        Erlang["exit/1"](Type.atom("badopt")),
+      );
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
+        ),
+      ]);
+    });
+
+    it("error frame carries no cause for a replacement function that returns a term that isn't iodata", () => {
+      const subject = Type.bitstring("abc");
+      const pattern = Type.bitstring("b");
+      const options = Type.list();
+      const replacement = syncFunFixture(["_matched"], (_context) =>
+        Type.atom("foo"),
+      );
+
+      let caught;
+
+      try {
+        replace(subject, pattern, replacement, options);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, options]),
+        ),
+      ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - nothing on the server fails this way.
+    it("passes on a JavaScript failure when joining the result", () => {
+      const fun = syncFunFixture(["_matched"], (_context) =>
+        Bitstring.fromText("x"),
+      );
+
+      const failure = new RangeError("Array buffer allocation failed");
+      const stub = sinon.stub(Bitstring, "concat").throws(failure);
+      let caught;
+
+      try {
+        replace(
+          Bitstring.fromText("abc"),
+          Bitstring.fromText("b"),
+          fun,
+          Type.list(),
+        );
+      } catch (e) {
+        caught = e;
+      } finally {
+        stub.restore();
+      }
+
+      assert.strictEqual(caught, failure);
+    });
+
     // Client-only, with no Elixir consistency twin - nothing on the server waits.
     it("raises when the fun waits", () => {
       const fun = waitingFunFixture(["matched"], (_context) =>
@@ -5034,69 +5500,6 @@ describe("Erlang_Binary", () => {
 
   // The server has no async version, so these have no Elixir consistency
   // tests: the sync version's tests cover the behavior the two share.
-  describe("replace@async/3", () => {
-    const replace = Erlang_Binary["replace@async/3"];
-
-    const bracket = (context) =>
-      Bitstring.fromText("[" + Bitstring.toText(context.vars.matched) + "]");
-
-    const subject = Bitstring.fromText("abcabc");
-    const pattern = Bitstring.fromText("b");
-
-    it("replaces with a binary", async () => {
-      const result = await replace(subject, pattern, Bitstring.fromText("X"));
-
-      assertBoxedStrictEqual(result, Bitstring.fromText("aXcabc"));
-    });
-
-    it("waits for a callback that returns a promise", async () => {
-      const calls = [];
-      const replacement = asyncFunFixture(["matched"], bracket, calls);
-      const result = await replace(subject, pattern, replacement);
-
-      assertBoxedStrictEqual(result, Bitstring.fromText("a[b]cabc"));
-
-      assert.deepStrictEqual(
-        calls.map(([event, matched]) => [event, Bitstring.toText(matched)]),
-        callsInOrder(["b"]),
-      );
-    });
-
-    it("raises ArgumentError if the callback raises", async () => {
-      const replacement = asyncFunFixture(["matched"], (_context) =>
-        Interpreter.raiseError("RuntimeError", "boom"),
-      );
-
-      await assertBoxedErrorAsync(
-        () => replace(subject, pattern, replacement),
-        "ArgumentError",
-        "argument error",
-      );
-    });
-
-    it("error frame carries the callback for a raise before any call of it", async () => {
-      const replacement = asyncFunFixture(["matched"], bracket);
-      const caught = await catchAsync(() =>
-        replace(atomAbc, pattern, replacement),
-      );
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        binaryErrorFrame("replace", Type.list([atomAbc, pattern, replacement])),
-      ]);
-    });
-
-    it("error frame carries args and error_info", async () => {
-      const replacement = asyncFunFixture(["matched"], (_context) => atomAbc);
-      const caught = await catchAsync(() =>
-        replace(subject, pattern, replacement),
-      );
-
-      assert.deepStrictEqual(caught.stacktrace, [
-        binaryErrorFrame("replace", Type.list([subject, pattern, replacement])),
-      ]);
-    });
-  });
-
   describe("replace@async/4", () => {
     const replace = Erlang_Binary["replace@async/4"];
 
@@ -5221,7 +5624,149 @@ describe("Erlang_Binary", () => {
       assert.deepStrictEqual(calls, []);
     });
 
-    it("raises ArgumentError if the callback resolves to a non-binary", async () => {
+    it("accepts a list with the matched part and a byte from the callback", async () => {
+      const replacement = asyncFunFixture(["matched"], (context) => {
+        const matched = context.vars.matched;
+        return Type.list([matched, Type.integer(122)]);
+      });
+      const result = await replace(
+        Bitstring.fromText("abc"),
+        pattern,
+        replacement,
+        global,
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([97, 98, 122, 99]));
+    });
+
+    it("accepts nested lists from the callback", async () => {
+      const replacement = asyncFunFixture(["matched"], (context) => {
+        const matched = context.vars.matched;
+        return Type.list([
+          Type.list([Type.integer(122), Type.list([matched])]),
+          Type.integer(122),
+        ]);
+      });
+      const result = await replace(
+        Bitstring.fromText("abc"),
+        pattern,
+        replacement,
+        global,
+      );
+
+      assertBoxedStrictEqual(
+        result,
+        Bitstring.fromBytes([97, 122, 98, 122, 99]),
+      );
+    });
+
+    it("accepts an improper list that ends with a binary from the callback", async () => {
+      const replacement = asyncFunFixture(["matched"], (context) => {
+        const matched = context.vars.matched;
+        return Type.improperList([Type.integer(122), matched]);
+      });
+      const result = await replace(
+        Bitstring.fromText("abc"),
+        pattern,
+        replacement,
+        global,
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([97, 122, 98, 99]));
+    });
+
+    it("accepts an empty list from the callback", async () => {
+      const replacement = asyncFunFixture(["_matched"], (_context) =>
+        Type.list(),
+      );
+      const result = await replace(
+        Bitstring.fromText("abc"),
+        pattern,
+        replacement,
+        global,
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([97, 99]));
+    });
+
+    it("accepts a bare byte from the callback", async () => {
+      const replacement = asyncFunFixture(["_matched"], (_context) =>
+        Type.integer(5),
+      );
+      const result = await replace(
+        Bitstring.fromText("abc"),
+        pattern,
+        replacement,
+        global,
+      );
+
+      assertBoxedStrictEqual(result, Bitstring.fromBytes([97, 5, 99]));
+    });
+
+    it("raises ArgumentError if the callback resolves to a bitstring", async () => {
+      const replacement = asyncFunFixture(["_matched"], (_context) =>
+        Type.bitstring([1, 0, 1]),
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+    });
+
+    it("raises ArgumentError if the callback resolves to an integer that isn't a byte", async () => {
+      const replacement = asyncFunFixture(["_matched"], (_context) =>
+        Type.integer(300),
+      );
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+    });
+
+    it("raises ArgumentError if the callback resolves to an improper list that ends with an atom", async () => {
+      const replacement = asyncFunFixture(["matched"], (context) => {
+        const matched = context.vars.matched;
+        return Type.improperList([matched, Type.atom("foo")]);
+      });
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+    });
+
+    it("raises ArgumentError if the callback resolves to a list with an integer that isn't a byte", async () => {
+      const replacement = asyncFunFixture(["matched"], (context) => {
+        const matched = context.vars.matched;
+        return Type.list([matched, Type.integer(300)]);
+      });
+
+      await assertBoxedErrorAsync(
+        () => replace(subject, pattern, replacement, global),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid options"),
+      );
+    });
+
+    it("calls the callback for every match before a bad result raises", async () => {
+      const calls = [];
+      const replacement = asyncFunFixture(
+        ["matched"],
+        (_context) => atomAbc,
+        calls,
+      );
+
+      await catchAsync(() => replace(subject, pattern, replacement, global));
+
+      assert.deepStrictEqual(callTexts(calls), callsInOrder(["b", "b"]));
+    });
+
+    it("raises ArgumentError if the callback resolves to an atom", async () => {
       const replacement = asyncFunFixture(["matched"], (_context) => atomAbc);
 
       await assertBoxedErrorAsync(
@@ -5290,6 +5835,40 @@ describe("Erlang_Binary", () => {
       );
     });
 
+    it("passes on a JavaScript failure when joining the result", async () => {
+      const calls = [];
+
+      const fun = asyncFunFixture(
+        ["matched"],
+        (_context) => Bitstring.fromText("x"),
+        calls,
+      );
+
+      const failure = new RangeError("Array buffer allocation failed");
+
+      // The first join is of the run that only lists the matches
+      const stub = sinon.stub(Bitstring, "concat").callThrough();
+      stub.onSecondCall().throws(failure);
+
+      let caught;
+
+      try {
+        caught = await catchAsync(() =>
+          replace(
+            Bitstring.fromText("abc"),
+            Bitstring.fromText("b"),
+            fun,
+            Type.list(),
+          ),
+        );
+      } finally {
+        stub.restore();
+      }
+
+      assert.strictEqual(caught, failure);
+      assert.equal(calls.length, 2);
+    });
+
     it("stops calling the callback after the one that raises", async () => {
       const calls = [];
 
@@ -5332,7 +5911,7 @@ describe("Erlang_Binary", () => {
       ]);
     });
 
-    it("error frame carries the callback for a callback that resolves to a non-binary", async () => {
+    it("error frame carries the callback for a callback that resolves to a term that isn't iodata", async () => {
       const replacement = asyncFunFixture(["matched"], (_context) => atomAbc);
 
       const caught = await catchAsync(() =>
@@ -5360,6 +5939,41 @@ describe("Erlang_Binary", () => {
         binaryErrorFrame(
           "replace",
           Type.list([subject, pattern, replacement, global]),
+        ),
+      ]);
+    });
+
+    it("error frame carries the callback and no cause for a callback that exits with :badopt", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) =>
+        Erlang["exit/1"](Type.atom("badopt")),
+      );
+
+      const caught = await catchAsync(() =>
+        replace(subject, pattern, replacement, global),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, global]),
+        ),
+      ]);
+    });
+
+    it("error frame carries the callback and the badopt cause for a callback that throws :badopt", async () => {
+      const replacement = asyncFunFixture(["matched"], (_context) =>
+        Erlang["throw/1"](Type.atom("badopt")),
+      );
+
+      const caught = await catchAsync(() =>
+        replace(subject, pattern, replacement, global),
+      );
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        binaryErrorFrame(
+          "replace",
+          Type.list([subject, pattern, replacement, global]),
+          "badopt",
         ),
       ]);
     });
