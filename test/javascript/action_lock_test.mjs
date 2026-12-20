@@ -399,10 +399,10 @@ describe("ActionLock", () => {
       [Type.atom("b"), two],
     ]);
 
-    const set = Erlang_Sets["from_list/2"](
-      list,
-      Type.keywordList([[Type.atom("version"), two]]),
-    );
+    const set = Type.map([
+      [one, Type.list()],
+      [two, Type.list()],
+    ]);
 
     // A callback whose body waits, as a closure in waiting code does, and answers at once.
     const callback = (paramNames, body) =>
@@ -434,11 +434,6 @@ describe("ActionLock", () => {
         "apply@async/2": () => [first(["a"]), Type.list([one])],
       },
       Erlang_Binary: {
-        "replace@async/3": () => [
-          Bitstring.fromText("abc"),
-          Bitstring.fromText("b"),
-          first(["matched"]),
-        ],
         "replace@async/4": () => [
           Bitstring.fromText("abc"),
           Bitstring.fromText("b"),
@@ -447,16 +442,12 @@ describe("ActionLock", () => {
         ],
       },
       Erlang_Lists: {
-        "all@async/2": () => [truthy(["x"]), list],
-        "any@async/2": () => [truthy(["x"]), list],
         "filter@async/2": () => [truthy(["x"]), list],
         "flatmap@async/2": () => [
           callback(["x"], (context) => Type.list([context.vars.x])),
           list,
         ],
-        "foldl@async/3": () => [last(["x", "acc"]), one, list],
         "foldr@async/3": () => [last(["x", "acc"]), one, list],
-        "foreach@async/2": () => [first(["x"]), list],
         "map@async/2": () => [first(["x"]), list],
         "mapfoldl@async/3": () => [
           callback(["x", "acc"], (context) =>
@@ -468,14 +459,10 @@ describe("ActionLock", () => {
         "sort@async/2": () => [lessOrEqual, list],
       },
       Erlang_Maps: {
-        "fold@async/3": () => [last(["k", "v", "acc"]), one, map],
-        "intersect_with@async/3": () => [last(["k", "v1", "v2"]), map, map],
         "map@async/2": () => [last(["k", "v"]), map],
-        "merge_with@async/3": () => [last(["k", "v1", "v2"]), map, map],
       },
       Erlang_Sets: {
         "filter@async/2": () => [truthy(["x"]), set],
-        "fold@async/3": () => [last(["x", "acc"]), one, set],
       },
     };
 
@@ -495,7 +482,13 @@ describe("ActionLock", () => {
     });
 
     const helpers = {
+      asyncApply: () => [
+        Type.alias("Aaa.Bbb"),
+        Type.atom("my_fun"),
+        Type.list([one]),
+      ],
       asyncCallAnonymousFunction: () => [first(["x"]), [one]],
+      asyncCallFunLast: () => [first(["x"]), [one]],
       asyncCallNamedFunction: () => [
         Type.alias("Aaa.Bbb"),
         Type.atom("my_fun"),
@@ -636,9 +629,7 @@ describe("ActionLock", () => {
       assert.deepStrictEqual(asyncPorts.sort(), listed.sort());
     });
 
-    // Its decompression reads a stream, which settles over macrotasks: an action that calls it
-    // through code the compiler can't follow, like apply/3, holds the lock until it is done.
-    it("lists every port that is itself an async function", () => {
+    it("has no port that is itself an async function", () => {
       const asyncFunctionPorts = portModuleNames().flatMap((moduleName) =>
         Object.entries(globalThis[moduleName])
           .filter(
@@ -649,7 +640,7 @@ describe("ActionLock", () => {
           .map(([key, _value]) => `${moduleName}.${key}`),
       );
 
-      assert.deepStrictEqual(asyncFunctionPorts, ["Erlang.binary_to_term/1"]);
+      assert.deepStrictEqual(asyncFunctionPorts, []);
     });
 
     for (const [name, args] of Object.entries(helpers)) {

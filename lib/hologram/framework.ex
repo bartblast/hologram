@@ -986,7 +986,7 @@ defmodule Hologram.Framework do
       # Not in the tasks above: the edges are added with a cast, and the messages of different
       # processes have no guaranteed order, so the next round could read the graph without them.
       Enum.each(newly_built_modules, fn {module, %{info: info}} ->
-        CallGraph.build_erlang_module(call_graph, module, info)
+        CallGraph.build_beam_module(call_graph, module, info, nil)
       end)
 
       grow_erlang_modules(

@@ -1238,6 +1238,15 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses VERSION condition with the biggest allowed numbers", () => {
+        assert.deepEqual(RegexParser.parse("(?(VERSION>=1000.1000)a)"), {
+          type: "conditional",
+          condition: {kind: "version", gte: true, major: 1000, minor: 1000},
+          yes: lit("a"),
+          no: null,
+        });
+      });
+
       it("parses VERSION condition without minor version", () => {
         assert.deepEqual(RegexParser.parse("(?(VERSION>=10)a)"), {
           type: "conditional",
@@ -1320,6 +1329,30 @@ describe("RegexParser", () => {
           "(?(VERSION>10)a)",
           "syntax error or number too big in (?(VERSION condition",
           11,
+        );
+      });
+
+      it("raises on VERSION condition with too big major version", () => {
+        assertRegexParseError(
+          "(?(VERSION>=1001)a)",
+          "syntax error or number too big in (?(VERSION condition",
+          16,
+        );
+      });
+
+      it("raises on VERSION condition with too big minor version", () => {
+        assertRegexParseError(
+          "(?(VERSION>=10.1001)a)",
+          "syntax error or number too big in (?(VERSION condition",
+          19,
+        );
+      });
+
+      it("raises after the last digit of a too big VERSION condition number", () => {
+        assertRegexParseError(
+          "(?(VERSION>=10.99999)a)",
+          "syntax error or number too big in (?(VERSION condition",
+          20,
         );
       });
 

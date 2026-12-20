@@ -53,6 +53,16 @@ defmodule Mix.Tasks.Compile.Hologram do
   `mix holo.db.migrate`. A warning, not a failure: the build doesn't stop on a data model change
   in progress. Live reload compiles through here, so the dev server prints it too.
 
+  ## Unicode
+
+  The first run in a VM, when it compiles, prints a warning if Erlang/OTP or Elixir has a newer
+  Unicode version than the one this version of Hologram knows for it (see
+  `Hologram.Compiler.UnicodeDifferences`). A run with nothing to compile prints none, and neither do
+  the compiles after it in the same VM.
+
+    * `:unicode_versions` - called with no arguments, returns the Unicode versions to check. Defaults
+      to the ones of the running VM.
+
   ## Build dir
 
   A compile leaves ten files in the build dir, so that the first compile in the next VM (the next
@@ -121,6 +131,7 @@ defmodule Mix.Tasks.Compile.Hologram do
   alias Hologram.Compiler.DataModelInputs
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.Tracer
+  alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
@@ -278,7 +289,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       legacy_bundles_dir: Path.join(Reflection.otp_app_static_dir(), "hologram"),
       next_batch: fn remaining_pages, _links -> MapSet.to_list(remaining_pages) end,
       static_dir: Reflection.bundles_dir(),
-      tmp_dir: Path.join(build_dir, "tmp")
+      tmp_dir: Path.join(build_dir, "tmp"),
+      unicode_versions: &UnicodeDifferences.server_versions/0
     ]
   end
 
@@ -290,6 +302,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     try do
       Logger.info("Hologram: compiler started")
+
+      maybe_warn_outdated_unicode(opts)
 
       build_dir = opts[:build_dir]
 
@@ -408,8 +422,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       Tracer.forget(compiled_records)
 
       # Everything a bundle depends on besides its modules. Kept bundles built with other inputs
-      # (another Hologram build, another esbuild, client stack traces toggled) are forgotten before
-      # anything reads them, so every page and the runtime are built again (see
+      # (another Hologram build, another esbuild, another PCRE2, client stack traces toggled) are
+      # forgotten before anything reads them, so every page and the runtime are built again (see
       # Hologram.Compiler.Cache.forget_bundles/0).
       bundle_inputs = Compiler.build_bundle_inputs(new_module_info_plt, opts)
       cache = keep_bundle_inputs(cache, bundle_inputs)
@@ -470,12 +484,13 @@ defmodule Mix.Tasks.Compile.Hologram do
       # module infos hold no Erlang module, so the diff of the beams has none of these.
       changed_erlang_modules = Compiler.list_changed_erlang_modules(call_graph)
 
-      # The graph holds the modules the pages, the runtime and the broadcast callers reach, no more
-      # (see Hologram.Compiler.build_reach!/3), so only the modules of the diff it holds or must
-      # come to hold are patched. On a build into an empty build dir those are the pages and the
-      # broadcast callers, from which the walk grows the graph. Narrowed before the walk below,
-      # which takes its added modules, and before the patch, since it reads the vertices that code
-      # calling an added module already has.
+      # The graph holds the modules the pages, the runtime and the broadcast callers reach and the
+      # struct types, no more (see Hologram.Compiler.build_reach!/3 and
+      # CallGraph.build_chunk_reach/4), so only the modules of the diff it holds or must come to
+      # hold are patched. On a build into an empty build dir those are the pages and the broadcast
+      # callers, from which the walk grows the graph, and the struct types. Narrowed before the walk
+      # below, which takes its added modules, and before the patch, since it reads the vertices that
+      # code calling an added module already has.
       graph_diff = CallGraph.narrow_diff(call_graph, ir_diff)
 
       # Before the patch, while the removed and edited modules still have their vertices and their
@@ -519,14 +534,15 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       call_graph
       |> CallGraph.patch(ir_plt, graph_diff)
-      |> Compiler.patch_erlang_modules!(changed_erlang_modules)
+      |> Compiler.patch_erlang_modules!(ir_plt, changed_erlang_modules)
       |> CallGraph.add_non_discoverable_edges()
 
       # A changed Erlang module counts as edited whatever happened to its BEAM file, since its callers
-      # still call it. Only here: the steps above read IR, which an Erlang module has none of.
+      # still call it. Only here: the steps above read IR, which an Erlang module has none of. A
+      # BEAM-built Elixir module can be in both lists.
       walk_diff = %{
         graph_diff
-        | edited_modules: graph_diff.edited_modules ++ changed_erlang_modules
+        | edited_modules: Enum.uniq(graph_diff.edited_modules ++ changed_erlang_modules)
       }
 
       # Nothing patched and nothing walked: the graph is the one the last finished compile ended with,
@@ -539,15 +555,16 @@ defmodule Mix.Tasks.Compile.Hologram do
       built_modules =
         if graph_unchanged?, do: [], else: Compiler.build_reach!(call_graph, ir_plt, walk_diff)
 
-      # What the chunks hold is derived from the graph alone, so a compile that left the graph as it
-      # was keeps it. With no chunk state kept (after a change of the bundle inputs, or after a
-      # compile that failed while bundling) it is derived again.
+      # What the chunks hold is derived from the graph alone, since the graph holds every struct
+      # type, which the narrowed diff keeps when one is added or edited, so a compile that left the
+      # graph as it was keeps it. With no chunk state kept (after a change of the bundle inputs, or
+      # after a compile that failed while bundling) it is derived again.
       chunk_analysis_kept? = graph_unchanged? and cache.chunks != nil
 
       # Grows it further by what the chunks hold and no page reaches: the struct functions and
-      # exception message functions of the struct types no page's code names, their
-      # implementations, and what only those call. Before the async MFAs and the app versions are
-      # taken, which read the whole graph.
+      # exception message functions of the struct types no page's code names, which the graph holds
+      # from the first compile on, their implementations, and what only those call. Before the async
+      # MFAs and the app versions are taken, which read the whole graph.
       chunk_reach =
         build_chunk_reach(
           call_graph,
@@ -2717,10 +2734,15 @@ defmodule Mix.Tasks.Compile.Hologram do
   # Hologram.Compiler.optional_runtime_subsystems/0), one predicate per subsystem: the data layer
   # when the application declares an entity type, the same fact that gates the database children,
   # the sync handshake and the sync constants statement, and decides whether the build serves a
-  # data model bundle (see Hologram.Compiler.data_model_bundle/3).
-  defp runtime_subsystems([]), do: []
+  # data model bundle (see Hologram.Compiler.data_model_bundle/3), and the scheduler when pausable
+  # execution is on (see Hologram.pausable_execution?/0), a setting the bundle inputs carry, so
+  # that flipping it rebuilds every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  defp runtime_subsystems(entity_types) do
+    data_layer = if entity_types == [], do: [], else: [:data_layer]
+    scheduler = if Hologram.pausable_execution?(), do: [:scheduler], else: []
 
-  defp runtime_subsystems(_entity_types), do: [:data_layer]
+    data_layer ++ scheduler
+  end
 
   defp compiler_enabled? do
     # credo:disable-for-next-line Credo.Check.Warning.MixEnv
@@ -2731,6 +2753,17 @@ defmodule Mix.Tasks.Compile.Hologram do
     Migrator.covered?(migrations, model)
   rescue
     _exception -> false
+  end
+
+  # Only on the VM's first run: live reload would repeat it on each save.
+  defp maybe_warn_outdated_unicode(opts) do
+    if opts[:first_compile?] do
+      warning = UnicodeDifferences.outdated_warning(opts[:unicode_versions].())
+
+      if warning, do: Mix.shell().info([:yellow, warning, :reset])
+    end
+
+    :ok
   end
 
   # Dev only: the test database follows the data model, and a production boot refuses a data model

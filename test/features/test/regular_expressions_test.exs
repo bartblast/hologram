@@ -37,6 +37,13 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> assert_text(css("#result"), inspect(%{"number" => "42"}))
   end
 
+  feature "pcre2 version", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='pcre2 version']"))
+    |> assert_text(css("#result"), inspect({:re.version(), ["a"]}))
+  end
+
   feature "regex match?", %{session: session} do
     session
     |> visit(RegularExpressionsPage)

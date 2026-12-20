@@ -423,6 +423,32 @@ defmodule HologramTest do
     end
   end
 
+  describe "pausable_execution?/0" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+
+      :ok
+    end
+
+    test "defaults to false when the config key is not set" do
+      Application.delete_env(:hologram, :pausable_execution)
+
+      refute pausable_execution?()
+    end
+
+    test "is true when the config key is set to true" do
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      assert pausable_execution?()
+    end
+
+    test "is false when the config key is set to false" do
+      Application.put_env(:hologram, :pausable_execution, false)
+
+      refute pausable_execution?()
+    end
+  end
+
   describe "secret_key_base/0" do
     setup do
       original = System.get_env("SECRET_KEY_BASE")

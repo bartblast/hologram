@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "./bitstring.mjs";
+import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
 import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import KeyOrder from "./persistent_map/key_order.mjs";
 import NodeTable from "./erts/node_table.mjs";
@@ -83,7 +84,12 @@ export default class ErlangTermPrinter {
 
   // io_lib_pretty's print/10 from column 1.
   static print(term) {
-    const node = ErlangTermPrinter.#measure(term);
+    const node = DeepWalk.fold(
+      term,
+      ErlangTermPrinter._measureStep,
+      ErlangTermPrinter.#measuredChildrenOf,
+    );
+
     const column = 1;
 
     const layout = {
@@ -98,16 +104,47 @@ export default class ErlangTermPrinter {
 
     layout.tagIndent = ErlangTermPrinter.#findTagIndent(node, column, layout);
 
-    const output = ErlangTermPrinter.#pp(
-      node,
-      column,
-      layout,
-      " ".repeat(column - 1),
-      0,
-      0,
-    );
+    const output = ErlangTermPrinter.#layOut(node, column, layout);
 
     return ErlangTermPrinter.#decodeBytes(output);
+  }
+
+  // io_lib_pretty's print_length/7 with no depth or chars limit: the term as a tree of nodes, each
+  // with the length it takes on one line. The tree is as deep as the term, so the code that reads it
+  // can't recurse over it, except over a node known to fit on one line.
+  //
+  // It isn't a # method, as the es2021 bundle turns a call to a private static method into a checked
+  // one, and this one runs for every nested term.
+  static _measureStep(term, depth, results) {
+    switch (Type.typeOf(term)) {
+      case "bitstring":
+        return ErlangTermPrinter.#measureBitstring(term);
+
+      case "list":
+        if (depth === MAX_DEPTH && !Type.isEmptyList(term)) {
+          return DeepWalk.cut(term, results);
+        }
+
+        return ErlangTermPrinter.#measureList(term, depth, results);
+
+      case "map":
+        if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
+
+        return ErlangTermPrinter.#measureMap(term, depth, results);
+
+      case "native_record":
+        if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
+
+        return ErlangTermPrinter.#measureNativeRecord(term, depth, results);
+
+      case "tuple":
+        if (depth === MAX_DEPTH) return DeepWalk.cut(term, results);
+
+        return ErlangTermPrinter.#measureTuple(term, depth, results);
+
+      default:
+        return ErlangTermPrinter.#leaf(ErlangTermPrinter.#writeAtomic(term));
+    }
   }
 
   static #binaryNode(parts) {
@@ -118,7 +155,11 @@ export default class ErlangTermPrinter {
 
   // io_lib_pretty's cind/7, which checks that the tag indent in the layout keeps every line in reach:
   // it throws #NO_GOOD when the indent would go past half the line with no room for the whole term.
-  static #checkIndent(node, column, layout, lastDepth, width) {
+  //
+  // A check inside another one only ever throws, so it goes on the pending list as its arguments, for
+  // #findTagIndent() to run it later, and doesn't use up the JS stack. The order of the checks doesn't
+  // matter.
+  static #checkIndent({node, column, lastDepth, width}, layout, pending) {
     if (ErlangTermPrinter.#fits(node, column, layout, lastDepth, width)) {
       return;
     }
@@ -134,6 +175,7 @@ export default class ErlangTermPrinter {
           lastDepth,
           width + 1,
           false,
+          pending,
         );
 
       case "map":
@@ -146,6 +188,7 @@ export default class ErlangTermPrinter {
           lastDepth,
           width + 2,
           false,
+          pending,
         );
 
       case "record":
@@ -155,6 +198,7 @@ export default class ErlangTermPrinter {
           layout,
           lastDepth,
           width + node.nameLength + 1,
+          pending,
         );
 
       case "tuple":
@@ -165,6 +209,7 @@ export default class ErlangTermPrinter {
             layout,
             lastDepth,
             width + 1,
+            pending,
           );
         }
 
@@ -177,12 +222,13 @@ export default class ErlangTermPrinter {
           lastDepth,
           width + 1,
           false,
+          pending,
         );
     }
   }
 
   // io_lib_pretty's cind_element/7, cind_pair/7 and cind_field/7.
-  static #checkItemIndent(node, column, layout, lastDepth, width) {
+  static #checkItemIndent(node, column, layout, lastDepth, width, pending) {
     if (ErlangTermPrinter.#fits(node, column, layout, lastDepth, width)) {
       return ErlangTermPrinter.#isAtomicItem(node)
         ? node.length
@@ -190,21 +236,14 @@ export default class ErlangTermPrinter {
     }
 
     if (node.kind === "pair") {
-      ErlangTermPrinter.#checkIndent(
-        node.keyNode,
-        column,
-        layout,
-        lastDepth,
-        width,
-      );
+      pending.push({node: node.keyNode, column, lastDepth, width});
 
-      ErlangTermPrinter.#checkIndent(
-        node.valueNode,
-        column + ErlangTermPrinter.#mapValueIndent(layout.tagIndent),
-        layout,
+      pending.push({
+        node: node.valueNode,
+        column: column + ErlangTermPrinter.#mapValueIndent(layout.tagIndent),
         lastDepth,
-        0,
-      );
+        width: 0,
+      });
     } else if (node.kind === "field") {
       const [valueColumn, valueWidth] = ErlangTermPrinter.#checkRecordColumn(
         node.nameLength,
@@ -213,15 +252,14 @@ export default class ErlangTermPrinter {
         width + node.nameLength,
       );
 
-      ErlangTermPrinter.#checkIndent(
-        node.valueNode,
-        valueColumn,
-        layout,
+      pending.push({
+        node: node.valueNode,
+        column: valueColumn,
         lastDepth,
-        valueWidth,
-      );
+        width: valueWidth,
+      });
     } else {
-      ErlangTermPrinter.#checkIndent(node, column, layout, lastDepth, width);
+      pending.push({node, column, lastDepth, width});
     }
 
     return layout.lineLength;
@@ -238,6 +276,7 @@ export default class ErlangTermPrinter {
     lastDepth,
     width,
     isRecord,
+    pending,
   ) {
     const itemWidth = ErlangTermPrinter.#checkItemIndent(
       items[index],
@@ -245,6 +284,7 @@ export default class ErlangTermPrinter {
       layout,
       ErlangTermPrinter.#lastDepth(items, index, lastDepth),
       width,
+      pending,
     );
 
     ErlangTermPrinter.#checkTailIndent(
@@ -257,6 +297,7 @@ export default class ErlangTermPrinter {
       lastDepth,
       width + itemWidth,
       isRecord,
+      pending,
     );
   }
 
@@ -277,7 +318,7 @@ export default class ErlangTermPrinter {
   }
 
   // io_lib_pretty's cind_record/8.
-  static #checkRecordIndent(node, column, layout, lastDepth, width) {
+  static #checkRecordIndent(node, column, layout, lastDepth, width, pending) {
     if (node.items.length === 0) {
       return;
     }
@@ -298,11 +339,12 @@ export default class ErlangTermPrinter {
       lastDepth,
       fieldsWidth,
       true,
+      pending,
     );
   }
 
   // io_lib_pretty's cind_tag_tuple/7.
-  static #checkTagTupleIndent(node, column, layout, lastDepth, width) {
+  static #checkTagTupleIndent(node, column, layout, lastDepth, width, pending) {
     const {lineLength, maxChars, tagIndent} = layout;
     const tag = node.items[0];
     const tagColumnIndent = tag.length + 2;
@@ -325,6 +367,7 @@ export default class ErlangTermPrinter {
           lastDepth,
           width + tag.length,
           false,
+          pending,
         );
       }
     } else if (
@@ -340,6 +383,7 @@ export default class ErlangTermPrinter {
         lastDepth,
         width + tag.length + 1,
         false,
+        pending,
       );
     }
 
@@ -358,6 +402,7 @@ export default class ErlangTermPrinter {
     lastDepth,
     width,
     isRecord,
+    pending,
   ) {
     for (let i = index; i < items.length; i++) {
       const item = items[i];
@@ -381,6 +426,7 @@ export default class ErlangTermPrinter {
           layout,
           itemLastDepth,
           0,
+          pending,
         );
 
         column = (isRecord ? column : startColumn) + itemWidth;
@@ -392,18 +438,21 @@ export default class ErlangTermPrinter {
       tail !== null &&
       !ErlangTermPrinter.#fitsAsListTail(tail, column, layout, lastDepth, width)
     ) {
-      ErlangTermPrinter.#checkIndent(tail, column, layout, lastDepth + 1, 0);
+      pending.push({node: tail, column, lastDepth: lastDepth + 1, width: 0});
     }
   }
 
   // Decodes a latin1 string of bytes as UTF-8, taking each byte that doesn't start a valid UTF-8
-  // sequence as the code point of the same number.
+  // sequence as the code point of the same number. The ASCII text between the other bytes is copied
+  // in whole runs, as the text of a deep term can have millions of chars.
   static #decodeBytes(bytes) {
-    // eslint-disable-next-line no-control-regex
-    if (/^[\x00-\x7f]*$/.test(bytes)) {
-      return bytes;
-    }
+    return bytes.replace(
+      /[\x80-\xff]+/g,
+      ErlangTermPrinter.#decodeNonAsciiBytes,
+    );
+  }
 
+  static #decodeNonAsciiBytes(bytes) {
     // Each sequence is decoded on its own, so without ignoreBOM a U+FEFF anywhere would count as a
     // leading byte order mark and be dropped.
     ErlangTermPrinter.#utf8Decoder ??= new TextDecoder("utf-8", {
@@ -472,14 +521,13 @@ export default class ErlangTermPrinter {
   // line in reach, or 1.
   static #findTagIndent(node, column, layout) {
     for (const tagIndent of [-1, 4]) {
+      const indentLayout = {...layout, tagIndent};
+      const pending = [{node, column, lastDepth: 0, width: 0}];
+
       try {
-        ErlangTermPrinter.#checkIndent(
-          node,
-          column,
-          {...layout, tagIndent},
-          0,
-          0,
-        );
+        while (pending.length > 0) {
+          ErlangTermPrinter.#checkIndent(pending.pop(), indentLayout, pending);
+        }
 
         return tagIndent;
       } catch (error) {
@@ -579,6 +627,32 @@ export default class ErlangTermPrinter {
     return index + 1 < items.length ? 0 : lastDepth + 1;
   }
 
+  // Writes the node over as many lines as it needs. #pp() gives the text in pieces, and the ones that
+  // aren't text yet are the arguments of another #pp() call, which runs here and not inside the first
+  // one, so a deep node doesn't use up the JS stack.
+  static #layOut(node, column, layout) {
+    const indent = " ".repeat(column - 1);
+    const stack = [{node, column, indent, lastDepth: 0, width: 0}];
+    const texts = [];
+
+    while (stack.length > 0) {
+      const piece = stack.pop();
+
+      if (typeof piece === "string") {
+        texts.push(piece);
+        continue;
+      }
+
+      const pieces = ErlangTermPrinter.#pp(piece, layout);
+
+      for (let i = pieces.length - 1; i >= 0; i--) {
+        stack.push(pieces[i]);
+      }
+    }
+
+    return texts.join("");
+  }
+
   static #leaf(text) {
     return {kind: "leaf", chars: text, length: text.length};
   }
@@ -593,30 +667,6 @@ export default class ErlangTermPrinter {
   // io_lib_pretty's map_value_indent/1.
   static #mapValueIndent(tagIndent) {
     return tagIndent > 0 ? tagIndent : 4;
-  }
-
-  // io_lib_pretty's print_length/7 with no depth or chars limit: the term as a tree of nodes, each
-  // with the length it takes on one line.
-  static #measure(term) {
-    switch (Type.typeOf(term)) {
-      case "bitstring":
-        return ErlangTermPrinter.#measureBitstring(term);
-
-      case "list":
-        return ErlangTermPrinter.#measureList(term);
-
-      case "map":
-        return ErlangTermPrinter.#measureMap(term);
-
-      case "native_record":
-        return ErlangTermPrinter.#measureNativeRecord(term);
-
-      case "tuple":
-        return ErlangTermPrinter.#measureTuple(term);
-
-      default:
-        return ErlangTermPrinter.#leaf(ErlangTermPrinter.#writeAtomic(term));
-    }
   }
 
   static #measureBitstring(bitstring) {
@@ -647,7 +697,15 @@ export default class ErlangTermPrinter {
     ]);
   }
 
-  static #measureList(list) {
+  // Returns the terms _measureStep() goes into from the given term, or null for a term that can't hold
+  // any. A fun counts as one, as it prints without its env.
+  static #measuredChildrenOf(term) {
+    return Type.typeOf(term) === "anonymous_function"
+      ? null
+      : DeepWalk.childrenOf(term);
+  }
+
+  static #measureList(list, depth, results) {
     if (Type.isEmptyList(list)) {
       return ErlangTermPrinter.#leaf("[]");
     }
@@ -659,7 +717,9 @@ export default class ErlangTermPrinter {
     }
 
     // An improper list's items are its heads followed by its tail.
-    const items = Type.listToArray(list).map(ErlangTermPrinter.#measure);
+    const items = Type.listToArray(list).map((item) =>
+      ErlangTermPrinter._measureStep(item, depth + 1, results),
+    );
     const tail = Type.isProperList(list) ? null : items.pop();
 
     return {
@@ -672,12 +732,16 @@ export default class ErlangTermPrinter {
     };
   }
 
-  static #measureMap(map) {
+  static #measureMap(map, depth, results) {
     const items = Type.mapEntries(map)
       .toSorted(([key1], [key2]) => KeyOrder.compare(key1, key2))
       .map(([key, value]) => {
-        const keyNode = ErlangTermPrinter.#measure(key);
-        const valueNode = ErlangTermPrinter.#measure(value);
+        const keyNode = ErlangTermPrinter._measureStep(key, depth + 1, results);
+        const valueNode = ErlangTermPrinter._measureStep(
+          value,
+          depth + 1,
+          results,
+        );
 
         return {
           kind: "pair",
@@ -698,7 +762,7 @@ export default class ErlangTermPrinter {
     };
   }
 
-  static #measureNativeRecord(record) {
+  static #measureNativeRecord(record, depth, results) {
     const name =
       "#" +
       ErlangTermPrinter.#writeAtomic(Type.nativeRecordModule(record)) +
@@ -710,7 +774,11 @@ export default class ErlangTermPrinter {
     const items = Type.nativeRecordFieldNames(record).map(
       (fieldName, index) => {
         const fieldNameText = ErlangTermPrinter.#writeAtomic(fieldName);
-        const valueNode = ErlangTermPrinter.#measure(values[index]);
+        const valueNode = ErlangTermPrinter._measureStep(
+          values[index],
+          depth + 1,
+          results,
+        );
         // The name's length counts the " = " after it.
         const nameLength = fieldNameText.length + 3;
 
@@ -733,14 +801,16 @@ export default class ErlangTermPrinter {
     };
   }
 
-  static #measureTuple(tuple) {
+  static #measureTuple(tuple, depth, results) {
     const terms = Type.tupleToArray(tuple);
 
     if (terms.length === 0) {
       return ErlangTermPrinter.#leaf("{}");
     }
 
-    const items = terms.map(ErlangTermPrinter.#measure);
+    const items = terms.map((item) =>
+      ErlangTermPrinter._measureStep(item, depth + 1, results),
+    );
 
     return {
       kind: "tuple",
@@ -751,27 +821,30 @@ export default class ErlangTermPrinter {
   }
 
   // io_lib_pretty's pp/8: lays the node out from the given column, with indent being the spaces that
-  // start each line it breaks onto and width the chars already on the line within maxChars.
-  static #pp(node, column, layout, indent, lastDepth, width) {
+  // start each line it breaks onto and width the chars already on the line within maxChars. Returns
+  // the pieces of the text in order, see #layOut().
+  static #pp({node, column, indent, lastDepth, width}, layout) {
     if (ErlangTermPrinter.#fits(node, column, layout, lastDepth, width)) {
-      return ErlangTermPrinter.#writeNode(node);
+      return [ErlangTermPrinter.#writeNode(node)];
     }
 
     switch (node.kind) {
       case "binary":
-        return ErlangTermPrinter.#ppBinary(
-          node,
-          column + 2,
-          layout,
-          indent + "  ",
-          lastDepth,
-          width,
-        );
+        return [
+          ErlangTermPrinter.#ppBinary(
+            node,
+            column + 2,
+            layout,
+            indent + "  ",
+            lastDepth,
+            width,
+          ),
+        ];
 
       case "list":
-        return (
-          "[" +
-          ErlangTermPrinter.#ppItems(
+        return [
+          "[",
+          ...ErlangTermPrinter.#ppItems(
             node.items,
             0,
             node.tail,
@@ -780,43 +853,42 @@ export default class ErlangTermPrinter {
             indent + " ",
             lastDepth,
             width + 1,
-          ) +
-          "]"
-        );
+          ),
+          "]",
+        ];
 
       case "map":
-        return (
-          "#{" +
-          ErlangTermPrinter.#ppMap(
+        return [
+          "#{",
+          ...ErlangTermPrinter.#ppMap(
             node.items,
             column + 2,
             layout,
             indent + "  ",
             lastDepth,
             width + 1,
-          ) +
-          "}"
-        );
+          ),
+          "}",
+        ];
 
       case "record":
-        return (
-          node.name +
-          "{" +
-          ErlangTermPrinter.#ppRecord(
+        return [
+          node.name + "{",
+          ...ErlangTermPrinter.#ppRecord(
             node,
             column,
             layout,
             indent,
             lastDepth,
             width + node.nameLength + 1,
-          ) +
-          "}"
-        );
+          ),
+          "}",
+        ];
 
       case "tuple":
-        return (
-          "{" +
-          (node.isTagged
+        return [
+          "{",
+          ...(node.isTagged
             ? ErlangTermPrinter.#ppTagTuple(
                 node,
                 column,
@@ -834,12 +906,12 @@ export default class ErlangTermPrinter {
                 indent + " ",
                 lastDepth,
                 width + 1,
-              )) +
-          "}"
-        );
+              )),
+          "}",
+        ];
 
       default:
-        return node.chars;
+        return [node.chars];
     }
   }
 
@@ -876,12 +948,13 @@ export default class ErlangTermPrinter {
     return result + lastPart + ">>";
   }
 
-  // io_lib_pretty's pp_element/8, pp_pair/8 and pp_field/8: returns the item's text and the width it
-  // takes on its line, which is the line length when the next item has to go on a new line.
+  // io_lib_pretty's pp_element/8, pp_pair/8 and pp_field/8: returns the pieces of the item's text and
+  // the width it takes on its line, which is the line length when the next item has to go on a new
+  // line.
   static #ppItem(node, column, layout, indent, lastDepth, width) {
     if (ErlangTermPrinter.#fits(node, column, layout, lastDepth, width)) {
       return [
-        ErlangTermPrinter.#writeNode(node),
+        [ErlangTermPrinter.#writeNode(node)],
         ErlangTermPrinter.#isAtomicItem(node) ? node.length : layout.lineLength,
       ];
     }
@@ -890,27 +963,20 @@ export default class ErlangTermPrinter {
       const valueIndent = ErlangTermPrinter.#mapValueIndent(layout.tagIndent);
       const indent2 = indent + " ".repeat(valueIndent);
 
-      const text =
-        ErlangTermPrinter.#pp(
-          node.keyNode,
-          column,
-          layout,
-          indent,
+      const pieces = [
+        {node: node.keyNode, column, indent, lastDepth, width},
+        " =>\n",
+        indent2,
+        {
+          node: node.valueNode,
+          column: column + valueIndent,
+          indent: indent2,
           lastDepth,
-          width,
-        ) +
-        " =>\n" +
-        indent2 +
-        ErlangTermPrinter.#pp(
-          node.valueNode,
-          column + valueIndent,
-          layout,
-          indent2,
-          lastDepth,
-          0,
-        );
+          width: 0,
+        },
+      ];
 
-      return [text, layout.lineLength];
+      return [pieces, layout.lineLength];
     }
 
     if (node.kind === "field") {
@@ -923,26 +989,22 @@ export default class ErlangTermPrinter {
           width + node.nameLength,
         );
 
-      const text =
-        node.name +
-        (separator === "" ? " = " : " =") +
-        separator +
-        ErlangTermPrinter.#pp(
-          node.valueNode,
-          valueColumn,
-          layout,
-          valueIndent,
+      const pieces = [
+        node.name + (separator === "" ? " = " : " ="),
+        separator,
+        {
+          node: node.valueNode,
+          column: valueColumn,
+          indent: valueIndent,
           lastDepth,
-          valueWidth,
-        );
+          width: valueWidth,
+        },
+      ];
 
-      return [text, layout.lineLength];
+      return [pieces, layout.lineLength];
     }
 
-    return [
-      ErlangTermPrinter.#pp(node, column, layout, indent, lastDepth, width),
-      layout.lineLength,
-    ];
+    return [[{node, column, indent, lastDepth, width}], layout.lineLength];
   }
 
   // io_lib_pretty's pp_list/9, and the first item of pp_record/9: items[index] goes first on its
@@ -957,7 +1019,7 @@ export default class ErlangTermPrinter {
     lastDepth,
     width,
   ) {
-    const [text, itemWidth] = ErlangTermPrinter.#ppItem(
+    const [pieces, itemWidth] = ErlangTermPrinter.#ppItem(
       items[index],
       column,
       layout,
@@ -966,9 +1028,9 @@ export default class ErlangTermPrinter {
       width,
     );
 
-    return (
-      text +
-      ErlangTermPrinter.#ppTail(
+    return [
+      ...pieces,
+      ...ErlangTermPrinter.#ppTail(
         items,
         index + 1,
         tail,
@@ -978,13 +1040,13 @@ export default class ErlangTermPrinter {
         indent,
         lastDepth,
         width + itemWidth,
-      )
-    );
+      ),
+    ];
   }
 
   // io_lib_pretty's pp_map/8, which unlike pp_list/9 goes on with the width of the first pair alone.
   static #ppMap(items, column, layout, indent, lastDepth, width) {
-    const [text, itemWidth] = ErlangTermPrinter.#ppItem(
+    const [pieces, itemWidth] = ErlangTermPrinter.#ppItem(
       items[0],
       column,
       layout,
@@ -993,9 +1055,9 @@ export default class ErlangTermPrinter {
       width,
     );
 
-    return (
-      text +
-      ErlangTermPrinter.#ppTail(
+    return [
+      ...pieces,
+      ...ErlangTermPrinter.#ppTail(
         items,
         1,
         null,
@@ -1005,14 +1067,14 @@ export default class ErlangTermPrinter {
         indent,
         lastDepth,
         itemWidth,
-      )
-    );
+      ),
+    ];
   }
 
   // io_lib_pretty's pp_record/9.
   static #ppRecord(node, column, layout, indent, lastDepth, width) {
     if (node.items.length === 0) {
-      return "";
+      return [];
     }
 
     const [fieldsColumn, fieldsIndent, separator, fieldsWidth] =
@@ -1024,9 +1086,9 @@ export default class ErlangTermPrinter {
         width,
       );
 
-    return (
-      separator +
-      ErlangTermPrinter.#ppItems(
+    return [
+      separator,
+      ...ErlangTermPrinter.#ppItems(
         node.items,
         0,
         null,
@@ -1035,8 +1097,8 @@ export default class ErlangTermPrinter {
         fieldsIndent,
         lastDepth,
         fieldsWidth,
-      )
-    );
+      ),
+    ];
   }
 
   // io_lib_pretty's pp_tag_tuple/8: a tuple tagged with an atom keeps its second item on the tag's
@@ -1048,9 +1110,9 @@ export default class ErlangTermPrinter {
     const tagColumn = column + tagColumnIndent;
 
     if (tagIndent > 0 && tagColumnIndent > tagIndent) {
-      return (
-        tag.chars +
-        ErlangTermPrinter.#ppTail(
+      return [
+        tag.chars,
+        ...ErlangTermPrinter.#ppTail(
           node.items,
           1,
           null,
@@ -1060,14 +1122,13 @@ export default class ErlangTermPrinter {
           indent + " ".repeat(tagIndent),
           lastDepth,
           width + tag.length,
-        )
-      );
+        ),
+      ];
     }
 
-    return (
-      tag.chars +
-      "," +
-      ErlangTermPrinter.#ppItems(
+    return [
+      tag.chars + ",",
+      ...ErlangTermPrinter.#ppItems(
         node.items,
         1,
         null,
@@ -1076,8 +1137,8 @@ export default class ErlangTermPrinter {
         indent + " ".repeat(tagColumnIndent),
         lastDepth,
         width + tag.length + 1,
-      )
-    );
+      ),
+    ];
   }
 
   // io_lib_pretty's pp_tail/10, pp_pairs_tail/9 and pp_fields_tail/9: each item goes after a comma on
@@ -1093,7 +1154,9 @@ export default class ErlangTermPrinter {
     lastDepth,
     width,
   ) {
-    const parts = [];
+    const pieces = [];
+    // The text since the last piece, kept as one string, as a piece for each item is slower.
+    let text = "";
 
     for (let i = index; i < items.length; i++) {
       const item = items[i];
@@ -1108,11 +1171,11 @@ export default class ErlangTermPrinter {
           width,
         )
       ) {
-        parts.push(",", ErlangTermPrinter.#writeNode(item));
+        text += "," + ErlangTermPrinter.#writeNode(item);
         column += 1 + item.length;
         width += 1 + item.length;
       } else {
-        const [text, itemWidth] = ErlangTermPrinter.#ppItem(
+        const [itemPieces, itemWidth] = ErlangTermPrinter.#ppItem(
           item,
           startColumn,
           layout,
@@ -1121,36 +1184,34 @@ export default class ErlangTermPrinter {
           0,
         );
 
-        parts.push(",\n", indent, text);
+        pieces.push(text + ",\n" + indent, ...itemPieces);
+        text = "";
         column = startColumn + itemWidth;
         width = itemWidth;
       }
     }
 
     if (tail === null) {
-      return parts.join("");
+      pieces.push(text);
+
+      return pieces;
     }
 
     if (
       ErlangTermPrinter.#fitsAsListTail(tail, column, layout, lastDepth, width)
     ) {
-      parts.push("|", ErlangTermPrinter.#writeNode(tail));
+      pieces.push(text + "|" + ErlangTermPrinter.#writeNode(tail));
     } else {
-      parts.push(
-        "|\n",
+      pieces.push(text + "|\n" + indent, {
+        node: tail,
+        column: startColumn,
         indent,
-        ErlangTermPrinter.#pp(
-          tail,
-          startColumn,
-          layout,
-          indent,
-          lastDepth + 1,
-          0,
-        ),
-      );
+        lastDepth: lastDepth + 1,
+        width: 0,
+      });
     }
 
-    return parts.join("");
+    return pieces;
   }
 
   static #printableCodePoints(list) {
@@ -1292,12 +1353,15 @@ export default class ErlangTermPrinter {
     );
 
     if (fun.lambda !== null) {
-      return `#Fun<${moduleBytes}.${fun.index}.${fun.oldUniq}>`;
+      // A fun decoded with an old index other than its index prints the old one, as on the BEAM.
+      return `#Fun<${moduleBytes}.${fun.oldIndex ?? fun.index}.${fun.oldUniq}>`;
     }
 
     return `#Fun<${moduleBytes}.${fun.uniq}.${fun.uniq}>`;
   }
 
+  // Only writes nodes that fit on one line, which are at most a line's length of levels deep, so it
+  // can recurse.
   static #writeNode(node) {
     switch (node.kind) {
       case "field":

@@ -27,10 +27,6 @@ import {
 import {applyOptionSetting, startOptionSettings} from "./regex_options.mjs";
 import {unicodePropertyAtoms} from "./regex_unicode_properties.mjs";
 
-// The PCRE2 version emulated by the (?(VERSION condition, matching the
-// version Erlang/OTP ships.
-const EMULATED_PCRE2_VERSION = {major: 10, minor: 47};
-
 // How far a lookbehind scans back for its content start: parsing limits
 // lookbehind branches to 255 chars, each at most 2 UTF-16 units.
 const LOOKBEHIND_MAX_UNITS = 510;
@@ -399,7 +395,10 @@ export default class RegexInterpreter {
       }
 
       case "version": {
-        const {major, minor} = EMULATED_PCRE2_VERSION;
+        // The server's version, like "10.48 2026-08-31".
+        const [major, minor] = ERTS.pcre2Version
+          .split(".", 2)
+          .map((part) => parseInt(part, 10));
 
         if (condition.gte) {
           return (

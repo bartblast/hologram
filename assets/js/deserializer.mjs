@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "./bitstring.mjs";
+import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
 import ERTS from "./erts.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
@@ -24,10 +25,11 @@ export default class Deserializer {
   // funs' order among themselves, and the sequence moves past the largest one, so funs made later
   // get larger numbers. Copies of one fun within the serialized value come back as one fun.
   //
-  // A fun of a compiled Erlang module is written by name, and its lambda is the one its module's code
-  // registered. Saved state is read before the page's own code is defined, so when the lambda isn't
-  // registered yet the fun gets Interpreter.PENDING_LAMBDA, which a call looks up again. A fun whose
-  // code never comes raises on a call, as on the BEAM (see Interpreter.canCallFun()).
+  // A fun of a compiled Erlang module is written by name, and its lambda is the one its module's
+  // code registered (see Interpreter.resolveCompiledFun()). Saved state is read before the page's
+  // own code is defined, so when the lambda isn't registered yet the fun keeps
+  // Interpreter.PENDING_LAMBDA, which a call looks up again. A fun whose code never comes raises on
+  // a call, as on the BEAM (see Interpreter.canCallFun()).
   static deserialize(serialized) {
     const [version, data] =
       typeof serialized === "string" ? JSON.parse(serialized) : serialized;
@@ -38,11 +40,67 @@ export default class Deserializer {
       maxUniq: 0,
     };
 
-    const result = $.#deserializeValue(data, version, state);
+    const result = DeepWalk.fold(
+      data,
+      (value, depth, results) =>
+        $._deserializeValue(value, version, state, depth, results),
+      $.#childrenOf,
+    );
 
     ERTS.funSequence.advanceTo(state.base + state.maxUniq);
 
     return result;
+  }
+
+  // Walks a parsed JSON value bottom-up: the items of a collection are read before the collection
+  // is built from them, as a reviver would read them.
+  //
+  // Not a # method, as it runs for every nested value and the es2021 bundle turns a call to a
+  // private static method into a checked one.
+  static _deserializeValue(value, version, state, depth, results) {
+    if (typeof value === "string") {
+      return $.#maybeDeserializeFromString(value, version);
+    }
+
+    if (value === null || typeof value !== "object") {
+      return value;
+    }
+
+    if (depth === MAX_DEPTH) return DeepWalk.cut(value, results);
+
+    if (Array.isArray(value)) {
+      return value.map((item) =>
+        $._deserializeValue(item, version, state, depth + 1, results),
+      );
+    }
+
+    return $.#deserializeObject(value, version, state, depth, results);
+  }
+
+  // Returns the values _deserializeValue() goes into from the given parsed JSON value, or null for a
+  // value that can't hold any.
+  static #childrenOf(value) {
+    if (value === null || typeof value !== "object") return null;
+
+    switch (value.t) {
+      case "il":
+      case "l":
+      case "m":
+      case "t":
+        return [value.d];
+
+      case "nr":
+        return [value.d, value.m, value.n, value.e];
+
+      case "cf":
+        return [value.e, value.m, value.n];
+
+      case "r":
+        return [];
+
+      default:
+        return Object.values(value);
+    }
   }
 
   static #deserializeBoxedBitstring(serialized) {
@@ -98,70 +156,55 @@ export default class Deserializer {
     return Number.isSafeInteger(number) ? number : BigInt(segment);
   }
 
-  // A copy of a fun already restored is that fun, found before a new one is built.
-  static #deserializeCompiledFunction(obj, version, state) {
-    const env = $.#deserializeValue(obj.e, version, state);
+  // A copy of a fun already restored is that fun, found before a new one is built. The read
+  // function reads a nested value at the next depth of the walk.
+  static #deserializeCompiledFunction(obj, read, state) {
+    const env = read(obj.e);
     const restored = state.funs.get(obj.u);
 
     if (restored !== undefined) {
       return restored;
     }
 
-    const module = $.#deserializeValue(obj.m, version, state);
-    const entry = Interpreter.compiledLambda(
-      Type.atomToString(module),
-      obj.i,
-      obj.o,
-    );
-
     const fun = Type.compiledFunction(
-      module,
-      $.#deserializeValue(obj.n, version, state),
+      read(obj.m),
+      read(obj.n),
       obj.a - env.length,
       obj.i,
       obj.o,
       env,
-      entry === null ? Interpreter.PENDING_LAMBDA : entry.lambda,
+      Interpreter.PENDING_LAMBDA,
+      // A payload written before the new uniq was added has none.
+      obj.q === undefined ? null : read(obj.q),
+      // A payload written before the old index was added has none.
+      obj.x ?? null,
     );
 
+    Interpreter.resolveCompiledFun(fun);
     fun.uniq = obj.u;
 
     return $.#restoreFunction(fun, state);
   }
 
-  // Walks a parsed JSON value bottom-up: the items of a collection are read before the collection
-  // is built from them, as a reviver would read them.
-  static #deserializeValue(value, version, state) {
-    if (typeof value === "string") {
-      return $.#maybeDeserializeFromString(value, version);
-    }
-
-    if (Array.isArray(value)) {
-      return value.map((item) => $.#deserializeValue(item, version, state));
-    }
-
-    if (value !== null && typeof value === "object") {
-      return $.#deserializeObject(value, version, state);
-    }
-
-    return value;
-  }
-
   // An object labelled by its "t" key is a boxed collection or a reference, any other object is a
-  // plain JavaScript object whose properties hold values of their own and is walked in place.
-  static #deserializeObject(obj, version, state) {
+  // plain JavaScript object whose properties hold values of their own. It's built anew, as a walk of
+  // a deeply nested value can read the same object twice.
+  static #deserializeObject(obj, version, state, depth, results) {
+    const read = (value) =>
+      $._deserializeValue(value, version, state, depth + 1, results);
+
     switch (obj.t) {
       case "cf":
-        return $.#deserializeCompiledFunction(obj, version, state);
+        return $.#deserializeCompiledFunction(obj, read, state);
 
       case "il":
-        return Type.improperList($.#deserializeValue(obj.d, version, state));
+        return Type.improperList(read(obj.d));
 
       case "l":
-        return Type.list($.#deserializeValue(obj.d, version, state));
+        return Type.list(read(obj.d));
 
       case "m": {
-        const map = Type.map($.#deserializeValue(obj.d, version, state));
+        const map = Type.map(read(obj.d));
         $.#maybeRegisterRegexPattern(map);
 
         return map;
@@ -169,22 +212,19 @@ export default class Deserializer {
 
       // Records of one type share a definition, looked up by the parts each record carries.
       case "nr": {
-        const fieldNames = [];
-        const values = [];
+        const pairs = read(obj.d);
 
-        for (const [fieldName, value] of obj.d) {
-          fieldNames.push($.#deserializeValue(fieldName, version, state));
-          values.push($.#deserializeValue(value, version, state));
-        }
-
-        const definition = $.#nativeRecordDefinition(
-          $.#deserializeValue(obj.m, version, state),
-          $.#deserializeValue(obj.n, version, state),
-          Type.isTrue($.#deserializeValue(obj.e, version, state)),
-          fieldNames,
+        const definition = Type.sharedNativeRecordDefinition(
+          read(obj.m),
+          read(obj.n),
+          Type.isTrue(read(obj.e)),
+          pairs.map(([fieldName]) => fieldName),
         );
 
-        return Type.nativeRecord(definition, values);
+        return Type.nativeRecord(
+          definition,
+          pairs.map(([, value]) => value),
+        );
       }
 
       case "r":
@@ -195,18 +235,32 @@ export default class Deserializer {
         );
 
       case "t":
-        return Type.tuple($.#deserializeValue(obj.d, version, state));
+        return Type.tuple(read(obj.d));
     }
 
-    for (const key in obj) {
-      obj[key] = $.#deserializeValue(obj[key], version, state);
+    const result = {};
+
+    for (const key of Object.keys(obj)) {
+      const value = read(obj[key]);
+
+      // Assigning to __proto__ would set the prototype
+      if (key === "__proto__") {
+        Object.defineProperty(result, key, {
+          configurable: true,
+          enumerable: true,
+          value: value,
+          writable: true,
+        });
+      } else {
+        result[key] = value;
+      }
     }
 
-    if (Type.isAnonymousFunction(obj)) {
-      return $.#restoreFunction(obj, state);
+    if (Type.isAnonymousFunction(result)) {
+      return $.#restoreFunction(result, state);
     }
 
-    return obj;
+    return result;
   }
 
   static #maybeDeserializeFromString(serialized, version) {
@@ -274,38 +328,6 @@ export default class Deserializer {
     );
   }
 
-  // Returns the one definition the deserializer keeps for the given parts, which are the arguments
-  // of Type.nativeRecordDefinition, building it the first time they arrive.
-  static #nativeRecordDefinition(module, name, isExported, fieldNames) {
-    let node = NATIVE_RECORD_DEFINITIONS;
-
-    for (const key of [module, name, isExported, ...fieldNames]) {
-      let child = node.get(key);
-
-      if (child === undefined) {
-        child = new Map();
-        node.set(key, child);
-      }
-
-      node = child;
-    }
-
-    let definition = node.get(null);
-
-    if (definition === undefined) {
-      definition = Type.nativeRecordDefinition(
-        module,
-        name,
-        isExported,
-        fieldNames,
-      );
-
-      node.set(null, definition);
-    }
-
-    return definition;
-  }
-
   // See deserialize() for why a restored fun gets a new uniq.
   static #restoreFunction(fun, state) {
     const oldUniq = fun.uniq;
@@ -328,14 +350,3 @@ export default class Deserializer {
 }
 
 const $ = Deserializer;
-
-// Every native record definition the deserializer has built, as a tree of Maps. The path to a
-// definition is the module atom, the name atom, whether the record is exported as a JS boolean,
-// then each field name atom in declaration order. The definition is under the null key of the
-// path's last node, so one record's fields can be the start of another's. Atoms work as keys since
-// Type.atom() interns them. The table never shrinks, like the atom table, and it grows with
-// distinct record types, not with records.
-//
-// A module-level constant rather than a private static field, for the reason given above TRUE_ATOM
-// in type.mjs.
-const NATIVE_RECORD_DEFINITIONS = new Map();

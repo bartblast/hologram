@@ -787,18 +787,16 @@ const Erlang_Erl_Stdlib_Errors = {
       return false;
     }
 
-    const isValidIolist = (list) => {
-      const isProper = Type.isProperList(list);
-      let headsLeft = Type.listLength(list) - (isProper ? 0 : 1);
+    // What's left of the lists that are still open, the innermost last. The walk
+    // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
+    const pending = [term];
 
-      for (const item of Type.listItems(list)) {
-        if (headsLeft-- === 0) {
-          if (Type.isList(item)) {
-            return isValidIolist(item);
-          }
+    while (pending.length > 0) {
+      let rest = pending.pop();
 
-          return Type.isBinary(item);
-        }
+      while (Type.isList(rest) && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        rest = Type.listTail(rest);
 
         if (Type.isInteger(item)) {
           const byte = Type.integerToBigInt(item);
@@ -807,18 +805,20 @@ const Erlang_Erl_Stdlib_Errors = {
             return false;
           }
         } else if (Type.isList(item)) {
-          if (!isValidIolist(item)) {
-            return false;
-          }
+          pending.push(rest);
+          rest = item;
         } else if (!Type.isBinary(item)) {
           return false;
         }
       }
 
-      return true;
-    };
+      // An improper list's tail is never a list, so only a binary is allowed there.
+      if (!Type.isList(rest) && !Type.isBinary(rest)) {
+        return false;
+      }
+    }
 
-    return isValidIolist(term);
+    return true;
   },
   // End _is_iodata/1
   // Deps: []
@@ -901,11 +901,11 @@ const Erlang_Erl_Stdlib_Errors = {
   // Mirrors OTP's private must_be_map_or_iter/1.
   // Start _must_be_map_or_iter/1
   "_must_be_map_or_iter/1": (term) =>
-    Type.isMap(term) || Type.isTrue(Erlang_Maps["is_iterator_valid/1"](term))
+    Type.isMap(term) || Erlang_Maps["_iterator_entries/1"](term).isValid
       ? ""
       : "not_map_or_iterator",
   // End _must_be_map_or_iter/1
-  // Deps: [:maps.is_iterator_valid/1]
+  // Deps: [:maps._iterator_entries/1]
 
   // Mirrors OTP's private must_be_non_neg_integer/1, which resolves to
   // must_be_integer/3 with a range of 0 to infinity.

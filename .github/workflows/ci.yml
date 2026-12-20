@@ -53,8 +53,8 @@ jobs:
   lib_tests:
     runs-on: ${{ matrix.os }}
     if: ${{ !github.event.pull_request.draft }}
-    timeout-minutes: 45
-    name: Lib Tests on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    timeout-minutes: 75
+    name: Lib Tests (partition ${{ matrix.partition }} of ${{ matrix.partitions }}) on ${{ matrix.os }}, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
       # Each supported Elixir version is tested against every Erlang/OTP major it supports
@@ -77,28 +77,53 @@ jobs:
       #   packages still use it, so we pin the latest LTS only, matching .tool-versions for
       #   dev/prod/CI parity. Floor rationale: the Web Crypto API requires Node 19+, and a few JS
       #   libs used by the JavaScript tests require Node 20+.
+      # - unicode_nodes marks the tier that also runs the Unicode differences tests on other Node.js
+      #   versions: the Ubuntu one with the highest Elixir and OTP.
       # - Windows only smoke-tests the newest Elixir on the newest OTP: Windows failures are
       #   OS-specific (paths, shell), not Elixir- or OTP-version-specific, so Ubuntu carries full
       #   coverage.
       #   TODO: change windows-2022 back to windows-latest when erlef/setup-beam supports win25.
+      #
+      # Only the Windows tier is split across runners, because it is the slower one, and every
+      # job takes a slot of the 40-job limit.
+      #
+      # Every tier must list each partition from 1 to its partitions value: a missing one
+      # silently skips its files.
       matrix:
         include:
           - os: ubuntu-latest
             elixir: "1.19.7"
             otp: "28.5"
             node: "24.13.0"
+            partition: 1
+            partitions: 1
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "28.5"
             node: "24.13.0"
+            partition: 1
+            partitions: 1
           - os: ubuntu-latest
             elixir: "1.20.5"
             otp: "29.2"
             node: "24.13.0"
+            partition: 1
+            partitions: 1
+            unicode_nodes: true
           - os: windows-2022
             elixir: "1.20.5"
             otp: "29.2"
             node: "24.13.0"
+            partition: 1
+            partitions: 2
+          - os: windows-2022
+            elixir: "1.20.5"
+            otp: "29.2"
+            node: "24.13.0"
+            partition: 2
+            partitions: 2
+    env:
+      MIX_TEST_PARTITION: ${{ matrix.partition }}
     steps:
       # Step: Setup Elixir + Erlang/OTP image as the base.
       - name: Set up Elixir
@@ -167,24 +192,71 @@ jobs:
         run: mix compile --all-warnings --warnings-as-errors
 
       # Step: Execute lib Elixir tests, except the ones that run in a job of their own: the
-      # compile task tests (lib_compile_task_tests), the database tests (lib_database_tests)
-      # and the consistency tests (lib_checks). Excluding the database tests also tells the
+      # compile task tests (lib_compile_task_tests), the database tests (lib_database_tests),
+      # the consistency tests (lib_checks) and the stdlib suites (elixir_and_otp_test_suites),
+      # which the test helper excludes by itself. Excluding the database tests also tells the
       # suite's test helper not to boot the database, so this job needs no server.
       # On Linux the literal super carrier is raised from the default 1 GB to 4 GB (reserved
       # address space, not RAM). Erased persistent terms, like the call graph copies that
       # CallGraph.with_shared_graph/2 makes, are freed in the background, and on CI that
       # backlog has passed 700 MB, crashing the VM with literal_alloc at the default cap
       # (issue #2223). Windows has never crashed this way and the flag isn't verified there.
+      # Mix sorts the test files and deals them out in turn across the partitions, selecting
+      # this runner's share with MIX_TEST_PARTITION. With 1 partition it runs every file.
       - name: Run lib Elixir tests
         env:
           ELIXIR_ERL_OPTIONS: ${{ runner.os == 'Linux' && '+MIscs 4096' || '' }}
         timeout-minutes: 30
-        run: mix test --warnings-as-errors --exclude consistency --exclude compile_task --exclude database
+        run: mix test --warnings-as-errors --exclude consistency --exclude compile_task --exclude database --partitions ${{ matrix.partitions }}
 
       # Step: Execute lib JavaScript tests.
+      # They aren't partitioned, so they run once per tier, on its first partition.
       - name: Run lib JavaScript tests
+        if: matrix.partition == 1
         timeout-minutes: 10
         run: mix test.js
+
+      # Steps: Execute the Unicode differences tests again, on a Node.js for each other Unicode
+      # version supported browsers have. They check lib/hologram/compiler/unicode_differences.txt
+      # with the Unicode data of the Node.js they run on:
+      # - 20.1.0 has Unicode 15.0
+      # - 22.3.0 has Unicode 15.1
+      # - 24.13.0, the matrix one, has Unicode 16.0, and the lib Elixir tests above cover it
+      # - 24.22.2 has Unicode 17.0
+      # When the list moves to a newer Unicode version, add a Node.js that has it here too.
+      # These steps change the job's Node.js, so they must stay the last ones.
+      - name: Set up Node.js 20.1.0
+        if: matrix.unicode_nodes
+        uses: actions/setup-node@v7
+        with:
+          node-version: "20.1.0"
+
+      - name: Run Unicode differences tests on Unicode 15.0
+        if: matrix.unicode_nodes
+        timeout-minutes: 10
+        run: mix test --warnings-as-errors --exclude database test/elixir/hologram/compiler/unicode_differences_test.exs
+
+      - name: Set up Node.js 22.3.0
+        if: matrix.unicode_nodes
+        uses: actions/setup-node@v7
+        with:
+          node-version: "22.3.0"
+
+      - name: Run Unicode differences tests on Unicode 15.1
+        if: matrix.unicode_nodes
+        timeout-minutes: 10
+        run: mix test --warnings-as-errors --exclude database test/elixir/hologram/compiler/unicode_differences_test.exs
+
+      - name: Set up Node.js 24.22.2
+        if: matrix.unicode_nodes
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24.22.2"
+
+      - name: Run Unicode differences tests on Unicode 17.0
+        if: matrix.unicode_nodes
+        timeout-minutes: 10
+        run: mix test --warnings-as-errors --exclude database test/elixir/hologram/compiler/unicode_differences_test.exs
 
   lib_compile_task_tests:
     runs-on: ${{ matrix.os }}
@@ -214,7 +286,8 @@ jobs:
       # --only compile_task: selecting by tag makes ExUnit load every test file of the suite
       # before it excludes the tests in them.
       #
-      # The tiers must stay in sync with the lib_tests matrix. See the notes on the bounds there.
+      # The tiers, not the partitions, must stay in sync with the lib_tests matrix. See the
+      # notes on the bounds there.
       matrix:
         include:
           - os: ubuntu-latest
@@ -929,6 +1002,115 @@ jobs:
       - name: Run lib Elixir consistency tests
         timeout-minutes: 10
         run: mix test --warnings-as-errors --only consistency --exclude database
+
+  elixir_and_otp_test_suites:
+    runs-on: ubuntu-latest
+    # Started once the lib checks have ended, so that fewer jobs start together, since the
+    # account's limit on concurrent jobs is shared by all runs. Not a dependency: it runs
+    # however the checks ended, and it is still done before the longest jobs are.
+    needs: lib_checks
+    if: ${{ !cancelled() && !github.event.pull_request.draft }}
+    timeout-minutes: 20
+    name: Elixir and OTP Test Suites on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
+    strategy:
+      fail-fast: false
+      # Runs test suites of OTP and Elixir themselves on the client runtime, in headless Chrome.
+      # Their sources are fetched for the installed versions, so the suites differ per version.
+      #
+      # The versions must stay in sync with the lib_tests matrix. These two of its tiers cover
+      # every Elixir and Erlang/OTP version there. The third one is left out, because every job
+      # takes a slot of the 40-job limit.
+      matrix:
+        include:
+          - elixir: "1.19.7"
+            otp: "28.5"
+            node: "24.13.0"
+          - elixir: "1.20.5"
+            otp: "29.2"
+            node: "24.13.0"
+    steps:
+      # Step: Setup Elixir + Erlang/OTP image as the base.
+      - name: Set up Elixir
+        uses: erlef/setup-beam@v1
+        with:
+          hexpm-mirrors: |
+            https://builds.hex.pm
+            https://cdn.jsdelivr.net/hex
+          elixir-version: ${{ matrix.elixir }}
+          otp-version: ${{ matrix.otp }}
+
+      # Step: Checkout the code.
+      - name: Checkout code
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      # Step: Setup Node.js.
+      - name: Set up Node.js
+        uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+
+      ### LIB CHECKS ###
+
+      # Step: Restore the lib Elixir dependencies cache.
+      # This job only restores the lib caches, since it runs downloaded test code. The lib checks
+      # and lib tests save them.
+      - name: Restore lib Elixir deps cache
+        uses: actions/cache/restore@v6
+        env:
+          cache-name: cache-lib-elixir-deps
+        with:
+          path: deps
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+
+      # Step: Restore the lib Elixir build cache.
+      - name: Restore lib Elixir build cache
+        uses: actions/cache/restore@v6
+        env:
+          cache-name: cache-lib-elixir-build
+        with:
+          path: _build
+          key: ${{ env.cache-name }}-${{ runner.os }}-${{ matrix.elixir }}-${{ matrix.otp }}-${{ hashFiles('mix.lock') }}
+
+      # Step: Download lib Elixir dependencies.
+      # If unchanged, uses the cached version.
+      - name: Download lib Elixir deps
+        uses: nick-fields/retry@v4
+        with:
+          command: mix deps.get
+          timeout_minutes: 3
+          max_attempts: 10
+
+      # Step: Download lib JavaScript dependencies.
+      - name: Download lib JavaScript deps
+        uses: nick-fields/retry@v4
+        with:
+          command: cd assets && npm clean-install
+          shell: bash
+          timeout_minutes: 3
+          max_attempts: 10
+
+      # Step: Compile the lib project.
+      - name: Compile lib project
+        run: mix compile
+
+      # Step: Execute the stdlib suites and the tests of their runner.
+      # The files are named, because selecting by tag alone makes ExUnit load every test file of
+      # the suite before it excludes the tests in them. --exclude database tells the suite's test
+      # helper not to boot the database, so this job needs no server.
+      - name: Run lib stdlib tests
+        timeout-minutes: 10
+        run: mix test --warnings-as-errors --only stdlib --exclude database test/elixir/stdlib test/elixir/support/stdlib_runner_test.exs
+
+      # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
+      - name: Archive ChromeDriver logs
+        # Execute the step if the job has failed or a browser hang was reported, but don't execute it if the job has been canceled.
+        if: ${{ !cancelled() && (failure() || hashFiles('tmp/chromedriver/**/hangs.txt') != '') }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: stdlib-chromedriver-logs-${{ matrix.elixir }}-${{ matrix.otp }}-${{ matrix.node }}
+          path: tmp/chromedriver
 
   feature_tests:
     runs-on: ubuntu-latest

@@ -1569,7 +1569,12 @@ export default class Renderer {
           Once.markFired(elementVnode.elm, attrIndex);
         }
 
-        dispatch();
+        // The click hasn't reached its target yet, and the action's render can remove the target, so
+        // the dispatch waits until the click is over, and is made once by then (see
+        // Hologram.holdForClick).
+        if (Hologram.holdForClick(event, elementVnode.elm, attrIndex)) {
+          dispatch();
+        }
       };
 
       // Capture phase: Hologram renders synchronously inside the click handler, so a bubble-phase
@@ -2016,19 +2021,14 @@ export default class Renderer {
 
   // Returns the debounce window in milliseconds from a modifiers map, or null when there is no
   // debounce modifier.
-  // Deps: [:maps.get/3]
   static #debounceMsFromModifiers(modifiersDom) {
     if (!modifiersDom) {
       return null;
     }
 
-    const debounce = Erlang_Maps["get/3"](
-      Type.atom("debounce"),
-      modifiersDom,
-      null,
-    );
+    const debounce = Type.mapGet(modifiersDom, Type.atom("debounce"));
 
-    return debounce === null ? null : Type.integerToNumber(debounce);
+    return debounce === undefined ? null : Type.integerToNumber(debounce);
   }
 
   // Based on dedupe_attributes/1
@@ -2697,7 +2697,7 @@ export default class Renderer {
   // map per render, the catch nothing until something raises.
   // The new error carries the KeyError's stacktrace, as the server's reraise does, since that's
   // where the template's own frame is - a raise from here would only see the renderer's.
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
+  // Deps: [:maps.get/2, :maps.put/3]
   static #evaluateTemplate(moduleProxy, vars) {
     const markedVars = Erlang_Maps["put/3"](
       Type.atom("__hologram_vars__"),
@@ -2741,9 +2741,9 @@ export default class Renderer {
 
     // The names recorded with its props are this template's own, while what it renders as slot
     // content is rendered by another component, so they are looked up here.
-    const unreadyMap = Erlang_Maps["get/3"](Type.atom(UNREADY_KEY), vars, null);
+    const unreadyMap = Type.mapGet(vars, Type.atom(UNREADY_KEY));
 
-    return unreadyMap === null
+    return unreadyMap === undefined
       ? dom
       : Renderer.#markUnreadyProps(dom, unreadyMap);
   }
@@ -2751,13 +2751,9 @@ export default class Renderer {
   // Decides whether a live event satisfies an attribute's modifier filters. Modifiers are a
   // tagged list; a {:key, values} modifier is matched by the keyboard matcher, and any other
   // kind does not gate dispatch.
-  // Deps: [:maps.get/3]
   static #eventMatchesModifiers(modifiersDom, event) {
-    const keyFilters = Erlang_Maps["get/3"](
-      Type.atom("key"),
-      modifiersDom,
-      Type.list(),
-    );
+    const keyFilters =
+      Type.mapGet(modifiersDom, Type.atom("key")) ?? Type.list();
 
     for (const keyFilter of Type.listItems(keyFilters)) {
       if (!KeyboardEvent.matchesKeyFilter(keyFilter, event)) {
@@ -3157,35 +3153,34 @@ export default class Renderer {
   // Whether the value holds a query, anywhere inside it. Besides the struct a query the server built
   // arrives as, a query is the plain object the ported query stages build, which has no boxed type.
   static #holdsQuery(value) {
-    if ($.#isQueryObject(value) || Type.isStruct(value, "Hologram.Query")) {
-      return true;
-    }
+    // An explicit stack, as a value can be nested deeper than the JS stack allows. The nested terms
+    // go on it last first, so they're searched first to last, as the recursion did: a query comes
+    // up before a term after it that holds the same term in many places, which takes long to search.
+    const stack = [value];
 
-    if (Type.isTuple(value)) {
-      return Type.tupleToArray(value).some((item) => $.#holdsQuery(item));
-    }
+    while (stack.length > 0) {
+      const term = stack.pop();
 
-    if (Type.isNativeRecord(value)) {
-      return Type.nativeRecordValues(value).some((item) => $.#holdsQuery(item));
-    }
-
-    if (Type.isList(value)) {
-      for (const item of Type.listItems(value)) {
-        if ($.#holdsQuery(item)) {
-          return true;
-        }
+      if ($.#isQueryObject(term) || Type.isStruct(term, "Hologram.Query")) {
+        return true;
       }
 
-      return false;
-    }
-
-    if (Type.isMap(value)) {
-      return Type.mapEntries(value).some(
-        ([key, item]) => $.#holdsQuery(key) || $.#holdsQuery(item),
-      );
+      if (Type.isTuple(term)) {
+        $.#pushReversed(stack, Type.tupleToArray(term));
+      } else if (Type.isNativeRecord(term)) {
+        $.#pushReversed(stack, Type.nativeRecordValues(term));
+      } else if (Type.isList(term)) {
+        $.#pushReversed(stack, Array.from(Type.listItems(term)));
+      } else if (Type.isMap(term)) {
+        $.#pushReversed(stack, Type.mapEntries(term).flat());
+      }
     }
 
     return false;
+  }
+
+  static #pushReversed(stack, items) {
+    for (let i = items.length - 1; i >= 0; --i) stack.push(items[i]);
   }
 
   // Based on Hologram.Component.Derived's query?/2
@@ -3402,7 +3397,7 @@ export default class Renderer {
 
   // Tells apart the KeyError a template raises for a var it doesn't have, see #evaluateTemplate.
   // A struct is null when its derivation was skipped or faulted.
-  // Deps: [:maps.get/2, :maps.get/3]
+  // Deps: [:maps.get/2]
   static #isUndefinedVarError(error) {
     if (
       !(error instanceof HologramBoxedError) ||
@@ -3428,9 +3423,7 @@ export default class Renderer {
     return (
       Type.isAtom(Erlang_Maps["get/2"](Type.atom("key"), struct)) &&
       Type.isMap(term) &&
-      Type.isTrue(
-        Erlang_Maps["get/3"](Type.atom("__hologram_vars__"), term, Type.nil()),
-      )
+      Type.isTrue(Type.mapGet(term, Type.atom("__hologram_vars__")))
     );
   }
 
@@ -3442,7 +3435,6 @@ export default class Renderer {
   // holding the item, or nil for a loop the compiler gives no item.
   //
   // WARNING: must match item_key_part/1 on the server.
-  // Deps: [:maps.get/3]
   static #itemKeyPart(source) {
     if (!Type.isTuple(source) || Type.tupleSize(source) !== 1) {
       return null;
@@ -3454,9 +3446,9 @@ export default class Renderer {
       return null;
     }
 
-    const id = Erlang_Maps["get/3"](Type.atom("id"), item, null);
+    const id = Type.mapGet(item, Type.atom("id"));
 
-    if (id === null) {
+    if (id === undefined) {
       return null;
     }
 
@@ -3766,7 +3758,7 @@ export default class Renderer {
     return [componentState, componentEmittedContext, derived];
   }
 
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
+  // Deps: [:maps.get/2, :maps.put/3]
   static #maybeQueueActionFromClientInit(componentStruct, cid) {
     const nextAction = Erlang_Maps["get/2"](
       Type.atom("next_action"),
@@ -3778,13 +3770,11 @@ export default class Renderer {
 
       let actionWithTarget = nextAction;
 
-      const existingTarget = Erlang_Maps["get/3"](
-        Type.atom("target"),
-        nextAction,
-        Type.nil(),
-      );
-
-      if (Type.isNil(existingTarget)) {
+      // For an action that isn't a map, maps.put/3 raises the badmap error.
+      if (
+        !Type.isMap(nextAction) ||
+        Type.isNil(Type.mapGet(nextAction, Type.atom("target")) ?? Type.nil())
+      ) {
         actionWithTarget = Erlang_Maps["put/3"](
           Type.atom("target"),
           cid,
@@ -4002,10 +3992,10 @@ export default class Renderer {
   }
 
   // Based on normalize_prop_name/1
-  // Deps: [:erlang.binary_to_atom/1]
+  // Deps: [:erlang.binary_to_atom/2]
   static #normalizePropName(propDom) {
     return Type.tuple([
-      Erlang["binary_to_atom/1"](Type.tupleGet(propDom, 0)),
+      Erlang["binary_to_atom/2"](Type.tupleGet(propDom, 0), Type.atom("utf8")),
       Type.tupleGet(propDom, 1),
     ]);
   }
@@ -4117,24 +4107,28 @@ export default class Renderer {
   // Adds to the given array the placeholders the given term holds, itself or anywhere inside a map,
   // a list, a tuple or a native record (an improper list's tail too), and returns it.
   static #placeholdersIn(term, acc = []) {
-    if (Type.isStruct(term, "Hologram.Component.NotComputed")) {
-      acc.push(term);
-    } else if (Type.isMap(term)) {
-      for (const [key, value] of Type.mapEntries(term)) {
-        Renderer.#placeholdersIn(key, acc);
-        Renderer.#placeholdersIn(value, acc);
+    // An explicit stack, as a term can be nested deeper than the JS stack allows. The nested terms
+    // go on it last first, so they come off in their order.
+    const stack = [term];
+
+    while (stack.length > 0) {
+      const nested = stack.pop();
+      let items = null;
+
+      if (Type.isStruct(nested, "Hologram.Component.NotComputed")) {
+        acc.push(nested);
+      } else if (Type.isMap(nested)) {
+        items = Type.mapEntries(nested).flat();
+      } else if (Type.isList(nested)) {
+        items = Type.listToArray(nested);
+      } else if (Type.isTuple(nested)) {
+        items = Type.tupleToArray(nested);
+      } else if (Type.isNativeRecord(nested)) {
+        items = Type.nativeRecordValues(nested);
       }
-    } else if (Type.isList(term)) {
-      for (const item of Type.listItems(term)) {
-        Renderer.#placeholdersIn(item, acc);
-      }
-    } else if (Type.isTuple(term)) {
-      for (const item of Type.tupleToArray(term)) {
-        Renderer.#placeholdersIn(item, acc);
-      }
-    } else if (Type.isNativeRecord(term)) {
-      for (const item of Type.nativeRecordValues(term)) {
-        Renderer.#placeholdersIn(item, acc);
+
+      if (items !== null) {
+        for (let i = items.length - 1; i >= 0; --i) stack.push(items[i]);
       }
     }
 
@@ -5902,11 +5896,10 @@ export default class Renderer {
   // Based on struct_key_part/1
   //
   // WARNING: must match struct_key_part/1 on the server.
-  // Deps: [:maps.get/3]
   static #structKeyPart(item) {
-    const module = Erlang_Maps["get/3"](Type.atom("__struct__"), item, null);
+    const module = Type.mapGet(item, Type.atom("__struct__"));
 
-    return module !== null && Type.isAtom(module)
+    return module !== undefined && Type.isAtom(module)
       ? `#m${$.#escapeKeyText(Type.atomToString(module))}`
       : "";
   }
@@ -5939,19 +5932,14 @@ export default class Renderer {
 
   // Returns the throttle window in milliseconds from a modifiers map, or null when there is no
   // throttle modifier.
-  // Deps: [:maps.get/3]
   static #throttleMsFromModifiers(modifiersDom) {
     if (!modifiersDom) {
       return null;
     }
 
-    const throttle = Erlang_Maps["get/3"](
-      Type.atom("throttle"),
-      modifiersDom,
-      null,
-    );
+    const throttle = Type.mapGet(modifiersDom, Type.atom("throttle"));
 
-    return throttle === null ? null : Type.integerToNumber(throttle);
+    return throttle === undefined ? null : Type.integerToNumber(throttle);
   }
 
   // Cuts the per-render binding lists back to the lengths #bindingCounts recorded. A listener
@@ -6725,19 +6713,14 @@ export default class Renderer {
   // Returns the within modifier's CSS distance (e.g. "200px", "50%") from a modifiers map, or
   // undefined when there is no within modifier, so the scroll-edge listener falls back to its
   // default within (100%).
-  // Deps: [:maps.get/3]
   static #withinFromModifiers(modifiersDom) {
     if (!modifiersDom) {
       return undefined;
     }
 
-    const within = Erlang_Maps["get/3"](
-      Type.atom("within"),
-      modifiersDom,
-      null,
-    );
+    const within = Type.mapGet(modifiersDom, Type.atom("within"));
 
-    return within === null ? undefined : Bitstring.toText(within);
+    return within === undefined ? undefined : Bitstring.toText(within);
   }
 
   // Based on write_code_children/2

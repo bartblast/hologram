@@ -1,6 +1,7 @@
 defmodule HologramFeatureTests.CompiledErlangTest do
   use HologramFeatureTests.TestCase, async: true
 
+  alias Hologram.Commons.KernelUtils
   alias HologramFeatureTests.CompiledErlangPage
 
   feature "an Erlang module of the app runs in the browser", %{session: session} do
@@ -17,6 +18,17 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), "[1, 2, 3]")
   end
 
+  feature "Unicode functions compiled from bytecode give the server's results", %{
+    session: session
+  } do
+    expected = KernelUtils.inspect(CompiledErlangPage.unicode_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run Unicode"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "compiled elixir_aliases functions run in the browser", %{session: session} do
     session
     |> visit(CompiledErlangPage)
@@ -29,5 +41,111 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> visit(CompiledErlangPage)
     |> click(button("Run elixir_config"))
     |> assert_text(css("#result"), ":identifier")
+  end
+
+  feature "compiled filename:join/2 joins a charlist and a binary", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.filename_join_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run filename join"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled filename:split/1 splits a binary path", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.filename_split_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run filename split"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled filelib:safe_relative_path/2 resolves parent segments", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.filelib_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run filelib"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled uri_string:parse/1 parses a URI with all parts", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.uri_string_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run uri_string parts"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled uri_string:parse/1 parses a URI with an IPv6 host", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.uri_string_ipv6_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run uri_string IPv6"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "compiled os:type/0 gives the browser's type", %{session: session} do
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run os type"))
+    |> assert_text(css("#result"), "{:unix, :web}")
+  end
+
+  feature "lists functions give the server's results, also for long lists", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.lists_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run lists"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "sets functions give the server's results for both set formats", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.sets_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run sets"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "maps functions give the server's results", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.maps_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run maps"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "maps functions give the server's results for large maps", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.large_maps_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run large maps"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "binary replace functions give the server's results", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.binary_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run binary"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "erlang functions give the server's results", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.erlang_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run erlang"))
+    |> assert_text(css("#result"), expected)
   end
 end

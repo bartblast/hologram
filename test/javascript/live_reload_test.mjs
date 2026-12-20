@@ -18,7 +18,13 @@ defineRuntimeGlobals();
 const OVERLAY_ID = "hologram-live-reload-error-overlay";
 
 describe("LiveReload", () => {
-  const originalDocument = globalThis.document;
+  let originalDocument;
+
+  // Read before each test rather than when the file loads, since a test file loaded later can
+  // replace the document together with its window.
+  beforeEach(() => {
+    originalDocument = globalThis.document;
+  });
 
   // Undone here rather than at the end of each test, since a failed assertion
   // would otherwise leave the document replaced for every suite that follows.

@@ -11,6 +11,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlKernelErrorsTest do
 
   @error_info [error_info: %{module: :erl_kernel_errors}]
 
+  # OTP gives the general text as nested chardata, the client as a binary.
+  defp format_cmd_error(args_or_arity, cause) do
+    error_info = [error_info: %{module: :erl_kernel_errors, cause: cause}]
+
+    :badarg
+    |> :erl_kernel_errors.format_error([{:os, :cmd, args_or_arity, error_info}])
+    |> Map.new(fn {key, text} -> {key, IO.chardata_to_string(text)} end)
+  end
+
   defp format_os_error(function, args) do
     :erl_kernel_errors.format_error(:badarg, [{:os, function, args, @error_info}])
   end
@@ -44,6 +53,34 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlKernelErrorsTest do
       stacktrace = [{:os, :system_time, 1, @error_info}]
 
       assert :erl_kernel_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "os cmd: the shell is missing" do
+      cause = {:open_port, :enoent}
+      expected = %{general: "no such file or directory (enoent)"}
+
+      assert format_cmd_error([~c"ls"], cause) == expected
+      assert format_cmd_error([~c"ls", %{}], cause) == expected
+      assert format_cmd_error(1, cause) == expected
+    end
+
+    test "os cmd: the shell fails to start for a reason that isn't a POSIX error" do
+      assert format_cmd_error([~c"ls"], {:open_port, :badarg}) == %{
+               general: "open_port failed with reason: badarg"
+             }
+    end
+
+    test "os cmd: not a list of characters" do
+      assert format_os_error(:cmd, [5]) == %{1 => "not a list of characters"}
+      assert format_os_error(:cmd, [5, %{}]) == %{1 => "not a list of characters"}
+    end
+
+    test "os cmd: not a map" do
+      assert format_cmd_error([~c"ls", []], :badopt) == %{2 => "not a map"}
+    end
+
+    test "os cmd: arity without a clause" do
+      assert format_os_error(:cmd, []) == %{}
     end
 
     test "os getenv: not a proper list" do

@@ -8,13 +8,8 @@ export default class AssetPathRegistry {
   // The manifest the entries were populated from, by static path, as plain strings.
   static manifest = null;
 
-  // Deps: [:maps.get/3]
   static lookup(staticPath) {
-    return Erlang_Maps["get/3"](
-      staticPath,
-      AssetPathRegistry.entries,
-      Type.nil(),
-    );
+    return Type.mapGet(AssetPathRegistry.entries, staticPath) ?? Type.nil();
   }
 
   // Deps: [:maps.put/3]

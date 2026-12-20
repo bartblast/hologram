@@ -3,12 +3,18 @@
 import {
   assert,
   contextFixture,
+  DEEP_NESTING,
+  DEEP_TERM_SHAPES,
+  deepTermFixture,
   defineRuntimeGlobals,
+  freshAtomName,
   nativeRecordFixture,
 } from "./support/helpers.mjs";
 
+import Bitstring from "../../assets/js/bitstring.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
+import AtomOrder from "../../assets/js/persistent_map/atom_order.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -89,6 +95,8 @@ describe("Type", () => {
         env: null,
         index: null,
         lambda: null,
+        newUniq: null,
+        oldIndex: null,
         oldUniq: null,
       };
 
@@ -127,6 +135,8 @@ describe("Type", () => {
         env: null,
         index: null,
         lambda: null,
+        newUniq: null,
+        oldIndex: null,
         oldUniq: null,
       };
 
@@ -445,40 +455,98 @@ describe("Type", () => {
     });
   });
 
-  it("compiledFunction()", () => {
-    ERTS.funSequence.reset();
-
+  describe("compiledFunction()", () => {
     const module = Type.atom("my_module");
     const env = [Type.integer(1), Type.atom("a")];
     const lambda = (x, y, z) => Type.tuple([x, y, z]);
 
-    const result = Type.compiledFunction(
-      module,
-      "-my_fun/1-fun-0-",
-      1,
-      2,
-      12345,
-      env,
-      lambda,
-    );
+    it("without new uniq", () => {
+      ERTS.funSequence.reset();
 
-    const expected = {
-      type: "anonymous_function",
-      arity: 1,
-      asyncClauses: null,
-      capturedFunction: null,
-      capturedModule: null,
-      clauses: null,
-      context: {module: module, stacktrace: null, vars: {}},
-      name: "-my_fun/1-fun-0-",
-      uniq: 1,
-      env: env,
-      index: 2,
-      lambda: lambda,
-      oldUniq: 12345,
-    };
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+      );
 
-    assert.deepStrictEqual(result, expected);
+      const expected = {
+        type: "anonymous_function",
+        arity: 1,
+        asyncClauses: null,
+        capturedFunction: null,
+        capturedModule: null,
+        clauses: null,
+        context: {module: module, stacktrace: null, vars: {}},
+        name: "-my_fun/1-fun-0-",
+        uniq: 1,
+        asyncLambda: null,
+        env: env,
+        index: 2,
+        lambda: lambda,
+        newUniq: null,
+        oldIndex: null,
+        oldUniq: 12345,
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("with new uniq", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+        newUniq,
+      );
+
+      assert.strictEqual(result.newUniq, newUniq);
+    });
+
+    it("with old index", () => {
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+        null,
+        9,
+      );
+
+      assert.strictEqual(result.oldIndex, 9);
+    });
+
+    it("with an async lambda", () => {
+      const asyncLambda = async (x, y, z) => Type.tuple([x, y, z]);
+
+      const result = Type.compiledFunction(
+        module,
+        "-my_fun/1-fun-0-",
+        1,
+        2,
+        12345,
+        env,
+        lambda,
+        null,
+        null,
+        asyncLambda,
+      );
+
+      assert.strictEqual(result.asyncLambda, asyncLambda);
+      assert.strictEqual(result.lambda, lambda);
+    });
   });
 
   describe("componentMetadataStruct()", () => {
@@ -818,6 +886,119 @@ describe("Type", () => {
       assert.equal(Type.encodeMapKey(map1), Type.encodeMapKey(map2));
     });
 
+    // A map sorts its atom keys by their first use, which differs between page loads, while an
+    // encoded key can be kept past one.
+    describe("atoms first used in another order than their names'", () => {
+      // Gives two fresh atoms, the one with the bigger text numbered first or last.
+      const buildAtoms = (biggerFirst) => {
+        const atoms = [freshAtomName("a"), freshAtomName("b")]
+          .map((name) => Type.atom(name))
+          .sort((atom1, atom2) =>
+            Type.encodeMapKey(atom1) < Type.encodeMapKey(atom2) ? -1 : 1,
+          );
+
+        for (const atom of biggerFirst ? atoms.toReversed() : atoms) {
+          AtomOrder.number(Type.atomToString(atom));
+        }
+
+        return atoms;
+      };
+
+      for (const biggerFirst of [false, true]) {
+        const label = biggerFirst ? "bigger first" : "smaller first";
+
+        it(`atom keys, ${label}`, () => {
+          const [smaller, bigger] = buildAtoms(biggerFirst);
+
+          const map = Type.map([
+            [smaller, Type.integer(2)],
+            [bigger, Type.integer(1)],
+          ]);
+
+          const smallerStr = Type.encodeMapKey(smaller);
+          const biggerStr = Type.encodeMapKey(bigger);
+
+          assert.equal(
+            Type.encodeMapKey(map),
+            `map(${smallerStr}:integer(2),${biggerStr}:integer(1))`,
+          );
+        });
+
+        it(`atom keys of a map of more than 32 keys, ${label}`, () => {
+          const atoms = buildAtoms(biggerFirst);
+          const integers = Array.from({length: 33}, (_, i) => Type.integer(i));
+          const keys = [...atoms, ...integers];
+          const map = Type.map(keys.map((key) => [key, Type.integer(0)]));
+
+          const entryStrs = keys
+            .map((key) => Type.encodeMapKey(key))
+            .sort()
+            .map((keyStr) => `${keyStr}:integer(0)`);
+
+          assert.equal(Type.encodeMapKey(map), `map(${entryStrs.join(",")})`);
+        });
+
+        it(`atoms nested in container keys, ${label}`, () => {
+          const [smaller, bigger] = buildAtoms(biggerFirst).sort(
+            (atom1, atom2) =>
+              Type.atomToString(atom1) < Type.atomToString(atom2) ? -1 : 1,
+          );
+
+          const map = Type.map([
+            [Type.tuple([bigger]), Type.integer(1)],
+            [Type.tuple([smaller]), Type.integer(2)],
+          ]);
+
+          const smallerStr = Type.encodeMapKey(smaller);
+          const biggerStr = Type.encodeMapKey(bigger);
+
+          assert.equal(
+            Type.encodeMapKey(map),
+            `map(tuple(${smallerStr}):integer(2),tuple(${biggerStr}):integer(1))`,
+          );
+        });
+      }
+    });
+
+    it("encodes the entries of a boxed map with container keys after the others", () => {
+      const map = Type.map([
+        [Type.tuple([Type.integer(2)]), Type.integer(1)],
+        [Type.bitstring("z"), Type.integer(2)],
+        [Type.list([Type.integer(1)]), Type.integer(3)],
+        [Type.atom("a"), Type.tuple([Type.integer(4)])],
+        [Type.tuple([Type.integer(1)]), Type.integer(5)],
+        [Type.integer(10), Type.integer(6)],
+        [Type.integer(9), Type.integer(7)],
+      ]);
+
+      assert.equal(
+        Type.encodeMapKey(map),
+        "map(a1:a:tuple(integer(4)),integer(10):integer(6),integer(9):integer(7),s1:z:integer(2)," +
+          "tuple(integer(1)):integer(5),tuple(integer(2)):integer(1),list(integer(1)):integer(3))",
+      );
+    });
+
+    it("encodes two equal maps nested in maps and built in different orders the same way", () => {
+      const keys = Array.from({length: 33}, (_, i) => Type.integer(i));
+
+      const build = (orderedKeys) => {
+        const small = Type.map(
+          orderedKeys.slice(1, -1).map((key) => [Type.tuple([key]), key]),
+        );
+
+        const big = Type.map(orderedKeys.map((key) => [key, small]));
+
+        return Type.map(
+          orderedKeys.map((key) => [Type.map([[key, big]]), small]),
+        );
+      };
+
+      assert.equal(
+        Type.encodeMapKey(build(keys)),
+        Type.encodeMapKey(build(keys.toReversed())),
+      );
+    });
+
     it("encodes boxed pid value as map key", () => {
       const pid = Type.pid("my_node@my_host", [11, 222, 3]);
       const result = Type.encodeMapKey(pid);
@@ -944,6 +1125,70 @@ describe("Type", () => {
       assert.equal(Type.encodeMapKey(Type.float(-0.0)), "float(-0)");
     });
 
+    describe("deeply nested terms", () => {
+      const affixes = {
+        compiledFun: ['compiled_function(["my_module",0,123,1,null],', ")"],
+        improperList: ["improper_list(", ",integer(1))"],
+        list: ["list(", ")"],
+        mapKey: ["map(", ":integer(1))"],
+        mapValue: ["map(a1:a:", ")"],
+        nativeRecord: [
+          'native_record(["nr","point",true,["x","y"]],',
+          ",integer(1))",
+        ],
+        tuple: ["tuple(", ")"],
+      };
+
+      const expectedKey = (shape, depth) => {
+        const levels = shape === "mix" ? Object.keys(affixes) : [shape];
+        const prefixes = [];
+        const suffixes = [];
+
+        for (let i = 0; i < depth; ++i) {
+          const [prefix, suffix] = affixes[levels[i % levels.length]];
+          prefixes.push(prefix);
+          suffixes.push(suffix);
+        }
+
+        return (
+          prefixes.toReversed().join("") + "integer(1)" + suffixes.join("")
+        );
+      };
+
+      // The strings are too long for a useful diff, so assert.equal would only slow a failure down.
+      const assertKey = (shape, depth) => {
+        const result = Type.encodeMapKey(deepTermFixture(shape, {depth}));
+        assert.isTrue(result === expectedKey(shape, depth));
+      };
+
+      for (const shape of DEEP_TERM_SHAPES) {
+        it(shape, () => {
+          assertKey(shape, DEEP_NESTING);
+        });
+
+        it(`${shape}, around the 100th level`, () => {
+          for (const depth of [99, 100, 101, 102, 200, 201]) {
+            assertKey(shape, depth);
+          }
+        });
+      }
+
+      it("empty containers at the 100th level", () => {
+        for (const [leaf, key] of [
+          [Type.list(), "list()"],
+          [Type.tuple([]), "tuple()"],
+          [Type.map(), "map()"],
+        ]) {
+          const term = deepTermFixture("tuple", {depth: 100, leaf});
+
+          assert.equal(
+            Type.encodeMapKey(term),
+            "tuple(".repeat(100) + key + ")".repeat(100),
+          );
+        }
+      });
+    });
+
     describe("native record", () => {
       it("encodes the definition and the values", () => {
         assert.equal(
@@ -1024,6 +1269,7 @@ describe("Type", () => {
         oldUniq = 12345,
         arity = 1,
         env = [Type.integer(1)],
+        newUniq = null,
       } = {}) =>
         Type.compiledFunction(
           Type.atom(module),
@@ -1033,6 +1279,7 @@ describe("Type", () => {
           oldUniq,
           env,
           () => null,
+          newUniq,
         );
 
       const buildCapture = (module, fun) =>
@@ -1040,10 +1287,30 @@ describe("Type", () => {
           module: Type.alias("MyModule"),
         });
 
-      it("encodes a compiled fun by its module, index, oldUniq, arity and env", () => {
+      it("encodes a compiled fun by its module, index, oldUniq, arity, newUniq and env", () => {
         assert.equal(
           Type.encodeMapKey(buildCompiledFun()),
-          'compiled_function(["my_module",0,12345,1],integer(1))',
+          'compiled_function(["my_module",0,12345,1,null],integer(1))',
+        );
+      });
+
+      it("encodes a compiled fun's newUniq by its bitstring key", () => {
+        const newUniq = Type.bitstring("map_key_test_nu1");
+
+        assert.equal(
+          Type.encodeMapKey(buildCompiledFun({newUniq})),
+          `compiled_function(["my_module",0,12345,1,"${Bitstring.encodeMapKey(newUniq)}"],integer(1))`,
+        );
+      });
+
+      it("encodes compiled funs with a different newUniq differently", () => {
+        assert.notEqual(
+          Type.encodeMapKey(
+            buildCompiledFun({newUniq: Type.bitstring("map_key_test_nu1")}),
+          ),
+          Type.encodeMapKey(
+            buildCompiledFun({newUniq: Type.bitstring("map_key_test_nu2")}),
+          ),
         );
       });
 
@@ -1212,6 +1479,8 @@ describe("Type", () => {
       env: null,
       index: null,
       lambda: null,
+      newUniq: null,
+      oldIndex: null,
       oldUniq: null,
     };
 
@@ -3955,28 +4224,64 @@ describe("Type", () => {
     });
   });
 
-  it("pid()", () => {
-    const result = Type.pid("my_node@my_host", [11, 222, 3]);
+  describe("pid()", () => {
+    beforeEach(() => {
+      NodeTable.reset();
+    });
 
-    const expected = {
-      type: "pid",
-      node: "my_node@my_host",
-      segments: [11, 222, 3],
-    };
+    it("returns a boxed pid", () => {
+      const result = Type.pid("my_node@my_host", [11, 222, 3]);
 
-    assert.deepStrictEqual(result, expected);
+      const expected = {
+        type: "pid",
+        node: "my_node@my_host",
+        segments: [11, 222, 3],
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("registers another node", () => {
+      Type.pid("my_node@my_host", [11, 222, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), ["my_node@my_host"]);
+    });
+
+    it("doesn't register the client node", () => {
+      Type.pid(NodeTable.CLIENT_NODE, [11, 222, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
+    });
   });
 
-  it("port()", () => {
-    const result = Type.port("nonode@nohost", [11, 3]);
+  describe("port()", () => {
+    beforeEach(() => {
+      NodeTable.reset();
+    });
 
-    const expected = {
-      type: "port",
-      node: "nonode@nohost",
-      segments: [11, 3],
-    };
+    it("returns a boxed port", () => {
+      const result = Type.port("nonode@nohost", [11, 3]);
 
-    assert.deepStrictEqual(result, expected);
+      const expected = {
+        type: "port",
+        node: "nonode@nohost",
+        segments: [11, 3],
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("registers another node", () => {
+      Type.port("my_node@my_host", [11, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), ["my_node@my_host"]);
+    });
+
+    it("doesn't register the client node", () => {
+      Type.port(NodeTable.CLIENT_NODE, [11, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
+    });
   });
 
   it("range()", () => {
@@ -3992,17 +4297,94 @@ describe("Type", () => {
     assert.deepStrictEqual(result, expected);
   });
 
-  it("reference()", () => {
-    const result = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+  describe("reference()", () => {
+    beforeEach(() => {
+      NodeTable.reset();
+    });
 
-    const expected = {
-      type: "reference",
-      node: ERTS.nodeTable.CLIENT_NODE,
-      creation: 0,
-      idWords: [1, 2, 3],
-    };
+    it("returns a boxed reference", () => {
+      const result = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
 
-    assert.deepStrictEqual(result, expected);
+      const expected = {
+        type: "reference",
+        node: ERTS.nodeTable.CLIENT_NODE,
+        creation: 0,
+        idWords: [1, 2, 3],
+      };
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("registers another node", () => {
+      Type.reference("my_node@my_host", 0, [1, 2, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), ["my_node@my_host"]);
+    });
+
+    it("doesn't register the client node", () => {
+      Type.reference(NodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+
+      assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
+    });
+  });
+
+  describe("sharedNativeRecordDefinition()", () => {
+    const atoms = (...names) => names.map((name) => Type.atom(name));
+
+    const build = (module, name, isExported, fieldNames) =>
+      Type.sharedNativeRecordDefinition(
+        Type.atom(module),
+        Type.atom(name),
+        isExported,
+        atoms(...fieldNames),
+      );
+
+    it("returns a definition with the given parts", () => {
+      assert.deepStrictEqual(
+        build("my_mod", "my_rec", false, ["y", "x"]),
+        Type.nativeRecordDefinition(
+          Type.atom("my_mod"),
+          Type.atom("my_rec"),
+          false,
+          atoms("y", "x"),
+        ),
+      );
+    });
+
+    it("returns the same definition for the same parts", () => {
+      assert.strictEqual(
+        build("my_mod", "my_rec", true, ["x", "y"]),
+        build("my_mod", "my_rec", true, ["x", "y"]),
+      );
+    });
+
+    it("returns another definition when any part differs", () => {
+      const definitions = [
+        build("my_mod", "my_rec", true, ["x", "y"]),
+        build("other_mod", "my_rec", true, ["x", "y"]),
+        build("my_mod", "other_rec", true, ["x", "y"]),
+        build("my_mod", "my_rec", false, ["x", "y"]),
+        build("my_mod", "my_rec", true, ["y", "x"]),
+        build("my_mod", "my_rec", true, ["x"]),
+        build("my_mod", "my_rec", true, []),
+      ];
+
+      assert.equal(new Set(definitions).size, definitions.length);
+    });
+
+    it("returns a definition, not a field name's node, after a failed build", () => {
+      const module = Type.atom("my_mod");
+      const name = Type.atom("my_failed_rec");
+
+      assert.throws(() =>
+        Type.sharedNativeRecordDefinition(module, name, true, [null]),
+      );
+
+      assert.deepStrictEqual(
+        Type.sharedNativeRecordDefinition(module, name, true, []),
+        Type.nativeRecordDefinition(module, name, true, []),
+      );
+    });
   });
 
   it("string()", () => {

@@ -4,4 +4,6 @@ defmodule :hologram_feature_tests_voucher_builder do
   alias HologramFeatureTests.Entities.Voucher
 
   def build(name), do: %Voucher{name: name}
+
+  def builder, do: fn name -> %Voucher{name: name} end
 end

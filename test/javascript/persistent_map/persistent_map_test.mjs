@@ -3,6 +3,8 @@
 import {
   assert,
   contextFixture,
+  DEEP_TERM_SHAPES,
+  deepTermFixture,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
@@ -301,6 +303,39 @@ describe("PersistentMap", () => {
         assert.equal(PersistentMap.size(map), count + funs.length);
       }
     });
+  });
+
+  it("reads back a port key with a BigInt ID in both layouts", () => {
+    const port = () => Type.port("nonode@nohost", [2n ** 53n + 1n, 0]);
+    const otherPort = Type.port("nonode@nohost", [2n ** 53n + 3n, 0]);
+
+    for (const count of [5, 40]) {
+      const map = PersistentMap.put(fromIntegers(count), port(), atom("v"));
+
+      assert.equal(PersistentMap.size(map), count + 1);
+      assert.deepStrictEqual(PersistentMap.get(map, port()), atom("v"));
+      assert.isFalse(PersistentMap.has(map, otherPort));
+    }
+  });
+
+  describe("deeply nested keys", () => {
+    for (const shape of DEEP_TERM_SHAPES) {
+      it(`${shape}, in both layouts`, () => {
+        const build = (leaf) => deepTermFixture(shape, {leaf: integer(leaf)});
+
+        for (const count of [3, 40]) {
+          let map = fromIntegers(count);
+          map = PersistentMap.put(map, build(1), atom("x"));
+          map = PersistentMap.put(map, build(2), atom("y"));
+          map = PersistentMap.put(map, build(1), atom("z"));
+
+          assert.equal(PersistentMap.size(map), count + 2);
+          assert.deepStrictEqual(PersistentMap.get(map, build(1)), atom("z"));
+          assert.deepStrictEqual(PersistentMap.get(map, build(2)), atom("y"));
+          assert.isUndefined(PersistentMap.get(map, build(3)));
+        }
+      });
+    }
   });
 
   describe("has()", () => {
