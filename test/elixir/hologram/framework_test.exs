@@ -1018,9 +1018,15 @@ defmodule Hologram.FrameworkTest do
         |> Enum.find(fn {name, _modules} -> name == "Collections & Enumerables" end)
         |> elem(1)
 
+      protocols =
+        groups
+        |> Enum.find(fn {name, _modules} -> name == "Protocols" end)
+        |> elem(1)
+
       assert Kernel in core
       assert Atom in data_types
       assert Enum in collections
+      assert JSON.Encoder in protocols
     end
   end
 

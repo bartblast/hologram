@@ -97,6 +97,7 @@ defmodule Hologram.Framework do
        Inspect,
        Inspect.Algebra,
        Inspect.Opts,
+       JSON.Encoder,
        List.Chars,
        Protocol,
        String.Chars
