@@ -1,7 +1,15 @@
 defmodule Hologram.Compiler.BytecodeTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Compiler.Bytecode
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, instruction_keys: 1, run_js: 4]
+
+  import Hologram.Test.BytecodeRunner,
+    only: [
+      compile_erlang: 1,
+      instruction_keys: 1,
+      run_beam_with_stacktrace: 2,
+      run_js: 4,
+      run_js_with_stacktrace: 4
+    ]
 
   require Hologram.NativeRecord
 
@@ -828,6 +836,64 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       assert off_function_clause ==
                {:ok, {:error, :function_clause, [{:location_test, :local, [1], []} | rest]}}
+    end
+
+    @tag :tmp_dir
+    test "off names the function that raised with erlang:error/1,2,3", %{tmp_dir: tmp_dir} do
+      binary =
+        compile_erlang("""
+        -module(raiser_test).
+        -export([error_1/1, error_2/1, error_2_none/1, error_3/2, error_3_none/2, lambda/1,
+                 non_tail/1]).
+        error_1(X) -> erlang:error(X).
+        error_2(X) -> erlang:error(X, [X]).
+        error_2_none(X) -> erlang:error(X, none).
+        error_3(X, Y) -> erlang:error(X, [X, Y], [{error_info, \#{cause => Y}}]).
+        error_3_none(X, Y) -> erlang:error(X, none, [{error_info, \#{cause => Y}}]).
+        lambda(X) -> F = fun(Y) -> erlang:error({X, Y}) end, F(b).
+        non_tail(X) -> {erlang:error(X)}.
+        """)
+
+      calls = [
+        error_1: [:function_clause],
+        error_1: [:undef],
+        error_2: [:function_clause],
+        error_2_none: [:undef],
+        error_3: [:badarg, :b],
+        error_3_none: [:badarg, :b],
+        lambda: [:a],
+        non_tail: [:a]
+      ]
+
+      raising_frames = fn results ->
+        Enum.map(results, fn {:error, :error, reason,
+                              [{module, function, arity_or_args, location} | _rest]} ->
+          {reason, module, function, arity_or_args, location[:error_info]}
+        end)
+      end
+
+      js_results =
+        run_js_with_stacktrace(binary, calls, tmp_dir, stacktraces: false, stacktraces?: false)
+
+      beam_results = run_beam_with_stacktrace(binary, calls)
+
+      assert raising_frames.(js_results) == raising_frames.(beam_results)
+    end
+
+    @tag :tmp_dir
+    test "off names the OTP function that raised", %{tmp_dir: tmp_dir} do
+      {:maps, binary, _file} = :code.get_object_code(:maps)
+
+      assert [{:error, :error, :badarg, [{:maps, :intersect_with, args, _location}]}] =
+               run_js_with_stacktrace(
+                 binary,
+                 [intersect_with: [:a, %{}, %{}]],
+                 tmp_dir,
+                 stacktraces: false,
+                 stacktraces?: false
+               )
+
+      assert args == [:a, %{}, %{}]
     end
   end
 

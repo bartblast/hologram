@@ -142,6 +142,19 @@ function buildCallerFrame() {
   };
 }
 
+// The raising frame that the raiser ["my_module", "my_fun", 2] gives.
+function buildRaiserFrame() {
+  return {
+    module: "my_module",
+    moduleIsAtom: true,
+    function: "my_fun",
+    arityOrArgs: 2,
+    file: null,
+    line: null,
+    errorInfo: null,
+  };
+}
+
 // A frame of the caller of a port, hidden as a tail call to it hides it.
 function buildFrame(module, functionName, hidden = false) {
   return {
@@ -11384,6 +11397,20 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("names the raising frame after the raiser when the call stack is empty", () => {
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), ["my_module", "my_fun", 2]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildRaiserFrame()]);
+    });
   });
 
   describe("error/2", () => {
@@ -11414,6 +11441,24 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         {...buildCallerFrame(), arityOrArgs: args},
+      ]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("names the raising frame after the raiser when the call stack is empty", () => {
+      const args = Type.list([Type.integer(1), Type.integer(2)]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), args, ["my_module", "my_fun", 2]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildRaiserFrame(), arityOrArgs: args},
       ]);
     });
   });
@@ -11709,6 +11754,66 @@ describe("Erlang", () => {
           errorInfo: null,
         },
       ]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("names the raising frame after the raiser when the call stack is empty", () => {
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, emptyOptions, [
+          "my_module",
+          "my_fun",
+          2,
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildRaiserFrame()]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("replaces the raiser's arity with args given as a list", () => {
+      const args = Type.list([Type.integer(1), Type.integer(2)]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), args, emptyOptions, [
+          "my_module",
+          "my_fun",
+          2,
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildRaiserFrame(), arityOrArgs: args},
+      ]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("prefers the caller frame over the raiser", () => {
+      CallStack.push(buildCallerFrame());
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, emptyOptions, [
+          "my_module",
+          "my_fun",
+          2,
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
 
     it("leaves a caller that a tail call hid out of the trace", () => {

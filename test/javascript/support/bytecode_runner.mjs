@@ -263,8 +263,9 @@ function boxedErrorResult(error) {
 }
 
 // The frame that raised the error, with its error_info map, or null when the error has none. With
-// stacktraces off, a term raised by erlang:error has a frame that names no function: its module,
-// function and arityOrArgs are all nil here, even when the raise gave args.
+// stacktraces off, a term raised by a call to erlang:error that isn't in compiled code, such as one
+// through apply, has a frame that names no function: its module, function and arityOrArgs are all
+// nil here, even when the raise gave args.
 function encodeTopFrame(error) {
   const topFrame = CallStack.unboxTopFrame(Interpreter.boxStacktrace(error));
 

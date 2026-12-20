@@ -385,6 +385,16 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   @doc """
+  Returns the JS of the raiser, the extra argument a call to erlang:error/1,2,3 passes: an array with
+  the atom texts of the current function's module and name, and its arity. It names the raising frame
+  when client stacktraces are off, as messages depend on it.
+  """
+  @spec raiser_js(t) :: String.t()
+  def raiser_js(%Context{arity: arity, function: function, module: module}) do
+    "[#{encode_name(module)}, #{encode_name(function)}, #{arity}]"
+  end
+
+  @doc """
   Returns the JS name of a local function.
   """
   @spec local_function(t, mfa) :: String.t()
