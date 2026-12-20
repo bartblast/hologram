@@ -1,6 +1,8 @@
 defmodule Hologram.Regex.ParityTest do
   use Hologram.Test.BasicCase, async: true
 
+  alias Hologram.Regex.AstFormat
+  alias Hologram.Regex.Parser
   alias Hologram.Test.NodeRunner
 
   @patterns_path Path.expand("../../support/regex_patterns.json", __DIR__)
@@ -59,11 +61,27 @@ defmodule Hologram.Regex.ParityTest do
     end
   end
 
-  defp server_result({source, options}) do
-    binary = binary(source, options)
-    compile_options = Enum.map(options, &String.to_existing_atom/1)
+  defp compile_options(options), do: Enum.map(options, &String.to_existing_atom/1)
 
-    case :re.compile(binary, compile_options) do
+  defp parser_text({source, options}) do
+    result =
+      source
+      |> binary(options)
+      |> Parser.parse(compile_options(options))
+
+    case result do
+      {:ok, ast} -> AstFormat.encode(ast)
+      :error -> :error
+    end
+  end
+
+  defp server_result({source, options}) do
+    result =
+      source
+      |> binary(options)
+      |> :re.compile(compile_options(options))
+
+    case result do
       {:ok, _compiled} -> :ok
       {:error, {message, position}} -> {:error, [List.to_string(message), position]}
     end
@@ -74,6 +92,18 @@ defmodule Hologram.Regex.ParityTest do
       for {pattern, _server_result, %{"crash" => message}} <- results, do: {pattern, message}
 
     assert crashes == []
+  end
+
+  test "the Elixir parser builds the client's tree for each pattern both engines accept", %{
+    results: results
+  } do
+    differences =
+      for {pattern, :ok, %{"ast" => client_text}} <- results,
+          parser_text = parser_text(pattern),
+          parser_text != client_text,
+          do: {pattern, parser_text, client_text}
+
+    assert differences == []
   end
 
   unless @pcre2_10_48?, do: @tag(skip: "the client's parser follows PCRE2 10.48")

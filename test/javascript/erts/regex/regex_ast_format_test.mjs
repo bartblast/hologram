@@ -2,7 +2,12 @@
 
 import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 
+import {readFileSync} from "node:fs";
+
+import Bitstring from "../../../../assets/js/bitstring.mjs";
 import RegexAstFormat from "../../../../assets/js/erts/regex/regex_ast_format.mjs";
+import RegexEngine from "../../../../assets/js/erts/regex/regex_engine.mjs";
+import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
 defineRuntimeGlobals();
 
@@ -18,6 +23,15 @@ const conditional = (condition) => ({
   yes: lit("a"),
   no: null,
 });
+
+// The parity test's patterns, as [source, options] entries. Without "unicode" each code point of
+// the source is one byte.
+const PATTERNS = JSON.parse(
+  readFileSync(
+    new URL("../../../elixir/support/regex_patterns.json", import.meta.url),
+    "utf8",
+  ),
+);
 
 function assertFormat(ast, text) {
   assert.equal(RegexAstFormat.encode(ast), text);
@@ -459,5 +473,34 @@ describe("RegexAstFormat", () => {
         '[24,3,"a\\"\\t"]',
       );
     });
+  });
+
+  it("decodes the encoded tree of each parity test pattern back to the tree", () => {
+    let parsedCount = 0;
+
+    for (const [source, options] of PATTERNS) {
+      const opts = Object.fromEntries(options.map((option) => [option, true]));
+
+      const binary = opts.unicode
+        ? Bitstring.fromText(source)
+        : Bitstring.fromBytes(
+            Array.from(source, (char) => char.codePointAt(0)),
+          );
+
+      const compiled = RegexEngine.compileBinary(binary, opts);
+
+      if (compiled.error) continue;
+
+      const ast = RegexParser.parse(compiled.source, compiled.opts);
+      parsedCount++;
+
+      assert.deepStrictEqual(
+        RegexAstFormat.decode(RegexAstFormat.encode(ast)),
+        ast,
+        `${source} ${options}`,
+      );
+    }
+
+    assert.isAbove(parsedCount, 0);
   });
 });
