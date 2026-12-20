@@ -166,4 +166,15 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run errors without args"))
     |> assert_text(css("#result"), expected)
   end
+
+  # The config is changed after the visit, as in the test above.
+  feature "error messages keep their details with client stacktraces off", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.error_details_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> execute_script("globalThis.Hologram.config.stacktraces = false;")
+    |> click(button("Run error details"))
+    |> assert_text(css("#result"), expected)
+  end
 end
