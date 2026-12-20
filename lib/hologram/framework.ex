@@ -973,17 +973,27 @@ defmodule Hologram.Framework do
     if new_modules == [] do
       built_modules
     else
-      new_modules
-      |> TaskUtils.map_concurrently(fn module ->
-        info = CompiledErlang.info(module, erlang_js_dir)
-        CallGraph.build_erlang_module(call_graph, module, info)
+      newly_built_modules =
+        new_modules
+        |> TaskUtils.map_concurrently(fn module ->
+          info = CompiledErlang.info(module, erlang_js_dir)
+          hand_ported = CompiledErlang.hand_ported_functions(module, erlang_js_dir)
 
-        hand_ported = CompiledErlang.hand_ported_functions(module, erlang_js_dir)
-        {module, %{info: info, hand_ported: hand_ported}}
+          {module, %{info: info, hand_ported: hand_ported}}
+        end)
+        |> Map.new()
+
+      # Not in the tasks above: the edges are added with a cast, and the messages of different
+      # processes have no guaranteed order, so the next round could read the graph without them.
+      Enum.each(newly_built_modules, fn {module, %{info: info}} ->
+        CallGraph.build_erlang_module(call_graph, module, info)
       end)
-      |> Map.new()
-      |> Map.merge(built_modules)
-      |> then(&grow_erlang_modules(call_graph, erlang_js_dir, &1))
+
+      grow_erlang_modules(
+        call_graph,
+        erlang_js_dir,
+        Map.merge(built_modules, newly_built_modules)
+      )
     end
   end
 
