@@ -1,6 +1,6 @@
 "use strict";
 
-import { assert, defineRuntimeGlobals } from "../support/helpers.mjs";
+import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTable from "../../../assets/js/erts/ets_table.mjs";
@@ -53,12 +53,12 @@ function insertAll(table, objects) {
 // The numbers from 0 to count - 1, in an order that is the same on every run.
 function shuffledRange(count) {
   // 7_919 is a prime that doesn't divide the counts used here, so no number repeats.
-  return Array.from({ length: count }, (_item, i) => (i * 7_919) % count);
+  return Array.from({length: count}, (_item, i) => (i * 7_919) % count);
 }
 
 describe("EtsTable", () => {
   it("constructor", () => {
-    const heir = { pid: ERTS.INIT_PID, data: a };
+    const heir = {pid: ERTS.INIT_PID, data: a};
     const id = atom("my_table");
 
     const table = new EtsTable({
@@ -243,7 +243,7 @@ describe("EtsTable", () => {
 
   describe("ordered_set", () => {
     const count = 4 * EtsTable.MAX_CHUNK_SIZE;
-    const ascending = Array.from({ length: count }, (_item, i) => i);
+    const ascending = Array.from({length: count}, (_item, i) => i);
 
     const orders = {
       ascending,

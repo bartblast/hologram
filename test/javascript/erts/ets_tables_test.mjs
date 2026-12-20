@@ -1,0 +1,362 @@
+"use strict";
+
+import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+
+import {setFlagsFromString} from "node:v8";
+import {runInNewContext} from "node:vm";
+
+import ERTS from "../../../assets/js/erts.mjs";
+import EtsTable from "../../../assets/js/erts/ets_table.mjs";
+import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
+import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import Type from "../../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+
+const myTable = Type.atom("my_table");
+
+const DEFAULT_OPTIONS = {
+  heir: null,
+  isNamed: false,
+  keypos: 1,
+  name: myTable,
+  protection: "protected",
+  type: "set",
+};
+
+// What decoding the reference from the external term format gives.
+function copyReference(ref) {
+  return Type.reference(ref.node, ref.creation, ref.idWords.slice());
+}
+
+function create(options = {}) {
+  return EtsTables.create({...DEFAULT_OPTIONS, ...options});
+}
+
+function createNamed(options = {}) {
+  return create({isNamed: true, ...options});
+}
+
+// Collects the garbage. A WeakRef keeps its target until the current job ends, hence the wait.
+async function collectGarbage() {
+  await new Promise((resolve) => setTimeout(resolve, 0));
+
+  setFlagsFromString("--expose-gc");
+  runInNewContext("gc")();
+}
+
+// Runs the function in a new process, which stays alive, and returns {process, result}.
+function runInProcess(fun) {
+  let result;
+
+  const process = Scheduler.spawn(() => {
+    result = fun();
+    return Scheduler.pause(null);
+  }, []);
+
+  Scheduler.run();
+  assert.strictEqual(process.status, "waiting");
+
+  return {process, result};
+}
+
+describe("EtsTables", () => {
+  beforeEach(() => {
+    Scheduler.reset();
+    EtsTables.reset();
+    ERTS.scheduler = Scheduler;
+  });
+
+  afterEach(() => {
+    Scheduler.reset();
+    EtsTables.reset();
+    ERTS.scheduler = null;
+  });
+
+  it("is available as ERTS.etsTables", () => {
+    assert.strictEqual(ERTS.etsTables, EtsTables);
+  });
+
+  describe("create()", () => {
+    it("named table", () => {
+      const table = createNamed({
+        keypos: 2,
+        protection: "private",
+        type: "bag",
+      });
+
+      assert.instanceOf(table, EtsTable);
+      assert.strictEqual(table.id, myTable);
+      assert.isTrue(table.isNamed);
+      assert.strictEqual(table.keypos, 2);
+      assert.strictEqual(table.protection, "private");
+      assert.isNull(table.heir);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.strictEqual(table.type, "bag");
+    });
+
+    it("unnamed tables, each with its own reference", () => {
+      const table1 = create();
+      const table2 = create();
+
+      assert.isFalse(table1.isNamed);
+      assert.isTrue(Type.isReference(table1.id));
+      assert.isTrue(Type.isReference(table2.id));
+
+      assert.strictEqual(EtsTables.find(table1.id, "read"), table1);
+      assert.strictEqual(EtsTables.find(table2.id, "read"), table2);
+    });
+
+    it("returns null when the name is taken, and keeps the table that has it", () => {
+      const table = createNamed();
+
+      assert.isNull(createNamed({type: "bag"}));
+      assert.strictEqual(EtsTables.find(myTable, "read"), table);
+    });
+
+    it("returns null when another process's table has the name", () => {
+      runInProcess(() => createNamed());
+
+      assert.isNull(createNamed());
+    });
+
+    it("doesn't take the name for an unnamed table", () => {
+      create();
+
+      assert.strictEqual(EtsTables.find(myTable, "read"), "id");
+      assert.isNotNull(createNamed());
+    });
+
+    it("the owner is the process that makes the table", () => {
+      const {process, result: table} = runInProcess(() => create());
+
+      assert.strictEqual(table.owner, process.pid);
+      assert.strictEqual(create().owner, ERTS.INIT_PID);
+    });
+
+    it("keeps an heir that is alive", () => {
+      const {process} = runInProcess(() => null);
+      const heir1 = {pid: process.pid, data: Type.integer(1)};
+      const heir2 = {pid: ERTS.INIT_PID, data: null};
+
+      assert.strictEqual(create({heir: heir1}).heir, heir1);
+      assert.strictEqual(create({heir: heir2}).heir, heir2);
+    });
+
+    it("stores an heir that isn't alive as none", () => {
+      const heir = {pid: Scheduler.pidFor(123), data: null};
+
+      assert.isNull(create({heir}).heir);
+    });
+  });
+
+  describe("delete()", () => {
+    it("frees the name", () => {
+      EtsTables.delete(createNamed());
+      assert.strictEqual(EtsTables.find(myTable, "read"), "id");
+
+      const table = createNamed();
+      assert.strictEqual(EtsTables.find(myTable, "read"), table);
+    });
+
+    it("keeps the owner's other tables", () => {
+      const table1 = create();
+      const table2 = create();
+      const table3 = createNamed();
+
+      EtsTables.delete(table1);
+
+      assert.strictEqual(EtsTables.find(table1.id, "read"), "id");
+      assert.strictEqual(EtsTables.find(table2.id, "read"), table2);
+      assert.strictEqual(EtsTables.find(myTable, "read"), table3);
+    });
+
+    it("drops the owner with its last table", () => {
+      const table1 = create();
+      const table2 = createNamed();
+
+      EtsTables.delete(table1);
+      assert.deepStrictEqual([...EtsTables.owned.keys()], [ERTS.INIT_PID]);
+
+      EtsTables.delete(table2);
+      assert.strictEqual(EtsTables.owned.size, 0);
+    });
+
+    it("forgets the reference once it's collected", async () => {
+      // In a function of its own, so no local variable here holds the table.
+      (() => EtsTables.delete(create()))();
+      assert.strictEqual(EtsTables.deletedIds.size, 1);
+
+      // The cleanup runs in a later task than the collection.
+      for (let i = 0; i < 20 && EtsTables.deletedIds.size > 0; ++i) {
+        await collectGarbage();
+      }
+
+      assert.strictEqual(EtsTables.deletedIds.size, 0);
+    });
+
+    it("a table of another process", () => {
+      const {result: table} = runInProcess(() => create());
+      EtsTables.delete(table);
+
+      assert.strictEqual(EtsTables.find(table.id, "read"), "id");
+    });
+  });
+
+  describe("find()", () => {
+    it("by name", () => {
+      const table = createNamed();
+
+      assert.strictEqual(EtsTables.find(Type.atom("my_table"), "read"), table);
+    });
+
+    it("by reference and by an equal copy of it", () => {
+      const table = create();
+
+      assert.strictEqual(EtsTables.find(table.id, "read"), table);
+      assert.strictEqual(
+        EtsTables.find(copyReference(table.id), "read"),
+        table,
+      );
+    });
+
+    it("an atom that names no table", () => {
+      assert.strictEqual(EtsTables.find(myTable, "read"), "id");
+    });
+
+    it("a reference that never was a table's", () => {
+      create();
+
+      assert.strictEqual(
+        EtsTables.find(ERTS.uniqueReference(), "read"),
+        "type",
+      );
+    });
+
+    it("a term that is neither an atom nor a reference", () => {
+      createNamed();
+
+      for (const id of [
+        Type.integer(1),
+        Type.bitstring("my_table"),
+        Type.tuple([myTable]),
+        ERTS.INIT_PID,
+      ]) {
+        assert.strictEqual(EtsTables.find(id, "read"), "type");
+      }
+    });
+
+    it("a deleted table's reference and an equal copy of it, while the original is held", async () => {
+      const table = create();
+      const copy = copyReference(table.id);
+      EtsTables.delete(table);
+
+      await collectGarbage();
+
+      assert.strictEqual(EtsTables.find(copy, "read"), "id");
+      assert.strictEqual(EtsTables.find(table.id, "read"), "id");
+    });
+
+    it("a copy of a deleted table's reference, once the original is gone", async () => {
+      // In a function of its own, so no local variable here holds the table.
+      const copy = (() => {
+        const table = create();
+        EtsTables.delete(table);
+
+        return copyReference(table.id);
+      })();
+
+      await collectGarbage();
+
+      assert.strictEqual(EtsTables.find(copy, "read"), "type");
+    });
+
+    it("the owner has access with each protection", () => {
+      for (const protection of ["public", "protected", "private"]) {
+        const table = create({protection});
+
+        assert.strictEqual(EtsTables.find(table.id, "read"), table);
+        assert.strictEqual(EtsTables.find(table.id, "write"), table);
+
+        runInProcess(() => {
+          const ownTable = create({protection});
+
+          assert.strictEqual(EtsTables.find(ownTable.id, "read"), ownTable);
+          assert.strictEqual(EtsTables.find(ownTable.id, "write"), ownTable);
+        });
+      }
+    });
+
+    it("another process has the access the protection gives", () => {
+      const publicTable = create({protection: "public"});
+      const protectedTable = create({protection: "protected"});
+      const privateTable = createNamed({protection: "private"});
+
+      const {result} = runInProcess(() =>
+        [publicTable, protectedTable, privateTable].map((table) => [
+          EtsTables.find(table.id, "read"),
+          EtsTables.find(table.id, "write"),
+        ]),
+      );
+
+      assert.strictEqual(result[0][0], publicTable);
+      assert.strictEqual(result[0][1], publicTable);
+      assert.strictEqual(result[1][0], protectedTable);
+      assert.strictEqual(result[1][1], "access");
+      assert.strictEqual(result[2][0], "access");
+      assert.strictEqual(result[2][1], "access");
+    });
+
+    it("the root process has no access to a private table of a spawned one", () => {
+      const {result: table} = runInProcess(() =>
+        create({protection: "private"}),
+      );
+
+      assert.strictEqual(EtsTables.find(table.id, "read"), "access");
+    });
+  });
+
+  it("reset()", () => {
+    const deletedTable = create();
+    EtsTables.delete(deletedTable);
+
+    const unnamedTable = create();
+    createNamed();
+
+    EtsTables.reset();
+
+    assert.strictEqual(EtsTables.owned.size, 0);
+    assert.strictEqual(EtsTables.find(deletedTable.id, "read"), "type");
+    assert.strictEqual(EtsTables.find(unnamedTable.id, "read"), "type");
+    assert.strictEqual(EtsTables.find(myTable, "read"), "id");
+    assert.isNotNull(createNamed());
+  });
+
+  describe("in a build without the scheduler", () => {
+    beforeEach(() => {
+      ERTS.scheduler = null;
+    });
+
+    it("the root process owns the tables and has access to them", () => {
+      const table = createNamed({protection: "private"});
+
+      assert.strictEqual(table.owner, ERTS.INIT_PID);
+      assert.strictEqual(EtsTables.find(myTable, "write"), table);
+
+      EtsTables.delete(table);
+
+      assert.strictEqual(EtsTables.find(myTable, "write"), "id");
+    });
+
+    it("only the root process can be an heir", () => {
+      const rootPidCopy = Type.pid(NodeTable.CLIENT_NODE, [0, 0, 0]);
+      const rootHeir = {pid: rootPidCopy, data: null};
+      const otherHeir = {pid: Scheduler.pidFor(1), data: null};
+
+      assert.strictEqual(create({heir: rootHeir}).heir, rootHeir);
+      assert.isNull(create({heir: otherHeir}).heir);
+    });
+  });
+});

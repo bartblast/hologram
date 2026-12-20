@@ -3,6 +3,7 @@
 import ApplicationEnv from "./erts/application_env.mjs";
 import BinaryPatternRegistry from "./erts/binary_pattern_registry.mjs";
 import CallStack from "./erts/call_stack.mjs";
+import EtsTables from "./erts/ets_tables.mjs";
 import NativeObjectRegistry from "./erts/native_object_registry.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import OsEnv from "./erts/os_env.mjs";
@@ -55,6 +56,11 @@ export default class ERTS {
   // Shadow call stack backing Elixir stacktraces. Ported Erlang functions reach it through this
   // facade, since their bodies are extracted per-MFA into the bundle and can't carry imports.
   static callStack = CallStack;
+
+  // Lazy getter for the same reason as regex: ets tables -> interpreter -> erts is a module cycle.
+  static get etsTables() {
+    return EtsTables;
+  }
 
   // TODO: add scoped lifecycle / GC for native object registry.
   // Entries are never released because registered objects may be global (e.g. stored on window)
