@@ -6538,7 +6538,10 @@ defmodule Hologram.CompilerTest do
 
   describe "build_regex_engine_js/1" do
     test "hands the engine the runtime's classes and the runtime the engine" do
-      result = build_regex_engine_js(@js_dir)
+      result =
+        @js_dir
+        |> build_regex_engine_js()
+        |> normalize_newlines()
 
       assert String.contains?(
                result,
