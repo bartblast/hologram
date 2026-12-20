@@ -5386,6 +5386,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Module48, :run_regex, 2} in result
       refute {Regex, :do_run, 3} in result
       refute {Regex, :maybe_import_pattern, 1} in result
+      refute {Regex, :safe_run, 3} in result
+    end
+
+    # Before Elixir 1.20.5 Regex.safe_run/3 calls :re.run/3 itself, and since then it does so through
+    # Regex.do_run/3. The edges are added by hand, so both shapes are checked on every version.
+    test "excludes the function that calls :re.run/3 in Regex, whatever the Elixir version", %{
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_edge({Regex, :safe_run, 3}, {:re, :run, 3})
+      |> add_edge({Regex, :do_run, 3}, {:re, :run, 3})
+      |> add_edge({Module48, :run_3, 1}, {:re, :run, 3})
+
+      assert list_pattern_makers(call_graph) == MapSet.new([{Module48, :run_3, 1}])
     end
 
     test "excludes the functions of :re", %{full_call_graph: call_graph, pattern_makers: result} do
@@ -5405,7 +5419,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_runtime_mfas()
 
       # Without it, the runtime would run no regex and the check below would prove nothing.
-      assert {Regex, :do_run, 3} in runtime_mfas
+      assert {Regex, :safe_run, 3} in runtime_mfas
 
       assert Enum.filter(runtime_mfas, &(&1 in pattern_makers)) == []
     end

@@ -688,10 +688,12 @@ defmodule Hologram.Compiler.CallGraph do
   ]
 
   # The functions that call one of @pattern_making_mfas only with a pattern that exists: the regex
-  # they're given was made by another function.
+  # they're given was made by another function. Which of them call :re depends on the Elixir version:
+  # Regex.safe_run/3 does before 1.20.5, and Regex.do_run/3 does since then.
   @pattern_running_mfas [
     {Regex, :do_run, 3},
-    {Regex, :maybe_import_pattern, 1}
+    {Regex, :maybe_import_pattern, 1},
+    {Regex, :safe_run, 3}
   ]
 
   # The functions that run only on the server: the SQL surface, which reads the database through
@@ -1511,7 +1513,7 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Returns the functions that can make a regex pattern: those that compile or import one, or give
   `:re` a pattern that can be a string. A function that only runs a pattern made elsewhere, like
-  `Regex.do_run/3`, is not among them, and neither are the functions of `:re` itself.
+  `Regex.safe_run/3`, is not among them, and neither are the functions of `:re` itself.
 
   Must be called on the original call graph, which holds the edges to `:re`: the pages' graph loses
   them along with the runtime's MFAs (see `remove_runtime_mfas!/2`).
