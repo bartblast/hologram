@@ -1321,19 +1321,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "errors under a function that calls itself", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_pausable_self_errors).
-      -export([caught/1, through/1]).
+      -export([caught/1, through/2]).
       caught(0) -> error(deep);
       caught(N) -> try [N | caught(N - 1)] catch error:deep -> {caught, N} end.
-      through(N) -> try down(N) catch error:Reason -> {caught, Reason} end.
-      down(0) -> fail(bad);
-      down(N) -> [N | down(N - 1)].
-      fail(X) -> error(X).
+      through(N, X) -> try down(N, X) catch error:Reason -> {caught, Reason} end.
+      down(0, X) -> check(X);
+      down(N, X) -> [N | down(N - 1, X)].
+      check(ok) -> [];
+      check(X) -> error(X).
       """
 
-      calls = [{:caught, [3]}, {:through, [3]}]
+      # down/2 can return, so erlc keeps its call to itself a call. through(0, bad) checks the
+      # return order: the label a pop before the result would lose is the one right above the
+      # catching function.
+      calls = [{:caught, [3]}, {:through, [0, :bad]}, {:through, [3, :bad]}, {:through, [3, :ok]}]
 
       pausable =
-        for f <- [caught: 1, through: 1, down: 1],
+        for f <- [caught: 1, through: 2, down: 2],
             do: Tuple.insert_at(f, 0, :calls_test_pausable_self_errors)
 
       for stacktraces? <- [false, true] do
