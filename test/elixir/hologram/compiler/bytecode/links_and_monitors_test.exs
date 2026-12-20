@@ -421,6 +421,39 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
              ]
     end
 
+    test "to a process that owns ETS tables deletes them or gives them to the heir first", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:links_test_exit_ets_owner, "f/0", """
+        f() ->
+          process_flag(trap_exit, true),
+          Self = self(),
+          Pid = spawn(fun() ->
+            Tid = ets:new(links_test_kept, [{heir, Self, inherited}]),
+            ets:insert(Tid, {key, value}),
+            Self ! {tables, Tid, ets:new(links_test_dropped, [])},
+            receive after 60000 -> timeout end
+          end),
+          {Kept, Dropped} = receive {tables, K, D} -> {K, D} end,
+          link(Pid),
+          Ref = monitor(process, Pid),
+          exit(Pid, boom),
+          M1 = receive M -> M end,
+          M2 = receive N -> N end,
+          M3 = receive O -> O end,
+          {M1 =:= {'ETS-TRANSFER', Kept, Pid, inherited},
+           M2 =:= {'EXIT', Pid, boom},
+           M3 =:= {'DOWN', Ref, process, Pid, boom},
+           ets:lookup(Kept, key),
+           try ets:lookup(Dropped, key) catch error:badarg -> deleted end}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) == [
+               {:ok, {true, true, true, [{:key, :value}], :deleted}}
+             ]
+    end
+
     test "to a process it's linked to ends the caller", %{tmp_dir: tmp_dir} do
       source =
         source(:links_test_exit_linked, "f/1", """

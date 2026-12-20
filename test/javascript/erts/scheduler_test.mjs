@@ -575,6 +575,7 @@ describe("Scheduler", () => {
 
     function assertNothingLeft(process) {
       assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.dictionary);
       assert.isNull(process.frames);
       assert.isNull(process.mailbox);
       assert.isNull(process.monitoredBy);
@@ -1027,6 +1028,7 @@ describe("Scheduler", () => {
       assert.isNull(process.result);
 
       assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.dictionary);
       assert.isNull(process.frames);
       assert.isNull(process.links);
       assert.isNull(process.mailbox);
@@ -5053,6 +5055,141 @@ describe("Scheduler", () => {
       assert.strictEqual(EtsTables.find(table.id, "read"), "id");
       assert.strictEqual(EtsTables.owned.size, 0);
     });
+
+    describe("ended by an exit signal", () => {
+      const dictionaryKey = Type.atom("my_key");
+      const reason = Type.atom("my_reason");
+
+      // Makes a table and puts a dictionary entry in the running process.
+      function setUpOwner() {
+        ProcessDictionary.put(dictionaryKey, data);
+        return createTable({isNamed: true});
+      }
+
+      function assertCleanedUp(process, table) {
+        assert.strictEqual(process.status, "exited");
+        assert.deepStrictEqual(process.exitReason, reason);
+        assert.isNull(process.dictionary);
+        assert.strictEqual(EtsTables.find(table.id, "read"), "id");
+        assert.strictEqual(EtsTables.owned.size, 0);
+      }
+
+      // Spawns a process that makes a table and puts a dictionary entry, then waits for a message
+      // that never comes. Returns {process, table}.
+      function spawnWaitingOwner() {
+        let table;
+
+        const process = Scheduler.spawn(() => {
+          table = setUpOwner();
+          return Scheduler.waitForMessage(identity);
+        }, []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+        assert.isNotNull(process.dictionary);
+
+        return {process, table};
+      }
+
+      it("cleans up a waiting process ended by a signal from the root process", () => {
+        const {process, table} = spawnWaitingOwner();
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+        assertCleanedUp(process, table);
+      });
+
+      it("cleans up a waiting process ended through a link by a process that failed", () => {
+        const {process, table} = spawnWaitingOwner();
+
+        const failing = Scheduler.spawn(() => {
+          throw new HologramBoxedError(reason, Type.atom("exit"));
+        }, []);
+
+        Scheduler.link(process, failing);
+        Scheduler.run();
+
+        assert.strictEqual(failing.status, "failed");
+        assertCleanedUp(process, table);
+      });
+
+      it("cleans up a process that ends itself with a signal it sent", () => {
+        let table;
+
+        const process = Scheduler.spawn(() => {
+          table = setUpOwner();
+          Scheduler.exitSignal(
+            state.process.pid,
+            state.process,
+            reason,
+            "exit",
+          );
+
+          return identity;
+        }, []);
+
+        Scheduler.run();
+
+        assertCleanedUp(process, table);
+      });
+
+      it("cleans up a hibernating process ended by a signal", () => {
+        let table;
+
+        const process = Scheduler.spawn(() => {
+          table = setUpOwner();
+
+          x[0] = Type.atom("my_module");
+          x[1] = Type.atom("my_fun");
+          x[2] = Type.list();
+
+          return Scheduler.hibernate;
+        }, []);
+
+        Scheduler.run();
+        assert.strictEqual(process.status, "waiting");
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+        assertCleanedUp(process, table);
+      });
+
+      it("gives the table to a live heir with ETS-TRANSFER before the EXIT and DOWN messages", () => {
+        const heirProcess = spawnWaiting();
+        heirProcess.trapExit = true;
+
+        const {process, table} = spawnOwner({
+          heir: {pid: heirProcess.pid, data},
+        });
+
+        const ref = ERTS.uniqueReference();
+        Scheduler.link(heirProcess, process);
+        Scheduler.monitor(
+          heirProcess,
+          process,
+          ref,
+          Type.atom("process"),
+          process.pid,
+        );
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+        assert.strictEqual(table.owner, heirProcess.pid);
+
+        assert.deepStrictEqual(liveMessages(heirProcess), [
+          transferMessage(table.id, process.pid),
+          Type.tuple([Type.atom("EXIT"), process.pid, reason]),
+          Type.tuple([
+            Type.atom("DOWN"),
+            ref,
+            Type.atom("process"),
+            process.pid,
+            reason,
+          ]),
+        ]);
+      });
+    });
   });
 
   describe("process dictionaries", () => {
@@ -5954,6 +6091,85 @@ describe("Scheduler", () => {
 
         assert.strictEqual(process.status, "failed");
         assert.strictEqual(process.error, error);
+      });
+
+      describe("ProcessExit", () => {
+        const reason = Type.atom("my_reason");
+
+        // A block that sends an exit signal with the reason to the current process.
+        function exitSelf() {
+          const process = Scheduler.current();
+          Scheduler.exitSignal(process.pid, process, reason, "exit");
+
+          return identity;
+        }
+
+        function assertProcessExit(thrown) {
+          assert.instanceOf(thrown, ProcessExit);
+          assert.deepStrictEqual(thrown.reason, reason);
+        }
+
+        it("throws a ProcessExit to the root process's JS caller, past the continuations that catch errors", () => {
+          const catcher = sinon.spy();
+          catcher.catches = true;
+
+          assertProcessExit(catchFromCall(buildCaller(exitSelf, catcher)));
+          assert.isFalse(catcher.called);
+        });
+
+        it("ends the process, past the continuations that catch errors in the call and below it", () => {
+          const innerCatcher = sinon.spy();
+          innerCatcher.catches = true;
+
+          const outerCatcher = sinon.spy();
+          outerCatcher.catches = true;
+
+          function body() {
+            return Scheduler.callEntry(buildCaller(exitSelf, innerCatcher), []);
+          }
+
+          const process = Scheduler.spawn(buildCaller(body, outerCatcher), []);
+
+          Scheduler.run();
+
+          assert.strictEqual(process.status, "exited");
+          assert.deepStrictEqual(process.exitReason, reason);
+          assert.isFalse(innerCatcher.called);
+          assert.isFalse(outerCatcher.called);
+        });
+
+        it("is thrown by a pausable function JS code calls, and ends the process", () => {
+          ERTS.scheduler = Scheduler;
+          Interpreter.definePausableFunction(
+            "call_entry_test",
+            "exit_self",
+            0,
+            exitSelf,
+          );
+          const module =
+            globalThis[Interpreter.moduleJsName("call_entry_test")];
+
+          try {
+            const catcher = sinon.spy();
+            catcher.catches = true;
+
+            const process = Scheduler.spawn(
+              buildCaller(() => module["exit_self/0"](), catcher),
+              [],
+            );
+
+            Scheduler.run();
+
+            assert.strictEqual(process.status, "exited");
+            assert.deepStrictEqual(process.exitReason, reason);
+            assert.isFalse(catcher.called);
+
+            assert.throws(() => module["exit_self/0"](), ProcessExit);
+          } finally {
+            delete globalThis[Interpreter.moduleJsName("call_entry_test")];
+            ERTS.scheduler = null;
+          }
+        });
       });
     });
   });

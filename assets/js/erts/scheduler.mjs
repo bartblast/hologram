@@ -135,11 +135,6 @@ import Type from "../type.mjs";
 // that code, and the process goes on with the next. When the signal comes from inside the loop, it's
 // logged with console.error and dropped. Its other links stay in both cases.
 //
-// Each process has its own call stack (erts/call_stack.mjs). The loop installs a process's frames
-// with CallStack.swap() when it switches the process in, and takes them back when it switches it
-// out. The root process keeps no frames of its own: outside the loop, the installed stack is the
-// root's.
-//
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
 // CallStack.swap() and ProcessDictionary.swap() when it switches the process in, and takes them back
