@@ -2216,10 +2216,10 @@ defmodule Hologram.Compiler.CallGraph do
       functions), and a struct function's default map names the struct's own module: the listing
       of a struct type's chunks, whose entries are the type's own struct functions and an
       exception type's `message/1` already, stops at the type's own vertex, or an Ecto schema's
-      chunks would hold the reflection functions of every schema its associations lead to. The listings of what ships
-      with implementations stop at the functions that run only on the server too (see
-      server_only_mfas/0), or a bundle would hold their server call trees, down to the database
-      driver. A `MapSet` of vertices (default: none).
+      chunks would hold the reflection functions of every schema its associations lead to. The
+      listings of what ships with implementations stop at the functions that run only on the
+      server too (see server_only_mfas/0), or a bundle would hold their server call trees, down to
+      the database driver. A `MapSet` of vertices (default: none).
 
     * `:opaque_protocols` - the protocols whose functions the traversal stops at, entering an
       implementation only once its type is reachable, as described above. The functions of any
