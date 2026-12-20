@@ -10,6 +10,8 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
 
   @comparer_path Path.expand("../../../../scripts/unicode_differences/compare.mjs", __DIR__)
 
+  @tokenizer_path Path.expand("../../../../scripts/unicode_differences/tokenize.mjs", __DIR__)
+
   @max_code_point 0x10FFFF
 
   @no_hangul %{lv: false, lvt: false}
@@ -34,6 +36,61 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       {question, question_runs} -> {question, runs.(question_runs)}
     end)
     |> Jason.encode!()
+  end
+
+  # The functions below make the texts tokenize.mjs describes.
+
+  defp code_points_text(input, input, _code_point), do: ""
+
+  defp code_points_text(code_points, _input, code_point) do
+    UnicodeRuns.relative(code_points, code_point)
+  end
+
+  defp tokenizer_result_text(input, code_point) do
+    case String.Tokenizer.tokenize(input) do
+      {:error, {:mixed_script, code_points, {_prefix, suffix}}} ->
+        "mixed_script|#{code_points_text(code_points, input, code_point)}|#{scripts_text(suffix)}"
+
+      {:error, {name, code_points}} ->
+        "#{name}|#{code_points_text(code_points, input, code_point)}|"
+
+      {:error, name} ->
+        Atom.to_string(name)
+
+      {kind, code_points, _rest, _length, _ascii_letters?, special} ->
+        "#{kind}|#{code_points_text(code_points, input, code_point)}|#{Enum.join(special, ",")}"
+    end
+  end
+
+  defp scripts_text(suffix) do
+    suffix
+    |> List.to_string()
+    |> String.split("\n")
+    |> Enum.filter(&String.starts_with?(&1, "  \\u"))
+    |> List.last()
+    |> String.split(" ")
+    |> Enum.drop(4)
+    |> Enum.join(" ")
+  end
+
+  # The runs as JSON gives them, with lists in place of tuples.
+  defp tokenizer_runs(ranges) do
+    ranges
+    |> Stream.concat()
+    |> Enum.reduce([], fn code_point, runs ->
+      alone = tokenizer_result_text([code_point], code_point)
+      mixed = tokenizer_result_text([?a, ?α, ?1, code_point], code_point)
+      text = "#{alone} #{mixed}"
+
+      case runs do
+        [[first, last, ^text] | rest] when last == code_point - 1 ->
+          [[first, code_point, text] | rest]
+
+        _runs ->
+          [[code_point, code_point, text] | runs]
+      end
+    end)
+    |> Enum.reverse()
   end
 
   describe "identifiers_literal/0" do
@@ -134,6 +191,26 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       assert Jason.decode!(output) == %{
                "identifiers" => %{"classes" => [], "normalizations" => [], "scripts" => []}
              }
+    end
+
+    # The test above checks the data, this one checks the port that uses it, with the browser's NFC.
+    test "make the client's tokenizer give the server's result for every character", %{
+      tmp_dir: tmp_dir
+    } do
+      input_path = Path.join(tmp_dir, "input.mjs")
+      File.write!(input_path, "export default {identifiers: #{identifiers_literal()}};\n")
+
+      {output, status} =
+        NodeRunner.run([@tokenizer_path, input_path], tmp_dir, "tokenizing", 30_000)
+
+      assert status == 0, output
+
+      client_runs = Jason.decode!(output)
+      server_runs = tokenizer_runs([0x80..0xD7FF, 0xE000..@max_code_point])
+
+      # There are thousands of runs, so a failure shows only the different ones.
+      assert %{client: client_runs -- server_runs, server: server_runs -- client_runs} ==
+               %{client: [], server: []}
     end
 
     test "give the server's answer to every string question for every character", %{
