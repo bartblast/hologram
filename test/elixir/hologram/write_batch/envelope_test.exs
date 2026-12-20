@@ -400,6 +400,20 @@ defmodule Hologram.WriteBatch.EnvelopeTest do
       assert edge.same_call
     end
 
+    test "parses edges from the same call as a create of the same row before them" do
+      entries = [
+        create(Module16, %{}),
+        same_call(edge("add_relationship", Module16, "secrets")),
+        same_call(edge("delete_relationship", Module16, "secrets", target_id: @id))
+      ]
+
+      assert {:ok, %Envelope{writes: [create, added, deleted]}} = parse(raw(entries))
+
+      refute create.same_call
+      assert added.same_call
+      assert deleted.same_call
+    end
+
     test "parses an edge from the same call as an edge of the same row before it" do
       entries = [
         edge("add_relationship", Module16, "secrets"),
@@ -425,13 +439,15 @@ defmodule Hologram.WriteBatch.EnvelopeTest do
       assert Enum.map(writes, & &1.same_call) == [false, false, false]
     end
 
-    test "refuses a same_call write anywhere but on an edge joining an update or edge of its row" do
+    test "refuses a same_call write anywhere but on an edge joining a create, update or edge of its row" do
       update = update(Module16, %{"name" => "x"})
       edge = edge("add_relationship", Module16, "secrets")
       created = create(Module16, %{})
       deleted = delete(Module16)
       not_an_edge = "same_call joins only an edge to the write before it"
-      no_row_write = "same_call joins a write to an update or edge of the same row before it"
+
+      no_row_write =
+        "same_call joins a write to a create, update or edge of the same row before it"
 
       cases = [
         {[update, Map.put(edge, "same_call", "yes")], "same_call must be true when given"},
@@ -441,7 +457,7 @@ defmodule Hologram.WriteBatch.EnvelopeTest do
         {[update, same_call(deleted)], not_an_edge},
         {[update, same_call(cancel(JobModule1))], not_an_edge},
         {[same_call(edge)], no_row_write},
-        {[created, same_call(edge)], no_row_write},
+        {[create(Module16, %{}, id: @target_id), same_call(edge)], no_row_write},
         {[deleted, same_call(edge)], no_row_write},
         {[cancel(JobModule1), same_call(edge)], no_row_write},
         {[update(Module16, %{"name" => "x"}, id: @target_id), same_call(edge)], no_row_write},

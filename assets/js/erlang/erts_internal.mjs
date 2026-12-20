@@ -103,6 +103,22 @@ const Erlang_Erts_Internal = {
   // End cmp_term/2
   // Deps: []
 
+  // The client never has distribution started, so there's no node to create a channel from.
+  // Start create_dist_channel/3
+  "create_dist_channel/3": (_node, _controller, _opts) => {
+    return Type.atom("badarg");
+  },
+  // End create_dist_channel/3
+  // Deps: []
+
+  // The client never has distribution started, so the node has no creation.
+  // Start get_creation/0
+  "get_creation/0": () => {
+    return Type.atom("undefined");
+  },
+  // End get_creation/0
+  // Deps: []
+
   // Start list_to_integer/2
   "list_to_integer/2": (list, base) => {
     // Never returns big: the client parses integers of any size exactly.

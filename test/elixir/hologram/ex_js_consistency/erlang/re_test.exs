@@ -163,6 +163,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:error, {~c"numbers out of order in {} quantifier", 5}}
     end
 
+    test "returns a compile error tuple on too big VERSION condition number" do
+      assert :re.compile("(?(VERSION>=1001)a|b)", []) ==
+               {:error, {~c"syntax error or number too big in (?(VERSION condition", 16}}
+    end
+
     test "returns error position as byte offset in unicode mode" do
       assert :re.compile("é(", [:unicode]) ==
                {:error, {~c"missing closing parenthesis", 3}}
@@ -2062,7 +2067,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
   end
 
   describe "version/0" do
-    test "returns supported PCRE version" do
+    test "returns the version of the server's PCRE2" do
       assert :re.version() =~ ~r/^\d+\.\d+ \d{4}-\d{2}-\d{2}$/
     end
   end

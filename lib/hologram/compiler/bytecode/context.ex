@@ -10,23 +10,35 @@ defmodule Hologram.Compiler.Bytecode.Context do
   alias Hologram.Compiler.Encoder
   alias Hologram.NativeRecord
 
-  # The state the instruction families get while one function of a module is compiled.
-  # functions, the constants and lambdas are module-wide; the other fields belong to the current
-  # function. functions maps each compiled function to its JS name. constants maps each interned
-  # term to its JS name and encoding, and constant_order lists the terms newest first. lambdas maps
-  # each lambda the compiled functions make a fun of to its JS. location is the {file, line} of the
-  # last line instruction, or nil, and head_location the line of the function head (its func_info),
-  # or nil. registers holds the registers the function uses, locals the other function-local JS
+  # The state the instruction families get while one function of a module is compiled. functions,
+  # md5, async_mfas, copy_mfas, the constants and lambdas are module-wide; the other fields belong
+  # to the current function. md5 is the module's MD5 (see BeamFile.read/1), or nil. async_mfas
+  # holds the functions of the build that wait for what they call (the async set), which are
+  # compiled as async JS functions. copy_mfas holds the functions of the build that get a waiting
+  # copy besides their plain version (the copy set). mode is :waiting for the code of a function of
+  # the async set or of a waiting copy, which awaits what may wait, and :plain otherwise. functions
+  # maps each compiled function to its JS name. constants maps each interned term to its JS name
+  # and encoding, and constant_order lists the terms newest first. lambdas maps each lambda the
+  # compiled functions make a fun of to its JS. location is the {file, line} of the last line
+  # instruction, or nil, and head_location the line of the function head (its func_info), or nil.
+  # registers holds the registers the function uses, locals the other function-local JS
   # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
-  # them, catch the JS of the function's catch block, or nil, and calls what the function's code
-  # calls or refers to.
+  # them, catch the JS of the function's catch block, or nil, calls what the function's code
+  # calls or refers to, and error_info_formatters the formatters its literals name in an
+  # error_info option, which it calls when it raises through erlang:error/3. names_modules? says
+  # whether the module is Elixir-named, which makes the alias atoms it names calls. tables maps
+  # each table lookup of :unicode_util compiled as a table search to its table's JS literal (see
+  # Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
+          async_mfas: MapSet.t(mfa),
+          copy_mfas: MapSet.t(mfa),
           calls: MapSet.t(call),
           catch: String.t() | nil,
           constant_order: [term],
           constants: %{term => {String.t(), String.t()}},
           entry: pos_integer | nil,
+          error_info_formatters: MapSet.t(mfa),
           fail: pos_integer | nil,
           function: atom | nil,
           functions: %{{atom, arity} => String.t()},
@@ -36,29 +48,40 @@ defmodule Hologram.Compiler.Bytecode.Context do
           lambdas: %{lambda => String.t()},
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
+          md5: binary | nil,
+          mode: mode,
           module: module,
-          registers: MapSet.t(register)
+          names_modules?: boolean,
+          registers: MapSet.t(register),
+          tables: %{{atom, arity} => String.t()}
         }
 
   # What compiled code calls or refers to: a function of the same module called by its JS name or
   # made into a lambda, a function reached through a module proxy, a fun or function only known at
-  # run time, or the native record definitions of a module.
-  @type call :: {:local, {atom, arity}} | mfa | :callback | {:records, module}
+  # run time, the native record definitions of a module, or an Elixir module its code names by its
+  # alias atom.
+  @type call ::
+          {:local, {atom, arity}} | mfa | :callback | {:records, module} | {:module, module}
 
   # A function funs are made of: its name, its arity with the env values counted in, and the index
   # and old uniq erlc gave it.
   @type lambda :: {atom, arity, non_neg_integer, non_neg_integer}
+
+  @type mode :: :plain | :waiting
 
   @type register :: {:x | :y | :fr, non_neg_integer}
 
   # The sets are built in the constructors: a MapSet default reads as concrete to Dialyzer and
   # won't unify with the opaque MapSet.t() in the type (see Hologram.Compiler.IR).
   defstruct arity: nil,
+            async_mfas: nil,
+            copy_mfas: nil,
             calls: nil,
             catch: nil,
             constant_order: [],
             constants: %{},
             entry: nil,
+            error_info_formatters: nil,
             fail: nil,
             function: nil,
             functions: %{},
@@ -68,17 +91,26 @@ defmodule Hologram.Compiler.Bytecode.Context do
             lambdas: %{},
             locals: nil,
             location: nil,
+            md5: nil,
+            mode: :plain,
             module: nil,
-            registers: nil
+            names_modules?: false,
+            registers: nil,
+            tables: %{}
 
   @doc """
-  Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order.
+  Builds the module-wide context, naming the module's functions f0, f1, ... in BEAM order, with the
+  build's async set and copy set.
 
   Functions the BEAM implements in C (BIFs, whose BEAM code is a stub) get no name: they stay
   hand-written.
   """
-  @spec new(BeamFile.t()) :: t
-  def new(%BeamFile{module: module, functions: functions}) do
+  @spec new(BeamFile.t(), MapSet.t(mfa), MapSet.t(mfa)) :: t
+  def new(
+        %BeamFile{module: module, functions: functions, md5: md5},
+        async_mfas \\ MapSet.new(),
+        copy_mfas \\ MapSet.new()
+      ) do
     function_names =
       functions
       |> Enum.reject(&:erlang.is_builtin(module, &1.name, &1.arity))
@@ -86,21 +118,26 @@ defmodule Hologram.Compiler.Bytecode.Context do
       |> Map.new(fn {function, index} -> {{function.name, function.arity}, "f#{index}"} end)
 
     %Context{
+      async_mfas: async_mfas,
+      copy_mfas: copy_mfas,
       calls: MapSet.new(),
+      error_info_formatters: MapSet.new(),
       functions: function_names,
       labels: MapSet.new(),
       locals: MapSet.new(),
+      md5: md5,
       module: module,
+      names_modules?: alias?(module),
       registers: MapSet.new()
     }
   end
 
   @doc """
-  Starts compiling the given function: resets the per-function fields and keeps the module-wide
-  ones.
+  Starts compiling the given function in the given mode: resets the per-function fields and keeps
+  the module-wide ones.
   """
-  @spec for_function(t, BeamFile.function_info()) :: t
-  def for_function(%Context{} = context, function) do
+  @spec for_function(t, BeamFile.function_info(), mode) :: t
+  def for_function(%Context{} = context, function, mode \\ :plain) do
     # The entry label is a target too: a self-recursive tail call jumps back to it.
     labels =
       for {:label, label} <- function.body, into: MapSet.new([function.entry]), do: label
@@ -111,6 +148,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
         calls: MapSet.new(),
         catch: nil,
         entry: function.entry,
+        error_info_formatters: MapSet.new(),
         fail: function.fail,
         function: function.name,
         head_location: function.location,
@@ -118,9 +156,46 @@ defmodule Hologram.Compiler.Bytecode.Context do
         labels: labels,
         locals: MapSet.new(),
         location: function.location,
+        mode: mode,
         registers: MapSet.new()
     }
   end
+
+  @doc """
+  Returns whether the function is in the build's async set.
+  """
+  @spec async?(t, mfa) :: boolean
+  def async?(%Context{async_mfas: async_mfas}, mfa), do: MapSet.member?(async_mfas, mfa)
+
+  @doc """
+  Returns the JS name of the waiting copy of a function of the module, wN for the function named
+  fN, or nil when the output has no copy of it: the function is left out of the output, isn't in
+  the copy set, or is in the async set, where its only version already waits.
+  """
+  @spec copy_function(t, {atom, arity}) :: String.t() | nil
+  def copy_function(%Context{functions: functions, module: module} = context, function) do
+    {name, arity} = function
+
+    case functions do
+      %{^function => "f" <> index} ->
+        mfa = {module, name, arity}
+
+        if MapSet.member?(context.copy_mfas, mfa) and not async?(context, mfa),
+          do: "w" <> index
+
+      _no_function ->
+        nil
+    end
+  end
+
+  @doc """
+  Returns the JS of a call, awaited when the current function is compiled in waiting mode, for
+  calls that may return a promise there.
+  """
+  @spec maybe_await(t, String.t()) :: String.t()
+  def maybe_await(%Context{mode: :waiting}, call_js), do: "(await #{call_js})"
+
+  def maybe_await(%Context{mode: :plain}, call_js), do: call_js
 
   @doc """
   Returns the JS of an instruction operand: the name of a register, recording it, or the name of
@@ -158,8 +233,9 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the JS name of the constant holding the given term, interning the term on its first
-  use. Every use records the external funs and the native records the term holds as calls of the
-  current function, since the module's functions share its constants.
+  use. Every use records the external funs, the native records and the alias atoms (see
+  `put_alias/2`) the term holds as calls of the current function, since the module's functions
+  share its constants.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` naming the term and the function when the
   term can't be encoded.
@@ -204,6 +280,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
   def put_call(%Context{calls: calls} = context, call) do
     %{context | calls: MapSet.put(calls, call)}
   end
+
+  @doc """
+  Records the given atom as a module the current function names when it is an Elixir alias, the
+  module's own included as in the IR build, and the module is Elixir-named. Erlang modules record
+  none, so their infos stay as they are.
+  """
+  @spec put_alias(t, atom) :: t
+  def put_alias(%Context{names_modules?: true} = context, atom) do
+    if alias?(atom) do
+      put_call(context, {:module, atom})
+    else
+      context
+    end
+  end
+
+  def put_alias(context, _atom), do: context
 
   @doc """
   Records a lambda the compiled functions make a fun of, with the JS that gives it.
@@ -315,6 +407,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
     put_call(context, {info[:module], info[:name], info[:arity]})
   end
 
+  # An error_info option of erlang:error/3, like the IR rule of Hologram.Compiler.CallGraph.
+  defp put_term_calls([{:error_info, %{} = error_info} = head | tail], context) do
+    new_context =
+      case error_info_formatter(error_info, context.module) do
+        nil -> context
+        mfa -> %{context | error_info_formatters: MapSet.put(context.error_info_formatters, mfa)}
+      end
+
+    put_term_calls(tail, put_term_calls(head, new_context))
+  end
+
   # A list may be improper.
   defp put_term_calls([head | tail], context),
     do: put_term_calls(tail, put_term_calls(head, context))
@@ -338,7 +441,24 @@ defmodule Hologram.Compiler.Bytecode.Context do
     end
   end
 
+  defp put_term_calls(term, context) when is_atom(term), do: put_alias(context, term)
+
   defp put_term_calls(_term, context), do: context
+
+  # Hologram.Reflection.alias?/1, kept here because an info's digest covers the compiler's own
+  # modules only (see Hologram.Compiler.CompiledErlang.compiler_modules/0).
+  defp alias?(atom) do
+    atom
+    |> Atom.to_string()
+    |> String.starts_with?("Elixir.")
+  end
+
+  defp error_info_formatter(error_info, default_module) do
+    module = Map.get(error_info, :module, default_module)
+    function = Map.get(error_info, :function, :format_error)
+
+    if is_atom(module) and is_atom(function), do: {module, function, 2}
+  end
 
   defp function_label(%Context{module: module, function: function, arity: arity}) do
     Exception.format_mfa(module, function, arity)

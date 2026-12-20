@@ -9,6 +9,7 @@ import OsEnv from "./erts/os_env.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexEngine from "./erts/regex/regex_engine.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
+import UnicodeTables from "./erts/unicode_tables.mjs";
 import Sequence from "./common/sequence.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -83,6 +84,10 @@ export default class ERTS {
     granularity: "grapheme",
   });
 
+  // Ties what term_to_binary/2 writes with the local option to this page load, see
+  // :erlang._local_term_hash/1.
+  static localTermHashSeed = Utils.randomUint32();
+
   // Where each module's code lives, keyed by module name - the application that
   // owns it and its source file, which stacktrace frames render. Filled per
   // bundle, so the runtime and each page contribute their own modules, and left
@@ -94,8 +99,26 @@ export default class ERTS {
   // The client's OS environment, behind :os.getenv/1, :os.putenv/2 and the like.
   static osEnv = OsEnv;
 
+  // The version of the server's PCRE2 as :re.version/0 gives it, like "10.48 2026-08-31".
+  // Assigned by the runtime bundle.
+  static pcre2Version = null;
+
   static referenceSequence = new Sequence();
+
+  // The scheduler's class (see erts/scheduler.mjs), set by the runtime entry file of a build with
+  // pausable execution on and null otherwise. Public because the entry file sets it. Ported Erlang
+  // functions reach it here through Interpreter.scheduler(). Not imported in this file, which would
+  // put it in every build.
+  static scheduler = null;
+
   static uniqueIntegerSequence = new Sequence();
+
+  // The tables the compiled table lookups of :unicode_util search, see UnicodeTables.
+  // Lazy getter for the same reason as regex: unicode tables -> type -> erts is a module cycle.
+  static get unicodeTables() {
+    return UnicodeTables;
+  }
+
   // Keeps a leading byte order mark, which is data in a binary.
   static utf8Decoder = new TextDecoder("utf-8", {fatal: true, ignoreBOM: true});
   static utf8Encoder = new TextEncoder();

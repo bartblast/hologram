@@ -1472,8 +1472,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     # The info of each Erlang module the walk reached is kept with the graph, its hand-ported
     # functions, found in the JavaScript sources, not among the compiled ones.
     lists_info = PLT.get!(erlang_info_plt, :lists)
-    assert {:reverse, 1} in lists_info.skipped
-    refute Map.has_key?(lists_info.compiled, {:reverse, 1})
+    assert {:reverse, 2} in lists_info.skipped
+    refute Map.has_key?(lists_info.compiled, {:reverse, 2})
 
     # The graph holds the modules the pages reach, and not the rest.
     assert Module1 in CallGraph.modules(call_graph)
@@ -1895,6 +1895,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
        """},
       {IncrementalBuild.SplitHelper, split_helper_source()},
       {IncrementalBuild.AddedHelper, added_helper_source("added")},
+      # Nothing names it. A step makes it a struct.
+      {IncrementalBuild.Plain,
+       """
+       defmodule Hologram.Test.IncrementalBuild.Plain do
+         def text, do: "plain"
+       end
+       """},
       {IncrementalBuild.Struct1,
        """
        defmodule Hologram.Test.IncrementalBuild.Struct1 do
@@ -1943,11 +1950,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # The modules the steps of the incremental build test write for the first time, which the sources
   # before any edit don't have.
   defp incremental_late_modules do
-    [IncrementalBuild.LateCallee, IncrementalBuild.LateHelper]
+    [IncrementalBuild.LateCallee, IncrementalBuild.LateHelper, IncrementalBuild.QuotaError]
   end
 
-  # The edits of the incremental build test, in order. They keep clear of a new struct type (#1945),
-  # which has an open bug.
+  # The edits of the incremental build test, in order.
   defp incremental_steps do
     [
       drop_calls: fn ->
@@ -2004,6 +2010,23 @@ defmodule Mix.Tasks.Compile.HologramTest do
           def text, do: Hologram.Test.IncrementalBuild.LateCallee.text()
 
           def suffix(_value), do: "!"
+        end
+        """)
+      end,
+      # A new exception and a module that becomes a struct, which nothing names, so that only their
+      # chunks hold them.
+      add_struct_types: fn ->
+        edit_incremental_source(IncrementalBuild.QuotaError, """
+        defmodule Hologram.Test.IncrementalBuild.QuotaError do
+          defexception [:limit]
+
+          def message(error), do: "quota of \#{error.limit} exceeded"
+        end
+        """)
+
+        edit_incremental_source(IncrementalBuild.Plain, """
+        defmodule Hologram.Test.IncrementalBuild.Plain do
+          defstruct [:text]
         end
         """)
       end
@@ -6409,6 +6432,52 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/data_layer.mjs"))
     end
 
+    test "bundles no scheduler into the runtime when pausable execution is off", %{opts: opts} do
+      run(opts)
+
+      sources =
+        cache_state().runtime.bundle_info.static_source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+
+      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
+      refute Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/process.mjs"))
+    end
+
+    test "bundles the scheduler into the runtime when pausable execution is on", %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      run(opts)
+
+      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+
+      sources =
+        cache_state().runtime.bundle_info.static_source_map_path
+        |> File.read!()
+        |> Jason.decode!()
+        |> Map.fetch!("sources")
+
+      assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
+    end
+
+    test "a new VM rebuilds the runtime with the scheduler once pausable execution is on", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      run(opts)
+      Cache.reset()
+
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      assert count_built_bundles(fn -> run(opts) end) ==
+               @num_pages + 1 + num_chunk_bundles()
+
+      assert cache_state().runtime.subsystems == [:data_layer, :scheduler]
+      test_runtime_bundle(opts)
+    end
+
     test "rebuilds the runtime alone when the subsystems it was built with differ", %{opts: opts} do
       run(opts)
 
@@ -7983,7 +8052,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       write_erlang_beam("run(X) -> erlang:hd(X).")
 
       # What a compile that fails there leaves in the cache: the patched graph and no module infos.
-      Compiler.patch_erlang_modules!(kept_call_graph(), [@erlang_module])
+      Compiler.patch_erlang_modules!(kept_call_graph(), PLT.start(), [@erlang_module])
       Cache.clear_module_infos()
 
       assert count_built_bundles(fn -> run(opts) end) == num_pages
@@ -8654,7 +8723,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  {:page, IncrementalBuild.Page2}
                ],
                remove_called_module: [{:page, IncrementalBuild.Page2}],
-               restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}]
+               restore_module: [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}],
+               add_struct_types: [
+                 {:chunk, [IncrementalBuild.Plain]},
+                 {:chunk, [IncrementalBuild.QuotaError]}
+               ]
              ]
 
       incremental_records = running_vm_records ++ [restarted_vm_record] ++ new_vm_records

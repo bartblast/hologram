@@ -1,8 +1,10 @@
 "use strict";
 
 import {
+  DEEP_NESTING,
   assert,
   assertBoxedError,
+  deepTermFixture,
   defineRuntimeGlobals,
   registerWebApis,
 } from "../../support/helpers.mjs";
@@ -793,6 +795,233 @@ describe("unbox()", () => {
       const pid = Type.pid("nonode@nohost", [0, 0, 1]);
 
       assert.deepStrictEqual(unbox(pid, callerModule), pid);
+    });
+  });
+
+  describe("deeply nested terms", () => {
+    // The shapes unbox() goes into, with the JS value one level of each gives around the nested
+    // one's. "mix" goes through them in turn.
+    const wrappers = {
+      improperList: (value) => [value, 1],
+      list: (value) => [value],
+      mapValue: (value) => ({a: value}),
+      tuple: (value) => [value],
+    };
+
+    const shapes = Object.keys(wrappers);
+
+    const deepTerm = (shape, depth) => {
+      if (shape !== "mix") {
+        return deepTermFixture(shape, {depth});
+      }
+
+      let term = Type.integer(1);
+
+      for (let i = 0; i < depth; ++i) {
+        term = deepTermFixture(shapes[i % shapes.length], {
+          depth: 1,
+          leaf: term,
+        });
+      }
+
+      return term;
+    };
+
+    const expectedValue = (shape, depth) => {
+      let value = 1;
+
+      for (let i = 0; i < depth; ++i) {
+        const wrapperShape =
+          shape === "mix" ? shapes[i % shapes.length] : shape;
+        value = wrappers[wrapperShape](value);
+      }
+
+      return value;
+    };
+
+    // Goes down the unboxed value level by level, from the outside, as chai's deep equality
+    // overflows the stack on it.
+    const assertDeepValue = (value, shape) => {
+      let nested = value;
+
+      for (let i = DEEP_NESTING - 1; i >= 0; --i) {
+        const wrapperShape =
+          shape === "mix" ? shapes[i % shapes.length] : shape;
+        const level = wrappers[wrapperShape](null);
+
+        if (Array.isArray(level)) {
+          assert.isTrue(Array.isArray(nested));
+          assert.equal(nested.length, level.length);
+          if (level.length === 2) assert.equal(nested[1], 1);
+
+          nested = nested[0];
+        } else {
+          assert.deepEqual(Object.keys(nested), ["a"]);
+          nested = nested.a;
+        }
+      }
+
+      assert.equal(nested, 1);
+    };
+
+    for (const shape of [...shapes, "mix"]) {
+      it(shape, () => {
+        assertDeepValue(
+          unbox(deepTerm(shape, DEEP_NESTING), callerModule),
+          shape,
+        );
+      });
+
+      it(`${shape}, around the 100th level`, () => {
+        for (const depth of [99, 100, 101, 102, 200, 201]) {
+          assert.deepStrictEqual(
+            unbox(deepTerm(shape, depth), callerModule),
+            expectedValue(shape, depth),
+          );
+        }
+      });
+    }
+
+    it("map key", () => {
+      const term = deepTermFixture("mapKey");
+
+      assert.deepStrictEqual(unbox(term, callerModule), {"[object Object]": 1});
+    });
+
+    it("native record", () => {
+      const term = deepTermFixture("nativeRecord");
+
+      assert.strictEqual(unbox(term, callerModule), term);
+    });
+
+    // An array is a property key as the text join(",") gives, which goes into nested arrays by
+    // plain recursion.
+    describe("list or tuple as a map key", () => {
+      it("nested deeper than the JS stack allows", () => {
+        const key = deepTermFixture("list", {leaf: Type.integer(7)});
+        const term = Type.map([[key, Type.integer(1)]]);
+
+        assert.deepStrictEqual(unbox(term, callerModule), {7: 1});
+      });
+
+      it("with nil and nested lists and tuples", () => {
+        const key = Type.tuple([
+          Type.atom("nil"),
+          Type.list([Type.integer(1), Type.atom("nil"), Type.list()]),
+          Type.tuple([Type.tuple([Type.bitstring("a")]), Type.integer(2)]),
+          Type.float(1.5),
+        ]);
+
+        const term = Type.map([[key, Type.integer(1)]]);
+        const expectedKey = String([null, [1, null, []], [["a"], 2], 1.5]);
+
+        assert.equal(expectedKey, ",1,,,a,2,1.5");
+        assert.deepStrictEqual(unbox(term, callerModule), {[expectedKey]: 1});
+      });
+
+      // join() reads the length once, before the items. Each read past the first item is counted,
+      // so reading on until the item index meets the new length stops with an error.
+      it("with an imported array that an item getter empties", () => {
+        let reads = 0;
+
+        const imported = new Proxy(["x", "y"], {
+          get(target, key, receiver) {
+            if (key === "0") {
+              target.length = 0;
+              return "x";
+            }
+
+            if (typeof key === "string" && /^\d+$/.test(key) && ++reads > 10) {
+              throw new Error("read past the length");
+            }
+
+            return Reflect.get(target, key, receiver);
+          },
+        });
+
+        const nativeValue = Type.nativeValueStruct(
+          "object",
+          ERTS.registerNativeObject(imported),
+        );
+
+        const term = Type.map([[Type.tuple([nativeValue]), Type.integer(1)]]);
+
+        assert.deepStrictEqual(unbox(term, callerModule), {"x,": 1});
+      });
+
+      // join() turns the length into a whole number from 0 up. Reading on past it stops with an
+      // error.
+      it("with an imported array whose length isn't a number", () => {
+        const imported = (length) => {
+          const nativeValue = Type.nativeValueStruct(
+            "object",
+            ERTS.registerNativeObject(
+              new Proxy([7, 8], {
+                get(target, key, receiver) {
+                  if (key === "length") return length;
+
+                  if (typeof key === "string" && /^\d+$/.test(key) && key > 9) {
+                    throw new Error("read past the length");
+                  }
+
+                  return Reflect.get(target, key, receiver);
+                },
+              }),
+            ),
+          );
+
+          return Type.tuple([Type.bitstring("x"), nativeValue]);
+        };
+
+        const term = Type.map([
+          [imported(undefined), Type.integer(1)],
+          [imported("2.5"), Type.integer(2)],
+        ]);
+
+        assert.deepStrictEqual(unbox(term, callerModule), {
+          "x,": 1,
+          "x,7,8": 2,
+        });
+      });
+
+      it("with an imported array that has its own join()", () => {
+        const imported = [7];
+        imported.join = () => "custom";
+
+        const nativeValue = Type.nativeValueStruct(
+          "object",
+          ERTS.registerNativeObject(imported),
+        );
+
+        const term = Type.map([
+          [nativeValue, Type.integer(1)],
+          [Type.tuple([Type.integer(2), nativeValue]), Type.integer(3)],
+        ]);
+
+        assert.deepStrictEqual(unbox(term, callerModule), {
+          custom: 1,
+          "2,custom": 3,
+        });
+      });
+    });
+
+    it("the same nested term in two places, past the 100th level", () => {
+      const shared = deepTermFixture("tuple", {depth: 150});
+      const term = Type.list([shared, shared]);
+      const result = unbox(term, callerModule);
+
+      assert.deepStrictEqual(result[0], expectedValue("tuple", 150));
+      assert.deepStrictEqual(result[1], expectedValue("tuple", 150));
+
+      // Each place gets its own JS value, so changing one doesn't change the other
+      let first = result[0];
+      let second = result[1];
+
+      for (let i = 0; i < 150; ++i) {
+        assert.notStrictEqual(first, second);
+        first = first[0];
+        second = second[0];
+      }
     });
   });
 });

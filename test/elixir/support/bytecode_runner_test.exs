@@ -238,6 +238,23 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  # Loading jsdom would make every run of compiled code several times slower. An import of jsdom
+  # alone defines no document, so the loaded modules are checked too.
+  test "runs without jsdom", %{tmp_dir: tmp_dir} do
+    setup_js = """
+    import {createRequire} from "node:module";
+
+    const loadedPaths = Object.keys(createRequire(import.meta.url).cache);
+    const isJsdomLoaded = loadedPaths.some((path) => /[\\\\/]jsdom[\\\\/]/.test(path));
+    """
+
+    result_js = "Type.tuple([Type.bitstring(typeof document), Type.boolean(isJsdomLoaded)])"
+
+    assert run_js(compile_erlang(@identity_source), [{:id, [{:js, result_js}]}], tmp_dir,
+             setup_js: setup_js
+           ) == [{:ok, {"undefined", false}}]
+  end
+
   test "setup JS runs after the module's JS and before the calls", %{tmp_dir: tmp_dir} do
     setup_js = """
     Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => Type.atom("replaced"));
@@ -245,6 +262,26 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     assert run_js(compile_erlang(@identity_source), [{:id, [:a]}], tmp_dir, setup_js: setup_js) ==
              [{:ok, :replaced}]
+  end
+
+  test "the JS runtime has the BEAM's PCRE2 version", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(bytecode_runner_test_pcre2_version).
+    -export([run/1, version/0]).
+    run(Pattern) -> re:run(<<"a">>, Pattern).
+    version() -> re:version().
+    """
+
+    [version | _date] = String.split(:re.version())
+    [major, minor] = String.split(version, ".")
+    next_version = "#{major}.#{String.to_integer(minor) + 1}"
+
+    calls =
+      for condition <- ["=#{version}", ">=#{version}", ">=#{next_version}"] do
+        {:run, ["(?(VERSION#{condition})a|b)"]}
+      end
+
+    assert_runs_like_beam(source, [{:version, []} | calls], tmp_dir)
   end
 
   describe "ir_js/2" do
@@ -350,6 +387,68 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              {:ok, :a},
              {:error, :error, :undef}
            ]
+  end
+
+  test "run_beam/3 raises for a timeout that isn't 1 to 4294967295 milliseconds" do
+    for timeout <- [:infinity, 0, 4_294_967_296] do
+      assert_raise ArgumentError, ~r/:timeout must be .*, got: #{inspect(timeout)}$/, fn ->
+        run_beam(compile_erlang(@identity_source), [{:id, [:a]}], timeout: timeout)
+      end
+    end
+  end
+
+  test "run_beam/3 runs each call with an empty mailbox" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_mailbox).
+      -export([leave/0, take/0]).
+      leave() -> self() ! left.
+      take() -> receive M -> M after 0 -> empty end.
+      """)
+
+    send(self(), :from_test)
+
+    assert run_beam(binary, [{:leave, []}, {:take, []}]) == [{:ok, :left}, {:ok, :empty}]
+    assert_received :from_test
+    refute_received _message
+  end
+
+  test "run_beam/3 raises naming a call that blocks past the timeout" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_block).
+      -export([block/1]).
+      block(X) -> receive X -> X end.
+      """)
+
+    assert_raise RuntimeError,
+                 ":bytecode_runner_test_block.block(:a) didn't finish on the BEAM in 50 ms or was killed",
+                 fn -> run_beam(binary, [{:block, [:a]}], timeout: 50) end
+
+    refute_receive _message
+  end
+
+  test "run_beam/3 gives an exit signal as an exit error" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_exit_signal).
+      -export([f/0]).
+      f() -> exit(self(), stop), receive after infinity -> ok end.
+      """)
+
+    assert run_beam(binary, [{:f, []}]) == [{:error, :exit, :stop}]
+    assert run_beam_with_stacktrace(binary, [{:f, []}]) == [{:error, :exit, :stop, []}]
+  end
+
+  test "erlang:self/0 runs on the JS side", %{tmp_dir: tmp_dir} do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_self).
+      -export([f/0]).
+      f() -> self().
+      """)
+
+    assert run_js(binary, [{:f, []}], tmp_dir) == [{:ok, {:js_term, :pid, "#PID<0.0.0>"}}]
   end
 
   test "other modules are loaded on both sides", %{tmp_dir: tmp_dir} do
@@ -592,6 +691,22 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
              setup_js: setup_js
            ) == [{:crash, "unformattable thrown value"}, {:ok, :a}]
+  end
+
+  test "a rejected promise a call wasn't expected to return crashes its call only", %{
+    tmp_dir: tmp_dir
+  } do
+    setup_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x0) => {
+      if (x0.value === "bad") return Promise.reject(new Error("rejected"));
+      return x0;
+    });
+    """
+
+    assert [{:crash, _text}, {:ok, :a}] =
+             run_js(compile_erlang(@identity_source), [{:id, [:bad]}, {:id, [:a]}], tmp_dir,
+               setup_js: setup_js
+             )
   end
 
   test "assert_runs_like_beam/4 flunks on a function_clause error that names no function", %{

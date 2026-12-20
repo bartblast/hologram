@@ -32,6 +32,10 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Frame
 
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Protocol1, as: FallbackProtocol
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module45, as: CallGraphModule45
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46, as: CallGraphModule46
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module47, as: CallGraphModule47
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity1, as: ImplEntity1
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity10, as: ImplEntity10
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity11, as: ImplEntity11
@@ -537,7 +541,10 @@ defmodule Hologram.CompilerTest do
 
   # A copy of Hologram's JavaScript sources, so that a test can edit them.
   defp setup_bundle_inputs_test(test_subdir) do
-    on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+    on_exit(fn ->
+      Application.delete_env(:hologram, :client_stacktraces)
+      Application.delete_env(:hologram, :pausable_execution)
+    end)
 
     test_tmp_dir = Path.join([@tmp_dir, "tests", "compiler", test_subdir])
     js_dir = Path.join(test_tmp_dir, "js")
@@ -579,6 +586,38 @@ defmodule Hologram.CompilerTest do
   defp erlang_info_plt(modules) do
     PLT.put(PLT.start(), Enum.map(modules, &{&1, CompiledErlang.info(&1, @erlang_js_dir)}))
   end
+
+  # The atoms anywhere in the given term that are named like implementations of the given protocol.
+  defp impl_atoms(term, protocol) when is_atom(term) do
+    name = Atom.to_string(term)
+
+    if String.starts_with?(name, "#{protocol}.") do
+      MapSet.new([term])
+    else
+      MapSet.new()
+    end
+  end
+
+  defp impl_atoms([head | tail], protocol) do
+    head_impls = impl_atoms(head, protocol)
+    tail_impls = impl_atoms(tail, protocol)
+
+    MapSet.union(head_impls, tail_impls)
+  end
+
+  defp impl_atoms(term, protocol) when is_tuple(term) do
+    term
+    |> Tuple.to_list()
+    |> impl_atoms(protocol)
+  end
+
+  defp impl_atoms(term, protocol) when is_map(term) do
+    term
+    |> Map.to_list()
+    |> impl_atoms(protocol)
+  end
+
+  defp impl_atoms(_term, _protocol), do: MapSet.new()
 
   # The given term as a sync frame carries it, decoded.
   defp serialized(term) do
@@ -661,11 +700,28 @@ defmodule Hologram.CompilerTest do
     # The build_call_graph/1 tests check this graph, so it has to be built with that arity.
     call_graph = build_call_graph(ir_plt)
 
+    module_info_plt = CallGraph.module_info_plt(call_graph)
+
+    derived_definitions =
+      Reflection.list_entities()
+      |> resolve_derived_definitions(ir_plt)
+      |> Map.fetch!(:definitions)
+
+    # The rules the sync constants are derived from read these definitions, so they are put where
+    # the compile puts them before it derives the constants.
+    Derived.put_definitions(derived_definitions)
+
+    # Derived once for all the tests that only read them, since deriving them for every page is slow.
+    sync_constants =
+      derive_sync_constants(Reflection.list_pages(), call_graph, module_info_plt, [])
+
     [
       call_graph: call_graph,
+      derived_definitions: derived_definitions,
       ir_plt: ir_plt,
-      module_info_plt: CallGraph.module_info_plt(call_graph),
-      runtime_mfas: CallGraph.list_runtime_mfas(call_graph)
+      module_info_plt: module_info_plt,
+      runtime_mfas: CallGraph.list_runtime_mfas(call_graph),
+      sync_constants: sync_constants
     ]
   end
 
@@ -962,7 +1018,7 @@ defmodule Hologram.CompilerTest do
         |> normalize_newlines()
 
       expected =
-        ~s'ElementRefRegistry.putPageRefNames("Elixir.MyApp.Page", [["item",1],["my-search",0]]);\n  },'
+        ~s'ElementRefRegistry.putPageRefNames("Elixir.MyApp.Page", [["item",1],["my-search",0]]);\n  }),'
 
       assert String.contains?(result, expected)
     end
@@ -1011,7 +1067,7 @@ defmodule Hologram.CompilerTest do
       js_fragment_3 =
         ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
-      js_fragment_4 = "define: (deps) => {"
+      js_fragment_4 = "define: ((deps) => {"
       js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       js_fragment_6 =
@@ -1269,7 +1325,7 @@ defmodule Hologram.CompilerTest do
              )
 
       # Hand-ported functions aren't compiled.
-      assert {:reverse, 1} in PLT.get!(erlang_info_plt, :lists).skipped
+      assert {:reverse, 2} in PLT.get!(erlang_info_plt, :lists).skipped
     end
 
     test "walks from the broadcast callers", %{ir_plt: ir_plt} do
@@ -1365,8 +1421,19 @@ defmodule Hologram.CompilerTest do
       assert build_bundle_inputs(opts).client_stacktraces? == false
     end
 
+    test "names the pausable execution setting", %{opts: opts} do
+      assert build_bundle_inputs(opts).pausable_execution? == false
+
+      Application.put_env(:hologram, :pausable_execution, true)
+      assert build_bundle_inputs(opts).pausable_execution? == true
+    end
+
     test "names the version of esbuild", %{opts: opts} do
       assert build_bundle_inputs(opts).esbuild_version == Esbuild.version()
+    end
+
+    test "names the version of PCRE2", %{opts: opts} do
+      assert build_bundle_inputs(opts).pcre2 == :re.version()
     end
   end
 
@@ -1430,16 +1497,10 @@ defmodule Hologram.CompilerTest do
   describe "build_sync_constants/3 page types" do
     # A checking page's types hold the types its rules read, which read the derived fields'
     # definitions - put where the compile puts them before it derives the constants.
-    setup %{call_graph: call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} do
-      Reflection.list_entities()
-      |> resolve_derived_definitions(ir_plt)
-      |> Map.fetch!(:definitions)
-      |> Derived.put_definitions()
+    setup %{derived_definitions: derived_definitions, sync_constants: sync_constants} do
+      Derived.put_definitions(derived_definitions)
 
-      page_types =
-        derive_sync_constants(Reflection.list_pages(), call_graph, module_info_plt, []).page_types
-
-      [page_types: page_types]
+      [page_types: sync_constants.page_types]
     end
 
     test "gives a page the type a component's derived query reads", %{page_types: page_types} do
@@ -1641,6 +1702,7 @@ defmodule Hologram.CompilerTest do
                class: "DataLayer",
                file: "data_layer.mjs",
                handle: "dataLayer",
+               owner: "Hologram",
                ported_modules: [
                  Hologram.Auth,
                  Hologram.DB,
@@ -1648,6 +1710,13 @@ defmodule Hologram.CompilerTest do
                  Hologram.Job,
                  Hologram.Query.Stage
                ]
+             },
+             scheduler: %{
+               class: "Scheduler",
+               file: "erts/scheduler.mjs",
+               handle: "scheduler",
+               owner: "ERTS",
+               ported_modules: []
              }
            ]
   end
@@ -1844,16 +1913,8 @@ defmodule Hologram.CompilerTest do
   describe "build_sync_constants/3" do
     # A build checking permissions hashes the rules of every entity type, which read the derived
     # fields' definitions - put where the compile puts them before it derives the constants.
-    setup %{call_graph: call_graph, ir_plt: ir_plt, module_info_plt: module_info_plt} do
-      Reflection.list_entities()
-      |> resolve_derived_definitions(ir_plt)
-      |> Map.fetch!(:definitions)
-      |> Derived.put_definitions()
-
-      sync_constants =
-        derive_sync_constants(Reflection.list_pages(), call_graph, module_info_plt, [])
-
-      [sync_constants: sync_constants]
+    setup %{derived_definitions: derived_definitions} do
+      Derived.put_definitions(derived_definitions)
     end
 
     # The client answers {Hologram, :user} from the rows of this type.
@@ -4579,7 +4640,7 @@ defmodule Hologram.CompilerTest do
 
   describe "build_chunk_js/5" do
     test "has both Erlang and Elixir function defs", %{ir_plt: ir_plt} do
-      mfas = [{Module22, :my_fun, 0}, {:lists, :reverse, 1}]
+      mfas = [{Module22, :my_fun, 0}, {:lists, :reverse, 2}]
 
       result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
 
@@ -4588,7 +4649,7 @@ defmodule Hologram.CompilerTest do
                ~s/Interpreter.defineElixirFunction("Hologram.Test.Fixtures.Compiler.Module22"/
              )
 
-      assert String.contains?(result, ~s/Interpreter.defineErlangFunction("lists", "reverse", 1/)
+      assert String.contains?(result, ~s/Interpreter.defineErlangFunction("lists", "reverse", 2/)
     end
 
     test "renders the async version of an async ported Erlang function right after it", %{
@@ -4605,7 +4666,7 @@ defmodule Hologram.CompilerTest do
     end
 
     test "renders no async version of a ported Erlang function that has none", %{ir_plt: ir_plt} do
-      mfas = [{:lists, :reverse, 1}]
+      mfas = [{:lists, :reverse, 2}]
 
       result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
 
@@ -4634,7 +4695,7 @@ defmodule Hologram.CompilerTest do
       js_fragment_3 =
         ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
-      js_fragment_4 = "define: (deps) => {"
+      js_fragment_4 = "define: ((deps) => {"
       js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       assert String.contains?(result, js_fragment_1)
@@ -4734,9 +4795,9 @@ defmodule Hologram.CompilerTest do
     end
 
     test "renders a hand-ported function as the port", %{ir_plt: ir_plt, render: render} do
-      result = render.([{:lists, :reverse, 1}], [:lists], ir_plt)
+      result = render.([{:lists, :reverse, 2}], [:lists], ir_plt)
 
-      assert result =~ Encoder.encode_erlang_function(:lists, :reverse, 1, @erlang_js_dir)
+      assert result =~ Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
       assert erlang_iifes(result) == []
     end
 
@@ -4761,15 +4822,15 @@ defmodule Hologram.CompilerTest do
       mfas = [
         # implemented in C
         {:erlang, :process_info, 2},
-        # a table lookup
-        {:unicode_util, :is_wide_cp, 1},
+        # implemented in C, in a module with no port file
+        {:ets, :info, 1},
         # uses an instruction that can't be compiled yet
         {module, :wait, 0},
         # not defined by its module
         {module, :undefined, 0}
       ]
 
-      result = render.(mfas, [:erlang, :unicode_util, module], ir_plt)
+      result = render.(mfas, [:erlang, :ets, module], ir_plt)
 
       for {stub_module, function, arity} <- mfas do
         assert result =~
@@ -4799,10 +4860,10 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       render: render
     } do
-      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 1}, {:erlang, :process_info, 2}]
+      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :process_info, 2}]
       result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
 
-      port_js = Encoder.encode_erlang_function(:lists, :reverse, 1, @erlang_js_dir)
+      port_js = Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
       stub_js = Encoder.encode_erlang_function(:erlang, :process_info, 2, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
@@ -4893,7 +4954,7 @@ defmodule Hologram.CompilerTest do
 
       # With no BEAM to read any more, from the disk or the PLT, the compiled code can only come from
       # the PLT.
-      PLT.delete(compiled_erlang_plt, {:beam_file, :queue})
+      PLT.delete(compiled_erlang_plt, {:beam_file, :queue, []})
       info = PLT.get!(erlang_info_plt, :queue)
       PLT.put(erlang_info_plt, :queue, %{info | beam_path: ~c"/nonexistent.beam"})
 
@@ -4961,6 +5022,97 @@ defmodule Hologram.CompilerTest do
       mfas
       |> build_runtime_js(ir_plt, PLT.start(), @async_sets, [], opts)
       |> assert_unprefixed_module_rendered(module)
+    end
+
+    # Asserts that the script holds run/1, which is in the async set, as an async function, and
+    # helper/1, which isn't, as a plain one.
+    defp assert_unprefixed_module_async(js, module) do
+      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1, async (x0) => {/
+      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1, (x0) => {/
+    end
+
+    @tag :tmp_dir
+    test "holds a function in the async set as an async function in a page script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      async_sets = %{@async_sets | mfas: MapSet.new([{module, :run, 1}])}
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
+
+      mfas
+      |> build_page_js(ir_plt, PLT.start(), async_sets, opts)
+      |> assert_unprefixed_module_async(module)
+    end
+
+    @tag :tmp_dir
+    test "holds a function in the async set as an async function in the runtime script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      async_sets = %{@async_sets | mfas: MapSet.new([{module, :run, 1}])}
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
+
+      mfas
+      |> build_runtime_js(ir_plt, PLT.start(), async_sets, [], opts)
+      |> assert_unprefixed_module_async(module)
+    end
+
+    @tag :tmp_dir
+    test "holds the waiting copies of the functions in the copy set in a page script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      async_sets = %{@async_sets | copy_mfas: MapSet.new([{module, :run, 1}])}
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
+
+      js = build_page_js(mfas, ir_plt, PLT.start(), async_sets, opts)
+
+      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+      refute js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1,/
+    end
+
+    # The page's copy set leaves helper/1 out, as it does when another bundle owns helper/1, but the
+    # page's copy of run/1 calls helper/1's copy in the page's own output.
+    @tag :tmp_dir
+    test "holds the waiting copy of a local function another bundle owns in a page script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      async_sets = %{
+        @async_sets
+        | copy_mfas: MapSet.new([{module, :helper, 1}, {module, :run, 1}])
+      }
+
+      opts = [
+        copy_mfas: MapSet.new([{module, :run, 1}]),
+        erlang_info_plt: erlang_info_plt([module]),
+        js_dir: @js_dir
+      ]
+
+      js = build_page_js(mfas, ir_plt, PLT.start(), async_sets, opts)
+
+      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+
+      assert js =~
+               ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1, async (x0) => {/
+    end
+
+    @tag :tmp_dir
+    test "holds the waiting copies of the functions in the copy set in the runtime script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      async_sets = %{@async_sets | copy_mfas: MapSet.new([{module, :run, 1}])}
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
+
+      js = build_runtime_js(mfas, ir_plt, PLT.start(), async_sets, [], opts)
+
+      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
     end
 
     @tag :tmp_dir
@@ -5386,7 +5538,7 @@ defmodule Hologram.CompilerTest do
 
       globalThis.Hologram ??= {};
 
-      globalThis.Hologram.pendingDataModel = (deps) => {
+      globalThis.Hologram.pendingDataModel = ((deps) => {
         const {
           Bitstring,
           ERTS,
@@ -5400,7 +5552,7 @@ defmodule Hologram.CompilerTest do
         } = deps;
 
         globalThis.Hologram.sync = {model: {}};
-      };
+      });
 
       document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
       """
@@ -5975,6 +6127,69 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_reach!/3, BEAM-built Elixir modules" do
+    setup %{module_info_plt: module_info_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      # Grows a graph that builds the given Elixir modules from their BEAM files with the page's
+      # template calling the given functions.
+      build_reach = fn beam_elixir_modules, callees ->
+        call_graph =
+          CallGraph.start(
+            beam_elixir_modules: MapSet.new(beam_elixir_modules),
+            erlang_info_plt: PLT.start(),
+            erlang_js_dir: @erlang_js_dir,
+            module_info_plt: module_info_plt
+          )
+
+        ir_plt = build_missing_ir!(PLT.start(), [page])
+        CallGraph.build_for_module(call_graph, ir_plt, page)
+
+        Enum.each(callees, &CallGraph.add_edge(call_graph, {page, :template, 0}, &1))
+        diff = %{added_modules: [page], edited_modules: [], removed_modules: []}
+        build_reach!(call_graph, ir_plt, diff)
+
+        {call_graph, ir_plt}
+      end
+
+      [build_reach: build_reach]
+    end
+
+    test "builds a module in the set from its BEAM file", %{build_reach: build_reach} do
+      {call_graph, ir_plt} =
+        build_reach.([CallGraphModule45], [{CallGraphModule45, :my_fun_1, 1}])
+
+      lambda = {CallGraphModule45, :"-my_fun_1/1-fun-0-", 1}
+
+      assert CallGraph.has_edge?(call_graph, {CallGraphModule45, :my_fun_1, 1}, lambda)
+      assert lambda in reached_vertices(call_graph)
+      assert {CallGraphModule46, :my_fun, 1} in reached_vertices(call_graph)
+      assert PLT.member?(call_graph.erlang_info_plt, CallGraphModule45)
+      assert PLT.member?(ir_plt, CallGraphModule45)
+      assert CallGraphModule45 in CallGraph.modules(call_graph)
+    end
+
+    test "gives a module in the set the dynamic calls of its IR", %{build_reach: build_reach} do
+      {call_graph, _ir_plt} =
+        build_reach.([CallGraphModule47], [{CallGraphModule47, :my_fun_2, 1}])
+
+      dynamic_call =
+        {:dynamic_call, {CallGraphModule47, :my_fun_3, 1}, :__schema__, 1, {:param, 0}}
+
+      assert CallGraph.has_edge?(call_graph, {CallGraphModule47, :my_fun_2, 1}, dynamic_call)
+    end
+
+    test "builds a module from its IR with the set empty", %{build_reach: build_reach} do
+      {call_graph, ir_plt} = build_reach.([], [{CallGraphModule45, :my_fun_1, 1}])
+
+      refute CallGraph.has_vertex?(call_graph, {CallGraphModule45, :"-my_fun_1/1-fun-0-", 1})
+      assert {CallGraphModule46, :my_fun, 1} in reached_vertices(call_graph)
+      refute PLT.member?(call_graph.erlang_info_plt, CallGraphModule45)
+      assert PLT.member?(ir_plt, CallGraphModule45)
+      assert CallGraphModule45 in CallGraph.modules(call_graph)
+    end
+  end
+
   describe "build_reach!/3, Erlang modules" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
@@ -6049,12 +6264,12 @@ defmodule Hologram.CompilerTest do
       call_graph: call_graph,
       erlang_info_plt: erlang_info_plt
     } do
-      assert :lists in build_reach.([{:lists, :reverse, 1}])
+      assert :lists in build_reach.([{:lists, :reverse, 2}])
 
-      assert {:reverse, 1} in PLT.get!(erlang_info_plt, :lists).skipped
+      assert {:reverse, 2} in PLT.get!(erlang_info_plt, :lists).skipped
 
       edges = CallGraph.edges(call_graph)
-      refute Enum.any?(edges, fn {source, _target} -> source == {:lists, :reverse, 1} end)
+      refute Enum.any?(edges, fn {source, _target} -> source == {:lists, :reverse, 2} end)
     end
 
     @tag :tmp_dir
@@ -6218,7 +6433,7 @@ defmodule Hologram.CompilerTest do
       encode_plt: encode_plt,
       ir_plt: ir_plt
     } do
-      mfas = [{:lists, :reverse, 1}]
+      mfas = [{:lists, :reverse, 2}]
       mfas_with_records = [CallGraph.records_vertex(:lists) | mfas]
 
       for erlang_info_plt <- [erlang_info_plt([:lists]), nil] do
@@ -6691,6 +6906,16 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, ~s/ERTS.appVersions = {"my-app": "9.8.7"};/)
     end
 
+    test "injects the version of the server's PCRE2" do
+      js =
+        build_runtime_js([], PLT.start(), PLT.start(), @async_sets, [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer]
+        )
+
+      assert String.contains?(js, ~s/ERTS.pcre2Version = "#{:re.version()}";/)
+    end
+
     # The data model goes into the data model bundle (see build_data_model_js/1), so that a data
     # model edit leaves the runtime bundle as it is.
     test "sets no data layer constants for a build with the data layer" do
@@ -6869,6 +7094,23 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(js, "\n\nHologram.dataLayer = DataLayer;\n\nHologram.run();\n\n")
     end
 
+    test "imports the scheduler and hands it to the runtime when the build ships it" do
+      js =
+        []
+        |> build_runtime_js(PLT.start(), PLT.start(), @async_sets, [],
+          js_dir: @js_dir,
+          subsystems: [:data_layer, :scheduler]
+        )
+        |> normalize_newlines()
+
+      assert String.contains?(js, ~s'\nimport Scheduler from "#{@js_dir}/erts/scheduler.mjs";\n')
+
+      assert String.contains?(
+               js,
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
+             )
+    end
+
     test "imports no optional subsystem the build does not ship" do
       js =
         []
@@ -6899,6 +7141,7 @@ defmodule Hologram.CompilerTest do
       assert String.starts_with?(js, expected_imports)
 
       refute String.contains?(js, "Hologram.dataLayer")
+      refute String.contains?(js, "Scheduler")
     end
 
     test "raises on an optional subsystem it does not know" do
@@ -7313,6 +7556,23 @@ defmodule Hologram.CompilerTest do
 
       assert digest != "STALE222"
       assert File.ls!(output_dir) == []
+    end
+
+    # V8 compiles a parenthesized function while it loads the script, instead of going through its
+    # code twice, so an esbuild version that drops the parentheses must not go unnoticed.
+    test "keeps the parentheses around the define function of a page script", %{ir_plt: ir_plt} do
+      opts = bundling_opts("bundle_4_define_parentheses")
+
+      page_js =
+        build_page_js([{Module22, :my_fun, 0}], ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+
+      entry_file_path = Path.join(opts[:tmp_dir], "MyPage.entry.js")
+      File.write!(entry_file_path, page_js)
+
+      assert %{static_bundle_path: static_bundle_path} =
+               bundle(MyPage, entry_file_path, "page", opts)
+
+      assert File.read!(static_bundle_path) =~ ~r/define:\(\w+=>\{/
     end
 
     test "invalid entry file" do
@@ -8202,7 +8462,7 @@ defmodule Hologram.CompilerTest do
 
         assert [module_js] = erlang_iifes(js)
         assert defined_erlang_functions(module_js, module) == defined_functions
-        assert PLT.get!(plt, {:js, module, functions}) == module_js
+        assert PLT.get!(plt, {:js, module, functions, []}) == module_js
       end
     end
 
@@ -8698,6 +8958,79 @@ defmodule Hologram.CompilerTest do
     assert Enum.sort(result.added_modules) == [:module_2, :module_4]
     assert Enum.sort(result.removed_modules) == [:module_5, :module_7]
     assert Enum.sort(result.edited_modules) == [:module_3, :module_6]
+  end
+
+  describe "dropped_protocol_impls/3" do
+    test "gives the implementations for built-in types that aren't reachable", %{
+      module_info_plt: module_info_plt
+    } do
+      expected =
+        CallGraph.built_in_protocol_types()
+        |> List.delete(Atom)
+        |> MapSet.new(&"Elixir.String.Chars.#{Reflection.module_name(&1)}")
+
+      result =
+        dropped_protocol_impls(String.Chars, [String.Chars, String.Chars.Atom], module_info_plt)
+
+      assert result == expected
+      assert "Elixir.String.Chars.Integer" in result
+    end
+
+    test "leaves out a reachable implementation for Any", %{module_info_plt: module_info_plt} do
+      without_any =
+        dropped_protocol_impls(FallbackProtocol, [FallbackProtocol], module_info_plt)
+
+      with_any =
+        dropped_protocol_impls(
+          FallbackProtocol,
+          [FallbackProtocol, FallbackProtocol.Any],
+          module_info_plt
+        )
+
+      assert MapSet.difference(without_any, with_any) == MapSet.new(["#{FallbackProtocol}.Any"])
+    end
+
+    test "ignores a reachable implementation of another protocol", %{
+      module_info_plt: module_info_plt
+    } do
+      expected =
+        MapSet.new(
+          CallGraph.built_in_protocol_types(),
+          &"Elixir.String.Chars.#{Reflection.module_name(&1)}"
+        )
+
+      assert dropped_protocol_impls(String.Chars, [Inspect.Atom], module_info_plt) == expected
+    end
+
+    test "makes both compilers keep the same implementations", %{
+      module_info_plt: module_info_plt
+    } do
+      reachable_modules = MapSet.new([String.Chars, String.Chars.Atom])
+      module_mfas = [{String.Chars, :impl_for, 1}, {String.Chars, :struct_impl_for, 1}]
+
+      ir_pruned =
+        String.Chars
+        |> IR.for_module()
+        |> prune_module_def(module_mfas, reachable_modules, module_info_plt)
+
+      dropped = dropped_protocol_impls(String.Chars, reachable_modules, module_info_plt)
+
+      bytecode_pruned =
+        String.Chars
+        |> :code.which()
+        |> File.read!()
+        |> CompiledErlang.beam_file(dropped)
+
+      dispatchers = [impl_for: 1, struct_impl_for: 1]
+      functions = Enum.filter(bytecode_pruned.functions, &({&1.name, &1.arity} in dispatchers))
+
+      ir_impls = impl_atoms(ir_pruned, String.Chars)
+
+      assert String.Chars.Atom in ir_impls
+      assert String.Chars.URI in ir_impls
+      refute String.Chars.Integer in ir_impls
+      assert impl_atoms(functions, String.Chars) == ir_impls
+    end
   end
 
   describe "dump_module_info_plt/2" do
@@ -12032,7 +12365,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "patch_erlang_modules!/2" do
+  describe "patch_erlang_modules!/3" do
     @tag :tmp_dir
     test "puts the modules' new infos and edges into the call graph", %{tmp_dir: tmp_dir} do
       module = :compiler_test_patch_erlang_modules
@@ -12054,7 +12387,7 @@ defmodule Hologram.CompilerTest do
         tmp_dir
       )
 
-      assert patch_erlang_modules!(call_graph, [module]) == call_graph
+      assert patch_erlang_modules!(call_graph, PLT.start(), [module]) == call_graph
 
       edges = CallGraph.edges(call_graph)
       assert {{Module1, :my_fun, 0}, {module, :run, 1}} in edges
@@ -12062,6 +12395,43 @@ defmodule Hologram.CompilerTest do
 
       assert PLT.get!(erlang_info_plt, module) == CompiledErlang.info(module, @erlang_js_dir)
       assert list_changed_erlang_modules(call_graph) == []
+    end
+
+    test "builds the missing IR of a BEAM-built Elixir module and its dynamic calls" do
+      call_graph =
+        CallGraph.start(
+          beam_elixir_modules: MapSet.new([CallGraphModule47]),
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir
+        )
+
+      ir_plt = PLT.start()
+
+      patch_erlang_modules!(call_graph, ir_plt, [CallGraphModule47])
+
+      dynamic_call =
+        {:dynamic_call, {CallGraphModule47, :my_fun_1, 1}, :__changeset__, 0, {:param, 0}}
+
+      assert PLT.member?(ir_plt, CallGraphModule47)
+      assert CallGraph.has_edge?(call_graph, {CallGraphModule47, :my_fun_1, 1}, dynamic_call)
+    end
+
+    test "builds no IR of a BEAM-built Elixir module whose BEAM file is gone" do
+      module = Hologram.Test.Fixtures.Compiler.NotExisting
+
+      call_graph =
+        CallGraph.start(
+          beam_elixir_modules: MapSet.new([module]),
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir
+        )
+
+      ir_plt = PLT.start()
+
+      patch_erlang_modules!(call_graph, ir_plt, [module])
+
+      refute PLT.member?(ir_plt, module)
+      assert PLT.get!(call_graph.erlang_info_plt, module).digest == :missing
     end
   end
 

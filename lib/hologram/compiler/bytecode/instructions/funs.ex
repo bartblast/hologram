@@ -26,9 +26,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
         context
       ) do
     {module_js, module_context} = Context.constant(context, module)
-    {env_js, env_context} = Enum.map_reduce(env, module_context, &Context.operand(&2, &1))
+    {new_uniq_js, new_uniq_context} = new_uniq(module_context)
+    {env_js, env_context} = Enum.map_reduce(env, new_uniq_context, &Context.operand(&2, &1))
     {dst, dst_context} = Context.operand(env_context, dst)
     {lambda_js, lambda_context} = lambda(dst_context, mfa)
+    optional_js = optional_args_js([new_uniq_js, "null", async_lambda_js(lambda_context, mfa)])
 
     new_context =
       Context.put_lambda(lambda_context, {name, total_arity, index, old_uniq}, lambda_js)
@@ -40,7 +42,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
 
     js =
       "#{dst} = Type.compiledFunction(#{module_js}, #{name_js}, #{total_arity - length(env)}, " <>
-        "#{index}, #{old_uniq}, [#{Enum.join(env_js, ", ")}], #{lambda_js});"
+        "#{index}, #{old_uniq}, [#{Enum.join(env_js, ", ")}], #{lambda_js}#{optional_js});"
 
     {js, new_context}
   end
@@ -60,15 +62,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   def encode({:call_fun2_last, _tag, arity, fun}, context),
     do: encode_tail_call(context, fun, arity)
 
+  # Waiting code runs the fun's waiting version and waits for it.
   defp encode_call(context, fun, arity) do
-    {call, args_context} = call_js(context, "callFun", fun, arity)
+    function = if context.mode == :waiting, do: "asyncCallAnonymousFunction", else: "callFun"
+    {call, args_context} = call_js(context, function, fun, arity)
     {x0, new_context} = Context.register(args_context, {:x, 0})
-    {[Context.location_js(context), "#{x0} = #{call};"], new_context}
+
+    {[Context.location_js(context), "#{x0} = #{Context.maybe_await(context, call)};"],
+     new_context}
   end
 
   defp encode_tail_call(context, fun, arity) do
-    {call, new_context} = call_js(context, "callFunLast", fun, arity)
-    {[Context.location_js(context), "return #{call};"], new_context}
+    function = if context.mode == :waiting, do: "asyncCallFunLast", else: "callFunLast"
+    {call, new_context} = call_js(context, function, fun, arity)
+    {[Context.location_js(context), "return #{Context.maybe_await(context, call)};"], new_context}
   end
 
   defp call_js(context, function, fun, arity) do
@@ -79,6 +86,44 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
 
     {"Interpreter.#{function}(#{fun}, [#{Enum.join(args, ", ")}])",
      Context.put_call(args_context, :callback)}
+  end
+
+  # A fun made in waiting code carries the waiting version of its lambda, which a waiting fun call
+  # runs: the lambda's copy, or for a function left out of the output, its waiting version looked
+  # up at call time. A lambda in the output without a copy has none to carry: its function is in the
+  # async set, or never waits. The registered lambda stays the plain one either way, so a fun made
+  # in plain code or restored from its saved form can't wait.
+  defp async_lambda_js(%Context{mode: :plain}, _mfa), do: "null"
+
+  defp async_lambda_js(context, {module, name, arity}) do
+    if Map.has_key?(context.functions, {name, arity}) do
+      Context.copy_function(context, {name, arity}) || "null"
+    else
+      name_js =
+        name
+        |> Atom.to_string()
+        |> Encoder.encode_as_string()
+
+      class = Encoder.encode_as_class_name(module)
+
+      "(...args) => Interpreter.waitingFunction(#{class}, #{name_js}, #{arity})(...args)"
+    end
+  end
+
+  # The fun's new_uniq is the module's MD5, interned as a binary constant. A context without an MD5
+  # (a BeamFile built by hand) passes null.
+  defp new_uniq(%Context{md5: nil} = context), do: {"null", context}
+
+  defp new_uniq(%Context{md5: md5} = context), do: Context.constant(context, md5)
+
+  # The args of Type.compiledFunction() after the lambda (new uniq, old index and waiting lambda),
+  # without the trailing nulls their defaults give.
+  defp optional_args_js(args_js) do
+    args_js
+    |> Enum.reverse()
+    |> Enum.drop_while(&(&1 == "null"))
+    |> Enum.reverse()
+    |> Enum.map_join(&", #{&1}")
   end
 
   # A function left out of the output (implemented in C or skipped) has no JS name, so its proxy

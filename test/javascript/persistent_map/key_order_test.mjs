@@ -3,6 +3,8 @@
 import {
   assert,
   contextFixture,
+  DEEP_TERM_SHAPES,
+  deepTermFixture,
   defineRuntimeGlobals,
   freshAtomName,
   nativeRecordFixture,
@@ -44,7 +46,7 @@ function capture(module, fun, arity) {
   return Type.functionCapture(module, fun, arity, [], context);
 }
 
-function compiled(module, index, oldUniq, env, arity = 1) {
+function compiled(module, index, oldUniq, env, arity = 1, newUniq = null) {
   return Type.compiledFunction(
     Type.atom(module),
     "-f/1-fun-0-",
@@ -53,6 +55,7 @@ function compiled(module, index, oldUniq, env, arity = 1) {
     oldUniq,
     env,
     () => null,
+    newUniq,
   );
 }
 
@@ -286,6 +289,35 @@ describe("KeyOrder", () => {
       );
     });
 
+    it("compares a nested map's atom keys in name order among keys of other types", () => {
+      const zz = atom(freshAtomName("zz"));
+      const aa = atom(freshAtomName("aa"));
+
+      KeyOrder.compare(zz, aa);
+
+      const build = (zzValue, aaValue) =>
+        Type.map([
+          [tuple([]), integer(0)],
+          [zz, integer(zzValue)],
+          [integer(1), integer(0)],
+          [aa, integer(aaValue)],
+        ]);
+
+      assertBefore(build(2, 1), build(1, 2));
+    });
+
+    it("compares the keys of maps of more than 32 keys in key order", () => {
+      const build = (missingKey) =>
+        Type.map(
+          Array.from({length: 41}, (_, i) => i)
+            .filter((i) => i !== missingKey)
+            .map((i) => [integer(i), integer(0)]),
+        );
+
+      // The smallest key that only one of the maps has decides, so the map that has it comes first
+      assertBefore(build(30), build(5));
+    });
+
     it("compares map values in key order", () => {
       assertBefore(
         Type.map([
@@ -342,6 +374,26 @@ describe("KeyOrder", () => {
       ];
 
       assertInOrder(funs.reverse());
+    });
+
+    it("orders compiled funs by newUniq after arity, one without it first", () => {
+      const funs = [
+        compiled("Elixir.B", 1, 1, [], 1, Type.bitstring("b")),
+        compiled("Elixir.B", 1, 1, [integer(9)], 1, Type.bitstring("a")),
+        compiled("Elixir.B", 1, 1, [integer(9)], 1),
+      ];
+
+      assertInOrder(funs.reverse());
+    });
+
+    it("compares compiled funs with equal newUniqs as the same key", () => {
+      assert.equal(
+        KeyOrder.compare(
+          compiled("Elixir.B", 1, 1, [], 1, Type.bitstring("a")),
+          compiled("Elixir.B", 1, 1, [], 1, Type.bitstring("a")),
+        ),
+        0,
+      );
     });
 
     it("orders atoms in a compiled fun's env by name", () => {
@@ -413,6 +465,123 @@ describe("KeyOrder", () => {
 
       assertInOrder([a, c, b]);
       assertBefore(a, b);
+    });
+
+    describe("deeply nested terms", () => {
+      for (const shape of DEEP_TERM_SHAPES) {
+        it(`${shape}, equal terms`, () => {
+          assertEqual(deepTermFixture(shape), deepTermFixture(shape));
+        });
+
+        it(`${shape}, terms that differ at the bottom`, () => {
+          assertBefore(
+            deepTermFixture(shape),
+            deepTermFixture(shape, {leaf: integer(2)}),
+          );
+        });
+
+        it(`${shape}, around the 100th level`, () => {
+          for (const depth of [99, 100, 101, 102, 200, 201]) {
+            const term = deepTermFixture(shape, {depth});
+
+            assertEqual(term, deepTermFixture(shape, {depth}));
+
+            assertBefore(
+              term,
+              deepTermFixture(shape, {depth, leaf: integer(2)}),
+            );
+          }
+        });
+      }
+
+      it("decides by the first difference, however deep it is", () => {
+        const nest = (value) =>
+          deepTermFixture("tuple", {depth: 150, leaf: integer(value)});
+
+        assertBefore(
+          tuple([nest(1), integer(2)]),
+          tuple([nest(2), integer(1)]),
+        );
+
+        assertBefore(
+          tuple([integer(1), nest(2)]),
+          tuple([integer(2), nest(1)]),
+        );
+
+        assertBefore(
+          tuple([nest(1), integer(1)]),
+          tuple([nest(1), integer(2)]),
+        );
+      });
+
+      it("compares map keys before map values, however deep the keys are", () => {
+        const nest = (value) =>
+          deepTermFixture("tuple", {depth: 150, leaf: integer(value)});
+
+        assertBefore(
+          Type.map([[nest(1), integer(2)]]),
+          Type.map([[nest(2), integer(1)]]),
+        );
+      });
+
+      // Going through all the pairs would take 2^300 steps
+      it("stops at the first difference of terms that hold the same nested term many times", () => {
+        const build = (value) => {
+          let term = integer(value);
+
+          for (let i = 0; i < 300; ++i) {
+            term = tuple([term, term]);
+          }
+
+          return term;
+        };
+
+        assertBefore(build(1), build(2));
+      });
+
+      // Without putting the maps off, their keys would be compared at the 100th level, where a pair
+      // is put off forever
+      it("maps of more than 32 container keys at the 99th level", () => {
+        const build = (lastValue) =>
+          deepTermFixture("tuple", {
+            depth: 99,
+            leaf: Type.map(
+              Array.from({length: 40}, (_, i) => [
+                tuple([integer(i)]),
+                integer(i === 39 ? lastValue : 0),
+              ]),
+            ),
+          });
+
+        assertEqual(build(1), build(1));
+        assertBefore(build(1), build(2));
+      });
+
+      // Maps of more than 32 keys don't keep them in key order
+      it("maps of more than 32 keys", () => {
+        const wrap = (term, lastValue) =>
+          Type.map(
+            Array.from({length: 33}, (_, i) => [
+              tuple([integer(i), i === 0 ? term : integer(0)]),
+              integer(i === 32 ? lastValue : 0),
+            ]),
+          );
+
+        const build = (leaf, lastValue) => {
+          let term = leaf;
+
+          for (let i = 0; i < 120; ++i) {
+            term = wrap(term, lastValue);
+          }
+
+          return term;
+        };
+
+        const term = build(integer(1), 2);
+
+        assertEqual(term, build(integer(1), 2));
+        assertBefore(term, build(integer(2), 1));
+      });
     });
 
     describe("compares equal terms built separately as equal", () => {

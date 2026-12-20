@@ -22,7 +22,7 @@ export default class App {
   // Idempotent: returns early when `App.instanceId` is already set, so a second
   // call never replaces the id the tab already uses. The boot calls it before
   // any snapshot is restored, and a restore then puts the snapshot's id in
-  // place itself (see `Hologram.#restorePageSnapshot`).
+  // place itself (see `Hologram.restorePageState`).
   static maybeLoadInstanceId() {
     if (App.instanceId !== null) {
       return;

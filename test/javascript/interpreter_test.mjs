@@ -6,6 +6,7 @@ import {
   assertBoxedErrorAsync,
   assertBoxedStrictEqual,
   boxedErrorMessage,
+  buildArgumentErrorMsg,
   buildBadArityErrorMsg,
   buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
@@ -15,6 +16,9 @@ import {
   buildUndefinedFunctionErrorMsg,
   buildWithClauseErrorMsg,
   contextFixture,
+  DEEP_NESTING,
+  DEEP_TERM_SHAPES,
+  deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
   sinon,
@@ -32,6 +36,7 @@ import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -51,28 +56,321 @@ function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
   );
 }
 
+// A compiled fun of arity 1 whose lambda returns :plain, its arg and env values in a tuple, and
+// whose waiting copy returns :copy and the same values.
+function compiledFunWithAsyncLambdaFixture() {
+  return Type.compiledFunction(
+    Type.atom("my_module"),
+    "-my_fun/0-fun-0-",
+    1,
+    0,
+    12345,
+    [Type.atom("a")],
+    (...args) => Type.tuple([Type.atom("plain"), ...args]),
+    null,
+    null,
+    async (...args) => Type.tuple([Type.atom("copy"), ...args]),
+  );
+}
+
+// A term whose every level holds the level below twice, so it has 2^300 paths to the leaf.
+function doublingTermFixture(leaf) {
+  let term = leaf;
+
+  for (let i = 0; i < 300; ++i) {
+    term = Type.tuple([term, term]);
+  }
+
+  return term;
+}
+
+// Nests maps of 33 keys as the given position ("key" or "value") of each other.
+function nestedBigMapsFixture(position, depth, leaf) {
+  let term = leaf;
+
+  for (let i = 0; i < depth; ++i) {
+    term = Type.map(
+      Array.from({length: 33}, (_, j) => {
+        const isHolder = j === 0;
+
+        return [
+          Type.tuple([
+            Type.integer(j),
+            isHolder && position === "key" ? term : Type.integer(0),
+          ]),
+          isHolder && position === "value" ? term : Type.integer(0),
+        ];
+      }),
+    );
+  }
+
+  return term;
+}
+
+// The tests isEqual() and isStrictlyEqual() share for deeply nested terms.
+function defineDeepEqualityTests(isEqual) {
+  for (const shape of DEEP_TERM_SHAPES) {
+    it(`${shape}, deeply nested terms`, () => {
+      const term = deepTermFixture(shape);
+
+      assert.isTrue(isEqual(term, deepTermFixture(shape)));
+
+      assert.isFalse(
+        isEqual(term, deepTermFixture(shape, {leaf: Type.integer(2)})),
+      );
+    });
+
+    it(`${shape}, around the 100th level`, () => {
+      for (const depth of [99, 100, 101, 102, 200, 201]) {
+        const term = deepTermFixture(shape, {depth});
+
+        assert.isTrue(isEqual(term, deepTermFixture(shape, {depth})));
+
+        assert.isFalse(
+          isEqual(term, deepTermFixture(shape, {depth, leaf: Type.integer(2)})),
+        );
+      }
+    });
+  }
+
+  it("finds a difference on either side of a deeply nested term", () => {
+    const build = (first, deep, last) =>
+      Type.tuple([
+        Type.tuple([Type.integer(first)]),
+        deepTermFixture("tuple", {depth: 350, leaf: Type.integer(deep)}),
+        Type.tuple([Type.integer(last)]),
+      ]);
+
+    assert.isTrue(isEqual(build(1, 1, 1), build(1, 1, 1)));
+    assert.isFalse(isEqual(build(1, 1, 1), build(2, 1, 1)));
+    assert.isFalse(isEqual(build(1, 1, 1), build(1, 2, 1)));
+    assert.isFalse(isEqual(build(1, 1, 1), build(1, 1, 2)));
+  });
+
+  // Going through all the pairs would take 2^300 steps
+  it("stops at the first difference of terms that hold the same nested term many times", () => {
+    const build = doublingTermFixture;
+
+    assert.isFalse(isEqual(build(Type.integer(1)), build(Type.integer(2))));
+
+    // The difference comes after a deep equal pair and before the pairs of equal terms
+    const buildTuple = (value) =>
+      Type.tuple([
+        deepTermFixture("tuple", {depth: 150}),
+        Type.tuple([Type.integer(value)]),
+        build(Type.integer(1)),
+      ]);
+
+    assert.isFalse(isEqual(buildTuple(1), buildTuple(2)));
+  });
+
+  it("maps of more than 32 keys holding deeply nested values", () => {
+    const build = (leaf) =>
+      nestedBigMapsFixture("value", 1_000, Type.integer(leaf));
+
+    const term = build(1);
+
+    assert.isTrue(isEqual(term, build(1)));
+    assert.isFalse(isEqual(term, build(2)));
+  });
+
+  it("isn't affected by an earlier check that threw", () => {
+    // The getter raises after the deep pair before it was put off
+    const faultyTerm = {
+      get type() {
+        throw new Error("my_message");
+      },
+    };
+
+    const build = (last) =>
+      Type.tuple([
+        deepTermFixture("tuple", {depth: 150, leaf: Type.integer(last)}),
+        last === 1 ? faultyTerm : Type.atom("a"),
+      ]);
+
+    assert.throws(() => isEqual(build(1), build(2)), "my_message");
+
+    assert.isTrue(
+      isEqual(Type.tuple([Type.atom("a")]), Type.tuple([Type.atom("a")])),
+    );
+  });
+}
+
+// The tests compareTerms() and compareTermsExactly() share for deeply nested terms.
+function defineDeepComparisonTests(compare) {
+  const assertBefore = (term1, term2) => {
+    assert.equal(compare(term1, term2), -1);
+    assert.equal(compare(term2, term1), 1);
+  };
+
+  for (const shape of DEEP_TERM_SHAPES) {
+    it(`${shape}, deeply nested terms`, () => {
+      const term = deepTermFixture(shape);
+
+      assert.equal(compare(term, deepTermFixture(shape)), 0);
+      assertBefore(term, deepTermFixture(shape, {leaf: Type.integer(2)}));
+    });
+
+    it(`${shape}, around the 100th level`, () => {
+      for (const depth of [99, 100, 101, 102, 200, 201]) {
+        const term = deepTermFixture(shape, {depth});
+
+        assert.equal(compare(term, deepTermFixture(shape, {depth})), 0);
+
+        assertBefore(
+          term,
+          deepTermFixture(shape, {depth, leaf: Type.integer(2)}),
+        );
+      }
+    });
+  }
+
+  it("decides by the first difference, however deep it is", () => {
+    const nest = (value) =>
+      deepTermFixture("tuple", {depth: 150, leaf: Type.integer(value)});
+
+    assertBefore(
+      Type.tuple([nest(1), Type.integer(2)]),
+      Type.tuple([nest(2), Type.integer(1)]),
+    );
+
+    assertBefore(
+      Type.tuple([Type.integer(1), nest(2)]),
+      Type.tuple([Type.integer(2), nest(1)]),
+    );
+
+    assertBefore(
+      Type.tuple([nest(1), Type.integer(1)]),
+      Type.tuple([nest(1), Type.integer(2)]),
+    );
+  });
+
+  it("compares map keys before map values, however deep the keys are", () => {
+    const build = (size, deepKeyLeaf, value) =>
+      Type.map(
+        Array.from({length: size}, (_, i) => [
+          Type.tuple([
+            Type.integer(i),
+            deepTermFixture("tuple", {
+              depth: 150,
+              leaf: Type.integer(i === 0 ? deepKeyLeaf : 0),
+            }),
+          ]),
+          Type.integer(value),
+        ]),
+      );
+
+    for (const size of [1, 3, 33]) {
+      assertBefore(build(size, 1, 2), build(size, 2, 1));
+      assertBefore(build(size, 1, 1), build(size, 1, 2));
+    }
+  });
+
+  // Going through all the pairs would take 2^300 steps
+  it("stops at the first difference of terms that hold the same nested term many times", () => {
+    assertBefore(
+      doublingTermFixture(Type.integer(1)),
+      doublingTermFixture(Type.integer(2)),
+    );
+  });
+
+  it("maps of more than 32 keys holding deeply nested values", () => {
+    const build = (leaf) =>
+      nestedBigMapsFixture("value", 1_000, Type.integer(leaf));
+
+    const term = build(1);
+
+    assert.equal(compare(term, build(1)), 0);
+    assertBefore(term, build(2));
+  });
+
+  // Comparing a pair of keys twice at each level would take 2^120 steps
+  it("maps of more than 32 keys nested as keys of each other", () => {
+    const build = (leaf) =>
+      nestedBigMapsFixture("key", 120, Type.integer(leaf));
+
+    const term = build(1);
+
+    assert.equal(compare(term, build(1)), 0);
+    assertBefore(term, build(2));
+  });
+
+  it("maps with container keys around the levels where their order is put off", () => {
+    for (const size of [3, 33]) {
+      for (const depth of [49, 50, 51, 52, 98, 99, 100, 101]) {
+        const build = (lastValue) =>
+          deepTermFixture("tuple", {
+            depth,
+            leaf: Type.map(
+              Array.from({length: size}, (_, i) => [
+                Type.tuple([Type.integer(i)]),
+                Type.integer(i === size - 1 ? lastValue : 0),
+              ]),
+            ),
+          });
+
+        assert.equal(compare(build(1), build(1)), 0);
+        assertBefore(build(1), build(2));
+      }
+    }
+  });
+
+  it("isn't affected by an earlier comparison that threw", () => {
+    const faultyTerm = {
+      get type() {
+        throw new Error("my_message");
+      },
+    };
+
+    const deepTerm = (leaf) =>
+      deepTermFixture("tuple", {depth: 150, leaf: Type.integer(leaf)});
+
+    assert.throws(
+      () =>
+        compare(
+          Type.tuple([deepTerm(1), faultyTerm]),
+          Type.tuple([deepTerm(2), Type.atom("a")]),
+        ),
+      "my_message",
+    );
+
+    assert.equal(compare(deepTerm(1), deepTerm(1)), 0);
+    assertBefore(deepTerm(1), deepTerm(2));
+  });
+}
+
 // A compiled fun of arity 1 restored before its code was there.
-function pendingFunFixture(module) {
+function pendingFunFixture(
+  module,
+  {name = "-my_fun/0-fun-0-", newUniq = null} = {},
+) {
   return Type.compiledFunction(
     Type.atom(module),
-    "-my_fun/0-fun-0-",
+    name,
     1,
     0,
     12345,
     [Type.atom("a"), Type.atom("b")],
     Interpreter.PENDING_LAMBDA,
+    newUniq,
   );
 }
 
 // Registers a lambda that returns its arg and env values in a tuple.
-function defineLambdaFixture(module, index, oldUniq) {
+function defineLambdaFixture(
+  module,
+  index,
+  oldUniq,
+  {newUniq = null, totalArity = 3} = {},
+) {
   Interpreter.defineCompiledLambda(
     module,
     `-my_fun/0-fun-${index}-`,
-    3,
+    totalArity,
     index,
     oldUniq,
     (...args) => Type.tuple(args),
+    newUniq,
   );
 }
 
@@ -206,6 +504,10 @@ function testPendingLambda(call, {tailCall}) {
 }
 
 describe("Interpreter", () => {
+  const message1 = Type.atom("message_1");
+  const message2 = Type.atom("message_2");
+  const message3 = Type.atom("message_3");
+
   describe("accessKeywordListElement()", () => {
     const keywordList = Type.keywordList([
       [Type.atom("a"), Type.integer(1)],
@@ -239,6 +541,232 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("my_default_value"));
+    });
+  });
+
+  describe("applySync()", () => {
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("returns what a function that doesn't wait returns", () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (x) =>
+        Type.tuple([Type.atom("plain"), x]),
+      );
+
+      const result = Interpreter.applySync(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("plain"), Type.integer(1)]),
+      );
+    });
+
+    it("raises for a function that waits, naming it", () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, async (x) => x);
+
+      assertBoxedError(
+        () =>
+          Interpreter.applySync(
+            Type.atom("aaa_bbb"),
+            Type.atom("my_fun"),
+            Type.list([Type.integer(1)]),
+          ),
+        "Hologram.MisuseError",
+        buildCantWaitErrorMsg(
+          ":aaa_bbb.my_fun/1",
+          "it was called from code that can't wait for it",
+        ),
+      );
+    });
+
+    it("raises ArgumentError for invalid args, as the apply/3 port does", () => {
+      assertBoxedError(
+        () =>
+          Interpreter.applySync(
+            Type.atom("aaa_bbb"),
+            Type.atom("my_fun"),
+            Type.integer(1),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+  });
+
+  describe("asyncApply()", () => {
+    const buildFrame = (functionName, hidden = false) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 7,
+      errorInfo: null,
+      hidden,
+    });
+
+    // The apply/3 port wrapped the way a bundle registers it.
+    const applyPort = () =>
+      Interpreter.defineErlangFunction(
+        "erlang",
+        "apply",
+        3,
+        Erlang["apply/3"],
+        false,
+      );
+
+    const raiseWithFrames = async (fun) => {
+      globalThis.Hologram.config.stacktraces = true;
+      CallStack.push(buildFrame("my_fun", true));
+
+      try {
+        await fun();
+      } catch (error) {
+        return error;
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.fail("nothing was raised");
+    };
+
+    beforeEach(() => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun", 1, (x) =>
+        Type.tuple([Type.atom("plain"), x]),
+      );
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+      CallStack.reset();
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("calls the function itself when it has no waiting copy", async () => {
+      const result = await Interpreter.asyncApply(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("plain"), Type.integer(1)]),
+      );
+    });
+
+    it("resolves to the awaited result of the function's waiting copy", async () => {
+      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun", 1, async (x) =>
+        Type.tuple([Type.atom("copy"), x]),
+      );
+
+      const result = await Interpreter.asyncApply(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1)]),
+      );
+    });
+
+    it("calls the waiting copy of a function it's given through apply/3", async () => {
+      applyPort();
+
+      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun", 1, async (x) =>
+        Type.tuple([Type.atom("copy"), x]),
+      );
+
+      const result = await Interpreter.asyncApply(
+        Type.atom("erlang"),
+        Type.atom("apply"),
+        Type.list([
+          Type.atom("aaa_bbb"),
+          Type.atom("my_fun"),
+          Type.list([Type.integer(1)]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1)]),
+      );
+    });
+
+    it("shows no frame of its own while the function runs", async () => {
+      let framesDuringCall;
+
+      Interpreter.defineErlangFunctionCopy(
+        "aaa_bbb",
+        "my_fun",
+        1,
+        async (x) => {
+          framesDuringCall = CallStack.snapshot();
+          return x;
+        },
+      );
+
+      const callerFrame = buildFrame("my_fun");
+      CallStack.push(callerFrame);
+      globalThis.Hologram.config.stacktraces = true;
+
+      await Interpreter.asyncApply(
+        Type.atom("aaa_bbb"),
+        Type.atom("my_fun"),
+        Type.list([Type.integer(1)]),
+      );
+
+      assert.deepStrictEqual(
+        framesDuringCall.map((frame) => frame.function),
+        ["my_fun", "my_fun"],
+      );
+
+      assert.equal(framesDuringCall[1], callerFrame);
+    });
+
+    it("raises ArgumentError for invalid args, with the apply/3 port's stack trace", async () => {
+      const args = [Type.integer(1), Type.atom("my_fun"), Type.list()];
+
+      const error = await raiseWithFrames(() =>
+        Interpreter.asyncApply(...args),
+      );
+      const portError = await raiseWithFrames(() => applyPort()(...args));
+
+      assert.deepStrictEqual(error.stacktrace, portError.stacktrace);
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.function),
+        ["apply", "my_fun"],
+      );
+
+      assert.equal(
+        boxedErrorMessage(error),
+        "(ArgumentError) you attempted to apply a function named :my_fun on 1. If you are using Kernel.apply/3, make sure the module is an atom. If you are using the dot syntax, such as module.function(), make sure the left-hand side of the dot is an atom representing a module",
+      );
+    });
+
+    it("keeps the caller a tail call hid when it calls error/1, as the apply/3 port does", async () => {
+      const args = [
+        Type.atom("erlang"),
+        Type.atom("error"),
+        Type.list([Type.atom("my_reason")]),
+      ];
+
+      const error = await raiseWithFrames(() =>
+        Interpreter.asyncApply(...args),
+      );
+      const portError = await raiseWithFrames(() => applyPort()(...args));
+
+      assert.deepStrictEqual(error.stacktrace, portError.stacktrace);
+      assert.equal(error.stacktrace.at(-1).function, "my_fun");
     });
   });
 
@@ -459,6 +987,19 @@ describe("Interpreter", () => {
       );
     });
 
+    it("calls a compiled fun's waiting lambda with the args followed by the env", async () => {
+      const fun = compiledFunWithAsyncLambdaFixture();
+
+      const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1), Type.atom("a")]),
+      );
+    });
+
     it("raises BadArityError when a compiled fun gets the wrong number of args", () => {
       const fun = compiledFunFixture();
       const args = [Type.integer(1), Type.integer(2)];
@@ -595,6 +1136,97 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
     });
+  });
+
+  describe("asyncCallFunLast()", () => {
+    const buildFrame = (functionName) => ({
+      module: "my_module",
+      moduleIsAtom: true,
+      function: functionName,
+      arityOrArgs: 1,
+      file: "my_module.erl",
+      line: 7,
+      errorInfo: null,
+      hidden: false,
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+    });
+
+    it("resolves to the result of the fun's waiting lambda", async () => {
+      const result = await Interpreter.asyncCallFunLast(
+        compiledFunWithAsyncLambdaFixture(),
+        [Type.integer(1)],
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("copy"), Type.integer(1), Type.atom("a")]),
+      );
+    });
+
+    it("calls the lambda of a fun with no waiting lambda", async () => {
+      const result = await Interpreter.asyncCallFunLast(compiledFunFixture(), [
+        Type.integer(1),
+      ]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.integer(1), Type.atom("a"), Type.atom("b")]),
+      );
+    });
+
+    it("hides the caller's frame while the fun runs", async () => {
+      let framesDuringCall;
+
+      const fun = Type.compiledFunction(
+        Type.atom("my_module"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [],
+        (x) => x,
+        null,
+        null,
+        async (x) => {
+          framesDuringCall = CallStack.snapshot();
+          return x;
+        },
+      );
+
+      const outerFrame = buildFrame("my_outer_fun");
+      CallStack.push(outerFrame);
+      CallStack.push(buildFrame("my_fun"));
+
+      await Interpreter.asyncCallFunLast(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(framesDuringCall, [outerFrame]);
+    });
+
+    it("raises BadFunctionError for a term that isn't a fun", () => {
+      const term = Type.integer(1);
+
+      assertBoxedError(
+        () => Interpreter.asyncCallFunLast(term, [Type.integer(1)]),
+        "BadFunctionError",
+        buildBadFunctionErrorMsg(term),
+      );
+    });
+
+    it("raises BadArityError when the fun gets the wrong number of args", () => {
+      const fun = compiledFunWithAsyncLambdaFixture();
+      const args = [Type.integer(1), Type.integer(2)];
+
+      assertBoxedError(
+        () => Interpreter.asyncCallFunLast(fun, args),
+        "BadArityError",
+        buildBadArityErrorMsg(fun, args),
+      );
+    });
+
+    testPendingLambda(Interpreter.asyncCallFunLast, {tailCall: true});
   });
 
   describe("asyncCallNamedFunction()", () => {
@@ -2047,6 +2679,16 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(callResult, Type.integer(5));
     });
 
+    it("keeps the full name of an Elixir module whose name starts with a colon", () => {
+      const result = Interpreter.buildFunctionCapture(
+        Type.atom("Elixir.:foo"),
+        Type.atom("bar"),
+        0,
+      );
+
+      assert.equal(result.capturedModule, ":Elixir.:foo");
+    });
+
     it("raises UndefinedFunctionError when the captured function is not exported", () => {
       const result = Interpreter.buildFunctionCapture(
         Type.alias("Kernel"),
@@ -2086,6 +2728,17 @@ describe("Interpreter", () => {
       const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
 
       assert.deepStrictEqual(result, Type.tuple([Type.integer(1)]));
+    });
+
+    it("calls a compiled fun's lambda, not its waiting lambda", () => {
+      const fun = compiledFunWithAsyncLambdaFixture();
+
+      const result = Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([Type.atom("plain"), Type.integer(1), Type.atom("a")]),
+      );
     });
 
     it("raises the raw function_clause reason when no clause matches", () => {
@@ -2916,6 +3569,61 @@ describe("Interpreter", () => {
 
       assert.isTrue(Interpreter.canCallFun(fun, args));
     });
+
+    it("sets a pending lambda registered by now, found by the new uniq", () => {
+      const newUniq = Type.bitstring("can_call_fun_nu1");
+
+      const fun = pendingFunFixture("can_call_fun_test_new_uniq", {
+        name: null,
+        newUniq,
+      });
+
+      defineLambdaFixture("can_call_fun_test_new_uniq", 0, 12345, {newUniq});
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
+      assert.notStrictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+      assert.equal(fun.name, "-my_fun/0-fun-0-");
+    });
+
+    it("rejects a fun of another version of a module, told by the new uniq", () => {
+      const fun = pendingFunFixture("can_call_fun_test_new_uniq_versions", {
+        newUniq: Type.bitstring("can_call_fun_nu2"),
+      });
+
+      // The same old uniq, but another new uniq.
+      defineLambdaFixture("can_call_fun_test_new_uniq_versions", 0, 12345, {
+        newUniq: Type.bitstring("can_call_fun_nu3"),
+      });
+
+      assert.isFalse(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+    });
+
+    it("rejects a fun whose lambda takes another number of args", () => {
+      const fun = pendingFunFixture("can_call_fun_test_total_arity");
+
+      defineLambdaFixture("can_call_fun_test_total_arity", 0, 12345, {
+        totalArity: 2,
+      });
+
+      assert.isFalse(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+    });
+
+    // A bundle can hold some lambdas of a module version and not others, so the call raises undef
+    // where the BEAM raises badfun.
+    it("accepts a fun of a registered version that has no lambda of its index", () => {
+      const fun = pendingFunFixture("can_call_fun_test_missing_index");
+      defineLambdaFixture("can_call_fun_test_missing_index", 1, 12345);
+
+      assert.isTrue(Interpreter.canCallFun(fun, args));
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+
+      assert.throw(
+        () => Interpreter.callAnonymousFunction(fun, args),
+        HologramBoxedError,
+      );
+    });
   });
 
   describe("catchError()", () => {
@@ -3671,7 +4379,7 @@ describe("Interpreter", () => {
         assert.equal(result, -1);
       });
 
-      it("keys of a lower type that only one map has decide without being ordered", () => {
+      it("keys of a lower type that only one map has decide", () => {
         const result = Interpreter.compareTerms(
           Type.map([
             [Type.anonymousFunction(0, [], contextFixture()), Type.integer(1)],
@@ -3850,6 +4558,72 @@ describe("Interpreter", () => {
         );
 
         assert.equal(result, -1);
+      });
+
+      it("values decide in the order of atom key names", () => {
+        // The atoms are first used here, in the reverse order of their names
+        const key1 = Type.atom("zz_key_order");
+        const key2 = Type.atom("aa_key_order");
+
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [key1, Type.integer(1)],
+            [key2, Type.integer(2)],
+          ]),
+          Type.map([
+            [key1, Type.integer(2)],
+            [key2, Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
+      it("values decide in exact key order, integer keys before float keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.integer(2), Type.integer(1)],
+            [Type.float(1.5), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.integer(2), Type.integer(2)],
+            [Type.float(1.5), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, -1);
+      });
+
+      it("values decide in exact key order in maps of more than 32 keys", () => {
+        const build = (value1, value2) =>
+          Type.map([
+            ...Array.from({length: 33}, (_, i) => [
+              Type.tuple([Type.integer(i)]),
+              Type.integer(0),
+            ]),
+            [Type.integer(2), Type.integer(value1)],
+            [Type.float(1.5), Type.integer(value2)],
+          ]);
+
+        assert.equal(Interpreter.compareTerms(build(1, 2), build(2, 1)), -1);
+        assert.equal(Interpreter.compareTerms(build(2, 1), build(1, 2)), 1);
+      });
+
+      it("keys compare exactly in maps of more than 32 keys", () => {
+        const build = (key) =>
+          Type.map([
+            ...Array.from({length: 33}, (_, i) => [
+              Type.tuple([Type.integer(i)]),
+              Type.integer(0),
+            ]),
+            [key, Type.integer(0)],
+          ]);
+
+        const map1 = build(Type.integer(1));
+        const map2 = build(Type.float(1.0));
+
+        assert.equal(Interpreter.compareTerms(map1, map2), -1);
+        assert.equal(Interpreter.compareTerms(map2, map1), 1);
       });
 
       it("values compare loosely", () => {
@@ -4537,6 +5311,28 @@ describe("Interpreter", () => {
         assert.equal(compare(record2, record1), 1);
       });
     });
+
+    describe("deeply nested terms", () => {
+      defineDeepComparisonTests(Interpreter.compareTerms);
+
+      it("compares numbers by value and map keys exactly", () => {
+        const build = (shape, leaf) =>
+          deepTermFixture(shape, {depth: 150, leaf});
+
+        for (const shape of ["tuple", "mapValue"]) {
+          const term1 = build(shape, Type.integer(1));
+          const term2 = build(shape, Type.float(1.0));
+
+          assert.equal(Interpreter.compareTerms(term1, term2), 0);
+        }
+
+        const map1 = build("mapKey", Type.integer(1));
+        const map2 = build("mapKey", Type.float(1.0));
+
+        assert.equal(Interpreter.compareTerms(map1, map2), -1);
+        assert.equal(Interpreter.compareTerms(map2, map1), 1);
+      });
+    });
   });
 
   describe("compareTermsExactly()", () => {
@@ -4575,6 +5371,18 @@ describe("Interpreter", () => {
 
       assert.equal(result, -1);
     });
+
+    describe("deeply nested terms", () => {
+      defineDeepComparisonTests(Interpreter.compareTermsExactly);
+
+      it("compares numbers exactly", () => {
+        const term1 = deepTermFixture("tuple", {leaf: Type.integer(1)});
+        const term2 = deepTermFixture("tuple", {leaf: Type.float(1.0)});
+
+        assert.equal(Interpreter.compareTermsExactly(term1, term2), -1);
+        assert.equal(Interpreter.compareTermsExactly(term2, term1), 1);
+      });
+    });
   });
 
   describe("compiledLambda()", () => {
@@ -4598,6 +5406,8 @@ describe("Interpreter", () => {
         name: "-f/1-fun-0-",
         totalArity: 2,
         lambda: lambda,
+        newUniq: null,
+        oldUniq: 123,
       });
     });
 
@@ -4613,6 +5423,50 @@ describe("Interpreter", () => {
 
     it("unknown old uniq", () => {
       assert.isNull(Interpreter.compiledLambda("compiled_lambda_test", 3, 124));
+    });
+
+    describe("lambda with a new uniq", () => {
+      const newUniq = Type.bitstring("compiled_lambda1");
+
+      beforeEach(() => {
+        Interpreter.defineCompiledLambda(
+          "compiled_lambda_test_new_uniq",
+          "-f/1-fun-0-",
+          2,
+          3,
+          123,
+          lambda,
+          newUniq,
+        );
+      });
+
+      it("found by its new uniq, whatever the old uniq", () => {
+        const entry = Interpreter.compiledLambda(
+          "compiled_lambda_test_new_uniq",
+          3,
+          999,
+          Type.bitstring("compiled_lambda1"),
+        );
+
+        assert.strictEqual(entry.lambda, lambda);
+      });
+
+      it("not found by its old uniq alone", () => {
+        assert.isNull(
+          Interpreter.compiledLambda("compiled_lambda_test_new_uniq", 3, 123),
+        );
+      });
+
+      it("not found by another new uniq", () => {
+        assert.isNull(
+          Interpreter.compiledLambda(
+            "compiled_lambda_test_new_uniq",
+            3,
+            123,
+            Type.bitstring("compiled_lambda2"),
+          ),
+        );
+      });
     });
   });
 
@@ -7269,6 +8123,29 @@ describe("Interpreter", () => {
       assert.strictEqual(registered(2, 1), lambda2);
       assert.strictEqual(registered(1, 2), lambda3);
     });
+
+    it("stores the new uniq", () => {
+      const newUniq = Type.bitstring("0123456789abcdef");
+
+      Interpreter.defineCompiledLambda(
+        "define_compiled_lambda_test",
+        "-f/1-fun-0-",
+        1,
+        5,
+        1,
+        () => Type.atom("a"),
+        newUniq,
+      );
+
+      const entry = Interpreter.compiledLambda(
+        "define_compiled_lambda_test",
+        5,
+        1,
+        newUniq,
+      );
+
+      assert.strictEqual(entry.newUniq, newUniq);
+    });
   });
 
   describe("defineElixirFunction()", () => {
@@ -8359,6 +9236,215 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
     });
+
+    describe("waiting copy defined in a script", () => {
+      const defineCopy = () =>
+        Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_i", 0, () =>
+          Type.atom("copy"),
+        );
+
+      const definePlain = () =>
+        Interpreter.defineErlangFunction("aaa_bbb", "my_fun_i", 0, () =>
+          Type.atom("plain"),
+        );
+
+      afterEach(() => {
+        Interpreter.definingScriptDigest = null;
+      });
+
+      it("is dropped once a live reload released every script that defined it", () => {
+        Interpreter.definingScriptDigest = "erlang_page_a_digest";
+        definePlain();
+        defineCopy();
+
+        Interpreter.releaseScriptCopies("erlang_page_a_digest");
+
+        Interpreter.definingScriptDigest = "erlang_page_b_digest";
+        definePlain();
+
+        assert.isFalse("my_fun_i@async/0" in globalThis.Erlang_Aaa_Bbb);
+      });
+
+      it("is defined again by a script after being dropped", () => {
+        Interpreter.definingScriptDigest = "erlang_page_c_digest";
+        defineCopy();
+
+        Interpreter.releaseScriptCopies("erlang_page_c_digest");
+        definePlain();
+
+        Interpreter.definingScriptDigest = "erlang_page_d_digest";
+        defineCopy();
+
+        Interpreter.definingScriptDigest = "erlang_page_e_digest";
+        definePlain();
+
+        assert.deepStrictEqual(
+          globalThis.Erlang_Aaa_Bbb["my_fun_i@async/0"](),
+          Type.atom("copy"),
+        );
+      });
+
+      it("is kept while a script that defined it isn't released", () => {
+        Interpreter.definingScriptDigest = "erlang_page_f_digest";
+        defineCopy();
+
+        Interpreter.definingScriptDigest = "erlang_page_g_digest";
+        defineCopy();
+
+        Interpreter.releaseScriptCopies("erlang_page_g_digest");
+
+        Interpreter.definingScriptDigest = "erlang_page_h_digest";
+        definePlain();
+
+        assert.deepStrictEqual(
+          globalThis.Erlang_Aaa_Bbb["my_fun_i@async/0"](),
+          Type.atom("copy"),
+        );
+      });
+
+      it("is kept when defined outside a script", () => {
+        defineCopy();
+        definePlain();
+
+        assert.deepStrictEqual(
+          globalThis.Erlang_Aaa_Bbb["my_fun_i@async/0"](),
+          Type.atom("copy"),
+        );
+      });
+    });
+
+    it("keeps an async twin no script defined", async () => {
+      Interpreter.defineAsyncErlangFunction(
+        "aaa_bbb",
+        "my_fun_a",
+        2,
+        async () => Type.atom("async"),
+      );
+
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 2, () =>
+        Type.atom("expr_a"),
+      );
+
+      assert.deepStrictEqual(
+        await globalThis.Erlang_Aaa_Bbb["my_fun_a@async/2"](),
+        Type.atom("async"),
+      );
+    });
+  });
+
+  describe("defineErlangFunctionCopy()", () => {
+    beforeEach(() => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
+        Type.atom("plain"),
+      );
+
+      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_a", 1, async () =>
+        Type.atom("copy"),
+      );
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+      delete globalThis.Erlang_Ddd;
+    });
+
+    it("initiates the module global var if it is not initiated yet", () => {
+      assert.isUndefined(globalThis.Erlang_Ddd);
+
+      Interpreter.defineErlangFunctionCopy("ddd", "my_fun_d", 3, async () =>
+        Type.atom("ok"),
+      );
+
+      assert.isDefined(globalThis.Erlang_Ddd);
+      assert.isDefined(globalThis.Erlang_Ddd["my_fun_d@async/3"]);
+    });
+
+    it("defines the copy under the async key, next to the function", async () => {
+      assert.deepStrictEqual(
+        await globalThis.Erlang_Aaa_Bbb["my_fun_a@async/1"](Type.integer(1)),
+        Type.atom("copy"),
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb["my_fun_a/1"](Type.integer(1)),
+        Type.atom("plain"),
+      );
+    });
+
+    it("returns the registered wrapper", () => {
+      const result = Interpreter.defineErlangFunctionCopy(
+        "aaa_bbb",
+        "my_fun_b",
+        0,
+        async () => Type.atom("copy"),
+      );
+
+      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_b@async/0"]);
+    });
+
+    it("doesn't export the copy", () => {
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb.__exports__,
+        new Set(["my_fun_a/1"]),
+      );
+    });
+
+    it("returns a local copy's wrapper without putting it on the module proxy", async () => {
+      const wrapper = Interpreter.defineErlangFunctionCopy(
+        "aaa_bbb",
+        "my_fun_c",
+        0,
+        async () => Type.atom("copy"),
+        false,
+      );
+
+      assert.deepStrictEqual(await wrapper(), Type.atom("copy"));
+      assert.isFalse("my_fun_c@async/0" in globalThis.Erlang_Aaa_Bbb);
+      assert.isFalse(globalThis.Erlang_Aaa_Bbb.__exports__.has("my_fun_c/0"));
+    });
+
+    it("pushes the function's own frame until the copy's promise settles", async () => {
+      CallStack.reset();
+      globalThis.Hologram.config = {stacktraces: true};
+
+      let framesDuringCall;
+
+      Interpreter.defineErlangFunctionCopy(
+        "aaa_bbb",
+        "my_fun_e",
+        2,
+        async () => {
+          await Promise.resolve();
+          framesDuringCall = CallStack.snapshot();
+          return Type.atom("ok");
+        },
+      );
+
+      try {
+        await globalThis.Erlang_Aaa_Bbb["my_fun_e@async/2"](
+          Type.integer(1),
+          Type.integer(2),
+        );
+
+        assert.deepStrictEqual(framesDuringCall, [
+          {
+            module: "aaa_bbb",
+            moduleIsAtom: true,
+            function: "my_fun_e",
+            arityOrArgs: 2,
+            file: null,
+            line: null,
+            errorInfo: null,
+            hidden: false,
+          },
+        ]);
+
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      } finally {
+        globalThis.Hologram.config = {stacktraces: false};
+        CallStack.reset();
+      }
+    });
   });
 
   describe("defineFunctionClauseHeads()", () => {
@@ -9256,6 +10342,49 @@ describe("Interpreter", () => {
             '#Function<3.111932525/1 in :u."-named/1-Fact/1-0-">',
           );
         });
+
+        it("whose code the page doesn't hold", () => {
+          const fun = Type.compiledFunction(
+            Type.atom("inspect_test_no_code"),
+            null,
+            1,
+            0,
+            123,
+            [],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<0.123/1 in :inspect_test_no_code>",
+          );
+        });
+
+        it("made before its code was known, once the code is there", () => {
+          const fun = Type.compiledFunction(
+            Type.atom("inspect_test_late_code"),
+            null,
+            1,
+            0,
+            123,
+            [],
+            Interpreter.PENDING_LAMBDA,
+          );
+
+          Interpreter.defineCompiledLambda(
+            "inspect_test_late_code",
+            "-a/1-fun-0-",
+            1,
+            0,
+            123,
+            (x) => x,
+          );
+
+          assert.equal(
+            Interpreter.inspect(fun),
+            "#Function<0.123/1 in :inspect_test_late_code.a/1>",
+          );
+        });
       });
 
       // Case not possible on the client - function captures are always encoded as remote function captures.
@@ -9778,6 +10907,207 @@ describe("Interpreter", () => {
       });
     });
 
+    describe("deeply nested terms", () => {
+      // Each shape wraps a term and puts the given text before and after the term's own text.
+      const shapes = {
+        improperList: {
+          after: " | 1]",
+          before: "[",
+          wrap: (term) => Type.improperList([term, Type.integer(1)]),
+        },
+        // The tuple keeps the tail from being the rest of the list
+        improperListTail: {
+          after: "}]",
+          before: "[1 | {",
+          wrap: (term) =>
+            Type.improperList([Type.integer(1), Type.tuple([term])]),
+        },
+        keywordList: {
+          after: ", b: 1]",
+          before: "[a: ",
+          wrap: (term) =>
+            Type.keywordList([
+              [Type.atom("a"), term],
+              [Type.atom("b"), Type.integer(1)],
+            ]),
+        },
+        list: {
+          after: ", 1]",
+          before: "[",
+          wrap: (term) => Type.list([term, Type.integer(1)]),
+        },
+        mapKey: {
+          after: " => 1}",
+          before: "%{",
+          wrap: (term) => Type.map([[term, Type.integer(1)]]),
+        },
+        mapValue: {
+          after: "}",
+          before: "%{a: ",
+          wrap: (term) => Type.map([[Type.atom("a"), term]]),
+        },
+        tuple: {
+          after: ", 3}",
+          before: "{2, ",
+          wrap: (term) => Type.tuple([Type.integer(2), term, Type.integer(3)]),
+        },
+      };
+
+      const mix = Object.values(shapes);
+
+      const build = (wrappers, depth, leaf, leafText) => {
+        const after = [];
+        const before = [];
+        let term = leaf;
+
+        for (let i = 0; i < depth; ++i) {
+          const wrapper = wrappers[i % wrappers.length];
+
+          after.push(wrapper.after);
+          before.push(wrapper.before);
+          term = wrapper.wrap(term);
+        }
+
+        return {
+          term,
+          expected: before.reverse().join("") + leafText + after.join(""),
+        };
+      };
+
+      for (const [name, wrappers] of [
+        ...Object.entries(shapes).map(([name, shape]) => [name, [shape]]),
+        ["mix", mix],
+      ]) {
+        it(name, () => {
+          const {term, expected} = build(
+            wrappers,
+            DEEP_NESTING,
+            Type.integer(5),
+            "5",
+          );
+
+          // Not assert.equal(), as a failure would print both texts
+          assert.isTrue(Interpreter.inspect(term) === expected);
+        });
+
+        it(`${name}, around the 100th level`, () => {
+          for (const depth of [99, 100, 101, 102, 200, 201]) {
+            const {term, expected} = build(
+              wrappers,
+              depth,
+              Type.integer(5),
+              "5",
+            );
+
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+        });
+      }
+
+      it("every kind of term around the 100th level", () => {
+        const leaves = [
+          [Type.list(), "[]"],
+          [Type.tuple([]), "{}"],
+          [Type.map(), "%{}"],
+          [Type.list([Type.integer(97)]), '~c"a"'],
+          [Type.range(1, 5, 2), "1..5//2"],
+          [Type.bitstring("a"), '"a"'],
+          [Type.float(1.5), "1.5"],
+          [nativeRecordFixture(), "#nr:point{x = 1,y = 2}"],
+          [
+            Type.functionCapture("MyModule", "my_fun", 2, [], contextFixture()),
+            "&MyModule.my_fun/2",
+          ],
+          [{entity: "MyApp.Task"}, '{"entity":"MyApp.Task"}'],
+        ];
+
+        for (const [leaf, leafText] of leaves) {
+          for (const depth of [99, 100, 101, 200]) {
+            const {term, expected} = build(
+              [shapes.tuple],
+              depth,
+              leaf,
+              leafText,
+            );
+
+            assert.equal(Interpreter.inspect(term), expected);
+          }
+        }
+      });
+
+      // The field is never shown, so its malformed range must not be inspected.
+      it("range with a field it doesn't show, beside a deep term", () => {
+        const hidden = deepTermFixture("tuple", {
+          depth: 98,
+          leaf: Type.map([[Type.atom("__struct__"), Type.alias("Range")]]),
+        });
+
+        const range = Type.mapPut(
+          Type.range(1, 5, 2),
+          Type.atom("extra"),
+          hidden,
+        );
+        const deep = deepTermFixture("tuple", {depth: 150});
+
+        assert.equal(
+          Interpreter.inspect(Type.tuple([deep, range])),
+          `{${"{".repeat(150)}1${"}".repeat(150)}, 1..5//2}`,
+        );
+      });
+
+      it("range with a step it doesn't show, beside a deep term", () => {
+        const hidden = deepTermFixture("tuple", {
+          depth: 98,
+          leaf: Type.map([[Type.atom("__struct__"), Type.alias("Range")]]),
+        });
+
+        const range = Type.mapPut(
+          Type.range(1, 5, 1),
+          Type.atom("step"),
+          hidden,
+        );
+        const deep = deepTermFixture("tuple", {depth: 150});
+
+        assert.equal(
+          Interpreter.inspect(Type.tuple([deep, range])),
+          `{${"{".repeat(150)}1${"}".repeat(150)}, 1..5}`,
+        );
+      });
+
+      it("the same nested term in several places", () => {
+        const {term, expected} = build(mix, 250, Type.integer(5), "5");
+
+        const result = Interpreter.inspect(
+          Type.list([term, Type.tuple([term]), term]),
+        );
+
+        assert.equal(result, `[${expected}, {${expected}}, ${expected}]`);
+      });
+
+      it("opts reach the nested terms", () => {
+        const leaf = Type.map([
+          [Type.atom("__exception__"), Type.integer(1)],
+          [Type.atom("__struct__"), Type.integer(2)],
+        ]);
+
+        const opts = Type.keywordList([
+          [
+            Type.atom("custom_options"),
+            Type.keywordList([[Type.atom("sort_maps"), Type.boolean(true)]]),
+          ],
+        ]);
+
+        const {term, expected} = build(
+          mix,
+          250,
+          leaf,
+          "%{__exception__: 1, __struct__: 2}",
+        );
+
+        assert.equal(Interpreter.inspect(term, opts), expected);
+      });
+    });
+
     // A query term is the value that reaches this - the query stages build it as a plain object.
     describe("value with no boxed type", () => {
       it("plain object", () => {
@@ -10098,6 +11428,27 @@ describe("Interpreter", () => {
             compiledFunFixture([Type.integer(2)]),
           ),
         );
+      });
+
+      it("equal when only the new uniqs differ", () => {
+        const fun1 = compiledFunFixture();
+        fun1.newUniq = Type.bitstring("is_equal_test_n1");
+
+        const fun2 = compiledFunFixture();
+        fun2.newUniq = Type.bitstring("is_equal_test_n2");
+
+        assert.isTrue(Interpreter.isEqual(fun1, fun2));
+      });
+    });
+
+    describe("deeply nested terms", () => {
+      defineDeepEqualityTests(Interpreter.isEqual);
+
+      it("compares numbers by value", () => {
+        const term1 = deepTermFixture("tuple", {leaf: Type.integer(1)});
+        const term2 = deepTermFixture("tuple", {leaf: Type.float(1.0)});
+
+        assert.isTrue(Interpreter.isEqual(term1, term2));
       });
     });
   });
@@ -10582,6 +11933,7 @@ describe("Interpreter", () => {
           index = 0,
           oldUniq = 12345,
           env = [Type.atom("a")],
+          newUniq = null,
         } = {}) =>
           Type.compiledFunction(
             Type.atom(module),
@@ -10591,10 +11943,20 @@ describe("Interpreter", () => {
             oldUniq,
             env,
             (...args) => Type.tuple(args),
+            newUniq,
           );
 
         it("equal when made from the same definition with the same env", () => {
           assert.isTrue(isStrictlyEqual(buildFun(), buildFun()));
+        });
+
+        it("equal when the new uniqs are equal", () => {
+          assert.isTrue(
+            isStrictlyEqual(
+              buildFun({newUniq: Type.bitstring("strict_equal_nu1")}),
+              buildFun({newUniq: Type.bitstring("strict_equal_nu1")}),
+            ),
+          );
         });
 
         it("equal to itself", () => {
@@ -10635,6 +11997,24 @@ describe("Interpreter", () => {
           it("same index with a different oldUniq", () => {
             assert.isFalse(
               isStrictlyEqual(buildFun(), buildFun({oldUniq: 54321})),
+            );
+          });
+
+          it("only one has a new uniq", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun({newUniq: Type.bitstring("strict_equal_nu1")}),
+                buildFun(),
+              ),
+            );
+          });
+
+          it("different new uniq", () => {
+            assert.isFalse(
+              isStrictlyEqual(
+                buildFun({newUniq: Type.bitstring("strict_equal_nu1")}),
+                buildFun({newUniq: Type.bitstring("strict_equal_nu2")}),
+              ),
             );
           });
 
@@ -11039,6 +12419,17 @@ describe("Interpreter", () => {
 
     it("equal but not strictly equal", () => {
       assert.isFalse(isStrictlyEqual(Type.integer(1), Type.float(1.0)));
+    });
+
+    describe("deeply nested terms", () => {
+      defineDeepEqualityTests(isStrictlyEqual);
+
+      it("compares numbers exactly", () => {
+        const term1 = deepTermFixture("tuple", {leaf: Type.integer(1)});
+        const term2 = deepTermFixture("tuple", {leaf: Type.float(1.0)});
+
+        assert.isFalse(isStrictlyEqual(term1, term2));
+      });
     });
   });
 
@@ -18292,6 +19683,39 @@ describe("Interpreter", () => {
     );
   });
 
+  describe("raiseReceiveWouldWait()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("throws, keeps the messages and makes the next receive start at the first one", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      assert.throw(
+        () => Interpreter.raiseReceiveWouldWait(),
+        HologramInterpreterError,
+        "receive has no matching message and would have to wait, which compiled code can't do yet",
+      );
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+
+      Interpreter.receiveRemove();
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+
+      Interpreter.receiveRemove();
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+  });
+
   it("raiseServerOnlyCallError()", () => {
     let caught;
 
@@ -18745,6 +20169,120 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("receiveNext()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("moves to the second message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+
+      Interpreter.receiveNext();
+
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+    });
+
+    it("moves past the last message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+
+      Interpreter.receiveNext();
+
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+  });
+
+  describe("receivePeek()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+
+    it("returns undefined when the mailbox is empty", () => {
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+
+    it("returns the message the receive has moved on to", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Scheduler.send(ERTS.INIT_PID, message3);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      assert.strictEqual(Interpreter.receivePeek(), message3);
+    });
+  });
+
+  describe("receiveRemove()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("takes out the message the receive is at and keeps the others in order", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Scheduler.send(ERTS.INIT_PID, message3);
+      Interpreter.receiveNext();
+
+      Interpreter.receiveRemove();
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+
+      Interpreter.receiveNext();
+      assert.strictEqual(Interpreter.receivePeek(), message3);
+
+      Interpreter.receiveNext();
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+  });
+
+  describe("receiveReset()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("makes the next receive start at the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      Interpreter.receiveReset();
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+  });
+
   describe("registerJsBindings()", () => {
     const $1 = {name: "import_1"};
     const $2 = {name: "import_2"};
@@ -18887,6 +20425,151 @@ describe("Interpreter", () => {
 
       // cleanup
       delete globalThis.Elixir_MyDerivedError;
+    });
+  });
+
+  describe("resolveCompiledFun()", () => {
+    const newUniq = Type.bitstring("resolve_test_nu1");
+
+    it("sets the lambda and the name of a fun whose lambda is registered", () => {
+      const fun = pendingFunFixture("resolve_compiled_fun_test_registered", {
+        name: null,
+        newUniq,
+      });
+
+      defineLambdaFixture("resolve_compiled_fun_test_registered", 0, 12345, {
+        newUniq,
+      });
+
+      Interpreter.resolveCompiledFun(fun);
+
+      const entry = Interpreter.compiledLambda(
+        "resolve_compiled_fun_test_registered",
+        0,
+        12345,
+        newUniq,
+      );
+
+      assert.strictEqual(fun.lambda, entry.lambda);
+      assert.equal(fun.name, "-my_fun/0-fun-0-");
+    });
+
+    it("returns the entry it found", () => {
+      const fun = pendingFunFixture("resolve_compiled_fun_test_returns_entry", {
+        name: null,
+        newUniq,
+      });
+
+      defineLambdaFixture("resolve_compiled_fun_test_returns_entry", 0, 12345, {
+        newUniq,
+      });
+
+      const result = Interpreter.resolveCompiledFun(fun);
+
+      assert.strictEqual(
+        result,
+        Interpreter.compiledLambda(
+          "resolve_compiled_fun_test_returns_entry",
+          0,
+          12345,
+          newUniq,
+        ),
+      );
+    });
+
+    it("keeps the old index and old uniq a fun had", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("resolve_compiled_fun_test_old_index"),
+        null,
+        1,
+        0,
+        12345,
+        [Type.atom("a"), Type.atom("b")],
+        Interpreter.PENDING_LAMBDA,
+        newUniq,
+        9,
+      );
+
+      defineLambdaFixture("resolve_compiled_fun_test_old_index", 0, 12345, {
+        newUniq,
+      });
+
+      Interpreter.resolveCompiledFun(fun);
+
+      assert.equal(fun.oldIndex, 9);
+      assert.equal(fun.oldUniq, 12345);
+    });
+
+    it("leaves a fun whose lambda isn't registered pending", () => {
+      const fun = pendingFunFixture("resolve_compiled_fun_test_unregistered", {
+        name: null,
+      });
+
+      const result = Interpreter.resolveCompiledFun(fun);
+
+      assert.isNull(result);
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+      assert.isNull(fun.name);
+    });
+
+    it("leaves a fun pending when its lambda takes another number of args", () => {
+      const fun = pendingFunFixture("resolve_compiled_fun_test_total_arity", {
+        name: null,
+      });
+
+      defineLambdaFixture("resolve_compiled_fun_test_total_arity", 0, 12345, {
+        totalArity: 4,
+      });
+
+      Interpreter.resolveCompiledFun(fun);
+
+      assert.strictEqual(fun.lambda, Interpreter.PENDING_LAMBDA);
+      assert.isNull(fun.name);
+    });
+
+    it("leaves a fun that isn't pending as it is", () => {
+      const lambda = (...args) => Type.tuple(args);
+
+      const fun = Type.compiledFunction(
+        Type.atom("resolve_compiled_fun_test_not_pending"),
+        "-my_fun/0-fun-0-",
+        1,
+        0,
+        12345,
+        [Type.atom("a"), Type.atom("b")],
+        lambda,
+      );
+
+      defineLambdaFixture("resolve_compiled_fun_test_not_pending", 0, 12345);
+
+      const result = Interpreter.resolveCompiledFun(fun);
+
+      assert.isNull(result);
+      assert.strictEqual(fun.lambda, lambda);
+      assert.equal(fun.name, "-my_fun/0-fun-0-");
+    });
+  });
+
+  describe("scheduler()", () => {
+    afterEach(() => {
+      ERTS.scheduler = null;
+    });
+
+    it("returns the scheduler when the build ships it", () => {
+      const scheduler = class {};
+      ERTS.scheduler = scheduler;
+
+      assert.strictEqual(Interpreter.scheduler(), scheduler);
+    });
+
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => Interpreter.scheduler(),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
     });
   });
 
@@ -20101,6 +21784,60 @@ describe("Interpreter", () => {
   // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/with_test.exs
   // and a related feature test in test/features/test/control_flow/with_test.exs.
   // Always update all three together.
+  describe("waitingFunction()", () => {
+    beforeEach(() => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_a", 1, () =>
+        Type.atom("plain_a"),
+      );
+
+      Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_a", 1, async () =>
+        Type.atom("copy_a"),
+      );
+
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_b", 1, () =>
+        Type.atom("plain_b"),
+      );
+    });
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("returns the copy when the module has one", () => {
+      const result = Interpreter.waitingFunction(
+        globalThis.Erlang_Aaa_Bbb,
+        "my_fun_a",
+        1,
+      );
+
+      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_a@async/1"]);
+    });
+
+    it("returns the function itself when the module has no copy", () => {
+      const result = Interpreter.waitingFunction(
+        globalThis.Erlang_Aaa_Bbb,
+        "my_fun_b",
+        1,
+      );
+
+      assert.strictEqual(result, globalThis.Erlang_Aaa_Bbb["my_fun_b/1"]);
+    });
+
+    it("returns a function raising UndefinedFunctionError for a missing function", () => {
+      const fun = Interpreter.waitingFunction(
+        globalThis.Erlang_Aaa_Bbb,
+        "my_fun_c",
+        1,
+      );
+
+      assertBoxedError(
+        () => fun(Type.integer(1)),
+        "UndefinedFunctionError",
+        buildUndefinedFunctionErrorMsg(Type.atom("aaa_bbb"), "my_fun_c", 1),
+      );
+    });
+  });
+
   describe("with()", () => {
     let context, body;
 

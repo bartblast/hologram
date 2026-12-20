@@ -1,0 +1,33 @@
+"use strict";
+
+import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+
+import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import Process from "../../../assets/js/erts/process.mjs";
+import Type from "../../../assets/js/type.mjs";
+
+defineRuntimeGlobals();
+
+describe("Process", () => {
+  it("constructor", () => {
+    const pid = Type.pid(NodeTable.CLIENT_NODE, [5, 0, 0]);
+    const entry = () => null;
+    const args = [1, 2];
+    const process = new Process(pid, 5, entry, args);
+
+    assert.strictEqual(process.pid, pid);
+    assert.strictEqual(process.id, 5);
+    assert.deepStrictEqual(process.stack, []);
+    assert.strictEqual(process.next, entry);
+    assert.deepStrictEqual(process.x, [1, 2]);
+    assert.notStrictEqual(process.x, args);
+    assert.strictEqual(process.status, "runnable");
+    assert.isNull(process.result);
+    assert.isNull(process.error);
+    assert.deepStrictEqual(process.mailbox, []);
+    assert.strictEqual(process.mailboxHead, 0);
+    assert.strictEqual(process.receiveIndex, 0);
+    assert.isFalse(process.waitingForMessage);
+    assert.deepStrictEqual(process.frames, []);
+  });
+});

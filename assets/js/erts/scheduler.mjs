@@ -1,0 +1,424 @@
+"use strict";
+
+import CallStack from "./call_stack.mjs";
+import ERTS from "../erts.mjs";
+import HologramInterpreterError from "../errors/interpreter_error.mjs";
+import NodeTable from "./node_table.mjs";
+import Process from "./process.mjs";
+import Type from "../type.mjs";
+
+// Runs processes on the main thread with a trampoline: compiled code is split into blocks at its
+// call sites, and the loop in run() calls one block after another, so a process's calls live on its
+// own stack instead of the JS stack.
+//
+// The block contract compiled code follows:
+// 1. A block is a JS function with no parameters. It reads its arguments from the register file
+//    Scheduler.state.x (x[0] is x0) and returns the next block to run.
+// 2. Scheduler.state is {process, stack, x}: the running process, its stack and the register file.
+//    The loop sets process and stack when it switches a process in. The object and the x array are
+//    never replaced, so compiled code may keep them in a local.
+// 3. A call pushes what the caller needs after the call (saved values, then its continuation block)
+//    on state.stack and returns the callee's entry block. A return puts the result in x[0] and
+//    returns state.stack.pop(), the caller's continuation. The frame layout is the compiled code's
+//    choice: the runtime only places the bottom entry, the exit block, which compiled code pops like
+//    any continuation.
+// 4. When a process's first function returns, the exit block records x[0] as the process's result,
+//    marks it done and returns null, which ends the loop for that process.
+// 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
+//    block it runs when Scheduler.resume(process, values) wakes it.
+// 6. Registers aren't kept across a pause. A block that pauses keeps on the stack what it needs, and
+//    resume's values are loaded into x[0..] when the process runs again. A process is switched out
+//    only when it pauses or ends, so the loop never saves registers, and they are cleared when the
+//    loop ends.
+//
+// A block that throws fails its process, with the thrown value as its error. A block that returns
+// null or undefined without pausing or ending its process is a runtime bug, which fails the process
+// too.
+//
+// Each process has a PID, and the process table maps it to the process while the process lives. A
+// spawned process gets the PID made from the next number of a counter that starts at 1 (see
+// pidFor()), and is the table's entry for that number. Code that runs outside the loop, like actions
+// and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0),
+// never queued and never ending, with a mailbox but no stack and no entry. Scheduler.current() is
+// the running process, or the root process outside the loop. reset() starts the counter and the
+// table over and makes a new root process.
+//
+// Each process has its own call stack (erts/call_stack.mjs). The loop installs a process's frames
+// with CallStack.swap() when it switches the process in, and takes them back when it switches it
+// out. The root process keeps no frames of its own: outside the loop, the installed stack is the
+// root's.
+//
+// A process receives the way the BEAM does, with a cursor (the save pointer) into its mailbox.
+// peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
+// removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
+// message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
+// process waits until send() gives it a new message. The cursor stays where it was, so the receive
+// looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
+// error that resets the cursor too), so the next receive starts at the first message.
+//
+// spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
+// running loop they only queue, and the running loop takes the process.
+//
+// Hot state lives in module-level constants and lets rather than static private fields, which
+// esbuild's target turns into WeakMap lookups.
+
+// The BEAM's local PID id is 28 bits (see list_to_pid/1). A number past that carries into the serial.
+const PID_ID_LIMIT = 2 ** 28;
+
+const state = {process: null, stack: null, x: []};
+
+// The live spawned processes by their number. The root process isn't in it.
+const processTable = new Map();
+
+// The number the next spawned process's PID is made from.
+let nextProcessNumber = 1;
+
+// Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
+// Null until then and after reset().
+let rootProcess = null;
+
+// Taking from the front is O(1) amortized: queueHead moves forward, and the taken entries are
+// dropped once they are more than half of the array.
+const queue = [];
+let queueHead = 0;
+
+let running = false;
+
+// A run() is scheduled on a microtask and hasn't started yet.
+let drainScheduled = false;
+
+function drain() {
+  // reset() or a direct run() since the microtask was queued leaves nothing for it to do.
+  if (drainScheduled) {
+    Scheduler.run();
+  }
+}
+
+function enqueue(process) {
+  queue.push(process);
+
+  if (!running && !drainScheduled) {
+    drainScheduled = true;
+    queueMicrotask(drain);
+  }
+}
+
+// Prints a PID of a spawned process the way Interpreter.inspect prints it.
+function inspectPid(pid) {
+  const [id, serial] = pid.segments;
+  return `#PID<0.${id}.${serial}>`;
+}
+
+function getRootProcess() {
+  if (rootProcess === null) {
+    rootProcess = new Process(ERTS.INIT_PID, 0, null, []);
+    rootProcess.stack = null;
+    rootProcess.x = null;
+    rootProcess.status = "running";
+    rootProcess.frames = null;
+  }
+
+  return rootProcess;
+}
+
+function exitBlock() {
+  const process = state.process;
+  process.result = state.x[0];
+  process.status = "done";
+
+  return null;
+}
+
+function failProcess(process, error) {
+  process.status = "failed";
+  process.next = null;
+  process.error = error;
+}
+
+// Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
+// taken out of the array once they are more than half of it.
+function removeFirstMessage(process) {
+  const mailbox = process.mailbox;
+  mailbox[process.mailboxHead] = undefined;
+  ++process.mailboxHead;
+
+  if (process.mailboxHead === mailbox.length) {
+    mailbox.length = 0;
+    process.mailboxHead = 0;
+  } else if (process.mailboxHead * 2 > mailbox.length) {
+    mailbox.splice(0, process.mailboxHead);
+    process.mailboxHead = 0;
+  }
+}
+
+function takeFromQueue() {
+  const process = queue[queueHead];
+  queue[queueHead] = undefined;
+  ++queueHead;
+
+  if (queueHead === queue.length) {
+    queue.length = 0;
+    queueHead = 0;
+  } else if (queueHead * 2 > queue.length) {
+    queue.splice(0, queueHead);
+    queueHead = 0;
+  }
+
+  return process;
+}
+
+export default class Scheduler {
+  static state = state;
+
+  // The running process, or the root process outside the loop.
+  static current() {
+    return state.process ?? getRootProcess();
+  }
+
+  // The live process with the given PID, or null when the PID is of a process that ended, never
+  // existed, or belongs to another node or creation.
+  static lookup(pid) {
+    const [id, serial, creation] = pid.segments;
+
+    if (
+      pid.node !== NodeTable.CLIENT_NODE ||
+      creation !== 0 ||
+      id >= PID_ID_LIMIT
+    ) {
+      return null;
+    }
+
+    const number = serial * PID_ID_LIMIT + id;
+
+    if (number === 0) {
+      return getRootProcess();
+    }
+
+    return processTable.get(number) ?? null;
+  }
+
+  // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
+  static nextMessage() {
+    ++Scheduler.current().receiveIndex;
+  }
+
+  // For receive: the message at the current process's receive cursor, or undefined when the cursor
+  // is past the last message (loop_rec).
+  static peekMessage() {
+    const process = Scheduler.current();
+    return process.mailbox[process.mailboxHead + process.receiveIndex];
+  }
+
+  // Made public to make tests easier
+  // The PID of the spawned process with the given number.
+  static pidFor(number) {
+    const id = number % PID_ID_LIMIT;
+    const serial = Math.floor(number / PID_ID_LIMIT);
+
+    return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
+  }
+
+  // For receive: takes the message at the current process's receive cursor out of its mailbox and
+  // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
+  static removeMessage() {
+    const process = Scheduler.current();
+
+    if (process.receiveIndex === 0) {
+      removeFirstMessage(process);
+    } else {
+      process.mailbox.splice(process.mailboxHead + process.receiveIndex, 1);
+      process.receiveIndex = 0;
+    }
+  }
+
+  static reset() {
+    processTable.clear();
+    nextProcessNumber = 1;
+    rootProcess = null;
+    queue.length = 0;
+    queueHead = 0;
+    running = false;
+    drainScheduled = false;
+    state.process = null;
+    state.stack = null;
+    state.x.length = 0;
+  }
+
+  // For blocks: makes the running process wait, with next as the block to run when it's resumed.
+  // The block returns what this returns.
+  static pause(next) {
+    const process = state.process;
+    process.status = "waiting";
+    process.next = next;
+
+    return null;
+  }
+
+  // For receive: moves the current process's receive cursor back to the first message (timeout).
+  static resetReceive() {
+    Scheduler.current().receiveIndex = 0;
+  }
+
+  // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
+  // wait for a message too, so a later send doesn't wake the process a second time.
+  static resume(process, values = []) {
+    if (process.status !== "waiting") {
+      throw new HologramInterpreterError(
+        `can't resume a process that is ${process.status}, not waiting`,
+      );
+    }
+
+    process.status = "runnable";
+    process.waitingForMessage = false;
+    process.x = values.slice();
+    enqueue(process);
+  }
+
+  // Runs the queued processes until none is left. A call made while the loop already runs, from JS
+  // that a block calls, returns at once: the running loop takes whatever got queued.
+  static run() {
+    if (running) {
+      return;
+    }
+
+    running = true;
+    drainScheduled = false;
+
+    // The root process's call stack while a process is switched in, null otherwise.
+    let outsideFrames = null;
+
+    try {
+      while (queueHead < queue.length) {
+        const process = takeFromQueue();
+
+        // A block can resume its own process and then throw or end it, which leaves a finished
+        // process in the queue.
+        if (process.status !== "runnable") {
+          continue;
+        }
+
+        // Switching the process in. Anything else that has to follow the running process goes here
+        // and in the switch out below.
+        state.process = process;
+        state.stack = process.stack;
+        outsideFrames = CallStack.swap(process.frames);
+        process.frames = null;
+
+        const values = process.x;
+
+        if (values !== null) {
+          const x = state.x;
+
+          for (let i = 0; i < values.length; ++i) {
+            x[i] = values[i];
+          }
+
+          // Drops the higher registers an earlier process left behind.
+          x.length = values.length;
+          process.x = null;
+        }
+
+        let block = process.next;
+        process.next = null;
+        process.status = "running";
+
+        try {
+          while (block !== null && block !== undefined) {
+            block = block();
+          }
+
+          if (process.status === "running") {
+            failProcess(
+              process,
+              new HologramInterpreterError(
+                `a block returned ${block} without pausing or ending its process`,
+              ),
+            );
+          }
+        } catch (error) {
+          failProcess(process, error);
+        }
+
+        // Switching the process out.
+        process.frames = CallStack.swap(outsideFrames);
+        outsideFrames = null;
+        state.process = null;
+        state.stack = null;
+
+        if (process.status === "failed") {
+          // So a crash isn't silent. #2307 replaces this with the BEAM's crash report.
+          console.error(
+            `Hologram: process ${inspectPid(process.pid)} failed`,
+            process.error,
+          );
+        }
+
+        // Dropping everything that holds an ended process. Each later place that holds a process
+        // (timers #2306, links and monitors #2307, registered names #2308, ETS #2315) drops it here
+        // too.
+        if (process.status === "done" || process.status === "failed") {
+          process.stack = null;
+          process.frames = null;
+          process.mailbox = null;
+          processTable.delete(process.id);
+        }
+      }
+    } finally {
+      // Puts the root process's call stack back when something threw with a process switched in.
+      if (outsideFrames !== null) {
+        CallStack.swap(outsideFrames);
+      }
+
+      running = false;
+      state.process = null;
+      state.stack = null;
+      state.x.length = 0;
+    }
+  }
+
+  // Appends the message to the mailbox of the process with the given PID, and wakes the process when
+  // it waits for a message. The message is dropped when no live local process has the PID, the way
+  // the BEAM drops a message sent to a dead process. Terms are immutable, so the message isn't
+  // copied.
+  static send(pid, message) {
+    const process = Scheduler.lookup(pid);
+
+    if (process === null) {
+      return;
+    }
+
+    process.mailbox.push(message);
+
+    if (process.waitingForMessage) {
+      Scheduler.resume(process);
+    }
+  }
+
+  // Starts a process that runs entry with args in x[0..], and returns it.
+  static spawn(entry, args) {
+    const number = nextProcessNumber++;
+    const process = new Process(Scheduler.pidFor(number), number, entry, args);
+    processTable.set(number, process);
+    process.stack.push(exitBlock);
+    enqueue(process);
+
+    return process;
+  }
+
+  // For receive: makes the running process wait for a new message, with next as the block to run
+  // when one arrives. The block returns what this returns. The receive cursor stays where it is, so
+  // the receive looks only at the messages that arrive from now on. The root process can't wait.
+  static waitForMessage(next) {
+    const process = state.process;
+
+    if (process === null) {
+      throw new HologramInterpreterError(
+        "the root process can't wait for a message",
+      );
+    }
+
+    process.waitingForMessage = true;
+
+    return Scheduler.pause(next);
+  }
+}

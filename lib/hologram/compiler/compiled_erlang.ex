@@ -8,20 +8,22 @@ defmodule Hologram.Compiler.CompiledErlang do
     1. it has a hand port in the module's file in the Erlang JS dir, which is used instead,
     2. it's implemented in C, or there is no BEAM code for it: the module has no BEAM file or
        doesn't define the function,
-    3. it's one of the table lookups of `:unicode_util`, which are big and meant to be
-       hand-written,
-    4. the bytecode compiler can't compile it yet.
+    3. the bytecode compiler can't compile it yet.
+
+  The table lookups of `:unicode_util` are compiled as searches of tables built from the module
+  (see `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   A function that is neither compiled nor hand-ported raises on the client when it's called.
 
   The functions are compiled from the module's BEAM with the defaults of server-only attributes
-  hidden (see `beam_file/1`).
+  hidden and, for a protocol, its dispatcher pruned (see `beam_file/2`).
   """
 
   alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.ProtocolDispatcher
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.NativeRecord
 
@@ -31,31 +33,21 @@ defmodule Hologram.Compiler.CompiledErlang do
     BeamFile,
     Bytecode.Constant,
     Context,
+    Bytecode.ErlangForms,
     Bytecode.Instructions.Binaries,
     Bytecode.Instructions.Calls,
     Bytecode.Instructions.Collections,
     Bytecode.Instructions.Exceptions,
     Bytecode.Instructions.Funs,
     Bytecode.Instructions.Moves,
+    Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
+    ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
+    Bytecode.SpawnTargets,
+    Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
     NativeRecord
-  ]
-
-  # gc_h_lv_lvt/3 is big too, but it's a step of the grapheme algorithm, not a lookup.
-  @table_functions [
-    case_table: 1,
-    compose_pair: 2,
-    is_control: 1,
-    is_ext_pict: 1,
-    is_extend: 1,
-    is_indic_consonant: 1,
-    is_spacing_mark: 1,
-    is_wide_cp: 1,
-    lookup_category: 1,
-    subcat_letter: 1,
-    unicode_table: 1
   ]
 
   # compiled maps each compiled function to what it calls, skipped holds every other function the
@@ -71,16 +63,37 @@ defmodule Hologram.Compiler.CompiledErlang do
   @doc """
   Returns the BEAM file the functions of the module with the given BEAM binary are compiled from:
   the binary with the defaults of server-only attributes hidden (see
-  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide/1`), read. Both `info/2` and the JS of the
-  module are built from it, so they see the same code.
+  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide/1`) and, for a consolidated protocol, the
+  given implementations dropped from its dispatcher (see
+  `Hologram.Compiler.Bytecode.ProtocolDispatcher.prune/2`), read.
 
-  Raises `Hologram.CompileError` when the defaults can't be hidden.
+  `info/2` is built from it with no implementation dropped, also for a protocol whose JS is compiled
+  from a pruned BEAM. The pruned code needs no other info: the dispatcher's clauses only name the
+  implementations, and the local functions it calls are compiled along with it.
+
+  A rewritten module keeps the fun identity of the server's: the BEAM file's MD5 is the original
+  binary's, and each fun is made with the index and old uniq its lambda has in the original, so
+  the funs the server makes find their code on the client.
+
+  Raises `Hologram.CompileError` when the defaults can't be hidden, the dispatcher can't be
+  pruned, or a lambda of the rewritten module isn't in the original.
   """
-  @spec beam_file(binary) :: BeamFile.t()
-  def beam_file(binary) do
-    binary
-    |> ServerOnlyDefaults.hide()
-    |> BeamFile.read()
+  @spec beam_file(binary, MapSet.t(String.t())) :: BeamFile.t()
+  def beam_file(binary, dropped_impls \\ MapSet.new()) do
+    rewritten =
+      binary
+      |> ServerOnlyDefaults.hide()
+      |> ProtocolDispatcher.prune(dropped_impls)
+
+    case rewritten do
+      ^binary ->
+        BeamFile.read(binary)
+
+      rewritten ->
+        rewritten
+        |> BeamFile.read()
+        |> keep_fun_identity(binary)
+    end
   end
 
   @doc """
@@ -119,8 +132,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   Returns the digest of everything the given module's info is built from: the path and content of
   its BEAM file, the server-only attributes of the entity types it names, with their defaults (see
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden/1`), its hand-ported functions, the
-  compiler's own code and the Erlang/OTP version. Returns `:missing` when the module has no BEAM
-  file.
+  compiler's own code, the Erlang/OTP version and whether pausable execution is on. Returns
+  `:missing` when the module has no BEAM file.
 
   The entity types count because the module's BEAM file doesn't change when one of their defaults
   does, or when an attribute becomes server-only or stops being so, but the code compiled from it
@@ -200,8 +213,7 @@ defmodule Hologram.Compiler.CompiledErlang do
           beam_file
           |> Bytecode.list_calls()
           |> Map.reject(fn {function, calls} ->
-            calls == :unsupported or MapSet.member?(hand_ported, function) or
-              table_function?(module, function)
+            calls == :unsupported or MapSet.member?(hand_ported, function)
           end)
 
         skipped =
@@ -237,7 +249,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   # MD5 only tells changed inputs apart here, it isn't used for security. The hidden values are
   # listed from the original binary: a hidden one lists none. The struct keys of their entity types
   # count too, because the rewrite hides a map that has every key of the struct, and a field added
-  # to the entity type changes that without changing the binary.
+  # to the entity type changes that without changing the binary. The pausable execution setting
+  # counts because sends and receives are compiled only with it on.
   # sobelow_skip ["Crypto.WeakHash"]
   defp build_digest(beam_path, binary, hand_ported) do
     hidden = ServerOnlyDefaults.list_hidden(binary)
@@ -257,7 +270,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
     {beam_path, :erlang.md5(binary), hidden, struct_keys, Enum.sort(hand_ported),
-     compiler_digests, otp_version}
+     compiler_digests, otp_version, Hologram.pausable_execution?()}
     |> :erlang.term_to_binary(minor_version: 2)
     |> :erlang.md5()
   end
@@ -269,6 +282,58 @@ defmodule Hologram.Compiler.CompiledErlang do
     |> String.to_charlist()
   end
 
+  # The FunT chunk's entries are {name, total arity, label, index, num free, old uniq}, the name an
+  # index into the atom table (1-based). A module that makes no funs has no FunT chunk.
+  defp fun_table(binary) do
+    {:ok, {_module, [{~c"FunT", fun_chunk}, {:atoms, atoms}]}} =
+      :beam_lib.chunks(binary, [~c"FunT", :atoms], [:allow_missing_chunks])
+
+    case fun_chunk do
+      :missing_chunk ->
+        %{}
+
+      <<_count::32, entries::binary>> ->
+        atom_table = Map.new(atoms)
+
+        for <<name_index::32, total_arity::32, _label::32, index::32, _num_free::32,
+              old_uniq::32 <- entries>>,
+            into: %{},
+            do: {{Map.fetch!(atom_table, name_index), total_arity}, {index, old_uniq}}
+    end
+  end
+
+  # Gives the BEAM file read from a rewritten binary the original binary's MD5, and each make_fun3
+  # the index and old uniq its lambda has in the original.
+  defp keep_fun_identity(beam_file, original) do
+    {:ok, {_module, md5}} = :beam_lib.md5(original)
+    table = fun_table(original)
+
+    functions =
+      Enum.map(beam_file.functions, fn function ->
+        %{function | body: Enum.map(function.body, &original_fun_identity(&1, table))}
+      end)
+
+    %{beam_file | functions: functions, md5: md5}
+  end
+
+  defp original_fun_identity(
+         {:make_fun3, {module, name, total_arity} = mfa, _index, _old_uniq, dst, env},
+         table
+       ) do
+    case Map.fetch(table, {name, total_arity}) do
+      {:ok, {index, old_uniq}} ->
+        {:make_fun3, mfa, index, old_uniq, dst, env}
+
+      :error ->
+        raise Hologram.CompileError,
+          message:
+            "the lambda #{inspect(name)}/#{total_arity} of #{inspect(module)} rewritten for " <>
+              "the client isn't in the original module"
+    end
+  end
+
+  defp original_fun_identity(instruction, _table), do: instruction
+
   # The file can be deleted between finding and reading it, which makes the module a missing one.
   defp read_beam(module) do
     with path when is_list(path) <- beam_path(module),
@@ -278,7 +343,4 @@ defmodule Hologram.Compiler.CompiledErlang do
       _no_beam -> nil
     end
   end
-
-  defp table_function?(module, function),
-    do: module == :unicode_util and function in @table_functions
 end

@@ -11,11 +11,13 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
 
   state :initial_regex, :any
   state :result, :any
+  state :server_pcre2_release, :string
 
   def init(_params, component, _server) do
     component
     |> put_state(:initial_regex, ~r/i+j/)
     |> put_state(:result, nil)
+    |> put_state(:server_pcre2_release, server_pcre2_release())
   end
 
   def template do
@@ -26,6 +28,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
+      <button id="pcre2 version" $click="pcre2 version"> pcre2 version </button>
       <button id="regex match?" $click="regex match?"> regex match? </button>
       <button id="regex replace" $click="regex replace"> regex replace </button>
       <button id="regex run" $click="regex run"> regex run </button>
@@ -66,6 +69,11 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
     put_state(component, :result, Regex.named_captures(~r/(?<number>\d+)/, "no 42"))
   end
 
+  def action(:"pcre2 version", _params, component) do
+    regex = Regex.compile!("(?(VERSION>=#{component.state.server_pcre2_release})a|b)")
+    put_state(component, :result, {:re.version(), Regex.run(regex, "a")})
+  end
+
   def action(:"regex match?", _params, component) do
     put_state(component, :result, Regex.match?(~r/xyz/, "abc"))
   end
@@ -102,5 +110,11 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
 
   def command(:"server-sent regex", _params, server) do
     put_action(server, :"server-sent regex result", regex: ~r/e+f/)
+  end
+
+  # The major and minor version, like "10.48" for "10.48 2026-08-31".
+  defp server_pcre2_release do
+    [release, _date] = String.split(:re.version(), " ")
+    release
   end
 end

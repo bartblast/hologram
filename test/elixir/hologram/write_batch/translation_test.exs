@@ -2641,7 +2641,7 @@ defmodule Hologram.WriteBatch.TranslationTest do
              translate(batch(writes), steps([widen(:board)]))
 
     assert created == create(%{"stage" => "a"})
-    assert link == link("board", "7")
+    assert link == joined_link("board", "7")
     assert updated == Enum.at(writes, 1)
 
     assert info == %{
@@ -2660,6 +2660,29 @@ defmodule Hologram.WriteBatch.TranslationTest do
              untranslated_values: %{},
              unwritten: %{}
            }
+  end
+
+  test "keeps the links of an old create in its call, before the one a fill gave it" do
+    owner = %{
+      op: :add_relationship,
+      entity_type: Task,
+      line: 1,
+      name: :owner,
+      type: Label,
+      opts: [backfill: computed({:name, [:board_id]})]
+    }
+
+    writes = [create(%{"board_id" => "7"}), joined_link("tags", "2")]
+
+    assert {:ok, %{"writes" => [created, sent, own, filled]}, info} =
+             translate(batch(writes), steps([owner, widen(:board), widen(:owner)]))
+
+    assert created == create(%{})
+    assert sent == joined_link("board", "7")
+    assert own == joined_link("tags", "2")
+    assert filled == link("owner", "7")
+    assert info.leads == %{}
+    assert info.positions == [0, 0, 1, 0]
   end
 
   test "turns an old update setting a to-one widened since into the update and a link of its call" do
@@ -2959,7 +2982,7 @@ defmodule Hologram.WriteBatch.TranslationTest do
              translate(batch(writes), steps([widen(:board)]))
 
     assert edges == [
-             link("board", "7"),
+             joined_link("board", "7"),
              link("board", "8"),
              joined_removal("board", "7"),
              link("board", "9"),
@@ -3607,6 +3630,68 @@ defmodule Hologram.WriteBatch.TranslationTest do
              {:rejected, 0, :backfill_failed}
   end
 
+  test "keeps the links of an old create right after it when the row made for it names it back" do
+    given = [street: {:name, [:stage]}, task_id: {:name, [:id]}]
+    ops = move_stage_then([widen(:board)], [optional: true], given)
+    model = place_model([add_label_relationship(:task, [])])
+
+    writes = [create(%{"board_id" => "7", "stage" => "Main"}), joined_link("tags", "2")]
+
+    assert {:ok, %{"writes" => [task, widened, own, place, set]}, info} =
+             translate(batch(writes), steps(ops, model))
+
+    assert task == create(%{})
+    assert widened == joined_link("board", "7")
+    assert own == joined_link("tags", "2")
+    assert place["new_data"] == %{"street" => "Main", "task_id" => "1"}
+    assert set["new_data"] == %{"place_id" => place["entity_id"]}
+    assert info.leads == %{}
+    assert info.positions == [0, 0, 1, 0, 0]
+  end
+
+  test "makes a link of an old create to a row made after it a call of its own" do
+    given = [street: {:name, [:stage]}, task_id: {:name, [:id]}]
+    ops = move_stage_then([delete_relationship(:place)], [], given)
+    steps = steps(ops, place_model([add_label_relationship(:task, [])]))
+    write = create(%{"stage" => "Main"})
+
+    assert {:ok, %{"writes" => [_task, %{"entity_id" => place_id}]}, _info} =
+             translate(batch([write]), steps)
+
+    writes = [write, joined_link("tags", place_id), joined_link("tags", "2")]
+
+    assert {:ok, %{"writes" => [_task, joined, place, led]}, info} =
+             translate(batch(writes), steps)
+
+    assert joined == joined_link("tags", "2")
+    assert place["entity_id"] == place_id
+    assert led == link("tags", place_id)
+
+    # A refusal of it is still answered under the create.
+    assert info.leads == %{3 => 0}
+    assert info.positions == [0, 2, 0, 1]
+  end
+
+  test "keeps a link of an old create in its call when a row of another type made after it has the same id" do
+    given = [street: {:name, [:stage]}, task_id: {:name, [:id]}]
+    ops = move_stage_then([delete_relationship(:place)], [], given)
+
+    peers = %{op: :add_relationship, entity_type: Task, name: :peers, opts: [], type: [Task]}
+    steps = steps(ops, place_model([add_label_relationship(:task, []), peers]))
+
+    write = create(%{"stage" => "Main"})
+
+    assert {:ok, %{"writes" => [_task, %{"entity_id" => place_id}]}, _info} =
+             translate(batch([write]), steps)
+
+    link = joined_link("peers", place_id)
+
+    assert {:ok, %{"writes" => [_task, ^link, %{"entity_id" => ^place_id}]}, info} =
+             translate(batch([write, link]), steps)
+
+    assert info.leads == %{}
+  end
+
   test "leaves the reference of rows naming each other to a later write setting it when the update would beat it" do
     place = %{
       op: :add_relationship,
@@ -3968,6 +4053,12 @@ defmodule Hologram.WriteBatch.TranslationTest do
     [task, delete_relationship(:about, Label)]
   end
 
+  defp move_about_then(ops, opts) do
+    opts
+    |> move_about()
+    |> Enum.concat(ops)
+  end
+
   test "makes a row before the old create a fill had name it" do
     label = create_label(%{}, "7")
     other = update_label(%{"street" => "Side"}, "6")
@@ -4078,6 +4169,318 @@ defmodule Hologram.WriteBatch.TranslationTest do
     end
 
     assert translated.([], []) == {:rejected, 0, :backfill_failed}
+  end
+
+  test "takes a link out of an old create's call when the row it names needs the created one first" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    label = create_label(%{}, "7")
+    label_set = update_label(%{"about_id" => "1"}, "7")
+
+    # A link the sender set itself is answered under the create it was sent with.
+    cases = [
+      {[create(%{"board_id" => "7"})], "board", [1, 0, 1, 2], %{}},
+      {[create(%{}), joined_link("tags", "7")], "tags", [1, 0, 2, 3], %{2 => 1}}
+    ]
+
+    for {call, relationship, positions, leads} <- cases do
+      writes = Enum.concat([[label], call, [label_set]])
+      ops = move_about_then([widen(:board)], [])
+
+      assert {:ok, %{"writes" => [task, made, link, _set]}, info} =
+               translate(batch(writes), steps(ops, model))
+
+      assert task == create(%{})
+      assert made == create_label(%{"task_id" => "1"}, "7")
+      assert link == link(relationship, "7")
+      assert info.leads == leads
+      assert info.positions == positions
+    end
+  end
+
+  test "keeps a link in an old create's call when the row it names can do without a filled reference to the created one" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    ops = move_about_then([widen(:board)], optional: true)
+    label = create_label(%{}, "7")
+    label_set = update_label(%{"about_id" => "1"}, "7")
+
+    cases = [
+      {[create(%{"board_id" => "7"})], "board", [0, 1, 1, 2]},
+      {[create(%{}), joined_link("tags", "7")], "tags", [0, 1, 2, 3]}
+    ]
+
+    for {call, relationship, positions} <- cases do
+      writes = Enum.concat([[label], call, [label_set]])
+
+      assert {:ok, %{"writes" => [^label, task, link, set]}, info} =
+               translate(batch(writes), steps(ops, model))
+
+      assert task == create(%{})
+      assert link == joined_link(relationship, "7")
+      assert set == update_label(%{"task_id" => "1"}, "7")
+      assert info.leads == %{}
+      assert info.positions == positions
+    end
+  end
+
+  test "leaves a link at the place of an old create moved ahead when the row it names needs the created one first" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    ops = move_about_then([widen(:board)], [])
+    label = create_label(%{}, "7")
+    other = update_label(%{"street" => "Side"}, "6")
+    label_set = update_label(%{"about_id" => "1"}, "7")
+
+    cases = [
+      {[create(%{"board_id" => "7"})], "board", %{}},
+      {[create(%{}), joined_link("tags", "7")], "tags", %{3 => 2}}
+    ]
+
+    for {call, relationship, leads} <- cases do
+      writes = Enum.concat([[label, other], call, [label_set]])
+
+      assert {:ok, %{"writes" => [task, made, ^other, link, _set]}, info} =
+               translate(batch(writes), steps(ops, model))
+
+      assert task == create(%{})
+      assert made == create_label(%{"task_id" => "1"}, "7")
+      assert link == link(relationship, "7")
+      assert info.leads == leads
+    end
+  end
+
+  test "leaves a link behind beside a reference of the create to the same row, set by an update" do
+    spot = %{
+      op: :add_relationship,
+      entity_type: Task,
+      name: :spot,
+      opts: [optional: true],
+      type: Label
+    }
+
+    model =
+      @old_model
+      |> Model.fold_op(add_label_relationship(:about, []))
+      |> Model.fold_op(spot)
+
+    writes = [
+      create_label(%{}, "7"),
+      create(%{"spot_id" => "7"}),
+      joined_link("tags", "7"),
+      update_label(%{"about_id" => "1"}, "7")
+    ]
+
+    assert {:ok, %{"writes" => [task, made, spot_set, link, _set]}, info} =
+             translate(batch(writes), steps(move_about([]), model))
+
+    assert task == create(%{})
+    assert made == create_label(%{"task_id" => "1"}, "7")
+    assert %{"new_data" => %{"spot_id" => "7"}, "op" => "update"} = spot_set
+    assert link == link("tags", "7")
+    assert info.leads == %{3 => 1}
+  end
+
+  test "leaves an old create with malformed values and a link left behind as it is, for the parse to refuse" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    label_set = update_label(%{"about_id" => "1"}, "7")
+
+    created = create(%{})
+
+    creates = [
+      Map.delete(created, "new_data"),
+      %{created | "new_data" => nil},
+      %{created | "new_data" => "nope"}
+    ]
+
+    for create <- creates do
+      writes = [create_label(%{}, "7"), create, joined_link("tags", "7"), label_set]
+
+      assert {:ok, %{"writes" => [^create, _made, _link, _set]}, _info} =
+               translate(batch(writes), steps(move_about([]), model))
+    end
+  end
+
+  test "leaves behind only those links of an old create moved ahead whose rows need it first" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+
+    writes = [
+      create_label(%{}, "7"),
+      create_label(%{}, "8"),
+      create_label(%{"about_id" => "5"}, "9"),
+      create(%{}),
+      joined_link("tags", "7"),
+      joined_link("tags", "9"),
+      joined_link("tags", "8"),
+      joined_link("tags", "6"),
+      update_label(%{"about_id" => "1"}, "7"),
+      update_label(%{"about_id" => "1"}, "8")
+    ]
+
+    assert {:ok, %{"writes" => translated}, info} =
+             translate(batch(writes), steps(move_about([]), model))
+
+    assert Enum.take(translated, 8) == [
+             create_label(%{"task_id" => "5"}, "9"),
+             create(%{}),
+             joined_link("tags", "9"),
+             joined_link("tags", "6"),
+             create_label(%{"task_id" => "1"}, "7"),
+             create_label(%{"task_id" => "1"}, "8"),
+             link("tags", "7"),
+             link("tags", "8")
+           ]
+
+    assert info.leads == %{6 => 3, 7 => 3}
+  end
+
+  test "takes out a reference of a circle no link alone closes, with the link going along" do
+    spot = %{op: :add_relationship, entity_type: Task, name: :spot, opts: [], type: Label}
+
+    model =
+      @old_model
+      |> Model.fold_op(add_label_relationship(:about, []))
+      |> Model.fold_op(spot)
+
+    writes = [
+      create_label(%{}, "7"),
+      create(%{"spot_id" => "7"}),
+      joined_link("tags", "7"),
+      update_label(%{"about_id" => "1"}, "7")
+    ]
+
+    assert {:ok, %{"writes" => [made, task, link, _set]}, info} =
+             translate(batch(writes), steps(move_about(optional: true), model))
+
+    assert made == create_label(%{}, "7")
+    assert task == create(%{"spot_id" => "7"})
+    assert link == joined_link("tags", "7")
+    assert info.leads == %{}
+  end
+
+  test "moves the creates of the rows its links name ahead with an old create" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    ops = move_about_then([widen(:board)], [])
+    linked = create_label(%{"about_id" => "5"}, "8")
+    other = update_label(%{"street" => "Side"}, "6")
+
+    cases = [
+      {[create(%{"board_id" => "8"})], "board"},
+      {[create(%{}), joined_link("tags", "8")], "tags"}
+    ]
+
+    for {call, relationship} <- cases do
+      writes =
+        Enum.concat([
+          [create_label(%{}, "9"), other, linked],
+          call,
+          [update_label(%{"about_id" => "1"}, "9")]
+        ])
+
+      assert {:ok, %{"writes" => [made, task, link, awaiting, ^other, _set]}, info} =
+               translate(batch(writes), steps(ops, model))
+
+      assert made == create_label(%{"task_id" => "5"}, "8")
+      assert task == create(%{})
+      assert link == joined_link(relationship, "8")
+      assert awaiting == create_label(%{"task_id" => "1"}, "9")
+      assert info.leads == %{}
+    end
+  end
+
+  test "leaves a link at the place of an old create moved ahead when a write before it deletes the row it names" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    ops = move_about_then([widen(:board)], [])
+    awaiting = create_label(%{}, "9")
+    awaiting_set = update_label(%{"about_id" => "1"}, "9")
+    linked = create_label(%{"about_id" => "5"}, "8")
+    linked_made = create_label(%{"task_id" => "5"}, "8")
+    deleted = delete_entry(@label_type, "8")
+
+    calls = [
+      {[create(%{"board_id" => "8"})], "board"},
+      {[create(%{}), joined_link("tags", "8")], "tags"}
+    ]
+
+    befores = [
+      {[deleted], [deleted]},
+      {[deleted, linked], [deleted, linked_made]},
+      {[linked, deleted], [linked_made, deleted]}
+    ]
+
+    for {call, relationship} <- calls, {before, kept_before} <- befores do
+      writes = Enum.concat([[awaiting], before, call, [awaiting_set]])
+
+      assert {:ok, %{"writes" => [task, made | kept]}, _info} =
+               translate(batch(writes), steps(ops, model))
+
+      assert task == create(%{})
+      assert made == create_label(%{"task_id" => "1"}, "9")
+      assert Enum.drop(kept, -1) == Enum.concat(kept_before, [link(relationship, "8")])
+    end
+  end
+
+  # A known gap: the create rule sees the row as it was before the write.
+  test "leaves an earlier write changing the row a link names behind an old create moved ahead" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    ops = move_about_then([widen(:board)], [])
+    changed = update_label(%{"street" => "Side"}, "8")
+
+    calls = [
+      {[create(%{"board_id" => "8"})], "board"},
+      {[create(%{}), joined_link("tags", "8")], "tags"}
+    ]
+
+    for {call, relationship} <- calls do
+      writes =
+        Enum.concat([
+          [create_label(%{}, "9"), changed],
+          call,
+          [update_label(%{"about_id" => "1"}, "9")]
+        ])
+
+      assert {:ok, %{"writes" => [task, link, _awaiting, ^changed, _set]}, _info} =
+               translate(batch(writes), steps(ops, model))
+
+      assert task == create(%{})
+      assert link == joined_link(relationship, "8")
+    end
+  end
+
+  test "leaves the marker of another row's edge after an old create moved ahead, for the parse to refuse" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    foreign = %{joined_link("tags", "7") | "entity_id" => "2"}
+
+    writes = [
+      create_label(%{}, "7"),
+      create(%{}),
+      foreign,
+      update_label(%{"about_id" => "1"}, "7")
+    ]
+
+    assert {:ok, %{"writes" => [task, ^foreign, _made, _set]}, info} =
+             translate(batch(writes), steps(move_about([]), model))
+
+    assert task == create(%{})
+    assert info.leads == %{}
+  end
+
+  test "moves an old create ahead with its links to rows no write before it makes" do
+    model = Model.fold_op(@old_model, add_label_relationship(:about, []))
+    ops = move_about_then([widen(:board)], [])
+
+    writes = [
+      create_label(%{}, "9"),
+      create(%{"board_id" => "8"}),
+      joined_link("tags", "6"),
+      update_label(%{"about_id" => "1"}, "9")
+    ]
+
+    assert {:ok, %{"writes" => [task, board, tags, made, _set]}, info} =
+             translate(batch(writes), steps(ops, model))
+
+    assert task == create(%{})
+    assert board == joined_link("board", "8")
+    assert tags == joined_link("tags", "6")
+    assert made == create_label(%{"task_id" => "1"}, "9")
+    assert info.leads == %{}
   end
 
   test "moves no row for an old create that ends up made without its reference" do
@@ -4587,6 +4990,20 @@ defmodule Hologram.WriteBatch.TranslationTest do
              translate_moved([place, task, update(%{"stage" => "Side"})], ops)
 
     assert info.positions == [0, 1, 2]
+  end
+
+  test "opens the call of an old update that only made a row with its first link" do
+    writes = [create(%{}), update(%{"board_id" => "7", "stage" => "Side"})]
+
+    assert {:ok, %{"writes" => [task, made, place, board]}, info} =
+             translate_moved(writes, [delete_moved_stage(), widen(:board), widen(:place)])
+
+    assert task == create(%{})
+    assert %{"new_data" => %{"street" => "Side"}, "op" => "create"} = made
+    assert place == link("place", made["entity_id"])
+    assert board == joined_link("board", "7")
+    assert info.leads == %{}
+    assert info.positions == [0, 1, 1, 1]
   end
 
   test "moves no value of an old update with a call marker, for the parse to refuse" do

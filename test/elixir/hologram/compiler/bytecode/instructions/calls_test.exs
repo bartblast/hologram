@@ -5,6 +5,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.Instructions.Moves
 
@@ -27,6 +28,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     :m
     |> beam_file([function(:f, 1, 2, body, location), function(:g, 1, 4, [:return])])
     |> Bytecode.compile(@families)
+  end
+
+  # f/1 with the given body, compiled in waiting mode, and g/1, which returns its arg.
+  defp compile_waiting(body, async_mfas \\ [], opts \\ []) do
+    :m
+    |> beam_file([function(:f, 1, 2, body), function(:g, 1, 4, [:return])])
+    |> Bytecode.compile(
+      @families,
+      [async_mfas: MapSet.new([{:m, :f, 1} | async_mfas])] ++ opts
+    )
   end
 
   defp assert_keys(binary, keys) do
@@ -228,35 +239,38 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     test "an external tail call to erlang:apply/2,3 marks the frame" do
-      for arity <- [2, 3] do
-        assert compile(
-                 [{:call_ext_only, arity, {:extfunc, :erlang, :apply, arity}}],
-                 {~c"m.erl", 9}
-               ) =~
-                 ~s/\nInterpreter.markTailCall("m.erl", 9);\nreturn Erlang["apply\/#{arity}"](/
-      end
+      assert compile([{:call_ext_only, 2, {:extfunc, :erlang, :apply, 2}}], {~c"m.erl", 9}) =~
+               ~s/\nInterpreter.markTailCall("m.erl", 9);\nreturn Erlang["apply\/2"](/
+
+      assert compile([{:call_ext_only, 3, {:extfunc, :erlang, :apply, 3}}], {~c"m.erl", 9}) =~
+               ~s/\nInterpreter.markTailCall("m.erl", 9);\nreturn Interpreter.applySync(/
+    end
+
+    test "an external call to erlang:apply/3 raises for a promise" do
+      assert compile([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
+               ~s/\nx0 = Interpreter.applySync(x0, x1, x2);\n/
     end
 
     test "apply" do
       assert compile([{:apply, 1}, :return], {~c"m.erl", 4}) =~
                ~s/(x0) => {\nlet x1, x2;\nInterpreter.setFrameLocation("m.erl", 4);\n/ <>
-                 ~s/x0 = Erlang["apply\/3"](x1, x2, Type.list([x0]));\nreturn x0;\n});\n/
+                 ~s/x0 = Interpreter.applySync(x1, x2, Type.list([x0]));\nreturn x0;\n});\n/
     end
 
     test "apply_last marks the frame" do
       assert compile([{:apply_last, 1, 2}]) =~
                ~s/(x0) => {\nlet x1, x2;\nInterpreter.markTailCall();\n/ <>
-                 ~s/return Erlang["apply\/3"](x1, x2, Type.list([x0]));\n});\n/
+                 ~s/return Interpreter.applySync(x1, x2, Type.list([x0]));\n});\n/
     end
 
     test "apply_last marks the frame with the location" do
       assert compile([{:apply_last, 1, 2}], {~c"m.erl", 4}) =~
-               ~s/\nInterpreter.markTailCall("m.erl", 4);\nreturn Erlang["apply\/3"](/
+               ~s/\nInterpreter.markTailCall("m.erl", 4);\nreturn Interpreter.applySync(/
     end
 
     test "apply with no args" do
       assert compile([{:apply, 0}, :return]) =~
-               ~s/\nx0 = Erlang["apply\/3"](x0, x1, Type.list([]));\n/
+               ~s/\nx0 = Interpreter.applySync(x0, x1, Type.list([]));\n/
     end
 
     test "frame instructions leave no output and no blank line" do
@@ -423,8 +437,261 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
   end
 
+  describe "waiting mode" do
+    test "a function in the async set is an async function, the others stay plain" do
+      js = compile_waiting([:return])
+
+      assert js =~ ~s/Interpreter.defineErlangFunction("m", "f", 1, async (x0) => {\n/
+      assert js =~ ~s/Interpreter.defineErlangFunction("m", "g", 1, (x0) => {\n/
+    end
+
+    test "awaits a local function in the async set" do
+      assert compile_waiting([{:call, 1, {:m, :g, 1}}, :return], [{:m, :g, 1}]) =~
+               "async (x0) => {\nx0 = (await f1(x0));\nreturn x0;\n});\n"
+    end
+
+    test "a local tail call to a function in the async set marks the frame and awaits it" do
+      for instruction <- [{:call_last, 1, {:m, :g, 1}, 2}, {:call_only, 1, {:m, :g, 1}}] do
+        assert compile_waiting([instruction], [{:m, :g, 1}]) =~
+                 "async (x0) => {\nInterpreter.markTailCall();\nreturn (await f1(x0));\n});\n"
+      end
+    end
+
+    test "doesn't await a plain local function" do
+      assert compile_waiting([{:call, 1, {:m, :g, 1}}, {:call_only, 1, {:m, :g, 1}}]) =~
+               "async (x0) => {\nx0 = f1(x0);\nInterpreter.markTailCall();\nreturn f1(x0);\n});\n"
+    end
+
+    test "a self tail call jumps to the entry label" do
+      assert compile_waiting([{:call_only, 1, {:m, :f, 1}}]) =~
+               "async (x0) => {\nlet label = 2;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n" <>
+                 "{label = 2; continue body;}\n"
+    end
+
+    test "a local function left out of the output is called through the module proxy" do
+      assert compile_waiting([{:call, 1, {:m, :g, 1}}, :return], [], skip: MapSet.new(g: 1)) =~
+               ~s/\nx0 = (await Interpreter.waitingFunction(Erlang_M, "g", 1)(x0));\n/
+    end
+
+    test "awaits a remote function in the async set" do
+      assert compile_waiting([{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, :return], [
+               {:aaa, :bbb, 1}
+             ]) =~
+               ~s/\nx0 = (await (globalThis.Erlang_Aaa ?? Interpreter.missingModule("aaa"))["bbb\/1"](x0));\n/
+    end
+
+    test "awaits the waiting version of a remote Elixir function" do
+      assert compile_waiting([{:call_ext, 1, {:extfunc, :"Elixir.Aaa.Bbb", :ccc, 1}}, :return]) =~
+               ~s/\nx0 = (await (globalThis.Elixir_Aaa_Bbb ?? Interpreter.missingModule("Elixir.Aaa.Bbb"))["ccc@async\/1"](x0));\n/
+    end
+
+    test "awaits the async port of an Erlang function" do
+      assert compile_waiting([{:call_ext, 2, {:extfunc, :lists, :map, 2}}, :return]) =~
+               ~s/\nx0 = (await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["map@async\/2"](x0, x1));\n/
+    end
+
+    test "awaits an Erlang function's waiting version, looked up at run time" do
+      assert compile_waiting([{:call_ext, 1, {:extfunc, :lists, :reverse, 1}}, :return]) =~
+               ~s/\nx0 = (await Interpreter.waitingFunction((globalThis.Erlang_Lists ?? Interpreter.missingModule("lists")), "reverse", 1)(x0));\n/
+    end
+
+    test "calls an :erlang function the plain way" do
+      assert compile_waiting([{:call_ext, 1, {:extfunc, :erlang, :atom_to_list, 1}}, :return]) =~
+               ~s/\nx0 = Erlang["atom_to_list\/1"](x0);\n/
+    end
+
+    test "an external tail call marks the frame and awaits the call" do
+      for instruction <- [
+            {:call_ext_last, 1, {:extfunc, :lists, :reverse, 1}, 2},
+            {:call_ext_only, 1, {:extfunc, :lists, :reverse, 1}}
+          ] do
+        assert compile_waiting([instruction]) =~
+                 ~s/async (x0) => {\nInterpreter.markTailCall();\n/ <>
+                   ~s/return (await Interpreter.waitingFunction((globalThis.Erlang_Lists ?? Interpreter.missingModule("lists")), "reverse", 1)(x0));\n});\n/
+      end
+    end
+
+    test "apply and apply_last await asyncApply" do
+      assert compile_waiting([{:apply, 1}, :return]) =~
+               ~s/\nx0 = (await Interpreter.asyncApply(x1, x2, Type.list([x0])));\n/
+
+      assert compile_waiting([{:apply_last, 1, 2}]) =~
+               ~s/\nInterpreter.markTailCall();\n/ <>
+                 ~s/return (await Interpreter.asyncApply(x1, x2, Type.list([x0])));\n/
+    end
+
+    test "an external call to erlang:apply/3 awaits asyncApply" do
+      assert compile_waiting([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
+               ~s/\nx0 = (await Interpreter.asyncApply(x0, x1, x2));\n/
+
+      for instruction <- [
+            {:call_ext_last, 3, {:extfunc, :erlang, :apply, 3}, 1},
+            {:call_ext_only, 3, {:extfunc, :erlang, :apply, 3}}
+          ] do
+        assert compile_waiting([instruction]) =~
+                 ~s/\nInterpreter.markTailCall();\nreturn (await Interpreter.asyncApply(x0, x1, x2));\n/
+      end
+    end
+
+    test "an external call to erlang:apply/2 awaits its async port" do
+      assert compile_waiting([{:call_ext, 2, {:extfunc, :erlang, :apply, 2}}, :return]) =~
+               ~s/\nx0 = (await Erlang["apply@async\/2"](x0, x1));\n/
+    end
+
+    test "awaits a local function's waiting copy" do
+      js =
+        compile_waiting([{:call, 1, {:m, :g, 1}}, {:call_only, 1, {:m, :g, 1}}], [],
+          copy_mfas: MapSet.new([{:m, :g, 1}])
+        )
+
+      assert js =~
+               "async (x0) => {\nx0 = (await w1(x0));\n" <>
+                 "Interpreter.markTailCall();\nreturn (await w1(x0));\n});\n"
+
+      assert js =~
+               ~s/const w1 = Interpreter.defineErlangFunctionCopy("m", "g", 1, async (x0) => {\n/ <>
+                 ~s/return x0;\n});\n/
+    end
+
+    test "plain code calls a local function's plain version, not its copy" do
+      js =
+        :m
+        |> beam_file([
+          function(:f, 1, 2, [{:call, 1, {:m, :g, 1}}, :return]),
+          function(:g, 1, 4, [:return])
+        ])
+        |> Bytecode.compile(@families, copy_mfas: MapSet.new([{:m, :g, 1}]))
+
+      assert js =~ ~s/Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\nx0 = f1(x0);\n/
+    end
+
+    test "a copy calls a local copy, a local async function and a plain local the right way" do
+      body = [
+        {:call, 1, {:m, :g, 1}},
+        {:call, 1, {:m, :h, 1}},
+        {:call, 1, {:m, :k, 1}},
+        {:call_only, 1, {:m, :f, 1}}
+      ]
+
+      js =
+        :m
+        |> beam_file([
+          function(:f, 1, 2, body),
+          function(:g, 1, 4, [:return]),
+          function(:h, 1, 6, [:return]),
+          function(:k, 1, 8, [:return])
+        ])
+        |> Bytecode.compile(@families,
+          async_mfas: MapSet.new([{:m, :h, 1}]),
+          copy_mfas: MapSet.new([{:m, :f, 1}, {:m, :g, 1}])
+        )
+
+      assert js =~
+               ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
+                 ~s/let label = 2;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n/ <>
+                 ~s/x0 = f1(x0);\nx0 = f2(x0);\nx0 = f3(x0);\n{label = 2; continue body;}\n/
+
+      assert js =~
+               ~s/const w0 = Interpreter.defineErlangFunctionCopy("m", "f", 1, async (x0) => {\n/ <>
+                 ~s/let label = 2;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n/ <>
+                 ~s/x0 = (await w1(x0));\nx0 = (await f2(x0));\nx0 = f3(x0);\n/ <>
+                 ~s/{label = 2; continue body;}\n/
+    end
+
+    test "every call instruction records the same calls as in plain mode" do
+      beam_file =
+        beam_file(:m, [
+          function(:f, 1, 2, [:return]),
+          function(:g, 1, 4, [:return]),
+          function(:h, 1, 6, [:return])
+        ])
+
+      module_context =
+        Context.new(
+          beam_file,
+          MapSet.new([{:m, :g, 1}, {:aaa, :bbb, 1}]),
+          MapSet.new([{:m, :h, 1}])
+        )
+
+      [f, _g, _h] = beam_file.functions
+
+      for instruction <- [
+            {:call, 1, {:m, :g, 1}},
+            {:call_only, 1, {:m, :g, 1}},
+            {:call, 1, {:m, :h, 1}},
+            {:call_only, 1, {:m, :h, 1}},
+            {:call_ext, 1, {:extfunc, :aaa, :bbb, 1}},
+            {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
+            {:call_ext_only, 1, {:extfunc, :"Elixir.Aaa.Bbb", :ccc, 1}},
+            {:call_ext, 3, {:extfunc, :erlang, :apply, 3}},
+            {:call_ext_last, 3, {:extfunc, :erlang, :apply, 3}, 1},
+            {:apply, 1},
+            {:apply_last, 1, 2}
+          ] do
+        {_plain_js, plain} = Calls.encode(instruction, Context.for_function(module_context, f))
+
+        {_waiting_js, waiting} =
+          Calls.encode(instruction, Context.for_function(module_context, f, :waiting))
+
+        assert waiting.calls == plain.calls
+      end
+    end
+  end
+
   describe "running" do
     @moduletag :tmp_dir
+
+    test "a function in the async set waits for a callback, an external function and apply", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_waiting).
+      -export([fun_call/2, fun_tail_call/2, ext/1, ext_tail/1, ap/3, ap_tail/3]).
+      fun_call(F, X) -> Y = F(X), wrap(Y).
+      fun_tail_call(F, X) -> F(X).
+      ext(X) -> Y = calls_test_waiting_cb:get(X), wrap(Y).
+      ext_tail(X) -> calls_test_waiting_cb:get(X).
+      ap(M, F, X) -> Y = M:F(X), wrap(Y).
+      ap_tail(M, F, X) -> M:F(X).
+      wrap(Y) -> {ok, Y}.
+      """
+
+      binary = compile_erlang(source)
+
+      assert_keys(binary, [:call_fun, :call_ext, :call_ext_only, :apply, :apply_last])
+
+      async_mfas =
+        MapSet.new(
+          [fun_call: 2, fun_tail_call: 2, ext: 1, ext_tail: 1, ap: 3, ap_tail: 3],
+          fn {name, arity} -> {:calls_test_waiting, name, arity} end
+        )
+
+      # A callback and an Erlang function that wait, so they return a promise.
+      callback_js =
+        ~s/Type.compiledFunction(Type.atom("cb"), "cb", 1, 0, 0, [], async (x) => x)/
+
+      setup_js = """
+      Interpreter.defineErlangFunction("calls_test_waiting_cb", "get", 1, async (x) => x);
+      """
+
+      calls = [
+        {:fun_call, [{:js, callback_js}, 1]},
+        {:fun_tail_call, [{:js, callback_js}, 2]},
+        {:ext, [3]},
+        {:ext_tail, [4]},
+        {:ap, [:calls_test_waiting_cb, :get, 5]},
+        {:ap_tail, [:calls_test_waiting_cb, :get, 6]}
+      ]
+
+      assert run_js(binary, calls, tmp_dir, async_mfas: async_mfas, setup_js: setup_js) == [
+               {:ok, {:ok, 1}},
+               {:ok, 2},
+               {:ok, {:ok, 3}},
+               {:ok, 4},
+               {:ok, {:ok, 5}},
+               {:ok, 6}
+             ]
+    end
 
     test "non-tail and tail local calls with y registers", %{tmp_dir: tmp_dir} do
       source = """
@@ -478,10 +745,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       source = """
       -module(calls_test_ext).
       -export([r/1, m/2, a/1, x/2, own/1, id/1]).
-      r(L) -> lists:reverse(L).
+      r(L) -> lists:reverse(L, []).
       m(X, L) -> R = lists:member(X, L), s(R), R.
       a(X) -> atom_to_list(X).
-      x(X, L) -> s(X), lists:reverse(L).
+      x(X, L) -> s(X), lists:reverse(L, []).
       own(X) -> calls_test_ext:id(X).
       id(X) -> X.
       s(X) -> X.
@@ -517,7 +784,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       calls = [
         {:ap3, [:calls_test_apply, :id, [:a]]},
-        {:ap3, [:lists, :reverse, [[1, 2]]]},
+        {:ap3, [:lists, :reverse, [[1, 2], [3]]]},
         {:ap1, [:calls_test_apply, :id, 5]},
         {:ap1, [:erlang, :atom_to_list, :abc]},
         {:ap2, [:id, :c]}
@@ -678,6 +945,31 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "node/1 in a guard", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_node).
+      -export([decoded/1, g/1, local/0]).
+      g(X) when node(X) =:= 'a@host' -> yes; g(_) -> no.
+      decoded(Binary) -> g(binary_to_term(Binary)).
+      local() -> g(list_to_pid("<0.11.222>")).
+      """
+
+      binary = compile_erlang(source)
+      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
+      assert Enum.any?(bodies.g, &match?({:bif, :node, {:f, label}, [_], _} when label > 0, &1))
+
+      # NEW_PID_EXT of a@host
+      pid_binary = <<131, 88, 119, 6, "a@host", 11::32, 222::32, 0::32>>
+
+      assert run_beam(binary, [{:decoded, [pid_binary]}]) == [{:ok, :yes}]
+
+      assert_runs_like_beam(
+        source,
+        [{:decoded, [pid_binary]}, {:local, []}, {:g, [:a]}],
+        tmp_dir
+      )
     end
 
     test "a long self tail loop keeps the JS stack flat", %{tmp_dir: tmp_dir} do

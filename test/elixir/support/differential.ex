@@ -318,16 +318,24 @@ defmodule Hologram.Test.Differential do
     * `:only` - the `{name, arity}` functions to run (default: every export)
     * `:args` - a map of `{name, arity}` to arg lists added to the generated ones, raising for a
       list of another length or a function the module doesn't export. A function the generator can't build args for runs only these
-    * `:known` - a map of `{name, arity}` to the issue of a known difference, like `"#1821"`. The
-      function's differences are reported as known, except JS crashes, which stay different
+    * `:known` - a map of `{name, arity}` to the reason of a known difference: its issue, like
+      `"#1821"`, or `"by design"` for one that comes from the machine the BEAM runs on or from the
+      order of a map's atom keys. The function's differences are reported as known, except JS
+      crashes, which stay different
     * `:skipped` - the `name: arity` functions the run may skip, checked by
-      `assert_module_runs_like_beam/3` and ignored here
+      `assert_module_runs_like_beam/3` and ignored here. Listing a function doesn't keep it from
+      running: one that compiles still runs on the BEAM, and one that can't compile yet will once it
+      does. Leave a function with side effects out with `:only` instead
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
+    * `:other_modules` - modules, or BEAM binaries with debug info, that the module calls, compiled
+      and put before its JS, apart from the functions `compilable/2` skips (default: none). Their C
+      functions stay hand-written, and a call that reaches another skipped one counts as missing
   """
   @spec run_module(module | binary, Path.t(), keyword) :: run
   def run_module(module_or_binary, tmp_dir, opts \\ []) do
     opts =
-      Keyword.validate!(opts,
+      opts
+      |> Keyword.validate!(
         calls: @default_calls,
         seed: @default_seed,
         families: BytecodeRunner.families(),
@@ -335,11 +343,15 @@ defmodule Hologram.Test.Differential do
         args: %{},
         known: %{},
         skipped: [],
-        setup_js: ""
+        setup_js: "",
+        other_modules: []
       )
+      |> Keyword.update!(:other_modules, &Enum.map(&1, fn other -> object_code!(other) end))
 
     binary = object_code!(module_or_binary)
     module = BytecodeRunner.load_beam(binary)
+    # The BEAM runs the calls too, so a module given as a binary has to be loaded for it as well.
+    Enum.each(opts[:other_modules], &BytecodeRunner.load_beam/1)
     beam_file = BeamFile.read(binary)
     validate_only!(opts[:only], beam_file)
     validate_args!(opts[:args], beam_file)
@@ -370,9 +382,7 @@ defmodule Hologram.Test.Differential do
     {beam_calls, beam_results, limited_calls} = run_beam_limited(module, calls)
     # A kept function can still reach a removed export dynamically, which the BEAM runs and the
     # client lacks.
-    removed_exports =
-      for {name, arity} <- MapSet.difference(beam_file.exports, kept_beam_file.exports),
-          do: {module, name, arity}
+    removed_exports = removed_exports(beam_file, kept_beam_file)
 
     js_results = run_js_calls(kept_beam_file, beam_calls, tmp_dir, removed_exports, opts)
 
@@ -492,18 +502,37 @@ defmodule Hologram.Test.Differential do
     end
   end
 
+  defp removed_exports(beam_file, kept_beam_file) do
+    for {name, arity} <- MapSet.difference(beam_file.exports, kept_beam_file.exports),
+        do: {beam_file.module, name, arity}
+  end
+
   defp run_js_calls(_beam_file, [], _tmp_dir, _removed_exports, _opts), do: []
 
-  defp run_js_calls(beam_file, calls, tmp_dir, removed_exports, opts),
+  defp run_js_calls(beam_file, calls, tmp_dir, removed_exports, opts) do
+    {other_beam_files, other_removed_exports} =
+      opts[:other_modules]
+      |> Enum.map(fn binary ->
+        other_beam_file = BeamFile.read(binary)
+        {kept_beam_file, _skipped} = compilable(other_beam_file, opts[:families])
+
+        {kept_beam_file, removed_exports(other_beam_file, kept_beam_file)}
+      end)
+      |> Enum.unzip()
+
     # The args are terms the BEAM gets too, so a {:js, expression} tuple among them is a plain
     # tuple, not JS.
-    do:
-      BytecodeRunner.run_js_with_stacktrace(
-        beam_file,
-        calls,
-        tmp_dir,
-        [js_args: false, missing: removed_exports] ++ Keyword.take(opts, [:families, :setup_js])
-      )
+    BytecodeRunner.run_js_with_stacktrace(
+      beam_file,
+      calls,
+      tmp_dir,
+      [
+        js_args: false,
+        missing: removed_exports ++ Enum.concat(other_removed_exports),
+        other_modules: other_beam_files
+      ] ++ Keyword.take(opts, [:families, :setup_js])
+    )
+  end
 
   defp tally({call, _beam_result, _js_result, comparison}, run, known) do
     case comparison do
@@ -675,9 +704,11 @@ defmodule Hologram.Test.Differential do
   # Runs each call in its own process, killed past the time or heap limit. Returns the calls that
   # finished, their results and the dropped calls.
   defp run_beam_limited(module, calls) do
+    limits = [timeout: @beam_timeout, max_heap_words: @beam_max_heap_words]
+
     {finished, limited} =
       Enum.reduce(calls, {[], []}, fn call, {finished, limited} ->
-        case run_beam_call(module, call) do
+        case BytecodeRunner.run_beam_call(module, call, limits) do
           {:ok, result} -> {[{call, result} | finished], limited}
           :beam_limit -> {finished, [call | limited]}
         end
@@ -689,99 +720,6 @@ defmodule Hologram.Test.Differential do
       |> Enum.unzip()
 
     {beam_calls, beam_results, Enum.reverse(limited)}
-  end
-
-  # The worker waits for the go-ahead until its guard is up, so it never runs without one, and
-  # exits when it never gets one, like when the caller dies before the guard starts. That exit
-  # holds the ref, so a call that never started counts as past the limit, not as its own exit.
-  # The worker times its own run, so a result the caller reads late still counts as past the limit
-  # when the run took longer, like when the caller paused after the go-ahead.
-  defp run_beam_call(module, {name, args}) do
-    parent = self()
-    ref = make_ref()
-
-    {pid, monitor} =
-      :erlang.spawn_opt(
-        fn ->
-          receive do
-            ^ref ->
-              started_at = System.monotonic_time(:millisecond)
-              result = apply_call(module, name, args)
-              send(parent, {ref, result, System.monotonic_time(:millisecond) - started_at})
-          after
-            @beam_timeout -> exit({ref, :not_started})
-          end
-        end,
-        [
-          :monitor,
-          max_heap_size: %{size: @beam_max_heap_words, kill: true, error_logger: false}
-        ]
-      )
-
-    guard = guard_worker(parent, pid)
-    send(pid, ref)
-
-    try do
-      await_beam_call(pid, monitor, ref)
-    after
-      Process.exit(guard, :kill)
-    end
-  end
-
-  # Kills the worker when the caller exits before the time limit, like a test killed at its
-  # timeout, since the worker isn't linked to it.
-  defp guard_worker(caller, worker) do
-    spawn(fn ->
-      caller_monitor = Process.monitor(caller)
-
-      receive do
-        {:DOWN, ^caller_monitor, :process, ^caller, _reason} -> Process.exit(worker, :kill)
-      end
-    end)
-  end
-
-  defp await_beam_call(pid, monitor, ref) do
-    receive do
-      {^ref, _result, run_time} when run_time > @beam_timeout ->
-        Process.demonitor(monitor, [:flush])
-        :beam_limit
-
-      {^ref, result, _run_time} ->
-        Process.demonitor(monitor, [:flush])
-        {:ok, result}
-
-      {:DOWN, ^monitor, :process, ^pid, :killed} ->
-        :beam_limit
-
-      {:DOWN, ^monitor, :process, ^pid, {^ref, :not_started}} ->
-        :beam_limit
-
-      # An exit signal, like from exit(self(), reason), which the call can't catch.
-      {:DOWN, ^monitor, :process, ^pid, reason} ->
-        {:ok, {:error, :exit, reason, []}}
-    after
-      @beam_timeout ->
-        Process.exit(pid, :kill)
-
-        receive do
-          {:DOWN, ^monitor, :process, ^pid, _reason} -> :ok
-        end
-
-        # The result can arrive between the timeout and the kill.
-        receive do
-          {^ref, _result, _run_time} -> :ok
-        after
-          0 -> :ok
-        end
-
-        :beam_limit
-    end
-  end
-
-  defp apply_call(module, name, args) do
-    {:ok, apply(module, name, args)}
-  catch
-    kind, reason -> {:error, kind, reason, __STACKTRACE__}
   end
 
   defp call_function({call, _beam, _js}), do: function_of(call)

@@ -6,7 +6,15 @@ defmodule Hologram.DBTest do
   import Hologram.DB
 
   import Hologram.Query,
-    only: [decrement: 3, filter: 2, include: 2, increment: 3, one: 1, put_attribute: 3]
+    only: [
+      add_relationship: 3,
+      decrement: 3,
+      filter: 2,
+      include: 2,
+      increment: 3,
+      one: 1,
+      put_attribute: 3
+    ]
 
   import Hologram.Test, only: [as_user: 2]
 
@@ -16,6 +24,7 @@ defmodule Hologram.DBTest do
   alias Hologram.DatabaseError
   alias Hologram.DB.Config
   alias Hologram.DB.Connection
+  alias Hologram.DB.EntityOperations
   alias Hologram.DB.IndexPlan
   alias Hologram.DB.Instance
   alias Hologram.DB.Introspection
@@ -943,9 +952,51 @@ defmodule Hologram.DBTest do
                {:error, %{code: [:unique], slug: [type: :string]}}
     end
 
-    test "returns a missing reference target" do
-      assert create(Module3.new(c_id: Entity.generate_id())) ==
-               {:error, %{c_id: [:not_found]}}
+    test "writes the links recorded on the entity" do
+      target = create!(Module2.new(c: "linked"))
+      reference = create!(Module1.new())
+
+      entity =
+        [c_id: reference.id]
+        |> Module3.new()
+        |> add_relationship(:a, target)
+
+      assert {:ok, created} = create(entity)
+      assert created.__meta__.relationship_ops == %{}
+
+      assert %Module3{a: [%Module2{c: "linked"}]} =
+               Module3
+               |> filter(id: ^entity.id)
+               |> one()
+               |> include([a])
+               |> read()
+    end
+
+    test "raises DatabaseError for a recorded link whose target has no row, writing nothing" do
+      reference = create!(Module1.new())
+
+      entity =
+        [c_id: reference.id]
+        |> Module3.new()
+        |> add_relationship(:a, Entity.generate_id())
+
+      error = assert_raise DatabaseError, fn -> create(entity) end
+
+      assert error.code == :foreign_key_violation
+      assert read(Module3, entity.id) == nil
+    end
+
+    test "returns a missing reference target, writing no recorded link" do
+      target = create!(Module2.new(c: "unlinked"))
+
+      entity =
+        [c_id: Entity.generate_id()]
+        |> Module3.new()
+        |> add_relationship(:a, target)
+
+      assert create(entity) == {:error, %{c_id: [:not_found]}}
+      assert read(Module3, entity.id) == nil
+      assert EntityOperations.related_rows(Module3, entity.id, :a) == []
     end
 
     test "returns every missing reference target" do

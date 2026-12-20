@@ -188,8 +188,8 @@ defmodule Hologram.WriteBatch.Envelope do
   end
 
   # A call sends its values first and its edges after them, so what joins the write before it is
-  # always an edge, and the write it joins is an update or an edge of the same row. The marker is
-  # read on every op, so one anywhere else is refused rather than ignored.
+  # always an edge, and the write it joins is a create, an update or an edge of the same row. The
+  # marker is read on every op, so one anywhere else is refused rather than ignored.
   defp call_position(%Write{same_call: false}, _previous), do: :ok
 
   defp call_position(%Write{op: op}, _previous) when op not in @edge_ops do
@@ -201,11 +201,11 @@ defmodule Hologram.WriteBatch.Envelope do
          entity_type: entity_type,
          op: op
        })
-       when op in [:update | @edge_ops],
+       when op in [:create, :update | @edge_ops],
        do: :ok
 
   defp call_position(_write, _previous) do
-    {:error, "same_call joins a write to an update or edge of the same row before it"}
+    {:error, "same_call joins a write to a create, update or edge of the same row before it"}
   end
 
   # A refusal of a call names the write it starts at. The writes parsed so far are newest first, so
@@ -797,8 +797,8 @@ defmodule Hologram.WriteBatch.Envelope do
     ArgumentError -> {:error, unknown_type_message(label)}
   end
 
-  # Whether the write came from the same call as the write before it - one update/1 changing a
-  # value and an edge, or several edges.
+  # Whether the write came from the same call as the write before it - one create/1 with its
+  # links, or one update/1 changing a value and an edge, or several edges.
   defp same_call(entry) do
     case Map.get(entry, "same_call") do
       nil -> {:ok, false}

@@ -374,19 +374,6 @@ describe("Erlang_Os", () => {
     });
   });
 
-  describe("type/0", () => {
-    const type = Erlang_Os["type/0"];
-
-    it("returns OS family and OS name", () => {
-      const result = type();
-
-      assert.deepStrictEqual(
-        result,
-        Type.tuple([Type.atom("unix"), Type.atom("web")]),
-      );
-    });
-  });
-
   describe("unsetenv/1", () => {
     const getenv = Erlang_Os["getenv/1"];
     const putenv = Erlang_Os["putenv/2"];

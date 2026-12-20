@@ -24,7 +24,7 @@ defmodule Hologram.UI.Runtime do
   # was loaded for unless the browser left it before, and the last popstate before the runtime
   # listens for them: going between the entries the earlier page pushed fires popstate in a
   # document loaded from history too, and the runtime handles a recorded one once it starts (see
-  # takeOverPopstates() in assets/js/hologram.mjs). The entry's key, where the browser has the
+  # takeOverPopstates() in assets/js/back_forward.mjs). The entry's key, where the browser has the
   # Navigation API, tells the runtime whether it is the document's own. The API is read through
   # globalThis, since a bare navigation throws where it doesn't exist.
   @impl Component

@@ -1569,7 +1569,12 @@ export default class Renderer {
           Once.markFired(elementVnode.elm, attrIndex);
         }
 
-        dispatch();
+        // The click hasn't reached its target yet, and the action's render can remove the target, so
+        // the dispatch waits until the click is over, and is made once by then (see
+        // Hologram.holdForClick).
+        if (Hologram.holdForClick(event, elementVnode.elm, attrIndex)) {
+          dispatch();
+        }
       };
 
       // Capture phase: Hologram renders synchronously inside the click handler, so a bubble-phase
@@ -3157,35 +3162,34 @@ export default class Renderer {
   // Whether the value holds a query, anywhere inside it. Besides the struct a query the server built
   // arrives as, a query is the plain object the ported query stages build, which has no boxed type.
   static #holdsQuery(value) {
-    if ($.#isQueryObject(value) || Type.isStruct(value, "Hologram.Query")) {
-      return true;
-    }
+    // An explicit stack, as a value can be nested deeper than the JS stack allows. The nested terms
+    // go on it last first, so they're searched first to last, as the recursion did: a query comes
+    // up before a term after it that holds the same term in many places, which takes long to search.
+    const stack = [value];
 
-    if (Type.isTuple(value)) {
-      return Type.tupleToArray(value).some((item) => $.#holdsQuery(item));
-    }
+    while (stack.length > 0) {
+      const term = stack.pop();
 
-    if (Type.isNativeRecord(value)) {
-      return Type.nativeRecordValues(value).some((item) => $.#holdsQuery(item));
-    }
-
-    if (Type.isList(value)) {
-      for (const item of Type.listItems(value)) {
-        if ($.#holdsQuery(item)) {
-          return true;
-        }
+      if ($.#isQueryObject(term) || Type.isStruct(term, "Hologram.Query")) {
+        return true;
       }
 
-      return false;
-    }
-
-    if (Type.isMap(value)) {
-      return Type.mapEntries(value).some(
-        ([key, item]) => $.#holdsQuery(key) || $.#holdsQuery(item),
-      );
+      if (Type.isTuple(term)) {
+        $.#pushReversed(stack, Type.tupleToArray(term));
+      } else if (Type.isNativeRecord(term)) {
+        $.#pushReversed(stack, Type.nativeRecordValues(term));
+      } else if (Type.isList(term)) {
+        $.#pushReversed(stack, Array.from(Type.listItems(term)));
+      } else if (Type.isMap(term)) {
+        $.#pushReversed(stack, Type.mapEntries(term).flat());
+      }
     }
 
     return false;
+  }
+
+  static #pushReversed(stack, items) {
+    for (let i = items.length - 1; i >= 0; --i) stack.push(items[i]);
   }
 
   // Based on Hologram.Component.Derived's query?/2
@@ -4117,24 +4121,28 @@ export default class Renderer {
   // Adds to the given array the placeholders the given term holds, itself or anywhere inside a map,
   // a list, a tuple or a native record (an improper list's tail too), and returns it.
   static #placeholdersIn(term, acc = []) {
-    if (Type.isStruct(term, "Hologram.Component.NotComputed")) {
-      acc.push(term);
-    } else if (Type.isMap(term)) {
-      for (const [key, value] of Type.mapEntries(term)) {
-        Renderer.#placeholdersIn(key, acc);
-        Renderer.#placeholdersIn(value, acc);
+    // An explicit stack, as a term can be nested deeper than the JS stack allows. The nested terms
+    // go on it last first, so they come off in their order.
+    const stack = [term];
+
+    while (stack.length > 0) {
+      const nested = stack.pop();
+      let items = null;
+
+      if (Type.isStruct(nested, "Hologram.Component.NotComputed")) {
+        acc.push(nested);
+      } else if (Type.isMap(nested)) {
+        items = Type.mapEntries(nested).flat();
+      } else if (Type.isList(nested)) {
+        items = Type.listToArray(nested);
+      } else if (Type.isTuple(nested)) {
+        items = Type.tupleToArray(nested);
+      } else if (Type.isNativeRecord(nested)) {
+        items = Type.nativeRecordValues(nested);
       }
-    } else if (Type.isList(term)) {
-      for (const item of Type.listItems(term)) {
-        Renderer.#placeholdersIn(item, acc);
-      }
-    } else if (Type.isTuple(term)) {
-      for (const item of Type.tupleToArray(term)) {
-        Renderer.#placeholdersIn(item, acc);
-      }
-    } else if (Type.isNativeRecord(term)) {
-      for (const item of Type.nativeRecordValues(term)) {
-        Renderer.#placeholdersIn(item, acc);
+
+      if (items !== null) {
+        for (let i = items.length - 1; i >= 0; --i) stack.push(items[i]);
       }
     }
 
