@@ -4,8 +4,7 @@ defmodule App3.MixProject do
   defp deps do
     [
       {:hologram,
-       git: "https://github.com/bartblast/hologram.git",
-       ref: "5f1159ada82cad35709feeaa425e704669e4ddb4"}
+       if(url = System.get_env("HOLOGRAM_GIT"), do: [git: url], else: [path: "../../../.."])}
     ]
   end
 
