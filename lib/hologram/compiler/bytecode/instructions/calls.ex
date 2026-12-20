@@ -29,7 +29,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   # The BIFs computed in place when both operands are small integers. erlc swaps the operands of >
   # and =<, so it emits only these two comparisons.
-  @in_place_bifs [:+, :-, :<, :>=]
+  @in_place_bifs [:*, :+, :-, :<, :>=]
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -330,16 +330,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
        when is_map_key(@exact_ops, name),
        do: bif_target(context, name, [operand, literal])
 
-  defp bif_target(context, name, [_left, _right] = args) when name in @in_place_bifs do
-    case SmallIntegers.operands(context, args) do
-      {:ok, [left, right], check, args_context} ->
-        {general, new_context} = general_bif(args_context, name, [left, right])
-        {"#{in_place_js(name, check, left, right)} : #{general}", new_context}
+  defp bif_target(context, name, [_left, _right] = args) when name in @in_place_bifs,
+    do: in_place_bif_target(context, name, args)
 
-      :error ->
-        general_bif_target(context, name, args)
-    end
-  end
+  # Only a literal divisor is known not to be 0, which has to raise.
+  defp bif_target(context, name, [_dividend, {:integer, divisor}] = args)
+       when name in [:div, :rem] and divisor != 0,
+       do: in_place_bif_target(context, name, args)
 
   defp bif_target(context, name, args), do: general_bif_target(context, name, args)
 
@@ -356,12 +353,36 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     general_bif(args_context, name, args_js)
   end
 
+  defp in_place_bif_target(context, name, args) do
+    case SmallIntegers.operands(context, args) do
+      {:ok, [left, right], check, args_context} ->
+        {general, new_context} = general_bif(args_context, name, [left, right])
+        {"#{in_place_js(name, check, left, right)} : #{general}", new_context}
+
+      :error ->
+        general_bif_target(context, name, args)
+    end
+  end
+
   # A result past the safe range may be rounded and has to be a BigInt, so the general call gives
   # it. No operand is -0, so the result isn't either.
   defp in_place_js(name, check, left, right) when name in [:+, :-] do
     result = "#{left} #{name} #{right}"
     "#{check} && Number.isSafeInteger(#{result}) ? #{result}"
   end
+
+  # JS gives -0 for a zero product with a negative operand, and + 0 turns it into 0.
+  defp in_place_js(:*, check, left, right) do
+    result = "#{left} * #{right}"
+    "#{check} && Number.isSafeInteger(#{result}) ? #{result} + 0"
+  end
+
+  # The same as Type.integerDiv and Type.integerRem, with + 0 for a -0 result. The result is never
+  # larger than the dividend, so it's always in the safe range.
+  defp in_place_js(:div, check, left, right),
+    do: "#{check} ? (#{left} - (#{left} % #{right})) / #{right} + 0"
+
+  defp in_place_js(:rem, check, left, right), do: "#{check} ? (#{left} % #{right}) + 0"
 
   defp in_place_js(name, check, left, right),
     do: "#{check} ? Type.boolean(#{left} #{name} #{right})"

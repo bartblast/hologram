@@ -55,10 +55,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
   # Each 2-arity function with every pair of the terms, and each 1-arity function with every one
   # of them. The sums and differences are at, just past and far past both safe limits, and back in
-  # the safe range from integers past it. The atom and the tuple are bad arguments.
-  defp add_sub_calls(binary_names, unary_names) do
+  # the safe range from integers past it. The atom and the tuple are bad arguments. The terms also
+  # have the given integers.
+  defp arithmetic_calls(binary_names, unary_names, more_integers \\ []) do
     max = 9_007_199_254_740_991
-    integers = [0, 1, -1, 5, max - 1, max, max + 1, max + 2, Integer.pow(2, 70)]
+    integers = [0, 1, -1, 5, max - 1, max, max + 1, max + 2, Integer.pow(2, 70)] ++ more_integers
     terms = Enum.uniq(integers ++ Enum.map(integers, &-/1)) ++ [0.0, -0.0, 2.5, :a, {1}]
 
     for(name <- binary_names, left <- terms, right <- terms, do: {name, [left, right]}) ++
@@ -494,6 +495,84 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "gc_bif unary - keeps the call" do
       body = [{:gc_bif, :-, {:f, 0}, 1, [{:x, 0}], {:x, 0}}, :return]
       assert compile(body) =~ ~s/\nx0 = Erlang["-\/1"](x0);\n/
+    end
+
+    test "gc_bif * computes small integers in place" do
+      for {args, check, left, right} <- [
+            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
+             "y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
+            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
+            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+          ] do
+        js = compile([{:gc_bif, :*, {:f, 0}, 2, args, {:x, 0}}, :return])
+        result = "#{left} * #{right}"
+
+        assert js =~
+                 "\nx0 = #{check} && Number.isSafeInteger(#{result}) ? #{result} + 0 : " <>
+                   ~s/Erlang["*\/2"](#{left}, #{right});\nreturn x0;\n/
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "gc_bif div and rem by a small integer literal compute small integers in place" do
+      for {dividend, reg} <- [{{:x, 0}, "x0"}, {{:tr, {:y, 1}, :any}, "y1"}],
+          divisor <- [7, -7],
+          {name, result} <- [
+            div: "(#{reg} - (#{reg} % #{divisor})) / #{divisor} + 0",
+            rem: "(#{reg} % #{divisor}) + 0"
+          ] do
+        body = [{:gc_bif, name, {:f, 0}, 1, [dividend, {:integer, divisor}], {:x, 0}}, :return]
+        js = compile(body)
+
+        assert js =~
+                 ~s/\nx0 = typeof #{reg} === "number" ? #{result} : / <>
+                   ~s/Erlang["#{name}\/2"](#{reg}, #{divisor});\nreturn x0;\n/
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "gc_bif *, div and rem with a fail label keep the try" do
+      for {name, in_place} <- [
+            *: "&& Number.isSafeInteger(x0 * 5) ? x0 * 5 + 0",
+            div: "? (x0 - (x0 % 5)) / 5 + 0",
+            rem: "? (x0 % 5) + 0"
+          ] do
+        body = [
+          {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
+          :return,
+          {:label, 3},
+          :return
+        ]
+
+        assert compile(body) =~
+                 ~s/\ntry { x1 = typeof x0 === "number" #{in_place} : / <>
+                   ~s/Erlang["#{name}\/2"](x0, 5); } catch (error) { / <>
+                   "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                   "{label = 3; continue body;} }\n"
+      end
+    end
+
+    test "gc_bif *, div and rem with a literal that isn't a small integer keep the call" do
+      for name <- [:*, :div, :rem],
+          literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
+        body = [{:gc_bif, name, {:f, 0}, 1, [{:x, 0}, literal], {:x, 0}}, :return]
+        assert compile(body) =~ ~s/\nx0 = Erlang["#{name}\/2"](x0, c0);\n/
+      end
+    end
+
+    test "gc_bif div and rem by a register or 0 keep the call" do
+      for name <- [:div, :rem],
+          {args, args_js} <- [
+            {[{:x, 0}, {:x, 1}], "x0, x1"},
+            {[{:integer, 5}, {:x, 0}], "c0, x0"},
+            {[{:x, 0}, {:integer, 0}], "x0, c0"}
+          ] do
+        body = [{:gc_bif, name, {:f, 0}, 2, args, {:x, 0}}, :return]
+        assert compile(body) =~ ~s/\nx0 = Erlang["#{name}\/2"](#{args_js});\n/
+      end
     end
 
     test "fmove from an fr register to an x register boxes the number" do
@@ -1819,7 +1898,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert_runs_like_beam(
         source,
-        add_sub_calls(
+        arithmetic_calls(
           [:add, :sub],
           [:same, :inc, :dec, :add_neg, :sub_neg, :from_five] ++
             [:add_max, :sub_max, :add_big, :sub_big]
@@ -1849,8 +1928,107 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                )
       end
 
-      calls = add_sub_calls([:add, :sub], [:inc, :from_five])
+      calls = arithmetic_calls([:add, :sub], [:inc, :from_five])
       assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # 6361 divides the largest safe integer, so times_6361 gives both safe limits exactly, and the
+    # next multiples past them.
+    test "integer multiplication and division in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_mul_div).
+      -export([mul/2, dv/2, rm/2, square/1, times_6361/1, times_neg/1, times_zero/1]).
+      -export([times_max/1, times_big/1, div_one/1, div_neg_one/1, div_two/1, div_neg/1]).
+      -export([div_max/1, div_big/1, rem_one/1, rem_two/1, rem_neg/1, rem_max/1, rem_big/1]).
+      mul(X, Y) -> X * Y.
+      dv(X, Y) -> X div Y.
+      rm(X, Y) -> X rem Y.
+      square(X) -> X * X.
+      times_6361(X) -> X * 6361.
+      times_neg(X) -> X * -5.
+      times_zero(X) -> X * 0.
+      times_max(X) -> X * 9007199254740991.
+      times_big(X) -> X * 9007199254740992.
+      div_one(X) -> X div 1.
+      div_neg_one(X) -> X div -1.
+      div_two(X) -> X div 2.
+      div_neg(X) -> X div -7.
+      div_max(X) -> X div 9007199254740991.
+      div_big(X) -> X div 9007199254740992.
+      rem_one(X) -> X rem 1.
+      rem_two(X) -> X rem 2.
+      rem_neg(X) -> X rem -7.
+      rem_max(X) -> X rem 9007199254740991.
+      rem_big(X) -> X rem 9007199254740992.
+      """
+
+      assert_keys(compile_erlang(source), [{:gc_bif, :*}, {:gc_bif, :div}, {:gc_bif, :rem}])
+
+      calls =
+        arithmetic_calls(
+          [:mul, :dv, :rm],
+          [:square, :times_6361, :times_neg, :times_zero, :times_max, :times_big] ++
+            [:div_one, :div_neg_one, :div_two, :div_neg, :div_max, :div_big] ++
+            [:rem_one, :rem_two, :rem_neg, :rem_max, :rem_big],
+          [2, 4, 7, 15, 94_906_267, 1_416_003_655_830, 1_416_003_655_831, 1_416_003_655_832]
+        )
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    test "integer multiplication and division in guards", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_guard_mul_div).
+      -export([mul/2, dv/2, rm/2, times_neg/1, half/1, even/1]).
+      mul(X, Y) when X * Y >= 9007199254740991 -> yes; mul(_, _) -> no.
+      dv(X, Y) when X div Y >= 1 -> yes; dv(_, _) -> no.
+      rm(X, Y) when X rem Y >= 1 -> yes; rm(_, _) -> no.
+      times_neg(X) when X * -5 >= 0 -> yes; times_neg(_) -> no.
+      half(X) when X div 2 =:= 0 -> yes; half(_) -> no.
+      even(X) when X rem 2 =:= 0 -> yes; even(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+      ops = %{mul: :*, dv: :div, rm: :rem, times_neg: :*, half: :div, even: :rem}
+
+      for %{name: name, body: body} <- BeamFile.read(binary).functions, op = ops[name] do
+        assert Enum.any?(
+                 body,
+                 &match?({:gc_bif, ^op, {:f, label}, _, [_, _], _} when label > 0, &1)
+               )
+      end
+
+      calls = arithmetic_calls([:mul, :dv, :rm], [:times_neg, :half, :even], [2, 4])
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # A -0 is equal to 0 in JS, so only what's made of it shows it, like a float.
+    test "zero results of multiplication and division from negative operands", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_zero).
+      -export([mul/2, times_neg/1, half/1, div_neg/1, even/1]).
+      mul(X, Y) -> check(X * Y, 0).
+      times_neg(X) -> check(X * -5, 0).
+      half(X) -> check(X div 2, 0).
+      div_neg(X) -> check(X div -2, 0).
+      even(X) -> check(X rem 2, 0).
+      check(R, Zero) ->
+        {R, R =:= Zero, is_map_key(R, \#{0 => a}), \#{R => a} =:= \#{Zero => a}, float(R) =:= 0.0}.
+      """
+
+      assert_keys(compile_erlang(source), [{:gc_bif, :*}, {:gc_bif, :div}, {:gc_bif, :rem}])
+
+      calls =
+        [{:mul, [0, -5]}, {:mul, [-5, 0]}, {:mul, [0, 0]}, {:mul, [1, -5]}] ++
+          for(
+            name <- [:times_neg, :half, :div_neg, :even],
+            x <- [-4, -2, -1, 0, 1, 2],
+            do: {name, [x]}
+          )
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     test "exact comparisons with an integer literal in bodies", %{tmp_dir: tmp_dir} do
