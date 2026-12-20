@@ -133,6 +133,9 @@ defmodule Hologram.Test.BytecodeRunner do
       `{:"f@async", [1]}`, calls the waiting copy of f. The result of a call to a function of the
       async set or to a copy is awaited, so it gives the value the function waits for. Any other
       function returning a promise crashes its call
+    * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
+      and the other modules (default: `true`). The runtime's client stacktraces are off either way,
+      unless `:setup_js` turns them on
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
@@ -175,10 +178,11 @@ defmodule Hologram.Test.BytecodeRunner do
       Bytecode.compile(
         beam_file,
         families,
-        Keyword.take(opts, [:functions, :skip, :async_mfas, :copy_mfas])
+        Keyword.take(opts, [:functions, :skip, :async_mfas, :copy_mfas, :stacktraces?])
       )
 
-    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families))
+    other_opts = Keyword.take(opts, [:stacktraces?])
+    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families, other_opts))
     module_js = Enum.join([main_js | other_js], "\n")
 
     imports =

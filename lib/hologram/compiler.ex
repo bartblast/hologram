@@ -7115,8 +7115,8 @@ defmodule Hologram.Compiler do
   # page holds only because another bundle owns it. A build passes a PLT to keep the read BEAM files
   # and the JS in, since many bundles hold the same functions. A protocol's dispatcher names no
   # implementation among the given dropped ones, which differ from bundle to bundle, so they are a
-  # part of the keys. The async sets aren't part of the JS's key, because they're fixed for one build,
-  # the PLT's lifetime.
+  # part of the keys. The async sets and the client stacktraces option aren't part of the JS's key,
+  # because they're fixed for one build, the PLT's lifetime.
   defp render_compiled_erlang_module(
          {module, source, functions, dropped_impls},
          async_sets,
@@ -7135,7 +7135,8 @@ defmodule Hologram.Compiler do
         async_mfas: async_sets.mfas,
         copy_mfas: async_sets.copy_mfas,
         functions: MapSet.new(functions),
-        skip: source.skipped
+        skip: source.skipped,
+        stacktraces?: Hologram.client_stacktraces?()
       )
       |> String.trim_trailing()
     end)

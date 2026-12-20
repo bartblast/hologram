@@ -26,12 +26,27 @@ const badoptErrorInfo = Type.keywordList([
   ],
 ]);
 
+const badtypeErrorInfo = Type.keywordList([
+  [
+    Type.atom("error_info"),
+    Type.map([
+      [Type.atom("cause"), Type.atom("badtype")],
+      [Type.atom("module"), Type.atom("erl_erts_errors")],
+    ]),
+  ],
+]);
+
 const errorInfo = Type.keywordList([
   [
     Type.atom("error_info"),
     Type.map([[Type.atom("module"), Type.atom("erl_erts_errors")]]),
   ],
 ]);
+
+const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
+const localPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+const remotePid = Type.pid("a@host", [5, 0, 7]);
+const remotePort = Type.port("a@host", [5, 7]);
 
 function erlangStacktrace(functionName, argsOrArity, location = errorInfo) {
   return Type.list([
@@ -1158,6 +1173,35 @@ describe("Erlang_Erl_Erts_Errors", () => {
           ],
         ]),
       );
+    });
+
+    it("erlang list_to_port: bad content", () => {
+      const stacktrace = erlangStacktrace(
+        "list_to_port",
+        Type.list([Type.list([Type.integer(97)])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.list([
+              Type.bitstring("not a textual representation of "),
+              Type.bitstring("a port"),
+            ]),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang list_to_port: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("list_to_port", Type.integer(1));
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("erlang list_to_ref: bad content", () => {
@@ -2500,6 +2544,246 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang open_port: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("open_port", Type.integer(2));
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang open_port: badopt cause, name is a tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([Type.atom("b")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang open_port: badopt cause, name is not a tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([Type.atom("a"), Type.list([Type.atom("b")])]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a tuple")],
+          [Type.integer(2), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang open_port: no args option", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([Type.atom("eof")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: reason other than badarg", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn_executable"), Type.bitstring("a")]),
+          Type.list(),
+        ]),
+      );
+
+      const result = format_error(Type.atom("enoent"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: args option and spawn_executable", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn_executable"), Type.bitstring("a")]),
+          Type.list([Type.tuple([Type.atom("args"), Type.list()])]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: args option and another kind of name", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([
+            Type.atom("eof"),
+            Type.tuple([Type.atom("args"), Type.list()]),
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("must be spawn_executable")],
+        ]),
+      );
+    });
+
+    it("erlang open_port: args option and an empty name tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([]),
+          Type.list([Type.tuple([Type.atom("args"), Type.list()])]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: args in a tuple with one element", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([Type.tuple([Type.atom("args")])]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("must be spawn_executable")],
+        ]),
+      );
+    });
+
+    it("erlang open_port: args not as the first element of a tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.list([
+            Type.atom("args"),
+            Type.tuple([]),
+            Type.tuple([Type.atom("b"), Type.atom("args")]),
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid port name")]]),
+      );
+    });
+
+    it("erlang open_port: improper list of options with args", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.improperList([
+            Type.tuple([Type.atom("args"), Type.list()]),
+            Type.atom("b"),
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("must be spawn_executable")],
+        ]),
+      );
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises here.
+    it("erlang open_port: improper list of options without args", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.improperList([
+            Type.atom("eof"),
+            Type.tuple([Type.atom("args"), Type.list()]),
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises here.
+    it("erlang open_port: options are not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([
+          Type.tuple([Type.atom("spawn"), Type.bitstring("a")]),
+          Type.atom("b"),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // Client-only, with no Elixir consistency twin - OTP raises here.
+    it("erlang open_port: name is not a tuple", () => {
+      const stacktrace = erlangStacktrace(
+        "open_port",
+        Type.list([Type.atom("a"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang phash: arity instead of args", () => {
       const stacktrace = erlangStacktrace("phash", Type.integer(2));
 
@@ -2624,6 +2908,472 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang port_call: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("port_call", Type.integer(3));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_call: two args", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([Type.integer(1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_call: closed local port and the lowest operation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([localPort, Type.integer(0), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_call: closed local port and the highest operation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([localPort, Type.integer(4294967295), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_call: server node port and a negative operation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([remotePort, Type.integer(-1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a local port")],
+          [Type.integer(2), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("erlang port_call: not a port and a too large operation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([Type.integer(1), Type.integer(4294967296), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("erlang port_call: operation is not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "port_call",
+        Type.list([localPort, Type.float(1.0), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("erlang port_close: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("port_close", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_close: closed local port", () => {
+      const stacktrace = erlangStacktrace("port_close", Type.list([localPort]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_close: atom", () => {
+      const stacktrace = erlangStacktrace(
+        "port_close",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_close: server node port", () => {
+      const stacktrace = erlangStacktrace(
+        "port_close",
+        Type.list([remotePort]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a local port")]]),
+      );
+    });
+
+    // Client-only: the BEAM compares only the node's name
+    it("erlang port_close: client node port of another creation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_close",
+        Type.list([Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 1])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a local port")]]),
+      );
+    });
+
+    it("erlang port_close: not a port", () => {
+      const stacktrace = erlangStacktrace(
+        "port_close",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a port")]]),
+      );
+    });
+
+    it("erlang port_command: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("port_command", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_command/2: closed local port and iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([
+          localPort,
+          Type.list([Type.bitstring("a"), Type.integer(98)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_command/2: server node port and not iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([remotePort, Type.list([Type.integer(256)])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a local port")],
+          [Type.integer(2), Type.bitstring("not an iodata term")],
+        ]),
+      );
+    });
+
+    it("erlang port_command/3: badopt cause, unknown option", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([
+          Type.integer(1),
+          Type.atom("a"),
+          Type.list([Type.atom("b")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("not an iodata term")],
+          [Type.integer(3), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang port_command/3: badopt cause, options are not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([localPort, Type.bitstring("a"), Type.atom("b")]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang port_command/3: badopt cause, options are an improper list", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([
+          localPort,
+          Type.bitstring("a"),
+          Type.improperList([Type.atom("b"), Type.atom("c")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang port_command/3: no badopt cause", () => {
+      const stacktrace = erlangStacktrace(
+        "port_command",
+        Type.list([
+          Type.integer(1),
+          Type.atom("a"),
+          Type.list([Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("not an iodata term")],
+        ]),
+      );
+    });
+
+    it("erlang port_connect: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("port_connect", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_connect: closed local port and local PID", () => {
+      const stacktrace = erlangStacktrace(
+        "port_connect",
+        Type.list([localPort, localPid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_connect: server node port and PID", () => {
+      const stacktrace = erlangStacktrace(
+        "port_connect",
+        Type.list([remotePort, remotePid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a local port")],
+          [Type.integer(2), Type.bitstring("not a local pid")],
+        ]),
+      );
+    });
+
+    // Client-only: the BEAM compares only the node's name
+    it("erlang port_connect: client node PID of another creation", () => {
+      const stacktrace = erlangStacktrace(
+        "port_connect",
+        Type.list([localPort, Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 1])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a local pid")]]),
+      );
+    });
+
+    it("erlang port_connect: not a port and not a PID", () => {
+      const stacktrace = erlangStacktrace(
+        "port_connect",
+        Type.list([Type.integer(1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("not a pid")],
+        ]),
+      );
+    });
+
+    it("erlang port_control: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("port_control", Type.integer(3));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_control: closed local port, valid operation and iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "port_control",
+        Type.list([localPort, Type.integer(0), Type.bitstring("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_control: server node port, operation out of range and not iodata", () => {
+      const stacktrace = erlangStacktrace(
+        "port_control",
+        Type.list([remotePort, Type.integer(-1), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a local port")],
+          [Type.integer(2), Type.bitstring("out of range")],
+          [Type.integer(3), Type.bitstring("not an iodata term")],
+        ]),
+      );
+    });
+
+    it("erlang port_control: not a port and the operation is not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "port_control",
+        Type.list([Type.integer(1), Type.atom("a"), Type.bitstring("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("not an integer")],
+        ]),
+      );
+    });
+
+    it("erlang port_info: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("port_info", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang port_info/1: not a port", () => {
+      const stacktrace = erlangStacktrace(
+        "port_info",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a port")]]),
+      );
+    });
+
+    it("erlang port_info/2: badtype cause", () => {
+      const stacktrace = erlangStacktrace(
+        "port_info",
+        Type.list([Type.integer(1), Type.atom("id")]),
+        badtypeErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a port")]]),
+      );
+    });
+
+    it("erlang port_info/2: no badtype cause", () => {
+      const stacktrace = erlangStacktrace(
+        "port_info",
+        Type.list([Type.integer(1), Type.atom("id")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a port")],
+          [Type.integer(2), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang port_to_list: not a port", () => {
+      const stacktrace = erlangStacktrace(
+        "port_to_list",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a port")]]),
       );
     });
 
