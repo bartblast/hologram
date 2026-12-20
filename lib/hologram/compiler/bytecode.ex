@@ -14,8 +14,9 @@ defmodule Hologram.Compiler.Bytecode do
   positions, which aren't terms and never reach user code. A function without labels, jumps or a
   catch block is straight code. Any other function runs a labeled loop around a switch on `label`,
   one case per label, consecutive cases falling through like BEAM code, wrapped in `try` when it has
-  a catch block. The table lookups of `:unicode_util` are the exception: each one searches a table
-  built from the module instead (see `Hologram.Compiler.Bytecode.UnicodeTables`).
+  a catch block. The table lookups of `:unicode_util` are the exception: each one is a call on the
+  module's instance of the `StringUnicode` class, `unicode`, declared after the constants (see
+  `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   ## Pausable functions
 
@@ -161,7 +162,7 @@ defmodule Hologram.Compiler.Bytecode do
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a literal it can't
   compile yet in a function it compiles, and `ArgumentError` when two families claim one key, or
   when a function of the module in the pausable set is in the async set or in `:skip` too, is a BIF,
-  or is compiled as a table search.
+  or is a table lookup of `:unicode_util`.
   """
   @spec compile(BeamFile.t(), [module],
           functions: MapSet.t({atom, arity}),
@@ -196,6 +197,7 @@ defmodule Hologram.Compiler.Bytecode do
       "(() => {\n",
       scheduler_js(context),
       constants_js(context),
+      unicode_js(context),
       Enum.map(beam_file.records, &record_js(&1, beam_file.module)),
       functions_js,
       lambdas_js(context),
@@ -267,7 +269,7 @@ defmodule Hologram.Compiler.Bytecode do
     %{
       context
       | stacktraces?: Keyword.get(opts, :stacktraces?, true),
-        tables: UnicodeTables.literals(beam_file)
+        unicode_lookups: UnicodeTables.lookups(beam_file)
     }
   end
 
@@ -297,8 +299,8 @@ defmodule Hologram.Compiler.Bytecode do
       Context.async?(context, {module, name, arity}) ->
         "both the pausable set and the async set"
 
-      Map.has_key?(context.tables, function) ->
-        "the pausable set, but it's compiled as a table search, which can't pause"
+      MapSet.member?(context.unicode_lookups, function) ->
+        "the pausable set, but it's a Unicode table lookup, which can't pause"
 
       :erlang.is_builtin(module, name, arity) ->
         "the pausable set, but it's a BIF, so it has no pausable version"
@@ -422,8 +424,8 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
-  # The table lookups of :unicode_util search a table instead of running their instructions, so
-  # they call nothing. A copy is defined under its own JS name.
+  # The table lookups of :unicode_util call a JS class instead of running their instructions, so
+  # they call no function. A copy is defined under its own JS name.
   defp compile_function(function, module_context, exports, table, mode, copy \\ nil) do
     function = replace_hibernate_body(function, module_context.module)
     function_context = Context.for_function(module_context, function, mode)
@@ -435,23 +437,17 @@ defmodule Hologram.Compiler.Bytecode do
         copy -> {copy, "FunctionCopy"}
       end
 
-    {prefix_js, body_js, context} =
-      case Map.fetch(function_context.tables, key) do
-        {:ok, literal} ->
-          {table_js, body_js} = UnicodeTables.function_js(key, literal, js_name)
-          {table_js, body_js, function_context}
-
-        :error ->
-          {body_js, context} = compile_body(function, function_context, table)
-          {[], body_js, context}
-      end
+    {body_js, context} =
+      if MapSet.member?(function_context.unicode_lookups, key),
+        do: {UnicodeTables.function_js(key), function_context},
+        else: compile_body(function, function_context, table)
 
     exported? = MapSet.member?(exports, key)
 
     js =
       if mode == :pausable,
         do: pausable_function_js(function, context, js_name, body_js, exported?),
-        else: [prefix_js, direct_function_js(context, js_name, define, body_js, exported?)]
+        else: direct_function_js(context, js_name, define, body_js, exported?)
 
     {js, context}
   end
@@ -646,6 +642,15 @@ defmodule Hologram.Compiler.Bytecode do
       end)
 
     ["const ", constants, ";\n"]
+  end
+
+  # The module's functions are the ones in the output here, so the instance gets only the data they
+  # need.
+  defp unicode_js(context) do
+    context.functions
+    |> Map.keys()
+    |> Enum.filter(&MapSet.member?(context.unicode_lookups, &1))
+    |> UnicodeTables.instance_js(Map.has_key?(context.functions, {:lookup, 1}))
   end
 
   defp record_js(record, module) do

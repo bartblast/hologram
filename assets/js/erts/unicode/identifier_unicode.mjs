@@ -44,14 +44,11 @@ export default class IdentifierUnicode {
 
     this.#scriptRegexes = names.map((name) => [name, $.#scriptRegex(name)]);
 
-    this.#scripts = UnicodeRuns.decode({
-      k: identifiers.scripts.k.map((text) =>
-        text === ""
-          ? null
-          : UnicodeRuns.numbers(text).map((index) => names[index]),
-      ),
-      r: identifiers.scripts.r,
-    });
+    this.#scripts = UnicodeRuns.decode(identifiers.scripts, (text) =>
+      text === ""
+        ? null
+        : UnicodeRuns.numbers(text).map((index) => names[index]),
+    );
   }
 
   // Returns where the character can stand in an identifier, or null when it can't be in one:

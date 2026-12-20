@@ -14,7 +14,8 @@ defmodule Hologram.Compiler.UnicodeRuns do
 
   @doc """
   Returns the JS literal of the given runs, which must be sorted and not overlap. Runs next to each
-  other with equal texts are merged.
+  other with equal texts are merged. Raises an error when a text has a semicolon or a space, which
+  separate the parts of the literal.
   """
   @spec literal([run]) :: String.t()
   # Texts are numbered in the order they first appear.
@@ -25,6 +26,8 @@ defmodule Hologram.Compiler.UnicodeRuns do
       merged_runs
       |> Enum.map(fn {_first, _last, text} -> text end)
       |> Enum.uniq()
+
+    Enum.each(texts, &validate_text!/1)
 
     indexes =
       texts
@@ -39,7 +42,7 @@ defmodule Hologram.Compiler.UnicodeRuns do
     extra_lengths = Enum.map(merged_runs, fn {first, last, _text} -> last - first end)
     text_indexes = Enum.map(merged_runs, fn {_first, _last, text} -> indexes[text] end)
 
-    ~s'{k:#{Jason.encode!(texts)},r:"#{numbers(gaps ++ extra_lengths ++ text_indexes)}"}'
+    Jason.encode!("#{Enum.join(texts, ";")} #{numbers(gaps ++ extra_lengths ++ text_indexes)}")
   end
 
   @doc """
@@ -54,7 +57,7 @@ defmodule Hologram.Compiler.UnicodeRuns do
   """
   @spec relative([non_neg_integer], non_neg_integer) :: String.t()
   def relative(code_points, code_point) do
-    Enum.map_join(code_points, ",", &"@#{&1 - code_point}")
+    Enum.map_join(code_points, ",", &Integer.to_string(&1 - code_point))
   end
 
   defp merge(runs) do
@@ -78,5 +81,11 @@ defmodule Hologram.Compiler.UnicodeRuns do
     rest = integer - @letter_count
 
     number_text(div(rest, 10)) <> <<?0 + rem(rest, 10)>>
+  end
+
+  defp validate_text!(text) do
+    if String.contains?(text, [";", " "]) do
+      raise ArgumentError, "a run's text can't have a semicolon or a space: #{inspect(text)}"
+    end
   end
 end

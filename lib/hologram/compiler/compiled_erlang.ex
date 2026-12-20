@@ -10,8 +10,9 @@ defmodule Hologram.Compiler.CompiledErlang do
        doesn't define the function,
     3. the bytecode compiler can't compile it yet.
 
-  The table lookups of `:unicode_util` are compiled as searches of tables built from the module
-  (see `Hologram.Compiler.Bytecode.UnicodeTables`).
+  The table lookups of `:unicode_util` are compiled to calls on a JS class that answers from the
+  browser's Unicode data and the server's answers it needs on top (see
+  `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   A function that is neither compiled nor hand-ported raises on the client when it's called.
 
@@ -26,6 +27,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.ProtocolDispatcher
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
+  alias Hologram.Compiler.StringUnicode
+  alias Hologram.Compiler.UnicodeDifferences
+  alias Hologram.Compiler.UnicodeRuns
   alias Hologram.NativeRecord
 
   @compiler_modules [
@@ -52,7 +56,10 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.SpawnTargets,
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
-    NativeRecord
+    NativeRecord,
+    StringUnicode,
+    UnicodeDifferences,
+    UnicodeRuns
   ]
 
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
@@ -130,8 +137,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   def compiled?(info, function), do: Map.has_key?(info.compiled, function)
 
   @doc """
-  Returns the modules that decide what is compiled and collect the calls. With any of them
-  changed, a module's info can be different for the same BEAM file, so they're part of its digest.
+  Returns the modules that decide what is compiled, collect the calls and build the Unicode data of
+  `:unicode_util`. With any of them changed, a module's info or the JS compiled from it can be
+  different for the same BEAM file, so they're part of its digest.
   """
   @spec compiler_modules() :: [module]
   def compiler_modules, do: @compiler_modules

@@ -342,13 +342,13 @@ defmodule Hologram.Test.BytecodeRunner do
     skipped = Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end)
 
     for %BeamFile{module: module} = beam_file <- beam_files,
-        tables = UnicodeTables.literals(beam_file),
+        lookups = UnicodeTables.lookups(beam_file),
         %{name: name, arity: arity} <- beam_file.functions,
         mfa = {module, name, arity},
         mfa != {MadeFun, :build, 2},
         mfa not in skipped,
         not :erlang.is_builtin(module, name, arity),
-        not is_map_key(tables, {name, arity}),
+        not MapSet.member?(lookups, {name, arity}),
         not MapSet.member?(async_mfas, mfa),
         into: MapSet.new(),
         do: mfa
