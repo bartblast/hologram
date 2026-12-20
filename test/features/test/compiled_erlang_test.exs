@@ -43,6 +43,26 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), ":identifier")
   end
 
+  feature "String.Tokenizer.tokenize/1 gives the server's results for Unicode names", %{
+    session: session
+  } do
+    expected = KernelUtils.inspect(CompiledErlangPage.tokenizer_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run tokenizer"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "inspect/1 quotes the same Unicode atoms as on the server", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.inspect_atoms_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run inspect atoms"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "compiled filename:join/2 joins a charlist and a binary", %{session: session} do
     expected = KernelUtils.inspect(CompiledErlangPage.filename_join_result())
 

@@ -1,14 +1,24 @@
 "use strict";
 
+// The numbers below this one are written as one letter.
+const LETTER_COUNT = 52;
+
 // Reads the values of character runs, which Hologram.Compiler.UnicodeRuns writes as a literal
-// {k, r, v}, with the numbers in r and v in base 36:
+// {k, r}:
 //   - k: the different value texts. A text is a word, or a comma-separated list of decimal
 //     integers, where "@n" stands for the code point plus n. An empty text is an empty list.
-//     A class can give its texts another meaning, which its own comment describes.
-//   - r: the runs, sorted and separated by spaces, each as "gap.length". The gap is the difference
-//     between the run's first code point and the last one of the previous run (0 for the first
-//     run). The length is left out, with its dot, when the run has one character.
-//   - v: for each run, the index of its text in k, separated by spaces.
+//     A class can give its texts another meaning, which its own comment describes, and turn them
+//     into other values before decode(). Then each() and find() give those values.
+//   - r: the sorted runs, as a number text with three parts, one after another, each with one number
+//     per run:
+//     - the gaps. A gap is the difference between the run's first code point and the last one of the
+//       previous run (0 for the first run).
+//     - the lengths minus 1.
+//     - the indexes of the runs' texts in k.
+//
+// A number text has no separators. A number below 52 is one letter, a-z and then A-Z. A bigger
+// number n is the text of div(n - 52, 10) followed by the digit rem(n - 52, 10). So a letter starts
+// a number, and each digit after it extends it: n = n * 10 + digit + 52.
 export default class UnicodeRuns {
   // Returns the integers of a list text at the given code point.
   static codePoints(text, codePoint) {
@@ -25,22 +35,19 @@ export default class UnicodeRuns {
 
   // Turns a literal into the runs find() and each() take.
   static decode(literal) {
-    const ranges = $.#split(literal.r);
-    const firsts = new Int32Array(ranges.length);
-    const lasts = new Int32Array(ranges.length);
+    const numbers = $.numbers(literal.r);
+    const count = numbers.length / 3;
+    const firsts = new Int32Array(count);
+    const lasts = new Int32Array(count);
+    const texts = [];
     let last = 0;
 
-    ranges.forEach((range, index) => {
-      const [gap, length = "1"] = range.split(".");
-
-      firsts[index] = last + parseInt(gap, 36);
-      last = firsts[index] + parseInt(length, 36) - 1;
-      lasts[index] = last;
-    });
-
-    const texts = $.#split(literal.v).map(
-      (index) => literal.k[parseInt(index, 36)],
-    );
+    for (let i = 0; i < count; i++) {
+      firsts[i] = last + numbers[i];
+      last = firsts[i] + numbers[count + i];
+      lasts[i] = last;
+      texts.push(literal.k[numbers[2 * count + i]]);
+    }
 
     return {firsts, lasts, texts};
   }
@@ -72,8 +79,19 @@ export default class UnicodeRuns {
     return undefined;
   }
 
-  static #split(text) {
-    return text === "" ? [] : text.split(" ");
+  // Returns the integers of a number text.
+  static numbers(text) {
+    const numbers = [];
+
+    for (const char of text) {
+      if (char <= "9") {
+        numbers.push(numbers.pop() * 10 + Number(char) + LETTER_COUNT);
+      } else {
+        numbers.push(parseInt(char, 36) - 10 + (char < "a" ? 26 : 0));
+      }
+    }
+
+    return numbers;
   }
 }
 
