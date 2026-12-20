@@ -278,7 +278,7 @@ export async function runCalls(module, calls) {
     Interpreter.missingModule(module);
 
   for (const [name, args, isAwaited] of calls) {
-    // So a message an earlier call left isn't in the mailbox.
+    // So a message or a timer an earlier call left doesn't reach this one.
     Scheduler.reset();
 
     console.log(
@@ -286,6 +286,9 @@ export async function runCalls(module, calls) {
         resultJson(await callResult(moduleProxy, name, args, isAwaited)),
     );
   }
+
+  // So a timer the last call left pending doesn't keep node running.
+  Scheduler.reset();
 }
 
 // A result can hold a value JSON can't serialize, like a BigInt in a malformed term, so such a

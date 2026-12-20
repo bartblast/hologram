@@ -451,6 +451,17 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     assert run_js(binary, [{:f, []}], tmp_dir) == [{:ok, {:js_term, :pid, "#PID<0.0.0>"}}]
   end
 
+  test "a timer the last call leaves pending doesn't keep node running", %{tmp_dir: tmp_dir} do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_pending_timer).
+      -export([f/0]).
+      f() -> erlang:send_after(60000, self(), msg), ok.
+      """)
+
+    assert run_js(binary, [{:f, []}], tmp_dir) == [{:ok, :ok}]
+  end
+
   test "other modules are loaded on both sides", %{tmp_dir: tmp_dir} do
     other_binary =
       compile_erlang("""
