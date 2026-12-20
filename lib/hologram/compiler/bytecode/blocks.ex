@@ -55,6 +55,35 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   @spec dynamic_tail_call_js(String.t()) :: String.t()
   def dynamic_tail_call_js(entry_js), do: enter_js(entry_js, "$.dropFrame();")
 
+  @doc """
+  Returns the JS that makes the process wait for a message, and then goes on at the given label of
+  the function in another block.
+
+  Raises `ArgumentError` when the wait is reached with different frame sizes.
+  """
+  @spec wait(Context.t(), pos_integer) :: {iodata, Context.t()}
+  def wait(context, loop_label) do
+    {label, label_context} = Context.resume_label(context)
+    {saved, saved_context} = saved(label_context, "the receive")
+    {jump_js, new_context} = Context.jump(saved_context, loop_label)
+
+    push_js = if saved == [], do: [], else: ["S.push(", Enum.intersperse(saved, ", "), "); "]
+
+    # The scheduler runs the block itself when a message arrives, so it isn't pushed, and no callee
+    # can raise into it.
+    js = [
+      push_js,
+      "return $.waitForMessage(",
+      Context.resume_block(context, label),
+      ");\ncase #{label}:",
+      restore_js(saved),
+      "\n",
+      jump_js
+    ]
+
+    {js, new_context}
+  end
+
   # The entry block is asked for first, since nothing may be pushed or dropped for a plain call.
   defp enter_js(entry_js, before_js) do
     IO.iodata_to_binary([
@@ -74,14 +103,7 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   defp split(context, callee) do
     {label, label_context} = Context.resume_label(context)
 
-    {registers, saved_context} =
-      Enum.map_reduce(
-        0..(frame_size!(context, callee) - 1)//1,
-        label_context,
-        &Context.register(&2, {:y, &1})
-      )
-
-    saved = if context.catches?, do: ["handler" | registers], else: registers
+    {saved, saved_context} = saved(label_context, callee)
     rethrow_js = if context.catches?, do: "\nif (thrown !== undefined) throw thrown;", else: []
 
     {_x0, new_context} = Context.register(saved_context, {:x, 0})
@@ -93,12 +115,25 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
       ");"
     ]
 
-    restored =
-      saved
-      |> Enum.reverse()
-      |> Enum.map(&"\n#{&1} = S.pop();")
+    {push_js, ["case #{label}:", restore_js(saved), rethrow_js], saved != [], new_context}
+  end
 
-    {push_js, ["case #{label}:", restored, rethrow_js], saved != [], new_context}
+  # The JS locals the function needs after it leaves the current block, in the order they're pushed.
+  defp saved(context, callee) do
+    {registers, new_context} =
+      Enum.map_reduce(
+        0..(frame_size!(context, callee) - 1)//1,
+        context,
+        &Context.register(&2, {:y, &1})
+      )
+
+    {if(context.catches?, do: ["handler" | registers], else: registers), new_context}
+  end
+
+  defp restore_js(saved) do
+    saved
+    |> Enum.reverse()
+    |> Enum.map(&"\n#{&1} = S.pop();")
   end
 
   # A call the frame size pass doesn't reach never runs.

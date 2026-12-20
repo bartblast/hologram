@@ -13,7 +13,6 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.UnicodeTables
-  alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
@@ -491,8 +490,8 @@ defmodule Hologram.Test.BytecodeRunner do
   the client fails too, so a test can't pass without running its calls.
 
   The calls run twice on the JS runtime: with plain functions, then with the functions of the
-  `:pausable` option compiled as pausable (default: `:all`). The second run is left out when the
-  bytecode compiler can't compile one of the modules that way yet, and with `pausable: nil`.
+  `:pausable` option compiled as pausable (default: `:all`). The second run is left out with
+  `pausable: nil`.
 
   Takes the options of `run_js/4`, and passes `:other_modules` and `:timeout` to `run_beam/3` too.
   Also:
@@ -512,10 +511,7 @@ defmodule Hologram.Test.BytecodeRunner do
 
     pausable = Keyword.get(opts, :pausable, :all)
 
-    pausables =
-      if pausable != nil and compiles_pausable?(binary, calls, opts, pausable),
-        do: [nil, pausable],
-        else: [nil]
+    pausables = if pausable == nil, do: [nil], else: [nil, pausable]
 
     binary
     |> run_passes(calls, tmp_dir, opts, pausables)
@@ -524,28 +520,6 @@ defmodule Hologram.Test.BytecodeRunner do
       label = if pausable == nil, do: "JS", else: "JS as pausable code"
       assert_same_results(calls, beam_results, js_results, label)
     end)
-  end
-
-  # Goes away when a receive can be compiled in a pausable function (#2302).
-  defp compiles_pausable?(binary, calls, opts, pausable) do
-    other_beam_files =
-      opts
-      |> Keyword.get(:other_modules, [])
-      |> Enum.map(&without_module_info(beam_file(&1)))
-
-    made_fun? = Enum.any?(calls, fn {_name, args} -> holds_made_fun?(args) end)
-
-    modules_js(
-      without_module_info(beam_file(binary)),
-      other_beam_files,
-      made_fun?,
-      opts,
-      pausable
-    )
-
-    true
-  rescue
-    UnsupportedError -> false
   end
 
   defp assert_same_results(calls, beam_results, js_results, label) do

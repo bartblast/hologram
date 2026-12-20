@@ -39,12 +39,16 @@ defmodule Hologram.Compiler.Bytecode do
   the block asks the scheduler for the target's entry block. With none, like for a plain function or
   a bad call, it makes the JS call of a plain function and goes on in the same block.
 
-  All the code of a function with a split call is in one JS function, `pN` for the function named
-  `fN`, which runs the same loop and switch as a plain function from the label it's given. The case
-  after a split call, its resume label, has a number above the labels of the bytecode, and pops the
-  y registers. After a fun call or an apply that saves any, a further case follows, where the
-  function goes on when the call didn't split. The block that enters `pN` at label L is named
-  `rN_L`. A function without a split call has no `pN`: its entry block holds its code.
+  A receive with no matching message pushes the y registers too, and returns
+  `$.waitForMessage(block)` with the block that goes back to the receive when a message arrives.
+
+  All the code of a function with a split call or a receive that waits is in one JS function, `pN`
+  for the function named `fN`, which runs the same loop and switch as a plain function from the
+  label it's given. The case after a split call or a wait, its resume label, has a number above the
+  labels of the bytecode, and pops the y registers. After a fun call or an apply that saves any, a
+  further case follows, where the function goes on when the call didn't split. The block that enters
+  `pN` at label L is named `rN_L`. A function without a split call or a wait has no `pN`: its entry
+  block holds its code.
 
   A function with a `try` or a `catch` also saves `handler`, the label of its innermost active
   handler, under the y registers, and its `rN_L` blocks are marked with `catches`, so the scheduler
@@ -460,8 +464,8 @@ defmodule Hologram.Compiler.Bytecode do
     ]
   end
 
-  # A function with a split call is entered at its first label and at each resume label, so its code
-  # is in a function of its own, which its blocks call.
+  # A function with a split call or a receive that waits is entered at its first label and at each
+  # resume label, so its code is in a function of its own, which its blocks call.
   defp pausable_function_js(context, "f" <> index = js_name, body_js, exported?) do
     resume_blocks_js =
       context.resume_labels
@@ -524,7 +528,7 @@ defmodule Hologram.Compiler.Bytecode do
     {[declarations_js(context), if(loop?, do: loop_js(context, body_js), else: body_js)], context}
   end
 
-  # Only split calls need the sizes, and only pausable mode has them.
+  # Only split calls and waits need the sizes, and only pausable mode has them.
   defp with_frame_sizes(body, %Context{mode: :pausable}),
     do: Enum.zip(body, FrameSizes.list(body))
 
@@ -557,14 +561,6 @@ defmodule Hologram.Compiler.Bytecode do
        do: {[], context}
 
   defp compile_instruction(instruction, context, table) do
-    # A receive has no pausable form yet (#2302).
-    if context.mode == :pausable and match?({:wait, _label}, instruction) do
-      raise UnsupportedError,
-        message:
-          "the bytecode compiler can't compile the wait instruction in a pausable function yet, " <>
-            "in #{Exception.format_mfa(context.module, context.function, context.arity)}"
-    end
-
     {js, context} = family!(instruction, context, table).encode(instruction, context)
 
     # An instruction with no JS, like allocate, leaves no blank line.

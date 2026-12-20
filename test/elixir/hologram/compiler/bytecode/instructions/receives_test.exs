@@ -5,11 +5,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions.Calls
+  alias Hologram.Compiler.Bytecode.Instructions.Exceptions
   alias Hologram.Compiler.Bytecode.Instructions.Moves
   alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
 
-  @families [Moves, Calls, Receives]
+  @families [Moves, Calls, Exceptions, Receives]
 
   @would_wait_crash "HologramInterpreterError: receive has no matching message and would have " <>
                       "to wait, which compiled code can't do yet"
@@ -36,6 +37,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     body
     |> beam_file(location)
     |> Bytecode.compile(@families)
+  end
+
+  defp compile_pausable(body) do
+    body
+    |> beam_file(nil)
+    |> Bytecode.compile(@families, pausable_mfas: MapSet.new([{:m, :f, 1}]))
   end
 
   defp assert_keys(binary, keys) do
@@ -114,6 +121,259 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       assert_raise UnsupportedError, ~r/can't compile the wait_timeout instruction yet/, fn ->
         compile([{:wait_timeout, {:f, 3}, {:integer, 1}}])
       end
+    end
+  end
+
+  describe "encoding in pausable mode" do
+    test "wait saves the y registers and goes back to the receive" do
+      js =
+        compile_pausable([
+          {:allocate, 2, 1},
+          {:move, {:x, 0}, {:y, 0}},
+          {:move, {:x, 0}, {:y, 1}},
+          {:label, 4},
+          {:loop_rec, {:f, 5}, {:x, 0}},
+          :remove_message,
+          {:deallocate, 2},
+          :return,
+          {:label, 5},
+          {:wait, {:f, 4}}
+        ])
+
+      assert js =~
+               normalize_newlines("""
+               const p0 = (label) => {
+               const S = $.state.stack;
+               let x0 = X[0], y0, y1;
+               body: for (;;) {
+               switch (label) {
+               case 2:
+               y0 = x0;
+               y1 = x0;
+               case 4:
+               x0 = Interpreter.receivePeek(); if (x0 === undefined) {label = 5; continue body;}
+               Interpreter.receiveRemove();
+               X[0] = x0; return S.pop();
+               case 5:
+               S.push(y0, y1); return $.waitForMessage(r0_6);
+               case 6:
+               y1 = S.pop();
+               y0 = S.pop();
+               {label = 4; continue body;}
+               case 3:
+               X[0] = x0; return S.pop();
+               }
+               }
+               };
+               const r0_6 = () => p0(6);
+               """)
+    end
+
+    test "wait without y registers pushes nothing" do
+      js = compile_pausable([{:allocate, 0, 0}, {:wait, {:f, 3}}])
+
+      assert js =~
+               "case 2:\nreturn $.waitForMessage(r0_4);\ncase 4:\n{label = 3; continue body;}\n"
+    end
+
+    test "wait in a function with a try saves the handler too" do
+      js =
+        compile_pausable([
+          {:allocate, 1, 0},
+          {:try, {:y, 0}, {:f, 4}},
+          {:label, 5},
+          {:wait, {:f, 5}},
+          {:label, 4},
+          {:try_case, {:y, 0}},
+          {:deallocate, 1}
+        ])
+
+      assert js =~
+               "S.push(handler, y0); return $.waitForMessage(r0_6);\ncase 6:\n" <>
+                 "y0 = S.pop();\nhandler = S.pop();\n{label = 5; continue body;}\n"
+    end
+
+    test "wait reached with different frame sizes raises" do
+      body = [
+        {:test, :is_atom, {:f, 4}, [{:x, 0}]},
+        {:allocate, 1, 1},
+        {:label, 4},
+        {:wait, {:f, 3}}
+      ]
+
+      assert_raise ArgumentError,
+                   "the receive in :m.f/1 is reached with different frame sizes",
+                   fn -> compile_pausable(body) end
+    end
+  end
+
+  describe "running pausable functions" do
+    @describetag :tmp_dir
+
+    # The plain run shows that the call's process has to wait, and the pausable one that it does.
+    defp assert_waits_like_beam(source, calls, tmp_dir) do
+      binary = compile_erlang(source)
+
+      assert run_js(binary, calls, tmp_dir) ==
+               Enum.map(calls, fn _call -> {:crash, @would_wait_crash} end)
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == run_beam(binary, calls)
+    end
+
+    test "a process waits and gets its message", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_pausable_wait).
+      -export([f/1]).
+      f(X) ->
+        Parent = self(),
+        Pid = spawn(fun() ->
+          Parent ! ready,
+          receive M -> Parent ! {got, M} end
+        end),
+        receive ready -> Pid ! X end,
+        receive {got, Y} -> [Y] end.
+      """
+
+      assert_waits_like_beam(source, [{:f, [1]}, {:f, [{:a, "b"}]}], tmp_dir)
+    end
+
+    # The sender waits for an echo after each message, so the receiver looks at them one by one.
+    test "a selective receive waits again after a message it skips", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_pausable_selective).
+      -export([f/1]).
+      f(N) ->
+        Parent = self(),
+        Echo = spawn(fun echo/0),
+        spawn(fun() -> send_all(Parent, Echo, N) end),
+        self() ! first,
+        X = receive {wanted, W} -> W end,
+        {X, rest([])}.
+      send_all(To, _, 0) -> To ! {wanted, done};
+      send_all(To, Echo, N) ->
+        To ! {skipped, N},
+        Echo ! {self(), N},
+        receive {echo, N} -> send_all(To, Echo, N - 1) end.
+      echo() -> receive {From, N} -> From ! {echo, N}, echo() end.
+      rest(Acc) -> receive M -> rest([M | Acc]) after 0 -> Acc end.
+      """
+
+      assert_waits_like_beam(source, [{:f, [0]}, {:f, [3]}], tmp_dir)
+    end
+
+    test "y registers and the try handler are kept across the wait", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_pausable_kept).
+      -export([own/2, callee/2, matched/2]).
+      own(A, B) ->
+        C = {A, B},
+        send_later(self(), A),
+        X = try receive {msg, R} -> error({R, B}) end catch K:E -> {K, E, A} end,
+        {X, A, B, C}.
+      callee(A, B) ->
+        C = {A, B},
+        send_later(self(), A),
+        X = try [wait(B)] catch K:E -> {K, E, A} end,
+        {X, A, B, C}.
+      matched(A, B) ->
+        send_later(self(), A),
+        X = try receive {msg, A} -> B end catch _:_ -> caught end,
+        {X, catch throw(A), B}.
+      wait(B) -> receive {msg, R} -> throw({R, B}) end.
+      send_later(To, A) -> spawn(fun() -> To ! {msg, A} end).
+      """
+
+      calls = for name <- [:own, :callee, :matched], do: {name, [1, [:b]]}
+      assert_waits_like_beam(source, calls, tmp_dir)
+    end
+
+    test "two processes answer each other", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_pausable_ping_pong).
+      -export([f/1, pong/1]).
+      f(N) ->
+        Pid = spawn(receives_test_pausable_ping_pong, pong, [0]),
+        ping(Pid, N, []).
+      ping(Pid, 0, Acc) ->
+        Pid ! {stop, self()},
+        receive {stopped, Count} -> {Count, Acc} end;
+      ping(Pid, N, Acc) ->
+        Pid ! {ping, self(), N},
+        receive {pong, N, X} -> ping(Pid, N - 1, [X | Acc]) end.
+      pong(Count) ->
+        receive
+          {ping, From, N} -> From ! {pong, N, N * 2}, pong(Count + 1);
+          {stop, From} -> From ! {stopped, Count}
+        end.
+      """
+
+      assert_waits_like_beam(source, [{:f, [0]}, {:f, [1_000]}], tmp_dir)
+    end
+
+    test "the call stack is right after a wait", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_pausable_frames).
+      -export([f/0]).
+      f() ->
+          Parent = self(),
+          spawn(fun() -> other(Parent) end),
+          X = wait(),
+          [X, frames()].
+      wait() ->
+          Frames =
+              receive
+                  go ->
+                      frames()
+              end,
+          [Frames].
+      other(Parent) ->
+          Parent ! go,
+          [frames()].
+      frames() ->
+          [bytecode_runner_js:frames()].
+      """
+
+      assert run_js(compile_erlang(source), [{:f, []}], tmp_dir,
+               setup_js: frames_js(:receives_test_pausable_frames),
+               pausable: :all
+             ) == [{:ok, [[[[frames: 19, wait: 12, f: 6]]], [[frames: 19, f: 7]]]}]
+    end
+
+    test "a receive that never gets its message leaves the process waiting", %{tmp_dir: tmp_dir} do
+      binary =
+        compile_erlang("""
+        -module(receives_test_pausable_stuck).
+        -export([f/0]).
+        f() -> self() ! a, receive b -> b end.
+        """)
+
+      assert run_js(binary, [{:f, []}], tmp_dir, pausable: :all) == [
+               {:crash, "Error: the call's process is waiting, with nothing left to run"}
+             ]
+    end
+
+    test "JS code can't call a function with a receive", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(receives_test_pausable_js_caller).
+      -export([f/0, g/0]).
+      f() -> [receives_test_js:call()].
+      g() -> receive M -> M end.
+      """
+
+      setup_js = """
+      Interpreter.defineErlangFunction("receives_test_js", "call", 0, () =>
+        Erlang_Receives_Test_Pausable_Js_Caller["g/0"](),
+      );
+      """
+
+      assert run_js(compile_erlang(source), [{:f, []}], tmp_dir,
+               setup_js: setup_js,
+               pausable: :all
+             ) == [
+               {:crash,
+                "HologramInterpreterError: JS code can't call " <>
+                  ":receives_test_pausable_js_caller.g/0, because it can't start pausable code yet"}
+             ]
     end
   end
 

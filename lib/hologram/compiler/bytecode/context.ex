@@ -22,8 +22,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # code of a function of the pausable set, and :plain otherwise. In pausable mode, frame_size is the
   # number of y registers the stack frame has at the current instruction (see
   # Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the function goes on
-  # at after its split calls, newest first. catches? says whether the function has a try or a catch
-  # anywhere, which its split calls have to know before the code reaches it. functions
+  # at after its split calls and waits, newest first. catches? says whether the function has a try
+  # or a catch anywhere, which its split calls and waits have to know before the code reaches it. functions
   # maps each compiled function to its JS name. constants maps each interned term to its JS name
   # and encoding, and constant_order lists the terms newest first. lambdas maps each lambda the
   # compiled functions make a fun of to its JS. location is the {file, line} of the last line

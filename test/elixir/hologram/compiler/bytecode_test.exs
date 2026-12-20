@@ -7,7 +7,6 @@ defmodule Hologram.Compiler.BytecodeTest do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
-  alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.NativeRecord
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
@@ -686,28 +685,6 @@ defmodule Hologram.Compiler.BytecodeTest do
                      |> compile(families(),
                        functions: MapSet.new(lookup_category: 1),
                        pausable_mfas: MapSet.new([{:unicode_util, :lookup_category, 1}])
-                     )
-                   end
-    end
-
-    test "raises for a wait, which has no pausable form yet, only in a pausable function" do
-      families = Enum.uniq([Receives | families()])
-
-      beam_file =
-        read_source("""
-        -module(pausable_test).
-        -export([f/1]).
-        f(A) -> receive A -> A end.
-        """)
-
-      assert compile(beam_file, families) =~ "defineErlangFunction"
-
-      assert_raise UnsupportedError,
-                   "the bytecode compiler can't compile the wait instruction in a pausable " <>
-                     "function yet, in :pausable_test.f/1",
-                   fn ->
-                     compile(beam_file, families,
-                       pausable_mfas: MapSet.new([{:pausable_test, :f, 1}])
                      )
                    end
     end

@@ -617,16 +617,6 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     test "leaves the second run out with pausable: nil", %{tmp_dir: tmp_dir} do
       assert_differing_runs(@differing_source, tmp_dir, pausable: nil)
     end
-
-    test "leaves the second run out for code that has no pausable form yet", %{tmp_dir: tmp_dir} do
-      source = """
-      -module(bytecode_runner_test_second_run).
-      -export([f/0]).
-      f() -> self() ! bytecode_runner_test_second_run_js:g(), receive X -> X end.
-      """
-
-      assert_differing_runs(source, tmp_dir)
-    end
   end
 
   test "instruction_keys/1 lists the instructions without module_info/0,1" do

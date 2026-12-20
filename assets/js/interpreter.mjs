@@ -2175,8 +2175,9 @@ export default class Interpreter {
   }
 
   // For compiled receive: called when no message matches and the process would have to wait for one
-  // (the wait instruction).
-  // TODO: in #2302, make the process wait here instead.
+  // (the wait instruction). A pausable function makes its process wait instead, so only plain code and
+  // waiting copies call it.
+  // TODO: in #2304, remove this with the waiting copies.
   static raiseReceiveWouldWait() {
     // The next receive has to start at the first message.
     Interpreter.receiveReset();
