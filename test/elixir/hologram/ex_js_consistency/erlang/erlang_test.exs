@@ -18,6 +18,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   @erts_info [error_info: %{module: :erl_erts_errors}]
 
+  # Gives the start_time or end_time of the BEAM's clock in milliseconds.
+  defp clock_limit(item) do
+    item
+    |> :erlang.system_info()
+    |> System.convert_time_unit(:native, :millisecond)
+  end
+
   defp closed_port, do: port("0.99999")
 
   # Gives a byte 1 for each level, the leaf's bytes, then a byte 2 for each level.
@@ -54,14 +61,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     Enum.reduce(1..depth, leaf, fn _index, term -> wrapper.(term) end)
   end
 
-  # A PID of another node
-  defp remote_pid do
-    :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 5::32, 0::32, 7::32>>)
+  # An external PID, in the external term format: there is no other way to make one without a second
+  # node.
+  defp remote_pid(node \\ :my_node@my_host, creation \\ 1) do
+    name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 88, 119, byte_size(name), name::binary, 1::32, 0::32, creation::32>>
+    )
   end
 
   # A port of another node
   defp remote_port do
     :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
+  end
+
+  defp timer_error_frame(function, args) do
+    apply(:erlang, function, args)
+  rescue
+    _error -> hd(wrap_term(__STACKTRACE__))
   end
 
   describe "*/2" do
@@ -5306,6 +5324,246 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "cancel_timer/1" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "returns the milliseconds left and stops the timer" do
+      ref_1 = :erlang.send_after(60_000, self(), @message)
+
+      assert :erlang.cancel_timer(ref_1) in 1..60_000
+      assert :erlang.read_timer(ref_1) == false
+
+      ref_2 = :erlang.send_after(50, self(), @message)
+      :erlang.cancel_timer(ref_2)
+
+      refute_receive @message, 100
+    end
+
+    test "stops a timer set by start_timer" do
+      ref = :erlang.start_timer(60_000, self(), @message)
+
+      assert :erlang.cancel_timer(ref) in 1..60_000
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "leaves the other timers running" do
+      ref_1 = :erlang.send_after(60_000, self(), @message)
+      ref_2 = :erlang.send_after(60_000, self(), @message)
+
+      :erlang.cancel_timer(ref_1)
+
+      assert :erlang.read_timer(ref_2) in 1..60_000
+    end
+
+    test "stops a timer set by another process" do
+      parent = self()
+
+      spawn_link(fn -> send(parent, {:ref, :erlang.send_after(60_000, parent, @message)}) end)
+      assert_receive {:ref, ref}, 5_000
+
+      assert :erlang.cancel_timer(ref) in 1..60_000
+    end
+
+    test "returns 0 if the time has passed but the message isn't sent yet" do
+      ref = :erlang.send_after(0, self(), @message)
+
+      # The message can be sent right after the first call, and then the result is false.
+      case :erlang.cancel_timer(ref) do
+        0 -> refute_receive @message, 20
+        false -> assert_receive @message, 5_000
+      end
+    end
+
+    test "returns false if the timer has fired" do
+      ref = :erlang.send_after(0, self(), @message)
+      assert_receive @message, 5_000
+
+      assert :erlang.cancel_timer(ref) == false
+    end
+
+    test "returns false if the timer is already cancelled" do
+      ref = :erlang.send_after(60_000, self(), @message)
+      :erlang.cancel_timer(ref)
+
+      assert :erlang.cancel_timer(ref) == false
+    end
+
+    test "returns false if the timer's process has ended" do
+      {pid, monitor} = spawn_monitor(fn -> receive do: (:stop -> :ok) end)
+      ref = :erlang.send_after(60_000, pid, @message)
+
+      send(pid, :stop)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}, 5_000
+
+      assert :erlang.cancel_timer(ref) == false
+    end
+
+    test "returns false if the reference was never a timer" do
+      assert :erlang.cancel_timer(make_ref()) == false
+    end
+
+    test "returns false if the reference is of another node" do
+      # In the external term format: there is no other way to make one without a second node.
+      ref =
+        :erlang.binary_to_term(
+          <<131, 90, 3::16, 119, 15, "my_node@my_host", 1::32, 3::32, 2::32, 1::32>>
+        )
+
+      assert :erlang.cancel_timer(ref) == false
+    end
+
+    test "raises ArgumentError if the argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :cancel_timer, [:a]}
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      assert timer_error_frame(:cancel_timer, [:a]) ==
+               {:erlang, :cancel_timer, [:a], @erts_info}
+    end
+  end
+
+  describe "cancel_timer/2" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    setup do
+      [ref: :erlang.send_after(60_000, self(), @message)]
+    end
+
+    test "returns the milliseconds left and stops the timer if there are no options", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, []) in 1..60_000
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "returns false if there are no options and no active timer" do
+      assert :erlang.cancel_timer(make_ref(), []) == false
+    end
+
+    test "returns the milliseconds left with {async, false} and {info, true}", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, async: false, info: true) in 1..60_000
+    end
+
+    test "returns ok with {info, false}, and stops the timer", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, info: false) == :ok
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "returns ok with {info, false} if there is no active timer" do
+      assert :erlang.cancel_timer(make_ref(), info: false) == :ok
+    end
+
+    test "returns ok and sends the milliseconds left with {async, true}", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, async: true) == :ok
+
+      assert_receive {:cancel_timer, ^ref, time_left}, 5_000
+      assert time_left in 1..60_000
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "returns ok and sends false with {async, true} if there is no active timer" do
+      ref = make_ref()
+
+      assert :erlang.cancel_timer(ref, async: true) == :ok
+      assert_receive {:cancel_timer, ^ref, false}, 5_000
+    end
+
+    test "sends the {async, true} reply to the caller, not to the timer's process", %{ref: ref} do
+      parent = self()
+
+      spawn_link(fn ->
+        :erlang.cancel_timer(ref, async: true)
+
+        receive do
+          message -> send(parent, {:received, message})
+        end
+      end)
+
+      assert_receive {:received, {:cancel_timer, ^ref, time_left}}, 5_000
+      assert time_left in 1..60_000
+      refute_received {:cancel_timer, _ref, _result}
+    end
+
+    test "sends no reply with both {async, true} and {info, false}", %{ref: ref} do
+      assert :erlang.cancel_timer(ref, async: true, info: false) == :ok
+      refute_receive {:cancel_timer, _ref, _result}, 20
+    end
+
+    test "uses the last one if an option is repeated" do
+      for options <- [[async: true, async: false], [info: false, info: true]] do
+        ref = :erlang.send_after(60_000, self(), @message)
+        assert :erlang.cancel_timer(ref, options) in 1..60_000
+      end
+
+      for options <- [[async: false, async: true], [info: true, info: false]] do
+        ref = :erlang.send_after(60_000, self(), @message)
+        assert :erlang.cancel_timer(ref, options) == :ok
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :cancel_timer, [:a, []]}
+    end
+
+    test "raises ArgumentError if the options are not a list", %{ref: ref} do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :cancel_timer, [ref, :a]}
+
+      assert :erlang.read_timer(ref) in 1..60_000
+    end
+
+    test "raises ArgumentError if the options are not a proper list", %{ref: ref} do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :cancel_timer, [ref, [{:async, true} | :x]]}
+    end
+
+    test "raises ArgumentError if an option is invalid", %{ref: ref} do
+      for option <- [
+            :async,
+            {:async},
+            {:async, 1},
+            {:info, nil},
+            {:async, true, true},
+            {:abs, true},
+            {"async", true}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :cancel_timer, [ref, [{:async, true}, option]]}
+      end
+
+      assert :erlang.read_timer(ref) in 1..60_000
+      refute_received {:cancel_timer, _ref, _result}
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg = build_multi_argument_error_msg([{1, "not a reference"}, {2, "not a list"}])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :cancel_timer, [:a, :b]}
+    end
+
+    test "raises ArgumentError that doesn't report an invalid option next to an invalid reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :cancel_timer, [:a, [:b]]}
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      assert timer_error_frame(:cancel_timer, [:a, [:b]]) ==
+               {:erlang, :cancel_timer, [:a, [:b]], @erts_info}
+    end
+  end
+
   describe "ceil/1" do
     test "rounds positive float with fractional part up" do
       assert :erlang.ceil(1.23) == 2
@@ -6043,6 +6301,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert result == %ArgumentError{message: expected_message}
+    end
+
+    test "keeps the reason and the args when args is an improper list and error_info is given" do
+      caller = fn -> :erlang.error(:my_reason, wrap_term([1 | 2]), error_info: %{}) end
+
+      {reason, top_frame} =
+        try do
+          caller.()
+        catch
+          :error, reason -> {reason, hd(wrap_term(__STACKTRACE__))}
+        end
+
+      assert reason == :my_reason
+
+      assert {_module, _function, [1 | 2], [file: _file, line: _line, error_info: %{}]} =
+               top_frame
     end
   end
 
@@ -11886,6 +12160,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert result == stacktrace
     end
 
+    test "keeps the reason and the stacktrace when the top entry has an improper list of args" do
+      stacktrace = [{:my_mod, :my_fun, wrap_term([1 | 2]), []}, {:my_mod, :my_caller, 3, []}]
+
+      result =
+        try do
+          :erlang.raise(:error, :undef, stacktrace)
+        catch
+          :error, reason -> {reason, __STACKTRACE__}
+        end
+
+      assert result == {:undef, stacktrace}
+    end
+
     test "preserves a fun stacktrace entry" do
       fun = fn -> :ok end
       stacktrace = [{fun, 0, []}]
@@ -11979,6 +12266,102 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       result = apply(:erlang, :raise, wrap_term([:error, :my_reason, stacktrace]))
 
       assert result == :badarg
+    end
+  end
+
+  describe "read_timer/1" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler"
+
+    test "returns the milliseconds left and keeps the timer running" do
+      ref = :erlang.send_after(100, self(), @message)
+
+      assert :erlang.read_timer(ref) in 0..100
+      assert_receive @message, 5_000
+    end
+
+    test "returns false if the timer has fired" do
+      ref = :erlang.send_after(0, self(), @message)
+      assert_receive @message, 5_000
+
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "returns false if the reference was never a timer" do
+      assert :erlang.read_timer(make_ref()) == false
+    end
+
+    test "raises ArgumentError if the argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :read_timer, [:a]}
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      assert timer_error_frame(:read_timer, [:a]) == {:erlang, :read_timer, [:a], @erts_info}
+    end
+  end
+
+  describe "read_timer/2" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler"
+
+    setup do
+      [ref: :erlang.send_after(60_000, self(), @message)]
+    end
+
+    test "returns the milliseconds left and keeps the timer running", %{ref: ref} do
+      for options <- [[], [async: false]] do
+        assert :erlang.read_timer(ref, options) in 1..60_000
+      end
+
+      assert :erlang.read_timer(ref) in 1..60_000
+    end
+
+    test "returns ok and sends the milliseconds left with {async, true}", %{ref: ref} do
+      assert :erlang.read_timer(ref, async: true) == :ok
+
+      assert_receive {:read_timer, ^ref, time_left}, 5_000
+      assert time_left in 1..60_000
+      assert :erlang.read_timer(ref) in 1..60_000
+    end
+
+    test "returns ok and sends false with {async, true} if there is no active timer" do
+      ref = make_ref()
+
+      assert :erlang.read_timer(ref, async: true) == :ok
+      assert_receive {:read_timer, ^ref, false}, 5_000
+    end
+
+    test "raises ArgumentError if the first argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :read_timer, [:a, []]}
+    end
+
+    test "raises ArgumentError if the options are not a list", %{ref: ref} do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :read_timer, [ref, :a]}
+    end
+
+    test "raises ArgumentError if the options include {info, _}", %{ref: ref} do
+      for value <- [true, false] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :read_timer, [ref, [async: true, info: value]]}
+      end
+
+      refute_received {:read_timer, _ref, _result}
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      assert timer_error_frame(:read_timer, [:a, [:b]]) ==
+               {:erlang, :read_timer, [:a, [:b]], @erts_info}
     end
   end
 
@@ -12316,6 +12699,303 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :send, [1, :a], @erts_info}
+    end
+  end
+
+  describe "send_after/3" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    test "sends the message itself at the given time, not before" do
+      start_time = System.monotonic_time()
+      ref = :erlang.send_after(100, self(), @message)
+
+      assert is_reference(ref)
+      assert :erlang.read_timer(ref) in 0..100
+
+      assert_receive @message, 5_000
+
+      assert System.monotonic_time() - start_time >=
+               System.convert_time_unit(100, :millisecond, :native)
+
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "sends to another process" do
+      parent = self()
+
+      pid =
+        spawn_link(fn ->
+          receive do
+            message -> send(parent, {:received, message})
+          end
+        end)
+
+      :erlang.send_after(10, pid, @message)
+
+      assert_receive {:received, @message}, 5_000
+      refute_received @message
+    end
+
+    test "doesn't send the message before it returns if the time is 0" do
+      # The message can arrive right after the call, so the test can't check that it isn't there yet.
+      :erlang.send_after(0, self(), @message)
+
+      assert_receive @message, 5_000
+    end
+
+    test "gives each timer its own reference" do
+      ref_1 = :erlang.send_after(10, self(), @message)
+      ref_2 = :erlang.send_after(10, self(), @message)
+
+      assert ref_1 != ref_2
+    end
+
+    test "returns a reference but sets no timer if the process has ended" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      ref = :erlang.send_after(60_000, pid, @message)
+
+      assert is_reference(ref)
+      assert :erlang.read_timer(ref) == false
+    end
+
+    test "sets a timer for an unregistered name, and drops the message" do
+      ref = :erlang.send_after(60_000, :my_unregistered_name, @message)
+      assert :erlang.cancel_timer(ref) in 1..60_000
+
+      :erlang.send_after(0, :my_unregistered_name, @message)
+      refute_receive @message, 20
+    end
+
+    test "accepts a time that ends by the end of the clock" do
+      # The margin is for the time that passes until the call.
+      time = clock_limit(:end_time) - :erlang.monotonic_time(:millisecond) - 60_000
+      ref = :erlang.send_after(time, self(), @message)
+
+      assert :erlang.cancel_timer(ref) in (time - 60_000)..time
+    end
+
+    test "raises ArgumentError if the time ends after the end of the clock" do
+      time = clock_limit(:end_time) - :erlang.monotonic_time(:millisecond) + 10
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "exceeds the maximum supported time value"),
+                   {:erlang, :send_after, [time, self(), @message]}
+    end
+
+    test "raises ArgumentError if the time is larger than 64 bits" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "exceeds the maximum supported time value"),
+                   {:erlang, :send_after, [2 ** 80, self(), @message]}
+    end
+
+    test "raises ArgumentError if the time is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :send_after, [-1, self(), @message]}
+    end
+
+    test "raises ArgumentError if the time is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :send_after, [1.0, self(), @message]}
+    end
+
+    test "raises ArgumentError if the destination is a PID of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a local pid"),
+                   {:erlang, :send_after, [1, remote_pid(), @message]}
+    end
+
+    # The BEAM blames no argument here, since the node is the local one.
+    test "raises ArgumentError if the destination is a PID of another creation of the local node" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert_error ArgumentError, "argument error", {:erlang, :send_after, [1, pid, @message]}
+    end
+
+    test "raises ArgumentError if the destination is a {name, node} tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a pid or an atom"),
+                   {:erlang, :send_after, [1, {:a, node()}, @message]}
+    end
+
+    test "raises ArgumentError if the destination is a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a pid or an atom"),
+                   {:erlang, :send_after, [1, make_ref(), @message]}
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg =
+        build_multi_argument_error_msg([{1, "not an integer"}, {2, "not a pid or an atom"}])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :send_after, [:a, 5, @message]}
+    end
+
+    test "error frame carries args and error_info with the cause for an invalid time" do
+      # The destination is invalid too, but the time is checked first.
+      assert timer_error_frame(:send_after, [-1, 5, :a]) ==
+               {:erlang, :send_after, [-1, 5, :a],
+                [error_info: %{cause: :time, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info without a cause for an invalid destination" do
+      assert timer_error_frame(:send_after, [1, 5, :a]) ==
+               {:erlang, :send_after, [1, 5, :a], @erts_info}
+    end
+  end
+
+  describe "send_after/4" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    # Sets a timer with the given time and options, and returns the milliseconds it has left.
+    defp send_after_time_left(time, options) do
+      time
+      |> :erlang.send_after(self(), @message, options)
+      |> :erlang.cancel_timer()
+    end
+
+    test "takes a relative time if there are no options" do
+      assert send_after_time_left(60_000, []) in 1..60_000
+    end
+
+    test "takes a relative time with {abs, false}" do
+      assert send_after_time_left(60_000, abs: false) in 1..60_000
+    end
+
+    test "takes an Erlang monotonic time with {abs, true}" do
+      time = :erlang.monotonic_time(:millisecond) + 60_000
+
+      assert send_after_time_left(time, abs: true) in 1..60_000
+    end
+
+    test "uses the last one if an option is repeated" do
+      time = :erlang.monotonic_time(:millisecond) + 60_000
+
+      assert send_after_time_left(60_000, abs: true, abs: false) in 1..60_000
+      assert send_after_time_left(time, abs: false, abs: true) in 1..60_000
+    end
+
+    test "sends the message itself at an absolute time" do
+      time = :erlang.monotonic_time(:millisecond) + 100
+      :erlang.send_after(time, self(), @message, abs: true)
+
+      assert_receive @message, 5_000
+      assert :erlang.monotonic_time(:millisecond) >= time
+    end
+
+    test "sends the message at once, but after it returns, if an absolute time has passed" do
+      # The message can arrive right after the call, so the test can't check that it isn't there yet.
+      time = :erlang.monotonic_time(:millisecond) - 100
+      :erlang.send_after(time, self(), @message, abs: true)
+
+      assert_receive @message, 5_000
+    end
+
+    test "accepts an absolute time at the start and at the end of the clock" do
+      start_time = clock_limit(:start_time)
+      end_time = clock_limit(:end_time)
+
+      assert is_reference(:erlang.send_after(start_time, self(), @message, abs: true))
+      assert is_integer(send_after_time_left(end_time, abs: true))
+    end
+
+    test "raises ArgumentError if an absolute time is before the start of the clock" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :send_after,
+                    [clock_limit(:start_time) - 1, self(), @message, [abs: true]]}
+    end
+
+    test "raises ArgumentError if an absolute time is after the end of the clock" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "exceeds the maximum supported time value"),
+                   {:erlang, :send_after,
+                    [clock_limit(:end_time) + 1, self(), @message, [abs: true]]}
+    end
+
+    test "raises ArgumentError if a relative time is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :send_after, [-1, self(), @message, [abs: false]]}
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a pid or an atom"),
+                   {:erlang, :send_after, [1, 5, @message, []]}
+    end
+
+    # The BEAM reports the options, the 4th argument, as the 3rd one.
+    test "raises ArgumentError if the options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :send_after, [1, self(), @message, :a]}
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :send_after, [1, self(), @message, [{:abs, true} | :x]]}
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      for option <- [
+            :abs,
+            {:abs},
+            {:abs, 1},
+            {:abs, nil},
+            {:abs, true, true},
+            {:a, true},
+            {"abs", true}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "invalid option in list"),
+                     {:erlang, :send_after, [1, self(), @message, [{:abs, true}, option]]}
+      end
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg =
+        build_multi_argument_error_msg([
+          {1, "not an integer"},
+          {2, "not a pid or an atom"},
+          {3, "invalid option in list"}
+        ])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :send_after, [:a, 5, @message, [:b]]}
+    end
+
+    test "raises ArgumentError that doesn't report a time past the end of the clock next to invalid options" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :send_after, [2 ** 80, self(), @message, [:a]]}
+    end
+
+    test "error frame carries args and error_info with the cause for invalid options" do
+      # The time and the destination are invalid too, but the options are checked first.
+      assert timer_error_frame(:send_after, [-1, 5, :a, [:b]]) ==
+               {:erlang, :send_after, [-1, 5, :a, [:b]],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info with the cause for an invalid time" do
+      assert timer_error_frame(:send_after, [-1, 5, :a, []]) ==
+               {:erlang, :send_after, [-1, 5, :a, []],
+                [error_info: %{cause: :time, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info without a cause for an invalid destination" do
+      assert timer_error_frame(:send_after, [1, 5, :a, []]) ==
+               {:erlang, :send_after, [1, 5, :a, []], @erts_info}
     end
   end
 
@@ -12681,6 +13361,99 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :split_binary, [:a, 1], @erts_info}
+    end
+  end
+
+  describe "start_timer/3" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends a {timeout, ref, message} tuple at the given time, not before" do
+      start_time = System.monotonic_time()
+      ref = :erlang.start_timer(100, self(), @message)
+
+      assert is_reference(ref)
+      assert :erlang.read_timer(ref) in 0..100
+
+      assert_receive {:timeout, ^ref, @message}, 5_000
+
+      assert System.monotonic_time() - start_time >=
+               System.convert_time_unit(100, :millisecond, :native)
+    end
+
+    test "raises ArgumentError if the time is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :start_timer, [-1, self(), @message]}
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a pid or an atom"),
+                   {:erlang, :start_timer, [1, 5, @message]}
+    end
+
+    test "error frame carries args and error_info with the cause for an invalid time" do
+      assert timer_error_frame(:start_timer, [-1, 5, :a]) ==
+               {:erlang, :start_timer, [-1, 5, :a],
+                [error_info: %{cause: :time, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info without a cause for an invalid destination" do
+      assert timer_error_frame(:start_timer, [1, 5, :a]) ==
+               {:erlang, :start_timer, [1, 5, :a], @erts_info}
+    end
+  end
+
+  describe "start_timer/4" do
+    @message {:my_message, 1}
+
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends a {timeout, ref, message} tuple after a relative time if there are no options" do
+      ref = :erlang.start_timer(100, self(), @message, [])
+
+      assert :erlang.read_timer(ref) in 0..100
+      assert_receive {:timeout, ^ref, @message}, 5_000
+    end
+
+    test "sends a {timeout, ref, message} tuple at an absolute time with {abs, true}" do
+      time = :erlang.monotonic_time(:millisecond) + 100
+      ref = :erlang.start_timer(time, self(), @message, abs: true)
+
+      assert :erlang.read_timer(ref) in 0..100
+      assert_receive {:timeout, ^ref, @message}, 5_000
+      assert :erlang.monotonic_time(:millisecond) >= time
+    end
+
+    test "raises ArgumentError if the time is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :start_timer, [-1, self(), @message, []]}
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a pid or an atom"),
+                   {:erlang, :start_timer, [1, 5, @message, []]}
+    end
+
+    # The BEAM reports the options, the 4th argument, as the 3rd one.
+    test "raises ArgumentError if the options are invalid" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :start_timer, [1, self(), @message, [:a]]}
+    end
+
+    test "error frame carries args and error_info with the cause for invalid options" do
+      args = [1, self(), :a, [:b]]
+
+      assert timer_error_frame(:start_timer, args) ==
+               {:erlang, :start_timer, args,
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
     end
   end
 

@@ -112,7 +112,7 @@ export class MissingFunction extends Error {
 // apply/3 reaches it too, but function_exported/3 reports it as absent, as on a client without the
 // function. A [module, function, arity] import the BEAM lacks too raises undef, as on the BEAM. The
 // runtime does that by itself, except on a plain module object, so only those get a function
-// raising it, which stays unexported.
+// raising it, which stays unexported. Checked by reading the function, which a proxy always gives.
 export function installMissingImportStubs(stubbedImports, absentImports) {
   // Function/arity keys by module, since a module or function name can hold a colon.
   const stubbedKeys = new Map();
@@ -144,7 +144,7 @@ export function installMissingImportStubs(stubbedImports, absentImports) {
     const key = `${functionName}/${arity}`;
     const moduleGlobal = globalThis[Interpreter.moduleJsName(module)];
 
-    if (moduleGlobal !== undefined && !(key in moduleGlobal)) {
+    if (moduleGlobal !== undefined && moduleGlobal[key] === undefined) {
       moduleGlobal[key] = (...args) =>
         Interpreter.raiseUndefinedFunctionError(
           Type.atom(module),
@@ -184,7 +184,16 @@ function hideStubsFromFunctionExported(stubbedKeys) {
 // awaited. Any other function's result isn't, so a promise it returns crashes the call.
 export async function callResult(moduleProxy, name, args, isAwaited) {
   try {
-    const result = moduleProxy[`${name}/${args.length}`](...args);
+    const key = `${name}/${args.length}`;
+
+    // Asked first, since the proxy gives a stub with an entry for a function it doesn't have.
+    const entry = key in moduleProxy ? moduleProxy[key].entry : undefined;
+
+    if (entry !== undefined) {
+      return {ok: encodeTerm(await processResult(entry, args))};
+    }
+
+    const result = moduleProxy[key](...args);
 
     // Nothing awaits a promise the call wasn't expected to return, so its rejection would end the
     // node process. Encoding it crashes the call instead.
@@ -196,6 +205,36 @@ export async function callResult(moduleProxy, name, args, isAwaited) {
   } catch (error) {
     return thrownResult(error);
   }
+}
+
+// JS can't call a pausable function, so it runs as a process, started at its entry block. Returns
+// the process's result or throws its error. While a timer is pending, like the one of a receive with
+// a timeout, the process can still be woken, so it's waited for.
+async function processResult(entry, args) {
+  const process = Scheduler.spawn(entry, args);
+  Scheduler.run();
+
+  while (process.status === "waiting" && hasPendingTimeout()) {
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+
+  switch (process.status) {
+    case "done":
+      return process.result;
+
+    case "failed":
+      throw process.error;
+
+    default:
+      throw new Error(
+        `the call's process is ${process.status}, with nothing left to run`,
+      );
+  }
+}
+
+// Whether a JS timeout is set, as node sees it. The scheduler doesn't say which timers it has.
+function hasPendingTimeout() {
+  return globalThis.process.getActiveResourcesInfo().includes("Timeout");
 }
 
 // Checking a thrown value's class can itself throw, like for a revoked proxy, so such a value
@@ -278,7 +317,7 @@ export async function runCalls(module, calls) {
     Interpreter.missingModule(module);
 
   for (const [name, args, isAwaited] of calls) {
-    // So a message an earlier call left isn't in the mailbox.
+    // So a message or a timer an earlier call left doesn't reach this one.
     Scheduler.reset();
 
     console.log(
@@ -286,6 +325,9 @@ export async function runCalls(module, calls) {
         resultJson(await callResult(moduleProxy, name, args, isAwaited)),
     );
   }
+
+  // So a timer the last call left pending doesn't keep node running.
+  Scheduler.reset();
 }
 
 // A result can hold a value JSON can't serialize, like a BigInt in a malformed term, so such a

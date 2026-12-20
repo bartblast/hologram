@@ -11,10 +11,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # the next receive starts there. Only match and guard code runs between loop_rec and
   # remove_message, so nothing is awaited there in waiting mode.
   #
-  # wait_timeout isn't claimed, so a function with an after other than 0 or infinity can't be
-  # compiled yet (#2306).
+  # In pausable mode wait ends the block, and the process waits until it gets a message. The cursor
+  # stays where it is, so the function goes on at loop_rec with the new message. The x registers
+  # aren't kept, as on the BEAM. wait_timeout does the same, and when the timeout passes first, the
+  # function goes on at the code after it, which starts with the timeout instruction. In the other
+  # modes both raise when the process would have to wait.
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
 
   @doc """
@@ -32,7 +36,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
       :remove_message,
       :send,
       :timeout,
-      :wait
+      :wait,
+      :wait_timeout
     ]
   end
 
@@ -82,7 +87,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
 
   def encode(:timeout, context), do: {"Interpreter.receiveReset();", context}
 
+  def encode({:wait, {:f, label}}, %Context{mode: :pausable} = context),
+    do: Blocks.wait(context, label)
+
   # It always throws, so the jump back to the loop isn't written.
   def encode({:wait, {:f, _label}}, context),
     do: {"Interpreter.raiseReceiveWouldWait();", context}
+
+  # A bad timeout raises an error, so the location is written first.
+  def encode({:wait_timeout, {:f, label}, src}, %Context{mode: :pausable} = context) do
+    {js, new_context} = Blocks.wait_timeout(context, label, src)
+    {[Context.location_js(context), js], new_context}
+  end
+
+  # It returns only when the timeout is 0, and then the timeout instruction after it runs. Otherwise
+  # it throws, so the jump back to the loop isn't written.
+  def encode({:wait_timeout, {:f, _label}, src}, context) do
+    {timeout, new_context} = Context.operand(context, src)
+
+    {[Context.location_js(context), "Interpreter.receiveWaitTimeout(#{timeout});"], new_context}
+  end
 end

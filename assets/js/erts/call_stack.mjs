@@ -5,7 +5,8 @@ import Type from "../type.mjs";
 // Shadow call stack of Elixir-level frames. Native JS stacks cannot yield Elixir-shaped frames -
 // function names are minified, line numbers point into generated code, and frames are truncated
 // across awaits - so the interpreter maintains its own stack, pushing a frame when it dispatches a
-// function and popping it in a finally block so raises unwind the stack correctly.
+// function and popping it in a finally block so raises unwind the stack correctly. A function that
+// runs as scheduler blocks has its frame pushed and popped by the scheduler instead.
 //
 // Frames are cheap plain objects
 // {module, moduleIsAtom, function, arityOrArgs, file, line, errorInfo, hidden}, converted to boxed

@@ -275,6 +275,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
     {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
+    {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
     {{:erlang, :error, 2}, {:erlang, :error, 3}},
@@ -319,8 +321,14 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :port_control, 3}, {:erts_internal, :port_control, 3}},
     {{:erlang, :port_info, 1}, {:erts_internal, :port_info, 1}},
     {{:erlang, :port_info, 2}, {:erts_internal, :port_info, 2}},
+    {{:erlang, :read_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :read_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :send_after, 3}, {:erlang, :_start_timer, 5}},
+    {{:erlang, :send_after, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :set_cookie, 2}, {:erlang, :error, 1}},
     {{:erlang, :split_binary, 2}, {:erlang, :byte_size, 1}},
+    {{:erlang, :start_timer, 3}, {:erlang, :_start_timer, 5}},
+    {{:erlang, :start_timer, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
     {{:erlang, :system_time, 1}, {:os, :system_time, 1}},
     {{:erlang, :term_to_binary, 1}, {:erlang, :_encode_external_term, 2}},
@@ -1308,9 +1316,9 @@ defmodule Hologram.Compiler.CallGraph do
   Must be called on the graph the copy MFAs were listed on (see `list_async_copy_mfas/2`). The
   walk runs inside the call graph's agent, and only the small graph it returns is copied out.
   """
-  @spec build_waiting_graph(t, %{copy_mfas: MapSet.t(mfa), mfas: MapSet.t(mfa)}) :: Digraph.t()
-  def build_waiting_graph(call_graph, async_sets) do
-    waiting_mfas = MapSet.union(async_sets.mfas, async_sets.copy_mfas)
+  @spec build_waiting_graph(t, Hologram.Compiler.mfa_sets()) :: Digraph.t()
+  def build_waiting_graph(call_graph, mfa_sets) do
+    waiting_mfas = MapSet.union(mfa_sets.async_mfas, mfa_sets.copy_mfas)
 
     read_graph(call_graph.pid, fn graph ->
       present_mfas = Enum.filter(waiting_mfas, &Digraph.has_vertex?(graph, &1))

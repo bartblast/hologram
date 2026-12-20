@@ -122,6 +122,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @encode_function_mfa {Hologram.Compiler.Encoder, :encode_elixir_function_versions, 6}
 
   # The tests write its BEAM file to a dir of their own, which is on the code path only while they run.
+  @called_erlang_module :compile_task_test_called_erlang_module
   @erlang_module :compile_task_test_erlang_module
 
   @num_pages Enum.count(Reflection.list_pages())
@@ -664,8 +665,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
     Compiler.build_reach!(call_graph, cache_state().ir_plt, diff)
   end
 
-  defp erlang_beam_path do
-    Path.join([@test_dir, "erlang_ebin", "#{@erlang_module}.beam"])
+  defp erlang_beam_path(module \\ @erlang_module) do
+    Path.join([@test_dir, "erlang_ebin", "#{module}.beam"])
   end
 
   # What @erlang_module's run/1 calls in the kept call graph.
@@ -682,16 +683,26 @@ defmodule Mix.Tasks.Compile.HologramTest do
     PLT.put(erlang_info_plt, module, %{info | digest: "edited"})
   end
 
-  # Writes the BEAM file of @erlang_module with the given definition of run/1.
-  defp write_erlang_beam(run_function) do
+  # Whether the given module's run/1 is a pausable function in Module1's bundle.
+  defp pausable?(module) do
+    js = page_bundle_js(Module1)
+    assert js =~ ~r/"#{module}",\s*"run",\s*1,/
+
+    js =~ ~r/definePausableFunction\(\s*"#{module}",\s*"run",\s*1,/
+  end
+
+  # Writes the BEAM file of the given module with the given definition of run/1.
+  defp write_erlang_beam(module \\ @erlang_module, run_function) do
     binary =
       compile_erlang("""
-      -module(#{@erlang_module}).
+      -module(#{module}).
       -export([run/1]).
       #{run_function}
       """)
 
-    File.write!(erlang_beam_path(), binary)
+    module
+    |> erlang_beam_path()
+    |> File.write!(binary)
   end
 
   # Writes the BEAM file of @erlang_module as an Elixir module whose run/1 builds a struct of the
@@ -8077,6 +8088,50 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
         assert Enum.sort(defining_pages) == Enum.sort(reaching_pages)
       end
+    end
+
+    test "compiles a function with a loop as pausable when pausable execution is on only", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      call_missing_erlang_module({Module1, :template, 0})
+      write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
+
+      run(opts)
+      refute pausable?(@erlang_module)
+
+      Application.put_env(:hologram, :pausable_execution, true)
+      run(opts)
+      assert pausable?(@erlang_module)
+
+      Application.put_env(:hologram, :pausable_execution, false)
+      run(opts)
+      refute pausable?(@erlang_module)
+    end
+
+    test "compiles a function again when an edit of the one it calls makes it pausable or plain",
+         %{
+           opts: opts
+         } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      run(opts)
+      call_missing_erlang_module({Module1, :template, 0})
+      num_pages = count_pages_reaching(Module1)
+
+      write_erlang_beam("run(X) -> {#{@called_erlang_module}:run(X)}.")
+      write_erlang_beam(@called_erlang_module, "run(X) -> {X}.")
+      run(opts)
+      refute pausable?(@erlang_module)
+
+      write_erlang_beam(@called_erlang_module, "run([_ | T]) -> run(T);\nrun(X) -> X.")
+      assert count_built_bundles(fn -> run(opts) end) == num_pages
+      assert pausable?(@erlang_module)
+
+      write_erlang_beam(@called_erlang_module, "run(X) -> {X}.")
+      assert count_built_bundles(fn -> run(opts) end) == num_pages
+      refute pausable?(@erlang_module)
     end
 
     test "builds the Elixir module an edited module starts calling", %{opts: opts} do

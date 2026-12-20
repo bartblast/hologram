@@ -5,8 +5,8 @@ alias Hologram.Reflection
 
 Benchee.run(
   %{
-    "encode_reachable_functions/5" => fn {mfas, ir_plt, encode_plt, async_sets, module_info_plt} ->
-      Compiler.encode_reachable_functions(mfas, ir_plt, encode_plt, async_sets, module_info_plt)
+    "encode_reachable_functions/5" => fn {mfas, ir_plt, encode_plt, mfa_sets, module_info_plt} ->
+      Compiler.encode_reachable_functions(mfas, ir_plt, encode_plt, mfa_sets, module_info_plt)
     end
   },
   before_scenario: fn _input ->
@@ -16,9 +16,10 @@ Benchee.run(
     # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
     async_mfas = CallGraph.list_async_mfas(call_graph)
 
-    async_sets = %{
+    mfa_sets = %{
+      async_mfas: async_mfas,
       copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
-      mfas: async_mfas
+      pausable_mfas: MapSet.new()
     }
 
     CallGraph.remove_manually_ported_mfas(call_graph)
@@ -37,9 +38,9 @@ Benchee.run(
         CallGraph.list_page_mfas(graph, page_module, analyses, module_info_plt)
       end)
 
-    {mfas, ir_plt, PLT.start(), async_sets, module_info_plt}
+    {mfas, ir_plt, PLT.start(), mfa_sets, module_info_plt}
   end,
-  before_each: fn {_mfas, _ir_plt, encode_plt, _async_sets, _module_info_plt} = input ->
+  before_each: fn {_mfas, _ir_plt, encode_plt, _mfa_sets, _module_info_plt} = input ->
     # Every iteration starts from an empty encode PLT, the way a compile does.
     PLT.reset(encode_plt)
 

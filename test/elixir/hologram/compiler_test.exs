@@ -243,7 +243,7 @@ defmodule Hologram.CompilerTest do
 
   @tmp_dir Reflection.tmp_dir()
 
-  @async_sets %{copy_mfas: MapSet.new(), mfas: MapSet.new()}
+  @mfa_sets %{async_mfas: MapSet.new(), copy_mfas: MapSet.new(), pausable_mfas: MapSet.new()}
 
   # The client's model a build bakes for the given entity types, as the client reads it.
   defp baked_model(entity_types) do
@@ -960,7 +960,7 @@ defmodule Hologram.CompilerTest do
           mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           js_dir: @js_dir
         )
 
@@ -993,7 +993,7 @@ defmodule Hologram.CompilerTest do
           mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           js_dir: @js_dir
         )
 
@@ -1011,7 +1011,7 @@ defmodule Hologram.CompilerTest do
 
       result =
         mfas
-        |> build_page_js(ir_plt, PLT.start(), @async_sets,
+        |> build_page_js(ir_plt, PLT.start(), @mfa_sets,
           js_dir: @js_dir,
           ref_names: {MyApp.Page, [{:item, 1}, {:"my-search", 0}]}
         )
@@ -1027,7 +1027,7 @@ defmodule Hologram.CompilerTest do
       mfas = [{Module22, :my_fun, 0}]
 
       result =
-        build_page_js(mfas, ir_plt, PLT.start(), @async_sets,
+        build_page_js(mfas, ir_plt, PLT.start(), @mfa_sets,
           js_dir: @js_dir,
           ref_names: {MyApp.Page, []}
         )
@@ -1038,7 +1038,7 @@ defmodule Hologram.CompilerTest do
     test "hands the runtime nothing without the ref names", %{ir_plt: ir_plt} do
       mfas = [{Module22, :my_fun, 0}]
 
-      result = build_page_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+      result = build_page_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       refute String.contains?(result, "putPageRefNames")
     end
@@ -1048,7 +1048,7 @@ defmodule Hologram.CompilerTest do
 
       result =
         mfas
-        |> build_page_js(ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+        |> build_page_js(ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
         |> normalize_newlines()
 
       assert String.contains?(result, "  ElementRefRegistry,\n")
@@ -1059,7 +1059,7 @@ defmodule Hologram.CompilerTest do
     } do
       mfas = [{Module22, :my_fun, 0}]
 
-      result = build_page_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+      result = build_page_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       js_fragment_1 = "globalThis.Hologram.pendingScripts ??= [];"
       js_fragment_2 = "globalThis.Hologram.pendingScripts.push({"
@@ -1104,7 +1104,7 @@ defmodule Hologram.CompilerTest do
           mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           js_dir: @js_dir
         )
 
@@ -1132,7 +1132,7 @@ defmodule Hologram.CompilerTest do
           mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           js_dir: @js_dir
         )
 
@@ -1169,7 +1169,7 @@ defmodule Hologram.CompilerTest do
           mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           js_dir: @js_dir
         )
 
@@ -1207,7 +1207,7 @@ defmodule Hologram.CompilerTest do
           mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           js_dir: @js_dir
         )
 
@@ -1246,7 +1246,7 @@ defmodule Hologram.CompilerTest do
           mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           js_dir: @js_dir,
           runtime_js_binding_modules: MapSet.new([Module18])
         )
@@ -1290,12 +1290,12 @@ defmodule Hologram.CompilerTest do
 
       {without_plt, checks_without_plt} =
         count_module_self_checks(fn ->
-          build_page_js(mfas, ir_plt, encode_plt, @async_sets, js_dir: @js_dir)
+          build_page_js(mfas, ir_plt, encode_plt, @mfa_sets, js_dir: @js_dir)
         end)
 
       {with_plt, checks_with_plt} =
         count_module_self_checks(fn ->
-          build_page_js(mfas, ir_plt, encode_plt, @async_sets,
+          build_page_js(mfas, ir_plt, encode_plt, @mfa_sets,
             js_dir: @js_dir,
             module_info_plt: module_info_plt
           )
@@ -4642,7 +4642,7 @@ defmodule Hologram.CompilerTest do
     test "has both Erlang and Elixir function defs", %{ir_plt: ir_plt} do
       mfas = [{Module22, :my_fun, 0}, {:lists, :reverse, 2}]
 
-      result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       assert String.contains?(
                result,
@@ -4657,7 +4657,7 @@ defmodule Hologram.CompilerTest do
     } do
       mfas = [{:lists, :map, 2}]
 
-      result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       function_def = Encoder.encode_erlang_function(:lists, :map, 2, @erlang_js_dir)
       async_function_def = Encoder.encode_async_erlang_function(:lists, :map, 2, @erlang_js_dir)
@@ -4668,7 +4668,7 @@ defmodule Hologram.CompilerTest do
     test "renders no async version of a ported Erlang function that has none", %{ir_plt: ir_plt} do
       mfas = [{:lists, :reverse, 2}]
 
-      result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       refute String.contains?(result, "defineAsyncErlangFunction")
     end
@@ -4676,7 +4676,7 @@ defmodule Hologram.CompilerTest do
     test "has no timing code", %{ir_plt: ir_plt} do
       mfas = [{Module22, :my_fun, 0}]
 
-      result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       refute String.contains?(result, "PerformanceTimer")
       refute String.contains?(result, "console.debug")
@@ -4687,7 +4687,7 @@ defmodule Hologram.CompilerTest do
     } do
       mfas = [{Module22, :my_fun, 0}]
 
-      result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       js_fragment_1 = "globalThis.Hologram.pendingScripts ??= [];"
       js_fragment_2 = "globalThis.Hologram.pendingScripts.push({"
@@ -4708,7 +4708,7 @@ defmodule Hologram.CompilerTest do
     test "single JS import", %{ir_plt: ir_plt} do
       mfas = [{Module18, :my_fun, 0}]
 
-      result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       js_fixture_path = Path.join([@fixtures_dir, "compiler", "js_fixture_1.mjs"])
 
@@ -4725,7 +4725,7 @@ defmodule Hologram.CompilerTest do
       mfas = [{Module18, :my_fun, 0}, {Module22, :my_fun, 0}]
 
       result =
-        build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets,
+        build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets,
           js_dir: @js_dir,
           runtime_js_binding_modules: MapSet.new([Module18])
         )
@@ -4749,7 +4749,7 @@ defmodule Hologram.CompilerTest do
     setup do
       # Renders a chunk script of the given functions, with the infos of the given Erlang modules.
       render = fn mfas, modules, ir_plt ->
-        build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets,
+        build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets,
           erlang_info_plt: erlang_info_plt(modules),
           js_dir: @js_dir
         )
@@ -4930,7 +4930,7 @@ defmodule Hologram.CompilerTest do
 
     test "compiles nothing without the Erlang infos", %{ir_plt: ir_plt} do
       mfas = [{:queue, :peek, 1}]
-      result = build_chunk_js(mfas, ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+      result = build_chunk_js(mfas, ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       assert result =~ ~s/Interpreter.defineNotImplementedErlangFunction("queue", "peek", 1);/
       assert erlang_iifes(result) == []
@@ -4940,7 +4940,7 @@ defmodule Hologram.CompilerTest do
       compiled_erlang_plt = PLT.start()
 
       render = fn opts ->
-        build_chunk_js([{:queue, :peek, 1}], ir_plt, PLT.start(), @async_sets, [
+        build_chunk_js([{:queue, :peek, 1}], ir_plt, PLT.start(), @mfa_sets, [
           {:js_dir, @js_dir} | opts
         ])
       end
@@ -4984,7 +4984,7 @@ defmodule Hologram.CompilerTest do
         Application.put_env(:hologram, :client_stacktraces, stacktraces?)
 
         js =
-          build_chunk_js([{module, :run, 1}], ir_plt, PLT.start(), @async_sets,
+          build_chunk_js([{module, :run, 1}], ir_plt, PLT.start(), @mfa_sets,
             erlang_info_plt: erlang_info_plt([module]),
             js_dir: @js_dir
           )
@@ -5061,7 +5061,7 @@ defmodule Hologram.CompilerTest do
       opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
 
       mfas
-      |> build_page_js(ir_plt, PLT.start(), @async_sets, opts)
+      |> build_page_js(ir_plt, PLT.start(), @mfa_sets, opts)
       |> assert_unprefixed_module_rendered(module)
     end
 
@@ -5074,7 +5074,7 @@ defmodule Hologram.CompilerTest do
       opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
 
       mfas
-      |> build_runtime_js(ir_plt, PLT.start(), @async_sets, [], opts)
+      |> build_runtime_js(ir_plt, PLT.start(), @mfa_sets, [], opts)
       |> assert_unprefixed_module_rendered(module)
     end
 
@@ -5091,11 +5091,11 @@ defmodule Hologram.CompilerTest do
       mfas: mfas,
       module: module
     } do
-      async_sets = %{@async_sets | mfas: MapSet.new([{module, :run, 1}])}
+      mfa_sets = %{@mfa_sets | async_mfas: MapSet.new([{module, :run, 1}])}
       opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
 
       mfas
-      |> build_page_js(ir_plt, PLT.start(), async_sets, opts)
+      |> build_page_js(ir_plt, PLT.start(), mfa_sets, opts)
       |> assert_unprefixed_module_async(module)
     end
 
@@ -5105,11 +5105,11 @@ defmodule Hologram.CompilerTest do
       mfas: mfas,
       module: module
     } do
-      async_sets = %{@async_sets | mfas: MapSet.new([{module, :run, 1}])}
+      mfa_sets = %{@mfa_sets | async_mfas: MapSet.new([{module, :run, 1}])}
       opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
 
       mfas
-      |> build_runtime_js(ir_plt, PLT.start(), async_sets, [], opts)
+      |> build_runtime_js(ir_plt, PLT.start(), mfa_sets, [], opts)
       |> assert_unprefixed_module_async(module)
     end
 
@@ -5119,10 +5119,10 @@ defmodule Hologram.CompilerTest do
       mfas: mfas,
       module: module
     } do
-      async_sets = %{@async_sets | copy_mfas: MapSet.new([{module, :run, 1}])}
+      mfa_sets = %{@mfa_sets | copy_mfas: MapSet.new([{module, :run, 1}])}
       opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
 
-      js = build_page_js(mfas, ir_plt, PLT.start(), async_sets, opts)
+      js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
 
       assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
       refute js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1,/
@@ -5136,8 +5136,8 @@ defmodule Hologram.CompilerTest do
       mfas: mfas,
       module: module
     } do
-      async_sets = %{
-        @async_sets
+      mfa_sets = %{
+        @mfa_sets
         | copy_mfas: MapSet.new([{module, :helper, 1}, {module, :run, 1}])
       }
 
@@ -5147,7 +5147,7 @@ defmodule Hologram.CompilerTest do
         js_dir: @js_dir
       ]
 
-      js = build_page_js(mfas, ir_plt, PLT.start(), async_sets, opts)
+      js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
 
       assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
 
@@ -5161,12 +5161,71 @@ defmodule Hologram.CompilerTest do
       mfas: mfas,
       module: module
     } do
-      async_sets = %{@async_sets | copy_mfas: MapSet.new([{module, :run, 1}])}
+      mfa_sets = %{@mfa_sets | copy_mfas: MapSet.new([{module, :run, 1}])}
       opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
 
-      js = build_runtime_js(mfas, ir_plt, PLT.start(), async_sets, [], opts)
+      js = build_runtime_js(mfas, ir_plt, PLT.start(), mfa_sets, [], opts)
 
       assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+    end
+
+    # Asserts that the script holds run/1, which is in the pausable set, as a pausable function, and
+    # helper/1, which isn't, as a plain one.
+    defp assert_unprefixed_module_pausable(js, module) do
+      assert js =~ ~s/Interpreter.definePausableFunction("#{module}", "run", 1,/
+      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1, (x0) => {/
+      refute js =~ ~s/Interpreter.definePausableFunction("#{module}", "helper", 1,/
+    end
+
+    @tag :tmp_dir
+    test "holds a function in the pausable set as a pausable function in a page script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      mfa_sets = %{@mfa_sets | pausable_mfas: MapSet.new([{module, :run, 1}])}
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
+
+      mfas
+      |> build_page_js(ir_plt, PLT.start(), mfa_sets, opts)
+      |> assert_unprefixed_module_pausable(module)
+    end
+
+    @tag :tmp_dir
+    test "holds a function in the pausable set as a pausable function in a chunk", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      mfa_sets = %{@mfa_sets | pausable_mfas: MapSet.new([{module, :run, 1}])}
+      opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
+
+      mfas
+      |> build_chunk_js(ir_plt, PLT.start(), mfa_sets, opts)
+      |> assert_unprefixed_module_pausable(module)
+    end
+
+    @tag :tmp_dir
+    test "holds a function in the pausable set as a pausable function in the runtime script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      mfa_sets = %{@mfa_sets | pausable_mfas: MapSet.new([{module, :run, 1}])}
+
+      opts = [
+        erlang_info_plt: erlang_info_plt([module]),
+        js_dir: @js_dir,
+        subsystems: [:scheduler]
+      ]
+
+      js = build_runtime_js(mfas, ir_plt, PLT.start(), mfa_sets, [], opts)
+
+      assert_unprefixed_module_pausable(js, module)
+
+      # The compiled module reads the scheduler when it's defined.
+      assert [before_definitions, _definitions] = String.split(js, "Interpreter.scheduler()")
+      assert before_definitions =~ "ERTS.scheduler = Scheduler;"
     end
 
     @tag :tmp_dir
@@ -5200,7 +5259,7 @@ defmodule Hologram.CompilerTest do
       assert {module, :run, 1} in page_mfas
 
       js =
-        build_page_js(page_mfas, ir_plt, PLT.start(), @async_sets,
+        build_page_js(page_mfas, ir_plt, PLT.start(), @mfa_sets,
           erlang_info_plt: call_graph.erlang_info_plt,
           js_dir: @js_dir
         )
@@ -5240,7 +5299,7 @@ defmodule Hologram.CompilerTest do
       opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir]
 
       mfas
-      |> build_page_js(ir_plt, PLT.start(), @async_sets, opts)
+      |> build_page_js(ir_plt, PLT.start(), @mfa_sets, opts)
       |> assert_entity_default_hidden(module)
     end
 
@@ -5250,7 +5309,7 @@ defmodule Hologram.CompilerTest do
       opts = [erlang_info_plt: erlang_info_plt([module]), js_dir: @js_dir, subsystems: []]
 
       mfas
-      |> build_runtime_js(ir_plt, PLT.start(), @async_sets, [], opts)
+      |> build_runtime_js(ir_plt, PLT.start(), @mfa_sets, [], opts)
       |> assert_entity_default_hidden(module)
     end
   end
@@ -6614,7 +6673,7 @@ defmodule Hologram.CompilerTest do
             runtime_mfas,
             ir_plt,
             encode_plt,
-            @async_sets,
+            @mfa_sets,
             [],
             js_dir: @js_dir,
             subsystems: [:data_layer]
@@ -6627,7 +6686,7 @@ defmodule Hologram.CompilerTest do
             runtime_mfas,
             ir_plt,
             encode_plt,
-            @async_sets,
+            @mfa_sets,
             [],
             js_dir: @js_dir,
             module_info_plt: module_info_plt,
@@ -6649,9 +6708,9 @@ defmodule Hologram.CompilerTest do
 
       for erlang_info_plt <- [erlang_info_plt([:lists]), nil] do
         opts = [erlang_info_plt: erlang_info_plt, js_dir: @js_dir, subsystems: []]
-        expected = build_runtime_js(mfas, ir_plt, encode_plt, @async_sets, [], opts)
+        expected = build_runtime_js(mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
 
-        assert build_runtime_js(mfas_with_records, ir_plt, encode_plt, @async_sets, [], opts) ==
+        assert build_runtime_js(mfas_with_records, ir_plt, encode_plt, @mfa_sets, [], opts) ==
                  expected
       end
     end
@@ -6666,7 +6725,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6722,7 +6781,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6740,7 +6799,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6759,7 +6818,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6776,7 +6835,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt_without_enum,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6797,7 +6856,7 @@ defmodule Hologram.CompilerTest do
           [undefined_mfa | runtime_mfas],
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6808,7 +6867,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6826,7 +6885,7 @@ defmodule Hologram.CompilerTest do
       mfas = [{Enum, :hologram_undefined_fun, 9} | runtime_mfas]
 
       js_1 =
-        build_runtime_js(mfas, ir_plt, encode_plt, @async_sets, [],
+        build_runtime_js(mfas, ir_plt, encode_plt, @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
         )
@@ -6842,7 +6901,7 @@ defmodule Hologram.CompilerTest do
           mfas,
           ir_plt_without_enum,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6861,7 +6920,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6885,7 +6944,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6906,7 +6965,7 @@ defmodule Hologram.CompilerTest do
     } do
       result =
         runtime_mfas
-        |> build_runtime_js(ir_plt, encode_plt, @async_sets, [],
+        |> build_runtime_js(ir_plt, encode_plt, @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
         )
@@ -6926,7 +6985,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6954,7 +7013,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -6977,7 +7036,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: []
@@ -7007,7 +7066,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -7032,7 +7091,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -7056,7 +7115,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -7082,7 +7141,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           app_versions,
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -7108,7 +7167,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           app_versions,
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -7119,7 +7178,7 @@ defmodule Hologram.CompilerTest do
 
     test "injects the version of the server's PCRE2" do
       js =
-        build_runtime_js([], PLT.start(), PLT.start(), @async_sets, [],
+        build_runtime_js([], PLT.start(), PLT.start(), @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
         )
@@ -7131,7 +7190,7 @@ defmodule Hologram.CompilerTest do
     # model edit leaves the runtime bundle as it is.
     test "sets no data layer constants for a build with the data layer" do
       js =
-        build_runtime_js([], PLT.start(), PLT.start(), @async_sets, [],
+        build_runtime_js([], PLT.start(), PLT.start(), @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
         )
@@ -7142,7 +7201,7 @@ defmodule Hologram.CompilerTest do
     # So the runtime waits for no data model bundle (see defineDataModel() in hologram.mjs).
     test "sets the data layer constants to null for a build without the data layer" do
       js =
-        build_runtime_js([], PLT.start(), PLT.start(), @async_sets, [],
+        build_runtime_js([], PLT.start(), PLT.start(), @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: []
         )
@@ -7165,7 +7224,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           app_versions,
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -7187,7 +7246,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -7221,7 +7280,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -7234,7 +7293,7 @@ defmodule Hologram.CompilerTest do
       mfas = reject_js_import_mfas(runtime_mfas)
 
       js =
-        build_runtime_js(mfas, ir_plt, encode_plt, @async_sets, [],
+        build_runtime_js(mfas, ir_plt, encode_plt, @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
         )
@@ -7252,7 +7311,7 @@ defmodule Hologram.CompilerTest do
         reject_js_import_mfas(runtime_mfas) ++ [{Module18, :my_fun, 0}, {Module22, :my_fun, 0}]
 
       js =
-        build_runtime_js(mfas, ir_plt, encode_plt, @async_sets, [],
+        build_runtime_js(mfas, ir_plt, encode_plt, @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
         )
@@ -7275,7 +7334,7 @@ defmodule Hologram.CompilerTest do
     test "imports the optional subsystems the build ships and hands each to the runtime" do
       js =
         []
-        |> build_runtime_js(PLT.start(), PLT.start(), @async_sets, [],
+        |> build_runtime_js(PLT.start(), PLT.start(), @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
         )
@@ -7308,7 +7367,7 @@ defmodule Hologram.CompilerTest do
     test "imports the scheduler and hands it to the runtime when the build ships it" do
       js =
         []
-        |> build_runtime_js(PLT.start(), PLT.start(), @async_sets, [],
+        |> build_runtime_js(PLT.start(), PLT.start(), @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: [:data_layer, :scheduler]
         )
@@ -7325,7 +7384,7 @@ defmodule Hologram.CompilerTest do
     test "imports no optional subsystem the build does not ship" do
       js =
         []
-        |> build_runtime_js(PLT.start(), PLT.start(), @async_sets, [],
+        |> build_runtime_js(PLT.start(), PLT.start(), @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: []
         )
@@ -7357,7 +7416,7 @@ defmodule Hologram.CompilerTest do
 
     test "raises on an optional subsystem it does not know" do
       assert_error ArgumentError, "unknown optional runtime subsystem: :unknown", fn ->
-        build_runtime_js([], PLT.start(), PLT.start(), @async_sets, [],
+        build_runtime_js([], PLT.start(), PLT.start(), @mfa_sets, [],
           js_dir: @js_dir,
           subsystems: [:unknown]
         )
@@ -7471,7 +7530,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [],
@@ -7510,7 +7569,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: Keyword.keys(optional_runtime_subsystems()),
@@ -7809,7 +7868,7 @@ defmodule Hologram.CompilerTest do
       opts = bundling_opts("bundle_4_define_parentheses")
 
       page_js =
-        build_page_js([{Module22, :my_fun, 0}], ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+        build_page_js([{Module22, :my_fun, 0}], ir_plt, PLT.start(), @mfa_sets, js_dir: @js_dir)
 
       entry_file_path = Path.join(opts[:tmp_dir], "MyPage.entry.js")
       File.write!(entry_file_path, page_js)
@@ -8610,7 +8669,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           [],
           js_dir: @js_dir,
           subsystems: [:data_layer]
@@ -8674,7 +8733,7 @@ defmodule Hologram.CompilerTest do
           runtime_mfas,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           [],
           build_opts.(runtime_plt)
         )
@@ -8684,7 +8743,7 @@ defmodule Hologram.CompilerTest do
           [{Module24, other_mfas}],
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           MapSet.new(),
           build_opts.(page_plt)
         )
@@ -8694,7 +8753,7 @@ defmodule Hologram.CompilerTest do
           %{MapSet.new([Module24]) => other_mfas},
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           build_opts.(chunk_plt)
         )
 
@@ -8724,7 +8783,7 @@ defmodule Hologram.CompilerTest do
           mfas_by_signature,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           Keyword.put(opts, :tmp_dir, tmp_dir)
         )
 
@@ -8764,10 +8823,10 @@ defmodule Hologram.CompilerTest do
       chunk_opts = Keyword.put(opts, :tmp_dir, tmp_dir)
 
       %{chunks: chunks} =
-        fold_chunks(mfas_by_signature, ir_plt, encode_plt, @async_sets, chunk_opts)
+        fold_chunks(mfas_by_signature, ir_plt, encode_plt, @mfa_sets, chunk_opts)
 
       [{_signature, _signature_digest, entry_file_path} | _rest] =
-        create_chunk_entry_files(chunks, ir_plt, encode_plt, @async_sets, chunk_opts)
+        create_chunk_entry_files(chunks, ir_plt, encode_plt, @mfa_sets, chunk_opts)
 
       assert entry_file_path
              |> File.read!()
@@ -8788,7 +8847,7 @@ defmodule Hologram.CompilerTest do
                  %{signature => []},
                  ir_plt,
                  PLT.start(),
-                 @async_sets,
+                 @mfa_sets,
                  chunk_opts
                )
 
@@ -8809,7 +8868,7 @@ defmodule Hologram.CompilerTest do
         |> Keyword.put(:tmp_dir, tmp_dir)
 
       [{_signature, _signature_digest, entry_file_path} | _rest] =
-        create_chunk_entry_files(mfas_by_signature, ir_plt, PLT.start(), @async_sets, chunk_opts)
+        create_chunk_entry_files(mfas_by_signature, ir_plt, PLT.start(), @mfa_sets, chunk_opts)
 
       js_fixture_1_path = Path.join([@fixtures_dir, "compiler", "js_fixture_1.mjs"])
 
@@ -8855,7 +8914,7 @@ defmodule Hologram.CompilerTest do
           mfas_by_page,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           MapSet.new(),
           Keyword.put(opts, :tmp_dir, tmp_dir)
         )
@@ -8892,13 +8951,13 @@ defmodule Hologram.CompilerTest do
       # One encode PLT for all three, so a cached encoding serves both kinds of page.
       encode_plt = PLT.start()
 
-      page_js = fn async_sets, page_opts ->
+      page_js = fn mfa_sets, page_opts ->
         [{Module24, entry_file_path}] =
           create_page_entry_files(
             page_mfas,
             ir_plt,
             encode_plt,
-            async_sets,
+            mfa_sets,
             MapSet.new(),
             Keyword.merge(opts, page_opts)
           )
@@ -8909,12 +8968,17 @@ defmodule Hologram.CompilerTest do
       copy_js =
         ~s/Interpreter.defineElixirFunctionCopy("Hologram.Test.Fixtures.Compiler.Module24", "template", 0/
 
-      waiting_sets = %{copy_mfas: MapSet.new([template]), mfas: MapSet.new([action])}
+      waiting_sets = %{
+        @mfa_sets
+        | async_mfas: MapSet.new([action]),
+          copy_mfas: MapSet.new([template])
+      }
+
       waiting_graph = Digraph.add_edge(Digraph.new(), action, template)
 
       assert page_js.(waiting_sets, waiting_graph: waiting_graph) =~ copy_js
 
-      not_waiting_sets = %{waiting_sets | mfas: MapSet.new()}
+      not_waiting_sets = %{waiting_sets | async_mfas: MapSet.new()}
       not_waiting_js = page_js.(not_waiting_sets, waiting_graph: Digraph.new())
 
       refute not_waiting_js =~ "defineElixirFunctionCopy"
@@ -8963,7 +9027,7 @@ defmodule Hologram.CompilerTest do
           mfas_by_page,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           MapSet.new(),
           Keyword.put(opts, :tmp_dir, tmp_dir)
         )
@@ -8993,7 +9057,7 @@ defmodule Hologram.CompilerTest do
         |> create_page_entry_files(
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           MapSet.new(),
           opts
         )
@@ -9056,7 +9120,7 @@ defmodule Hologram.CompilerTest do
         runtime_mfas,
         ir_plt,
         PLT.start(),
-        @async_sets,
+        @mfa_sets,
         [],
         opts
       )
@@ -9345,7 +9409,7 @@ defmodule Hologram.CompilerTest do
     } do
       mfas = [{Enum, :into, 2}, {Module24, :template, 0}, {Module24, :action, 3}]
 
-      encode_reachable_functions(mfas, ir_plt, encode_plt, @async_sets, module_info_plt)
+      encode_reachable_functions(mfas, ir_plt, encode_plt, @mfa_sets, module_info_plt)
 
       assert {:ok, {into_js, nil}} = PLT.get(encode_plt, {Enum, :into, 2})
 
@@ -9372,7 +9436,7 @@ defmodule Hologram.CompilerTest do
         [{:erlang, :hd, 1}],
         ir_plt,
         encode_plt,
-        @async_sets,
+        @mfa_sets,
         module_info_plt
       )
 
@@ -9388,7 +9452,7 @@ defmodule Hologram.CompilerTest do
         [{String.Chars, :to_string, 1}],
         ir_plt,
         encode_plt,
-        @async_sets,
+        @mfa_sets,
         module_info_plt
       )
 
@@ -9406,7 +9470,7 @@ defmodule Hologram.CompilerTest do
         [{Enum, :into, 2}],
         ir_plt,
         encode_plt,
-        @async_sets,
+        @mfa_sets,
         module_info_plt
       )
 
@@ -9420,7 +9484,7 @@ defmodule Hologram.CompilerTest do
     } do
       mfa = {Enum, :hologram_undefined_fun, 9}
 
-      encode_reachable_functions([mfa], ir_plt, encode_plt, @async_sets, module_info_plt)
+      encode_reachable_functions([mfa], ir_plt, encode_plt, @mfa_sets, module_info_plt)
 
       assert PLT.get(encode_plt, mfa) == {:ok, nil}
     end
@@ -9443,7 +9507,7 @@ defmodule Hologram.CompilerTest do
       :erlang.trace_pattern({PLT, :get!, 2}, true, [:call_count])
 
       try do
-        encode_reachable_functions(mfas, ir_plt, encode_plt, @async_sets, module_info_plt)
+        encode_reachable_functions(mfas, ir_plt, encode_plt, @mfa_sets, module_info_plt)
 
         assert :erlang.trace_info({PLT, :get!, 2}, :call_count) == {:call_count, 2}
       after
@@ -9464,7 +9528,7 @@ defmodule Hologram.CompilerTest do
         [{Enum, :into, 2}],
         ir_plt,
         encode_plt,
-        @async_sets,
+        @mfa_sets,
         module_info_plt
       )
 
@@ -9476,7 +9540,7 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       module_info_plt: module_info_plt
     } do
-      assert encode_reachable_functions([], ir_plt, encode_plt, @async_sets, module_info_plt) ==
+      assert encode_reachable_functions([], ir_plt, encode_plt, @mfa_sets, module_info_plt) ==
                :ok
     end
   end
@@ -9568,7 +9632,7 @@ defmodule Hologram.CompilerTest do
 
       encode_plt = PLT.start()
 
-      fold_chunks(mfas_by_signature, ir_plt, encode_plt, @async_sets, opts)
+      fold_chunks(mfas_by_signature, ir_plt, encode_plt, @mfa_sets, opts)
 
       assert PLT.member?(encode_plt, {Module18, :my_fun, 0})
       assert PLT.member?(encode_plt, {Module22, :my_fun, 0})
@@ -9582,7 +9646,7 @@ defmodule Hologram.CompilerTest do
         MapSet.new([Date, Time]) => [{Module18, :my_fun, 0}]
       }
 
-      result = fold_chunks(mfas_by_signature, ir_plt, PLT.start(), @async_sets, opts)
+      result = fold_chunks(mfas_by_signature, ir_plt, PLT.start(), @mfa_sets, opts)
 
       assert result.chunks == %{
                MapSet.new([Date, Time]) => [{Module18, :my_fun, 0}, {Module22, :my_fun, 0}]
@@ -9595,7 +9659,7 @@ defmodule Hologram.CompilerTest do
         MapSet.new([Time]) => [{Module22, :my_fun, 0}]
       }
 
-      result = fold_chunks(mfas_by_signature, ir_plt, PLT.start(), @async_sets, opts)
+      result = fold_chunks(mfas_by_signature, ir_plt, PLT.start(), @mfa_sets, opts)
 
       assert result.chunks == mfas_by_signature
     end
@@ -9606,7 +9670,7 @@ defmodule Hologram.CompilerTest do
         MapSet.new([Time]) => [{Module22, :my_fun, 0}]
       }
 
-      result = fold_chunks(mfas_by_signature, ir_plt, PLT.start(), @async_sets, opts)
+      result = fold_chunks(mfas_by_signature, ir_plt, PLT.start(), @mfa_sets, opts)
 
       assert %{[{Module18, :my_fun, 0}] => size_1, [{Module22, :my_fun, 0}] => size_2} =
                result.sizes
@@ -9635,7 +9699,7 @@ defmodule Hologram.CompilerTest do
           mfas_by_signature,
           ir_plt,
           encode_plt,
-          @async_sets,
+          @mfa_sets,
           Keyword.put(opts, :sizes, sizes)
         )
 
@@ -9659,7 +9723,7 @@ defmodule Hologram.CompilerTest do
           mfas_by_signature,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           Keyword.put(opts, :pattern_makers, MapSet.new([{Module22, :my_fun, 0}]))
         )
 
@@ -9678,7 +9742,7 @@ defmodule Hologram.CompilerTest do
           mfas_by_signature,
           ir_plt,
           PLT.start(),
-          @async_sets,
+          @mfa_sets,
           Keyword.put(opts, :sizes, sizes)
         )
 
@@ -11978,52 +12042,53 @@ defmodule Hologram.CompilerTest do
           {{Module4, :action, 3}, {Module5, :helper, 1}}
         ])
 
-      async_sets = %{
-        copy_mfas:
-          MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}]),
-        mfas: MapSet.new([{Module1, :action, 3}, {Module4, :action, 3}])
+      mfa_sets = %{
+        @mfa_sets
+        | async_mfas: MapSet.new([{Module1, :action, 3}, {Module4, :action, 3}]),
+          copy_mfas:
+            MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}])
       }
 
-      [async_sets: async_sets, waiting_graph: waiting_graph]
+      [mfa_sets: mfa_sets, waiting_graph: waiting_graph]
     end
 
     test "a page with no waiting function holds no copy", %{
-      async_sets: async_sets,
+      mfa_sets: mfa_sets,
       waiting_graph: waiting_graph
     } do
       mfas = [{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}]
 
-      assert list_page_copy_mfas(mfas, async_sets, waiting_graph) == MapSet.new()
+      assert list_page_copy_mfas(mfas, mfa_sets, waiting_graph) == MapSet.new()
     end
 
     test "a page holds the copies its own waiting code reaches", %{
-      async_sets: async_sets,
+      mfa_sets: mfa_sets,
       waiting_graph: waiting_graph
     } do
       mfas = [{Module1, :action, 3}, {Module2, :helper, 1}, {Module3, :mapper, 2}]
 
-      assert list_page_copy_mfas(mfas, async_sets, waiting_graph) ==
+      assert list_page_copy_mfas(mfas, mfa_sets, waiting_graph) ==
                MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}])
     end
 
     test "a page holds no copy of a function it reaches that its waiting code doesn't", %{
-      async_sets: async_sets,
+      mfa_sets: mfa_sets,
       waiting_graph: waiting_graph
     } do
       mfas = [{Module1, :action, 3}, {Module2, :helper, 1}, {Module5, :helper, 1}]
 
-      assert list_page_copy_mfas(mfas, async_sets, waiting_graph) ==
+      assert list_page_copy_mfas(mfas, mfa_sets, waiting_graph) ==
                MapSet.new([{Module2, :helper, 1}])
     end
 
     test "its waiting code reaches copies through functions outside the page, like the runtime's",
          %{
-           async_sets: async_sets,
+           mfa_sets: mfa_sets,
            waiting_graph: waiting_graph
          } do
       mfas = [{Module1, :action, 3}, {Module3, :mapper, 2}]
 
-      assert list_page_copy_mfas(mfas, async_sets, waiting_graph) ==
+      assert list_page_copy_mfas(mfas, mfa_sets, waiting_graph) ==
                MapSet.new([{Module3, :mapper, 2}])
     end
   end
