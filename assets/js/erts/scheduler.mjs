@@ -46,7 +46,8 @@ import Type from "../type.mjs";
 //    call, with nothing of its own left on the stack, the function calls Scheduler.dropFrame(),
 //    which takes both away.
 // 9. A call whose target is known only at run time asks funEntry(), applyFunEntry() or applyEntry()
-//    for the target's entry block. With an entry, the args are in the registers, and the block
+//    for the target's entry block. When the target is erlang:apply/2,3 itself, the entry is the one
+//    of the function it calls. With an entry, the args are in the registers, and the block
 //    pushes what it needs after the call and returns the entry. With null, the target can't pause or
 //    the call is a bad one, and the block makes the plain call, which gives the result or raises.
 //
@@ -183,8 +184,18 @@ function loadEntry(fun, args) {
 
 // The loadEntry() of the function the module's proxy has under the name, or null when it has none.
 // The proxy gives a stub with an entry of its own for a function it doesn't have, so it's asked
-// first.
+// first. erlang:apply/2,3 are plain functions that call their target, so the entry is the target's.
 function namedFunctionEntry(module, name, args) {
+  if (name === "apply" && Type.atomToString(module) === "erlang") {
+    switch (args.length) {
+      case 2:
+        return Scheduler.applyFunEntry(...args);
+
+      case 3:
+        return Scheduler.applyEntry(...args);
+    }
+  }
+
   const moduleProxy = Interpreter.moduleProxy(module);
   const key = `${name}/${args.length}`;
 

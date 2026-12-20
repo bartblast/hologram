@@ -692,14 +692,6 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     test "raises for the instructions that have no pausable form yet, only in a pausable function" do
       sources = [
-        {"call_fun2?_last", "f(F) -> F()."},
-        {"call_fun2?", "f(F) -> {F()}."},
-        {"apply_last", "f(M) -> M:g()."},
-        {"apply", "f(M) -> {M:g()}."},
-        {"call_ext_only", "f(A) -> apply(m, g, A)."},
-        {"call_ext_only", "f(F) -> apply(F, [a | F])."},
-        {"call_ext_last", "f(A) -> m:h(), apply(m, g, A)."},
-        {"call_ext", "f(A) -> {apply(m, g, A)}."},
         {"try", "f(A) -> try m:g(A) catch _:_ -> a end."},
         {"catch", "f(A) -> {catch m:g(A)}."},
         {"wait", "f(A) -> receive A -> A end."}

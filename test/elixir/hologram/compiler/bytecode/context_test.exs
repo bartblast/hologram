@@ -326,6 +326,45 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
+  describe "new_label/1" do
+    test "gives new labels above the function's labels, which code can jump to", %{
+      context: context
+    } do
+      {first, first_context} = new_label(context)
+      {second, second_context} = resume_label(first_context)
+      {third, third_context} = new_label(second_context)
+
+      assert {first, second, third} == {5, 6, 7}
+      assert third_context.resume_labels == [6]
+      assert third_context.labels == MapSet.union(context.labels, MapSet.new([5, 7]))
+
+      assert {"{label = 7; continue body;}", %{jumps?: true}} = jump(third_context, 7)
+    end
+
+    test "starts over in the next function", %{context: context} do
+      {_label, with_label} = new_label(context)
+
+      assert {7, _context} =
+               with_label
+               |> for_function(@other_function)
+               |> new_label()
+    end
+  end
+
+  describe "return_js/2" do
+    test "in a plain and a waiting function", %{context: context} do
+      for mode <- [:plain, :waiting] do
+        js = return_js(%{context | mode: mode}, "x0")
+        assert IO.iodata_to_binary(js) == "return x0;"
+      end
+    end
+
+    test "in a pausable function", %{context: context} do
+      js = return_js(%{context | mode: :pausable}, "x0")
+      assert IO.iodata_to_binary(js) == "X[0] = x0; return S.pop();"
+    end
+  end
+
   test "set_catch/2", %{context: context} do
     assert set_catch(context, "throw error;").catch == "throw error;"
   end

@@ -35,11 +35,16 @@ defmodule Hologram.Compiler.Bytecode do
   A tail call to a function of the set returns the callee's entry and pushes nothing, and a tail
   call of a function to itself stays a jump.
 
+  A fun call or an apply is a split call only when its target can pause, which is known at run time:
+  the block asks the scheduler for the target's entry block. With none, like for a plain function or
+  a bad call, it makes the JS call of a plain function and goes on in the same block.
+
   All the code of a function with a split call is in one JS function, `pN` for the function named
   `fN`, which runs the same loop and switch as a plain function from the label it's given. The case
   after a split call, its resume label, has a number above the labels of the bytecode, and pops the
-  y registers. The block that enters `pN` at label L is named `rN_L`. A function without a split
-  call has no `pN`: its entry block holds its code.
+  y registers. After a fun call or an apply that saves some, a further case follows, where the
+  function goes on when the call didn't split. The block that enters `pN` at label L is named
+  `rN_L`. A function without a split call has no `pN`: its entry block holds its code.
 
   ## Instruction families
 
@@ -79,8 +84,9 @@ defmodule Hologram.Compiler.Bytecode do
        of through `Context.operand/2`, like a select_val value, goes through
        `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
        by its alias atom,
-    8. return from a function in pausable mode by writing the result to `X[0]` and returning
-       `S.pop()`. `return` alone stands only before a call that always raises.
+    8. return a result with `Context.return_js/2`, as a function in pausable mode returns by
+       writing it to `X[0]` and returning `S.pop()`. `return` alone stands only before a call that
+       always raises.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -105,12 +111,6 @@ defmodule Hologram.Compiler.Bytecode do
 
   # The instructions whose pausable form isn't done yet (#2302).
   @not_pausable [
-    :apply,
-    :apply_last,
-    :call_fun,
-    :call_fun2,
-    :call_fun2_last,
-    :call_fun_last,
     :catch,
     :try,
     :wait
@@ -559,15 +559,6 @@ defmodule Hologram.Compiler.Bytecode do
     # An instruction with no JS, like allocate, leaves no blank line.
     if IO.iodata_length(js) == 0, do: {[], context}, else: {[js, "\n"], context}
   end
-
-  # erlang:apply/2,3 is a call of a function known only at run time, like the apply instruction.
-  defp not_pausable?({opcode, _arity, {:extfunc, :erlang, :apply, arity}})
-       when opcode in [:call_ext, :call_ext_only] and arity in [2, 3],
-       do: true
-
-  defp not_pausable?({:call_ext_last, _arity, {:extfunc, :erlang, :apply, arity}, _dealloc})
-       when arity in [2, 3],
-       do: true
 
   defp not_pausable?(instruction) when is_tuple(instruction),
     do: elem(instruction, 0) in @not_pausable

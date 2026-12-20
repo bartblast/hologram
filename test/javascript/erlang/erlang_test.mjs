@@ -22035,6 +22035,34 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only: how a process waits.
+    it("runs a function that can pause as pausable code when erlang:apply/2 calls it", () => {
+      definePausableFixture(0);
+
+      const pausableFun = Interpreter.buildFunctionCapture(
+        Type.atom("spawn_test"),
+        Type.atom("pause"),
+        0,
+      );
+
+      const pid = spawn(
+        Type.atom("erlang"),
+        Type.atom("apply"),
+        Type.list([pausableFun, Type.list()]),
+      );
+
+      const process = Scheduler.lookup(pid);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      Scheduler.resume(process, [integer1]);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.tuple([integer1]));
+    });
+
     it("raises ArgumentError if the first argument is not an atom", () => {
       assertBoxedError(
         () => spawn(integer123, fun, Type.list()),

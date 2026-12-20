@@ -28,13 +28,13 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # compiled functions make a fun of to its JS. location is the {file, line} of the last line
   # instruction, or nil, and head_location the line of the function head (its func_info), or nil.
   # registers holds the registers the function uses, locals the other function-local JS
-  # variables, labels the labels a jump can target, jumps? whether the function jumps to one of
-  # them, catch the JS of the function's catch block, or nil, calls what the function's code
-  # calls or refers to, and error_info_formatters the formatters its literals name in an
-  # error_info option, which it calls when it raises through erlang:error/3. names_modules? says
-  # whether the module is Elixir-named, which makes the alias atoms it names calls. tables maps
-  # each table lookup of :unicode_util compiled as a table search to its table's JS literal (see
-  # Hologram.Compiler.Bytecode.UnicodeTables).
+  # variables, labels the labels a jump can target, last_label the highest label the function has,
+  # jumps? whether the function jumps to one of its labels, catch the JS of the function's catch
+  # block, or nil, calls what the function's code calls or refers to, and error_info_formatters the
+  # formatters its literals name in an error_info option, which it calls when it raises through
+  # erlang:error/3. names_modules? says whether the module is Elixir-named, which makes the alias
+  # atoms it names calls. tables maps each table lookup of :unicode_util compiled as a table search
+  # to its table's JS literal (see Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           async_mfas: MapSet.t(mfa),
@@ -53,6 +53,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           jumps?: boolean,
           labels: MapSet.t(pos_integer),
           lambdas: %{lambda => String.t()},
+          last_label: non_neg_integer,
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
           md5: binary | nil,
@@ -99,6 +100,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             jumps?: false,
             labels: nil,
             lambdas: %{},
+            last_label: 0,
             locals: nil,
             location: nil,
             md5: nil,
@@ -169,6 +171,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
         head_location: function.location,
         jumps?: false,
         labels: labels,
+        last_label: Enum.max([function.fail | MapSet.to_list(labels)]),
         locals: MapSet.new(),
         location: function.location,
         mode: mode,
@@ -390,19 +393,32 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   @doc """
+  Returns a new label for the current function, above every label it has, which code can jump to.
+  """
+  @spec new_label(t) :: {pos_integer, t}
+  def new_label(%Context{labels: labels, last_label: last_label} = context) do
+    label = last_label + 1
+    {label, %{context | labels: MapSet.put(labels, label), last_label: label}}
+  end
+
+  @doc """
   Returns a new label for the current function to go on at after a call that returns to the scheduler
-  loop. It's above every label of the function.
+  loop. It's above every label the function has.
   """
   @spec resume_label(t) :: {pos_integer, t}
-  def resume_label(%Context{resume_labels: resume_labels} = context) do
-    label =
-      case resume_labels do
-        [last | _rest] -> last + 1
-        [] -> Enum.max([context.fail | MapSet.to_list(context.labels)]) + 1
-      end
-
-    {label, %{context | resume_labels: [label | resume_labels]}}
+  def resume_label(%Context{last_label: last_label, resume_labels: resume_labels} = context) do
+    label = last_label + 1
+    {label, %{context | last_label: label, resume_labels: [label | resume_labels]}}
   end
+
+  @doc """
+  Returns the statements that return the given result from the current function. A pausable function
+  returns by leaving its result in X[0] and going on with the block its caller put on the stack.
+  """
+  @spec return_js(t, iodata) :: iodata
+  def return_js(%Context{mode: :pausable}, result), do: ["X[0] = ", result, "; return S.pop();"]
+
+  def return_js(_context, result), do: ["return ", result, ";"]
 
   @doc """
   Returns the statement that sets the frame's file and line before a call or a raise, so a

@@ -816,6 +816,124 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       refute js =~ "dropFrame"
     end
 
+    test "apply enters a function that can pause and calls any other in the same block" do
+      body = [
+        {:allocate, 2, 3},
+        {:move, {:x, 0}, {:y, 0}},
+        {:move, {:x, 0}, {:y, 1}},
+        {:apply, 1},
+        {:deallocate, 2},
+        :return
+      ]
+
+      js = compile_pausable(body, [], {~c"m.erl", 5})
+
+      assert js =~
+               normalize_newlines("""
+               y1 = x0;
+               Interpreter.setFrameLocation("m.erl", 5);
+               { const next = $.applyEntry(x1, x2, Type.list([x0])); if (next !== null) { S.push(y0, y1, r0_3); return next; } }
+               x0 = Interpreter.applySync(x1, x2, Type.list([x0]));
+               {label = 4; continue body;}
+               case 3:
+               y1 = S.pop();
+               y0 = S.pop();
+               case 4:
+               X[0] = x0; return S.pop();
+               }
+               }
+               };
+               const r0_3 = () => p0(3);
+               const f0 = \
+               """)
+    end
+
+    test "apply with nothing to save goes on at the resume label either way" do
+      assert compile_pausable([{:apply, 0}, :return]) =~
+               normalize_newlines("""
+               let x0 = X[0], x1;
+               body: for (;;) {
+               switch (label) {
+               case 2:
+               { const next = $.applyEntry(x0, x1, Type.list([])); if (next !== null) { S.push(r0_3); return next; } }
+               x0 = Interpreter.applySync(x0, x1, Type.list([]));
+               case 3:
+               X[0] = x0; return S.pop();
+               """)
+    end
+
+    test "labels of apply calls don't clash with the labels of other split calls" do
+      body = [
+        {:allocate, 1, 1},
+        {:move, {:x, 0}, {:y, 0}},
+        {:apply, 0},
+        {:call, 1, {:m, :g, 1}},
+        {:apply, 0},
+        {:deallocate, 1},
+        :return
+      ]
+
+      js = compile_pausable(body, [{:m, :g, 1}])
+
+      labels = for [_match, label] <- Regex.scan(~r/^case (\d+):$/m, js), do: label
+      assert labels == ["2", "3", "4", "5", "6", "7"]
+
+      assert js =~
+               "const r0_3 = () => p0(3);\nconst r0_5 = () => p0(5);\nconst r0_6 = () => p0(6);\nconst f0"
+    end
+
+    test "an apply reached with different frame sizes raises" do
+      body = [
+        {:test, :is_atom, {:f, 7}, [{:x, 0}]},
+        {:allocate, 1, 1},
+        {:label, 7},
+        {:apply, 0},
+        :return
+      ]
+
+      beam_file = beam_file(:m, [function(:f, 1, 2, body)])
+
+      assert_raise ArgumentError,
+                   "the apply in :m.f/1 is reached with different frame sizes",
+                   fn ->
+                     Bytecode.compile(beam_file, [Instructions.Collections | @families],
+                       pausable_mfas: MapSet.new([{:m, :f, 1}])
+                     )
+                   end
+    end
+
+    test "an external call to erlang:apply/2,3 is compiled like apply" do
+      assert compile_pausable([{:call_ext, 2, {:extfunc, :erlang, :apply, 2}}, :return]) =~
+               "{ const next = $.applyFunEntry(x0, x1); if (next !== null) { S.push(r0_3); return next; } }\n" <>
+                 "x0 = Erlang[\"apply/2\"](x0, x1);\ncase 3:\n"
+
+      assert compile_pausable([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
+               "{ const next = $.applyEntry(x0, x1, x2); if (next !== null) { S.push(r0_3); return next; } }\n" <>
+                 "x0 = Interpreter.applySync(x0, x1, x2);\ncase 3:\n"
+    end
+
+    test "a tail apply drops the frame only to enter a function that can pause" do
+      apply_js = "Interpreter.applySync(x1, x2, Type.list([x0]))"
+      apply_2_js = "Erlang[\"apply/2\"](x0, x1)"
+      apply_3_js = "Interpreter.applySync(x0, x1, x2)"
+
+      for {instruction, entry_js, call_js} <- [
+            {{:apply_last, 1, 0}, "$.applyEntry(x1, x2, Type.list([x0]))", apply_js},
+            {{:call_ext_only, 2, {:extfunc, :erlang, :apply, 2}}, "$.applyFunEntry(x0, x1)",
+             apply_2_js},
+            {{:call_ext_last, 3, {:extfunc, :erlang, :apply, 3}, 0}, "$.applyEntry(x0, x1, x2)",
+             apply_3_js}
+          ] do
+        js = compile_pausable([instruction], [], {~c"m.erl", 5})
+
+        assert js =~
+                 "{ const next = #{entry_js}; if (next !== null) { $.dropFrame(); return next; } }\n" <>
+                   "Interpreter.markTailCall(\"m.erl\", 5);\nX[0] = #{call_js}; return S.pop();\n});\n"
+
+        refute js =~ "p0"
+      end
+    end
+
     test "plain functions of the module stay plain" do
       assert compile_pausable([:return]) =~
                ~s/const f1 = Interpreter.defineErlangFunction("m", "g", 1, (x0) => {\nreturn x0;\n/
@@ -835,7 +953,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:call_ext_only, 1, {:extfunc, :m, :g, 1}},
             {:call_ext, 1, {:extfunc, :aaa, :bbb, 1}},
             {:call_ext_only, 1, {:extfunc, :aaa, :bbb, 1}},
-            {:call_ext, 1, {:extfunc, :lists, :reverse, 1}}
+            {:call_ext, 1, {:extfunc, :lists, :reverse, 1}},
+            {:apply, 1},
+            {:apply_last, 1, 0},
+            {:call_ext, 2, {:extfunc, :erlang, :apply, 2}},
+            {:call_ext_last, 2, {:extfunc, :erlang, :apply, 2}, 0},
+            {:call_ext, 3, {:extfunc, :erlang, :apply, 3}},
+            {:call_ext_only, 3, {:extfunc, :erlang, :apply, 3}}
           ] do
         {_plain_js, plain} = Calls.encode(instruction, Context.for_function(module_context, f))
 
@@ -973,6 +1097,268 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
+    test "tail calls through apply 100,000 long", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_apply_tail).
+      -export([inst/2, ext/2, funs/2]).
+      inst(_M, 0) -> done;
+      inst(M, N) -> M:inst(M, N - 1).
+      ext(_M, [0]) -> done;
+      ext(M, [N]) -> apply(M, ext, [M, [N - 1]]).
+      funs(_F, 0) -> done;
+      funs(M, N) -> apply(fun M:funs/2, [M, N - 1]).
+      """
+
+      binary = compile_erlang(source)
+      module = :calls_test_pausable_apply_tail
+
+      calls = [
+        {:inst, [module, 100_000]},
+        {:ext, [module, [100_000]]},
+        {:funs, [module, 100_000]}
+      ]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all) ==
+               List.duplicate({:ok, :done}, 3)
+    end
+
+    test "body recursion through apply 100,000 deep", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_apply_deep).
+      -export([inst/2, ext/2]).
+      inst(_M, 0) -> 0;
+      inst(M, N) -> N + M:inst(M, N - 1).
+      ext(_M, 0) -> 0;
+      ext(M, N) -> N + apply(fun M:ext/2, [M, N - 1]).
+      """
+
+      binary = compile_erlang(source)
+      module = :calls_test_pausable_apply_deep
+      calls = [{:inst, [module, 100_000]}, {:ext, [module, 100_000]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all) ==
+               List.duplicate({:ok, 5_000_050_000}, 2)
+    end
+
+    # Plain targets go on past the code that pops the y registers, pausable ones through it.
+    test "apply keeps the y registers with pausable and plain targets", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_apply_regs).
+      -export([inst/4, ext/4, funs/3, tail/3, id/1, plain/1]).
+      inst(M, F, X, Y) -> A = M:F(X), B = M:F({A, Y}), {A, B, X, Y}.
+      ext(M, F, X, Y) -> A = apply(M, F, X), B = id(Y), C = apply(M, F, [Y]), {A, B, C, X, Y}.
+      funs(F, X, Y) -> A = apply(F, X), B = apply(F, [Y]), {A, B, X, Y}.
+      tail(M, F, X) -> id(X), M:F(X).
+      id(X) -> X.
+      plain(X) -> {plain, X}.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:apply, :apply_last, :call_ext])
+      module = :calls_test_pausable_apply_regs
+
+      own_calls =
+        for name <- [:id, :plain],
+            call <- [
+              {:inst, [module, name, 1, 2]},
+              {:ext, [module, name, [1], 2]},
+              {:funs, [Function.capture(module, name, 1), [1], 2]},
+              {:tail, [module, name, 1]}
+            ],
+            do: call
+
+      calls = [
+        {:inst, [:erlang, :tuple_size, {1}, 2]},
+        {:tail, [:erlang, :abs, -1]} | own_calls
+      ]
+
+      pausable =
+        for {name, arity} <- [inst: 4, ext: 4, funs: 3, tail: 3, id: 1],
+            do: {module, name, arity}
+
+      assert run_js(binary, calls, tmp_dir, pausable: pausable) == run_beam(binary, calls)
+    end
+
+    test "bad apply calls raise as in plain code", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_apply_bad).
+      -export([inst/2, inst_tail/2, ext/3, ext_tail/3, funs/2, funs_tail/2, one/1]).
+      inst(M, F) -> {M:F(1)}.
+      inst_tail(M, F) -> M:F(1).
+      ext(M, F, A) -> {apply(M, F, A)}.
+      ext_tail(M, F, A) -> apply(M, F, A).
+      funs(F, A) -> {apply(F, A)}.
+      funs_tail(F, A) -> apply(F, A).
+      one(X) -> local(X).
+      local(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      module = :calls_test_pausable_apply_bad
+      one = Function.capture(module, :one, 1)
+
+      mf_calls =
+        for name <- [:inst, :inst_tail],
+            args <- [[1, :one], [module, 1], [module, :nofun], [module, :local]],
+            do: {name, args}
+
+      mfa_calls =
+        for name <- [:ext, :ext_tail],
+            args <- [[module, :one, :a], [module, :one, [1 | 2]], [module, :one, [1, 2]]],
+            do: {name, args}
+
+      fun_calls =
+        for name <- [:funs, :funs_tail],
+            args <- [[:a, [1]], [one, :a], [one, [1 | 2]]],
+            do: {name, args}
+
+      calls = mf_calls ++ mfa_calls ++ fun_calls
+      results = run_js(binary, calls, tmp_dir, pausable: :all)
+
+      assert results == run_beam(binary, calls)
+      assert Enum.all?(results, &match?({:error, :error, _reason}, &1))
+    end
+
+    test "apply of erlang:apply enters the function it calls", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_apply_apply).
+      -export([inst/3, inst_tail/3, inst/4, inst_tail/4, ext/2, ext_tail/2, id/1]).
+      inst(M, F, A) -> {M:apply(F, A)}.
+      inst_tail(M, F, A) -> M:apply(F, A).
+      inst(M, N, F, A) -> {M:apply(N, F, A)}.
+      inst_tail(M, N, F, A) -> M:apply(N, F, A).
+      ext(M, A) -> {apply(M, apply, A)}.
+      ext_tail(M, A) -> apply(M, apply, A).
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:apply, :apply_last, :call_ext, :call_ext_only])
+      module = :calls_test_pausable_apply_apply
+      id = Function.capture(module, :id, 1)
+
+      calls =
+        for {name, tail_name} <- [inst: :inst_tail, ext: :ext_tail],
+            args <- [[id, [1]], [module, :id, [1]], [:erlang, :apply, [id, [1]]]],
+            fun <- [name, tail_name] do
+          if name == :inst, do: {fun, [:erlang | args]}, else: {fun, [:erlang, args]}
+        end
+
+      results = run_js(binary, calls, tmp_dir, pausable: :all)
+
+      assert results == run_beam(binary, calls)
+      assert Enum.uniq(results) == [{:ok, {1}}, {:ok, 1}]
+    end
+
+    # trace/2 returns the reason and the stacktrace of the error a call raises.
+    test "bad apply calls, also behind erlang:apply, have the frames of plain code", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_pausable_apply_apply_bad).
+      -export([f/2, one/1]).
+      f(Via, A) ->
+          R = via(Via, erlang, A),
+          {R}.
+      via(inst, M, [F, A]) ->
+          {M:apply(F, A)};
+      via(inst_tail, M, [F, A]) ->
+          M:apply(F, A);
+      via(ext, M, A) ->
+          {apply(M, apply, A)};
+      via(ext_tail, M, A) ->
+          apply(M, apply, A);
+      via(direct, _M, [F, A]) ->
+          {apply(F, A)};
+      via(direct_tail, _M, [F, A]) ->
+          apply(F, A);
+      via(direct, _M, [M, F, A]) ->
+          {apply(M, F, A)};
+      via(direct_tail, _M, [M, F, A]) ->
+          apply(M, F, A).
+      one(X) -> local(X).
+      local(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      module = :calls_test_pausable_apply_apply_bad
+      one = Function.capture(module, :one, 1)
+
+      setup_js = """
+      globalThis.Hologram.config.stacktraces = true;
+
+      for (const key of ["apply/2", "apply/3", "error/1", "error/3"]) {
+        const [name, arity] = key.split("/");
+        Interpreter.defineErlangFunction("erlang", name, Number(arity), Erlang[key]);
+      }
+
+      const testedModule = globalThis[Interpreter.moduleJsName("#{module}")];
+
+      testedModule["trace/2"] = (...args) => {
+        const f = testedModule["f/2"];
+        let error;
+
+        if (f.entry === undefined) {
+          try {
+            f(...args);
+          } catch (thrown) {
+            error = thrown;
+          }
+        } else {
+          const process = Scheduler.spawn(f.entry, args);
+          Scheduler.run();
+          error = process.error;
+        }
+
+        return Type.tuple([error.value, Interpreter.boxStacktrace(error)]);
+      };
+      """
+
+      two_args = [[:a, [1]], [one, :a], [one, [1 | 2]], [one, [1, 2]]]
+
+      three_args = [
+        [1, :one, [1]],
+        [module, 1, [1]],
+        [module, :one, :a],
+        [module, :one, [1, 2]],
+        [module, :nofun, [1]],
+        [module, :local, [1]]
+      ]
+
+      three_args_vias = [:ext, :ext_tail, :direct, :direct_tail]
+
+      calls =
+        for(via <- [:inst, :inst_tail | three_args_vias], args <- two_args, do: [via, args]) ++
+          for via <- three_args_vias, args <- three_args, do: [via, args]
+
+      trace_calls = Enum.map(calls, &{:trace, &1})
+      plain_results = run_js(binary, trace_calls, tmp_dir, setup_js: setup_js)
+
+      assert run_js(binary, trace_calls, tmp_dir, setup_js: setup_js, pausable: :all) ==
+               plain_results
+
+      frames =
+        for {:ok, {_reason, stacktrace}} <- plain_results,
+            do: for({^module, name, _arity, _location} <- stacktrace, do: name)
+
+      assert length(frames) == length(calls)
+      assert Enum.all?(frames, &(List.last(&1) == :f))
+      assert Enum.any?(frames, &(&1 == [:via, :f]))
+
+      f_calls = Enum.map(calls, &{:f, &1})
+
+      # A fun comes back from JS as its inspect text.
+      without_fun = fn
+        {:error, :error, {:badarity, {_fun, args}}} -> {:error, :error, {:badarity, args}}
+        result -> result
+      end
+
+      js_results = run_js(binary, f_calls, tmp_dir, pausable: :all)
+      beam_results = run_beam(binary, f_calls)
+
+      assert Enum.map(js_results, without_fun) == Enum.map(beam_results, without_fun)
+    end
+
     # The process's error keeps the frames on the call stack when it was thrown, which the calls
     # below read through a function the module calls directly.
     test "stacktraces hold the frames of the callers and leave out tail callers", %{
@@ -987,30 +1373,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       tail(X) ->
           g(X).
       g(X) ->
-          {id(X), calls_test_pausable_frames_js:trace()}.
+          {id(X), bytecode_runner_js:frames()}.
       id(X) ->
           X.
       """
 
-      setup_js = """
-      globalThis.Hologram.config.stacktraces = true;
-
-      const {default: CallStack} = await import("#{call_stack_url()}");
-
-      Interpreter.defineErlangFunction("calls_test_pausable_frames_js", "trace", 0, () => {
-        const frames = [];
-        let frame;
-
-        while ((frame = CallStack.pop()) !== undefined) frames.push(frame);
-        frames.toReversed().forEach((frame) => CallStack.push(frame));
-
-        return Type.list(
-          frames
-            .filter((frame) => frame.module === "calls_test_pausable_frames" && !frame.hidden)
-            .map((frame) => Type.tuple([Type.atom(frame.function), Type.integer(frame.line)])),
-        );
-      });
-      """
+      setup_js = frames_js(:calls_test_pausable_frames)
 
       assert run_js(compile_erlang(source), [{:f, [1]}, {:f, [2]}], tmp_dir,
                setup_js: setup_js,
@@ -1018,8 +1386,45 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
              ) == [{:ok, {{1, [g: 9, f: 4]}}}, {:ok, {{2, [g: 9, f: 4]}}}]
     end
 
-    defp call_stack_url do
-      "file://" <> Path.expand("assets/js/erts/call_stack.mjs")
+    # via/2 leaves the stack when it enters or calls the function, and no other frame does.
+    test "stacktraces leave out callers that made a tail call through apply", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_apply_frames).
+      -export([f/2, inst/2, ext/2, funs/2, g/1]).
+      f(Via, M) ->
+          R = via(Via, M),
+          {R}.
+      via(inst, M) -> inst(M, 1);
+      via(ext, M) -> ext(M, [1]);
+      via(funs, M) -> funs(fun M:g/1, [1]);
+      via(body, M) ->
+          R = M:g(1),
+          {R}.
+      inst(M, X) -> M:g(X).
+      ext(M, A) -> apply(M, g, A).
+      funs(F, A) -> apply(F, A).
+      g(_) ->
+          [bytecode_runner_js:frames()].
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:apply, :apply_last, :call_ext_only])
+      module = :calls_test_pausable_apply_frames
+      calls = for via <- [:inst, :ext, :funs, :body], do: {:f, [via, module]}
+
+      tail_result = {:ok, {[[g: 16, f: 4]]}}
+      body_result = {:ok, {{[[g: 16, via: 10, f: 4]]}}}
+      expected = [tail_result, tail_result, tail_result, body_result]
+
+      assert run_js(binary, calls, tmp_dir, setup_js: frames_js(module), pausable: :all) ==
+               expected
+
+      # With a plain g/1, the calls are plain ones.
+      pausable =
+        for {name, arity} <- [f: 2, via: 2, inst: 2, ext: 2, funs: 2], do: {module, name, arity}
+
+      assert run_js(binary, calls, tmp_dir, setup_js: frames_js(module), pausable: pausable) ==
+               expected
     end
   end
 

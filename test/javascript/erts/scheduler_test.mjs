@@ -1540,6 +1540,30 @@ describe("Scheduler", () => {
           }
         });
 
+        it("gives the entry of the function a capture of erlang:apply/2,3 calls", () => {
+          const fun = buildCompiledFun(1, [c], pausableFun);
+          const applyFun = buildCapture("apply", 2, Type.atom("erlang"));
+          const applyMfa = buildCapture("apply", 3, Type.atom("erlang"));
+
+          assertEntry(getEntry(applyFun, [fun, Type.list([a])]), [a, c, "x2"]);
+
+          assertEntry(
+            getEntry(applyMfa, [module, pausable, Type.list([b, a])]),
+            [b, a, "x2"],
+          );
+        });
+
+        it("gives null for a bad call or a plain function behind a capture of erlang:apply/2,3", () => {
+          const applyFun = buildCapture("apply", 2, Type.atom("erlang"));
+          const applyMfa = buildCapture("apply", 3, Type.atom("erlang"));
+          const args = Type.list([a, b]);
+
+          assertNoEntry(getEntry(applyFun, [a, args]));
+          assertNoEntry(getEntry(applyFun, [buildCapture("plain"), args]));
+          assertNoEntry(getEntry(applyMfa, [module, pausable, a]));
+          assertNoEntry(getEntry(applyMfa, [module, Type.atom("plain"), args]));
+        });
+
         it("gives null for a plain compiled fun", () => {
           assertNoEntry(
             getEntry(
@@ -1634,12 +1658,77 @@ describe("Scheduler", () => {
     describe("applyEntry()", () => {
       const args = Type.list([a, b]);
 
+      // The entry for apply(erlang, apply, [...applyArgs]).
+      function applyApplyEntry(...applyArgs) {
+        return Scheduler.applyEntry(
+          Type.atom("erlang"),
+          Type.atom("apply"),
+          Type.list(applyArgs),
+        );
+      }
+
       it("gives the entry of an exported function", () => {
         assertEntry(Scheduler.applyEntry(module, pausable, args), [a, b, "x2"]);
       });
 
+      it("gives the entry of the function erlang:apply/2,3 calls", () => {
+        const fun = buildCapture("pausable");
+        const reversedArgs = Type.list([b, a]);
+
+        assertEntry(applyApplyEntry(fun, args), [a, b, "x2"]);
+
+        assertEntry(applyApplyEntry(module, pausable, reversedArgs), [
+          b,
+          a,
+          "x2",
+        ]);
+      });
+
+      it("gives the entry of the function nested erlang:apply/2,3 calls end in", () => {
+        const innerArgs = Type.list([buildCapture("pausable"), args]);
+
+        assertEntry(
+          applyApplyEntry(Type.atom("erlang"), Type.atom("apply"), innerArgs),
+          [a, b, "x2"],
+        );
+      });
+
       it("gives null for a plain function", () => {
         assertNoEntry(Scheduler.applyEntry(module, Type.atom("plain"), args));
+      });
+
+      it("gives null for a plain function erlang:apply/2,3 calls", () => {
+        assertNoEntry(applyApplyEntry(buildCapture("plain"), args));
+        assertNoEntry(applyApplyEntry(module, Type.atom("plain"), args));
+      });
+
+      it("gives null for a bad call erlang:apply/2,3 makes", () => {
+        const fun = buildCapture("pausable");
+        const improperList = Type.improperList([a, b]);
+
+        assertNoEntry(applyApplyEntry(a, args));
+        assertNoEntry(applyApplyEntry(fun, improperList));
+        assertNoEntry(applyApplyEntry(fun, Type.list([a])));
+        assertNoEntry(applyApplyEntry(a, pausable, args));
+        assertNoEntry(applyApplyEntry(Type.integer(1), pausable, args));
+        assertNoEntry(applyApplyEntry(module, Type.atom("missing"), args));
+        assertNoEntry(applyApplyEntry(module, pausable, improperList));
+      });
+
+      it("gives null for erlang:apply with another number of args", () => {
+        assertNoEntry(applyApplyEntry());
+        assertNoEntry(applyApplyEntry(buildCapture("pausable")));
+        assertNoEntry(applyApplyEntry(module, pausable, args, args));
+      });
+
+      it("gives the entry of another module's own apply/2", () => {
+        Interpreter.definePausableFunction("aaa_bbb", "apply", 2, entry);
+
+        assertEntry(Scheduler.applyEntry(module, Type.atom("apply"), args), [
+          a,
+          b,
+          "x2",
+        ]);
       });
 
       it("gives null for a function that isn't exported", () => {

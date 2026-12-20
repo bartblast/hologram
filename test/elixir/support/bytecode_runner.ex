@@ -293,6 +293,33 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the `:setup_js` that turns client stacktraces on and defines `bytecode_runner_js:frames/0`,
+  which returns a `{function, line}` for each visible call stack frame of the module, newest first.
+  """
+  @spec frames_js(module) :: String.t()
+  def frames_js(module) do
+    """
+    globalThis.Hologram.config.stacktraces = true;
+
+    const {default: CallStack} = await import("#{import_url("assets/js/erts/call_stack.mjs")}");
+
+    Interpreter.defineErlangFunction("bytecode_runner_js", "frames", 0, () => {
+      const frames = [];
+      let frame;
+
+      while ((frame = CallStack.pop()) !== undefined) frames.push(frame);
+      frames.toReversed().forEach((frame) => CallStack.push(frame));
+
+      return Type.list(
+        frames
+          .filter((frame) => frame.module === "#{module}" && !frame.hidden)
+          .map((frame) => Type.tuple([Type.atom(frame.function), Type.integer(frame.line)])),
+      );
+    });
+    """
+  end
+
+  @doc """
   Loads the BEAM binary and applies each call, returning one result per call: `{:ok, term}` or
   `{:error, kind, reason}`. A module already loaded with this code, like an OTP module from its
   own BEAM file, isn't loaded again. Each call runs in its own process, so it starts with an empty

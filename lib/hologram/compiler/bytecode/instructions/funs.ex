@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   # Funs (#2283).
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Encoder
 
@@ -62,9 +63,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   def encode({:call_fun2_last, _tag, arity, fun}, context),
     do: encode_tail_call(context, fun, arity)
 
+  # Pausable code enters a fun that can pause through the scheduler loop, and calls any other fun, and
+  # a term that can't be called, as plain code does.
+  defp encode_call(%Context{mode: :pausable} = context, fun, arity) do
+    {call_js, call_context} = call_js(context, "Interpreter.callFun", fun, arity)
+    {entry_js, entry_context} = call_js(call_context, "$.funEntry", fun, arity)
+
+    {js, new_context} =
+      Blocks.split_dynamic_call(entry_context, entry_js, call_js, "the fun call")
+
+    {[Context.location_js(context), js], new_context}
+  end
+
   # Waiting code runs the fun's waiting version and waits for it.
   defp encode_call(context, fun, arity) do
-    function = if context.mode == :waiting, do: "asyncCallAnonymousFunction", else: "callFun"
+    function =
+      if context.mode == :waiting,
+        do: "Interpreter.asyncCallAnonymousFunction",
+        else: "Interpreter.callFun"
+
     {call, args_context} = call_js(context, function, fun, arity)
     {x0, new_context} = Context.register(args_context, {:x, 0})
 
@@ -72,10 +89,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
      new_context}
   end
 
+  defp encode_tail_call(%Context{mode: :pausable} = context, fun, arity) do
+    {call_js, call_context} = call_js(context, "Interpreter.callFunLast", fun, arity)
+    {entry_js, new_context} = call_js(call_context, "$.funEntry", fun, arity)
+
+    {[
+       Blocks.dynamic_tail_call_js(entry_js),
+       Context.location_js(context),
+       Context.return_js(context, call_js)
+     ], new_context}
+  end
+
   defp encode_tail_call(context, fun, arity) do
-    function = if context.mode == :waiting, do: "asyncCallFunLast", else: "callFunLast"
+    function =
+      if context.mode == :waiting,
+        do: "Interpreter.asyncCallFunLast",
+        else: "Interpreter.callFunLast"
+
     {call, new_context} = call_js(context, function, fun, arity)
-    {[Context.location_js(context), "return #{Context.maybe_await(context, call)};"], new_context}
+    result = Context.maybe_await(context, call)
+
+    {[Context.location_js(context), Context.return_js(context, result)], new_context}
   end
 
   defp call_js(context, function, fun, arity) do
@@ -84,8 +118,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
     {args, args_context} =
       Enum.map_reduce(0..(arity - 1)//1, fun_context, &Context.register(&2, {:x, &1}))
 
-    {"Interpreter.#{function}(#{fun}, [#{Enum.join(args, ", ")}])",
-     Context.put_call(args_context, :callback)}
+    {"#{function}(#{fun}, [#{Enum.join(args, ", ")}])", Context.put_call(args_context, :callback)}
   end
 
   # A fun made in waiting code carries the waiting version of its lambda, which a waiting fun call

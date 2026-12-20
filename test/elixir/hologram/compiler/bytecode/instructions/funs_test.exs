@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions.Calls
+  alias Hologram.Compiler.Bytecode.Instructions.Collections
   alias Hologram.Compiler.Bytecode.Instructions.Funs
   alias Hologram.Compiler.Bytecode.Instructions.Moves
 
@@ -28,6 +29,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
     :m
     |> beam_file([function(:f, 1, 2, body, location), function(:g, 3, 4, [:return])])
     |> Bytecode.compile(@families)
+  end
+
+  # The same with f/1 compiled in pausable mode.
+  defp compile_pausable(body, location \\ nil) do
+    :m
+    |> beam_file([function(:f, 1, 2, body, location), function(:g, 3, 4, [:return])])
+    |> Bytecode.compile([Collections | @families], pausable_mfas: MapSet.new([{:m, :f, 1}]))
   end
 
   # The lines of the JS that register a lambda.
@@ -328,6 +336,279 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
           Funs.encode(instruction, Context.for_function(module_context, f, :waiting))
 
         assert waiting.calls == plain.calls
+      end
+    end
+  end
+
+  describe "pausable mode" do
+    test "a fun call enters a fun that can pause and calls any other in the same block" do
+      for instruction <- [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}] do
+        body = [
+          {:allocate, 2, 2},
+          {:move, {:x, 0}, {:y, 0}},
+          {:move, {:x, 0}, {:y, 1}},
+          instruction,
+          {:move, {:y, 1}, {:x, 0}},
+          {:deallocate, 2},
+          :return
+        ]
+
+        assert compile_pausable(body, {~c"m.erl", 8}) =~
+                 normalize_newlines("""
+                 y1 = x0;
+                 Interpreter.setFrameLocation("m.erl", 8);
+                 { const next = $.funEntry(x1, [x0]); if (next !== null) { S.push(y0, y1, r0_3); return next; } }
+                 x0 = Interpreter.callFun(x1, [x0]);
+                 {label = 4; continue body;}
+                 case 3:
+                 y1 = S.pop();
+                 y0 = S.pop();
+                 case 4:
+                 x0 = y1;
+                 X[0] = x0; return S.pop();
+                 """)
+      end
+    end
+
+    test "a fun call with nothing to save goes on at the resume label either way" do
+      assert compile_pausable([{:call_fun, 1}, :return]) =~
+               normalize_newlines("""
+               let x0 = X[0], x1;
+               body: for (;;) {
+               switch (label) {
+               case 2:
+               { const next = $.funEntry(x1, [x0]); if (next !== null) { S.push(r0_3); return next; } }
+               x0 = Interpreter.callFun(x1, [x0]);
+               case 3:
+               X[0] = x0; return S.pop();
+               """)
+    end
+
+    test "a fun call with the fun in a y register" do
+      body = [
+        {:allocate, 1, 1},
+        {:move, {:x, 0}, {:y, 0}},
+        {:call_fun2, {:atom, :safe}, 1, {:y, 0}},
+        {:deallocate, 1},
+        {:move, {:atom, :a}, {:x, 0}},
+        :return
+      ]
+
+      assert compile_pausable(body) =~
+               normalize_newlines("""
+               { const next = $.funEntry(y0, [x0]); if (next !== null) { S.push(y0, r0_3); return next; } }
+               x0 = Interpreter.callFun(y0, [x0]);
+               """)
+    end
+
+    test "a tail fun call drops the frame only to enter a fun that can pause" do
+      for instruction <- [{:call_fun, 1}, {:call_fun2, {:atom, :safe}, 1, {:x, 1}}] do
+        js = compile_pausable([instruction, {:deallocate, 0}, :return], {~c"m.erl", 8})
+
+        assert js =~
+                 normalize_newlines("""
+                 { const next = $.funEntry(x1, [x0]); if (next !== null) { $.dropFrame(); return next; } }
+                 Interpreter.setFrameLocation("m.erl", 8);
+                 X[0] = Interpreter.callFunLast(x1, [x0]); return S.pop();
+                 });
+                 """)
+
+        refute js =~ "p0"
+      end
+    end
+
+    test "a fun call reached with different frame sizes raises" do
+      body = [
+        {:test, :is_atom, {:f, 7}, [{:x, 0}]},
+        {:allocate, 1, 1},
+        {:label, 7},
+        {:call_fun, 1},
+        :return
+      ]
+
+      assert_raise ArgumentError,
+                   "the fun call in :m.f/1 is reached with different frame sizes",
+                   fn -> compile_pausable(body) end
+    end
+
+    test "fun calls record the same calls as in plain mode" do
+      beam_file = beam_file(:m, [function(:f, 1, 2, [:return])])
+      module_context = Context.new(beam_file, MapSet.new())
+      [f] = beam_file.functions
+
+      for instruction <- [
+            {:call_fun, 1},
+            {:call_fun_last, 1},
+            {:call_fun2, {:atom, :safe}, 1, {:x, 1}},
+            {:call_fun2_last, {:atom, :safe}, 1, {:x, 1}}
+          ] do
+        {_plain_js, plain} = Funs.encode(instruction, Context.for_function(module_context, f))
+
+        {_pausable_js, pausable} =
+          Funs.encode(instruction, Context.for_function(module_context, f, :pausable))
+
+        assert pausable.calls == plain.calls
+      end
+    end
+  end
+
+  describe "running pausable functions" do
+    @describetag :tmp_dir
+
+    test "body recursion through a fun 100,000 deep", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_pausable_deep).
+      -export([named/1, passed/1]).
+      named(N) -> call(sum(), N).
+      passed(N) -> sum(fun sum/2, N).
+      sum() -> fun Sum(0) -> 0; Sum(M) -> M + Sum(M - 1) end.
+      sum(_F, 0) -> 0;
+      sum(F, N) -> N + F(F, N - 1).
+      call(F, X) -> F(X).
+      """
+
+      calls = [{:named, [100_000]}, {:passed, [100_000]}]
+
+      # Plain functions run out of the JS stack here, so only the pausable ones run.
+      assert run_js(compile_erlang(source), calls, tmp_dir, pausable: :all) ==
+               List.duplicate({:ok, 5_000_050_000}, 2)
+    end
+
+    test "tail calls through a fun 100,000 long", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_pausable_tail).
+      -export([loop/1]).
+      loop(N) -> step(fun step/2, N).
+      step(_F, 0) -> done;
+      step(F, N) -> id(N), F(F, N - 1).
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      step = Enum.find(BeamFile.read(binary).functions, &(&1.name == :step))
+      assert [{:call_fun, 2}, {:deallocate, _size}, :return] = Enum.take(step.body, -3)
+
+      assert run_js(binary, [{:loop, [100_000]}], tmp_dir, pausable: :all) == [{:ok, :done}]
+    end
+
+    # A plain fun goes on past the code that pops the y registers, a pausable one through it.
+    test "closures and captures, pausable and plain, keep the y registers", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_pausable_regs).
+      -export([closure/3, capture/3, plain/3, nested/3]).
+      closure(X, Y, Z) -> twice(fun(A) -> {id(X), A, Y} end, Z).
+      capture(M, F, Z) -> twice(fun M:F/1, Z).
+      plain(X, Y, Z) -> twice(plain_fun(X, Y), Z).
+      nested(X, Y, Z) -> F = nest(X), G = F(Y), {G(Z), X, Y, Z}.
+      nest(X) -> fun(A) -> fun(B) -> {X, A, id(B)} end end.
+      plain_fun(X, Y) -> fun(A) -> {plain, X, Y, A} end.
+      twice(F, X) -> A = F(X), B = F({A, X}), C = id(B), {A, B, C, X}.
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+      functions = BeamFile.read(binary).functions
+
+      calls = [
+        {:closure, [1, 2, 3]},
+        {:capture, [:erlang, :tuple_size, {1}]},
+        {:plain, [1, 2, 3]},
+        {:nested, [1, 2, 3]}
+      ]
+
+      pausable =
+        for %{name: name, arity: arity} <- functions,
+            not match?("-plain_fun" <> _rest, Atom.to_string(name)),
+            do: {:funs_test_pausable_regs, name, arity}
+
+      assert length(pausable) == length(functions) - 1
+
+      assert run_js(binary, calls, tmp_dir, pausable: pausable) == run_beam(binary, calls)
+      assert run_js(binary, calls, tmp_dir, pausable: :all) == run_beam(binary, calls)
+    end
+
+    test "calls of an erlang:apply fun enter the function it calls", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_pausable_apply).
+      -export([body/2, tail/2, body/3, tail/3, id/1]).
+      body(M, X) -> F = fun M:apply/2, {F(fun id/1, [X])}.
+      tail(M, X) -> F = fun M:apply/2, F(fun id/1, [X]).
+      body(M, N, X) -> F = fun M:apply/3, {F(N, id, [X])}.
+      tail(M, N, X) -> F = fun M:apply/3, F(N, id, [X]).
+      id(X) -> X.
+      """
+
+      binary = compile_erlang(source)
+
+      calls = [
+        {:body, [:erlang, 1]},
+        {:tail, [:erlang, 1]},
+        {:body, [:erlang, :funs_test_pausable_apply, 1]},
+        {:tail, [:erlang, :funs_test_pausable_apply, 1]}
+      ]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all) ==
+               [{:ok, {1}}, {:ok, 1}, {:ok, {1}}, {:ok, 1}]
+    end
+
+    test "bad fun calls raise as in plain code", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_pausable_bad).
+      -export([body/2, tail/2, body_arity/1, tail_arity/1, body_undef/2, tail_undef/2]).
+      body(F, X) -> {F(X)}.
+      tail(F, X) -> F(X).
+      body_arity(X) -> body(two(), X).
+      tail_arity(X) -> tail(two(), X).
+      body_undef(M, X) -> body(fun M:nofun/1, X).
+      tail_undef(M, X) -> tail(fun M:nofun/1, X).
+      two() -> fun(A, B) -> {A, B} end.
+      """
+
+      binary = compile_erlang(source)
+
+      calls = [
+        {:body, [:foo, 1]},
+        {:tail, [:foo, 1]},
+        {:body_arity, [1]},
+        {:tail_arity, [1]},
+        {:body_undef, [:funs_test_pausable_bad, 1]},
+        {:tail_undef, [:funs_test_pausable_bad, 1]}
+      ]
+
+      assert [
+               {:error, :error, {:badfun, :foo}},
+               {:error, :error, {:badfun, :foo}},
+               {:error, :error, {:badarity, {{:js_term, :anonymous_function, _body}, [1]}}},
+               {:error, :error, {:badarity, {{:js_term, :anonymous_function, _tail}, [1]}}},
+               {:error, :error, :undef},
+               {:error, :error, :undef}
+             ] = run_js(binary, calls, tmp_dir, pausable: :all)
+    end
+
+    test "stacktraces leave out callers that made a tail call to a fun", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(funs_test_pausable_frames).
+      -export([f/1]).
+      f(Via) ->
+          R = via(Via, fun g/1),
+          {R}.
+      via(tail, F) ->
+          F(1);
+      via(body, F) ->
+          R = F(1),
+          {R}.
+      g(_) ->
+          [bytecode_runner_js:frames()].
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:f, [:tail]}, {:f, [:body]}]
+      module = :funs_test_pausable_frames
+
+      # With a plain g/1, the fun calls are plain ones.
+      for pausable <- [:all, [{module, :f, 1}, {module, :via, 2}]] do
+        assert run_js(binary, calls, tmp_dir, setup_js: frames_js(module), pausable: pausable) ==
+                 [{:ok, {[[g: 12, f: 4]]}}, {:ok, {{[[g: 12, via: 9, f: 4]]}}}]
       end
     end
   end
