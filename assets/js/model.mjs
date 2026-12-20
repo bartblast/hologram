@@ -815,19 +815,31 @@ export default class Model {
     return Model.boxValue(row[name], attributeType);
   }
 
+  // The format is a getter that compiles the pattern on the first read, since an entry can be read
+  // before the regex engine is loaded. It's enumerable, so the option looks like any other.
   static #boxAttributeConstraints(options) {
-    const entries = Object.entries(options).map(([option, value]) => [
-      option,
-      Model.#boxConstraintValue(option, value),
-    ]);
+    const boxed = {};
 
-    return Object.fromEntries(entries);
+    for (const [option, value] of Object.entries(options)) {
+      if (option === "format") {
+        let regex = null;
+
+        Object.defineProperty(boxed, option, {
+          enumerable: true,
+          get: () => (regex ??= Model.#compileFormat(value)),
+        });
+      } else {
+        boxed[option] = Model.#boxConstraintValue(option, value);
+      }
+    }
+
+    return boxed;
   }
 
   // The declared constraints, in the form the checks read them: a range as the struct a
   // membership test walks, a pattern as the struct a match runs, and everything else as the
   // build wrote it. Boxed once per type rather than at every check, because a type is read back
-  // far more often than it is met for the first time.
+  // far more often than it is met for the first time. A pattern is compiled by its first check.
   static #boxConstraints(constraints) {
     const entries = Object.entries(constraints).map(([name, options]) => [
       name,
@@ -839,9 +851,6 @@ export default class Model {
 
   static #boxConstraintValue(option, value) {
     switch (option) {
-      case "format":
-        return Model.#compileFormat(value);
-
       case "in":
         return Type.range(value.first, value.last, value.step);
 

@@ -32,6 +32,7 @@ import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import RegexEngine from "../../../assets/js/erts/regex/regex_engine.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -648,6 +649,10 @@ export function defineRuntimeGlobals() {
 
   // The runtime bundle sets the version of the server's PCRE2.
   ERTS.pcre2Version = "10.48 2026-08-31";
+
+  // The regex engine's script does this in a browser.
+  RegexEngine.provideDeps({Bitstring, ERTS, Type});
+  ERTS.regex = RegexEngine;
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);

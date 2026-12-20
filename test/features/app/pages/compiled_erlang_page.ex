@@ -22,6 +22,8 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_unicode"> Run Unicode </button>
       <button $click="run_elixir_aliases"> Run elixir_aliases </button>
       <button $click="run_elixir_config"> Run elixir_config </button>
+      <button $click="run_tokenizer"> Run tokenizer </button>
+      <button $click="run_inspect_atoms"> Run inspect atoms </button>
       <button $click="run_filename_join"> Run filename join </button>
       <button $click="run_filename_split"> Run filename split </button>
       <button $click="run_filelib"> Run filelib </button>
@@ -34,6 +36,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_large_maps"> Run large maps </button>
       <button $click="run_binary"> Run binary </button>
       <button $click="run_erlang"> Run erlang </button>
+      <button $click="run_errors_without_args"> Run errors without args </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -67,6 +70,14 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   # Macro.classify_atom/1 calls :elixir_config.identifier_tokenizer/0, which has no hand-written port.
   def action(:run_elixir_config, _params, component) do
     put_state(component, :result, Macro.classify_atom(:foo))
+  end
+
+  def action(:run_tokenizer, _params, component) do
+    put_state(component, :result, tokenizer_result())
+  end
+
+  def action(:run_inspect_atoms, _params, component) do
+    put_state(component, :result, inspect_atoms_result())
   end
 
   def action(:run_filename_join, _params, component) do
@@ -117,6 +128,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     put_state(component, :result, erlang_result())
   end
 
+  def action(:run_errors_without_args, _params, component) do
+    put_state(component, :result, errors_without_args_result())
+  end
+
   # replace/3 is compiled from bytecode and calls the hand-written replace/4. The last subject
   # has enough matches to overflow the JavaScript stack in a compiled replace/4.
   def binary_result do
@@ -155,6 +170,18 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       argument_error_message(fn ->
         :erlang.localtime_to_universaltime({{2024, bad_month, 1}, {0, 0, 0}})
       end)
+    }
+  end
+
+  # :base64.decode/1 raises with an error_info option and no args. The args of the last error are an
+  # improper list, whose tail is looked up, so that the type checker and Dialyzer accept the call.
+  def errors_without_args_result do
+    tail = Enum.at([2], 0)
+
+    {
+      caught_error(fn -> :base64.decode("abc") end),
+      rescued_erlang_error(fn -> :base64.decode("abc") end),
+      caught_error(fn -> :erlang.error(:foo, [1 | tail], error_info: %{}) end)
     }
   end
 
@@ -197,6 +224,12 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       sum_values(mapped_map),
       :lists.sort(listed_pairs) == large_pairs
     }
+  end
+
+  # Whether an atom is quoted depends on the classes and scripts of its characters. The escaped
+  # ones are Cyrillic be with a middle dot, and Arabic beh with a letter new in Unicode 17.
+  def inspect_atoms_result do
+    Enum.map([:"\u0431\u00B7", :"\u0628\u088F", :aμ, :"fox狐", :fox_狐], &inspect/1)
   end
 
   # :lists functions compiled from bytecode, then functions given a list that would overflow
@@ -261,6 +294,23 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     }
   end
 
+  # The first name mixes scripts, and its error text lists them. In the second one NFC composes
+  # the first two characters to U+01F5, which goes with every script. The error text is split
+  # where it has two spaces in a row, which the browser would show as one.
+  def tokenizer_result do
+    {:error, {reason, characters, {prefix, suffix}}} = String.Tokenizer.tokenize([?a, ?日])
+
+    suffix_parts =
+      suffix
+      |> List.to_string()
+      |> String.split("\n  ")
+
+    {
+      {reason, characters, List.to_string(prefix), suffix_parts},
+      String.Tokenizer.tokenize([?g, 0x0301, ?日])
+    }
+  end
+
   # String, :string and :unicode_util functions that reach the Unicode
   # lookups of :unicode_util, which compile from bytecode to table searches.
   def unicode_result do
@@ -297,11 +347,23 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     error in ArgumentError -> String.split(error.message, "\n  * ")
   end
 
+  defp caught_error(fun) do
+    fun.()
+  catch
+    kind, reason -> {kind, reason}
+  end
+
   defp iterator_entries(iterator) do
     case :maps.next(iterator) do
       {key, value, next_iterator} -> [{key, value} | iterator_entries(next_iterator)]
       :none -> []
     end
+  end
+
+  defp rescued_erlang_error(fun) do
+    fun.()
+  rescue
+    error in ErlangError -> error
   end
 
   defp set_result(version) do

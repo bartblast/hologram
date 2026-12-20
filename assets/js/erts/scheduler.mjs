@@ -8,6 +8,8 @@ import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
+import ProcessDictionary from "./process_dictionary.mjs";
+import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 
 // Runs processes on the main thread with a trampoline: compiled code is split into blocks at its
@@ -77,10 +79,12 @@ import Type from "../type.mjs";
 // the running process, or the root process outside the loop. reset() starts the counter and the
 // table over, makes a new root process and drops the ETS tables.
 //
-// Each process has its own call stack (erts/call_stack.mjs). The loop installs a process's frames
-// with CallStack.swap() when it switches the process in, and takes them back when it switches it
-// out. The root process keeps no frames of its own: outside the loop, the installed stack is the
-// root's.
+// Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
+// (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
+// CallStack.swap() and ProcessDictionary.swap() when it switches the process in, and takes them back
+// when it switches it out. The root process keeps neither in its fields: outside the loop, the
+// installed ones are the root's. reset() empties the root's dictionary, as it makes a new root
+// process.
 //
 // A process receives the way the BEAM does, with a cursor (the save pointer) into its mailbox.
 // peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
@@ -89,6 +93,17 @@ import Type from "../type.mjs";
 // process waits until send() gives it a new message. The cursor stays where it was, so the receive
 // looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
 // error that resets the cursor too), so the next receive starts at the first message.
+//
+// A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
+// of the receive sets the deadline, and a message that wakes the process but doesn't match leaves it
+// as it is. When the deadline passes while the process waits, the process runs timeoutNext. When it
+// passes while the process is already woken by a message, the receive looks at the new messages
+// first, and times out only when none matches. The block at timeoutNext has to call resetReceive(),
+// which ends the receive like removeMessage() does and drops its timer.
+//
+// A message timer sends a message at a given time: startTimer() sets it, and readTimer() and
+// cancelTimer() find it by its reference. A timer to a process is dropped when the process ends. A
+// timer to a name belongs to no process, since the name is looked up only when the timer expires.
 //
 // spawn() and resume() called outside a running loop schedule one run() on a microtask. Inside a
 // running loop they only queue, and the running loop takes the process.
@@ -111,6 +126,11 @@ let nextProcessNumber = 1;
 // Null until then and after reset().
 let rootProcess = null;
 
+// The active message timers by the map key of their reference. An entry is {timer, process, key}:
+// the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
+// in this map.
+const messageTimers = new Map();
+
 // Taking from the front is O(1) amortized: queueHead moves forward, and the taken entries are
 // dropped once they are more than half of the array.
 const queue = [];
@@ -125,6 +145,40 @@ function drain() {
   // reset() or a direct run() since the microtask was queued leaves nothing for it to do.
   if (drainScheduled) {
     Scheduler.run();
+  }
+}
+
+// Takes a message timer out of the active ones. Its JS timeout keeps running unless it's cancelled.
+function dropMessageTimer(entry) {
+  messageTimers.delete(entry.key);
+
+  if (entry.process !== null) {
+    entry.process.timers.delete(entry);
+  }
+}
+
+// Ends the timeout of the process's current receive, if it has one.
+function dropReceiveTimer(process) {
+  if (process.receiveTimer !== null) {
+    process.receiveTimer.cancel();
+    process.receiveTimer = null;
+    process.timeoutNext = null;
+  }
+}
+
+// Drops every timer of a process, for when it ends: the one of its current receive and the message
+// timers set to send to it. Each place that ends a process has to call it, also when the process
+// isn't running (#2307).
+function dropTimers(process) {
+  dropReceiveTimer(process);
+
+  if (process.timers !== null) {
+    for (const entry of process.timers) {
+      entry.timer.cancel();
+      messageTimers.delete(entry.key);
+    }
+
+    process.timers = null;
   }
 }
 
@@ -260,6 +314,18 @@ function namedFunctionEntry(module, name, args) {
   return moduleProxy !== undefined && key in moduleProxy
     ? loadEntry(moduleProxy[key], args)
     : null;
+}
+
+// Runs when the deadline of the process's current receive passes.
+function handleReceiveTimeout(process) {
+  // A message woke the process and it hasn't run yet. The receive looks at the new messages first,
+  // and its next waitForMessage() sees that the deadline has passed.
+  if (!process.waitingForMessage) {
+    return;
+  }
+
+  process.next = process.timeoutNext;
+  Scheduler.resume(process);
 }
 
 // Drops the first live message of the process's mailbox. Like the run queue, the dropped entries are
@@ -436,6 +502,22 @@ export default class Scheduler {
     return finishPlainCall(Interpreter.callCheckedFunSync(fun, args));
   }
 
+  // Stops the message timer with the given reference, so its message is never sent. Returns the
+  // whole milliseconds it had left, or null when the reference has no active timer.
+  static cancelTimer(ref) {
+    const entry = messageTimers.get(Type.encodeMapKey(ref));
+
+    if (entry === undefined) {
+      return null;
+    }
+
+    const timeLeft = entry.timer.timeLeft();
+    entry.timer.cancel();
+    dropMessageTimer(entry);
+
+    return timeLeft;
+  }
+
   // The running process, or the root process outside the loop.
   static current() {
     return state.process ?? getRootProcess();
@@ -461,16 +543,17 @@ export default class Scheduler {
       : null;
   }
 
+  // Whether the PID is of this client, so of a process that lives, ended or never existed here.
+  static isLocalPid(pid) {
+    return pid.node === NodeTable.CLIENT_NODE && pid.segments[2] === 0;
+  }
+
   // The live process with the given PID, or null when the PID is of a process that ended, never
   // existed, or belongs to another node or creation.
   static lookup(pid) {
-    const [id, serial, creation] = pid.segments;
+    const [id, serial] = pid.segments;
 
-    if (
-      pid.node !== NodeTable.CLIENT_NODE ||
-      creation !== 0 ||
-      id >= PID_ID_LIMIT
-    ) {
+    if (!Scheduler.isLocalPid(pid) || id >= PID_ID_LIMIT) {
       return null;
     }
 
@@ -504,10 +587,19 @@ export default class Scheduler {
     return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
   }
 
+  // The whole milliseconds the message timer with the given reference has left, or null when the
+  // reference has no active timer. 0 when its time has passed and its message isn't sent yet.
+  static readTimer(ref) {
+    const entry = messageTimers.get(Type.encodeMapKey(ref));
+    return entry === undefined ? null : entry.timer.timeLeft();
+  }
+
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
   // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
+  // Ends the receive, so its timeout is dropped.
   static removeMessage() {
     const process = Scheduler.current();
+    dropReceiveTimer(process);
 
     if (process.receiveIndex === 0) {
       removeFirstMessage(process);
@@ -518,6 +610,16 @@ export default class Scheduler {
   }
 
   static reset() {
+    for (const process of processTable.values()) {
+      dropTimers(process);
+    }
+
+    // The ones left are to the root process and to names.
+    for (const entry of messageTimers.values()) {
+      entry.timer.cancel();
+    }
+
+    messageTimers.clear();
     processTable.clear();
     nextProcessNumber = 1;
     rootProcess = null;
@@ -529,6 +631,7 @@ export default class Scheduler {
     state.stack = null;
     state.x.length = 0;
     ERTS.etsTables.reset();
+    ProcessDictionary.clear();
   }
 
   // For blocks: makes the running process wait, with next as the block (or label) to run when it's
@@ -542,12 +645,16 @@ export default class Scheduler {
   }
 
   // For receive: moves the current process's receive cursor back to the first message (timeout).
+  // Ends the receive, so its timeout is dropped.
   static resetReceive() {
-    Scheduler.current().receiveIndex = 0;
+    const process = Scheduler.current();
+    dropReceiveTimer(process);
+    process.receiveIndex = 0;
   }
 
   // Makes a waiting process runnable again, with values to load into x[0..] when it runs. Ends a
-  // wait for a message too, so a later send doesn't wake the process a second time.
+  // wait for a message too, so a later send doesn't wake the process a second time. The timer of a
+  // receive with a timeout stays, since the receive isn't over.
   static resume(process, values = []) {
     if (process.status !== "waiting") {
       throw new HologramInterpreterError(
@@ -557,6 +664,7 @@ export default class Scheduler {
 
     process.status = "runnable";
     process.waitingForMessage = false;
+    process.timeoutNext = null;
     process.x = values.slice();
     enqueue(process);
   }
@@ -574,6 +682,10 @@ export default class Scheduler {
     // The root process's call stack while a process is switched in, null otherwise.
     let outsideFrames = null;
 
+    // The root process's dictionary while a process is switched in. Null also when it's empty, so
+    // only outsideFrames tells whether a process is switched in.
+    let outsideDictionary = null;
+
     try {
       while (queueHead < queue.length) {
         const process = takeFromQueue();
@@ -590,6 +702,8 @@ export default class Scheduler {
         state.stack = process.stack;
         outsideFrames = CallStack.swap(process.frames);
         process.frames = null;
+        outsideDictionary = ProcessDictionary.swap(process.dictionary);
+        process.dictionary = null;
 
         const values = process.x;
 
@@ -638,7 +752,9 @@ export default class Scheduler {
 
         // Switching the process out.
         process.frames = CallStack.swap(outsideFrames);
+        process.dictionary = ProcessDictionary.swap(outsideDictionary);
         outsideFrames = null;
+        outsideDictionary = null;
         state.process = null;
         state.stack = null;
 
@@ -651,19 +767,23 @@ export default class Scheduler {
         }
 
         // Dropping everything that holds an ended process. Each later place that holds a process
-        // (timers #2306, links and monitors #2307, registered names #2308) drops it here too.
+        // (links and monitors #2307, registered names #2308) drops it here too.
         if (process.status === "done" || process.status === "failed") {
+          dropTimers(process);
           process.stack = null;
           process.frames = null;
+          process.dictionary = null;
           process.mailbox = null;
           processTable.delete(process.id);
           ERTS.etsTables.releaseOwnedBy(process.pid);
         }
       }
     } finally {
-      // Puts the root process's call stack back when something threw with a process switched in.
+      // Puts the root process's call stack and dictionary back when something threw with a process
+      // switched in.
       if (outsideFrames !== null) {
         CallStack.swap(outsideFrames);
+        ProcessDictionary.swap(outsideDictionary);
       }
 
       running = false;
@@ -702,6 +822,37 @@ export default class Scheduler {
     return process;
   }
 
+  // Sets a message timer: sends the message to dest, a local PID or an atom (a name), once the
+  // deadline has passed. The deadline is in performance.now() milliseconds, and ref is the reference
+  // readTimer() and cancelTimer() find the timer by. No timer is set for a process that isn't alive.
+  static startTimer(ref, dest, message, deadline) {
+    const isName = Type.isAtom(dest);
+    const process = isName ? null : Scheduler.lookup(dest);
+
+    if (!isName && process === null) {
+      return;
+    }
+
+    const entry = {timer: null, process, key: Type.encodeMapKey(ref)};
+
+    entry.timer = new Timer(deadline, () => {
+      dropMessageTimer(entry);
+
+      // #2308 looks the name up here. No process has a name yet, and the BEAM drops a message to a
+      // name nobody has.
+      if (!isName) {
+        Scheduler.send(dest, message);
+      }
+    });
+
+    messageTimers.set(entry.key, entry);
+
+    if (process !== null) {
+      process.timers ??= new Set();
+      process.timers.add(entry);
+    }
+  }
+
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
   // frame on the call stack until the function returns, makes a tail call or throws, and goes on in
   // the given block. See Interpreter.definePausableFunction().
@@ -719,16 +870,36 @@ export default class Scheduler {
   // to run when one arrives. The block returns what this returns. The receive cursor stays where it
   // is, so the receive looks only at the messages that arrive from now on. The root process can't
   // wait.
-  static waitForMessage(next) {
-    const process = state.process;
+  //
+  // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block (or
+  // label) to run when that time has passed. The time counts from the receive's first wait, so timeout
+  // is ignored on the later ones. A receive with timeout 0 never waits, so the root process can do it
+  // too.
+  static waitForMessage(next, timeout = Infinity, timeoutNext = null) {
+    const process = Scheduler.current();
 
-    if (process === null) {
+    if (timeout === 0 && process.receiveTimer === null) {
+      return timeoutNext;
+    }
+
+    if (state.process === null) {
       throw new HologramInterpreterError(
         "the root process can't wait for a message",
       );
     }
 
+    if (process.receiveTimer !== null) {
+      if (process.receiveTimer.timeLeft() === 0) {
+        return timeoutNext;
+      }
+    } else if (timeout !== Infinity) {
+      process.receiveTimer = new Timer(performance.now() + timeout, () =>
+        handleReceiveTimeout(process),
+      );
+    }
+
     process.waitingForMessage = true;
+    process.timeoutNext = timeoutNext;
 
     return Scheduler.pause(next);
   }

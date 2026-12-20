@@ -97,6 +97,24 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the absolute file URL of the file at the given path in the repo, for JS to import it by.
+  """
+  @spec import_url(String.t()) :: String.t()
+  def import_url(path_in_root) do
+    # The URL is absolute, since a path relative to the script breaks when the tmp dir goes through
+    # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also
+    # on Windows, where the URL needs a third slash before the drive letter. Every character but
+    # the unreserved ones and the path and drive separators is escaped, so a # or ? in the path
+    # isn't read as a fragment or query.
+    path =
+      @root
+      |> Path.join(path_in_root)
+      |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
+
+    if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
+  end
+
+  @doc """
   Returns the keys of the instructions the module's functions use, without module_info/0,1:
   the opcode, or `{opcode, name}` for named instructions like `{:test, :is_list, ...}`.
   """
@@ -127,7 +145,8 @@ defmodule Hologram.Test.BytecodeRunner do
   `Hologram.Test.MadeFun.build/2`, also inside a list, tuple or map, or `{:js, expression}` for
   pids, ports, refs and other local funs. Pids, ports, refs and funs come back as
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
-  the timeout kills node and raises. Each call starts with an empty mailbox. Options:
+  the timeout kills node and raises. Each call starts with an empty mailbox and an empty process
+  dictionary. Options:
 
     * `:families` - the instruction families to compile with (default: `families/0`, which
       has every family)
@@ -153,7 +172,7 @@ defmodule Hologram.Test.BytecodeRunner do
       `:all` that can pause (see `Hologram.Compiler.PausableFunctions`), worked out from the run's
       modules alone, so hand ports of a build count as compiled (default: none). A call to a
       pausable function runs as a process, which starts at the function's entry. A call whose
-      process is left waiting crashes
+      process is left waiting, with no timer pending, crashes
     * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
       ones the module refers to, for calls that reach them dynamically (default: none)
     * `:timeout` - the milliseconds the node run may take (default: 30 000)
@@ -851,20 +870,6 @@ defmodule Hologram.Test.BytecodeRunner do
     binary
     |> beam_file()
     |> without_module_info()
-  end
-
-  # An absolute file URL, since a path relative to the script breaks when the tmp dir goes through
-  # a symlink (node resolves the script's real path). Path.expand/1 gives forward slashes, also on
-  # Windows, where the URL needs a third slash before the drive letter. Every character but the
-  # unreserved ones and the path and drive separators is escaped, so a # or ? in the path isn't
-  # read as a fragment or query.
-  defp import_url(path_in_root) do
-    path =
-      @root
-      |> Path.join(path_in_root)
-      |> URI.encode(&(URI.char_unreserved?(&1) or &1 in ~c"/:"))
-
-    if String.starts_with?(path, "/"), do: "file://" <> path, else: "file:///" <> path
   end
 
   defp decode_result(json) do

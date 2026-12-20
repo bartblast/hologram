@@ -1746,6 +1746,31 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       )
     end
 
+    # run_beam/3 runs each call in a new process, so both sides start with an empty dictionary.
+    test "the process dictionary", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_process_dictionary).
+      -export([erase_key/2, get_key/2, put_twice/3]).
+      erase_key(K, V) -> put(K, V), {erase(K), erase(K), get(K)}.
+      get_key(K, V) -> Before = get(K), put(K, V), {Before, get(K)}.
+      put_twice(K, V1, V2) -> {put(K, V1), put(K, V2), get(K)}.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:bif, :get}])
+
+      calls = [
+        {:erase_key, [:a, 1]},
+        {:erase_key, [{:a, [1]}, nil]},
+        {:get_key, [:a, 1]},
+        {:get_key, [1.0, :undefined]},
+        {:put_twice, [:a, 1, 2]},
+        {:put_twice, ["a", nil, :b]}
+      ]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
     test "a long self tail loop keeps the JS stack flat", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_count).

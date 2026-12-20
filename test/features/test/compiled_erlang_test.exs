@@ -43,6 +43,26 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), ":identifier")
   end
 
+  feature "String.Tokenizer.tokenize/1 gives the server's results for Unicode names", %{
+    session: session
+  } do
+    expected = KernelUtils.inspect(CompiledErlangPage.tokenizer_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run tokenizer"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "inspect/1 quotes the same Unicode atoms as on the server", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.inspect_atoms_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run inspect atoms"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "compiled filename:join/2 joins a charlist and a binary", %{session: session} do
     expected = KernelUtils.inspect(CompiledErlangPage.filename_join_result())
 
@@ -146,6 +166,24 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     session
     |> visit(CompiledErlangPage)
     |> click(button("Run erlang"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  # The page sets the config when it loads, so the test changes it after the visit. The browser
+  # prints structs as maps, so the server's result is printed the same way.
+  feature "errors raised without args keep their reason with client stacktraces off", %{
+    session: session
+  } do
+    expected =
+      inspect(CompiledErlangPage.errors_without_args_result(),
+        custom_options: [sort_maps: true],
+        structs: false
+      )
+
+    session
+    |> visit(CompiledErlangPage)
+    |> execute_script("globalThis.Hologram.config.stacktraces = false;")
+    |> click(button("Run errors without args"))
     |> assert_text(css("#result"), expected)
   end
 end

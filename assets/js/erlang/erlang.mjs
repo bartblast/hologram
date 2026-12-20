@@ -1500,6 +1500,184 @@ const Erlang = {
   // End _select_nodes/1
   // Deps: []
 
+  // Sets a timer that sends the message to dest, for the public function with the given name (a JS
+  // string), and returns the timer's reference. start_timer sends {timeout, Ref, Message} instead of
+  // the message itself. options is a boxed term, or JS null when the public function takes none.
+  // Start _start_timer/5
+  "_start_timer/5": (functionName, time, dest, message, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = (cause) => {
+      const args = [time, dest, message];
+
+      if (options !== null) {
+        args.push(options);
+      }
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        functionName,
+        args,
+        undefined,
+        cause,
+      );
+    };
+
+    let isAbsolute = false;
+
+    if (options !== null) {
+      if (!Type.isProperList(options)) {
+        raiseBadarg("badopt");
+      }
+
+      for (const option of Type.listItems(options)) {
+        if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+          raiseBadarg("badopt");
+        }
+
+        const [key, value] = Type.tupleToArray(option);
+
+        if (
+          !Type.isAtom(key) ||
+          Type.atomToString(key) !== "abs" ||
+          !Type.isBoolean(value)
+        ) {
+          raiseBadarg("badopt");
+        }
+
+        isAbsolute = Type.isTrue(value);
+      }
+    }
+
+    // The milliseconds between the start_time and the end_time of the BEAM's clock, which is just
+    // under 2^63 ns. The client's clock starts at 0. An absolute time is Erlang monotonic time, which
+    // is performance.now() here.
+    const endTime = 9_223_372_035_000;
+
+    if (!Type.isInteger(time)) {
+      raiseBadarg("time");
+    }
+
+    const timeValue = Type.integerToBigInt(time);
+
+    // Checked before the time is turned into a number, which loses precision for a large one.
+    if (timeValue < 0n || timeValue > BigInt(endTime)) {
+      raiseBadarg("time");
+    }
+
+    const deadline = (isAbsolute ? 0 : performance.now()) + Number(timeValue);
+
+    if (deadline > endTime) {
+      raiseBadarg("time");
+    }
+
+    // The BEAM gives no cause for a bad destination.
+    if (
+      !Type.isAtom(dest) &&
+      !(Type.isPid(dest) && scheduler.isLocalPid(dest))
+    ) {
+      raiseBadarg();
+    }
+
+    const ref = ERTS.uniqueReference();
+
+    const sentMessage =
+      functionName === "start_timer"
+        ? Type.tuple([Type.atom("timeout"), ref, message])
+        : message;
+
+    scheduler.startTimer(ref, dest, sentMessage, deadline);
+
+    return ref;
+  },
+  // End _start_timer/5
+  // Deps: []
+
+  // Stops or reads the timer with the given reference, for the public function with the given name
+  // (the JS string "cancel_timer" or "read_timer"), and returns the milliseconds it has left, or
+  // false if the reference has no active timer. options is a boxed term, or JS null when the public
+  // function takes none. With {async, true} the result is sent to the caller as a message, and with
+  // {info, false}, which only cancel_timer takes, it's left out. Both return ok.
+  // Start _stop_or_read_timer/3
+  "_stop_or_read_timer/3": (functionName, ref, options) => {
+    const scheduler = Interpreter.scheduler();
+    const isCancel = functionName === "cancel_timer";
+
+    // The BEAM gives no cause for any of these errors.
+    const raiseBadarg = () => {
+      const args = options === null ? [ref] : [ref, options];
+      Interpreter.raiseBifError("badarg", "erlang", functionName, args);
+    };
+
+    let isAsync = false;
+    let hasInfo = true;
+
+    if (options !== null) {
+      if (!Type.isProperList(options)) {
+        raiseBadarg();
+      }
+
+      for (const option of Type.listItems(options)) {
+        if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+          raiseBadarg();
+        }
+
+        const [key, value] = Type.tupleToArray(option);
+
+        if (!Type.isAtom(key) || !Type.isBoolean(value)) {
+          raiseBadarg();
+        }
+
+        switch (Type.atomToString(key)) {
+          case "async":
+            isAsync = Type.isTrue(value);
+            break;
+
+          case "info":
+            if (!isCancel) {
+              raiseBadarg();
+            }
+
+            hasInfo = Type.isTrue(value);
+            break;
+
+          default:
+            raiseBadarg();
+        }
+      }
+    }
+
+    if (!Type.isReference(ref)) {
+      raiseBadarg();
+    }
+
+    const timeLeft = isCancel
+      ? scheduler.cancelTimer(ref)
+      : scheduler.readTimer(ref);
+
+    if (!hasInfo) {
+      return Type.atom("ok");
+    }
+
+    // 0 is the time left of a timer that is still active.
+    const result =
+      timeLeft === null ? Type.boolean(false) : Type.integer(timeLeft);
+
+    if (!isAsync) {
+      return result;
+    }
+
+    scheduler.send(
+      scheduler.current().pid,
+      Type.tuple([Type.atom(functionName), ref, result]),
+    );
+
+    return Type.atom("ok");
+  },
+  // End _stop_or_read_timer/3
+  // Deps: []
+
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
@@ -3383,6 +3561,20 @@ const Erlang = {
   // End byte_size/1
   // Deps: []
 
+  // Start cancel_timer/1
+  "cancel_timer/1": (ref) => {
+    return Erlang["_stop_or_read_timer/3"]("cancel_timer", ref, null);
+  },
+  // End cancel_timer/1
+  // Deps: [:erlang._stop_or_read_timer/3]
+
+  // Start cancel_timer/2
+  "cancel_timer/2": (ref, options) => {
+    return Erlang["_stop_or_read_timer/3"]("cancel_timer", ref, options);
+  },
+  // End cancel_timer/2
+  // Deps: [:erlang._stop_or_read_timer/3]
+
   // Start ceil/1
   "ceil/1": (number) => {
     if (!Type.isNumber(number)) {
@@ -3556,6 +3748,26 @@ const Erlang = {
   // End element/2
   // Deps: []
 
+  // Start erase/0
+  "erase/0": () => {
+    const entries = Type.list(
+      ERTS.processDictionary.entries().map((entry) => Type.tuple(entry)),
+    );
+
+    ERTS.processDictionary.clear();
+
+    return entries;
+  },
+  // End erase/0
+  // Deps: []
+
+  // Start erase/1
+  "erase/1": (key) => {
+    return ERTS.processDictionary.delete(key) ?? Type.atom("undefined");
+  },
+  // End erase/1
+  // Deps: []
+
   // Start error/1
   "error/1": (reason) => {
     Erlang["error/3"](reason, Type.atom("none"), Type.list());
@@ -3616,10 +3828,10 @@ const Erlang = {
       moduleIsAtom: callerFrame?.moduleIsAtom ?? false,
       function: callerFrame?.function ?? null,
       // A list (proper or improper) replaces the caller's arity, any other
-      // term (including :none) keeps it, mirroring the BEAM.
-      arityOrArgs: Type.isList(args)
-        ? args
-        : (callerFrame?.arityOrArgs ?? null),
+      // term (including :none) keeps it, mirroring the BEAM. With no caller
+      // frame the arity is 0, as Elixir's message derivation takes the length
+      // of anything that isn't an integer.
+      arityOrArgs: Type.isList(args) ? args : (callerFrame?.arityOrArgs ?? 0),
       file: callerFrame?.file ?? null,
       line: callerFrame?.line ?? null,
       errorInfo,
@@ -4122,6 +4334,43 @@ const Erlang = {
     return Type.boolean(moduleProxy.__exports__.has(`${name}/${arityValue}`));
   },
   // End function_exported/3
+  // Deps: []
+
+  // Start get/0
+  "get/0": () => {
+    return Type.list(
+      ERTS.processDictionary.entries().map((entry) => Type.tuple(entry)),
+    );
+  },
+  // End get/0
+  // Deps: []
+
+  // Start get/1
+  "get/1": (key) => {
+    return ERTS.processDictionary.get(key) ?? Type.atom("undefined");
+  },
+  // End get/1
+  // Deps: []
+
+  // Start get_keys/0
+  "get_keys/0": () => {
+    return Type.list(ERTS.processDictionary.entries().map(([key]) => key));
+  },
+  // End get_keys/0
+  // Deps: []
+
+  // Start get_keys/1
+  "get_keys/1": (value) => {
+    const keys = ERTS.processDictionary
+      .entries()
+      .filter(([_key, entryValue]) =>
+        Interpreter.isStrictlyEqual(entryValue, value),
+      )
+      .map(([key]) => key);
+
+    return Type.list(keys);
+  },
+  // End get_keys/1
   // Deps: []
 
   // Start hd/1
@@ -5896,6 +6145,13 @@ const Erlang = {
   // End posixtime_to_universaltime/1
   // Deps: []
 
+  // Start put/2
+  "put/2": (key, value) => {
+    return ERTS.processDictionary.put(key, value) ?? Type.atom("undefined");
+  },
+  // End put/2
+  // Deps: []
+
   // Start raise/3
   "raise/3": (kind, reason, stacktrace) => {
     if (
@@ -5954,6 +6210,20 @@ const Erlang = {
   },
   // End raise/3
   // Deps: []
+
+  // Start read_timer/1
+  "read_timer/1": (ref) => {
+    return Erlang["_stop_or_read_timer/3"]("read_timer", ref, null);
+  },
+  // End read_timer/1
+  // Deps: [:erlang._stop_or_read_timer/3]
+
+  // Start read_timer/2
+  "read_timer/2": (ref, options) => {
+    return Erlang["_stop_or_read_timer/3"]("read_timer", ref, options);
+  },
+  // End read_timer/2
+  // Deps: [:erlang._stop_or_read_timer/3]
 
   // Start ref_to_list/1
   "ref_to_list/1": (reference) => {
@@ -6044,6 +6314,20 @@ const Erlang = {
   },
   // End send/2
   // Deps: []
+
+  // Start send_after/3
+  "send_after/3": (time, dest, message) => {
+    return Erlang["_start_timer/5"]("send_after", time, dest, message, null);
+  },
+  // End send_after/3
+  // Deps: [:erlang._start_timer/5]
+
+  // Start send_after/4
+  "send_after/4": (time, dest, message, options) => {
+    return Erlang["_start_timer/5"]("send_after", time, dest, message, options);
+  },
+  // End send_after/4
+  // Deps: [:erlang._start_timer/5]
 
   // OTP's version is Erlang code whose guard compares the node with nonode@nohost, so compiled it
   // would accept the client's node name. Both names are refused here.
@@ -6200,6 +6484,26 @@ const Erlang = {
   },
   // End split_binary/2
   // Deps: [:erlang.byte_size/1]
+
+  // Start start_timer/3
+  "start_timer/3": (time, dest, message) => {
+    return Erlang["_start_timer/5"]("start_timer", time, dest, message, null);
+  },
+  // End start_timer/3
+  // Deps: [:erlang._start_timer/5]
+
+  // Start start_timer/4
+  "start_timer/4": (time, dest, message, options) => {
+    return Erlang["_start_timer/5"](
+      "start_timer",
+      time,
+      dest,
+      message,
+      options,
+    );
+  },
+  // End start_timer/4
+  // Deps: [:erlang._start_timer/5]
 
   // Start system_info/1
   // TODO: support the remaining system info items.

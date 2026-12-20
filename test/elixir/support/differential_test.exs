@@ -429,11 +429,12 @@ defmodule Hologram.Test.DifferentialTest do
       compile_erlang(
         """
         -module(differential_test_partial_helper).
-        -export([answer/0, wait/0]).
+        -export([answer/0, stub/0]).
+        -nifs([stub/0]).
 
         answer() -> 42.
 
-        wait() -> receive _Message -> ok after 1 -> ok end.
+        stub() -> ok.
         """,
         [:debug_info]
       )
@@ -442,11 +443,11 @@ defmodule Hologram.Test.DifferentialTest do
       compile_erlang(
         """
         -module(differential_test_partial_main).
-        -export([run/0, wait/0]).
+        -export([run/0, stub/0]).
 
         run() -> differential_test_partial_helper:answer().
 
-        wait() -> differential_test_partial_helper:wait().
+        stub() -> differential_test_partial_helper:stub().
         """,
         [:debug_info]
       )
@@ -455,7 +456,7 @@ defmodule Hologram.Test.DifferentialTest do
 
     assert run.passed == 1
     assert run.different == []
-    assert run.skipped_calls == %{{:missing, {:differential_test_partial_helper, :wait, 0}} => 1}
+    assert run.skipped_calls == %{{:missing, {:differential_test_partial_helper, :stub, 0}} => 1}
   end
 
   test "a module run skips a function whose args need an unsupported type", %{tmp_dir: tmp_dir} do

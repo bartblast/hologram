@@ -100,8 +100,10 @@ export default class HologramBoxedError extends Error {
       return;
     }
 
+    const derivationTrace = $.#derivationTrace(boxedStacktrace);
+
     if (HologramBoxedError.#isDeriving) {
-      this.#takeRawForm(boxedStacktrace);
+      this.#takeRawForm(derivationTrace);
       return;
     }
 
@@ -111,11 +113,11 @@ export default class HologramBoxedError extends Error {
       this.struct = Interpreter.normalizeError(
         this.value,
         $.#isNormalizedWithStacktrace(this.value)
-          ? boxedStacktrace
+          ? derivationTrace
           : Type.list(),
       );
 
-      this.blamedStruct = Interpreter.blameError(this.value, boxedStacktrace);
+      this.blamedStruct = Interpreter.blameError(this.value, derivationTrace);
 
       this.type = Interpreter.getErrorType(this);
       this.text = Interpreter.resolveErrorMessage(this.blamedStruct);
@@ -131,11 +133,32 @@ export default class HologramBoxedError extends Error {
         throw error;
       }
 
-      this.#takeRawForm(boxedStacktrace, error);
+      this.#takeRawForm(derivationTrace, error);
     } finally {
       // Reset even when the derivation raises, so the error carrying that raise out still derives.
       HologramBoxedError.#isDeriving = false;
     }
+  }
+
+  // The stacktrace the derivations read. They take the length of the top frame's args, which an
+  // improper list doesn't have, so there the frame gets arity 0 in place of the args. The error's
+  // own stacktrace keeps the args as given.
+  static #derivationTrace(boxedStacktrace) {
+    const topFrame = CallStack.unboxTopFrame(boxedStacktrace);
+
+    if (topFrame === null || !Type.isImproperList(topFrame.arityOrArgs)) {
+      return boxedStacktrace;
+    }
+
+    const [boxedTopFrame, ...boxedCallerFrames] =
+      Type.listItems(boxedStacktrace);
+
+    const [module, functionName, , location] = Type.tupleToArray(boxedTopFrame);
+
+    return Type.list([
+      Type.tuple([module, functionName, Type.integer(0), location]),
+      ...boxedCallerFrames,
+    ]);
   }
 
   // What a browser prints when the error goes uncaught: the report the server

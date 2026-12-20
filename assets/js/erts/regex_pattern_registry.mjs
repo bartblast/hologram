@@ -16,14 +16,28 @@ export default class RegexPatternRegistry {
     $.patterns = new Map();
   }
 
+  // Returns the pattern stored under the ref, or null. A pattern put as a
+  // function is built by the first call, and the result replaces the function.
   static get(ref) {
     const key = Type.encodeMapKey(ref);
-    return $.patterns.get(key) || null;
+    const pattern = $.patterns.get(key) || null;
+
+    if (typeof pattern !== "function") return pattern;
+
+    const built = pattern();
+    $.patterns.set(key, built);
+
+    return built;
   }
 
   // Returns what was stored under the import key, or null.
   static getImport(key) {
     return $.imports.get(key) || null;
+  }
+
+  // Tells whether the ref is known, without building its pattern.
+  static has(ref) {
+    return $.patterns.has(Type.encodeMapKey(ref));
   }
 
   // Returns the import key of a pattern source and its compile options.
@@ -39,6 +53,7 @@ export default class RegexPatternRegistry {
     return $.get(Type.tupleGet(term, 4));
   }
 
+  // The pattern can be a function that builds it, see get().
   static put(ref, pattern) {
     const key = Type.encodeMapKey(ref);
     $.patterns.set(key, pattern);

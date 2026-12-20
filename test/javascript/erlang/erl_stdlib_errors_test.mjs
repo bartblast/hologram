@@ -2703,6 +2703,27 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    // Raising here would hide the error the message is for.
+    it("re compile/2: says nothing of the pattern with no regex engine loaded", () => {
+      const originalEngine = ERTS.regex;
+      ERTS.regex = null;
+
+      try {
+        const stacktrace = reStacktrace(
+          "compile",
+          Type.list([Type.bitstring("a("), Type.list([Type.atom("bad")])]),
+          badoptErrorInfo,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(2), Type.bitstring("invalid options")]]),
+        );
+      } finally {
+        ERTS.regex = originalEngine;
+      }
+    });
+
     it("re compile/2: non-iodata pattern with badopt cause", () => {
       const stacktrace = reStacktrace(
         "compile",

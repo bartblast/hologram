@@ -125,10 +125,16 @@ defmodule Hologram.Compiler.UnicodeDifferences do
       |> Enum.map(fn {first, last, class, _scripts} -> {first, last, Atom.to_string(class)} end)
       |> UnicodeRuns.literal()
 
+    name_indexes =
+      answers.names
+      |> Enum.with_index()
+      |> Map.new()
+
     scripts =
       answers.runs
       |> Enum.map(fn {first, last, _class, scripts} ->
-        {first, last, Enum.join(scripts || [], ",")}
+        indexes = Enum.map(scripts || [], &Map.fetch!(name_indexes, &1))
+        {first, last, UnicodeRuns.numbers(indexes)}
       end)
       |> clip(listed)
       |> UnicodeRuns.literal()
@@ -138,7 +144,7 @@ defmodule Hologram.Compiler.UnicodeDifferences do
 
     fields = [
       "classes:#{classes}",
-      "names:#{Jason.encode!(answers.names)}",
+      ~s'names:"#{Enum.join(answers.names, ",")}"',
       "normalizations:[#{normalizations}]",
       "scripts:#{scripts}"
     ]

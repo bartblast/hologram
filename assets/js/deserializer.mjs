@@ -309,25 +309,24 @@ export default class Deserializer {
 
   // A Regex struct carries its pattern source and compile options, so the
   // compiled pattern registered on the sender side is rebuilt here under
-  // the same ref. Registration is skipped when the ref is already known,
-  // which makes round-tripped client structs a no-op.
+  // the same ref, when the pattern is first used. Registration is skipped
+  // when the ref is already known, which makes round-tripped client structs
+  // a no-op.
   static #maybeRegisterRegexPattern(map) {
     if (!Type.isStruct(map, "Regex")) return;
 
     const ref = Type.tupleGet($.#regexStructField(map, "re_pattern"), 4);
 
-    if (ERTS.regexPatternRegistry.get(ref) !== null) return;
+    if (ERTS.regexPatternRegistry.has(ref)) return;
 
     const source = $.#regexStructField(map, "source");
     const opts = $.#regexStructField(map, "opts");
 
-    const result = Interpreter.moduleProxy("re")["compile/2"](source, opts);
-    const compiledRef = Type.tupleGet(Type.tupleGet(result, 1), 4);
+    ERTS.regexPatternRegistry.put(ref, () => {
+      const result = Interpreter.moduleProxy("re")["compile/2"](source, opts);
 
-    ERTS.regexPatternRegistry.put(
-      ref,
-      ERTS.regexPatternRegistry.get(compiledRef),
-    );
+      return ERTS.regexPatternRegistry.lookupByTerm(Type.tupleGet(result, 1));
+    });
   }
 
   // See deserialize() for why a restored fun gets a new uniq.
