@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -317,6 +318,76 @@ const Erlang_Erts_Internal = {
     return Type.integer(1_000_000_000n);
   },
   // End perf_counter_unit/0
+  // Deps: []
+
+  // The client never has an open port, so the functions below that take one answer as for a closed port.
+  // Start port_call/3
+  "port_call/3": (_port, _operation, _data) => {
+    return Type.atom("badarg");
+  },
+  // End port_call/3
+  // Deps: []
+
+  // Start port_close/1
+  "port_close/1": (_port) => {
+    return Type.atom("badarg");
+  },
+  // End port_close/1
+  // Deps: []
+
+  // Start port_command/3
+  "port_command/3": (_port, _data, opts) => {
+    const areOptsValid =
+      Type.isProperList(opts) &&
+      Type.listToArray(opts).every(
+        (opt) =>
+          Type.isAtom(opt) &&
+          ["force", "nosuspend"].includes(Type.atomToString(opt)),
+      );
+
+    return Type.atom(areOptsValid ? "badarg" : "badopt");
+  },
+  // End port_command/3
+  // Deps: []
+
+  // Start port_connect/2
+  "port_connect/2": (_port, _pid) => {
+    return Type.atom("badarg");
+  },
+  // End port_connect/2
+  // Deps: []
+
+  // Start port_control/3
+  "port_control/3": (_port, _operation, _data) => {
+    return Type.atom("badarg");
+  },
+  // End port_control/3
+  // Deps: []
+
+  // Start port_info/1
+  "port_info/1": (port) => {
+    const isLocalPort =
+      Type.isPort(port) &&
+      port.node === ERTS.nodeTable.CLIENT_NODE &&
+      port.segments[1] === 0;
+
+    return Type.atom(isLocalPort || Type.isAtom(port) ? "undefined" : "badarg");
+  },
+  // End port_info/1
+  // Deps: []
+
+  // Start port_info/2
+  "port_info/2": (port, _item) => {
+    const isLocalPort =
+      Type.isPort(port) &&
+      port.node === ERTS.nodeTable.CLIENT_NODE &&
+      port.segments[1] === 0;
+
+    return Type.atom(
+      isLocalPort || Type.isAtom(port) ? "undefined" : "badtype",
+    );
+  },
+  // End port_info/2
   // Deps: []
 
   // Start time_unit/0

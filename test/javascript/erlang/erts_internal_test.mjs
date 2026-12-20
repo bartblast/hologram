@@ -18,6 +18,11 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Erts_Internal", () => {
+  const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+  const nonPort = Type.integer(1);
+  const remotePort = Type.port("a@host", [5, 7]);
+  const unknownName = Type.atom("nosuch_hologram");
+
   describe("binary_to_integer/2", () => {
     const binaryToInteger = Erlang_Erts_Internal["binary_to_integer/2"];
     const badarg = Type.atom("badarg");
@@ -690,6 +695,276 @@ describe("Erlang_Erts_Internal", () => {
       const result = Erlang_Erts_Internal["perf_counter_unit/0"]();
 
       assert.deepStrictEqual(result, Type.integer(1_000_000_000));
+    });
+  });
+
+  describe("port_call/3", () => {
+    const portCall = Erlang_Erts_Internal["port_call/3"];
+
+    it("closed local port", () => {
+      const result = portCall(closedPort, Type.integer(0), Type.bitstring("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portCall(remotePort, Type.integer(0), Type.bitstring("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portCall(
+        unknownName,
+        Type.integer(0),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portCall(nonPort, Type.integer(0), Type.bitstring("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_close/1", () => {
+    const portClose = Erlang_Erts_Internal["port_close/1"];
+
+    it("closed local port", () => {
+      const result = portClose(closedPort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portClose(remotePort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portClose(unknownName);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portClose(nonPort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_command/3", () => {
+    const portCommand = Erlang_Erts_Internal["port_command/3"];
+
+    it("closed local port", () => {
+      const result = portCommand(closedPort, Type.bitstring("x"), Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portCommand(remotePort, Type.bitstring("x"), Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portCommand(unknownName, Type.bitstring("x"), Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portCommand(nonPort, Type.bitstring("x"), Type.list());
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("both options", () => {
+      const opts = Type.list([Type.atom("force"), Type.atom("nosuspend")]);
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("unknown option", () => {
+      const opts = Type.list([Type.atom("force"), Type.atom("x")]);
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("non-atom option", () => {
+      const opts = Type.list([Type.bitstring("force")]);
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("improper list of options", () => {
+      const opts = Type.improperList([
+        Type.atom("force"),
+        Type.atom("nosuspend"),
+      ]);
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("options not a list", () => {
+      const opts = Type.atom("force");
+      const result = portCommand(closedPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+
+    it("unknown option and not a port", () => {
+      const opts = Type.list([Type.atom("x")]);
+      const result = portCommand(nonPort, Type.bitstring("x"), opts);
+
+      assert.deepStrictEqual(result, Type.atom("badopt"));
+    });
+  });
+
+  describe("port_connect/2", () => {
+    const portConnect = Erlang_Erts_Internal["port_connect/2"];
+    const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
+
+    it("closed local port", () => {
+      const result = portConnect(closedPort, pid);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portConnect(remotePort, pid);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portConnect(unknownName, pid);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portConnect(nonPort, pid);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_control/3", () => {
+    const portControl = Erlang_Erts_Internal["port_control/3"];
+
+    it("closed local port", () => {
+      const result = portControl(
+        closedPort,
+        Type.integer(0),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("remote port", () => {
+      const result = portControl(
+        remotePort,
+        Type.integer(0),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portControl(
+        unknownName,
+        Type.integer(0),
+        Type.bitstring("x"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("not a port", () => {
+      const result = portControl(nonPort, Type.integer(0), Type.bitstring("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_info/1", () => {
+    const portInfo = Erlang_Erts_Internal["port_info/1"];
+
+    it("closed local port", () => {
+      const result = portInfo(closedPort);
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("remote port", () => {
+      const result = portInfo(remotePort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portInfo(unknownName);
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("not a port", () => {
+      const result = portInfo(nonPort);
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("port_info/2", () => {
+    const portInfo = Erlang_Erts_Internal["port_info/2"];
+
+    it("closed local port", () => {
+      const result = portInfo(closedPort, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("remote port", () => {
+      const result = portInfo(remotePort, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("badtype"));
+    });
+
+    it("atom that names no port", () => {
+      const result = portInfo(unknownName, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("not a port", () => {
+      const result = portInfo(nonPort, Type.atom("id"));
+
+      assert.deepStrictEqual(result, Type.atom("badtype"));
+    });
+
+    it("unknown item, closed local port", () => {
+      const result = portInfo(closedPort, Type.atom("x"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("unknown item, not a port", () => {
+      const result = portInfo(nonPort, Type.atom("x"));
+
+      assert.deepStrictEqual(result, Type.atom("badtype"));
     });
   });
 

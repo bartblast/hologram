@@ -9,6 +9,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
   @moduletag :consistency
 
+  defp closed_port, do: port("0.99999")
+
+  # A port of another node
+  defp remote_port do
+    :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
+  end
+
   describe "binary_to_integer/2" do
     test "base 10" do
       assert :erts_internal.binary_to_integer("123", 10) == 123
@@ -392,6 +399,164 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   describe "perf_counter_unit/0" do
     test "returns nanoseconds" do
       assert :erts_internal.perf_counter_unit() == 1_000_000_000
+    end
+  end
+
+  describe "port_call/3" do
+    test "closed local port" do
+      assert :erts_internal.port_call(closed_port(), 0, "x") == :badarg
+    end
+
+    test "remote port" do
+      assert :erts_internal.port_call(remote_port(), 0, "x") == :badarg
+    end
+
+    test "atom that names no port" do
+      assert :erts_internal.port_call(:nosuch_hologram, 0, "x") == :badarg
+    end
+
+    test "not a port" do
+      assert :erts_internal.port_call(1, 0, "x") == :badarg
+    end
+  end
+
+  describe "port_close/1" do
+    test "closed local port" do
+      assert :erts_internal.port_close(closed_port()) == :badarg
+    end
+
+    test "remote port" do
+      assert :erts_internal.port_close(remote_port()) == :badarg
+    end
+
+    test "atom that names no port" do
+      assert :erts_internal.port_close(:nosuch_hologram) == :badarg
+    end
+
+    test "not a port" do
+      assert :erts_internal.port_close(1) == :badarg
+    end
+  end
+
+  describe "port_command/3" do
+    test "closed local port" do
+      assert :erts_internal.port_command(closed_port(), "x", []) == :badarg
+    end
+
+    test "remote port" do
+      assert :erts_internal.port_command(remote_port(), "x", []) == :badarg
+    end
+
+    test "atom that names no port" do
+      assert :erts_internal.port_command(:nosuch_hologram, "x", []) == :badarg
+    end
+
+    test "not a port" do
+      assert :erts_internal.port_command(1, "x", []) == :badarg
+    end
+
+    test "both options" do
+      assert :erts_internal.port_command(closed_port(), "x", [:force, :nosuspend]) == :badarg
+    end
+
+    test "unknown option" do
+      assert :erts_internal.port_command(closed_port(), "x", [:force, :x]) == :badopt
+    end
+
+    test "non-atom option" do
+      assert :erts_internal.port_command(closed_port(), "x", ["force"]) == :badopt
+    end
+
+    test "improper list of options" do
+      assert :erts_internal.port_command(closed_port(), "x", [:force | :nosuspend]) == :badopt
+    end
+
+    test "options not a list" do
+      assert :erts_internal.port_command(closed_port(), "x", :force) == :badopt
+    end
+
+    test "unknown option and not a port" do
+      assert :erts_internal.port_command(1, "x", [:x]) == :badopt
+    end
+  end
+
+  describe "port_connect/2" do
+    test "closed local port" do
+      assert :erts_internal.port_connect(closed_port(), self()) == :badarg
+    end
+
+    test "remote port" do
+      assert :erts_internal.port_connect(remote_port(), self()) == :badarg
+    end
+
+    test "atom that names no port" do
+      assert :erts_internal.port_connect(:nosuch_hologram, self()) == :badarg
+    end
+
+    test "not a port" do
+      assert :erts_internal.port_connect(1, self()) == :badarg
+    end
+  end
+
+  describe "port_control/3" do
+    test "closed local port" do
+      assert :erts_internal.port_control(closed_port(), 0, "x") == :badarg
+    end
+
+    test "remote port" do
+      assert :erts_internal.port_control(remote_port(), 0, "x") == :badarg
+    end
+
+    test "atom that names no port" do
+      assert :erts_internal.port_control(:nosuch_hologram, 0, "x") == :badarg
+    end
+
+    test "not a port" do
+      assert :erts_internal.port_control(1, 0, "x") == :badarg
+    end
+  end
+
+  describe "port_info/1" do
+    test "closed local port" do
+      assert :erts_internal.port_info(closed_port()) == :undefined
+    end
+
+    test "remote port" do
+      assert :erts_internal.port_info(remote_port()) == :badarg
+    end
+
+    test "atom that names no port" do
+      assert :erts_internal.port_info(:nosuch_hologram) == :undefined
+    end
+
+    test "not a port" do
+      assert :erts_internal.port_info(1) == :badarg
+    end
+  end
+
+  describe "port_info/2" do
+    test "closed local port" do
+      assert :erts_internal.port_info(closed_port(), :id) == :undefined
+    end
+
+    test "remote port" do
+      assert :erts_internal.port_info(remote_port(), :id) == :badtype
+    end
+
+    test "atom that names no port" do
+      assert :erts_internal.port_info(:nosuch_hologram, :id) == :undefined
+    end
+
+    test "not a port" do
+      assert :erts_internal.port_info(1, :id) == :badtype
+    end
+
+    test "unknown item, closed local port" do
+      assert :erts_internal.port_info(closed_port(), :x) == :undefined
+    end
+
+    test "unknown item, not a port" do
+      assert :erts_internal.port_info(1, :x) == :badtype
     end
   end
 
