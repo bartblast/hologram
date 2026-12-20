@@ -37,6 +37,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_binary"> Run binary </button>
       <button $click="run_erlang"> Run erlang </button>
       <button $click="run_errors_without_args"> Run errors without args </button>
+      <button $click="run_parser_errors"> Run parser errors </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -130,6 +131,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
 
   def action(:run_errors_without_args, _params, component) do
     put_state(component, :result, errors_without_args_result())
+  end
+
+  def action(:run_parser_errors, _params, component) do
+    put_state(component, :result, parser_errors_result())
   end
 
   # replace/3 is compiled from bytecode and calls the hand-written replace/4. The last subject
@@ -276,6 +281,30 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     }
   end
 
+  # Each source fails in Elixir's parser. The page doesn't name the exceptions, so only the parser
+  # ships them. A message marks the error's column with a caret, so its spaces are made visible,
+  # since the browser would show a run of them as one. The errors are in a tuple, since the browser
+  # prints a list of pairs with alias keys as a keyword list.
+  def parser_errors_result do
+    sources = [
+      {"5 + 5h", []},
+      {"foo(", []},
+      {"(1]", []},
+      {~s("a" 1), []},
+      {"~s(a) ~s(b)", []},
+      {"5h", [file: "/foo/bar.ex"]}
+    ]
+
+    eval_errors =
+      Enum.map(sources, fn {source, opts} ->
+        parser_error(fn -> Code.eval_string(source, [], opts) end)
+      end)
+
+    quoted_error = parser_error(fn -> Code.string_to_quoted!("5 + 5h") end)
+
+    List.to_tuple([quoted_error | eval_errors])
+  end
+
   # :sets functions on both set formats. Version 1 sets are tuples of buckets, version 2 sets are maps.
   def sets_result do
     version_2_set = :sets.from_list([1, 2, 3, 4], version: 2)
@@ -358,6 +387,18 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       {key, value, next_iterator} -> [{key, value} | iterator_entries(next_iterator)]
       :none -> []
     end
+  end
+
+  defp parser_error(fun) do
+    fun.()
+  rescue
+    error ->
+      message =
+        error
+        |> Exception.message()
+        |> String.replace(" ", "_")
+
+      {error.__struct__, message}
   end
 
   defp rescued_erlang_error(fun) do
