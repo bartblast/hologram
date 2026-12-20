@@ -32,5 +32,6 @@ describe("Process", () => {
     assert.isNull(process.timeoutNext);
     assert.isNull(process.timers);
     assert.deepStrictEqual(process.frames, []);
+    assert.isNull(process.dictionary);
   });
 });

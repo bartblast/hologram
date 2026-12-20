@@ -38,6 +38,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -7943,6 +7944,38 @@ describe("Erlang", () => {
         );
       });
 
+      it("gives the original object for the reference of an ETS table", () => {
+        const ref = ERTS.etsTables.create({
+          heir: null,
+          isNamed: false,
+          keypos: 1,
+          name: Type.atom("my_table"),
+          protection: "protected",
+          type: "set",
+        }).id;
+
+        const otherRef = ERTS.uniqueReference();
+
+        try {
+          assert.strictEqual(
+            binary_to_term(Erlang["term_to_binary/1"](ref)),
+            ref,
+          );
+
+          ERTS.etsTables.delete(ERTS.etsTables.find(ref, "write"));
+          assert.strictEqual(
+            binary_to_term(Erlang["term_to_binary/1"](ref)),
+            ref,
+          );
+
+          const result = binary_to_term(Erlang["term_to_binary/1"](otherRef));
+          assert.deepStrictEqual(result, otherRef);
+          assert.notStrictEqual(result, otherRef);
+        } finally {
+          ERTS.etsTables.reset();
+        }
+      });
+
       it("decodes a first ID word over 18 bits in NEWER_REFERENCE_EXT", () => {
         const binary = Bitstring.fromBytes([
           131, 90, 0, 1, 119, 1, 110, 0, 0, 0, 1, 0, 4, 0, 0,
@@ -11741,6 +11774,156 @@ describe("Erlang", () => {
     });
   });
 
+  describe("erase/0", () => {
+    const erase = Erlang["erase/0"];
+    const get = Erlang["get/0"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an empty list for an empty dictionary", () => {
+      assert.deepStrictEqual(erase(), Type.list());
+    });
+
+    it("returns the key-value pairs and empties the dictionary", () => {
+      put(atomB, integer2);
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(
+        Erlang_Lists["sort/1"](erase()),
+        Type.list([
+          Type.tuple([atomA, integer1]),
+          Type.tuple([atomB, integer2]),
+        ]),
+      );
+      assert.deepStrictEqual(get(), Type.list());
+    });
+
+    it("leaves the dictionary usable", () => {
+      put(atomA, integer1);
+      erase();
+      put(atomB, integer2);
+
+      assert.deepStrictEqual(get(), Type.list([Type.tuple([atomB, integer2])]));
+    });
+
+    it("leaves the dictionary of another process as it was", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = erase();
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.list());
+      assert.deepStrictEqual(get(), Type.list([Type.tuple([atomA, integer1])]));
+    });
+  });
+
+  describe("erase/1", () => {
+    const erase = Erlang["erase/1"];
+    const get = Erlang["get/1"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns :undefined for a missing key, leaving the others", () => {
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(erase(atomB), Type.atom("undefined"));
+      assert.deepStrictEqual(get(atomA), integer1);
+    });
+
+    it("removes the key and returns its value", () => {
+      put(atomA, integer1);
+      put(atomB, integer2);
+
+      assert.deepStrictEqual(erase(atomA), integer1);
+      assert.deepStrictEqual(get(atomA), Type.atom("undefined"));
+      assert.deepStrictEqual(get(atomB), integer2);
+    });
+
+    it("returns a stored nil", () => {
+      put(atomA, Type.nil());
+
+      assert.deepStrictEqual(erase(atomA), Type.nil());
+      assert.deepStrictEqual(get(atomA), Type.atom("undefined"));
+    });
+
+    it("returns a stored :undefined", () => {
+      put(atomA, Type.atom("undefined"));
+
+      assert.deepStrictEqual(erase(atomA), Type.atom("undefined"));
+      assert.deepStrictEqual(get(atomA), Type.atom("undefined"));
+    });
+
+    it("returns the last value of an overwritten key", () => {
+      put(atomA, integer1);
+      put(atomA, integer2);
+
+      assert.deepStrictEqual(erase(atomA), integer2);
+      assert.deepStrictEqual(get(atomA), Type.atom("undefined"));
+    });
+
+    it("treats 1 and 1.0 as different keys", () => {
+      put(integer1, atomA);
+
+      assert.deepStrictEqual(erase(float1), Type.atom("undefined"));
+      assert.deepStrictEqual(erase(integer1), atomA);
+    });
+
+    it("removes a compound key", () => {
+      const buildKey = () => Type.tuple([atomA, Type.list([integer1, float2])]);
+
+      put(buildKey(), integer3);
+
+      assert.deepStrictEqual(erase(buildKey()), integer3);
+      assert.deepStrictEqual(get(buildKey()), Type.atom("undefined"));
+    });
+
+    it("leaves the key in the dictionary of another process", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = erase(atomA);
+          return result;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+      assert.deepStrictEqual(get(atomA), integer1);
+    });
+  });
+
   describe("error/1", () => {
     const error = Erlang["error/1"];
 
@@ -14566,6 +14749,280 @@ describe("Erlang", () => {
           Type.list([Type.integer(1), Type.atom("f"), Type.integer(1)]),
         ),
       ]);
+    });
+  });
+
+  describe("get/0", () => {
+    const erase = Erlang["erase/1"];
+    const get = Erlang["get/0"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an empty list for an empty dictionary", () => {
+      assert.deepStrictEqual(get(), Type.list());
+    });
+
+    it("returns an empty list once the last key is erased", () => {
+      put(atomA, integer1);
+      erase(atomA);
+
+      assert.deepStrictEqual(get(), Type.list());
+    });
+
+    it("returns the key-value pairs", () => {
+      put(atomB, integer2);
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(
+        Erlang_Lists["sort/1"](get()),
+        Type.list([
+          Type.tuple([atomA, integer1]),
+          Type.tuple([atomB, integer2]),
+        ]),
+      );
+    });
+
+    it("keeps the dictionary as it was", () => {
+      put(atomA, integer1);
+      get();
+
+      assert.deepStrictEqual(get(), Type.list([Type.tuple([atomA, integer1])]));
+    });
+
+    it("doesn't see the dictionary of another process", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = get();
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.list());
+      assert.deepStrictEqual(get(), Type.list([Type.tuple([atomA, integer1])]));
+    });
+  });
+
+  describe("get/1", () => {
+    const get = Erlang["get/1"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns :undefined for a missing key", () => {
+      assert.deepStrictEqual(get(atomA), Type.atom("undefined"));
+    });
+
+    it("returns the stored value", () => {
+      put(atomA, integer1);
+      put(atomB, integer2);
+
+      assert.deepStrictEqual(get(atomA), integer1);
+      assert.deepStrictEqual(get(atomB), integer2);
+    });
+
+    it("returns a stored nil", () => {
+      put(atomA, Type.nil());
+
+      assert.deepStrictEqual(get(atomA), Type.nil());
+    });
+
+    it("returns a stored :undefined", () => {
+      put(atomA, Type.atom("undefined"));
+
+      assert.deepStrictEqual(get(atomA), Type.atom("undefined"));
+    });
+
+    it("returns the last value of an overwritten key", () => {
+      put(atomA, integer1);
+      put(atomA, integer2);
+
+      assert.deepStrictEqual(get(atomA), integer2);
+    });
+
+    it("treats 1 and 1.0 as different keys", () => {
+      put(integer1, atomA);
+
+      assert.deepStrictEqual(get(integer1), atomA);
+      assert.deepStrictEqual(get(float1), Type.atom("undefined"));
+    });
+
+    it("finds a compound key", () => {
+      const buildKey = () => Type.tuple([atomA, Type.list([integer1, float2])]);
+
+      put(buildKey(), integer3);
+
+      assert.deepStrictEqual(get(buildKey()), integer3);
+    });
+
+    it("doesn't see the dictionary of another process", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = get(atomA);
+          return result;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+      assert.deepStrictEqual(get(atomA), integer1);
+    });
+  });
+
+  describe("get_keys/0", () => {
+    const erase = Erlang["erase/1"];
+    const getKeys = Erlang["get_keys/0"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an empty list for an empty dictionary", () => {
+      assert.deepStrictEqual(getKeys(), Type.list());
+    });
+
+    it("returns an empty list once the last key is erased", () => {
+      put(atomA, integer1);
+      erase(atomA);
+
+      assert.deepStrictEqual(getKeys(), Type.list());
+    });
+
+    it("returns the keys", () => {
+      put(atomB, integer2);
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(
+        Erlang_Lists["sort/1"](getKeys()),
+        Type.list([atomA, atomB]),
+      );
+    });
+
+    it("doesn't see the dictionary of another process", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = getKeys();
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.list());
+      assert.deepStrictEqual(getKeys(), Type.list([atomA]));
+    });
+  });
+
+  describe("get_keys/1", () => {
+    const getKeys = Erlang["get_keys/1"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an empty list for an empty dictionary", () => {
+      assert.deepStrictEqual(getKeys(integer1), Type.list());
+    });
+
+    it("returns an empty list when no key has the value", () => {
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(getKeys(integer2), Type.list());
+    });
+
+    it("returns the keys that have the value", () => {
+      put(atomB, integer1);
+      put(atomC, integer2);
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(
+        Erlang_Lists["sort/1"](getKeys(integer1)),
+        Type.list([atomA, atomB]),
+      );
+    });
+
+    it("treats 1 and 1.0 as different values", () => {
+      put(atomA, integer1);
+      put(atomB, float1);
+
+      assert.deepStrictEqual(getKeys(integer1), Type.list([atomA]));
+      assert.deepStrictEqual(getKeys(float1), Type.list([atomB]));
+    });
+
+    it("finds a compound value", () => {
+      const buildValue = () =>
+        Type.tuple([atomA, Type.list([integer1, float2])]);
+
+      put(atomB, buildValue());
+
+      assert.deepStrictEqual(getKeys(buildValue()), Type.list([atomB]));
+    });
+
+    it("doesn't see the dictionary of another process", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let result = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          result = getKeys(integer1);
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.list());
+      assert.deepStrictEqual(getKeys(integer1), Type.list([atomA]));
     });
   });
 
@@ -17400,6 +17857,32 @@ describe("Erlang", () => {
             "not a textual representation of a reference",
           ),
         );
+      }
+    });
+
+    it("gives the original object for the reference of an ETS table", () => {
+      const ref = ERTS.etsTables.create({
+        heir: null,
+        isNamed: false,
+        keypos: 1,
+        name: Type.atom("my_table"),
+        protection: "protected",
+        type: "set",
+      }).id;
+
+      const otherRef = ERTS.uniqueReference();
+
+      try {
+        assert.strictEqual(list_to_ref(Erlang["ref_to_list/1"](ref)), ref);
+
+        ERTS.etsTables.delete(ERTS.etsTables.find(ref, "write"));
+        assert.strictEqual(list_to_ref(Erlang["ref_to_list/1"](ref)), ref);
+
+        const result = list_to_ref(Erlang["ref_to_list/1"](otherRef));
+        assert.deepStrictEqual(result, otherRef);
+        assert.notStrictEqual(result, otherRef);
+      } finally {
+        ERTS.etsTables.reset();
       }
     });
 
@@ -22326,6 +22809,88 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("posixtime_to_universaltime", Type.list([atomA])),
       ]);
+    });
+  });
+
+  describe("put/2", () => {
+    const get = Erlang["get/1"];
+    const put = Erlang["put/2"];
+
+    beforeEach(() => {
+      ERTS.processDictionary.clear();
+    });
+
+    afterEach(() => {
+      // Clears the process dictionary too.
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns :undefined for a missing key", () => {
+      assert.deepStrictEqual(put(atomA, integer1), Type.atom("undefined"));
+    });
+
+    it("stores the value", () => {
+      put(atomA, integer1);
+      put(atomB, integer2);
+
+      assert.deepStrictEqual(get(atomA), integer1);
+      assert.deepStrictEqual(get(atomB), integer2);
+    });
+
+    it("returns a stored nil", () => {
+      put(atomA, Type.nil());
+
+      assert.deepStrictEqual(put(atomA, integer1), Type.nil());
+    });
+
+    it("returns a stored :undefined", () => {
+      put(atomA, Type.atom("undefined"));
+
+      assert.deepStrictEqual(put(atomA, integer1), Type.atom("undefined"));
+    });
+
+    it("overwrites the value and returns the previous one", () => {
+      put(atomA, integer1);
+
+      assert.deepStrictEqual(put(atomA, integer2), integer1);
+      assert.deepStrictEqual(get(atomA), integer2);
+    });
+
+    it("treats 1 and 1.0 as different keys", () => {
+      put(integer1, atomA);
+
+      assert.deepStrictEqual(put(float1, atomB), Type.atom("undefined"));
+      assert.deepStrictEqual(get(integer1), atomA);
+      assert.deepStrictEqual(get(float1), atomB);
+    });
+
+    it("overwrites the value of a compound key", () => {
+      const buildKey = () => Type.tuple([atomA, Type.list([integer1, float2])]);
+
+      put(buildKey(), integer3);
+
+      assert.deepStrictEqual(put(buildKey(), integer4), integer3);
+      assert.deepStrictEqual(get(buildKey()), integer4);
+    });
+
+    it("leaves the dictionary of another process as it was", () => {
+      ERTS.scheduler = Scheduler;
+      put(atomA, integer1);
+
+      let results = null;
+
+      Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          results = [put(atomA, integer2), get(atomA)];
+          return atomA;
+        }),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(results, [Type.atom("undefined"), integer2]);
+      assert.deepStrictEqual(get(atomA), integer1);
     });
   });
 

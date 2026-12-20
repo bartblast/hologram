@@ -8,6 +8,7 @@ import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
+import ProcessDictionary from "./process_dictionary.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 
@@ -76,12 +77,14 @@ import Type from "../type.mjs";
 // and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0),
 // never queued and never ending, with a mailbox but no stack and no entry. Scheduler.current() is
 // the running process, or the root process outside the loop. reset() starts the counter and the
-// table over and makes a new root process.
+// table over, makes a new root process and drops the ETS tables.
 //
-// Each process has its own call stack (erts/call_stack.mjs). The loop installs a process's frames
-// with CallStack.swap() when it switches the process in, and takes them back when it switches it
-// out. The root process keeps no frames of its own: outside the loop, the installed stack is the
-// root's.
+// Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
+// (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
+// CallStack.swap() and ProcessDictionary.swap() when it switches the process in, and takes them back
+// when it switches it out. The root process keeps neither in its fields: outside the loop, the
+// installed ones are the root's. reset() empties the root's dictionary, as it makes a new root
+// process.
 //
 // A process receives the way the BEAM does, with a cursor (the save pointer) into its mailbox.
 // peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
@@ -627,6 +630,8 @@ export default class Scheduler {
     state.process = null;
     state.stack = null;
     state.x.length = 0;
+    ERTS.etsTables.reset();
+    ProcessDictionary.clear();
   }
 
   // For blocks: makes the running process wait, with next as the block (or label) to run when it's
@@ -677,6 +682,10 @@ export default class Scheduler {
     // The root process's call stack while a process is switched in, null otherwise.
     let outsideFrames = null;
 
+    // The root process's dictionary while a process is switched in. Null also when it's empty, so
+    // only outsideFrames tells whether a process is switched in.
+    let outsideDictionary = null;
+
     try {
       while (queueHead < queue.length) {
         const process = takeFromQueue();
@@ -693,6 +702,8 @@ export default class Scheduler {
         state.stack = process.stack;
         outsideFrames = CallStack.swap(process.frames);
         process.frames = null;
+        outsideDictionary = ProcessDictionary.swap(process.dictionary);
+        process.dictionary = null;
 
         const values = process.x;
 
@@ -741,7 +752,9 @@ export default class Scheduler {
 
         // Switching the process out.
         process.frames = CallStack.swap(outsideFrames);
+        process.dictionary = ProcessDictionary.swap(outsideDictionary);
         outsideFrames = null;
+        outsideDictionary = null;
         state.process = null;
         state.stack = null;
 
@@ -754,19 +767,23 @@ export default class Scheduler {
         }
 
         // Dropping everything that holds an ended process. Each later place that holds a process
-        // (links and monitors #2307, registered names #2308, ETS #2315) drops it here too.
+        // (links and monitors #2307, registered names #2308) drops it here too.
         if (process.status === "done" || process.status === "failed") {
           dropTimers(process);
           process.stack = null;
           process.frames = null;
+          process.dictionary = null;
           process.mailbox = null;
           processTable.delete(process.id);
+          ERTS.etsTables.releaseOwnedBy(process.pid);
         }
       }
     } finally {
-      // Puts the root process's call stack back when something threw with a process switched in.
+      // Puts the root process's call stack and dictionary back when something threw with a process
+      // switched in.
       if (outsideFrames !== null) {
         CallStack.swap(outsideFrames);
+        ProcessDictionary.swap(outsideDictionary);
       }
 
       running = false;

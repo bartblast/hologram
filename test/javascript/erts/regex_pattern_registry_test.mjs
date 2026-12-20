@@ -46,6 +46,39 @@ describe("RegexPatternRegistry", () => {
     });
   });
 
+  describe("get(), pattern put as a function", () => {
+    it("builds the pattern once, on the first call", () => {
+      let buildCount = 0;
+
+      RegexPatternRegistry.put(ref1, () => {
+        buildCount++;
+        return "pattern_dummy";
+      });
+
+      assert.equal(buildCount, 0);
+
+      assert.equal(RegexPatternRegistry.get(ref1), "pattern_dummy");
+      assert.equal(RegexPatternRegistry.get(ref1), "pattern_dummy");
+
+      assert.equal(buildCount, 1);
+    });
+
+    it("builds the pattern on the next call when the first one raised", () => {
+      let buildCount = 0;
+
+      RegexPatternRegistry.put(ref1, () => {
+        buildCount++;
+
+        if (buildCount === 1) throw new Error("my message");
+
+        return "pattern_dummy";
+      });
+
+      assert.throw(() => RegexPatternRegistry.get(ref1), Error, "my message");
+      assert.equal(RegexPatternRegistry.get(ref1), "pattern_dummy");
+    });
+  });
+
   describe("getImport()", () => {
     it("returns what was stored under the key", () => {
       RegexPatternRegistry.putImport("key_dummy", "imported_dummy");
@@ -98,6 +131,28 @@ describe("RegexPatternRegistry", () => {
       );
 
       assert.notEqual(key1, key2);
+    });
+  });
+
+  describe("has()", () => {
+    it("returns true for a known ref", () => {
+      RegexPatternRegistry.put(ref1, "pattern_dummy");
+
+      assert.isTrue(RegexPatternRegistry.has(ref1));
+    });
+
+    it("returns false for an unknown ref", () => {
+      RegexPatternRegistry.put(ref1, "pattern_dummy");
+
+      assert.isFalse(RegexPatternRegistry.has(ref2));
+    });
+
+    it("doesn't build a pattern put as a function", () => {
+      RegexPatternRegistry.put(ref1, () => {
+        throw new Error("built");
+      });
+
+      assert.isTrue(RegexPatternRegistry.has(ref1));
     });
   });
 

@@ -30,8 +30,12 @@ export const deps = {
 };
 
 // Calls the case with the given arg and returns its result as JSON, in the format of
-// Hologram.Test.BytecodeRunner. Awaited, since a case can be compiled as async.
+// Hologram.Test.BytecodeRunner. Awaited, since a case can be compiled as async. The cases of a suite
+// share the page, while on the BEAM each runs in a new process, so the process dictionary is cleared
+// first.
 export async function runCase(module, name, arg) {
+  ERTS.processDictionary.clear();
+
   const moduleProxy =
     globalThis[Interpreter.moduleJsName(module)] ??
     Interpreter.missingModule(module);
