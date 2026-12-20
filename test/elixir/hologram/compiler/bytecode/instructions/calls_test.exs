@@ -388,6 +388,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
     end
 
+    test "exact comparison bifs with an integer literal compare in place" do
+      for {name, op} <- ["=:=": "===", "=/=": "!=="],
+          {args, left, right} <- [
+            {[{:x, 0}, {:integer, 0}], "x0", "0"},
+            {[{:tr, {:y, 1}, :any}, {:integer, -5}], "y1", "-5"},
+            {[{:integer, 5}, {:x, 0}], "x0", "5"},
+            {[{:x, 0}, {:integer, 9_007_199_254_740_992}], "x0", "9007199254740992n"}
+          ] do
+        js = compile([{:bif, name, {:f, 0}, args, {:x, 0}}, :return])
+
+        assert js =~ "\nx0 = Type.boolean(#{left} #{op} #{right});\nreturn x0;\n"
+        refute js =~ "const c0"
+      end
+    end
+
     test "ordering bifs compare small integers in place" do
       for {name, key} <- [<: ~S(\u{3C}/2), >=: ~S(>=/2)],
           {args, check, left, right} <- [
@@ -1836,6 +1851,33 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       calls = add_sub_calls([:add, :sub], [:inc, :from_five])
       assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    test "exact comparisons with an integer literal in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_exact).
+      -export([zero/1, one/1, neg/1, max/1, big/1, neg_big/1, ne_one/1, ne_big/1]).
+      -export([next_zero/1, next_big/1, prev_max/1]).
+      zero(X) -> X =:= 0.
+      one(X) -> 1 =:= X.
+      neg(X) -> X =:= -5.
+      max(X) -> X =:= 9007199254740991.
+      big(X) -> X =:= 9007199254740992.
+      neg_big(X) -> X =:= -9007199254740992.
+      ne_one(X) -> X =/= 1.
+      ne_big(X) -> X =/= 9007199254740992.
+      next_zero(X) -> X + 1 =:= 0.
+      next_big(X) -> X + 1 =:= 9007199254740992.
+      prev_max(X) -> X - 1 =:= 9007199254740991.
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :"=:="}, {:bif, :"=/="}])
+
+      names =
+        [:zero, :one, :neg, :max, :big, :neg_big, :ne_one, :ne_big] ++
+          [:next_zero, :next_big, :prev_max]
+
+      assert_runs_like_beam(source, ordering_calls([], names), tmp_dir)
     end
 
     test "ordering comparisons in bodies", %{tmp_dir: tmp_dir} do

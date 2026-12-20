@@ -21,6 +21,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     :test_heap
   ]
 
+  # The JS operator each exact comparison with an integer literal is done with.
+  @exact_ops %{"=:=": "===", "=/=": "!=="}
+
   # The float register ops, which aren't erlang functions, and their JS operators.
   @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
 
@@ -314,6 +317,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       Context.tail_call_js(context)
     end
   end
+
+  # An integer term is a JS number or a BigInt, depending only on its value, and every other term is
+  # an object, so === with the literal's JS is exact and no general call is needed.
+  defp bif_target(context, name, [operand, {:integer, value}])
+       when is_map_key(@exact_ops, name) do
+    {js, new_context} = Context.operand(context, operand)
+    {"Type.boolean(#{js} #{@exact_ops[name]} #{SmallIntegers.literal(value)})", new_context}
+  end
+
+  defp bif_target(context, name, [{:integer, _value} = literal, operand])
+       when is_map_key(@exact_ops, name),
+       do: bif_target(context, name, [operand, literal])
 
   defp bif_target(context, name, [_left, _right] = args) when name in @in_place_bifs do
     case SmallIntegers.operands(context, args) do

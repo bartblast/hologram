@@ -155,6 +155,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       end
     end
 
+    test "exact comparisons with an integer literal compare in place" do
+      for {name, op} <- [is_eq_exact: "===", is_ne_exact: "!=="],
+          {args, left, right} <- [
+            {[{:x, 0}, {:integer, 0}], "x0", "0"},
+            {[{:tr, {:y, 1}, :any}, {:integer, -5}], "y1", "-5"},
+            {[{:integer, 5}, {:x, 0}], "x0", "5"},
+            {[{:x, 0}, {:integer, 9_007_199_254_740_992}], "x0", "9007199254740992n"}
+          ] do
+        js = compile([{:test, name, {:f, 3}, args}])
+
+        assert js =~ "\nif (!(#{left} #{op} #{right})) {label = 3; continue body;}\n"
+        refute js =~ "const c0"
+      end
+    end
+
     test "ordering comparisons compare small integers in place" do
       for {name, op, general_op} <- [{:is_ge, ">=", "!=="}, {:is_lt, "<", "==="}],
           {args, check, left, right} <- [
@@ -521,6 +536,37 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
         ),
         tmp_dir
       )
+    end
+
+    # A lone =/= compiles to is_eq_exact with swapped branches, so the ne functions need a second
+    # guard.
+    test "exact comparisons with an integer literal", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_exact).
+      -export([zero/1, one/1, neg/1, max/1, big/1, neg_big/1, ne_one/1, ne_big/1]).
+      -export([next_zero/1, next_big/1, prev_max/1]).
+      zero(0) -> yes; zero(_) -> no.
+      one(X) when 1 =:= X -> yes; one(_) -> no.
+      neg(-5) -> yes; neg(_) -> no.
+      max(9007199254740991) -> yes; max(_) -> no.
+      big(9007199254740992) -> yes; big(_) -> no.
+      neg_big(-9007199254740992) -> yes; neg_big(_) -> no.
+      ne_one(X) when X =/= 1, X =/= a -> yes; ne_one(_) -> no.
+      ne_big(X) when X =/= 9007199254740992, X =/= a -> yes; ne_big(_) -> no.
+      next_zero(X) when X + 1 =:= 0 -> yes; next_zero(_) -> no.
+      next_big(X) when X + 1 =:= 9007199254740992 -> yes; next_big(_) -> no.
+      prev_max(X) when X - 1 =:= 9007199254740991 -> yes; prev_max(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:test, :is_eq_exact}, {:test, :is_ne_exact}])
+      refute :select_val in instruction_keys(binary)
+
+      names =
+        [:zero, :one, :neg, :max, :big, :neg_big, :ne_one, :ne_big] ++
+          [:next_zero, :next_big, :prev_max]
+
+      assert_runs_like_beam(source, ordering_calls([], names), tmp_dir)
     end
 
     # A lone /= compiles to is_eq with swapped branches, so ne needs a second guard.
