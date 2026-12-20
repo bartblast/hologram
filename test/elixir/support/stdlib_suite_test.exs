@@ -119,7 +119,8 @@ defmodule Hologram.Test.StdlibSuiteTest do
                  {:fixture_SUITE, :in_no_props},
                  {:fixture_SUITE, :in_flat},
                  {:fixture_SUITE, :with_props},
-                 {:fixture_SUITE, :in_top_no_props}
+                 {:fixture_SUITE, :in_top_no_props},
+                 {:fixture_SUITE, :in_overridden}
                ]
              }
     end

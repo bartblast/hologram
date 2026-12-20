@@ -124,6 +124,7 @@ defmodule Hologram.Test.StdlibSuite do
       {:testcase, name, _props} -> [name]
       {:group, name} -> group_case_names(name, groups)
       {:group, name, _props} -> group_case_names(name, groups)
+      {:group, name, _props, _subgroup_props} -> group_case_names(name, groups)
       group -> case_names(group_members(group), groups)
     end)
   end
