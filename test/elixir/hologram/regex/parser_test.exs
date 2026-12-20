@@ -143,6 +143,152 @@ defmodule Hologram.Regex.ParserTest do
     end
   end
 
+  describe "escapes" do
+    test "char escapes" do
+      assert parse("\\a\\e\\f\\n\\r\\t", []) ==
+               {:ok, concat([lit(7), lit(27), lit(12), lit(10), lit(13), lit(9)])}
+    end
+
+    test "\\cA" do
+      assert parse("\\cA", []) == {:ok, lit(1)}
+    end
+
+    test "\\c with a lowercase letter" do
+      assert parse("\\ca", []) == {:ok, lit(1)}
+    end
+
+    test "\\x41" do
+      assert parse("\\x41", []) == {:ok, lit(?A)}
+    end
+
+    test "\\x with one hex digit" do
+      assert parse("\\x9g", []) == {:ok, concat([lit(9), lit(?g)])}
+    end
+
+    test "\\x{1F600} with unicode" do
+      assert parse("\\x{1F600}", [:unicode]) == {:ok, lit(0x1F600)}
+    end
+
+    test "\\101" do
+      assert parse("\\101", []) == {:ok, lit(?A)}
+    end
+
+    test "\\0 followed by octal digits" do
+      assert parse("\\0101", []) == {:ok, concat([lit(?\b), lit(?1)])}
+    end
+
+    test "\\o{101}" do
+      assert parse("\\o{101}", []) == {:ok, lit(?A)}
+    end
+
+    test "\\1 after a group" do
+      assert parse("(a)\\1", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:backreference, 1, nil}])}
+    end
+
+    test "\\1 before its group" do
+      assert parse("\\1(a)", []) ==
+               {:ok, concat([{:backreference, 1, nil}, {:group, 1, nil, lit(?a)}])}
+    end
+
+    test "\\12 with fewer groups is an octal escape" do
+      assert parse("(a)\\12", []) == {:ok, concat([{:group, 1, nil, lit(?a)}, lit(?\n)])}
+    end
+
+    test "\\1234 with fewer groups is an octal escape plus a literal digit" do
+      assert parse("(a)\\1234", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, lit(?S), lit(?4)])}
+    end
+
+    test "\\12 with enough groups is a backreference" do
+      pattern = String.duplicate("(a)", 12) <> "\\12"
+
+      assert {:ok, {:concatenation, items}} = parse(pattern, [])
+      assert List.last(items) == {:backreference, 12, nil}
+    end
+
+    test "\\8 is a backreference" do
+      pattern = String.duplicate("(a)", 8) <> "\\8"
+
+      assert {:ok, {:concatenation, items}} = parse(pattern, [])
+      assert List.last(items) == {:backreference, 8, nil}
+    end
+
+    test "\\N" do
+      assert parse("\\N", []) == {:ok, {:not_newline}}
+    end
+
+    test "\\N{U+41}" do
+      assert parse("\\N{U+41}", [:unicode]) == {:ok, lit(?A)}
+    end
+
+    # The client's parser refuses a brace after \N unless it's \N{U+...}, so this stays a gap
+    test "\\N with a brace quantifier" do
+      assert parse("\\N{2}", []) == :error
+    end
+
+    test "\\pL" do
+      assert parse("\\pL", []) == {:ok, {:unicode_property, "L", false}}
+    end
+
+    test "\\p{^L}" do
+      assert parse("\\p{^L}", []) == {:ok, {:unicode_property, "L", true}}
+    end
+
+    test "\\P{Lu}" do
+      assert parse("\\P{Lu}", []) == {:ok, {:unicode_property, "Lu", true}}
+    end
+
+    test "\\P{^Lu}" do
+      assert parse("\\P{^Lu}", []) == {:ok, {:unicode_property, "Lu", false}}
+    end
+
+    test "\\d and \\D" do
+      assert parse("\\d\\D", []) ==
+               {:ok, concat([{:shorthand, "d", false}, {:shorthand, "d", true}])}
+    end
+
+    test "anchor escapes" do
+      assert parse("\\A\\B\\G\\Z\\b\\z", []) ==
+               {:ok,
+                concat([
+                  {:anchor, "subjectStart"},
+                  {:anchor, "nonWordBoundary"},
+                  {:anchor, "matchStart"},
+                  {:anchor, "subjectEndBeforeFinalNewline"},
+                  {:anchor, "wordBoundary"},
+                  {:anchor, "subjectEnd"}
+                ])}
+    end
+
+    test "\\R \\X \\C \\K" do
+      assert parse("\\R\\X\\C\\K", []) ==
+               {:ok,
+                concat([
+                  {:newline_sequence},
+                  {:grapheme_cluster},
+                  {:single_byte},
+                  {:match_start_reset}
+                ])}
+    end
+
+    test "an escaped literal" do
+      assert parse("\\.", []) == {:ok, lit(?.)}
+    end
+
+    test "an escaped non-ASCII char with unicode" do
+      assert parse("\\é", [:unicode]) == {:ok, lit(?é)}
+    end
+
+    test "a quantified escape" do
+      assert parse("\\d+", []) == {:ok, quantifier(1, nil, "greedy", {:shorthand, "d", false})}
+    end
+
+    test "an escaped space in extended mode" do
+      assert parse("a\\ b", [:extended]) == {:ok, concat([lit(?a), lit(?\s), lit(?b)])}
+    end
+  end
+
   describe "input" do
     test "a non-ASCII char in byte mode" do
       assert parse("é", []) == {:ok, concat([lit(0xC3), lit(0xA9)])}

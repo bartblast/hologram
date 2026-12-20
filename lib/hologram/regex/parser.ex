@@ -32,6 +32,19 @@ defmodule Hologram.Regex.Parser do
           }
   end
 
+  # Simple single-character escapes valid in all contexts.
+  @char_escape_code_points %{?a => 7, ?e => 27, ?f => 12, ?n => 10, ?r => 13, ?t => 9}
+
+  # Anchor and simple assertion escapes outside character classes.
+  @escape_anchor_kinds %{
+    ?A => "subjectStart",
+    ?B => "nonWordBoundary",
+    ?G => "matchStart",
+    ?Z => "subjectEndBeforeFinalNewline",
+    ?b => "wordBoundary",
+    ?z => "subjectEnd"
+  }
+
   # Whitespace chars ignored in extended mode outside character classes.
   @extended_whitespace [?\s, ?\t, ?\n, ?\v, ?\f, ?\r]
 
@@ -141,10 +154,28 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_atom([?( | rest], state), do: parse_group(rest, state)
 
-  # Character classes and escapes aren't handled yet.
-  defp parse_atom([char | _rest], _state) when char in [?[, ?\\], do: unsupported()
+  defp parse_atom([?\\ | rest], state), do: parse_escape(rest, state)
+
+  # Character classes aren't handled yet.
+  defp parse_atom([?[ | _rest], _state), do: unsupported()
 
   defp parse_atom([code_point | rest], state), do: {{:literal, code_point}, rest, state}
+
+  # Parses a braced digit run with the chars past the {, up to the closing }.
+  defp parse_braced_digits(chars, digit?, radix) do
+    case Enum.split_while(chars, digit?) do
+      {[], _rest} -> unsupported()
+      {digits, [?} | rest]} -> {List.to_integer(digits, radix), rest}
+      {_digits, _rest} -> unsupported()
+    end
+  end
+
+  defp parse_braced_property_name(chars, state, negated?) do
+    case Enum.split_while(chars, &(&1 != ?})) do
+      {name, [?} | rest]} -> {{:unicode_property, List.to_string(name), negated?}, rest, state}
+      {_name, []} -> unsupported()
+    end
+  end
 
   defp parse_capturing_group(chars, state, name) do
     # Groups are numbered by opening parenthesis order
@@ -153,6 +184,27 @@ defmodule Hologram.Regex.Parser do
 
     {{:group, number, name, content}, rest, state}
   end
+
+  # Parses an escape that stands for one char outside a class, with the chars past the backslash.
+  # A port of the client's #tryParseCharEscapeCodePoint(false), whose null result is a gap here.
+  defp parse_char_escape([char | rest]) when is_map_key(@char_escape_code_points, char) do
+    {@char_escape_code_points[char], rest}
+  end
+
+  defp parse_char_escape([?x | rest]), do: parse_hex_escape(rest)
+
+  defp parse_char_escape([?o | rest]), do: parse_octal_brace_escape(rest)
+
+  defp parse_char_escape([?c | rest]), do: parse_control_escape(rest)
+
+  defp parse_char_escape([?0 | _rest] = chars), do: parse_octal_escape(chars)
+
+  defp parse_char_escape([char | rest]) do
+    if alphanumeric?(char), do: unsupported(), else: {char, rest}
+  end
+
+  # \ at the end of the pattern
+  defp parse_char_escape([]), do: unsupported()
 
   # Takes the items in reverse order.
   defp parse_concatenation(chars, state, items) do
@@ -201,9 +253,69 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
+  defp parse_control_escape([code_point | rest]) do
+    upper_cased = if code_point in ?a..?z, do: code_point - 32, else: code_point
+    {Bitwise.bxor(upper_cased, 0x40), rest}
+  end
+
+  defp parse_control_escape([]), do: unsupported()
+
   defp parse_delimited_content(chars, state) do
     {content, rest, state} = parse_alternation(chars, state)
     {content, require_group_close(rest), state}
+  end
+
+  # Parses a \ddd escape starting with a non-zero digit. Such an escape is a backreference when
+  # the group exists, an octal char escape as a fallback, matching PCRE2 behavior.
+  defp parse_digit_escape(chars, state) do
+    {digits, rest} = Enum.split_while(chars, &digit?/1)
+    number = List.to_integer(digits)
+
+    cond do
+      # Lenient prescan pass: the total group count isn't known yet
+      state.total_groups == nil -> {{:backreference, number, nil}, rest, state}
+      number <= state.total_groups -> {{:backreference, number, nil}, rest, state}
+      # A single-digit escape is always a backreference
+      length(digits) == 1 -> {{:backreference, number, nil}, rest, state}
+      # Octal fallback: re-read as an octal escape plus literal digits
+      hd(digits) <= ?7 -> parse_octal_literal(chars, state)
+      true -> {{:backreference, number, nil}, rest, state}
+    end
+  end
+
+  # Parses an escape with the chars past the backslash.
+  defp parse_escape([char | rest], state) when is_map_key(@escape_anchor_kinds, char) do
+    {{:anchor, @escape_anchor_kinds[char]}, rest, state}
+  end
+
+  defp parse_escape([?N | rest], state), do: parse_not_newline_escape(rest, state)
+
+  defp parse_escape([letter | rest], state) when letter in ~c"DHSVWdhsvw" do
+    {{:shorthand, String.downcase(<<letter>>), letter in ?A..?Z}, rest, state}
+  end
+
+  defp parse_escape([?R | rest], state), do: {{:newline_sequence}, rest, state}
+
+  defp parse_escape([?X | rest], state), do: {{:grapheme_cluster}, rest, state}
+
+  defp parse_escape([?C | rest], state), do: {{:single_byte}, rest, state}
+
+  defp parse_escape([char | _rest] = chars, state) when char in ?1..?9 do
+    parse_digit_escape(chars, state)
+  end
+
+  # \g and \k references aren't handled yet.
+  defp parse_escape([char | _rest], _state) when char in [?g, ?k], do: unsupported()
+
+  defp parse_escape([?K | rest], state), do: {{:match_start_reset}, rest, state}
+
+  defp parse_escape([letter | rest], state) when letter in [?p, ?P] do
+    parse_unicode_property(rest, state, letter == ?P)
+  end
+
+  defp parse_escape(chars, state) do
+    {code_point, rest} = parse_char_escape(chars)
+    {{:literal, code_point}, rest, state}
   end
 
   # Verbs aren't handled yet.
@@ -247,6 +359,40 @@ defmodule Hologram.Regex.Parser do
   # Every other (? form isn't handled yet.
   defp parse_group_extension(_chars, _state), do: unsupported()
 
+  defp parse_hex_escape([?{ | rest]), do: parse_braced_digits(rest, &hex_digit?/1, 16)
+
+  defp parse_hex_escape(chars) do
+    case take_digits(chars, &hex_digit?/1, 2) do
+      {[], _rest} -> unsupported()
+      {digits, rest} -> {List.to_integer(digits, 16), rest}
+    end
+  end
+
+  defp parse_not_newline_escape([?{, ?U, ?+ | rest], state) do
+    {code_point, rest} = parse_braced_digits(rest, &hex_digit?/1, 16)
+    {{:literal, code_point}, rest, state}
+  end
+
+  # \N{name} isn't supported by PCRE2
+  defp parse_not_newline_escape([?{ | _rest], _state), do: unsupported()
+
+  defp parse_not_newline_escape(chars, state), do: {{:not_newline}, chars, state}
+
+  defp parse_octal_brace_escape([?{ | rest]), do: parse_braced_digits(rest, &octal_digit?/1, 8)
+
+  defp parse_octal_brace_escape(_chars), do: unsupported()
+
+  # Parses an octal escape of up to 3 octal digits.
+  defp parse_octal_escape(chars) do
+    {digits, rest} = take_digits(chars, &octal_digit?/1, 3)
+    {List.to_integer(digits, 8), rest}
+  end
+
+  defp parse_octal_literal(chars, state) do
+    {code_point, rest} = parse_octal_escape(chars)
+    {{:literal, code_point}, rest, state}
+  end
+
   defp parse_pattern(chars, state) do
     {start_options, chars} = scan_start_options(chars, [])
     {node, rest, state} = parse_alternation(chars, state)
@@ -269,6 +415,22 @@ defmodule Hologram.Regex.Parser do
   defp parse_quoted([code_point | rest], items) do
     parse_quoted(rest, [{:literal, code_point} | items])
   end
+
+  # Parses a \p or \P property with the chars past the letter: a one-letter name or a braced
+  # name, where a leading ^ flips the negation.
+  defp parse_unicode_property([?{, ?^ | rest], state, negated?) do
+    parse_braced_property_name(rest, state, not negated?)
+  end
+
+  defp parse_unicode_property([?{ | rest], state, negated?) do
+    parse_braced_property_name(rest, state, negated?)
+  end
+
+  defp parse_unicode_property([char | rest], state, negated?) do
+    {{:unicode_property, List.to_string([char]), negated?}, rest, state}
+  end
+
+  defp parse_unicode_property([], _state, _negated?), do: unsupported()
 
   defp require_group_close([?) | rest]), do: rest
 
@@ -395,11 +557,28 @@ defmodule Hologram.Regex.Parser do
 
   defp concatenation_items(node), do: [node]
 
+  defp alphanumeric?(char), do: char in ?a..?z or char in ?A..?Z or digit?(char)
+
   defp digit?(char), do: char in ?0..?9
+
+  defp hex_digit?(char), do: digit?(char) or char in ?a..?f or char in ?A..?F
+
+  defp octal_digit?(char), do: char in ?0..?7
 
   defp skip_spaces_and_tabs([char | rest]) when char in [?\s, ?\t], do: skip_spaces_and_tabs(rest)
 
   defp skip_spaces_and_tabs(chars), do: chars
+
+  # Takes up to max_count leading chars that pass the digit check.
+  defp take_digits(chars, digit?, max_count) do
+    count =
+      chars
+      |> Enum.take(max_count)
+      |> Enum.take_while(digit?)
+      |> length()
+
+    Enum.split(chars, count)
+  end
 
   @spec unsupported() :: no_return
   defp unsupported, do: throw(:unsupported)
