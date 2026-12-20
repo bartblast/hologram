@@ -91,6 +91,34 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
         refute for_function(with_catch, @other_function).catches?
       end
     end
+
+    test "tells whether a pausable function without a try or a catch calls itself", %{
+      context: context
+    } do
+      self_call = {:call, 0, {:"m\"n", :g, 0}}
+      calling_itself = %{@other_function | body: [self_call | @other_function.body]}
+
+      assert for_function(context, calling_itself, :pausable).self_calls?
+
+      for mode <- [:plain, :waiting] do
+        refute for_function(context, calling_itself, mode).self_calls?
+      end
+
+      with_try = %{calling_itself | body: [{:try, {:y, 0}, {:f, 6}} | calling_itself.body]}
+      refute for_function(context, with_try, :pausable).self_calls?
+
+      for other_call <- [
+            {:call_only, 0, {:"m\"n", :g, 0}},
+            {:call_last, 0, {:"m\"n", :g, 0}, 1},
+            {:call_ext, 0, {:extfunc, :"m\"n", :g, 0}},
+            {:call, 2, {:"m\"n", :"a'b", 2}}
+          ] do
+        function = %{@other_function | body: [other_call | @other_function.body]}
+        refute for_function(context, function, :pausable).self_calls?
+      end
+
+      refute for_function(context, @other_function, :pausable).self_calls?
+    end
   end
 
   test "for_function/3 keeps the stacktraces? field", %{context: context} do
@@ -390,6 +418,19 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     test "in a pausable function", %{context: context} do
       js = return_js(%{context | mode: :pausable}, "x0")
       assert IO.iodata_to_binary(js) == "X[0] = x0; return S.pop();"
+    end
+
+    test "in a pausable function that calls itself", %{context: context} do
+      self_context = %{context | mode: :pausable, self_calls?: true}
+      go_on_js = "if (S[S.length - 1] === p) { S.pop(); label = l; continue body; }"
+
+      js = return_js(self_context, "x0")
+      assert IO.iodata_to_binary(js) == "{ const l = S.pop(); #{go_on_js} X[0] = x0; return l; }"
+
+      call_js = return_js(self_context, ["f1(", "x0", ")"])
+
+      assert IO.iodata_to_binary(call_js) ==
+               "x0 = f1(x0); { const l = S.pop(); #{go_on_js} X[0] = x0; return l; }"
     end
   end
 

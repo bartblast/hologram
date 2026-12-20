@@ -70,6 +70,19 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {Context.return_js(new_context, x0), new_context}
   end
 
+  # A function that calls itself pushes its frame and jumps to its own entry, without the bounce
+  # through the scheduler loop (see Blocks.split_self_call/3).
+  def encode(
+        {:call, _arity, {module, name, arity} = mfa},
+        %Context{self_calls?: true, module: module, function: name, arity: arity} = context
+      ) do
+    {args_js, args_context} = pass_args(context, mfa)
+    function_js = Context.local_function(context, mfa)
+    call_context = Context.put_call(args_context, {:local, {name, arity}})
+    {js, new_context} = Blocks.split_self_call(call_context, function_js, args_js)
+    {[Context.location_js(context), js], new_context}
+  end
+
   def encode({:call, _arity, mfa}, context) do
     if split?(context, mfa),
       do: split_call(context, mfa, local_entry(context, mfa)),
