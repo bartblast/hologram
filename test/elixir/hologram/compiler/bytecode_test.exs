@@ -1055,12 +1055,14 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
-    test "hibernate/3 of proc_lib and Process with the function written out" do
+    test "wrappers of spawn/3 and hibernate/3 with the function written out" do
       assert calls("""
-             -export([proc_lib/1, process/1]).
+             -export([proc_lib_spawn/1, proc_lib/1, process/1]).
+             proc_lib_spawn(X) -> proc_lib:spawn(m, w, [X]).
              proc_lib(X) -> proc_lib:hibernate(m, w, [X]).
              process(X) -> 'Elixir.Process':hibernate(m, w, [X]).
              """) == %{
+               {:proc_lib_spawn, 1} => [{:m, :w, 1}, {:proc_lib, :spawn, 3}],
                {:proc_lib, 1} => [{:m, :w, 1}, {:proc_lib, :hibernate, 3}],
                {:process, 1} => [{Process, :hibernate, 3}, {:m, :w, 1}]
              }

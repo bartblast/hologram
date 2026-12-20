@@ -113,6 +113,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
              {:erlang, :hibernate, 3},
              {:erlang, :spawn, 3},
              {:proc_lib, :hibernate, 3},
+             {:proc_lib, :spawn, 3},
              {Process, :hibernate, 3}
            ]
   end

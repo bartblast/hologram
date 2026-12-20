@@ -100,7 +100,7 @@ defmodule Hologram.Compiler.Bytecode do
        module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
        what a constant holds). `list_calls/2` adds the formatter each error_info option in the
        function's constants names to the calls of a function that calls `erlang:error/3`, and
-       the function each `erlang:spawn/3` or `hibernate/3` call names (see
+       the function each `spawn/3` or `hibernate/3` call names (see
        `Hologram.Compiler.Bytecode.NamedTargets`). An atom operand a family reads itself instead
        of through `Context.operand/2`, like a select_val value, goes through
        `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
@@ -221,7 +221,7 @@ defmodule Hologram.Compiler.Bytecode do
   @doc """
   Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
   for a function holding an instruction or a literal that can't be compiled yet. A function that
-  calls `erlang:spawn/3` or `hibernate/3` (of `erlang`, `proc_lib` or `Process`) with the module,
+  calls `spawn/3` or `hibernate/3` (of `erlang`, `proc_lib` or `Process`) with the module,
   the function and the args list written out also calls the function they name, when the
   instructions show it (see
   `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its

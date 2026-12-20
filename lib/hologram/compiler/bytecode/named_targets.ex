@@ -2,8 +2,9 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   @moduledoc false
 
   # Finds the functions a compiled function names in its erlang:spawn/3 and erlang:hibernate/3
-  # calls, and in those of the hibernate/3 wrappers in proc_lib and Process, which take the same
-  # args and pass them on, so only their caller's code shows the function. erlc turns an apply/3
+  # calls, and in those of the wrappers proc_lib:spawn/3, proc_lib:hibernate/3 and
+  # Process.hibernate/3, which take the same args and pass them on, so only their caller's code
+  # shows the function. erlc turns an apply/3
   # with the module, the function and the args list written out into a call of the function, but
   # leaves such a spawn/3 or hibernate/3 a call with its args in registers.
   #
@@ -27,6 +28,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
     {:erlang, :hibernate, 3},
     {:erlang, :spawn, 3},
     {:proc_lib, :hibernate, 3},
+    {:proc_lib, :spawn, 3},
     {Process, :hibernate, 3}
   ]
 
@@ -60,7 +62,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
 
   @doc """
   Returns the functions that run the function their args name: `:erlang.spawn/3`,
-  `:erlang.hibernate/3` and its wrappers in `:proc_lib` and `Process`.
+  `:erlang.hibernate/3` and their wrappers in `:proc_lib` and `Process`.
   """
   @spec naming_mfas() :: [mfa]
   def naming_mfas, do: @naming_mfas
