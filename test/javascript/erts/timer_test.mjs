@@ -188,6 +188,18 @@ describe("Timer", () => {
       assert.strictEqual(timer.timeLeft(), 100);
     });
 
+    it("doesn't round the bigger floating-point error of a far deadline up", () => {
+      const now = 1.3;
+      const time = 2 ** 35 - 1;
+      const deadline = now + time;
+      assert.isAbove(deadline - now, time + 1e-6);
+
+      stubNow(now);
+      const timer = new Timer(deadline, onExpire);
+
+      assert.strictEqual(timer.timeLeft(), time);
+    });
+
     it("gives 0 at the deadline and past it", () => {
       const timer = new Timer(10, onExpire);
 

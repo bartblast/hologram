@@ -17,11 +17,8 @@
 // longer one wraps, and the callback can run at once or at some wrong time.
 const MAX_DELAY = 2 ** 31 - 1;
 
-// The deadline is usually performance.now() plus a whole number of milliseconds, and the time left
-// computed back from it can be off by a floating-point rounding error. This is more than that error
-// for deadlines up to about 199 days (2^34 ms), and less than any clock step that matters. Past that,
-// the time left can come out 1 ms too high.
-const ROUNDING_ERROR = 1e-6;
+// The lowest rounding error wholeTimeLeft() allows for. Less than any clock step that matters.
+const MIN_ROUNDING_ERROR = 1e-6;
 
 export default class Timer {
   constructor(deadline, onExpire) {
@@ -60,8 +57,7 @@ export default class Timer {
   // The delay can't be negative, because one below -2^31 would wrap to a positive one, and a deadline
   // that passed that long ago would expire late instead of at once.
   schedule() {
-    const timeLeft = this.deadline - performance.now();
-    const delay = Math.ceil(timeLeft - ROUNDING_ERROR) + 1;
+    const delay = this.wholeTimeLeft() + 1;
 
     this.timeoutId = setTimeout(
       () => this.handleTimeout(),
@@ -71,7 +67,20 @@ export default class Timer {
 
   // The whole milliseconds left until the deadline, rounded up. 0 once the deadline has passed.
   timeLeft() {
-    const timeLeft = this.deadline - performance.now();
-    return Math.max(Math.ceil(timeLeft - ROUNDING_ERROR), 0);
+    return Math.max(this.wholeTimeLeft(), 0);
+  }
+
+  // The whole milliseconds left until the deadline, rounded up. Negative once the deadline has passed.
+  //
+  // The deadline is usually performance.now() plus a whole number of milliseconds, and the time left
+  // computed back from it can be off by a floating-point rounding error, which would round up to a
+  // whole millisecond. The error grows with the deadline.
+  wholeTimeLeft() {
+    const roundingError = Math.max(
+      Math.abs(this.deadline) * Number.EPSILON,
+      MIN_ROUNDING_ERROR,
+    );
+
+    return Math.ceil(this.deadline - performance.now() - roundingError);
   }
 }
