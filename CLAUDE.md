@@ -6,8 +6,8 @@ The test apps under `test/` that depend on Hologram take it as a path dep, so th
 
 - Before running a test app after a change to what the compiler keeps between builds, like the call graph or the module infos, delete `_build/<env>/lib/hologram` in the test app's folder (`test/umbrella` for the umbrella apps). Otherwise the app can read the old data back without an error.
 - When the library's `.formatter.exs` changed, delete the formatter caches before checking a test app's format, by running `find test/*/_build -name cached_dot_formatter -delete` from the repo root. If a format check asks for parentheses on `attribute`, `allow`, `relationship`, `role` or `policy`, the cache is stale. Never fix it by formatting the files.
-- CI builds the test apps from the unpacked Hex package instead, which the `HOLOGRAM_PATH` env variable points at. A file the library needs but `package/0` in `mix.exs` doesn't list fails there, not locally.
-- To run a test app against the package locally, run `MIX_ENV=dev mix hex.build --unpack -o <dir>` from the repo root, with a new folder outside the repo as `<dir>`, then set `HOLOGRAM_PATH=<absolute dir>` on each of the app's commands.
+- CI builds the test apps from the unpacked Hex package instead. `.github/scripts/hologram_package.sh` commits the package to a git repo of its own, and the apps take it as a git dep from the URL in the `HOLOGRAM_GIT` env variable. A file the library needs but `package/0` in `mix.exs` doesn't list fails there, not locally.
+- To run a test app against the package locally, run `RUNNER_TEMP=<absolute dir> GITHUB_ENV=<absolute dir>/env bash .github/scripts/hologram_package.sh` from the repo root, with a new folder outside the repo as `<dir>`. Then set `HOLOGRAM_GIT=file://<absolute dir>/hologram` on each of the app's commands, `mix deps.get` first. It writes a `hologram` line to the app's `mix.lock`: remove that line by hand afterwards and never commit it.
 
 ## Running tests
 

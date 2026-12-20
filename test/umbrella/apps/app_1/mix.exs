@@ -13,7 +13,8 @@ defmodule App1.MixProject do
       {:app_2, in_umbrella: true},
       {:app_3, in_umbrella: true},
       {:bandit, "~> 1.5"},
-      {:hologram, path: System.get_env("HOLOGRAM_PATH", "../../../..")},
+      {:hologram,
+       if(url = System.get_env("HOLOGRAM_GIT"), do: [git: url], else: [path: "../../../.."])},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"},
       {:wallaby, "~> 0.30", only: :test}

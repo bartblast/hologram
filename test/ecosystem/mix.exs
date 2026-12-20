@@ -18,7 +18,8 @@ defmodule HologramEcosystemTests.MixProject do
       {:ecto, "~> 3.0"},
       {:ecto_sql, "~> 3.0"},
       {:ex_money_sql, "~> 2.0"},
-      {:hologram, path: System.get_env("HOLOGRAM_PATH", "../..")},
+      {:hologram,
+       if(url = System.get_env("HOLOGRAM_GIT"), do: [git: url], else: [path: "../.."])},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"},
       {:wallaby, "~> 0.30", only: :test}

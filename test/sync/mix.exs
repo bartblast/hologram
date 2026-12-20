@@ -13,7 +13,8 @@ defmodule HologramSyncTests.MixProject do
       {:bandit, "~> 1.5"},
       {:credo, "~> 1.0", only: [:dev, :test], runtime: false},
       {:dialyxir, "~> 1.0", only: [:dev, :test], runtime: false},
-      {:hologram, path: System.get_env("HOLOGRAM_PATH", "../..")},
+      {:hologram,
+       if(url = System.get_env("HOLOGRAM_GIT"), do: [git: url], else: [path: "../.."])},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"}
     ]

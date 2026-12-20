@@ -3,7 +3,8 @@ defmodule App3.MixProject do
 
   defp deps do
     [
-      {:hologram, path: System.get_env("HOLOGRAM_PATH", "../../../..")}
+      {:hologram,
+       if(url = System.get_env("HOLOGRAM_GIT"), do: [git: url], else: [path: "../../../.."])}
     ]
   end
 
