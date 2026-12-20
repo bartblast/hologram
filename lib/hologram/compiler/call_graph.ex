@@ -295,6 +295,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
     {{:erlang, :localtime_to_universaltime, 2}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :map_get, 2}, {:maps, :get, 2}},
+    {{:erlang, :match_spec_test, 3}, {:ets, :_ms_compile, 1}},
     {{:erlang, :md5, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:erlang, :md5, 1}, {:erlang, :md5_final, 1}},
     {{:erlang, :md5, 1}, {:erlang, :md5_init, 0}},

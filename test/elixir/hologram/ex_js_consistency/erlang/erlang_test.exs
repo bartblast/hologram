@@ -9981,6 +9981,124 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "match_spec_test/3" do
+    test "returns an error if the spec is not a list" do
+      assert :erlang.match_spec_test(:a, :x, :table) ==
+               {:error, [{:error, ~c"Match programs are not in a list."}]}
+    end
+
+    test "returns an error if the spec is an empty list" do
+      assert :erlang.match_spec_test(:a, [], :table) ==
+               {:error, [{:error, ~c"Match programs are not in a list."}]}
+    end
+
+    test "returns an error if the spec is not a proper list" do
+      spec = [{:a, [], [:ok]} | :y]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match programs are not in a proper list."}]}
+    end
+
+    test "returns an error if a clause is not a tuple of arity 3" do
+      spec = [{:a, [], [:ok]}, {:a, :b}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match program part is not a tuple of arity 3."}]}
+    end
+
+    test "returns an error if the guards are not a list" do
+      spec = [{:a, :x, [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match expression is not a list."}]}
+    end
+
+    test "returns an error if the guards are not a proper list" do
+      spec = [{:a, [true | :x], [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match expression is not a proper list."}]}
+    end
+
+    test "returns an error if the body is not a proper list" do
+      spec = [{:a, [], [:ok | :x]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match expression is not a proper list."}]}
+    end
+
+    test "returns an error if the body is an empty list" do
+      spec = [{:a, [], []}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Body clause does not return anything."}]}
+    end
+
+    test "returns an error if the body is not a list" do
+      spec = [{:a, [], :x}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Body clause does not return anything."}]}
+    end
+
+    test "returns the errors of one clause in order" do
+      spec = [{:a, :x, :y}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error,
+                [
+                  {:error, ~c"Match expression is not a list."},
+                  {:error, ~c"Body clause does not return anything."}
+                ]}
+    end
+
+    test "returns only the errors of the first clause that has errors" do
+      spec = [{:a, [], :x}, {:b, :y, []}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Body clause does not return anything."}]}
+    end
+
+    test "returns the body result if the term matches a constant head" do
+      assert :erlang.match_spec_test(:a, [{:a, [], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if the term doesn't match a constant head" do
+      assert :erlang.match_spec_test(:b, [{:a, [], [:ok]}], :table) == {:ok, false, [], []}
+    end
+
+    test "matches a term that is not a tuple against an underscore head" do
+      assert :erlang.match_spec_test([:a], [{:_, [], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns the body result if the guard is true" do
+      assert :erlang.match_spec_test(:a, [{:a, [true], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if the guard is false" do
+      assert :erlang.match_spec_test(:a, [{:a, [false], [:ok]}], :table) ==
+               {:ok, false, [], []}
+    end
+
+    test "returns the last expression of a body with several" do
+      spec = [{:a, [], [:x, 1, "b"]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) == {:ok, "b", [], []}
+    end
+
+    test "raises ArgumentError if the third argument is not a valid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid type for match spec"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :x]}
+    end
+
+    test "raises ArgumentError if the type is trace and the term is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :trace]}
+    end
+  end
+
   describe "max/2" do
     test "returns the first term when it is larger" do
       left = wrap_term(2)

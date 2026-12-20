@@ -19130,6 +19130,276 @@ describe("Erlang", () => {
     });
   });
 
+  describe("match_spec_test/3", () => {
+    const match_spec_test = Erlang["match_spec_test/3"];
+
+    const atomOk = Type.atom("ok");
+    const atomTable = Type.atom("table");
+    const atomY = Type.atom("y");
+
+    const clause = (head, guards, body) => Type.tuple([head, guards, body]);
+
+    const errorResult = (...texts) =>
+      Type.tuple([
+        Type.atom("error"),
+        Type.list(
+          texts.map((text) =>
+            Type.tuple([Type.atom("error"), Type.charlist(text)]),
+          ),
+        ),
+      ]);
+
+    const okResult = (result) =>
+      Type.tuple([atomOk, result, Type.list(), Type.list()]);
+
+    it("returns an error if the spec is not a list", () => {
+      const result = match_spec_test(atomA, atomX, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match programs are not in a list."),
+      );
+    });
+
+    it("returns an error if the spec is an empty list", () => {
+      const result = match_spec_test(atomA, Type.list(), atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match programs are not in a list."),
+      );
+    });
+
+    it("returns an error if the spec is not a proper list", () => {
+      const spec = Type.improperList([
+        clause(atomA, Type.list(), Type.list([atomOk])),
+        atomY,
+      ]);
+
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match programs are not in a proper list."),
+      );
+    });
+
+    it("returns an error if a clause is not a tuple of arity 3", () => {
+      const spec = Type.list([
+        clause(atomA, Type.list(), Type.list([atomOk])),
+        Type.tuple([atomA, atomB]),
+      ]);
+
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match program part is not a tuple of arity 3."),
+      );
+    });
+
+    it("returns an error if the guards are not a list", () => {
+      const spec = Type.list([clause(atomA, atomX, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match expression is not a list."),
+      );
+    });
+
+    it("returns an error if the guards are not a proper list", () => {
+      const guards = Type.improperList([Type.boolean(true), atomX]);
+      const spec = Type.list([clause(atomA, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match expression is not a proper list."),
+      );
+    });
+
+    it("returns an error if the body is not a proper list", () => {
+      const body = Type.improperList([atomOk, atomX]);
+      const spec = Type.list([clause(atomA, Type.list(), body)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match expression is not a proper list."),
+      );
+    });
+
+    it("returns an error if the body is an empty list", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list())]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Body clause does not return anything."),
+      );
+    });
+
+    it("returns an error if the body is not a list", () => {
+      const spec = Type.list([clause(atomA, Type.list(), atomX)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Body clause does not return anything."),
+      );
+    });
+
+    it("returns the errors of one clause in order", () => {
+      const spec = Type.list([clause(atomA, atomX, atomY)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult(
+          "Match expression is not a list.",
+          "Body clause does not return anything.",
+        ),
+      );
+    });
+
+    it("returns only the errors of the first clause that has errors", () => {
+      const spec = Type.list([
+        clause(atomA, Type.list(), atomX),
+        clause(atomB, atomY, Type.list()),
+      ]);
+
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Body clause does not return anything."),
+      );
+    });
+
+    it("returns the body result if the term matches a constant head", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns false if the term doesn't match a constant head", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list([atomOk]))]);
+      const result = match_spec_test(atomB, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("matches a term that is not a tuple against an underscore head", () => {
+      const spec = Type.list([
+        clause(Type.atom("_"), Type.list(), Type.list([atomOk])),
+      ]);
+
+      const result = match_spec_test(Type.list([atomA]), spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns the body result if the guard is true", () => {
+      const guards = Type.list([Type.boolean(true)]);
+      const spec = Type.list([clause(atomA, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns false if the guard is false", () => {
+      const guards = Type.list([Type.boolean(false)]);
+      const spec = Type.list([clause(atomA, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("returns the last expression of a body with several", () => {
+      const body = Type.list([atomX, Type.integer(1), Type.bitstring("b")]);
+      const spec = Type.list([clause(atomA, Type.list(), body)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.bitstring("b")));
+    });
+
+    it("raises ArgumentError if the third argument is not a valid type", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list([atomOk]))]);
+
+      assertBoxedError(
+        () => match_spec_test(atomA, spec, atomX),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid type for match spec"),
+      );
+    });
+
+    it("raises ArgumentError if the type is trace and the term is not a list", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list([atomOk]))]);
+
+      assertBoxedError(
+        () => match_spec_test(atomA, spec, Type.atom("trace")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    // The server answers these, so they can't be mirrored by the consistency tests. A tuple
+    // expression is {{...}}: a bare {f} is a call of f/0.
+    describe("what Hologram doesn't implement yet", () => {
+      it("throws for the trace dialect", () => {
+        const spec = Type.list([
+          clause(Type.list(), Type.list(), Type.list([atomOk])),
+        ]);
+
+        assert.throw(
+          () => match_spec_test(Type.list(), spec, Type.atom("trace")),
+          HologramInterpreterError,
+          "erlang:match_spec_test/3 with the trace dialect is not yet implemented in Hologram",
+        );
+      });
+
+      it("throws for a tuple in a body", () => {
+        const body = Type.list([Type.tuple([Type.tuple([atomOk])])]);
+        const spec = Type.list([clause(atomA, Type.list(), body)]);
+
+        assert.throw(
+          () => match_spec_test(atomA, spec, atomTable),
+          HologramInterpreterError,
+          "tuples, lists and maps in match specification guards and bodies are not yet implemented in Hologram",
+        );
+      });
+
+      it("throws for a clause that has both an error and a tuple", () => {
+        const guards = Type.list([Type.tuple([Type.tuple([atomOk])])]);
+        const spec = Type.list([clause(atomA, guards, atomX)]);
+
+        assert.throw(
+          () => match_spec_test(atomA, spec, atomTable),
+          HologramInterpreterError,
+          "tuples, lists and maps in match specification guards and bodies are not yet implemented in Hologram",
+        );
+      });
+
+      it("returns the error of a clause before the clause with a tuple", () => {
+        const body = Type.list([Type.tuple([Type.tuple([atomOk])])]);
+
+        const spec = Type.list([
+          clause(atomA, Type.list(), Type.list()),
+          clause(atomB, Type.list(), body),
+        ]);
+
+        const result = match_spec_test(atomA, spec, atomTable);
+
+        assertBoxedStrictEqual(
+          result,
+          errorResult("Body clause does not return anything."),
+        );
+      });
+    });
+  });
+
   describe("max/2", () => {
     const testedFun = Erlang["max/2"];
 

@@ -717,6 +717,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a map"}
     end
 
+    test "erlang match_spec_test: trace dialect with a term that is not a list" do
+      stacktrace = [{:erlang, :match_spec_test, [:a, [], :trace], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a list"}
+    end
+
+    test "erlang match_spec_test: invalid type" do
+      stacktrace = [{:erlang, :match_spec_test, [:a, [], :x], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid type for match spec"
+             }
+    end
+
     test "erlang abs: not a number" do
       stacktrace = [{:erlang, :abs, [:a], @error_info}]
 

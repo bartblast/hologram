@@ -1,6 +1,7 @@
 "use strict";
 
 import ERTS from "../erts.mjs";
+import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -11,6 +12,197 @@ import Type from "../type.mjs";
 // The tables live in ERTS.etsTables. The ports check the arguments and raise the errors.
 
 const Erlang_Ets = {
+  // Start _ms_compile/1
+  "_ms_compile/1": (spec) => {
+    // Compiles a match specification in the table dialect, the way OTP's db_match_set_lint() and
+    // db_match_compile() in erl_db_util.c do. Returns {errors}, each error text as an array of
+    // bytes, in the order the BEAM lists them, or {program}, whose run(term) gives the result of
+    // the first clause that matches the term, or undefined when none does. The spec is checked and
+    // compiled once, so running the program only matches against what's compiled here. Throws
+    // HologramInterpreterError for a clause that holds what Hologram can't compile yet.
+
+    const errors = [];
+
+    const addError = (text) =>
+      errors.push(Array.from(ERTS.utf8Encoder.encode(text)));
+
+    if (!Type.isList(spec) || Type.isEmptyList(spec)) {
+      addError("Match programs are not in a list.");
+      return {errors};
+    }
+
+    if (!Type.isProperList(spec)) {
+      addError("Match programs are not in a proper list.");
+      return {errors};
+    }
+
+    const clauses = Type.listToArray(spec);
+
+    // The BEAM checks the shape of every clause before it compiles any.
+    for (const clause of clauses) {
+      if (!Type.isTuple(clause) || Type.tupleSize(clause) !== 3) {
+        addError("Match program part is not a tuple of arity 3.");
+        return {errors};
+      }
+    }
+
+    const isComposite = (term) =>
+      Type.isTuple(term) ||
+      Type.isMap(term) ||
+      (Type.isList(term) && !Type.isEmptyList(term));
+
+    // A '$' followed by decimal digits with no leading zero.
+    const isVariableShaped = (term) => {
+      if (!Type.isAtom(term)) {
+        return false;
+      }
+
+      const name = Type.atomToString(term);
+
+      if (name.length < 2 || name[0] !== "$") {
+        return false;
+      }
+
+      if (name[1] === "0") {
+        return name.length === 2;
+      }
+
+      for (let i = 1; i < name.length; ++i) {
+        if (name[i] < "0" || name[i] > "9") {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    const isSpecialExpressionAtom = (term) =>
+      Type.isAtom(term) &&
+      (Type.atomToString(term) === "$_" || Type.atomToString(term) === "$$");
+
+    const compiledClauses = [];
+
+    for (const clause of clauses) {
+      const [head, guards, body] = Type.tupleToArray(clause);
+
+      // What the clause holds that Hologram can't compile yet. It's thrown after the clause
+      // compiled, even when the clause has errors, since the part Hologram can't read can hold
+      // errors of its own, or end the clause before the errors found here.
+      let unsupported = null;
+
+      const compileHead = () => {
+        if (Type.isAtom(head) && Type.atomToString(head) === "_") {
+          return () => true;
+        }
+
+        if (isComposite(head)) {
+          unsupported ??=
+            "tuple, list and map heads in match specifications are not yet implemented in Hologram";
+        } else if (isVariableShaped(head)) {
+          unsupported ??=
+            "variables in match specifications are not yet implemented in Hologram";
+        }
+
+        return (term) => Interpreter.isStrictlyEqual(term, head);
+      };
+
+      const compileExpression = (expression) => {
+        if (isComposite(expression)) {
+          unsupported ??=
+            "tuples, lists and maps in match specification guards and bodies are not yet implemented in Hologram";
+        } else if (
+          isVariableShaped(expression) ||
+          isSpecialExpressionAtom(expression)
+        ) {
+          unsupported ??=
+            "variables in match specifications are not yet implemented in Hologram";
+        }
+
+        return () => expression;
+      };
+
+      // Mirrors compile_guard_expr(): an error doesn't end the clause.
+      const compileExpressions = (expressions) => {
+        if (Type.isEmptyList(expressions)) {
+          return [];
+        }
+
+        if (!Type.isList(expressions)) {
+          addError("Match expression is not a list.");
+          return [];
+        }
+
+        const compiled = [];
+
+        let headsLeft =
+          Type.listLength(expressions) -
+          (Type.isProperList(expressions) ? 0 : 1);
+
+        for (const item of Type.listItems(expressions)) {
+          if (headsLeft-- === 0) {
+            addError("Match expression is not a proper list.");
+            break;
+          }
+
+          compiled.push(compileExpression(item));
+        }
+
+        return compiled;
+      };
+
+      const matchesHead = compileHead();
+      const compiledGuards = compileExpressions(guards);
+
+      let compiledBody = null;
+
+      if (!Type.isList(body) || Type.isEmptyList(body)) {
+        addError("Body clause does not return anything.");
+      } else {
+        compiledBody = compileExpressions(body);
+      }
+
+      if (unsupported !== null) {
+        throw new HologramInterpreterError(unsupported);
+      }
+
+      // The BEAM compiles no clause after one with errors.
+      if (errors.length > 0) {
+        return {errors};
+      }
+
+      compiledClauses.push({matchesHead, compiledGuards, compiledBody});
+    }
+
+    const run = (term) => {
+      for (const {
+        matchesHead,
+        compiledGuards,
+        compiledBody,
+      } of compiledClauses) {
+        if (
+          !matchesHead(term) ||
+          !compiledGuards.every((guard) => Type.isTrue(guard(term)))
+        ) {
+          continue;
+        }
+
+        let result;
+
+        for (const expression of compiledBody) {
+          result = expression(term);
+        }
+
+        return result;
+      }
+
+      return undefined;
+    };
+
+    return {program: {run}};
+  },
+  // End _ms_compile/1
+  // Deps: []
+
   // Start delete/1
   "delete/1": (tableId) => {
     const table = ERTS.etsTables.find(tableId, "write");

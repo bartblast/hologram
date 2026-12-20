@@ -1654,6 +1654,36 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang match_spec_test: trace dialect with a term that is not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "match_spec_test",
+        Type.list([Type.atom("a"), Type.list(), Type.atom("trace")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang match_spec_test: invalid type", () => {
+      const stacktrace = erlangStacktrace(
+        "match_spec_test",
+        Type.list([Type.atom("a"), Type.list(), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(3), Type.bitstring("invalid type for match spec")],
+        ]),
+      );
+    });
+
     it("erlang abs: not a number", () => {
       const stacktrace = erlangStacktrace("abs", Type.list([Type.atom("a")]));
 

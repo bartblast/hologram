@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang_Ets from "../erlang/ets.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
 import Erlang_Zlib from "../erlang/zlib.mjs";
@@ -5439,6 +5440,54 @@ const Erlang = {
   },
   // End map_size/1
   // Deps: []
+
+  // Start match_spec_test/3
+  "match_spec_test/3": (term, spec, type) => {
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "match_spec_test", [
+        term,
+        spec,
+        type,
+      ]);
+
+    if (Type.isAtom(type) && Type.atomToString(type) === "trace") {
+      if (!Type.isList(term)) {
+        raiseBadarg();
+      }
+
+      throw new HologramInterpreterError(
+        "erlang:match_spec_test/3 with the trace dialect is not yet implemented in Hologram",
+      );
+    }
+
+    if (!Type.isAtom(type) || Type.atomToString(type) !== "table") {
+      raiseBadarg();
+    }
+
+    const compiled = Erlang_Ets["_ms_compile/1"](spec);
+
+    if (compiled.errors) {
+      const errors = compiled.errors.map((bytes) =>
+        Type.tuple([
+          Type.atom("error"),
+          Type.list(bytes.map((byte) => Type.integer(byte))),
+        ]),
+      );
+
+      return Type.tuple([Type.atom("error"), Type.list(errors)]);
+    }
+
+    const result = compiled.program.run(term);
+
+    return Type.tuple([
+      Type.atom("ok"),
+      result === undefined ? Type.boolean(false) : result,
+      Type.list(),
+      Type.list(),
+    ]);
+  },
+  // End match_spec_test/3
+  // Deps: [:ets._ms_compile/1]
 
   // Start max/2
   "max/2": (term1, term2) => {
