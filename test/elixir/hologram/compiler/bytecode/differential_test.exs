@@ -231,16 +231,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:filename, tmp_dir,
       args: filename_args(),
       known: %{
+        # matches {ok, Cwd} against file:get_cwd/0, which gives {error, enoent} on the client, as it
+        # has no file system
+        {:absname, 1} => "#1532",
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
         {:basedir, 2} => "by design",
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
         {:basedir, 3} => "by design"
       },
-      other_modules: [:lists, :os, :string, :unicode, :unicode_util],
-      skipped: [
-        # every call that doesn't raise reaches file:get_cwd/0, which the client lacks (#1532)
-        absname: 1
-      ]
+      other_modules: [:lists, :os, :string, :unicode, :unicode_util]
     )
   end
 
@@ -258,11 +257,14 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       args: filelib_args(),
       other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util],
       skipped: [
-        # every call reaches application:get_env/2, which the client lacks
+        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
+        # client lacks (#1532)
         find_file: 2,
-        # every call that doesn't raise reaches application:get_env/2, which the client lacks
+        # every call that doesn't raise reaches file:read_link_info/1, which the client lacks (#1532),
+        # or ordsets:new/0, which the run doesn't compile
         find_source: 1,
-        # every call reaches application:get_env/2, which the client lacks
+        # every call that doesn't raise reaches file:read_link_info/1, which the client lacks (#1532),
+        # or ordsets:new/0, which the run doesn't compile
         find_source: 2,
         # every call that doesn't raise reaches file:list_dir/1, which the client lacks (#1532)
         fold_files: 5,

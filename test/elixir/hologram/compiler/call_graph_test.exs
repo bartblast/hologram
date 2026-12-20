@@ -555,6 +555,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds edges to exception/1 of the exceptions elixir_errors raises", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(
+               call_graph,
+               {:elixir_errors, :compile_error, 3},
+               {CompileError, :exception, 1}
+             )
+
+      for module <- [MismatchedDelimiterError, SyntaxError, TokenMissingError] do
+        assert has_edge?(call_graph, {:elixir_errors, :parse_error, 5}, {module, :exception, 1})
+      end
+    end
+
     test "adds an edge from each async ported Erlang function to the callback call vertex", %{
       empty_call_graph: call_graph
     } do
@@ -1367,6 +1383,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = build(call_graph, argument_error_ir)
 
       assert result == call_graph
+
+      assert has_vertex?(call_graph, {ArgumentError, :exception, 1})
+      assert has_edge?(call_graph, ArgumentError, {ArgumentError, :exception, 1})
 
       assert has_vertex?(call_graph, {ArgumentError, :message, 1})
       assert has_edge?(call_graph, ArgumentError, {ArgumentError, :message, 1})

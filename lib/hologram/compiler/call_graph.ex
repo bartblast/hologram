@@ -120,8 +120,10 @@ defmodule Hologram.Compiler.CallGraph do
   @dump_version 6
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
-  # (e.g. a struct's calendar field), so static IR analysis can't see the
-  # target. Each edge points at the known implementation.
+  # (e.g. a struct's calendar field) or gets it passed in as an argument
+  # (e.g. the exception module elixir_errors:raise/3 is given), so static IR
+  # analysis can't see the target. Each edge points at the known
+  # implementation.
   @dynamic_dispatch_edges [
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
@@ -165,7 +167,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{Time, :new, 5}, {Calendar.ISO, :valid_time?, 4}},
     {{Time, :shift, 2}, {Calendar.ISO, :shift_time, 5}},
     {{Time, :to_day_fraction, 1}, {Calendar.ISO, :time_to_day_fraction, 4}},
-    {{Time, :to_string, 1}, {Calendar.ISO, :time_to_string, 4}}
+    {{Time, :to_string, 1}, {Calendar.ISO, :time_to_string, 4}},
+    {{:elixir_errors, :compile_error, 3}, {CompileError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}}
   ]
 
   # Each group names the client-runtime mechanism that needs its edges.
@@ -1457,7 +1463,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   The walk does not go through the type's own module vertex (the `:opaque_vertices` option of
   reachable_mfas/5): its struct functions name the type, and its entries, which hold those struct
-  functions and an exception's `message/1`, are what the vertex would bring the client.
+  functions and an exception's `message/1`, are what the vertex would bring the client, but for an
+  exception's `exception/1`, which only code that names the type needs.
 
   The walk stops at a function that runs only on the server, which is not listed either.
   """
@@ -2208,14 +2215,14 @@ defmodule Hologram.Compiler.CallGraph do
 
     * `:opaque_vertices` - the vertices the traversal reaches but does not walk through. A
       module's vertex carries the edges for what a named module can be asked dynamically (its
-      struct functions, an exception's `message/1`, an Ecto schema's reflection functions), and a
-      struct function's default map names the struct's own module: the listing of a struct type's
-      chunks, whose entries are the type's own struct functions and an exception type's
-      `message/1` already, stops at the type's own vertex, or an Ecto schema's chunks would hold
-      the reflection functions of every schema its associations lead to. The listings of what ships
-      with implementations stop at the functions that run only on the server too (see
-      server_only_mfas/0), or a bundle would hold their server call trees, down to the database
-      driver. A `MapSet` of vertices (default: none).
+      struct functions, an exception's `exception/1` and `message/1`, an Ecto schema's reflection
+      functions), and a struct function's default map names the struct's own module: the listing
+      of a struct type's chunks, whose entries are the type's own struct functions and an
+      exception type's `message/1` already, stops at the type's own vertex, or an Ecto schema's
+      chunks would hold the reflection functions of every schema its associations lead to. The
+      listings of what ships with implementations stop at the functions that run only on the
+      server too (see server_only_mfas/0), or a bundle would hold their server call trees, down to
+      the database driver. A `MapSet` of vertices (default: none).
 
     * `:opaque_protocols` - the protocols whose functions the traversal stops at, entering an
       implementation only once its type is reachable, as described above. The functions of any
@@ -3603,12 +3610,16 @@ defmodule Hologram.Compiler.CallGraph do
     call_graph
   end
 
-  # Exception.message/1 dispatches on the module of the struct it is given, so
-  # the callback isn't reachable from any call site - a reached exception
-  # module brings its own.
+  # Exception.message/1 dispatches on the module of the struct it is given, and
+  # raise/1,2 with the module in a variable calls its exception/1, so neither
+  # callback is reachable from a call site - a reached exception module brings
+  # its own.
   defp maybe_add_exception_call_graph_edges(call_graph, module) do
     if module_flag?(call_graph, module, :exception?) do
-      add_edge(call_graph, module, {module, :message, 1})
+      add_edges(call_graph, [
+        {module, {module, :exception, 1}},
+        {module, {module, :message, 1}}
+      ])
     end
 
     call_graph
