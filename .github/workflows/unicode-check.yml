@@ -456,5 +456,4 @@ jobs:
           To do:
 
           1. Mark this PR ready, which starts CI.
-          2. Bump the Hologram refs in the test apps.
-          3. If the list's Unicode version changed, add a Node.js that has it to \`ci.yml\` and \`unicode-check.yml\`."
+          2. If the list's Unicode version changed, add a Node.js that has it to \`ci.yml\` and \`unicode-check.yml\`."
