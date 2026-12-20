@@ -1,9 +1,10 @@
 defmodule Hologram.Compiler.Bytecode.SpawnTargets do
   @moduledoc false
 
-  # Finds the functions a compiled function names in its erlang:spawn/3 calls. erlc turns an
-  # apply/3 with the module, the function and the args list written out into a call of the function,
-  # but leaves such a spawn/3 a call with its args in registers.
+  # Finds the functions a compiled function names in its calls of the spawn functions (see
+  # Hologram.Compiler.SpawnFunctions). erlc turns an apply/3 with the module, the function and the
+  # args list written out into a call of the function, but leaves such a spawn a call with its args
+  # in registers.
   #
   # The scan goes through the instructions in order, keeping what each register is known to hold: an
   # atom or a list of a known length. An instruction it doesn't know makes it forget everything, and
@@ -14,11 +15,12 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargets do
   # that always returns it.
   #
   # TODO: in #2299, when Elixir app modules compile from bytecode, take the targets a spelled-out
-  # spawn/3 in Elixir code names from the IR, since this scan can miss them.
+  # spawn in Elixir code names from the IR, since this scan can miss them.
+
+  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
 
   alias Hologram.Compiler.Bytecode.BeamFile
-
-  @call_opcodes [:call_ext, :call_ext_last, :call_ext_only]
+  alias Hologram.Compiler.SpawnFunctions
 
   # The instructions that write no register.
   @no_writes [
@@ -37,8 +39,9 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargets do
   ]
 
   @doc """
-  Returns the functions the given instructions spawn with `:erlang.spawn/3`, for the calls whose
-  module, function and number of args are known.
+  Returns the functions the given instructions spawn with the spawn functions (see
+  `Hologram.Compiler.SpawnFunctions`), for the calls whose module, function and number of args are
+  known.
   """
   @spec list([BeamFile.instruction()]) :: [mfa]
   def list(instructions) do
@@ -46,10 +49,13 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargets do
     targets
   end
 
-  defp scan(instruction, known)
-       when elem(instruction, 0) in @call_opcodes and
-              elem(instruction, 2) == {:extfunc, :erlang, :spawn, 3},
-       do: {target(known), %{}}
+  defp scan({opcode, _arity, {:extfunc, :erlang, function, arity}}, known)
+       when opcode in [:call_ext, :call_ext_only] and is_spawn(function, arity),
+       do: {target(function, arity, known), %{}}
+
+  defp scan({:call_ext_last, _arity, {:extfunc, :erlang, function, arity}, _dealloc}, known)
+       when is_spawn(function, arity),
+       do: {target(function, arity, known), %{}}
 
   defp scan({:move, src, dst}, known), do: {[], put(known, dst, value(src, known))}
 
@@ -97,14 +103,17 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargets do
 
   defp put_matched(known, register, value), do: put(known, register, value)
 
-  defp target(%{
-         {:x, 0} => {:atom, module},
-         {:x, 1} => {:atom, function},
-         {:x, 2} => {:list, arity}
-       }),
-       do: [{module, function, arity}]
+  defp target(spawn_function, spawn_arity, known) do
+    args = for index <- 0..(spawn_arity - 1), do: known[{:x, index}]
 
-  defp target(_known), do: []
+    case SpawnFunctions.split(spawn_function, args, &match?({:atom, _atom}, &1)) do
+      {{:atom, module}, {:atom, function}, {:list, arity}, _other_args} ->
+        [{module, function, arity}]
+
+      _unknown ->
+        []
+    end
+  end
 
   # What an operand is known to hold, nil when it isn't.
   defp value({:atom, _atom} = value, _known), do: value

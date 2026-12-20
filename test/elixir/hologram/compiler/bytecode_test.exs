@@ -952,6 +952,45 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    test "each spawn function with the module, the function and the args list written out" do
+      calls =
+        calls("""
+        -export([spawn_link_3/1, spawn_monitor_3/1, spawn_opt_4/1, spawn_request_3/1]).
+        -export([spawn_request_4_options/1, spawn_request_4_node/1, spawn_4/1, spawn_link_4/1]).
+        -export([spawn_monitor_4/1, spawn_opt_5/1, spawn_request_5/1]).
+        spawn_link_3(X) -> spawn_link(m, w, [X]).
+        spawn_monitor_3(X) -> spawn_monitor(m, w, [X]).
+        spawn_opt_4(X) -> spawn_opt(m, w, [X], [link]).
+        spawn_request_3(X) -> spawn_request(m, w, [X]).
+        spawn_request_4_options(X) -> spawn_request(m, w, [X], [link]).
+        spawn_request_4_node(X) -> spawn_request(node(), m, w, [X]).
+        spawn_4(X) -> spawn(node(), m, w, [X]).
+        spawn_link_4(X) -> spawn_link(node(), m, w, [X]).
+        spawn_monitor_4(X) -> spawn_monitor(node(), m, w, [X]).
+        spawn_opt_5(X) -> spawn_opt(node(), m, w, [X], [link]).
+        spawn_request_5(X) -> spawn_request(node(), m, w, [X], [link]).
+        """)
+
+      spawned =
+        Map.new(calls, fn {{name, _arity}, function_calls} ->
+          {name, for({:m, :w, arity} <- function_calls, do: arity)}
+        end)
+
+      assert spawned == %{
+               spawn_link_3: [1],
+               spawn_monitor_3: [1],
+               spawn_opt_4: [1],
+               spawn_request_3: [1],
+               spawn_request_4_options: [1],
+               spawn_request_4_node: [1],
+               spawn_4: [1],
+               spawn_link_4: [1],
+               spawn_monitor_4: [1],
+               spawn_opt_5: [1],
+               spawn_request_5: [1]
+             }
+    end
+
     test "args lists of a spelled-out spawn/3" do
       calls =
         calls("""

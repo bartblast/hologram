@@ -20,8 +20,46 @@ defmodule Hologram.Compiler.Bytecode.SpawnTargetsTest do
       assert list_after_setup([{:call_ext_only, 3, mfa}]) == [{:m, :w, 1}]
     end
 
+    test "each spawn function, with the module at the index it takes it" do
+      for {function, arity, index} <- [
+            {:spawn, 3, 0},
+            {:spawn_link, 3, 0},
+            {:spawn_monitor, 3, 0},
+            {:spawn_opt, 4, 0},
+            {:spawn_request, 3, 0},
+            {:spawn_request, 4, 0},
+            {:spawn, 4, 1},
+            {:spawn_link, 4, 1},
+            {:spawn_monitor, 4, 1},
+            {:spawn_opt, 5, 1},
+            {:spawn_request, 4, 1},
+            {:spawn_request, 5, 1}
+          ] do
+        instructions = [
+          {:put_list, {:integer, 1}, nil, {:x, index + 2}},
+          {:move, {:atom, :w}, {:x, index + 1}},
+          {:move, {:atom, :m}, {:x, index}},
+          {:call_ext, arity, {:extfunc, :erlang, function, arity}}
+        ]
+
+        assert list(instructions) == [{:m, :w, 1}]
+      end
+    end
+
+    test "spawn_request/4 whose third argument is unknown" do
+      instructions = [
+        {:move, {:atom, :m}, {:x, 0}},
+        {:move, {:atom, :w}, {:x, 1}},
+        {:call_ext, 4, {:extfunc, :erlang, :spawn_request, 4}}
+      ]
+
+      assert list(instructions) == []
+    end
+
     test "call of another function" do
-      assert list_after_setup([{:call_ext, 3, {:extfunc, :erlang, :spawn_link, 3}}]) == []
+      assert list_after_setup([{:call_ext, 2, {:extfunc, :erlang, :spawn_link, 2}}]) == []
+      assert list_after_setup([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}]) == []
+      assert list_after_setup([{:call_ext, 3, {:extfunc, :m, :spawn, 3}}]) == []
     end
 
     test "registers copied from other registers, also with a type" do
