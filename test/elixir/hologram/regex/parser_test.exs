@@ -289,6 +289,101 @@ defmodule Hologram.Regex.ParserTest do
     end
   end
 
+  describe "character classes" do
+    test "[abc]" do
+      assert parse("[abc]", []) == {:ok, {:class, false, [lit(?a), lit(?b), lit(?c)]}}
+    end
+
+    test "[^a]" do
+      assert parse("[^a]", []) == {:ok, {:class, true, [lit(?a)]}}
+    end
+
+    test "[]a]" do
+      assert parse("[]a]", []) == {:ok, {:class, false, [lit(?]), lit(?a)]}}
+    end
+
+    test "[a-z]" do
+      assert parse("[a-z]", []) == {:ok, {:class, false, [{:range, ?a, ?z}]}}
+    end
+
+    test "[a-]" do
+      assert parse("[a-]", []) == {:ok, {:class, false, [lit(?a), lit(?-)]}}
+    end
+
+    test "[\\d-] where - is literal before ]" do
+      assert parse("[\\d-]", []) == {:ok, {:class, false, [{:shorthand, "d", false}, lit(?-)]}}
+    end
+
+    test "[\\w]" do
+      assert parse("[\\w]", []) == {:ok, {:class, false, [{:shorthand, "w", false}]}}
+    end
+
+    test "[\\W]" do
+      assert parse("[\\W]", []) == {:ok, {:class, false, [{:shorthand, "w", true}]}}
+    end
+
+    test "[\\p{L}]" do
+      assert parse("[\\p{L}]", []) == {:ok, {:class, false, [{:unicode_property, "L", false}]}}
+    end
+
+    test "[\\P{^L}]" do
+      assert parse("[\\P{^L}]", []) == {:ok, {:class, false, [{:unicode_property, "L", false}]}}
+    end
+
+    test "[[:alpha:]]" do
+      assert parse("[[:alpha:]]", []) == {:ok, {:class, false, [{:posix_class, "alpha", false}]}}
+    end
+
+    test "[[:^digit:]]" do
+      assert parse("[[:^digit:]]", []) == {:ok, {:class, false, [{:posix_class, "digit", true}]}}
+    end
+
+    test "[ that doesn't start a POSIX class" do
+      assert parse("[[:a]", []) == {:ok, {:class, false, [lit(?[), lit(?:), lit(?a)]}}
+    end
+
+    test "[\\x41-\\x5A]" do
+      assert parse("[\\x41-\\x5A]", []) == {:ok, {:class, false, [{:range, ?A, ?Z}]}}
+    end
+
+    test "[\\b]" do
+      assert parse("[\\b]", []) == {:ok, {:class, false, [lit(8)]}}
+    end
+
+    test "class-only escapes" do
+      assert parse("[\\8\\g\\k\\12]", []) ==
+               {:ok, {:class, false, [lit(?8), lit(?g), lit(?k), lit(0o12)]}}
+    end
+
+    test "[\\Qa-z\\E]" do
+      assert parse("[\\Qa-z\\E]", []) == {:ok, {:class, false, [lit(?a), lit(?-), lit(?z)]}}
+    end
+
+    test "a range ending in a quote" do
+      assert parse("[a-\\Qz\\E]", []) == {:ok, {:class, false, [{:range, ?a, ?z}]}}
+    end
+
+    test "a quoted backslash" do
+      assert parse("[\\Q\\\\E]", []) == {:ok, {:class, false, [lit(?\\)]}}
+    end
+
+    test "] first after an empty quote" do
+      assert parse("[\\Q\\E]]", []) == {:ok, {:class, false, [lit(?])]}}
+    end
+
+    test "an astral range with unicode" do
+      assert parse("[😀-😎]", [:unicode]) == {:ok, {:class, false, [{:range, 0x1F600, 0x1F60E}]}}
+    end
+
+    test "spaces in a class in extended mode" do
+      assert parse("[a b]", [:extended]) == {:ok, {:class, false, [lit(?a), lit(?\s), lit(?b)]}}
+    end
+
+    test "a quantified class" do
+      assert parse("[a]+", []) == {:ok, quantifier(1, nil, "greedy", {:class, false, [lit(?a)]})}
+    end
+  end
+
   describe "input" do
     test "a non-ASCII char in byte mode" do
       assert parse("é", []) == {:ok, concat([lit(0xC3), lit(0xA9)])}

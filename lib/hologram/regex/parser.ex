@@ -45,6 +45,9 @@ defmodule Hologram.Regex.Parser do
     ?z => "subjectEnd"
   }
 
+  # Escape letters of shorthand classes, both in and outside character classes.
+  @shorthand_letters ~c"DHSVWdhsvw"
+
   # Whitespace chars ignored in extended mode outside character classes.
   @extended_whitespace [?\s, ?\t, ?\n, ?\v, ?\f, ?\r]
 
@@ -156,8 +159,7 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_atom([?\\ | rest], state), do: parse_escape(rest, state)
 
-  # Character classes aren't handled yet.
-  defp parse_atom([?[ | _rest], _state), do: unsupported()
+  defp parse_atom([?[ | rest], state), do: parse_character_class(rest, state)
 
   defp parse_atom([code_point | rest], state), do: {{:literal, code_point}, rest, state}
 
@@ -205,6 +207,111 @@ defmodule Hologram.Regex.Parser do
 
   # \ at the end of the pattern
   defp parse_char_escape([]), do: unsupported()
+
+  # Parses a character class with the chars past the [.
+  defp parse_character_class([?^ | rest], state) do
+    {items, rest} = parse_class_items(rest, state, false, true, [])
+    {{:class, true, items}, rest, state}
+  end
+
+  defp parse_character_class(chars, state) do
+    {items, rest} = parse_class_items(chars, state, false, true, [])
+    {{:class, false, items}, rest, state}
+  end
+
+  # Parses a class member char or a range starting with it.
+  defp parse_class_char_or_range(chars, in_quote?) do
+    {from, after_from} = parse_class_single_code_point(chars, in_quote?)
+    {after_markers, in_quote?} = skip_class_quote_markers(after_from, in_quote?)
+
+    case after_markers do
+      # - forms a range only outside quoting and between two members, before ] or at the
+      # pattern end it's a literal
+      [?-, next | after_dash] when not in_quote? and next != ?] ->
+        {to_chars, in_quote?} = skip_class_quote_markers([next | after_dash], in_quote?)
+        if not in_quote?, do: check_class_range_end(to_chars)
+        {to, after_to} = parse_class_single_code_point(to_chars, in_quote?)
+
+        {{:range, from, to}, after_to, in_quote?}
+
+      _no_range ->
+        {{:literal, from}, after_markers, in_quote?}
+    end
+  end
+
+  # Parses an escape that stands for one char inside a class, with the chars past the backslash.
+  # A port of the client's #tryParseCharEscapeCodePoint(true), whose null result is a gap here.
+  # The escapes shared with the outside of a class come first in the client's method, and none of
+  # them starts with a char handled here.
+  defp parse_class_char_escape([?b | rest]), do: {8, rest}
+
+  # \8, \9, \g and \k are literal chars inside a class
+  defp parse_class_char_escape([char | rest]) when char in ~c"89gk", do: {char, rest}
+
+  defp parse_class_char_escape([char | _rest] = chars) when char in ?0..?7 do
+    parse_octal_escape(chars)
+  end
+
+  defp parse_class_char_escape(chars), do: parse_char_escape(chars)
+
+  # Takes the class items in reverse order and returns them in order with the chars past the ].
+  defp parse_class_items(chars, state, in_quote?, first?, items) do
+    {chars, in_quote?} = skip_class_quote_markers(chars, in_quote?)
+
+    case chars do
+      [] ->
+        unsupported()
+
+      _quoted when in_quote? ->
+        {item, rest, in_quote?} = parse_class_char_or_range(chars, true)
+        parse_class_items(rest, state, in_quote?, false, [item | items])
+
+      # ] is a literal member when it's the first item, matching PCRE2 behavior
+      [?] | rest] when not first? ->
+        {Enum.reverse(items), rest}
+
+      _member ->
+        {item, rest, in_quote?} = parse_class_member(chars, state)
+        parse_class_items(rest, state, in_quote?, false, [item | items])
+    end
+  end
+
+  # Parses a class member outside \Q...\E quoting, other than the closing ].
+  defp parse_class_member([?\\, letter | rest], _state) when letter in @shorthand_letters do
+    require_no_class_range(rest)
+    {build_shorthand(letter), rest, false}
+  end
+
+  defp parse_class_member([?\\, letter | rest], state) when letter in [?p, ?P] do
+    {property, rest, _state} = parse_unicode_property(rest, state, letter == ?P)
+    require_no_class_range(rest)
+    {property, rest, false}
+  end
+
+  # A POSIX class, or a char or range when [ doesn't start one
+  defp parse_class_member([?[, ?: | _rest] = chars, _state) do
+    case try_parse_posix_class(chars) do
+      nil -> parse_class_char_or_range(chars, false)
+      {posix_class, rest} -> {posix_class, rest, false}
+    end
+  end
+
+  defp parse_class_member(chars, _state), do: parse_class_char_or_range(chars, false)
+
+  # Parses a single class member char, either plain or produced by an escape. Inside \Q...\E
+  # quoting every char is taken literally.
+  defp parse_class_single_code_point([code_point | rest], true), do: {code_point, rest}
+
+  # \N, \C, \R and \X are invalid in a class
+  defp parse_class_single_code_point([?\\, char | _rest], false) when char in ~c"NCRX" do
+    unsupported()
+  end
+
+  defp parse_class_single_code_point([?\\ | rest], false), do: parse_class_char_escape(rest)
+
+  defp parse_class_single_code_point([code_point | rest], false), do: {code_point, rest}
+
+  defp parse_class_single_code_point([], _in_quote?), do: unsupported()
 
   # Takes the items in reverse order.
   defp parse_concatenation(chars, state, items) do
@@ -290,8 +397,8 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_escape([?N | rest], state), do: parse_not_newline_escape(rest, state)
 
-  defp parse_escape([letter | rest], state) when letter in ~c"DHSVWdhsvw" do
-    {{:shorthand, String.downcase(<<letter>>), letter in ?A..?Z}, rest, state}
+  defp parse_escape([letter | rest], state) when letter in @shorthand_letters do
+    {build_shorthand(letter), rest, state}
   end
 
   defp parse_escape([?R | rest], state), do: {{:newline_sequence}, rest, state}
@@ -432,6 +539,25 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_unicode_property([], _state, _negated?), do: unsupported()
 
+  # A shorthand, a property or a POSIX class can't end a range, matching PCRE2 behavior.
+  defp check_class_range_end([?\\, letter | _rest]) when letter in @shorthand_letters do
+    unsupported()
+  end
+
+  defp check_class_range_end([?\\, letter | _rest]) when letter in [?p, ?P], do: unsupported()
+
+  defp check_class_range_end([?[, ?: | _rest] = chars) do
+    if try_parse_posix_class(chars), do: unsupported(), else: :ok
+  end
+
+  defp check_class_range_end(_chars), do: :ok
+
+  # A - after a shorthand or a property forms an invalid range unless it's a literal before ],
+  # matching PCRE2 behavior.
+  defp require_no_class_range([?-, next | _rest]) when next != ?], do: unsupported()
+
+  defp require_no_class_range(_chars), do: :ok
+
   defp require_group_close([?) | rest]), do: rest
 
   defp require_group_close(_chars), do: unsupported()
@@ -462,6 +588,16 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp scan_start_option_value(chars), do: {:ok, nil, chars}
+
+  # Consumes \Q and \E markers inside a class, toggling the quoting state. \Q inside an active
+  # quote is not a marker, because the backslash is literal there.
+  defp skip_class_quote_markers([?\\, ?Q | rest], false), do: skip_class_quote_markers(rest, true)
+
+  defp skip_class_quote_markers([?\\, ?E | rest], _in_quote?) do
+    skip_class_quote_markers(rest, false)
+  end
+
+  defp skip_class_quote_markers(chars, in_quote?), do: {chars, in_quote?}
 
   defp skip_comment(chars) do
     case Enum.drop_while(chars, &(&1 != ?))) do
@@ -522,6 +658,21 @@ defmodule Hologram.Regex.Parser do
     {min, max, rest}
   end
 
+  # Scans a [:name:] or [:^name:] POSIX class element. Returns nil when the syntax doesn't form
+  # one, in which case [ is a literal class member, matching PCRE2 behavior.
+  defp try_parse_posix_class([?[, ?: | chars]) do
+    {negated?, chars} =
+      case chars do
+        [?^ | rest] -> {true, rest}
+        rest -> {false, rest}
+      end
+
+    case Enum.split_while(chars, &alphanumeric?/1) do
+      {name, [?:, ?] | rest]} -> {{:posix_class, List.to_string(name), negated?}, rest}
+      _no_posix_class -> nil
+    end
+  end
+
   defp try_parse_quantifier(chars, state) do
     case quantifier_bounds(chars) do
       nil ->
@@ -547,6 +698,10 @@ defmodule Hologram.Regex.Parser do
   defp quantifier_bounds([?{ | rest]), do: try_parse_brace_bounds(rest)
 
   defp quantifier_bounds(_chars), do: nil
+
+  defp build_shorthand(letter) do
+    {:shorthand, String.downcase(<<letter>>), letter in ?A..?Z}
+  end
 
   # Builds a concatenation from items in reverse order, or the item itself when there's one.
   defp concatenation([item]), do: item
