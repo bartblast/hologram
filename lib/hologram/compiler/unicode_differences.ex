@@ -301,44 +301,59 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   end
 
   @doc """
-  Returns the JS literal with the server's answers to string questions, which the module comment of
-  assets/js/erts/unicode/string_unicode.mjs describes.
+  Returns the JS literals with the server's answers to string questions, by field. The module comment
+  of assets/js/erts/unicode/string_unicode.mjs describes the fields.
   """
-  @spec strings_literal() :: String.t()
-  def strings_literal do
-    answers = StringUnicode.answers()
+  @spec string_fields() :: %{atom => String.t()}
+  def string_fields, do: string_fields(StringUnicode.answers(), list().strings)
 
-    strings_literal(answers, unassigned(answers), list().strings)
+  @doc """
+  Builds the literals of `string_fields/0` from the given answers of
+  `Hologram.Compiler.StringUnicode.answers/1` and the listed characters. A question that isn't among
+  the answers has no field, and one with no listed characters has no entries. The `unassigned` field
+  has every character that the `category` answers have as unassigned.
+  """
+  @spec string_fields(%{atom => term}, strings) :: %{atom => String.t()}
+  def string_fields(answers, listed) do
+    fields =
+      Map.new(answers, fn
+        {:compose, compose} ->
+          {:compose, compose_literal(compose, Map.get(listed, :compose, []))}
+
+        {question, runs} ->
+          literal =
+            question
+            |> question_runs(runs, listed)
+            |> UnicodeRuns.literal()
+
+          {question, literal}
+      end)
+
+    case answers do
+      %{category: category_runs} ->
+        unassigned =
+          category_runs
+          |> unassigned_ranges()
+          |> unassigned_literal()
+
+        Map.put(fields, :unassigned, unassigned)
+
+      _answers ->
+        fields
+    end
   end
 
   @doc """
-  Builds the literal of `strings_literal/0` from the given answers of
-  `Hologram.Compiler.StringUnicode.answers/1`, the characters of the unassigned literal and the
-  listed characters. A question that isn't among the answers is left out, and one with no listed
-  characters has no entries.
+  Returns the JS literal of an object with the given fields of `string_fields/0`, sorted by name.
   """
-  @spec strings_literal(%{atom => term}, ranges, strings) :: String.t()
-  def strings_literal(answers, unassigned, listed) do
-    question_fields =
-      answers
-      |> Map.delete(:compose)
+  @spec strings_literal(%{atom => String.t()}) :: String.t()
+  def strings_literal(fields) do
+    items =
+      fields
       |> Enum.sort()
-      |> Enum.map(fn {question, runs} ->
-        literal =
-          question
-          |> question_runs(runs, listed)
-          |> UnicodeRuns.literal()
+      |> Enum.map_join(",", fn {name, literal} -> "#{name}:#{literal}" end)
 
-        "#{question}:#{literal}"
-      end)
-
-    compose_field = "compose:#{compose_literal(answers.compose, Map.get(listed, :compose, []))}"
-
-    fields =
-      [compose_field | question_fields] ++
-        own_unassigned_fields(unassigned_ranges(answers.category), unassigned)
-
-    "{#{Enum.join(fields, ",")}}"
+    "{#{items}}"
   end
 
   @doc """
@@ -354,7 +369,8 @@ defmodule Hologram.Compiler.UnicodeDifferences do
   end
 
   @doc """
-  Returns the JS literal with the runs of the characters unassigned on the server.
+  Returns the JS literal with the runs of the characters of `unassigned/1`, which the regex literal
+  adds its own ones to.
   """
   @spec unassigned_literal() :: String.t()
   def unassigned_literal do

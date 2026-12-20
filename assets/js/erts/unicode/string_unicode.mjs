@@ -49,12 +49,11 @@ const HANGUL_VT_COUNT = 588;
 const PAIR_KEY_FACTOR = 0x110000;
 
 // Answers the questions string functions ask about characters the way the server's :unicode_util
-// does, from what the browser knows and the literals Hologram.Compiler.UnicodeDifferences builds:
+// does, from what the browser knows and the fields Hologram.Compiler.UnicodeDifferences builds:
+//   - a field for each question, like "uppercase": the server's answers for the characters a browser
+//     can get wrong, as runs (see UnicodeRuns).
 //   - unassigned: the runs of the characters unassigned on the server.
-//   - strings: the server's answers for the characters a browser can get wrong, as runs by
-//     question (see UnicodeRuns), with the composing pairs under "compose" and, when :unicode_util
-//     lacks more characters than the first literal has, the runs of those under "unassigned". The
-//     value of "compose" is {p, h}:
+//   - compose: the composing pairs, as {p, h}:
 //     - p: three items for each pair: its first code point minus the one of the previous pair (0 for
 //       the first pair), its second code point minus its first one, and the composed code point minus
 //       its first one, or false when the pair doesn't compose.
@@ -65,40 +64,18 @@ const PAIR_KEY_FACTOR = 0x110000;
 // questions never ask the browser: their runs are the server's whole tables, without the characters
 // that get the default answer.
 //
+// Only the fields that the called methods need have to be there: the question's own one, and
+// "unassigned" for a question the browser answers. A missing one raises an error, because the
+// browser's answer alone could be wrong. A field is decoded when it's first needed.
+//
 // Every method takes code points in 0..0x10FFFF.
 export default class StringUnicode {
-  #hangul;
-  #pairs;
+  #fields;
+  #pairs = null;
   #runs = {};
-  #stringsUnassigned;
-  #unassigned;
 
-  constructor({unassigned, strings}) {
-    const {compose, unassigned: stringsUnassigned, ...questions} = strings;
-
-    this.#unassigned = UnicodeRuns.decode(unassigned);
-
-    this.#stringsUnassigned = stringsUnassigned
-      ? UnicodeRuns.decode(stringsUnassigned)
-      : null;
-
-    for (const [question, literal] of Object.entries(questions)) {
-      this.#runs[question] = UnicodeRuns.decode(literal);
-    }
-
-    this.#hangul = {lv: compose.h[0], lvt: compose.h[1]};
-    this.#pairs = new Map();
-    let first = 0;
-
-    for (let i = 0; i < compose.p.length; i += 3) {
-      const composed = compose.p[i + 2];
-      first += compose.p[i];
-
-      this.#pairs.set(
-        $.#pairKey(first, first + compose.p[i + 1]),
-        composed !== false && first + composed,
-      );
-    }
+  constructor(fields) {
+    this.#fields = fields;
   }
 
   // Returns the full canonical decomposition, empty when there is none. Hangul syllables have none
@@ -137,6 +114,8 @@ export default class StringUnicode {
 
   // Returns the code point the pair composes to, or false.
   compose(first, second) {
+    this.#pairs ??= $.#decodePairs(this.#fields.compose.p);
+
     const listed = this.#pairs.get($.#pairKey(first, second));
 
     if (listed !== undefined) {
@@ -150,7 +129,7 @@ export default class StringUnicode {
       second <= HANGUL_V_LAST
     ) {
       return (
-        this.#hangul.lv &&
+        this.#fields.compose.h[0] &&
         HANGUL_S_FIRST +
           (first - HANGUL_L_FIRST) * HANGUL_VT_COUNT +
           (second - HANGUL_V_FIRST) * HANGUL_T_COUNT
@@ -164,7 +143,7 @@ export default class StringUnicode {
       second >= HANGUL_T_FIRST &&
       second <= HANGUL_T_LAST
     ) {
-      return this.#hangul.lvt && first + second - (HANGUL_T_FIRST - 1);
+      return this.#fields.compose.h[1] && first + second - (HANGUL_T_FIRST - 1);
     }
 
     const composed = $.#compose(first, second);
@@ -276,6 +255,24 @@ export default class StringUnicode {
     );
   }
 
+  // Returns the composed code point, or false, by the key of the pair.
+  static #decodePairs(items) {
+    const pairs = new Map();
+    let first = 0;
+
+    for (let i = 0; i < items.length; i += 3) {
+      const composed = items[i + 2];
+      first += items[i];
+
+      pairs.set(
+        $.#pairKey(first, first + items[i + 1]),
+        composed !== false && first + composed,
+      );
+    }
+
+    return pairs;
+  }
+
   static #isSurrogate(codePoint) {
     return codePoint >= 0xd800 && codePoint <= 0xdfff;
   }
@@ -327,19 +324,15 @@ export default class StringUnicode {
       : answer;
   }
 
-  // Returns undefined when the question has no entry for the character, or no runs at all.
-  #entry(question, codePoint) {
-    const runs = this.#runs[question];
+  // Returns undefined when the field has no run with the character.
+  #entry(field, codePoint) {
+    this.#runs[field] ??= UnicodeRuns.decode(this.#fields[field]);
 
-    return runs && UnicodeRuns.find(runs, codePoint);
+    return UnicodeRuns.find(this.#runs[field], codePoint);
   }
 
   #isUnassigned(codePoint) {
-    return (
-      UnicodeRuns.find(this.#unassigned, codePoint) !== undefined ||
-      (this.#stringsUnassigned !== null &&
-        UnicodeRuns.find(this.#stringsUnassigned, codePoint) !== undefined)
-    );
+    return this.#entry("unassigned", codePoint) !== undefined;
   }
 }
 

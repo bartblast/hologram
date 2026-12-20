@@ -111,11 +111,10 @@ export function compareRegex(answers, literals) {
 }
 
 // Takes what Hologram.Compiler.StringUnicode.answers/0 gives, with lists in place of tuples, and
-// the client literals {unassigned, strings}. Returns, by question, the sorted ranges of the
-// characters answered differently, each as its first and last code point. For compose it returns
-// the pairs.
+// the client literals {strings}. Returns, by question, the sorted ranges of the characters answered
+// differently, each as its first and last code point. For compose it returns the pairs.
 export function compareStrings({compose, ...answers}, literals) {
-  const client = new StringUnicode(literals);
+  const client = new StringUnicode(literals.strings);
   const differences = {compose: comparePairs(client, compose, answers)};
 
   for (const [question, runs] of Object.entries(answers)) {

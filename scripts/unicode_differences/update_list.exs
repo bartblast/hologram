@@ -101,6 +101,7 @@ defmodule UnicodeDifferencesUpdate do
     runs = fn runs -> Enum.map(runs, &Tuple.to_list/1) end
 
     identifiers = IdentifierUnicode.answers()
+    string_fields = UnicodeDifferences.string_fields(answers, %{})
 
     identifiers_json =
       Jason.encode!(%{
@@ -133,7 +134,7 @@ defmodule UnicodeDifferencesUpdate do
         identifiers: #{UnicodeDifferences.identifiers_literal(identifiers, [])},
         regex: #{UnicodeDifferences.regex_literal(unassigned, [])},
         unassigned: #{UnicodeDifferences.unassigned_literal(unassigned)},
-        strings: #{UnicodeDifferences.strings_literal(answers, unassigned, %{})},
+        strings: #{UnicodeDifferences.strings_literal(string_fields)},
       },
     };
     """

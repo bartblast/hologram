@@ -13,10 +13,24 @@ function run(codePoint, text) {
   return runsLiteral([[codePoint, codePoint, text]]);
 }
 
-function build(strings, unassigned = nothing) {
+// The fields with runs that the methods asking the browser need.
+const runFields = [
+  "canonical",
+  "casefold",
+  "category",
+  "compat",
+  "lowercase",
+  "titlecase",
+  "unassigned",
+  "uppercase",
+];
+
+// Builds the class with the given fields, and the other ones empty.
+function build(fields) {
   return new StringUnicode({
-    unassigned,
-    strings: {compose: noPairs, ...strings},
+    ...Object.fromEntries(runFields.map((name) => [name, nothing])),
+    compose: noPairs,
+    ...fields,
   });
 }
 
@@ -46,44 +60,46 @@ describe("StringUnicode", () => {
   ] of questions) {
     describe(`${method}()`, () => {
       it("gives the browser's answer for a character that isn't listed", () => {
-        const unicode = build(
-          {[question]: run(codePoint + 1, entry)},
-          run(codePoint + 1, ""),
-        );
+        const unicode = new StringUnicode({
+          [question]: run(codePoint + 1, entry),
+          unassigned: run(codePoint + 1, ""),
+        });
 
         assert.deepStrictEqual(unicode[method](codePoint), browserAnswer);
       });
 
       it("gives the unassigned answer before the browser's", () => {
-        const unicode = build({}, run(codePoint, ""));
-
-        assert.deepStrictEqual(unicode[method](codePoint), unassignedAnswer);
-      });
-
-      it("gives the unassigned answer for the characters only the strings literal has", () => {
         const unicode = build({unassigned: run(codePoint, "")});
 
         assert.deepStrictEqual(unicode[method](codePoint), unassignedAnswer);
       });
 
       it("gives the entry's answer first", () => {
-        const unicode = build(
-          {[question]: run(codePoint, entry)},
-          run(codePoint, ""),
-        );
+        const unicode = build({
+          [question]: run(codePoint, entry),
+          unassigned: run(codePoint, ""),
+        });
 
         assert.deepStrictEqual(unicode[method](codePoint), entryAnswer);
       });
     });
   }
 
+  it("raises when a field the method needs is missing", () => {
+    const withoutQuestion = new StringUnicode({unassigned: nothing});
+    const withoutUnassigned = new StringUnicode({uppercase: nothing});
+
+    assert.throws(() => withoutQuestion.uppercase(0x61), TypeError);
+    assert.throws(() => withoutUnassigned.uppercase(0x61), TypeError);
+  });
+
   it("maps a character to itself when the browser maps it to an unassigned one", () => {
-    const unicode = build({}, run(0x61, ""));
+    const unicode = build({unassigned: run(0x61, "")});
 
     assert.deepStrictEqual(unicode.lowercase(0x41), [0x41]);
     assert.deepStrictEqual(unicode.casefold(0x41), [0x41]);
 
-    const withoutUppercase = build({}, run(0x41, ""));
+    const withoutUppercase = build({unassigned: run(0x41, "")});
 
     assert.deepStrictEqual(withoutUppercase.uppercase(0x61), [0x61]);
     assert.deepStrictEqual(withoutUppercase.titlecase(0x61), [0x61]);
@@ -106,23 +122,23 @@ describe("StringUnicode", () => {
     assert.isFalse(browserOnly.compose(0xd83d, 0xde00));
   });
 
-  describe("the questions never answered from the browser", () => {
+  describe("the questions never answered from the browser need only their own field", () => {
     it("ccc()", () => {
-      const unicode = build({ccc: run(0x0301, "230")});
+      const unicode = new StringUnicode({ccc: run(0x0301, "230")});
 
       assert.equal(unicode.ccc(0x0301), 230);
       assert.equal(unicode.ccc(0x0302), 0);
     });
 
     it("compatTag()", () => {
-      const unicode = build({compat_tag: run(0x00a0, "noBreak")});
+      const unicode = new StringUnicode({compat_tag: run(0x00a0, "noBreak")});
 
       assert.equal(unicode.compatTag(0x00a0), "noBreak");
       assert.equal(unicode.compatTag(0x00a1), "");
     });
 
     it("isExtend()", () => {
-      const unicode = build({
+      const unicode = new StringUnicode({
         is_extend: runsLiteral([
           [0x0300, 0x0300, "true"],
           [0x200d, 0x200d, "zwj"],
@@ -143,7 +159,7 @@ describe("StringUnicode", () => {
       ["is_wide_cp", "isWideCp", 0x1f600, 0x1f601],
     ]) {
       it(`${method}()`, () => {
-        const unicode = build({[question]: run(codePoint, "true")});
+        const unicode = new StringUnicode({[question]: run(codePoint, "true")});
 
         assert.isTrue(unicode[method](codePoint));
         assert.isFalse(unicode[method](unlistedCodePoint));
@@ -153,6 +169,16 @@ describe("StringUnicode", () => {
 
   describe("compose()", () => {
     const composing = (p, h = [true, true]) => build({compose: {p, h}});
+
+    it("needs only the pairs and the unassigned characters", () => {
+      const unicode = new StringUnicode({
+        compose: {p: [0x61, 1, 2], h: [true, true]},
+        unassigned: nothing,
+      });
+
+      assert.equal(unicode.compose(0x61, 0x62), 0x63);
+      assert.equal(unicode.compose(0x65, 0x0301), 0x00e9);
+    });
 
     it("pair the browser composes", () => {
       assert.equal(browserOnly.compose(0x65, 0x0301), 0x00e9);
@@ -177,15 +203,13 @@ describe("StringUnicode", () => {
 
     it("gives the listed answer first", () => {
       // U+0065 U+0301 gives U+0041, and U+0061 U+0301 gives false.
-      const unicode = build(
-        {
-          compose: {
-            p: [0x65, 0x029c, -0x24, -4, 0x02a0, false],
-            h: [true, true],
-          },
+      const unicode = build({
+        compose: {
+          p: [0x65, 0x029c, -0x24, -4, 0x02a0, false],
+          h: [true, true],
         },
-        run(0x65, ""),
-      );
+        unassigned: run(0x65, ""),
+      });
 
       assert.equal(unicode.compose(0x65, 0x0301), 0x41);
       assert.isFalse(unicode.compose(0x61, 0x0301));
@@ -201,7 +225,7 @@ describe("StringUnicode", () => {
 
     it("gives false when a part or the result is unassigned", () => {
       for (const codePoint of [0x65, 0x0301, 0x00e9]) {
-        const unicode = build({}, run(codePoint, ""));
+        const unicode = build({unassigned: run(codePoint, "")});
 
         assert.isFalse(unicode.compose(0x65, 0x0301));
       }

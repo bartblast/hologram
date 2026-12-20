@@ -222,7 +222,7 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
       File.write!(input_path, """
       export default {
         answers: {strings: #{answers_json(answers)}},
-        literals: {unassigned: #{unassigned_literal()}, strings: #{strings_literal()}},
+        literals: {strings: #{strings_literal(string_fields())}},
       };
       """)
 
@@ -492,31 +492,26 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
     end
   end
 
-  describe "strings_literal/0" do
-    test "is the literal of the server's answers for the listed characters" do
-      answers = StringUnicode.answers()
-
-      assert strings_literal() ==
-               strings_literal(answers, unassigned(answers), list().strings)
+  describe "string_fields/0" do
+    test "has the server's answers for the listed characters" do
+      assert string_fields() == string_fields(StringUnicode.answers(), list().strings)
     end
   end
 
-  describe "strings_literal/3" do
+  describe "string_fields/2" do
     test "has the answers of the listed characters only, for a question answered from the browser" do
       answers =
         answers(%{category: [{0, 9, "Lu"}, {10, 19, "Ll"}, {20, @max_code_point, "Lu"}]})
 
       listed = %{category: [{3, 4}, {8, 12}, {30, 30}]}
 
-      runs =
-        UnicodeRuns.literal([
-          {3, 4, "Lu"},
-          {8, 9, "Lu"},
-          {10, 12, "Ll"},
-          {30, 30, "Lu"}
-        ])
-
-      assert strings_literal(answers, [], listed) =~ ",category:#{runs}}"
+      assert string_fields(answers, listed).category ==
+               UnicodeRuns.literal([
+                 {3, 4, "Lu"},
+                 {8, 9, "Lu"},
+                 {10, 12, "Ll"},
+                 {30, 30, "Lu"}
+               ])
     end
 
     test "has every answer but the default one, for a question with its whole table" do
@@ -526,30 +521,37 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
           is_control: [{0, 31, "true"}, {32, @max_code_point, "false"}]
         })
 
-      ccc_runs = UnicodeRuns.literal([{10, 19, "230"}])
-      control_runs = UnicodeRuns.literal([{0, 31, "true"}])
+      fields = string_fields(answers, %{})
 
-      assert strings_literal(answers, [], %{}) =~ ",ccc:#{ccc_runs},"
-      assert strings_literal(answers, [], %{}) =~ ",is_control:#{control_runs}}"
+      assert fields.ccc == UnicodeRuns.literal([{10, 19, "230"}])
+      assert fields.is_control == UnicodeRuns.literal([{0, 31, "true"}])
     end
 
     test "writes code points relative to the character" do
       answers = answers(%{uppercase: [{0, 9, [0]}, {10, @max_code_point, [-2, 5]}]})
 
-      runs = UnicodeRuns.literal([{5, 9, "0"}, {10, 11, "-2,5"}])
-
-      assert strings_literal(answers, [], %{uppercase: [{5, 11}]}) =~ ",uppercase:#{runs}}"
+      assert string_fields(answers, %{uppercase: [{5, 11}]}).uppercase ==
+               UnicodeRuns.literal([{5, 9, "0"}, {10, 11, "-2,5"}])
     end
 
     test "writes an empty list of code points as an empty text" do
       answers = answers(%{canonical: [{0, @max_code_point, []}]})
-      runs = UnicodeRuns.literal([{5, 5, ""}])
 
-      assert strings_literal(answers, [], %{canonical: [{5, 5}]}) =~ ",canonical:#{runs},"
+      assert string_fields(answers, %{canonical: [{5, 5}]}).canonical ==
+               UnicodeRuns.literal([{5, 5, ""}])
     end
 
-    test "leaves out a question the server doesn't have" do
-      refute strings_literal(answers(%{}), [], %{lowercase: [{5, 5}]}) =~ "lowercase"
+    test "has no runs for a question without listed characters" do
+      assert string_fields(answers(%{}), %{}).category == UnicodeRuns.literal([])
+    end
+
+    test "leaves out what the server doesn't have" do
+      listed = %{lowercase: [{5, 5}], compose: [{10, 11}]}
+      is_control = [{0, @max_code_point, "false"}]
+
+      assert string_fields(%{is_control: is_control}, listed) == %{
+               is_control: UnicodeRuns.literal([])
+             }
     end
 
     test "has the listed pairs, with false for one that doesn't compose, and the Hangul flags" do
@@ -558,32 +560,33 @@ defmodule Hologram.Compiler.UnicodeDifferencesTest do
         hangul: %{lv: true, lvt: false}
       }
 
-      literal =
-        strings_literal(answers(%{compose: compose}), [], %{
-          compose: [{10, 11}, {10, 12}, {20, 21}]
-        })
+      listed = %{compose: [{10, 11}, {10, 12}, {20, 21}]}
 
-      assert String.starts_with?(
-               literal,
-               "{compose:{p:[10,1,2,0,2,false,10,1,2],h:[true,false]},"
-             )
+      assert string_fields(answers(%{compose: compose}), listed).compose ==
+               "{p:[10,1,2,0,2,false,10,1,2],h:[true,false]}"
     end
 
-    test "has the unassigned characters missing from the unassigned literal" do
+    test "has every unassigned character, listed or not" do
       answers =
         answers(%{
           category: [{0, 9, "Lu"}, {10, 19, "Cn"}, {20, 29, "Lu"}, {30, @max_code_point, "Cn"}]
         })
 
-      runs = UnicodeRuns.literal([{10, 11, ""}, {15, 19, ""}, {101, @max_code_point, ""}])
+      assert string_fields(answers, %{category: [{12, 14}]}).unassigned ==
+               UnicodeRuns.literal([{10, 19, ""}, {30, @max_code_point, ""}])
+    end
+  end
 
-      assert strings_literal(answers, [{12, 14}, {30, 100}], %{}) =~ ",unassigned:#{runs}}"
+  describe "strings_literal/1" do
+    test "has the fields sorted by name" do
+      fields = %{unassigned: ~s'"c"', uppercase: ~s'"d"', canonical: ~s'"a"', compose: "{p:[]}"}
+
+      assert strings_literal(fields) ==
+               ~s'{canonical:"a",compose:{p:[]},unassigned:"c",uppercase:"d"}'
     end
 
-    test "has no unassigned characters of its own when the unassigned literal has them all" do
-      answers = answers(%{category: [{0, 9, "Lu"}, {10, @max_code_point, "Cn"}]})
-
-      refute strings_literal(answers, [{10, @max_code_point}], %{}) =~ "unassigned"
+    test "has no fields when none are given" do
+      assert strings_literal(%{}) == "{}"
     end
   end
 
