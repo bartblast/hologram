@@ -1,8 +1,31 @@
 defmodule HologramCowboyTests.Helpers do
+  import ExUnit.Assertions
+
+  alias Hologram.Assets.ChunkRegistry
   alias Hologram.Realtime
   alias Hologram.Realtime.SubscriptionRegistry
+  alias Hologram.Router.Helpers, as: RouterHelpers
+  alias Wallaby.Browser
 
   @max_wait_time Application.compile_env(:wallaby, :max_wait_time, 3_000)
+
+  @doc """
+  Asserts that the browser fetched the regex engine's script for this document, then returns
+  the `session`.
+  """
+  def assert_regex_engine(session) do
+    assert regex_engine_fetched?(session)
+    session
+  end
+
+  @doc """
+  Asserts that the browser didn't fetch the regex engine's script for this document, then returns
+  the `session`.
+  """
+  def refute_regex_engine(session) do
+    refute regex_engine_fetched?(session)
+    session
+  end
 
   @doc """
   Blocks until at least `count` (default 1) `SubscriptionRegistry` connections
@@ -47,6 +70,27 @@ defmodule HologramCowboyTests.Helpers do
   defp receiving?(entry, channel) do
     Enum.any?(entry.bindings, fn {{ch, _cid}, _user_id} -> ch == channel end) and
       Realtime.channel_topic(channel) in Registry.keys(Hologram.PubSub, entry.sse_pid)
+  end
+
+  # The engine's script is the only chunk the Regex type needs. Asserting on the match makes a build
+  # without the script fail, instead of having every page pass for one that doesn't load it.
+  #
+  # The browser's list of fetched files is read, and not the document's script elements, since the
+  # client takes the ones the server rendered out of the document before the first mount.
+  defp regex_engine_fetched?(session) do
+    [engine_digest] = ChunkRegistry.lookup_type(Regex)
+    test_pid = self()
+
+    Browser.execute_script(
+      session,
+      "return performance.getEntriesByType('resource').map((entry) => new URL(entry.name).pathname);",
+      [],
+      &send(test_pid, {:fetched_paths, &1})
+    )
+
+    assert_received {:fetched_paths, fetched_paths}
+
+    RouterHelpers.chunk_bundle_path(engine_digest) in fetched_paths
   end
 
   defp subscription_count(channel) do

@@ -965,6 +965,9 @@ defmodule Mix.Tasks.Compile.Hologram do
       chunk_entry_file_opts =
         Keyword.put(entry_file_opts, :runtime_js_binding_modules, runtime_js_binding_modules)
 
+      # Listed on the full graph: the pages' graph has lost the runtime's MFAs.
+      pattern_makers = CallGraph.list_pattern_makers(call_graph)
+
       # The chunks as bundled, by signature, with their sizes: the kept state's when the analysis is
       # kept, else folded from the listing (see Hologram.Compiler.fold_chunks/5).
       %{chunks: chunks, sizes: chunk_sizes} =
@@ -977,6 +980,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           mfa_sets,
           Keyword.merge(chunk_entry_file_opts,
             held_types: held_types,
+            pattern_makers: pattern_makers,
             sizes:
               reusable_chunk_sizes(
                 cache.chunks,
@@ -985,6 +989,8 @@ defmodule Mix.Tasks.Compile.Hologram do
               )
           )
         )
+
+      chunks = Compiler.put_regex_engine_chunk(chunks)
 
       kept_chunk_bundles_info =
         keep_chunk_bundles(cache.chunks, chunks, bundle_reaching_modules,
@@ -1130,7 +1136,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         module_info_plt: new_module_info_plt,
         opts: opts,
         page_mfas_plt: cache.page_mfas_plt,
+        pattern_makers: pattern_makers,
+        pattern_making_types: Compiler.list_pattern_making_types(chunks, pattern_makers),
         read_graph: nil,
+        regex_engine_shared?:
+          Compiler.regex_engine_shared?(runtime_mfas, pattern_makers, entity_types),
         runtime_js_binding_modules: runtime_js_binding_modules,
         runtime_mfas: runtime_mfas,
         runtime_types: runtime_analysis.types,
@@ -1513,9 +1523,11 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     built_chunk_bundles_info = built_chunk_bundles_info(built_bundles_info, context)
 
+    mfas_by_page = Map.new(batch_mfas_by_page)
+
     batch = %{
-      chunk_types_by_page: list_batch_chunk_types(page_modules, context),
-      mfas_by_page: Map.new(batch_mfas_by_page)
+      chunk_types_by_page: list_batch_chunk_types(page_modules, mfas_by_page, context),
+      mfas_by_page: mfas_by_page
     }
 
     new_bundles =
@@ -1707,15 +1719,21 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The chunk registry PLT is dumped with the page digest PLT (see dump_page_digest_plt/2): the
   # chunks each struct type needs, and the chunks each page a compile has built preloads, the ones
-  # the types its client code names need, the ones the types the runtime's code names need and the
-  # one with the implementations of the types synced rows can hold.
+  # the types its client code names need, the ones the types the runtime's code names need, the one
+  # with the implementations of the types synced rows can hold, and the regex engine's when the page
+  # or every page needs it.
   defp dump_chunk_registry_plt(bundles, context) do
+    shared_engine_types = if context.regex_engine_shared?, do: [:regex_engine], else: []
+
     {chunk_registry_plt, chunk_registry_plt_dump_path} =
       Compiler.build_chunk_registry_plt(
         bundles.chunks,
         bundles.page_chunk_types,
-        Enum.concat(context.runtime_types, context.held_types),
-        Keyword.put(context.opts, :supervisor, context.supervisor)
+        Enum.concat([context.runtime_types, context.held_types, shared_engine_types]),
+        Keyword.merge(context.opts,
+          pattern_making_types: context.pattern_making_types,
+          supervisor: context.supervisor
+        )
       )
 
     PLT.dump(chunk_registry_plt, chunk_registry_plt_dump_path)
@@ -2855,11 +2873,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The struct types each of the batch's pages names in its client code (see
-  # Hologram.Compiler.CallGraph.list_page_chunk_types/4), which decide the chunks the page preloads.
-  # Listed on the graph the pages' MFAs are, with the same analyses.
-  defp list_batch_chunk_types([], _context), do: %{}
+  # Hologram.Compiler.CallGraph.list_page_chunk_types/4), which decide the chunks the page preloads,
+  # with :regex_engine for a page whose functions make regex patterns. Listed on the graph the
+  # pages' MFAs are, with the same analyses.
+  defp list_batch_chunk_types([], _mfas_by_page, _context), do: %{}
 
-  defp list_batch_chunk_types(page_modules, context) do
+  defp list_batch_chunk_types(page_modules, mfas_by_page, context) do
     # The tasks get the reader and the PLTs, not the context, which each would copy.
     %{analyses: analyses, module_info_plt: module_info_plt, read_graph: read_graph} = context
 
@@ -2870,7 +2889,13 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       {page_module, chunk_types}
     end)
-    |> Map.new()
+    |> Map.new(fn {page_module, chunk_types} ->
+      if Compiler.makes_patterns?(mfas_by_page[page_module], context.pattern_makers) do
+        {page_module, Enum.sort([:regex_engine | chunk_types])}
+      else
+        {page_module, chunk_types}
+      end
+    end)
   end
 
   # The functions the kept chunks hold and no chunk holds now. A compile that kept the chunk analysis

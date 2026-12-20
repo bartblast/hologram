@@ -1,8 +1,7 @@
 "use strict";
 
-import Bitstring from "../../bitstring.mjs";
-import ERTS from "../../erts.mjs";
 import RegexAnalyzer from "./regex_analyzer.mjs";
+import {Bitstring, ERTS, provideDeps, Type} from "./regex_deps.mjs";
 import RegexInterpreter from "./regex_interpreter.mjs";
 
 import {
@@ -16,7 +15,6 @@ import {startOptionSettings} from "./regex_options.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 import RegexParser, {scanStartOptions} from "./regex_parser.mjs";
 import RegexTranslator from "./regex_translator.mjs";
-import Type from "../../type.mjs";
 
 // Compile option atoms passed to the engine under the same name.
 const ENGINE_OPT_ATOMS = new Set([
@@ -408,6 +406,11 @@ export default class RegexEngine {
     }
 
     return "invalid";
+  }
+
+  // Hands the engine the runtime's classes its modules use, before its first use.
+  static provideDeps(deps) {
+    provideDeps(deps);
   }
 
   // Returns the offset map of a subject's unicode mode text. A binary subject

@@ -29,6 +29,17 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), expected)
   end
 
+  feature "Unicode functions give the server's results for characters browsers differ about", %{
+    session: session
+  } do
+    expected = KernelUtils.inspect(CompiledErlangPage.unicode_differences_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run browser differences"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "compiled elixir_aliases functions run in the browser", %{session: session} do
     session
     |> visit(CompiledErlangPage)
@@ -41,6 +52,26 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> visit(CompiledErlangPage)
     |> click(button("Run elixir_config"))
     |> assert_text(css("#result"), ":identifier")
+  end
+
+  feature "String.Tokenizer.tokenize/1 gives the server's results for Unicode names", %{
+    session: session
+  } do
+    expected = KernelUtils.inspect(CompiledErlangPage.tokenizer_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run tokenizer"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "inspect/1 quotes the same Unicode atoms as on the server", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.inspect_atoms_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run inspect atoms"))
+    |> assert_text(css("#result"), expected)
   end
 
   feature "compiled filename:join/2 joins a charlist and a binary", %{session: session} do
@@ -164,6 +195,21 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> visit(CompiledErlangPage)
     |> execute_script("globalThis.Hologram.config.stacktraces = false;")
     |> click(button("Run errors without args"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  # Run from a terminal, the server puts color codes in the messages, and the browser has none.
+  feature "Elixir's parser raises the server's exceptions with the server's messages", %{
+    session: session
+  } do
+    expected =
+      CompiledErlangPage.parser_errors_result()
+      |> KernelUtils.inspect()
+      |> String.replace(~r/\\e\[\d+m/, "")
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run parser errors"))
     |> assert_text(css("#result"), expected)
   end
 end

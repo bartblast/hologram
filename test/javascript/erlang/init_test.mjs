@@ -69,4 +69,21 @@ describe("Erlang_Init", () => {
       assert.deepStrictEqual(result, expected);
     });
   });
+
+  describe("get_arguments/0", () => {
+    it("returns the flags get_argument/1 answers", () => {
+      const result = Erlang_Init["get_arguments/0"]();
+
+      const expected = Type.list([
+        Type.tuple([Type.atom("root"), Type.list([Type.charlist("/")])]),
+        Type.tuple([
+          Type.atom("progname"),
+          Type.list([Type.charlist("hologram")]),
+        ]),
+        Type.tuple([Type.atom("home"), Type.list([Type.charlist("/")])]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+  });
 });

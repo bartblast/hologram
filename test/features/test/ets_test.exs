@@ -1,0 +1,45 @@
+defmodule HologramFeatureTests.EtsTest do
+  use HologramFeatureTests.TestCase, async: true
+
+  alias HologramFeatureTests.Ets.Page1
+  alias HologramFeatureTests.Ets.Page2
+
+  feature "tables of each type give the same objects as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Use tables"))
+    |> assert_text(css("#result"), inspect(Page1.use_tables()))
+  end
+
+  feature "a missing table raises the same error as on the server", %{session: session} do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.missing_table_message()
+      |> inspect()
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Look up in missing table"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "a named table stays through an in-app navigation and goes on a full page load", %{
+    session: session
+  } do
+    session
+    |> visit(Page1)
+    |> click(button("Create named table"))
+    |> assert_text(css("#result"), ":feature_test_table")
+    |> click(link("Page 2 link"))
+    |> assert_page(Page2)
+    |> click(button("Look up in named table"))
+    |> assert_text(css("#result"), ~s([my_key: "my value"]))
+    |> mark_document()
+    |> reload()
+    |> wait_for_unmarked_document()
+    |> assert_page(Page2)
+    |> click(button("Look up in named table"))
+    |> assert_text(css("#result"), "the table identifier does not refer to an existing ETS table")
+  end
+end

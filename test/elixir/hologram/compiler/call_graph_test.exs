@@ -53,6 +53,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module45
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module47
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module48
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module5
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module6
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
@@ -554,6 +555,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds edges to exception/1 of the exceptions elixir_errors raises", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(
+               call_graph,
+               {:elixir_errors, :compile_error, 3},
+               {CompileError, :exception, 1}
+             )
+
+      for module <- [MismatchedDelimiterError, SyntaxError, TokenMissingError] do
+        assert has_edge?(call_graph, {:elixir_errors, :parse_error, 5}, {module, :exception, 1})
+      end
+    end
+
     test "adds an edge from each async ported Erlang function to the callback call vertex", %{
       empty_call_graph: call_graph
     } do
@@ -1016,6 +1033,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
     end
 
+    test "tuple type IR, which is an exported regex pattern", %{empty_call_graph: call_graph} do
+      ir = %IR.TupleType{
+        data: [
+          %IR.AtomType{value: :re_exported_pattern},
+          %IR.StringType{value: "header"},
+          %IR.StringType{value: "abc"},
+          %IR.ListType{data: [%IR.AtomType{value: Module1}]},
+          %IR.StringType{value: "compiled"}
+        ]
+      }
+
+      assert build(call_graph, ir, :vertex_1) == call_graph
+
+      assert sorted_edges(call_graph) == [
+               {:vertex_1, Module1},
+               {:vertex_1, {:re, :import, 1}}
+             ]
+    end
+
     test "function definition IR, with a remote call without args on a runtime module", %{
       empty_call_graph: call_graph
     } do
@@ -1347,6 +1383,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = build(call_graph, argument_error_ir)
 
       assert result == call_graph
+
+      assert has_vertex?(call_graph, {ArgumentError, :exception, 1})
+      assert has_edge?(call_graph, ArgumentError, {ArgumentError, :exception, 1})
 
       assert has_vertex?(call_graph, {ArgumentError, :message, 1})
       assert has_edge?(call_graph, ArgumentError, {ArgumentError, :message, 1})
@@ -2429,6 +2468,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_beam_module(call_graph, :heart, CompiledErlang.info(:heart, @erlang_js_dir), nil)
 
       assert has_edge?(call_graph, {:heart, :start, 0}, {:heart, :init, 2})
+    end
+
+    test "adds an edge to the function a spelled-out hibernate/3 names",
+         %{empty_call_graph: call_graph} do
+      build_beam_module(
+        call_graph,
+        :proc_lib,
+        CompiledErlang.info(:proc_lib, @erlang_js_dir),
+        nil
+      )
+
+      assert has_edge?(call_graph, {:proc_lib, :hibernate, 3}, {:proc_lib, :wake_up, 3})
     end
 
     test "adds an edge to each module a function names by its alias atom",
@@ -5459,6 +5510,99 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  describe "list_pattern_makers/1" do
+    setup %{full_call_graph: call_graph} do
+      [pattern_makers: list_pattern_makers(call_graph)]
+    end
+
+    test "includes a function with a regex literal", %{pattern_makers: result} do
+      assert {Module48, :plain_regex, 0} in result
+    end
+
+    test "includes a function with a regex literal with the E modifier", %{
+      pattern_makers: result
+    } do
+      assert {Module48, :exported_regex_inline, 0} in result
+    end
+
+    test "includes a function that reads such a regex from a module attribute", %{
+      pattern_makers: result
+    } do
+      assert {Module48, :exported_regex_from_attribute, 0} in result
+    end
+
+    # The function that compiles the string is the one in Regex, so a page that calls
+    # Regex.compile!/1 or interpolates into ~r holds a maker through it.
+    test "includes the function Regex.compile!/1 and an interpolated regex compile with", %{
+      full_call_graph: call_graph,
+      pattern_makers: result
+    } do
+      assert has_edge?(call_graph, {Module48, :compile_dynamic, 1}, {Regex, :compile!, 1})
+      assert has_edge?(call_graph, {Module48, :interpolated_regex, 1}, {Regex, :compile!, 2})
+
+      assert has_edge?(call_graph, {Regex, :compile!, 1}, {Regex, :compile!, 2})
+      assert has_edge?(call_graph, {Regex, :compile!, 2}, {Regex, :compile, 2})
+      assert has_edge?(call_graph, {Regex, :compile, 2}, {Regex, :do_compile, 2})
+
+      assert {Regex, :do_compile, 2} in result
+    end
+
+    test "includes a function that captures :re.compile/2", %{pattern_makers: result} do
+      assert {Module48, :capture_compile, 0} in result
+    end
+
+    test "includes a function that gives :re a pattern as a string", %{pattern_makers: result} do
+      assert {Module48, :replace_3, 1} in result
+      assert {Module48, :replace_4, 1} in result
+      assert {Module48, :run_2, 1} in result
+      assert {Module48, :run_3, 1} in result
+      assert {Module48, :split_2, 1} in result
+      assert {Module48, :split_3, 1} in result
+    end
+
+    test "excludes the functions that only run a pattern", %{pattern_makers: result} do
+      refute {Module48, :run_regex, 2} in result
+      refute {Regex, :do_run, 3} in result
+      refute {Regex, :maybe_import_pattern, 1} in result
+      refute {Regex, :safe_run, 3} in result
+    end
+
+    # Before Elixir 1.20.5 Regex.safe_run/3 calls :re.run/3 itself, and since then it does so through
+    # Regex.do_run/3. The edges are added by hand, so both shapes are checked on every version.
+    test "excludes the function that calls :re.run/3 in Regex, whatever the Elixir version", %{
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_edge({Regex, :safe_run, 3}, {:re, :run, 3})
+      |> add_edge({Regex, :do_run, 3}, {:re, :run, 3})
+      |> add_edge({Module48, :run_3, 1}, {:re, :run, 3})
+
+      assert list_pattern_makers(call_graph) == MapSet.new([{Module48, :run_3, 1}])
+    end
+
+    test "excludes the functions of :re", %{full_call_graph: call_graph, pattern_makers: result} do
+      assert has_edge?(call_graph, {:re, :import, 1}, {:re, :compile, 2})
+
+      refute Enum.any?(result, &match?({:re, _function, _arity}, &1))
+    end
+
+    test "includes none of the runtime's functions in an app with no pages", %{ir_plt: ir_plt} do
+      call_graph = Compiler.build_bundle_call_graph!(ir_plt)
+      pattern_makers = list_pattern_makers(call_graph)
+
+      runtime_mfas =
+        call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+        |> list_runtime_mfas()
+
+      # Without it, the runtime would run no regex and the check below would prove nothing.
+      assert {Regex, :safe_run, 3} in runtime_mfas
+
+      assert Enum.filter(runtime_mfas, &(&1 in pattern_makers)) == []
+    end
+  end
+
   describe "list_runtime_entry_mfas/0" do
     test "returns the MFAs used by the client runtime, pages, components and encoded terms" do
       result = list_runtime_entry_mfas()
@@ -5499,13 +5643,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {"elixir/io.mjs", "erlang.iolist_to_binary/1"} in calls
       assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
 
-      # The scheduler calls erlang:apply/2 only for a compiled block that calls it, and that call is an
-      # edge of the graph, so the port ships with the block.
-      called_for_blocks = {"erts/scheduler.mjs", "erlang.apply/2"}
-      assert called_for_blocks in calls
+      # The scheduler calls erlang:apply/2 and erlang:hibernate/3 only for a compiled block that calls
+      # them, and that call is an edge of the graph, so the port ships with the block. A hibernate/3
+      # called by a name known only at run time reaches the scheduler only when its port is there.
+      called_for_blocks = [
+        {"erts/scheduler.mjs", "erlang.apply/2"},
+        {"erts/scheduler.mjs", "erlang.hibernate/3"}
+      ]
+
+      assert called_for_blocks -- calls == []
 
       assert Enum.reject(calls, fn {_path, mfa} = call ->
-               call == called_for_blocks or MapSet.member?(entry_mfas, mfa)
+               call in called_for_blocks or MapSet.member?(entry_mfas, mfa)
              end) == []
     end
   end

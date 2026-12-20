@@ -10162,23 +10162,95 @@ describe("Interpreter", () => {
       assert.isTrue(catching.catches);
     });
 
-    it("raises when JS code calls the function", () => {
-      const entrySpy = sinon.spy();
+    describe("called by JS code", () => {
+      // Returns a tuple of its two args.
+      const pair = (stack) => {
+        const x = Scheduler.state.x;
+        x[0] = Type.tuple([x[0], x[1]]);
 
-      const fun = Interpreter.definePausableFunction(
-        "aaa_bbb",
-        "my_fun_a",
-        2,
-        entrySpy,
-      );
+        return stack.pop();
+      };
 
-      assert.throw(
-        () => fun(Type.integer(1), Type.integer(2)),
-        HologramInterpreterError,
-        "JS code can't call :aaa_bbb.my_fun_a/2, because it can't start pausable code yet",
-      );
+      const define = (code, arity = 2) =>
+        Interpreter.definePausableFunction("aaa_bbb", "my_fun_a", arity, code);
 
-      sinon.assert.notCalled(entrySpy);
+      beforeEach(() => {
+        ERTS.scheduler = Scheduler;
+      });
+
+      afterEach(() => {
+        ERTS.scheduler = null;
+        Scheduler.reset();
+      });
+
+      it("runs the function with the args and returns the result", () => {
+        const fun = define(pair);
+
+        assert.deepStrictEqual(
+          fun(Type.integer(1), Type.integer(2)),
+          Type.tuple([Type.integer(1), Type.integer(2)]),
+        );
+      });
+
+      it("throws the function's error", () => {
+        const error = new HologramBoxedError(Type.atom("my_reason"));
+
+        const fun = define(() => {
+          throw error;
+        });
+
+        let thrown = null;
+
+        try {
+          fun(Type.integer(1), Type.integer(2));
+        } catch (caught) {
+          thrown = caught;
+        }
+
+        assert.strictEqual(thrown, error);
+      });
+
+      it("works as the lambda of a fun with env values", () => {
+        const fun = Type.compiledFunction(
+          Type.atom("aaa_bbb"),
+          "my_fun_a",
+          1,
+          0,
+          0,
+          [Type.atom("env")],
+          define(pair),
+        );
+
+        assert.deepStrictEqual(
+          Interpreter.callAnonymousFunctionSync(fun, [Type.integer(1)]),
+          Type.tuple([Type.integer(1), Type.atom("env")]),
+        );
+      });
+
+      it("has its frame on the call stack during the call with client stacktraces on", () => {
+        let frames = null;
+
+        globalThis.Hologram.config.stacktraces = true;
+
+        try {
+          const fun = define((stack) => {
+            frames = CallStack.snapshot();
+
+            return pair(stack);
+          });
+
+          assert.deepStrictEqual(
+            fun(Type.integer(1), Type.integer(2)),
+            Type.tuple([Type.integer(1), Type.integer(2)]),
+          );
+
+          assert.deepStrictEqual(frames, [frame]);
+          assert.deepStrictEqual(CallStack.snapshot(), []);
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+          CallStack.reset();
+        }
+      });
     });
 
     describe("waiting copy defined in a script", () => {
@@ -18972,6 +19044,98 @@ describe("Interpreter", () => {
       );
     });
 
+    it("keeps a frame of the calling function under the raising frame", () => {
+      const callerFrame = {
+        module: "MyModule",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: "lib/my_module.ex",
+        line: 11,
+        errorInfo: null,
+      };
+
+      const ownFrame = {
+        module: "MyPort",
+        function: "my_port_fun",
+        arityOrArgs: 1,
+        file: null,
+        line: null,
+        errorInfo: null,
+      };
+
+      CallStack.push(callerFrame);
+      CallStack.push(ownFrame);
+
+      const args = [Type.atom("a")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError(
+          "badarg",
+          "maps",
+          "from_list",
+          args,
+          "erl_stdlib_errors",
+          null,
+          {function: "my_helper", arityOrArgs: 2},
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "maps",
+          function: "from_list",
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+          ]),
+        },
+        {...ownFrame, function: "my_helper", arityOrArgs: 2},
+        callerFrame,
+      ]);
+
+      // The frame on the live call stack stays as it was.
+      assert.equal(ownFrame.function, "my_port_fun");
+    });
+
+    it("the raising frame stands alone when the calling function is given and frame tracking is disabled", () => {
+      const args = [Type.atom("a")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError(
+          "badarg",
+          "maps",
+          "from_list",
+          args,
+          "erl_stdlib_errors",
+          null,
+          {function: "my_helper", arityOrArgs: 2},
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "maps",
+          function: "from_list",
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+          ]),
+        },
+      ]);
+    });
+
     it("the raising frame stands alone when frame tracking is disabled", () => {
       const args = [Type.atom("a"), Type.atom("b")];
       const reason = ["badmap", Type.atom("b")];
@@ -19785,6 +19949,92 @@ describe("Interpreter", () => {
       );
     });
 
+    it("keeps a frame of the calling function under the raising frame", () => {
+      const callerFrame = {
+        module: "MyModule",
+        function: "my_fun",
+        arityOrArgs: 1,
+        file: "lib/my_module.ex",
+        line: 11,
+        errorInfo: null,
+      };
+
+      const ownFrame = {
+        module: "MyPort",
+        function: "my_port_fun",
+        arityOrArgs: 1,
+        file: null,
+        line: null,
+        errorInfo: null,
+      };
+
+      CallStack.push(callerFrame);
+      CallStack.push(ownFrame);
+
+      const args = [Type.atom("a")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClauseError(
+          "MyPort",
+          "my_raising_fun",
+          1,
+          args,
+          null,
+          {function: "my_helper", arityOrArgs: 2},
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "MyPort",
+          function: "my_raising_fun",
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+        {...ownFrame, function: "my_helper", arityOrArgs: 2},
+        callerFrame,
+      ]);
+
+      // The frame on the live call stack stays as it was.
+      assert.equal(ownFrame.function, "my_port_fun");
+    });
+
+    it("the raising frame stands alone when the calling function is given and frame tracking is disabled", () => {
+      const args = [Type.atom("a")];
+
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClauseError(
+          "MyPort",
+          "my_raising_fun",
+          1,
+          args,
+          null,
+          {function: "my_helper", arityOrArgs: 2},
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "MyPort",
+          function: "my_raising_fun",
+          arityOrArgs: Type.list(args),
+          file: null,
+          line: null,
+          errorInfo: null,
+        },
+      ]);
+    });
+
     it("carries the bare arity when args are not given", () => {
       let caught;
 
@@ -20218,6 +20468,14 @@ describe("Interpreter", () => {
         );
       });
     });
+  });
+
+  it("raiseHibernateWouldWait()", () => {
+    assert.throw(
+      () => Interpreter.raiseHibernateWouldWait(),
+      HologramInterpreterError,
+      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+    );
   });
 
   it("raiseMatchError()", () => {
@@ -20849,6 +21107,123 @@ describe("Interpreter", () => {
       Interpreter.receiveNext();
 
       Interpreter.receiveReset();
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+  });
+
+  describe("receiveTimeout()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns an integer from 0 to 4294967295 as a number", () => {
+      assert.strictEqual(Interpreter.receiveTimeout(Type.integer(0)), 0);
+      assert.strictEqual(Interpreter.receiveTimeout(Type.integer(100)), 100);
+
+      assert.strictEqual(
+        Interpreter.receiveTimeout(Type.integer(4294967295)),
+        4294967295,
+      );
+    });
+
+    it("returns Infinity for the atom infinity", () => {
+      assert.strictEqual(
+        Interpreter.receiveTimeout(Type.atom("infinity")),
+        Infinity,
+      );
+    });
+
+    [
+      ["a negative integer", Type.integer(-1)],
+      ["an integer above 4294967295", Type.integer(4294967296)],
+      ["2^64", Type.integer(2n ** 64n)],
+      ["another atom", Type.atom("abc")],
+      ["a float", Type.float(0.0)],
+      ["the infinity string", Type.bitstring("infinity")],
+    ].forEach(([description, term]) => {
+      it(`raises timeout_value for ${description}`, () => {
+        assertBoxedError(
+          () => Interpreter.receiveTimeout(term),
+          "ErlangError",
+          "Erlang error: :timeout_value",
+        );
+      });
+    });
+
+    it("makes the next receive start at the first message when it raises", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      assert.throw(
+        () => Interpreter.receiveTimeout(Type.integer(-1)),
+        HologramBoxedError,
+      );
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+
+    it("doesn't move the receive when the timeout is valid", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+
+      Interpreter.receiveTimeout(Type.integer(100));
+
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+    });
+  });
+
+  describe("receiveWaitTimeout()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns when the timeout is 0", () => {
+      assert.isUndefined(Interpreter.receiveWaitTimeout(Type.integer(0)));
+    });
+
+    [
+      ["a timeout above 0", Type.integer(1)],
+      ["the timeout infinity", Type.atom("infinity")],
+    ].forEach(([description, term]) => {
+      it(`throws for ${description} and makes the next receive start at the first message`, () => {
+        Scheduler.send(ERTS.INIT_PID, message1);
+        Interpreter.receiveNext();
+
+        assert.throw(
+          () => Interpreter.receiveWaitTimeout(term),
+          HologramInterpreterError,
+          "receive has no matching message and would have to wait, which compiled code can't do yet",
+        );
+
+        assert.strictEqual(Interpreter.receivePeek(), message1);
+      });
+    });
+
+    it("raises timeout_value for a bad timeout and makes the next receive start at the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Interpreter.receiveNext();
+
+      assertBoxedError(
+        () => Interpreter.receiveWaitTimeout(Type.float(0.0)),
+        "ErlangError",
+        "Erlang error: :timeout_value",
+      );
 
       assert.strictEqual(Interpreter.receivePeek(), message1);
     });

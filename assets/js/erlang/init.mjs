@@ -12,6 +12,7 @@ const Erlang_Init = {
   // - :progname returns {:ok, [[~c"hologram"]]}
   // - :root returns {:ok, [[~c"/"]]}
   // - Any other flag returns :error
+  // get_arguments/0 returns the same three flags, in the order the BEAM lists them.
   // Start get_argument/1
   "get_argument/1": (flag) => {
     if (!Type.isAtom(flag)) {
@@ -44,6 +45,20 @@ const Erlang_Init = {
     return Type.atom("error");
   },
   // End get_argument/1
+  // Deps: []
+
+  // See the note above get_argument/1.
+  // Start get_arguments/0
+  "get_arguments/0": () =>
+    Type.list([
+      Type.tuple([Type.atom("root"), Type.list([Type.charlist("/")])]),
+      Type.tuple([
+        Type.atom("progname"),
+        Type.list([Type.charlist("hologram")]),
+      ]),
+      Type.tuple([Type.atom("home"), Type.list([Type.charlist("/")])]),
+    ]),
+  // End get_arguments/0
   // Deps: []
 };
 

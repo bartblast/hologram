@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertBoxedStrictEqual,
   defineRuntimeGlobals,
+  sinon,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -1705,6 +1706,26 @@ describe("Model", () => {
       );
 
       assert.deepEqual(matched, Type.atom("match"));
+    });
+
+    it("compiles a declared format once, when it's first read", () => {
+      const compileSpy = sinon.spy(Erlang_Re, "compile/2");
+
+      try {
+        const constraints = Model.entry(TASK).constraints.title;
+
+        assert.isTrue("format" in constraints);
+        assert.isTrue(Object.hasOwn(constraints, "format"));
+        assert.include(Object.keys(constraints), "format");
+
+        sinon.assert.notCalled(compileSpy);
+
+        assert.strictEqual(constraints.format, constraints.format);
+
+        sinon.assert.calledOnce(compileSpy);
+      } finally {
+        compileSpy.restore();
+      }
     });
 
     it("keeps bounds, lengths and flags as the build baked them", () => {

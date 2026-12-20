@@ -155,6 +155,50 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       end
     end
 
+    test "exact comparisons with an integer literal compare in place" do
+      for {name, op} <- [is_eq_exact: "===", is_ne_exact: "!=="],
+          {args, left, right} <- [
+            {[{:x, 0}, {:integer, 0}], "x0", "0"},
+            {[{:tr, {:y, 1}, :any}, {:integer, -5}], "y1", "-5"},
+            {[{:integer, 5}, {:x, 0}], "x0", "5"},
+            {[{:x, 0}, {:integer, 9_007_199_254_740_992}], "x0", "9007199254740992n"}
+          ] do
+        js = compile([{:test, name, {:f, 3}, args}])
+
+        assert js =~ "\nif (!(#{left} #{op} #{right})) {label = 3; continue body;}\n"
+        refute js =~ "const c0"
+      end
+    end
+
+    test "ordering comparisons compare small integers in place" do
+      for {name, op, general_op} <- [{:is_ge, ">=", "!=="}, {:is_lt, "<", "==="}],
+          {args, check, left, right} <- [
+            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
+             "y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
+            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
+            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+          ] do
+        js = compile([{:test, name, {:f, 3}, args}])
+
+        assert js =~
+                 "\nif (!(#{check} ? #{left} #{op} #{right} : " <>
+                   "Interpreter.compareTerms(#{left}, #{right}) #{general_op} -1)) " <>
+                   "{label = 3; continue body;}\n"
+
+        refute js =~ "const c0"
+      end
+    end
+
+    test "ordering comparisons with a literal that isn't a small integer are general" do
+      for {name, general_op} <- [is_ge: "!==", is_lt: "==="],
+          literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
+        assert compile([{:test, name, {:f, 3}, [{:x, 0}, literal]}]) =~
+                 "\nif (!(Interpreter.compareTerms(x0, c0) #{general_op} -1)) " <>
+                   "{label = 3; continue body;}\n"
+      end
+    end
+
     test "select_val on atoms, to a local label and the fail label" do
       list = [{:atom, :a}, {:f, 3}, {:atom, :"b\"c"}, {:f, 4}]
 
@@ -166,11 +210,28 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
     end
 
     test "select_val on integers" do
-      list = [{:integer, -5}, {:f, 3}, {:integer, 100_000_000_000_000_000_000}, {:f, 1}]
+      list = [
+        {:integer, -5},
+        {:f, 3},
+        {:integer, 9_007_199_254_740_991},
+        {:f, 3},
+        {:integer, 9_007_199_254_740_992},
+        {:f, 3},
+        {:integer, -9_007_199_254_740_991},
+        {:f, 3},
+        {:integer, -9_007_199_254_740_992},
+        {:f, 3},
+        {:integer, 100_000_000_000_000_000_000},
+        {:f, 1}
+      ]
 
       assert compile([{:select_val, {:tr, {:x, 0}, :any}, {:f, 3}, {:list, list}}]) =~
-               "\nswitch (Type.isInteger(x0) ? Type.integerToBigInt(x0) : null) {\n" <>
-                 "case -5n: {label = 3; continue body;}\n" <>
+               "\nswitch (x0) {\n" <>
+                 "case -5: {label = 3; continue body;}\n" <>
+                 "case 9007199254740991: {label = 3; continue body;}\n" <>
+                 "case 9007199254740992n: {label = 3; continue body;}\n" <>
+                 "case -9007199254740991: {label = 3; continue body;}\n" <>
+                 "case -9007199254740992n: {label = 3; continue body;}\n" <>
                  "case 100000000000000000000n: " <>
                  ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/ <>
                  "default: {label = 3; continue body;}\n}\n"
@@ -446,6 +507,68 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
+    test "ordering comparisons of integers", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_order).
+      -export([lt/2, gt/2, le/2, ge/2, lt_five/1, gt_five/1, le_neg/1, ge_neg/1]).
+      -export([lt_max/1, gt_max/1, le_big/1, ge_big/1]).
+      lt(X, Y) when X < Y -> yes; lt(_, _) -> no.
+      gt(X, Y) when X > Y -> yes; gt(_, _) -> no.
+      le(X, Y) when X =< Y -> yes; le(_, _) -> no.
+      ge(X, Y) when X >= Y -> yes; ge(_, _) -> no.
+      lt_five(X) when X < 5 -> yes; lt_five(_) -> no.
+      gt_five(X) when X > 5 -> yes; gt_five(_) -> no.
+      le_neg(X) when X =< -5 -> yes; le_neg(_) -> no.
+      ge_neg(X) when X >= -5 -> yes; ge_neg(_) -> no.
+      lt_max(X) when X < 9007199254740991 -> yes; lt_max(_) -> no.
+      gt_max(X) when X > 9007199254740991 -> yes; gt_max(_) -> no.
+      le_big(X) when X =< 9007199254740992 -> yes; le_big(_) -> no.
+      ge_big(X) when X >= 9007199254740992 -> yes; ge_big(_) -> no.
+      """
+
+      assert_keys(compile_erlang(source), [{:test, :is_lt}, {:test, :is_ge}])
+
+      assert_runs_like_beam(
+        source,
+        ordering_calls(
+          [:lt, :gt, :le, :ge],
+          [:lt_five, :gt_five, :le_neg, :ge_neg, :lt_max, :gt_max, :le_big, :ge_big]
+        ),
+        tmp_dir
+      )
+    end
+
+    # A lone =/= compiles to is_eq_exact with swapped branches, so the ne functions need a second
+    # guard.
+    test "exact comparisons with an integer literal", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_exact).
+      -export([zero/1, one/1, neg/1, max/1, big/1, neg_big/1, ne_one/1, ne_big/1]).
+      -export([next_zero/1, next_big/1, prev_max/1]).
+      zero(0) -> yes; zero(_) -> no.
+      one(X) when 1 =:= X -> yes; one(_) -> no.
+      neg(-5) -> yes; neg(_) -> no.
+      max(9007199254740991) -> yes; max(_) -> no.
+      big(9007199254740992) -> yes; big(_) -> no.
+      neg_big(-9007199254740992) -> yes; neg_big(_) -> no.
+      ne_one(X) when X =/= 1, X =/= a -> yes; ne_one(_) -> no.
+      ne_big(X) when X =/= 9007199254740992, X =/= a -> yes; ne_big(_) -> no.
+      next_zero(X) when X + 1 =:= 0 -> yes; next_zero(_) -> no.
+      next_big(X) when X + 1 =:= 9007199254740992 -> yes; next_big(_) -> no.
+      prev_max(X) when X - 1 =:= 9007199254740991 -> yes; prev_max(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:test, :is_eq_exact}, {:test, :is_ne_exact}])
+      refute :select_val in instruction_keys(binary)
+
+      names =
+        [:zero, :one, :neg, :max, :big, :neg_big, :ne_one, :ne_big] ++
+          [:next_zero, :next_big, :prev_max]
+
+      assert_runs_like_beam(source, ordering_calls([], names), tmp_dir)
+    end
+
     # A lone /= compiles to is_eq with swapped branches, so ne needs a second guard.
     test "is_ne and is_ne_exact", %{tmp_dir: tmp_dir} do
       source = """
@@ -466,21 +589,60 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
     test "select_val on atoms and integers", %{tmp_dir: tmp_dir} do
       source = """
       -module(moves_test_select).
-      -export([sel/1, sel_int/1]).
+      -export([sel/1, sel_int/1, next/1, prev/1]).
       sel(a) -> 1; sel(b) -> 2; sel(c) -> 3.
-      sel_int(-5) -> neg; sel_int(0) -> zero; sel_int(100000000000000000000) -> big;
-      sel_int(_) -> other.
+      sel_int(-5) -> neg; sel_int(0) -> zero; sel_int(1) -> one;
+      sel_int(9007199254740991) -> max_safe; sel_int(9007199254740992) -> above_safe;
+      sel_int(-9007199254740991) -> min_safe; sel_int(-9007199254740992) -> below_safe;
+      sel_int(100000000000000000000) -> big; sel_int(_) -> other.
+      next(X) -> sel_int(X + 1).
+      prev(X) -> sel_int(X - 1).
       """
 
       assert_keys(compile_erlang(source), [:select_val])
 
       sel = for arg <- [:a, :b, :c, :d, 1, "a"], do: {:sel, [arg]}
 
-      sel_int =
-        for arg <- [-5, 0, 100_000_000_000_000_000_000, 5, 0.0, -5.0, :a],
-            do: {:sel_int, [arg]}
+      matched = [
+        -5,
+        0,
+        1,
+        9_007_199_254_740_991,
+        9_007_199_254_740_992,
+        -9_007_199_254_740_991,
+        -9_007_199_254_740_992,
+        100_000_000_000_000_000_000
+      ]
 
-      assert_runs_like_beam(source, sel ++ sel_int, tmp_dir)
+      unmatched = [2, 9_007_199_254_740_993, -9_007_199_254_740_993]
+      floats = [0.0, -0.0, 1.0, -5.0, 9_007_199_254_740_992.0]
+
+      sel_int = for arg <- [:a | matched ++ unmatched ++ floats], do: {:sel_int, [arg]}
+
+      # Integers made at run time, crossing the safe limit in both directions.
+      next =
+        for arg <- [
+              -1,
+              9_007_199_254_740_990,
+              9_007_199_254_740_991,
+              9_007_199_254_740_992,
+              -9_007_199_254_740_992,
+              -9_007_199_254_740_993
+            ],
+            do: {:next, [arg]}
+
+      prev =
+        for arg <- [
+              1,
+              -9_007_199_254_740_990,
+              -9_007_199_254_740_991,
+              -9_007_199_254_740_992,
+              9_007_199_254_740_992,
+              9_007_199_254_740_993
+            ],
+            do: {:prev, [arg]}
+
+      assert_runs_like_beam(source, sel ++ sel_int ++ next ++ prev, tmp_dir)
     end
 
     test "select_val on floats", %{tmp_dir: tmp_dir} do

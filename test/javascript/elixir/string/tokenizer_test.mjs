@@ -6,11 +6,43 @@ import {
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
 
+import {runsLiteral} from "../../support/unicode_runs.mjs";
+
+import CallStack from "../../../../assets/js/erts/call_stack.mjs";
 import Elixir_String_Tokenizer from "../../../../assets/js/elixir/string/tokenizer.mjs";
+import ERTS from "../../../../assets/js/erts.mjs";
 import Interpreter from "../../../../assets/js/interpreter.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
+
+// The server's answers about the characters the tests use.
+ERTS.unicodeLiterals = {
+  identifiers: {
+    classes: runsLiteral([
+      [0xb7, 0xb7, "continue"],
+      [0xe9, 0xe9, "start"],
+      [0x0301, 0x0301, "continue"],
+      [0x03a9, 0x03a9, "atom"],
+      [0x03bc, 0x03bc, "start"],
+      [0x0431, 0x0431, "start"],
+      [0x65e5, 0x65e5, "start"],
+      [0x672c, 0x672c, "start"],
+      [0x72d0, 0x72d0, "start"],
+      [0x8a9e, 0x8a9e, "start"],
+      [0x11301, 0x11301, "continue"],
+    ]),
+    names:
+      "Latin,Avestan,Carian,Coptic,Cyrillic,Duployan,Elbasan,Georgian,Glagolitic,Gothic,Grantha,Greek,Gunjala_Gondi,Han,Han with Bopomofo,Japanese,Korean,Lydian,Mahajani,Old_Permic,Shavian,Tamil",
+    normalizations: [[0xb5, 0x03bc]],
+    scripts: runsLiteral([
+      // All the names but Cyrillic, Grantha and Tamil.
+      [0xb7, 0xb7, "abcdfghijlmnopqrstu"],
+      // Every script.
+      [0x03bc, 0x03bc, ""],
+    ]),
+  },
+};
 
 // Mirrors the clause heads the compiler emits for the ported function, which
 // the runtime script registers when the bundle loads.
@@ -38,6 +70,43 @@ Interpreter.defineFunctionClauseHeads(
   ],
 );
 
+const continueClauseHead = (pattern, source) => ({
+  params: (_context) => [
+    pattern,
+    ...["acc", "length", "ascii_letters?", "scriptset", "special"].map(
+      (name, index) => Type.variablePattern(`${name}_${index}`),
+    ),
+  ],
+  guards: [],
+  blame: {
+    params: [source, "acc", "length", "ascii_letters?", "scriptset", "special"],
+    guards: [],
+  },
+});
+
+Interpreter.defineFunctionClauseHeads(
+  "String.Tokenizer",
+  "continue",
+  6,
+  "private",
+  [
+    ...[33, 63, 64].map((codePoint) =>
+      continueClauseHead(
+        Type.consPattern(Type.integer(codePoint), Type.variablePattern("tail")),
+        `[${codePoint} | tail]`,
+      ),
+    ),
+    continueClauseHead(
+      Type.consPattern(
+        Type.variablePattern("head"),
+        Type.variablePattern("tail"),
+      ),
+      "[head | tail] = list",
+    ),
+    continueClauseHead(Type.list(), "[]"),
+  ],
+);
+
 const tokenize = (codePoints) =>
   Elixir_String_Tokenizer["tokenize/1"](
     Type.list(codePoints.map((codePoint) => Type.integer(codePoint))),
@@ -61,6 +130,85 @@ const success = (kind, acc, rest, length, asciiLetters, special) =>
     Type.integer(length),
     Type.boolean(asciiLetters),
     Type.list(special.map(Type.atom)),
+  ]);
+
+const assertMixedScript = (codePoints, text, lines) =>
+  assert.deepStrictEqual(
+    tokenize(codePoints),
+    Type.tuple([
+      Type.atom("error"),
+      Type.tuple([
+        Type.atom("mixed_script"),
+        charlist(text),
+        Type.tuple([
+          charlist("invalid mixed-script identifier found: "),
+          charlist(
+            `\n\nMixed-script identifiers are not supported for security reasons. '${text}' is made of the following scripts:\n\n${lines.join("\n")}\n\nCharacters in identifiers from different scripts must be separated by underscore (_).\n`,
+          ),
+        ]),
+      ]),
+    ]),
+  );
+
+const assertNoContinueClause = (terms, args) =>
+  assertBoxedError(
+    () => tokenizeImproperTerms(terms),
+    "FunctionClauseError",
+    `no function clause matching in String.Tokenizer.continue/6\n\nThe following arguments were given to String.Tokenizer.continue/6:\n\n${args
+      .map((arg, index) => `    # ${index + 1}\n    ${arg}\n\n`)
+      .join(
+        "",
+      )}Attempted function clauses (showing 5 out of 5):\n\n    defp continue(-[33 | tail]-, acc, length, ascii_letters?, scriptset, special)\n    defp continue(-[63 | tail]-, acc, length, ascii_letters?, scriptset, special)\n    defp continue(-[64 | tail]-, acc, length, ascii_letters?, scriptset, special)\n    defp continue(-[head | tail] = list-, acc, length, ascii_letters?, scriptset, special)\n    defp continue(-[]-, acc, length, ascii_letters?, scriptset, special)\n`,
+  );
+
+// Runs tokenize/1 as a call from my_fun/0 and returns the error's frames, without their locations.
+const stacktraceFrames = (list) => {
+  const frame = {file: null, line: null, errorInfo: null};
+
+  CallStack.reset();
+  CallStack.push({
+    ...frame,
+    module: "MyModule",
+    function: "my_fun",
+    arityOrArgs: 0,
+  });
+
+  CallStack.push({
+    ...frame,
+    module: "String.Tokenizer",
+    function: "tokenize",
+    arityOrArgs: 1,
+  });
+
+  try {
+    Elixir_String_Tokenizer["tokenize/1"](list);
+  } catch (error) {
+    return error.stacktrace.map(({module, function: name, arityOrArgs}) => [
+      module,
+      name,
+      arityOrArgs,
+    ]);
+  } finally {
+    CallStack.reset();
+  }
+
+  throw new Error("expected tokenize/1 to raise");
+};
+
+const successTerms = (kind, acc, rest, length) =>
+  Type.tuple([
+    Type.atom(kind),
+    Type.list(acc),
+    Type.list(rest),
+    Type.integer(length),
+    Type.boolean(true),
+    Type.list([]),
+  ]);
+
+const unexpectedToken = (terms) =>
+  Type.tuple([
+    Type.atom("error"),
+    Type.tuple([Type.atom("unexpected_token"), Type.list(terms)]),
   ]);
 
 // IMPORTANT!
@@ -218,6 +366,13 @@ describe("Elixir_String_Tokenizer", () => {
       );
     });
 
+    it("micro sign inside an identifier normalizes to Greek mu", () => {
+      assert.deepStrictEqual(
+        tokenize([97, 181]),
+        success("identifier", "aμ", "", 2, false, ["nfkc"]),
+      );
+    });
+
     it("Greek mu combines with any script", () => {
       assert.deepStrictEqual(
         tokenize(codePoints("aμ")),
@@ -293,26 +448,153 @@ describe("Elixir_String_Tokenizer", () => {
     });
 
     it("mixed scripts are rejected", () => {
-      const result = tokenize(codePoints("a日"));
-      const [tag, reason] = Type.tupleToArray(result);
+      assertMixedScript(codePoints("a日é"), "a日é", [
+        "  \\u0061 a {Latin}",
+        "  \\u65E5 日 {Han,Han with Bopomofo,Japanese,Korean}",
+        "  \\u00E9 é {Latin}",
+      ]);
+    });
 
-      assert.deepStrictEqual(tag, Type.atom("error"));
+    it("mixed-script error names no scripts for a character that goes with every script", () => {
+      assertMixedScript(codePoints("aμ日·_1"), "aμ日·_1", [
+        "  \\u0061 a {Latin}",
+        "  \\u03BC μ",
+        "  \\u65E5 日 {Han,Han with Bopomofo,Japanese,Korean}",
+        "  \\u00B7 · {Latin,Avestan,Carian,Coptic,Duployan,Elbasan,Georgian,Glagolitic,Gothic,Greek,Gunjala_Gondi,Han,Han with Bopomofo,Japanese,Korean,Lydian,Mahajani,Old_Permic,Shavian}",
+        "  \\u005F _",
+        "  \\u0031 1",
+      ]);
+    });
 
-      const [reasonTag, acc, message] = Type.tupleToArray(reason);
+    it("mixed-script error has no number for a character above U+FFFF", () => {
+      assertMixedScript([97, 0x11301], "a\u{11301}", [
+        "  \\u0061 a {Latin}",
+        "  \\u**** \u{11301} {Grantha,Tamil}",
+      ]);
+    });
 
-      assert.deepStrictEqual(reasonTag, Type.atom("mixed_script"));
-      assert.deepStrictEqual(acc, charlist("a日"));
+    it("middle dot doesn't go with Cyrillic", () => {
+      assertMixedScript(codePoints("б·"), "б·", [
+        "  \\u0431 б {Cyrillic}",
+        "  \\u00B7 · {Latin,Avestan,Carian,Coptic,Duployan,Elbasan,Georgian,Glagolitic,Gothic,Greek,Gunjala_Gondi,Han,Han with Bopomofo,Japanese,Korean,Lydian,Mahajani,Old_Permic,Shavian}",
+      ]);
+    });
 
-      // The prefix matches the server. The suffix explanation is simplified - it lists the
-      // characters without their script names (see the module comment).
-      const [prefix, suffix] = Type.tupleToArray(message);
-
+    it("composed character no identifier can have goes with every script", () => {
+      // g followed by combining acute normalizes to U+01F5
       assert.deepStrictEqual(
-        prefix,
-        charlist("invalid mixed-script identifier found: "),
+        tokenize([103, 0x0301, 0x65e5]),
+        success("identifier", "\u01F5日", "", 3, false, ["nfkc"]),
+      );
+    });
+
+    it("float from U+0080 up can't start an identifier", () => {
+      for (const number of [233.5, 181.0]) {
+        assert.deepStrictEqual(
+          tokenizeTerms([Type.float(number)]),
+          Type.tuple([Type.atom("error"), Type.atom("empty")]),
+        );
+      }
+    });
+
+    it("float from U+0080 up inside an identifier is unexpected", () => {
+      const terms = [Type.integer(97), Type.float(300.5)];
+
+      assert.deepStrictEqual(tokenizeTerms(terms), unexpectedToken(terms));
+    });
+
+    it("identifier keeps a float that equals an ASCII letter, digit or underscore", () => {
+      for (const terms of [
+        [Type.float(97.0)],
+        [Type.float(95.0)],
+        [Type.integer(97), Type.float(98.0)],
+        [Type.integer(97), Type.float(48.0)],
+      ]) {
+        assert.deepStrictEqual(
+          tokenizeTerms(terms),
+          successTerms("identifier", terms, [], terms.length),
+        );
+      }
+    });
+
+    it("identifier stops at a float that equals punctuation or the at sign", () => {
+      for (const number of [33.0, 64.0]) {
+        assert.deepStrictEqual(
+          tokenizeTerms([Type.integer(97), Type.float(number)]),
+          successTerms(
+            "identifier",
+            [Type.integer(97)],
+            [Type.float(number)],
+            1,
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if an identifier has a float and a character from U+0080 up", () => {
+      for (const terms of [
+        [Type.float(97.0), Type.integer(233)],
+        [Type.integer(233), Type.float(98.0)],
+      ]) {
+        assertBoxedError(
+          () => tokenizeTerms(terms),
+          "ArgumentError",
+          "errors were found at the given arguments:\n\n  * 1st argument: not valid character data (an iodata term)\n",
+        );
+      }
+    });
+
+    it("raises FunctionClauseError if it reads past the last item of an improper list", () => {
+      assertNoContinueClause(
+        [Type.integer(97), Type.integer(98)],
+        ["98", '~c"a"', "1", "true", "1", "[]"],
       );
 
-      assert.isTrue(Type.isList(suffix));
+      assertNoContinueClause(
+        [Type.integer(233), Type.integer(98)],
+        ["98", "[233]", "1", "false", "1", "[]"],
+      );
+
+      assertNoContinueClause(
+        [
+          Type.integer(97),
+          Type.integer(64),
+          Type.integer(181),
+          Type.integer(98),
+        ],
+        ["98", "[956, 64, 97]", "3", "false", "1", "[:nfkc, :at]"],
+      );
+    });
+
+    it("error for a float and a character from U+0080 up has the frames of the functions that led to it", () => {
+      const list = Type.list([Type.integer(233), Type.float(98.0)]);
+
+      assert.deepStrictEqual(stacktraceFrames(list), [
+        ["unicode", "characters_to_nfc_list", Type.list([list])],
+        ["String.Tokenizer", "validate", 2],
+        ["MyModule", "my_fun", 0],
+      ]);
+    });
+
+    it("error for reading past the last item of an improper list has the frames of the functions that led to it", () => {
+      const list = Type.improperList([Type.integer(97), Type.integer(98)]);
+
+      assert.deepStrictEqual(stacktraceFrames(list), [
+        [
+          "String.Tokenizer",
+          "continue",
+          Type.list([
+            Type.integer(98),
+            Type.list([Type.integer(97)]),
+            Type.integer(1),
+            Type.boolean(true),
+            Type.integer(1),
+            Type.list(),
+          ]),
+        ],
+        ["String.Tokenizer", "tokenize", 1],
+        ["MyModule", "my_fun", 0],
+      ]);
     });
 
     it("raises FunctionClauseError if the argument is not a list", () => {
