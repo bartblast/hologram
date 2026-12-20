@@ -24,7 +24,7 @@ import UnicodeRuns from "./runs.mjs";
 export default class RegexUnicode {
   #browserRegexes = new Map();
   #indexes;
-  #propertyIndexes;
+  // The runs of regex.runs, each with the Set of its properties' indexes.
   #runs;
   #unassigned;
   #unassignedProperties;
@@ -35,15 +35,10 @@ export default class RegexUnicode {
       $.#split(regex.names).map((name, index) => [name, index]),
     );
 
-    // The indexes by the text of a run, since many runs have the same text.
-    this.#propertyIndexes = new Map(
-      regex.runs.k.map((text) => [
-        text,
-        new Set(UnicodeRuns.codePoints(text, 0)),
-      ]),
+    this.#runs = UnicodeRuns.decode(
+      regex.runs,
+      (text) => new Set(UnicodeRuns.codePoints(text, 0)),
     );
-
-    this.#runs = UnicodeRuns.decode(regex.runs);
 
     this.#unassigned = [unassigned, regex.unassigned]
       .filter((literal) => literal !== undefined)
@@ -75,12 +70,8 @@ export default class RegexUnicode {
     } else {
       const index = this.#indexes.get(property);
 
-      UnicodeRuns.each(this.#runs, (first, last, text) => {
-        $.#addRange(
-          this.#propertyIndexes.get(text).has(index) ? added : removed,
-          first,
-          last,
-        );
+      UnicodeRuns.each(this.#runs, (first, last, indexes) => {
+        $.#addRange(indexes.has(index) ? added : removed, first, last);
       });
     }
 
@@ -102,10 +93,10 @@ export default class RegexUnicode {
       return UnicodeRuns.find(whole, codePoint) !== undefined;
     }
 
-    const text = UnicodeRuns.find(this.#runs, codePoint);
+    const indexes = UnicodeRuns.find(this.#runs, codePoint);
 
-    if (text !== undefined) {
-      return this.#propertyIndexes.get(text).has(this.#indexes.get(property));
+    if (indexes !== undefined) {
+      return indexes.has(this.#indexes.get(property));
     }
 
     if (

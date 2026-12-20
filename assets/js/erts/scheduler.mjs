@@ -94,7 +94,7 @@ import Type from "../type.mjs";
 // never queued and never ending, with a mailbox but no entry. Its stack is used only by the calls
 // from JS, so it's empty outside them. Scheduler.current() is the running process, or the root
 // process outside the loop, also during a call from JS, when state.process stays null. reset()
-// starts the counter and the table over and makes a new root process.
+// starts the counter and the table over, makes a new root process and drops the ETS tables.
 //
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
@@ -762,6 +762,7 @@ export default class Scheduler {
     state.process = null;
     state.stack = null;
     state.x.length = 0;
+    ERTS.etsTables.reset();
     ProcessDictionary.clear();
   }
 
@@ -892,7 +893,7 @@ export default class Scheduler {
         }
 
         // Dropping everything that holds an ended process. Each later place that holds a process
-        // (links and monitors #2307, registered names #2308, ETS #2315) drops it here too.
+        // (links and monitors #2307, registered names #2308) drops it here too.
         if (process.status === "done" || process.status === "failed") {
           dropTimers(process);
           process.stack = null;
@@ -900,6 +901,7 @@ export default class Scheduler {
           process.dictionary = null;
           process.mailbox = null;
           processTable.delete(process.id);
+          ERTS.etsTables.releaseOwnedBy(process.pid);
         }
       }
     } finally {

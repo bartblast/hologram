@@ -65,6 +65,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module14
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module15
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module16
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module17
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module2
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module4
@@ -6990,6 +6991,108 @@ defmodule Mix.Tasks.Compile.HologramTest do
       run(opts)
 
       assert load_chunk_registry_items(opts) == items
+    end
+
+    test "a page whose code makes a regex pattern needs the regex engine", %{opts: opts} do
+      run(opts)
+
+      %{chunk_types: chunk_types} = PLT.get!(cache_state().pages_plt, Module17)
+      %{chunk_types: other_chunk_types} = PLT.get!(cache_state().pages_plt, Module1)
+
+      assert :regex_engine in chunk_types
+      refute :regex_engine in other_chunk_types
+    end
+
+    # LazyHTML's Inspect implementation makes a regex pattern. Entity types of the test app have a
+    # format, so every page preloads the engine.
+    test "the chunk registry names the regex engine's chunk for who needs it", %{opts: opts} do
+      run(opts)
+
+      items = load_chunk_registry_items(opts)
+
+      assert [engine_digest] = items[{:type, :regex_engine}]
+      assert engine_digest in items[{:type, LazyHTML}]
+      assert engine_digest in items[{:type, Regex}]
+      refute engine_digest in items[{:type, @page_named_type}]
+      assert engine_digest in items[{:page, Module1}]
+    end
+
+    # Every page preloads the chunks of the types the runtime's code names, so one of them needing the
+    # engine through its chunk would bring the engine to every page.
+    test "no type the runtime's code names needs the regex engine through its chunk", %{
+      opts: opts
+    } do
+      run(opts)
+
+      %{call_graph: call_graph, chunks: chunks, runtime: runtime} = cache_state()
+      pattern_makers = CallGraph.list_pattern_makers(call_graph)
+
+      pattern_making_types =
+        chunks.mfas_by_signature
+        |> Compiler.list_pattern_making_types(pattern_makers)
+        |> MapSet.new()
+
+      assert LazyHTML in pattern_making_types
+      assert MapSet.disjoint?(pattern_making_types, runtime.types)
+      refute Compiler.makes_patterns?(runtime.mfas, pattern_makers)
+    end
+
+    test "a page kept by a new VM still needs the regex engine", %{opts: opts} do
+      run(opts)
+
+      page_state = PLT.get!(cache_state().pages_plt, Module17)
+      Cache.reset()
+      fake_recompile()
+
+      assert count_built_bundles(fn -> run(opts) end) == 0
+
+      assert PLT.get!(cache_state().pages_plt, Module17) == page_state
+      assert :regex_engine in page_state.chunk_types
+    end
+
+    test "keeps the regex engine's bundle when the chunks are grouped again", %{opts: opts} do
+      run(opts)
+
+      signature = MapSet.new([:regex_engine])
+      bundle_info = cache_state().chunks.bundle_infos[signature]
+
+      # A page edit in a new VM groups the chunks again.
+      Cache.reset()
+      fake_recompile()
+      fake_edit_in_dump(Module1, opts)
+
+      assert count_calls({Compiler, :create_chunk_entry_files, 5}, fn -> run(opts) end) == 0
+      assert cache_state().chunks.bundle_infos[signature] == bundle_info
+      assert File.exists?(bundle_info.static_bundle_path)
+    end
+
+    test "rebuilds the regex engine's bundle when one of its files was edited", %{opts: opts} do
+      run(opts)
+
+      %{bundle_inputs: bundle_inputs, chunks: chunks} = cache_state()
+      signature = MapSet.new([:regex_engine])
+      bundle_info = chunks.bundle_infos[signature]
+
+      # The edit is faked in the kept state: the engine's bundle is under another digest, and the
+      # inputs it was built with hold another size of the file.
+      old_bundle_path = Path.join(opts[:static_dir], "chunk-OLDCHUNK.js")
+      old_bundle_info = move_bundle_files(bundle_info, "OLDCHUNK", old_bundle_path)
+
+      bundle_infos = Map.put(chunks.bundle_infos, signature, old_bundle_info)
+      Cache.put_chunks(%{chunks | bundle_infos: bundle_infos})
+
+      {[{path, mtime, size}], other_js_sources} =
+        Enum.split_with(bundle_inputs.js_sources, fn {path, _mtime, _size} ->
+          Path.basename(path) == "regex_interpreter.mjs"
+        end)
+
+      js_sources = Enum.sort([{path, mtime, size + 1} | other_js_sources])
+      Cache.put_bundle_inputs(%{bundle_inputs | js_sources: js_sources})
+
+      run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
+
+      assert cache_state().chunks.bundle_infos[signature].digest == bundle_info.digest
+      refute File.exists?(old_bundle_path)
     end
 
     test "the chunks are built with the first batch, after the runtime and the data model bundle",

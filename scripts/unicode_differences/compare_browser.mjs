@@ -51,7 +51,7 @@ const ROOT_DIR = fileURLToPath(new URL("../..", import.meta.url));
 
 // The only repo files the page can get.
 const MODULE_URL_REGEX =
-  /^\/(assets\/js\/erts\/unicode|scripts\/unicode_differences)\/\w+\.mjs$/;
+  /^\/(assets\/js|scripts\/unicode_differences)\/(\w+\/)*\w+\.mjs$/;
 
 const PAGE = `<!doctype html>
 <meta charset="utf-8">

@@ -38,6 +38,31 @@ defmodule Hologram.Test.BytecodeRunner do
     "reference" => :reference
   }
 
+  @ordering_terms [
+    -5,
+    -1,
+    0,
+    1,
+    5,
+    6,
+    9_007_199_254_740_990,
+    9_007_199_254_740_991,
+    9_007_199_254_740_992,
+    9_007_199_254_740_993,
+    -9_007_199_254_740_991,
+    -9_007_199_254_740_992,
+    -9_007_199_254_740_993,
+    0.0,
+    -0.0,
+    1.0,
+    5.5,
+    -5.5,
+    9_007_199_254_740_992.0,
+    :a,
+    :b,
+    {1}
+  ]
+
   @type call :: {atom, [term | {:js, String.t()}]}
 
   @type result :: {:ok, term} | {:error, atom, term}
@@ -316,12 +341,12 @@ defmodule Hologram.Test.BytecodeRunner do
     skipped = Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end)
 
     for %BeamFile{module: module} = beam_file <- beam_files,
-        tables = UnicodeTables.literals(beam_file),
+        lookups = UnicodeTables.lookups(beam_file),
         %{name: name, arity: arity} <- beam_file.functions,
         mfa = {module, name, arity},
         mfa not in skipped,
         not :erlang.is_builtin(module, name, arity),
-        not is_map_key(tables, {name, arity}),
+        not MapSet.member?(lookups, {name, arity}),
         not MapSet.member?(async_mfas, mfa),
         into: MapSet.new(),
         do: mfa
@@ -602,6 +627,19 @@ defmodule Hologram.Test.BytecodeRunner do
           )
       end
     end)
+  end
+
+  @doc """
+  Returns the calls that test functions comparing their args by order: each 2-arity function with
+  every pair of the sample terms, and each 1-arity function with every one of them. The terms are
+  small integers, integers at and past both safe limits, floats, atoms and a tuple.
+  """
+  @spec ordering_calls([atom], [atom]) :: [call]
+  def ordering_calls(binary_names, unary_names) do
+    pairs = for left <- @ordering_terms, right <- @ordering_terms, do: [left, right]
+
+    for(name <- binary_names, args <- pairs, do: {name, args}) ++
+      for name <- unary_names, term <- @ordering_terms, do: {name, [term]}
   end
 
   @doc """

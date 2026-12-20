@@ -29,6 +29,17 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), expected)
   end
 
+  feature "Unicode functions give the server's results for characters browsers differ about", %{
+    session: session
+  } do
+    expected = KernelUtils.inspect(CompiledErlangPage.unicode_differences_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run browser differences"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "compiled elixir_aliases functions run in the browser", %{session: session} do
     session
     |> visit(CompiledErlangPage)

@@ -2,8 +2,12 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   @moduledoc false
 
   # The table lookups of :unicode_util are big functions that map a code point to a value through
-  # thousands of clauses. The client searches compact tables instead, built here from the server's
-  # own unicode_util, so the client gives the server's answers on any OTP version.
+  # thousands of clauses. The client asks its StringUnicode class instead (see
+  # assets/js/erts/unicode/string_unicode.mjs), which answers from the browser's own Unicode data
+  # and a small literal with what the server answers differently. The literal comes from tables of
+  # everything the lookups return, built here from the server's own unicode_util, so the client
+  # gives the server's answers on any OTP version whose Unicode isn't newer than the one of the
+  # list of differences (see UnicodeDifferences.outdated_warning/1).
   #
   # The lookups are local functions, so a copy of the module with every function exported is
   # loaded under another name, called on every code point and unloaded again.
@@ -13,6 +17,9 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Compiler.StringUnicode
+  alias Hologram.Compiler.UnicodeDifferences
+  alias Hologram.Compiler.UnicodeRuns
 
   @max_code_point 0x10FFFF
 
@@ -22,9 +29,29 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   # The copy is loaded on this node only, so the lock is taken on it only.
   @lock_id {__MODULE__, :build}
 
+  # The call each lookup is compiled to, a method of the client's StringUnicode class, and the fields
+  # of UnicodeDifferences.string_fields/0 the method needs.
+  @calls %{
+    {:case_table, 1} =>
+      {"caseTable(x0)", [:casefold, :lowercase, :titlecase, :unassigned, :uppercase]},
+    {:compose_pair, 2} => {"composePair(x0, x1)", [:compose, :unassigned]},
+    {:is_control, 1} => {~s'is("is_control", x0)', [:is_control]},
+    {:is_ext_pict, 1} => {~s'is("is_ext_pict", x0)', [:is_ext_pict]},
+    {:is_extend, 1} => {~s'is("is_extend", x0)', [:is_extend]},
+    {:is_indic_consonant, 1} => {~s'is("is_indic_consonant", x0)', [:is_indic_consonant]},
+    {:is_spacing_mark, 1} => {~s'is("is_spacing_mark", x0)', [:is_spacing_mark]},
+    {:is_wide_cp, 1} => {~s'is("is_wide_cp", x0)', [:is_wide_cp]},
+    {:lookup_category, 1} => {"lookupCategory(x0)", [:categories, :category, :unassigned]},
+    {:unicode_table, 1} => {"unicodeTable(x0)", [:canonical, :ccc, :compat, :unassigned]}
+  }
+
+  # The modules whose code decides what the fields hold.
+  @field_modules [__MODULE__, StringUnicode, UnicodeDifferences, UnicodeRuns]
+
   # What each lookup returns, which says how its values are stored (see value_template/4).
   # subcat_letter/1 isn't a table: it's only called by lookup_category/1, whose table holds the
-  # final values, and it compiles from its bytecode.
+  # final values. It compiles from its bytecode, but the client never calls it, which would give
+  # wrong answers: it doesn't read the 4-tuple that the client's case_table/1 always returns.
   @shapes %{
     {:case_table, 1} => :case,
     {:compose_pair, 2} => :compose,
@@ -57,10 +84,9 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
 
   @typedoc """
   A unary lookup: runs of code points sorted by start, each with the value template of every code
-  point from its start up to the next run's start, the last one up to 0x10FFFF. `out_of_range` is
-  the template of the value for an integer outside 0..0x10FFFF, which no caller passes.
+  point from its start up to the next run's start, the last one up to 0x10FFFF.
   """
-  @type runs_table :: %{runs: [{non_neg_integer, template}], out_of_range: template}
+  @type runs_table :: %{runs: [{non_neg_integer, template}]}
 
   @typedoc """
   `compose_pair/2`: the pairs that compose to a code point outside the Hangul clause groups, as
@@ -69,8 +95,7 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   """
   @type compose_table :: %{
           pairs: [{non_neg_integer, non_neg_integer, non_neg_integer}],
-          hangul: %{lv: boolean, lvt: boolean},
-          out_of_range: false
+          hangul: %{lv: boolean, lvt: boolean}
         }
 
   @typedoc """
@@ -118,91 +143,63 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
   end
 
   @doc """
-  Returns the JS of a table lookup compiled as a table search: the declaration of the variable that
-  holds the decoded table, which goes next to the function in the module's IIFE, and the body of
-  the function, which decodes the given literal on its first call. The variable is named after the
-  function's JS name.
+  Returns the JS of the body of a table lookup, a call on the instance `instance_js/2` declares.
   """
-  @spec function_js({atom, arity}, String.t(), String.t()) :: {String.t(), String.t()}
-  def function_js({_name, arity} = function, literal, js_name) do
-    unless Map.has_key?(@shapes, function) do
-      raise ArgumentError, "#{inspect(function)} isn't a table lookup of :unicode_util"
-    end
-
-    table_name = "#{js_name}Table"
-    table_js = "#{table_name} ??= ERTS.unicodeTables.decode(#{literal})"
-
-    body_js =
-      case arity do
-        1 -> "return ERTS.unicodeTables.lookup(#{table_js}, x0);\n"
-        2 -> "return ERTS.unicodeTables.compose(#{table_js}, x0, x1);\n"
-      end
-
-    {"let #{table_name};\n", body_js}
+  @spec function_js({atom, arity}) :: String.t()
+  def function_js(function) do
+    {call_js, _fields} = Map.fetch!(@calls, function)
+    "return unicode.#{call_js};\n"
   end
 
   @doc """
-  Returns the JS literal of the given table, in the format the module comment of
-  `assets/js/erts/unicode_tables.mjs` specifies.
+  Returns the JS that declares the StringUnicode instance the given table lookups of a module call,
+  with only the data they need, or an empty string when there are none. The second argument says
+  whether `lookup/1` is compiled too, the only function that reads the tags of compatibility
+  decompositions.
+
+  The lookups must come from `lookups/1`, since the data is that of the server's `:unicode_util`.
   """
-  @spec literal(runs_table | compose_table) :: String.t()
-  # The pairs are sorted, so the first code points' differences are never negative.
-  def literal(%{pairs: pairs, hangul: %{lv: lv, lvt: lvt}}) do
-    {pair_numbers, _last_first} =
-      Enum.flat_map_reduce(pairs, 0, fn {first, second, composed}, previous_first ->
-        {[first - previous_first, second, composed], first}
+  @spec instance_js([{atom, arity}], boolean) :: String.t()
+  def instance_js([], _lookup_compiled?), do: ""
+
+  def instance_js(lookups, lookup_compiled?) do
+    names =
+      Enum.flat_map(lookups, fn lookup ->
+        {_call_js, names} = Map.fetch!(@calls, lookup)
+
+        if lookup == {:unicode_table, 1} and lookup_compiled?,
+          do: [:compat_tag | names],
+          else: names
       end)
 
-    "{p:#{numbers_js(pair_numbers)},h:[#{lv},#{lvt}]}"
-  end
+    string_fields = cached_string_fields()
 
-  # Skeletons are numbered in the order they first appear, the out-of-range one after the runs'.
-  def literal(%{runs: runs, out_of_range: out_of_range}) do
-    run_skeletons = Enum.map(runs, fn {_start, template} -> skeleton(template) end)
-    {out_of_range_text, out_of_range_offsets} = skeleton(out_of_range)
+    fields_js =
+      names
+      |> Map.new(&{&1, Map.fetch!(string_fields, &1)})
+      |> UnicodeDifferences.strings_literal()
 
-    texts =
-      run_skeletons
-      |> Enum.map(fn {text, _offsets} -> text end)
-      |> Enum.concat([out_of_range_text])
-      |> Enum.uniq()
-
-    indexes =
-      texts
-      |> Enum.with_index()
-      |> Map.new()
-
-    {starts, _last_start} =
-      Enum.map_reduce(runs, 0, fn {start, _template}, previous -> {start - previous, start} end)
-
-    values =
-      Enum.flat_map(run_skeletons, fn {text, offsets} -> [indexes[text] | offsets] end)
-
-    out_of_range_value = [indexes[out_of_range_text] | out_of_range_offsets]
-
-    "{k:#{Jason.encode!(texts)},s:#{numbers_js(starts)},v:#{numbers_js(values)}," <>
-      "o:#{numbers_js(out_of_range_value)}}"
+    "const unicode = new ERTS.StringUnicode(#{fields_js});\n"
   end
 
   @doc """
-  Returns the JS literal of each table (see `tables/0` and `literal/1`), by function, or an empty
-  map when the given module isn't `:unicode_util`, defines none of the table lookups, or isn't the
-  BEAM file the tables are built from. The functions of such a module then compile from their
+  Returns the table lookups the given module defines, the functions compiled to calls on the
+  client's StringUnicode class. There are none when the module isn't `:unicode_util` or isn't the
+  BEAM file the tables are built from. The functions of such a module all compile from their
   bytecode.
-
-  The literals are cached like the tables, since a function can be compiled more than once.
   """
-  @spec literals(BeamFile.t()) :: %{{atom, arity} => String.t()}
-  def literals(%BeamFile{module: :unicode_util, md5: md5, functions: functions})
+  @spec lookups(BeamFile.t()) :: MapSet.t({atom, arity})
+  def lookups(%BeamFile{module: :unicode_util, md5: md5, functions: functions})
       when is_binary(md5) do
-    if Enum.any?(functions, &Map.has_key?(@shapes, {&1.name, &1.arity})) do
-      cached_literals(md5)
-    else
-      %{}
-    end
+    lookups =
+      for %{name: name, arity: arity} <- functions,
+          Map.has_key?(@calls, {name, arity}),
+          do: {name, arity}
+
+    if lookups != [] and md5 == server_md5(), do: MapSet.new(lookups), else: MapSet.new()
   end
 
-  def literals(%BeamFile{}), do: %{}
+  def lookups(%BeamFile{}), do: MapSet.new()
 
   @doc """
   Returns the tables of the `:unicode_util` the bytecode compiler compiles, the one whose BEAM file
@@ -285,48 +282,15 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
       hangul: %{
         lv: hangul_flag(compose, :lv, lv_pairs, &hangul_lv/2),
         lvt: hangul_flag(compose, :lvt, lvt_pairs, fn lv, t -> lv + t - (@hangul_t_first - 1) end)
-      },
-      out_of_range: false
+      }
     }
   end
 
   defp build_runs_table(name, shape) do
     fun = copy_function(name, 1)
     first = value_template(shape, name, fun.(0), 0)
-    runs = scan(fun, name, shape, 1, fun.(0), 0, first, [])
 
-    %{runs: runs, out_of_range: out_of_range(shape, fun)}
-  end
-
-  defp cached_literals(beam_md5) do
-    case CompiledErlang.beam_path(:unicode_util) do
-      nil ->
-        %{}
-
-      path ->
-        binary = File.read!(path)
-        {:ok, {:unicode_util, md5}} = :beam_lib.md5(binary)
-
-        if md5 == beam_md5, do: cached_literals(binary, md5), else: %{}
-    end
-  end
-
-  defp cached_literals(binary, md5) do
-    key = {__MODULE__, :literals, md5, __MODULE__.module_info(:md5)}
-
-    case :persistent_term.get(key, nil) do
-      nil ->
-        literals =
-          binary
-          |> cached_tables(md5)
-          |> Map.new(fn {function, table} -> {function, literal(table)} end)
-
-        :persistent_term.put(key, literals)
-        literals
-
-      literals ->
-        literals
-    end
+    %{runs: scan(fun, name, shape, 1, fun.(0), 0, first, [])}
   end
 
   # Rechecked under the lock, since another process may have built the tables while this one waited.
@@ -348,6 +312,22 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
     case :persistent_term.get(key, nil) do
       nil -> :global.trans({@lock_id, self()}, fn -> cached_or_build(key, binary) end, [node()])
       tables -> tables
+    end
+  end
+
+  # The fields are built from the tables of the same BEAM file.
+  defp cached_string_fields do
+    key =
+      {__MODULE__, :string_fields, server_md5(), Enum.map(@field_modules, & &1.module_info(:md5))}
+
+    case :persistent_term.get(key, nil) do
+      nil ->
+        fields = UnicodeDifferences.string_fields()
+        :persistent_term.put(key, fields)
+        fields
+
+      fields ->
+        fields
     end
   end
 
@@ -397,29 +377,6 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
       (a in @hangul_s_first..@hangul_s_last and rem(a - @hangul_s_first, 28) == 0 and
          b in @hangul_t_first..@hangul_t_last)
   end
-
-  defp numbers_js(numbers), do: "[#{Enum.join(numbers, ",")}]"
-
-  defp out_of_range(:boolean, _fun), do: false
-
-  defp out_of_range(:case, _fun), do: {{:relative, 0}, {:relative, 0}}
-
-  # The catch-all clause, which 0x10FFFF reaches: {other, not_assigned} on OTP 29, cn on OTP 28.
-  defp out_of_range(:category, fun) do
-    case fun.(@max_code_point) do
-      value when value in [{:other, :not_assigned}, :cn] ->
-        value
-
-      value ->
-        raise ArgumentError,
-              "lookup_category/1 gives #{inspect(value)} for #{@max_code_point}, " <>
-                "which isn't a not-assigned category"
-    end
-  end
-
-  defp out_of_range(:extend, _fun), do: false
-
-  defp out_of_range(:unicode_table, _fun), do: {0, [], [], :lookup_category}
 
   defp read_beam! do
     path = CompiledErlang.beam_path(:unicode_util) || raise "no BEAM file for :unicode_util"
@@ -479,33 +436,16 @@ defmodule Hologram.Compiler.Bytecode.UnicodeTables do
     end
   end
 
-  # The text of a value template with "@" for each relative integer, and the holes' offsets in
-  # the order they appear.
-  defp skeleton({:relative, offset}), do: {"@", [offset]}
+  # nil when there's no BEAM file.
+  defp server_md5 do
+    case CompiledErlang.beam_path(:unicode_util) do
+      nil ->
+        nil
 
-  defp skeleton(integer) when is_integer(integer), do: {Integer.to_string(integer), []}
-
-  defp skeleton(atom) when is_atom(atom) do
-    text = Atom.to_string(atom)
-
-    if text =~ ~r/\A[a-z][A-Za-z0-9_@]*\z/ do
-      {text, []}
-    else
-      {"'" <> String.replace(text, ["\\", "'"], &("\\" <> &1)) <> "'", []}
+      path ->
+        {:ok, {:unicode_util, md5}} = :beam_lib.md5(path)
+        md5
     end
-  end
-
-  defp skeleton(tuple) when is_tuple(tuple), do: items_skeleton(Tuple.to_list(tuple), "{", "}")
-
-  defp skeleton(list) when is_list(list), do: items_skeleton(list, "[", "]")
-
-  defp items_skeleton(items, opening, closing) do
-    {texts, offsets} =
-      items
-      |> Enum.map(&skeleton/1)
-      |> Enum.unzip()
-
-    {opening <> Enum.join(texts, ",") <> closing, Enum.concat(offsets)}
   end
 
   defp sorted_uniq(list) do

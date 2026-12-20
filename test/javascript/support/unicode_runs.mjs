@@ -13,10 +13,9 @@ export function runsLiteral(runs) {
   const extraLengths = runs.map(([first, last]) => last - first);
   const textIndexes = runs.map(([_first, _last, text]) => texts.indexOf(text));
 
-  return {
-    k: texts,
-    r: [...gaps, ...extraLengths, ...textIndexes].map(numberText).join(""),
-  };
+  const numbers = [...gaps, ...extraLengths, ...textIndexes];
+
+  return `${texts.join(";")} ${numbers.map(numberText).join("")}`;
 }
 
 function numberText(number) {

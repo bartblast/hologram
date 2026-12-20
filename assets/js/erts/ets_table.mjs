@@ -1,0 +1,181 @@
+"use strict";
+
+import HashMap from "../persistent_map/hash_map.mjs";
+import Interpreter from "../interpreter.mjs";
+import Type from "../type.mjs";
+
+// One ETS table: its settings and the objects (tuples) stored in it. It knows nothing about
+// processes or access rights, and its callers check that an object has at least keypos elements.
+//
+// Fields:
+// - type: "set", "ordered_set", "bag" or "duplicate_bag".
+// - keypos: the 1-based position of the key in an object, a JS number.
+// - protection: "public", "protected" or "private".
+// - id: the term :ets.new/2 returned, the name of a named table and a reference otherwise.
+// - isNamed: whether the table is a named one.
+// - owner: the PID term of the process that owns it.
+// - heir: null, or {pid, data}, where data is null when the heir gets no message.
+// - objects: for every type but ordered_set, a HashMap that tells keys apart by =:=. It maps a key
+//   to its object in a set, and to a JS array of its objects, oldest first, in a bag or a duplicate
+//   bag. Null in an ordered_set.
+// - chunks: for an ordered_set, the objects sorted by key, where keys that are == are the same key,
+//   cut into arrays of 1 to MAX_CHUNK_SIZE objects. An insert into one long array would move half of
+//   it on average, which is too slow for large tables. Null in the other types.
+export default class EtsTable {
+  // Made public to make tests easier
+  static MAX_CHUNK_SIZE = 512;
+
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  constructor({heir, id, isNamed, keypos, owner, protection, type}) {
+    this.type = type;
+    this.keypos = keypos;
+    this.protection = protection;
+    this.id = id;
+    this.isNamed = isNamed;
+    this.owner = owner;
+    this.heir = heir;
+
+    const isOrdered = type === "ordered_set";
+    this.objects = isOrdered ? null : HashMap.EMPTY;
+    this.chunks = isOrdered ? [] : null;
+  }
+
+  // Deletes all objects with the given key.
+  delete(key) {
+    if (this.type === "ordered_set") {
+      this.#deleteOrdered(key);
+    } else {
+      this.objects = HashMap.delete(this.objects, key);
+    }
+  }
+
+  insert(object) {
+    switch (this.type) {
+      case "set":
+        this.objects = HashMap.put(this.objects, this.keyOf(object), object);
+        break;
+
+      case "ordered_set":
+        this.#insertOrdered(object);
+        break;
+
+      default:
+        this.#insertIntoBag(object);
+    }
+  }
+
+  keyOf(object) {
+    return Type.tupleGet(object, this.keypos - 1);
+  }
+
+  // Returns a new JS array of the objects with the given key.
+  lookup(key) {
+    if (this.type === "ordered_set") {
+      const {chunkIndex, index, isFound} = this.#findOrdered(key);
+
+      return isFound ? [this.chunks[chunkIndex][index]] : [];
+    }
+
+    const entry = HashMap.get(this.objects, key);
+
+    if (entry === undefined) {
+      return [];
+    }
+
+    // The table keeps pushing to a bag's array, so the caller gets a copy.
+    return this.type === "set" ? [entry] : entry.slice();
+  }
+
+  #deleteOrdered(key) {
+    const {chunkIndex, index, isFound} = this.#findOrdered(key);
+
+    if (!isFound) {
+      return;
+    }
+
+    const chunk = this.chunks[chunkIndex];
+
+    if (chunk.length === 1) {
+      this.chunks.splice(chunkIndex, 1);
+    } else {
+      chunk.splice(index, 1);
+    }
+  }
+
+  // Returns where the object with the given key is, or where it would go. A key above all the stored
+  // ones goes at the end of the last chunk. In an empty table there's no chunk at chunkIndex 0.
+  #findOrdered(key) {
+    const chunkIndex = Math.min(
+      this.#lowerBound(this.chunks, key, (chunk) => chunk[chunk.length - 1]),
+      Math.max(this.chunks.length - 1, 0),
+    );
+
+    const chunk = this.chunks[chunkIndex] ?? [];
+    const index = this.#lowerBound(chunk, key, (object) => object);
+
+    const isFound =
+      index < chunk.length &&
+      Interpreter.compareTerms(this.keyOf(chunk[index]), key) === 0;
+
+    return {chunkIndex, index, isFound};
+  }
+
+  #insertIntoBag(object) {
+    const key = this.keyOf(object);
+    const stored = HashMap.get(this.objects, key);
+
+    if (stored === undefined) {
+      this.objects = HashMap.put(this.objects, key, [object]);
+      return;
+    }
+
+    // A bag holds an object once, and a repeated one keeps its old place.
+    if (
+      this.type === "bag" &&
+      stored.some((other) => Interpreter.isStrictlyEqual(other, object))
+    ) {
+      return;
+    }
+
+    stored.push(object);
+  }
+
+  #insertOrdered(object) {
+    const {chunkIndex, index, isFound} = this.#findOrdered(this.keyOf(object));
+
+    if (this.chunks.length === 0) {
+      this.chunks.push([object]);
+      return;
+    }
+
+    const chunk = this.chunks[chunkIndex];
+    chunk.splice(index, isFound ? 1 : 0, object);
+
+    if (chunk.length > $.MAX_CHUNK_SIZE) {
+      const upperHalf = chunk.splice(chunk.length >>> 1);
+      this.chunks.splice(chunkIndex + 1, 0, upperHalf);
+    }
+  }
+
+  // Returns the index of the first item whose object has a key that isn't below the given one, or
+  // the number of items when there is none. The items must be sorted by the keys of their objects.
+  #lowerBound(items, key, objectOf) {
+    let low = 0;
+    let high = items.length;
+
+    while (low < high) {
+      const middle = (low + high) >>> 1;
+      const middleKey = this.keyOf(objectOf(items[middle]));
+
+      if (Interpreter.compareTerms(middleKey, key) < 0) {
+        low = middle + 1;
+      } else {
+        high = middle;
+      }
+    }
+
+    return low;
+  }
+}
+
+const $ = EtsTable;

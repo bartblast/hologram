@@ -12,6 +12,7 @@ import {
 import ActionLock from "../../../assets/js/action_lock.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
@@ -2902,6 +2903,266 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("ETS tables of ended processes", () => {
+    const data = Type.atom("my_data");
+    const tableName = Type.atom("my_table");
+
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function createTable(options = {}) {
+      return EtsTables.create({
+        heir: null,
+        isNamed: false,
+        keypos: 1,
+        name: tableName,
+        protection: "protected",
+        type: "set",
+        ...options,
+      });
+    }
+
+    // Spawns a process that makes a table with the given options and ends once it's resumed, runs it
+    // until it waits, and returns {process, table}.
+    function spawnOwner(options) {
+      let table;
+
+      const process = Scheduler.spawn(() => {
+        table = createTable(options);
+        return Scheduler.pause(identity);
+      }, []);
+
+      Scheduler.run();
+
+      return {process, table};
+    }
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    function end(process) {
+      Scheduler.resume(process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+    }
+
+    // What EtsTables.find() gives when the waiting process calls it. The process ends.
+    function findInProcess(process, id, operation) {
+      let result;
+
+      process.next = () => {
+        result = EtsTables.find(id, operation);
+        return identity;
+      };
+
+      end(process);
+
+      return result;
+    }
+
+    function transferMessage(id, pid) {
+      return Type.tuple([Type.atom("ETS-TRANSFER"), id, pid, data]);
+    }
+
+    it("deletes all tables of a process that is done, and frees the name", () => {
+      let unnamedTable;
+
+      const process = Scheduler.spawn(() => {
+        unnamedTable = createTable();
+        createTable({isNamed: true});
+        return identity;
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(EtsTables.find(unnamedTable.id, "read"), "id");
+      assert.strictEqual(EtsTables.find(tableName, "read"), "id");
+      assert.strictEqual(EtsTables.owned.size, 0);
+      assert.isNotNull(createTable({isNamed: true}));
+    });
+
+    it("deletes the tables of a process that failed", () => {
+      const process = Scheduler.spawn(() => {
+        createTable({isNamed: true});
+        throw new Error("my error");
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(EtsTables.find(tableName, "read"), "id");
+      assert.strictEqual(EtsTables.owned.size, 0);
+    });
+
+    it("keeps the tables of other processes", () => {
+      const rootTable = createTable();
+      const {process: otherProcess, table: otherTable} = spawnOwner();
+      const {process} = spawnOwner();
+
+      end(process);
+
+      assert.strictEqual(EtsTables.find(rootTable.id, "write"), rootTable);
+      assert.strictEqual(EtsTables.find(otherTable.id, "read"), otherTable);
+
+      assert.deepStrictEqual(
+        [...EtsTables.owned.keys()],
+        [ERTS.INIT_PID, otherProcess.pid],
+      );
+    });
+
+    it("gives a table to its live heir, with a message when the heir setting has data", () => {
+      const heirProcess = spawnWaiting();
+      const heir = {pid: heirProcess.pid, data};
+      const {process, table} = spawnOwner({heir});
+
+      end(process);
+
+      assert.strictEqual(table.owner, heirProcess.pid);
+      assert.strictEqual(table.heir, heir);
+
+      assert.deepStrictEqual(
+        [...EtsTables.owned],
+        [[heirProcess.pid, new Set([table])]],
+      );
+
+      assert.deepStrictEqual(liveMessages(heirProcess), [
+        transferMessage(table.id, process.pid),
+      ]);
+
+      assert.strictEqual(findInProcess(heirProcess, table.id, "write"), table);
+    });
+
+    it("gives a table to its live heir without a message when the heir setting has no data", () => {
+      const heirProcess = spawnWaiting();
+
+      const {process, table} = spawnOwner({
+        heir: {pid: heirProcess.pid, data: null},
+      });
+
+      end(process);
+
+      assert.deepStrictEqual(liveMessages(heirProcess), []);
+      assert.strictEqual(findInProcess(heirProcess, table.id, "write"), table);
+    });
+
+    it("adds the table to the ones the heir already has", () => {
+      const {process: heirProcess, table: heirTable} = spawnOwner();
+
+      const {process, table} = spawnOwner({
+        heir: {pid: heirProcess.pid, data: null},
+      });
+
+      end(process);
+
+      assert.deepStrictEqual(
+        [...EtsTables.owned],
+        [[heirProcess.pid, new Set([heirTable, table])]],
+      );
+    });
+
+    it("gives the table of a process that failed to its live heir", () => {
+      let table;
+
+      Scheduler.spawn(() => {
+        table = createTable({heir: {pid: ERTS.INIT_PID, data}});
+        throw new Error("my error");
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(EtsTables.find(table.id, "write"), table);
+      assert.lengthOf(liveMessages(Scheduler.current()), 1);
+    });
+
+    it("the heir has access to the table when the stored PID is a copy", () => {
+      const heirProcess = spawnWaiting();
+      const pidCopy = clientPid(heirProcess.id);
+      assert.notStrictEqual(pidCopy, heirProcess.pid);
+
+      const {process, table} = spawnOwner({heir: {pid: pidCopy, data: null}});
+
+      end(process);
+
+      assert.strictEqual(table.owner, heirProcess.pid);
+      assert.strictEqual(findInProcess(heirProcess, table.id, "write"), table);
+    });
+
+    it("the message wakes an heir that waits for one, and has the name of a named table", () => {
+      const heirProcess = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+
+      const {process} = spawnOwner({
+        heir: {pid: heirProcess.pid, data},
+        isNamed: true,
+      });
+
+      end(process);
+
+      assert.strictEqual(heirProcess.status, "done");
+
+      assert.deepStrictEqual(
+        heirProcess.result,
+        transferMessage(tableName, process.pid),
+      );
+    });
+
+    it("deletes a table whose heir ended", () => {
+      const heirProcess = spawnWaiting();
+
+      const {process, table} = spawnOwner({
+        heir: {pid: heirProcess.pid, data},
+      });
+
+      end(heirProcess);
+      end(process);
+
+      assert.strictEqual(EtsTables.find(table.id, "read"), "id");
+      assert.strictEqual(EtsTables.owned.size, 0);
+    });
+
+    it("deletes an inherited table when the heir ends", () => {
+      const heirProcess = spawnWaiting();
+
+      const {process, table} = spawnOwner({
+        heir: {pid: heirProcess.pid, data: null},
+      });
+
+      end(process);
+      end(heirProcess);
+
+      assert.strictEqual(EtsTables.find(table.id, "read"), "id");
+      assert.strictEqual(EtsTables.owned.size, 0);
+    });
+
+    it("deletes the table of a process that is its own heir", () => {
+      let table;
+
+      Scheduler.spawn(() => {
+        table = createTable({heir: {pid: Scheduler.current().pid, data}});
+        return identity;
+      }, []);
+
+      Scheduler.run();
+
+      assert.isNotNull(table.heir);
+      assert.strictEqual(EtsTables.find(table.id, "read"), "id");
+      assert.strictEqual(EtsTables.owned.size, 0);
+    });
+  });
+
   describe("process dictionaries", () => {
     const key = Type.atom("my_key");
     const outsideValue = Type.integer(1);
@@ -3806,6 +4067,24 @@ describe("Scheduler", () => {
   });
 
   describe("reset()", () => {
+    it("drops the ETS tables", () => {
+      const name = Type.atom("my_table");
+
+      EtsTables.create({
+        heir: null,
+        isNamed: true,
+        keypos: 1,
+        name,
+        protection: "protected",
+        type: "set",
+      });
+
+      Scheduler.reset();
+
+      assert.strictEqual(EtsTables.find(name, "read"), "id");
+      assert.strictEqual(EtsTables.owned.size, 0);
+    });
+
     it("empties the run queue", () => {
       const process = Scheduler.spawn(identity, [1]);
 

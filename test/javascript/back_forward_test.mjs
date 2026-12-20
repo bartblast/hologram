@@ -3514,42 +3514,6 @@ describe("BackForward", () => {
       });
 
       // No page has mounted in a document that is still starting.
-      it("leaves the stored ETS tables alone until they have been read", async () => {
-        const saveEtsStub = sinon.stub(Hologram, "saveEts");
-        Hologram.isEtsRestored = false;
-
-        try {
-          Hologram.handleBeforeunloadEvent();
-          sinon.assert.notCalled(saveEtsStub);
-
-          // The read is held open, so an unload during it would write over the stored tables.
-          let failRead;
-
-          Object.defineProperty(navigator, "storage", {
-            configurable: true,
-            value: {
-              getDirectory: () =>
-                new Promise((_resolve, reject) => (failRead = reject)),
-            },
-          });
-
-          const restoring = Hologram.restoreEts();
-          await waitForEventLoop();
-
-          Hologram.handleBeforeunloadEvent();
-          sinon.assert.notCalled(saveEtsStub);
-
-          failRead(new Error("no OPFS"));
-          await restoring;
-
-          Hologram.handleBeforeunloadEvent();
-          sinon.assert.calledOnce(saveEtsStub);
-        } finally {
-          Hologram.isEtsRestored = false;
-          saveEtsStub.restore();
-        }
-      });
-
       it("saves nothing on beforeunload before a page has mounted", () => {
         installOpfs();
         BackForward.historyId = "history-opfs-11";

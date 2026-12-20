@@ -6,59 +6,75 @@ defmodule Hologram.Compiler.UnicodeRunsTest do
   # it there too.
   describe "literal/1" do
     test "no runs" do
-      assert literal([]) == ~s'{k:[],r:""}'
+      assert literal([]) == ~s'" "'
     end
 
     test "a run of one character" do
-      assert literal([{0x41, 0x41, "Lu"}]) == ~s'{k:["Lu"],r:"b3aa"}'
+      assert literal([{0x41, 0x41, "Lu"}]) == ~s'"Lu b3aa"'
     end
 
     test "a run of many characters" do
-      assert literal([{0x41, 0x5A, "Lu"}]) == ~s'{k:["Lu"],r:"b3za"}'
+      assert literal([{0x41, 0x5A, "Lu"}]) == ~s'"Lu b3za"'
+    end
+
+    test "a run with an empty text" do
+      assert literal([{0x41, 0x41, ""}]) == ~s'" b3aa"'
     end
 
     test "a run that starts at 0" do
-      assert literal([{0, 0x1F, "Cc"}]) == ~s'{k:["Cc"],r:"aFa"}'
+      assert literal([{0, 0x1F, "Cc"}]) == ~s'"Cc aFa"'
     end
 
     test "counts each gap from the last character of the previous run" do
       runs = [{10, 19, "a"}, {20, 20, "b"}, {60, 61, "c"}]
 
-      assert literal(runs) == ~s'{k:["a","b","c"],r:"kbOjababc"}'
+      assert literal(runs) == ~s'"a;b;c kbOjababc"'
     end
 
     test "gaps and lengths above 51" do
       runs = [{100, 199, "a"}, {300, 871, "b"}]
 
-      assert literal(runs) == ~s'{k:["a","b"],r:"e8e9e7Z9ab"}'
+      assert literal(runs) == ~s'"a;b e8e9e7Z9ab"'
     end
 
     test "keeps equal texts once, in the order they first appear" do
       runs = [{10, 19, "b"}, {20, 20, "a"}, {60, 61, "b"}, {0x10FFFE, 0x10FFFF, "c"}]
 
-      assert literal(runs) == ~s'{k:["b","a","c"],r:"kbOf36277jabbabac"}'
+      assert literal(runs) == ~s'"b;a;c kbOf36277jabbabac"'
     end
 
     test "text indexes above 51" do
       runs = Enum.map(0..52, &{&1, &1, "t#{&1}"})
 
-      assert literal(runs) =~ ~r/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZa0"}$/
+      assert literal(runs) =~ ~r/abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZa0"$/
     end
 
     test "merges runs next to each other with equal texts" do
       runs = [{1, 2, "a"}, {3, 3, "a"}, {4, 6, "a"}, {7, 7, "b"}]
 
-      assert literal(runs) == ~s'{k:["a","b"],r:"bbfaab"}'
+      assert literal(runs) == ~s'"a;b bbfaab"'
     end
 
     test "doesn't merge runs with equal texts and a gap between them" do
-      assert literal([{1, 2, "a"}, {4, 5, "a"}]) == ~s'{k:["a"],r:"bcbbaa"}'
+      assert literal([{1, 2, "a"}, {4, 5, "a"}]) == ~s'"a bcbbaa"'
     end
 
     test "merges characters mapped by the same distance" do
       runs = Enum.map(0x41..0x5A, &{&1, &1, relative([&1 + 32], &1)})
 
-      assert literal(runs) == ~s'{k:["@32"],r:"b3za"}'
+      assert literal(runs) == ~s'"32 b3za"'
+    end
+
+    test "raises when a text has a semicolon" do
+      assert_error ArgumentError, ~s(a run's text can't have a semicolon or a space: "a;b"), fn ->
+        literal([{1, 2, "a"}, {4, 5, "a;b"}])
+      end
+    end
+
+    test "raises when a text has a space" do
+      assert_error ArgumentError, ~s(a run's text can't have a semicolon or a space: "a b"), fn ->
+        literal([{1, 2, "a b"}])
+      end
     end
   end
 
@@ -82,7 +98,7 @@ defmodule Hologram.Compiler.UnicodeRunsTest do
     end
 
     test "code points after, before and equal to the given one" do
-      assert relative([0x61, 0x40, 0x41], 0x41) == "@32,@-1,@0"
+      assert relative([0x61, 0x40, 0x41], 0x41) == "32,-1,0"
     end
   end
 end

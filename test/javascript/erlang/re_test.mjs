@@ -13,6 +13,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramRuntimeError from "../../../assets/js/errors/runtime_error.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -1115,6 +1116,118 @@ describe("Erlang_Re", () => {
           ]),
         },
       ]);
+    });
+  });
+
+  // The engine's script sets it, so a page whose script isn't in has none.
+  describe("with no regex engine loaded", () => {
+    const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+
+    // A pattern from the server, compiled on first use
+    const uncompiledPattern = Type.tuple([
+      Type.atom("re_pattern"),
+      Type.integer(0),
+      Type.integer(0),
+      Type.integer(0),
+      ref,
+    ]);
+
+    let originalEngine;
+
+    const assertMissingEngine = (fun) =>
+      assert.throws(
+        fun,
+        HologramRuntimeError,
+        "The regex engine is not loaded",
+      );
+
+    beforeEach(() => {
+      originalEngine = ERTS.regex;
+      ERTS.regex = null;
+
+      ERTS.regexPatternRegistry.clear();
+
+      ERTS.regexPatternRegistry.put(ref, () => {
+        const result = Erlang_Re["compile/2"](Type.bitstring("a"), Type.list());
+
+        return ERTS.regexPatternRegistry.lookupByTerm(Type.tupleGet(result, 1));
+      });
+    });
+
+    afterEach(() => {
+      ERTS.regex = originalEngine;
+      ERTS.regexPatternRegistry.clear();
+    });
+
+    it("compile/1 raises the missing engine's error", () => {
+      assertMissingEngine(() => Erlang_Re["compile/1"](Type.bitstring("a")));
+    });
+
+    it("compile/2 raises the missing engine's error", () => {
+      assertMissingEngine(() =>
+        Erlang_Re["compile/2"](Type.bitstring("a"), Type.list()),
+      );
+    });
+
+    it("import/1 raises the missing engine's error, not an ArgumentError", () => {
+      const header = Bitstring.fromBytes([
+        ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
+        207,
+        31,
+        115,
+        169,
+        1,
+        0,
+      ]);
+
+      const exported = Type.tuple([
+        Type.atom("re_exported_pattern"),
+        header,
+        Type.bitstring("a"),
+        Type.list([Type.atom("export")]),
+        Type.bitstring("S2RP"),
+      ]);
+
+      assertMissingEngine(() => Erlang_Re["import/1"](exported));
+    });
+
+    it("inspect/2 raises the missing engine's error on a pattern not compiled yet", () => {
+      assertMissingEngine(() =>
+        Erlang_Re["inspect/2"](uncompiledPattern, Type.atom("namelist")),
+      );
+    });
+
+    it("run/2 raises the missing engine's error on a pattern not compiled yet", () => {
+      assertMissingEngine(() =>
+        Erlang_Re["run/2"](Type.bitstring("a"), uncompiledPattern),
+      );
+    });
+
+    it("run/3 raises the missing engine's error on a pattern not compiled yet", () => {
+      assertMissingEngine(() =>
+        Erlang_Re["run/3"](Type.bitstring("a"), uncompiledPattern, Type.list()),
+      );
+    });
+
+    it("run/3 raises the missing engine's error on a pattern given as text", () => {
+      assertMissingEngine(() =>
+        Erlang_Re["run/3"](
+          Type.bitstring("a"),
+          Type.bitstring("a"),
+          Type.list(),
+        ),
+      );
+    });
+
+    it("run/3 matches a pattern that failed to compile once the engine is loaded", () => {
+      const run = () =>
+        Erlang_Re["run/3"](Type.bitstring("a"), uncompiledPattern, Type.list());
+
+      assertMissingEngine(run);
+
+      ERTS.regex = originalEngine;
+
+      assertMatchResult(run(), [[0, 1]]);
     });
   });
 

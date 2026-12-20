@@ -8,12 +8,9 @@ import UnicodeRuns from "../../../../assets/js/erts/unicode/runs.mjs";
 // one changes, change it there too.
 
 // Runs: 10..19 b, 20 a, 60..61 b, 0x10FFFE..0x10FFFF c.
-const runs = UnicodeRuns.decode({
-  k: ["b", "a", "c"],
-  r: "kbOf36277jabbabac",
-});
+const runs = UnicodeRuns.decode("b;a;c kbOf36277jabbabac");
 
-const emptyRuns = UnicodeRuns.decode({k: [], r: ""});
+const emptyRuns = UnicodeRuns.decode(" ");
 
 function collect(runs) {
   const result = [];
@@ -24,21 +21,10 @@ function collect(runs) {
 
 describe("UnicodeRuns", () => {
   describe("codePoints()", () => {
-    it("absolute integers", () => {
-      assert.deepStrictEqual(UnicodeRuns.codePoints("65,768", 100), [65, 768]);
-    });
-
-    it("integers relative to the code point", () => {
+    it("integers after, before and equal to the code point", () => {
       assert.deepStrictEqual(
-        UnicodeRuns.codePoints("@32,@-1,@0", 65),
+        UnicodeRuns.codePoints("32,-1,0", 65),
         [97, 64, 65],
-      );
-    });
-
-    it("absolute and relative integers", () => {
-      assert.deepStrictEqual(
-        UnicodeRuns.codePoints("@-100,768", 200),
-        [100, 768],
       );
     });
 
@@ -53,25 +39,31 @@ describe("UnicodeRuns", () => {
     });
 
     it("run of one character", () => {
-      const runs = UnicodeRuns.decode({k: ["Lu"], r: "b3aa"});
+      const runs = UnicodeRuns.decode("Lu b3aa");
 
       assert.deepStrictEqual(collect(runs), [[0x41, 0x41, "Lu"]]);
     });
 
     it("run of many characters", () => {
-      const runs = UnicodeRuns.decode({k: ["Lu"], r: "b3za"});
+      const runs = UnicodeRuns.decode("Lu b3za");
 
       assert.deepStrictEqual(collect(runs), [[0x41, 0x5a, "Lu"]]);
     });
 
+    it("run with an empty text", () => {
+      const runs = UnicodeRuns.decode(" b3aa");
+
+      assert.deepStrictEqual(collect(runs), [[0x41, 0x41, ""]]);
+    });
+
     it("run that starts at 0", () => {
-      const runs = UnicodeRuns.decode({k: ["Cc"], r: "aFa"});
+      const runs = UnicodeRuns.decode("Cc aFa");
 
       assert.deepStrictEqual(collect(runs), [[0, 0x1f, "Cc"]]);
     });
 
     it("gap counted from the last character of the previous run", () => {
-      const runs = UnicodeRuns.decode({k: ["a", "b", "c"], r: "kbOjababc"});
+      const runs = UnicodeRuns.decode("a;b;c kbOjababc");
 
       assert.deepStrictEqual(collect(runs), [
         [10, 19, "a"],
@@ -81,7 +73,7 @@ describe("UnicodeRuns", () => {
     });
 
     it("gaps and lengths above 51", () => {
-      const runs = UnicodeRuns.decode({k: ["a", "b"], r: "e8e9e7Z9ab"});
+      const runs = UnicodeRuns.decode("a;b e8e9e7Z9ab");
 
       assert.deepStrictEqual(collect(runs), [
         [100, 199, "a"],
@@ -90,7 +82,7 @@ describe("UnicodeRuns", () => {
     });
 
     it("runs that share a text", () => {
-      const runs = UnicodeRuns.decode({k: ["a"], r: "bcbbaa"});
+      const runs = UnicodeRuns.decode("a bcbbaa");
 
       assert.deepStrictEqual(collect(runs), [
         [1, 2, "a"],
@@ -100,12 +92,32 @@ describe("UnicodeRuns", () => {
 
     it("text index above 51", () => {
       const texts = Array.from({length: 53}, (_item, index) => `t${index}`);
-      const runs = UnicodeRuns.decode({k: texts, r: "bbaaZa0"});
+      const runs = UnicodeRuns.decode(`${texts.join(";")} bbaaZa0`);
 
       assert.deepStrictEqual(collect(runs), [
         [1, 1, "t51"],
         [2, 2, "t52"],
       ]);
+    });
+
+    it("gives the values made from the texts, each made once", () => {
+      const texts = [];
+
+      const runs = UnicodeRuns.decode("b;a;c kbOf36277jabbabac", (text) => {
+        texts.push(text);
+        return [text];
+      });
+
+      const value = UnicodeRuns.find(runs, 10);
+
+      assert.deepStrictEqual(texts, ["b", "a", "c"]);
+      assert.deepStrictEqual(value, ["b"]);
+      assert.strictEqual(UnicodeRuns.find(runs, 60), value);
+
+      assert.deepStrictEqual(
+        collect(runs).map(([_first, _last, [text]]) => text),
+        ["b", "a", "b", "c"],
+      );
     });
   });
 
@@ -157,7 +169,7 @@ describe("UnicodeRuns", () => {
     });
 
     it("after the last run", () => {
-      const runs = UnicodeRuns.decode({k: ["a"], r: "baa"});
+      const runs = UnicodeRuns.decode("a baa");
 
       assert.isUndefined(UnicodeRuns.find(runs, 2));
     });
