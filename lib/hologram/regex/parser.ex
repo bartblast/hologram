@@ -52,6 +52,9 @@ defmodule Hologram.Regex.Parser do
     "sr" => {:script_run, false}
   }
 
+  # Terminators of the delimited names that follow \k, matching each opening delimiter.
+  @k_reference_terminators %{?< => ?>, ?' => ?', ?{ => ?}}
+
   # Simple single-character escapes valid in all contexts.
   @char_escape_code_points %{?a => 7, ?e => 27, ?f => 12, ?n => 10, ?r => 13, ?t => 9}
 
@@ -95,6 +98,18 @@ defmodule Hologram.Regex.Parser do
     "UTF",
     "UTF8"
   ]
+
+  # Backtracking control verb words and the verb kinds they map to.
+  @verb_kinds %{
+    "ACCEPT" => "accept",
+    "COMMIT" => "commit",
+    "F" => "fail",
+    "FAIL" => "fail",
+    "MARK" => "mark",
+    "PRUNE" => "prune",
+    "SKIP" => "skip",
+    "THEN" => "then"
+  }
 
   @doc """
   Parses the given pattern with the given `:re.compile/2` options.
@@ -300,6 +315,50 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
+  # Parses the condition of a conditional group, with the chars past the condition's (.
+  # An assertion condition is parsed without the option restore of parse_group/2, like the
+  # client's parser.
+  defp parse_condition([?? | rest], state) do
+    case parse_group_extension(rest, state) do
+      {{:lookaround, _direction, _negated?, _atomic?, _content} = assertion, rest, state} ->
+        {{:assertion_condition, assertion}, rest, state}
+
+      _other ->
+        unsupported()
+    end
+  end
+
+  defp parse_condition([delimiter | rest], state) when delimiter in [?<, ?'] do
+    terminator = if delimiter == ?<, do: ?>, else: ?'
+    {name, rest} = parse_subpattern_name(rest, state, terminator)
+
+    {{:group_condition, nil, name}, require_group_close(rest), state}
+  end
+
+  defp parse_condition(chars, state) do
+    case try_parse_subroutine_number(chars, state) do
+      nil ->
+        {word, rest} = Enum.split_while(chars, &word_char?/1)
+        parse_word_condition(word, rest, state)
+
+      {number, rest} ->
+        {{:group_condition, number, nil}, require_group_close(rest), state}
+    end
+  end
+
+  # Parses a (?(condition)yes|no) conditional group, with the chars past the condition's (.
+  defp parse_conditional(chars, state) do
+    {condition, after_condition, condition_state} = parse_condition(chars, state)
+    {content, rest, state} = parse_delimited_content(after_condition, condition_state)
+
+    case content do
+      {:alternation, [yes, no]} -> {{:conditional, condition, yes, no}, rest, state}
+      # More than two branches, which the server rejects
+      {:alternation, _branches} -> unsupported()
+      yes -> {{:conditional, condition, yes, nil}, rest, state}
+    end
+  end
+
   # Parses an escape that stands for one char inside a class, with the chars past the backslash.
   # A port of the client's #tryParseCharEscapeCodePoint(true), whose null result is a gap here.
   # The escapes shared with the outside of a class come first in the client's method, and none of
@@ -482,8 +541,9 @@ defmodule Hologram.Regex.Parser do
     parse_digit_escape(chars, state)
   end
 
-  # \g and \k references aren't handled yet.
-  defp parse_escape([char | _rest], _state) when char in [?g, ?k], do: unsupported()
+  defp parse_escape([?g | rest], state), do: parse_g_reference(rest, state)
+
+  defp parse_escape([?k | rest], state), do: parse_k_reference(rest, state)
 
   defp parse_escape([?K | rest], state), do: {{:match_start_reset}, rest, state}
 
@@ -530,6 +590,54 @@ defmodule Hologram.Regex.Parser do
     {node, rest, restored_state}
   end
 
+  # Parses a \g reference (\gn, \g{n}, \g{-n}, \g{+n}, \g{name}, or a \g<...> or \g'...'
+  # subroutine call), with the chars past the g.
+  defp parse_g_reference([char | _rest] = chars, state) when char in ?0..?9 do
+    {digits, rest} = Enum.split_while(chars, &digit?/1)
+    {{:backreference, List.to_integer(digits), nil}, rest, state}
+  end
+
+  defp parse_g_reference([?{, sign | rest], state) when sign in [?-, ?+] do
+    case Enum.split_while(rest, &digit?/1) do
+      {[_digit | _digits] = digits, [?} | rest]} ->
+        number = relative_group_number(sign, List.to_integer(digits), state)
+        {{:backreference, number, nil}, rest, state}
+
+      _invalid ->
+        unsupported()
+    end
+  end
+
+  defp parse_g_reference([?{ | [char | _rest] = chars], state) when char in ?0..?9 do
+    case Enum.split_while(chars, &digit?/1) do
+      {digits, [?} | rest]} -> {{:backreference, List.to_integer(digits), nil}, rest, state}
+      _invalid -> unsupported()
+    end
+  end
+
+  defp parse_g_reference([?{ | rest], state) do
+    {name, rest} = parse_subpattern_name(rest, state, ?})
+    {{:backreference, nil, name}, rest, state}
+  end
+
+  defp parse_g_reference([delimiter | rest], state) when delimiter in [?<, ?'] do
+    terminator = if delimiter == ?<, do: ?>, else: ?'
+
+    case try_parse_subroutine_number(rest, state) do
+      nil ->
+        {name, rest} = parse_subpattern_name(rest, state, terminator)
+        {{:subroutine, nil, name}, rest, state}
+
+      {number, [^terminator | rest]} ->
+        {{:subroutine, number, nil}, rest, state}
+
+      {_number, _rest} ->
+        unsupported()
+    end
+  end
+
+  defp parse_g_reference(_chars, _state), do: unsupported()
+
   # Parses a group form starting with (?, with the chars past the ?.
   defp parse_group_extension([?: | rest], state) do
     {content, rest, state} = parse_delimited_content(rest, state)
@@ -561,13 +669,41 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension([?P, ?< | rest], state), do: parse_named_group(rest, state, ?>)
 
+  defp parse_group_extension([?P, ?= | rest], state) do
+    {name, rest} = parse_subpattern_name(rest, state, ?))
+    {{:backreference, nil, name}, rest, state}
+  end
+
+  defp parse_group_extension([?P, ?> | rest], state) do
+    {name, rest} = parse_subpattern_name(rest, state, ?))
+    {{:subroutine, nil, name}, rest, state}
+  end
+
+  defp parse_group_extension([?R, ?) | rest], state), do: {{:subroutine, 0, nil}, rest, state}
+
+  # A numbered subroutine call comes before the option settings, since (?-1) is one and (?-i) isn't
+  defp parse_group_extension([char | _rest] = chars, state) when char in ?0..?9 do
+    parse_numbered_subroutine(chars, state)
+  end
+
+  defp parse_group_extension([sign, digit | _rest] = chars, state)
+       when sign in [?+, ?-] and digit in ?0..?9 do
+    parse_numbered_subroutine(chars, state)
+  end
+
+  defp parse_group_extension([?& | rest], state) do
+    {name, rest} = parse_subpattern_name(rest, state, ?))
+    {{:subroutine, nil, name}, rest, state}
+  end
+
+  defp parse_group_extension([?( | rest], state), do: parse_conditional(rest, state)
+
   defp parse_group_extension([char | _rest] = chars, state) when char in ~c"iJmnsUxa^-" do
     parse_option_setting(chars, state)
   end
 
   defp parse_group_extension([?| | rest], state), do: parse_branch_reset(rest, state)
 
-  # Every other (? form isn't handled yet.
   defp parse_group_extension(_chars, _state), do: unsupported()
 
   defp parse_hex_escape([?{ | rest]), do: parse_braced_digits(rest, &hex_digit?/1, 16)
@@ -579,6 +715,15 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
+  # Parses a \k<name>, \k'name' or \k{name} reference, with the chars past the k.
+  defp parse_k_reference([delimiter | rest], state)
+       when is_map_key(@k_reference_terminators, delimiter) do
+    {name, rest} = parse_subpattern_name(rest, state, @k_reference_terminators[delimiter])
+    {{:backreference, nil, name}, rest, state}
+  end
+
+  defp parse_k_reference(_chars, _state), do: unsupported()
+
   defp parse_lookaround(chars, state, direction, negated?, atomic?) do
     {content, rest, state} = parse_delimited_content(chars, state)
     {{:lookaround, direction, negated?, atomic?, content}, rest, state}
@@ -588,6 +733,11 @@ defmodule Hologram.Regex.Parser do
   defp parse_named_group(chars, state, terminator) do
     {name, rest} = parse_subpattern_name(chars, state, terminator)
     parse_capturing_group(rest, state, name)
+  end
+
+  defp parse_numbered_subroutine(chars, state) do
+    {number, rest} = try_parse_subroutine_number(chars, state)
+    {{:subroutine, number, nil}, require_group_close(rest), state}
   end
 
   defp parse_not_newline_escape([?{, ?U, ?+ | rest], state) do
@@ -687,21 +837,83 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_unicode_property([], _state, _negated?), do: unsupported()
 
-  # Parses a (*VERB) backtracking control verb or a (*name:...) alpha assertion, with the chars
-  # past the *.
+  # Parses a (*VERB) or (*VERB:name) backtracking control verb or a (*name:...) alpha assertion,
+  # with the chars past the *. (*:name) is a mark.
   defp parse_verb(chars, state) do
     {word_chars, rest} = Enum.split_while(chars, &word_char?/1)
     word = List.to_string(word_chars)
 
     case rest do
+      [?: | _rest] when word == "" ->
+        parse_verb_name(rest, state, "mark")
+
+      _rest when is_map_key(@verb_kinds, word) ->
+        parse_verb_name(rest, state, @verb_kinds[word])
+
       [?: | rest] when is_map_key(@alpha_assertions, word) ->
         parse_alpha_assertion(word, rest, state)
 
-      # Backtracking control verbs aren't handled yet.
       _other ->
         unsupported()
     end
   end
+
+  # Parses the optional :name of a verb, which takes every char up to the ), and the ).
+  defp parse_verb_name([?: | chars], state, kind) do
+    {name_chars, rest} = Enum.split_while(chars, &(&1 != ?)))
+    name = if name_chars == [], do: nil, else: List.to_string(name_chars)
+
+    {{:verb, kind, name}, require_group_close(rest), state}
+  end
+
+  defp parse_verb_name(chars, state, kind) do
+    {{:verb, kind, nil}, require_group_close(chars), state}
+  end
+
+  # Parses a (?(VERSION>=n.m) or (?(VERSION=n.m) condition, with the chars at the > or =.
+  defp parse_version_condition([?>, ?= | rest], state) do
+    finish_version_condition(rest, state, true)
+  end
+
+  defp parse_version_condition([?= | rest], state),
+    do: finish_version_condition(rest, state, false)
+
+  defp parse_version_condition(_chars, _state), do: unsupported()
+
+  # Parses a bare-word condition: DEFINE, an R recursion form, a VERSION check or a group name,
+  # with the word's chars and the chars past it. Words are ASCII, like in the client's parser.
+  defp parse_word_condition(~c"DEFINE", [?) | rest], state) do
+    {{:define_condition}, rest, state}
+  end
+
+  defp parse_word_condition(~c"R", [?) | rest], state) do
+    {{:recursion_condition, nil, nil}, rest, state}
+  end
+
+  defp parse_word_condition(~c"R", [?& | rest], state) do
+    {name, rest} = parse_subpattern_name(rest, state, ?))
+    {{:recursion_condition, nil, name}, rest, state}
+  end
+
+  defp parse_word_condition(~c"VERSION", [char | _rest] = chars, state) when char in [?>, ?=] do
+    parse_version_condition(chars, state)
+  end
+
+  defp parse_word_condition([], _chars, _state), do: unsupported()
+
+  defp parse_word_condition([?R | digits] = word, [?) | rest], state) when digits != [] do
+    if Enum.all?(digits, &digit?/1) do
+      {{:recursion_condition, List.to_integer(digits), nil}, rest, state}
+    else
+      {{:group_condition, nil, List.to_string(word)}, rest, state}
+    end
+  end
+
+  defp parse_word_condition(word, [?) | rest], state) do
+    {{:group_condition, nil, List.to_string(word)}, rest, state}
+  end
+
+  defp parse_word_condition(_word, _chars, _state), do: unsupported()
 
   # Applies the parse-affecting inline option letters to the state. The i, m, s and U options only
   # affect matching and are handled by the engines from the tree.
@@ -766,8 +978,6 @@ defmodule Hologram.Regex.Parser do
 
   defp require_group_close(_chars), do: unsupported()
 
-  # Scans the (*VERB) option settings at the start of a pattern, stopping at the first construct
-  # that isn't a valid start option.
   # Scans the option letters, an a alone or with one of D, P, S, T and W after it included.
   defp scan_option_letters([?a, char | rest], letters) when char in ~c"DPSTW" do
     scan_option_letters(rest, [char, ?a | letters])
@@ -786,6 +996,8 @@ defmodule Hologram.Regex.Parser do
     {letters_string, chars}
   end
 
+  # Scans the (*VERB) option settings at the start of a pattern, stopping at the first construct
+  # that isn't a valid start option.
   defp scan_start_options([?(, ?* | rest] = chars, start_options) do
     {word, rest} = Enum.split_while(rest, &word_char?/1)
     name = List.to_string(word)
@@ -810,6 +1022,13 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp scan_start_option_value(chars), do: {:ok, nil, chars}
+
+  defp scan_version_number(chars) do
+    case Enum.split_while(chars, &digit?/1) do
+      {[], _rest} -> unsupported()
+      {digits, rest} -> {List.to_integer(digits), rest}
+    end
+  end
 
   # Consumes \Q and \E markers inside a class, toggling the quoting state. \Q inside an active
   # quote is not a marker, because the backslash is literal there.
@@ -895,6 +1114,22 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
+  # Scans a group number, absolute or relative to the groups opened so far, with the chars at its
+  # sign or first digit. Returns nil when the chars don't start one. A port of the client's
+  # #parseSubroutineNumber together with the digit check its callers run first.
+  defp try_parse_subroutine_number([sign, digit | rest], state)
+       when sign in [?+, ?-] and digit in ?0..?9 do
+    {digits, rest} = Enum.split_while([digit | rest], &digit?/1)
+    {relative_group_number(sign, List.to_integer(digits), state), rest}
+  end
+
+  defp try_parse_subroutine_number([digit | _rest] = chars, _state) when digit in ?0..?9 do
+    {digits, rest} = Enum.split_while(chars, &digit?/1)
+    {List.to_integer(digits), rest}
+  end
+
+  defp try_parse_subroutine_number(_chars, _state), do: nil
+
   defp try_parse_quantifier(chars, state) do
     case quantifier_bounds(chars) do
       nil ->
@@ -935,6 +1170,18 @@ defmodule Hologram.Regex.Parser do
 
   defp finish_option_setting(_chars, _state, _reset?, _set, _unset), do: unsupported()
 
+  defp finish_version_condition(chars, state, gte?) do
+    {major, after_major} = scan_version_number(chars)
+
+    {minor, rest} =
+      case after_major do
+        [?. | after_dot] -> scan_version_number(after_dot)
+        _no_minor -> {0, after_major}
+      end
+
+    {{:version_condition, gte?, major, minor}, require_group_close(rest), state}
+  end
+
   defp build_shorthand(letter) do
     {:shorthand, String.downcase(<<letter>>), letter in ?A..?Z}
   end
@@ -955,6 +1202,11 @@ defmodule Hologram.Regex.Parser do
   defp hex_digit?(char), do: digit?(char) or char in ?a..?f or char in ?A..?F
 
   defp octal_digit?(char), do: char in ?0..?7
+
+  # Resolves a relative group number against the groups opened so far.
+  defp relative_group_number(?-, offset, state), do: state.group_count + 1 - offset
+
+  defp relative_group_number(?+, offset, state), do: state.group_count + offset
 
   defp skip_spaces_and_tabs([char | rest]) when char in [?\s, ?\t], do: skip_spaces_and_tabs(rest)
 
