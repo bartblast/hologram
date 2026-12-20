@@ -13,9 +13,7 @@ defmodule App1.MixProject do
       {:app_2, in_umbrella: true},
       {:app_3, in_umbrella: true},
       {:bandit, "~> 1.5"},
-      {:hologram,
-       git: "https://github.com/bartblast/hologram.git",
-       ref: "2ce158f549901754cdbae7ed521217f554805290"},
+      {:hologram, path: System.get_env("HOLOGRAM_PATH", "../../../..")},
       {:jason, "~> 1.0"},
       {:phoenix, "~> 1.7"},
       {:wallaby, "~> 0.30", only: :test}

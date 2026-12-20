@@ -3,9 +3,7 @@ defmodule App3.MixProject do
 
   defp deps do
     [
-      {:hologram,
-       git: "https://github.com/bartblast/hologram.git",
-       ref: "2ce158f549901754cdbae7ed521217f554805290"}
+      {:hologram, path: System.get_env("HOLOGRAM_PATH", "../../../..")}
     ]
   end
 
