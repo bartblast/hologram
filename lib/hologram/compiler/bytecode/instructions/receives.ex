@@ -10,8 +10,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # out of the mailbox. remove_message and timeout both leave the cursor at the first message, so
   # the next receive starts there. Only match and guard code runs between loop_rec and
   # remove_message, so nothing is awaited there in waiting mode.
+  #
+  # In pausable mode wait ends the block, and the process waits until it gets a message. The cursor
+  # stays where it is, so the function goes on at loop_rec with the new message. The x registers
+  # aren't kept, as on the BEAM.
+  #
+  # wait_timeout doesn't do that yet (#2306): in every mode it raises when it would have to wait.
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
 
   @doc """
@@ -79,6 +86,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   end
 
   def encode(:timeout, context), do: {"Interpreter.receiveReset();", context}
+
+  def encode({:wait, {:f, label}}, %Context{mode: :pausable} = context),
+    do: Blocks.wait(context, label)
 
   # It always throws, so the jump back to the loop isn't written.
   def encode({:wait, {:f, _label}}, context),

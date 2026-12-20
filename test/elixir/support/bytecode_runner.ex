@@ -8,13 +8,17 @@ defmodule Hologram.Test.BytecodeRunner do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Commons.PLT
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.PauseTargets
+  alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.NativeRecord
   alias Hologram.Test.Differential
   alias Hologram.Test.MadeFun
@@ -134,13 +138,22 @@ defmodule Hologram.Test.BytecodeRunner do
       async set or to a copy is awaited, so it gives the value the function waits for. Any other
       function returning a promise crashes its call
     * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
-      and the other modules (default: `true`). The runtime's client stacktraces are off either way,
-      unless `:setup_js` turns them on
+      and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
+    * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
+      sets them (default: `false`)
     * `:js_args` - whether a `{:js, expression}` arg is JS, or a plain tuple like any other term
       (default: `true`)
+    * `:pausable` - the functions to compile as pausable: a list of `{module, function, arity}`,
+      or `:all` for every compiled function of the run's modules, the one of made-up funs
+      included, except the ones that can't be: functions of the async set, skipped functions,
+      table lookups and the function JS makes made-up funs with, or `:listed` for the ones of
+      `:all` that can pause (see `Hologram.Compiler.PausableFunctions`), worked out from the run's
+      modules alone, so hand ports of a build count as compiled (default: none). A call to a
+      pausable function runs as a process, which starts at the function's entry. A call whose
+      process is left waiting crashes
     * `:missing` - more `{module, function, arity}` functions the client lacks, stubbed like the
       ones the module refers to, for calls that reach them dynamically (default: none)
     * `:timeout` - the milliseconds the node run may take (default: 30 000)
@@ -161,10 +174,17 @@ defmodule Hologram.Test.BytecodeRunner do
   @spec run_js_with_stacktrace(binary | BeamFile.t(), [call], Path.t(), keyword) ::
           [js_result_with_stacktrace]
   def run_js_with_stacktrace(binary_or_beam_file, calls, tmp_dir, opts \\ []) do
+    [results] = run_passes(binary_or_beam_file, calls, tmp_dir, opts, [opts[:pausable]])
+    results
+  end
+
+  # Runs the calls once for each given value of the :pausable option, in one node process, with the
+  # modules compiled again in between, and returns the results of each run. A run after the first
+  # finds what :setup_js and the earlier calls left behind.
+  defp run_passes(binary_or_beam_file, calls, tmp_dir, opts, pausables) do
     # Checked before node starts, since a bad timeout would leave node running.
     timeout = timeout!(opts)
 
-    families = Keyword.get(opts, :families, @families)
     beam_file = without_module_info(beam_file(binary_or_beam_file))
 
     other_beam_files =
@@ -173,26 +193,11 @@ defmodule Hologram.Test.BytecodeRunner do
       |> Enum.map(&without_module_info(beam_file(&1)))
 
     beam_files = [beam_file | other_beam_files]
-
-    main_js =
-      Bytecode.compile(
-        beam_file,
-        families,
-        Keyword.take(opts, [:functions, :skip, :async_mfas, :copy_mfas, :stacktraces?])
-      )
-
-    other_opts = Keyword.take(opts, [:stacktraces?])
-    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families, other_opts))
-    module_js = Enum.join([main_js | other_js], "\n")
+    made_fun? = Enum.any?(calls, fn {_name, args} -> holds_made_fun?(args) end)
 
     imports =
       Enum.flat_map(beam_files, &(&1.imports ++ absent_local_calls(&1))) ++
         Keyword.get(opts, :missing, [])
-
-    made_fun_js =
-      if Enum.any?(calls, fn {_name, args} -> holds_made_fun?(args) end),
-        do: made_fun_module_js(),
-        else: ""
 
     script_path = Path.join(tmp_dir, "run.mjs")
 
@@ -200,7 +205,8 @@ defmodule Hologram.Test.BytecodeRunner do
       script_path,
       script_js(
         beam_file.module,
-        made_fun_js <> module_js,
+        Enum.map(pausables, &modules_js(beam_file, other_beam_files, made_fun?, opts, &1)),
+        Keyword.get(opts, :stacktraces, false),
         Keyword.get(opts, :setup_js, ""),
         Enum.split_with(imports, &beam_has_function?/1),
         calls,
@@ -221,11 +227,87 @@ defmodule Hologram.Test.BytecodeRunner do
           String.starts_with?(line, @result_marker),
           do: decode_js_result(String.replace_prefix(line, @result_marker, ""))
 
-    if length(results) != length(calls) do
-      raise "expected #{length(calls)} results from node, got #{length(results)}:\n#{output}"
+    call_count = length(calls)
+    result_count = call_count * length(pausables)
+
+    if length(results) != result_count do
+      raise "expected #{result_count} results from node, got #{length(results)}:\n#{output}"
     end
 
-    results
+    for {_pausable, index} <- Enum.with_index(pausables),
+        do: Enum.slice(results, index * call_count, call_count)
+  end
+
+  # The JS of every module of a run, all compiled with one pausable set, since a module enters or
+  # calls another one's function by it.
+  defp modules_js(beam_file, other_beam_files, made_fun?, opts, pausable) do
+    families = Keyword.get(opts, :families, @families)
+    made_fun_beam_files = if made_fun?, do: [made_fun_beam_file()], else: []
+    beam_files = [beam_file | Enum.concat(made_fun_beam_files, other_beam_files)]
+    pausable_mfas = pausable_mfas(pausable, beam_files, opts)
+
+    other_opts = [{:pausable_mfas, pausable_mfas} | Keyword.take(opts, [:stacktraces?])]
+    main_opts = other_opts ++ Keyword.take(opts, [:functions, :skip, :async_mfas, :copy_mfas])
+
+    # The module of made-up funs is compiled with the real families whatever :families says, since
+    # it isn't under test. Its imports get no stubs, so they don't change what the tested module
+    # sees.
+    made_fun_js =
+      Enum.map(
+        made_fun_beam_files,
+        &Bytecode.compile(&1, @families, other_opts)
+      )
+
+    main_js = Bytecode.compile(beam_file, families, main_opts)
+    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families, other_opts))
+
+    made_fun_js
+    |> Enum.concat([main_js | other_js])
+    |> Enum.join("\n")
+  end
+
+  defp pausable_mfas(nil, _beam_files, _opts), do: MapSet.new()
+
+  defp pausable_mfas(mfas, _beam_files, _opts) when is_list(mfas), do: MapSet.new(mfas)
+
+  # A skipped function isn't compiled in a build, so its targets are left out.
+  defp pausable_mfas(:listed, [main_beam_file | other_beam_files] = beam_files, opts) do
+    async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
+    skipped = MapSet.to_list(opts[:skip] || MapSet.new())
+
+    main_targets =
+      main_beam_file
+      |> PauseTargets.list()
+      |> Map.drop(skipped)
+
+    other_infos =
+      Enum.map(other_beam_files, &{&1.module, %{pause_targets: PauseTargets.list(&1)}})
+
+    infos = [{main_beam_file.module, %{pause_targets: main_targets}} | other_infos]
+    plt = PLT.start(items: infos)
+    listed = PausableFunctions.list(plt, async_mfas)
+    PLT.stop(plt)
+
+    MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
+  end
+
+  # JS calls MadeFun.build/2 to make the args, and it can't call a pausable function. A skipped
+  # function is a JS port, which isn't pausable either.
+  defp pausable_mfas(:all, [%BeamFile{module: main_module} | _rest] = beam_files, opts) do
+    async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
+    skipped = Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end)
+
+    for %BeamFile{module: module} = beam_file <- beam_files,
+        tables = UnicodeTables.literals(beam_file),
+        %{name: name, arity: arity} <- beam_file.functions,
+        mfa = {module, name, arity},
+        mfa != {MadeFun, :build, 2},
+        mfa not in skipped,
+        not :erlang.is_builtin(module, name, arity),
+        not is_map_key(tables, {name, arity}),
+        not MapSet.member?(async_mfas, mfa),
+        into: MapSet.new(),
+        do: mfa
   end
 
   @doc """
@@ -252,6 +334,32 @@ defmodule Hologram.Test.BytecodeRunner do
     |> IR.for_module(beam_source)
     |> transform.()
     |> Encoder.encode_ir(%Context{module: module})
+  end
+
+  @doc """
+  Returns the `:setup_js` that defines `bytecode_runner_js:frames/0`, which returns a
+  `{function, line}` for each visible call stack frame of the module, newest first. The run needs
+  `stacktraces: true` too.
+  """
+  @spec frames_js(module) :: String.t()
+  def frames_js(module) do
+    """
+    const {default: CallStack} = await import("#{import_url("assets/js/erts/call_stack.mjs")}");
+
+    Interpreter.defineErlangFunction("bytecode_runner_js", "frames", 0, () => {
+      const frames = [];
+      let frame;
+
+      while ((frame = CallStack.pop()) !== undefined) frames.push(frame);
+      frames.toReversed().forEach((frame) => CallStack.push(frame));
+
+      return Type.list(
+        frames
+          .filter((frame) => frame.module === "#{module}" && !frame.hidden)
+          .map((frame) => Type.tuple([Type.atom(frame.function), Type.integer(frame.line)])),
+      );
+    });
+    """
   end
 
   @doc """
@@ -423,8 +531,14 @@ defmodule Hologram.Test.BytecodeRunner do
   each call gives the same result by a strict `Hologram.Test.Differential.compare/3`: equal
   values, or errors with the same kind, reason and error_info map of the top stacktrace frame, and
   a function_clause error raised by the same function. A call that reached a function missing on
-  the client fails too, so a test can't pass without running its calls. Takes the options of
-  `run_js/4`, and passes `:other_modules` and `:timeout` to `run_beam/3` too. Also:
+  the client fails too, so a test can't pass without running its calls.
+
+  The calls run twice on the JS runtime: with plain functions, then with the functions of the
+  `:pausable` option compiled as pausable (default: `:all`). The second run is left out with
+  `pausable: nil`.
+
+  Takes the options of `run_js/4`, and passes `:other_modules` and `:timeout` to `run_beam/3` too.
+  Also:
 
     * `:beam_results` - a map of calls to the values they return, `{:ok, term}`, that stand in
       for the BEAM's, for calls whose results differ between the BEAM's JITs (default: none)
@@ -439,14 +553,26 @@ defmodule Hologram.Test.BytecodeRunner do
       |> run_beam_with_stacktrace(calls, Keyword.take(opts, [:other_modules, :timeout]))
       |> Enum.zip_with(calls, fn beam_result, call -> Map.get(overrides, call, beam_result) end)
 
-    js_results = run_js_with_stacktrace(binary, calls, tmp_dir, opts)
+    pausable = Keyword.get(opts, :pausable, :all)
 
+    pausables = if pausable == nil, do: [nil], else: [nil, pausable]
+
+    binary
+    |> run_passes(calls, tmp_dir, opts, pausables)
+    |> Enum.zip(pausables)
+    |> Enum.each(fn {js_results, pausable} ->
+      label = if pausable == nil, do: "JS", else: "JS as pausable code"
+      assert_same_results(calls, beam_results, js_results, label)
+    end)
+  end
+
+  defp assert_same_results(calls, beam_results, js_results, label) do
     [calls, beam_results, js_results]
     |> Enum.zip()
     |> Enum.each(fn {call, beam_result, js_result} ->
       # Checked before comparing, since compare/3 matches a missing function with a BEAM undef.
       if match?({:missing, _mfa}, js_result) do
-        flunk("#{inspect(call)} didn't run on JS: #{inspect(js_result)}")
+        flunk("#{inspect(call)} didn't run on #{label}: #{inspect(js_result)}")
       end
 
       case Differential.compare(beam_result, js_result, strict: true) do
@@ -454,7 +580,9 @@ defmodule Hologram.Test.BytecodeRunner do
           :ok
 
         {:different, beam, js} ->
-          flunk("#{inspect(call)} gave #{inspect(js)} on JS and #{inspect(beam)} on the BEAM")
+          flunk(
+            "#{inspect(call)} gave #{inspect(js)} on #{label} and #{inspect(beam)} on the BEAM"
+          )
       end
     end)
   end
@@ -595,7 +723,8 @@ defmodule Hologram.Test.BytecodeRunner do
   # loads.
   defp script_js(
          module,
-         module_js,
+         [first_modules_js | later_modules_js],
+         stacktraces?,
          setup_js,
          {stubbed_imports, absent_imports},
          calls,
@@ -613,6 +742,11 @@ defmodule Hologram.Test.BytecodeRunner do
         "  [#{Jason.encode!(Atom.to_string(name))}, [#{args_js}], #{awaited?}]"
       end)
 
+    run_js = "await runCalls(#{Jason.encode!(Atom.to_string(module))}, calls());"
+
+    # The args are made again for each run, since a fun in them holds a function of the run's code.
+    # console.error writes to stdout too, since the scheduler reports each failed process with it,
+    # and a write to stderr can land inside a long result line that's still being written.
     """
     import "#{import_url("test/javascript/support/minimal_window.mjs")}";
     import Bitstring from "#{import_url("assets/js/bitstring.mjs")}";
@@ -624,20 +758,26 @@ defmodule Hologram.Test.BytecodeRunner do
     import {defineRuntimeGlobals} from "#{import_url("test/javascript/support/runtime_globals.mjs")}";
     import {installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
+    console.error = console.log;
+
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
     ERTS.scheduler = Scheduler;
+    globalThis.Hologram.config.stacktraces = #{stacktraces?};
 
-    #{module_js}
+    #{first_modules_js}
     #{setup_js}
     installMissingImportStubs(
       #{Jason.encode!(Enum.map(stubbed_imports, &mfa_json/1))},
       #{Jason.encode!(Enum.map(absent_imports, &mfa_json/1))}
     );
 
-    await runCalls(#{Jason.encode!(Atom.to_string(module))}, [
+    const calls = () => [
     #{calls_js}
-    ]);
+    ];
+
+    #{run_js}
+    #{Enum.map_join(later_modules_js, "\n", &"#{&1}\n#{run_js}")}
     """
   end
 
@@ -705,15 +845,12 @@ defmodule Hologram.Test.BytecodeRunner do
 
   defp list_parts([]), do: []
 
-  # Compiled with the real families whatever :families says, since the module isn't under test.
-  # Its imports get no stubs, so they don't change what the tested module sees.
-  defp made_fun_module_js do
+  defp made_fun_beam_file do
     {MadeFun, binary, _file} = :code.get_object_code(MadeFun)
 
     binary
     |> beam_file()
     |> without_module_info()
-    |> Bytecode.compile(@families)
   end
 
   # An absolute file URL, since a path relative to the script breaks when the tmp dir goes through

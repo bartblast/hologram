@@ -45,9 +45,10 @@ Benchee.run(
     # Must be computed before remove_manually_ported_mfas/1 strips the Task.await/1 vertex.
     async_mfas = CallGraph.list_async_mfas(call_graph)
 
-    async_sets = %{
+    mfa_sets = %{
+      async_mfas: async_mfas,
       copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
-      mfas: async_mfas
+      pausable_mfas: MapSet.new()
     }
 
     CallGraph.remove_manually_ported_mfas(call_graph)
@@ -65,7 +66,7 @@ Benchee.run(
         runtime_mfas,
         ir_plt,
         encode_plt,
-        async_sets,
+        mfa_sets,
         app_versions,
         entry_file_opts
       )
@@ -82,7 +83,7 @@ Benchee.run(
       |> Compiler.create_page_entry_files(
         ir_plt,
         encode_plt,
-        async_sets,
+        mfa_sets,
         runtime_js_binding_modules,
         entry_file_opts
       )

@@ -23,6 +23,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.ProtocolDispatcher
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.NativeRecord
@@ -31,9 +32,11 @@ defmodule Hologram.Compiler.CompiledErlang do
     __MODULE__,
     Bytecode,
     BeamFile,
+    Bytecode.Blocks,
     Bytecode.Constant,
     Context,
     Bytecode.ErlangForms,
+    Bytecode.FrameSizes,
     Bytecode.Instructions.Binaries,
     Bytecode.Instructions.Calls,
     Bytecode.Instructions.Collections,
@@ -42,6 +45,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Moves,
     Bytecode.Instructions.Receives,
     Bytecode.Instructions.Records,
+    PauseTargets,
     ProtocolDispatcher,
     Bytecode.ServerOnlyDefaults,
     Bytecode.SpawnTargets,
@@ -50,12 +54,15 @@ defmodule Hologram.Compiler.CompiledErlang do
     NativeRecord
   ]
 
-  # compiled maps each compiled function to what it calls, skipped holds every other function the
-  # module defines, and records? says whether the module defines native records.
+  # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
+  # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
+  # every other function the module defines, and records? says whether the module defines native
+  # records.
   @type info :: %{
           beam_path: charlist | nil,
           compiled: %{{atom, arity} => MapSet.t(Context.call())},
           digest: binary | :missing,
+          pause_targets: %{{atom, arity} => PauseTargets.targets()},
           records?: boolean,
           skipped: MapSet.t({atom, arity})
         }
@@ -216,6 +223,11 @@ defmodule Hologram.Compiler.CompiledErlang do
             calls == :unsupported or MapSet.member?(hand_ported, function)
           end)
 
+        pause_targets =
+          beam_file
+          |> PauseTargets.list()
+          |> Map.take(Map.keys(compiled))
+
         skipped =
           for %{name: name, arity: arity} <- beam_file.functions,
               not Map.has_key?(compiled, {name, arity}),
@@ -226,6 +238,7 @@ defmodule Hologram.Compiler.CompiledErlang do
           beam_path: beam_path,
           compiled: compiled,
           digest: build_digest(beam_path, binary, hand_ported),
+          pause_targets: pause_targets,
           records?: beam_file.records != [],
           skipped: skipped
         }
@@ -235,6 +248,7 @@ defmodule Hologram.Compiler.CompiledErlang do
           beam_path: nil,
           compiled: %{},
           digest: :missing,
+          pause_targets: %{},
           records?: false,
           skipped: MapSet.new()
         }

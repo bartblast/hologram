@@ -1,0 +1,98 @@
+defmodule Hologram.Compiler.Bytecode.PauseTargets do
+  @moduledoc false
+
+  # Lists what each function of a module calls, which decides whether the function can pause (see
+  # Hologram.Compiler.PausableFunctions).
+  #
+  # Bytecode.list_calls/2 doesn't fit here: it also lists what a function only names, like the
+  # lambdas it makes funs of, the functions it spawns and the formatters of its errors. None of them
+  # runs as a part of the function.
+
+  alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.UnicodeTables
+
+  # The instructions that call a function known only at run time, and those that make up a receive:
+  # one with a clause has loop_rec, and one without has wait, wait_timeout (with an after) or, with
+  # `after 0`, only timeout.
+  @pausing_opcodes [
+    :apply,
+    :apply_last,
+    :call_fun,
+    :call_fun2,
+    :loop_rec,
+    :timeout,
+    :wait,
+    :wait_timeout
+  ]
+
+  # The functions that call a function known only at run time, or stop the process for a while.
+  @pausing_mfas [
+    {:erlang, :apply, 2},
+    {:erlang, :apply, 3},
+    {:erlang, :hibernate, 0},
+    {:erlang, :hibernate, 3},
+    {:erlang, :yield, 0}
+  ]
+
+  @type targets :: MapSet.t(mfa) | :pauses
+
+  @doc """
+  Returns the functions each function of the given module calls, itself included when it calls
+  itself, or `:pauses` for one that can pause whatever they do: it calls a fun, applies a function,
+  has a receive, hibernates or yields.
+
+  The module's functions the BEAM implements in C have no entry, but a call of one is listed like any
+  other, and so is `++` or `--`. The other operators and the guards aren't, since each has an
+  instruction of its own and the BEAM implements them all in C. The table lookups of `:unicode_util`
+  call nothing, since each one is compiled as a table search (see
+  `Hologram.Compiler.Bytecode.UnicodeTables`).
+  """
+  @spec list(BeamFile.t()) :: %{{atom, arity} => targets}
+  def list(%BeamFile{module: module} = beam_file) do
+    tables = UnicodeTables.literals(beam_file)
+
+    for %{name: name, arity: arity, body: body} <- beam_file.functions,
+        not :erlang.is_builtin(module, name, arity),
+        into: %{} do
+      function = {name, arity}
+      targets = if is_map_key(tables, function), do: MapSet.new(), else: function_targets(body)
+
+      {function, targets}
+    end
+  end
+
+  defp function_targets(instructions) do
+    Enum.reduce_while(instructions, MapSet.new(), fn instruction, targets ->
+      case target(instruction) do
+        :pauses -> {:halt, :pauses}
+        nil -> {:cont, targets}
+        mfa -> {:cont, MapSet.put(targets, mfa)}
+      end
+    end)
+  end
+
+  # nil for an instruction that calls nothing.
+  defp target(instruction)
+       when is_tuple(instruction) and elem(instruction, 0) in @pausing_opcodes,
+       do: :pauses
+
+  # An instruction with no args is a bare atom.
+  defp target(instruction) when instruction in @pausing_opcodes, do: :pauses
+
+  defp target({opcode, _arity, mfa}) when opcode in [:call, :call_only], do: mfa
+
+  defp target({:call_last, _arity, mfa, _dealloc}), do: mfa
+
+  defp target({opcode, _arity, {:extfunc, module, name, arity}})
+       when opcode in [:call_ext, :call_ext_only],
+       do: external_target({module, name, arity})
+
+  defp target({:call_ext_last, _arity, {:extfunc, module, name, arity}, _dealloc}),
+    do: external_target({module, name, arity})
+
+  defp target(_instruction), do: nil
+
+  defp external_target(mfa) when mfa in @pausing_mfas, do: :pauses
+
+  defp external_target(mfa), do: mfa
+end

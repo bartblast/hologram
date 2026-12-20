@@ -9835,6 +9835,202 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("definePausableFunction()", () => {
+    const entry = () => null;
+
+    const frame = {
+      module: "aaa_bbb",
+      moduleIsAtom: true,
+      function: "my_fun_a",
+      arityOrArgs: 2,
+      file: null,
+      line: null,
+      errorInfo: null,
+      hidden: false,
+    };
+
+    afterEach(() => {
+      delete globalThis.Erlang_Aaa_Bbb;
+    });
+
+    it("puts an exported function on the module proxy and returns it", () => {
+      const fun = Interpreter.definePausableFunction(
+        "aaa_bbb",
+        "my_fun_a",
+        2,
+        entry,
+      );
+
+      assert.strictEqual(globalThis.Erlang_Aaa_Bbb["my_fun_a/2"], fun);
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb.__exports__,
+        new Set(["my_fun_a/2"]),
+      );
+    });
+
+    it("appends to the module global var if it is already initiated", () => {
+      Interpreter.defineErlangFunction("aaa_bbb", "my_fun_b", 0, () =>
+        Type.atom("expr_b"),
+      );
+
+      Interpreter.definePausableFunction("aaa_bbb", "my_fun_a", 2, entry);
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb["my_fun_b/0"](),
+        Type.atom("expr_b"),
+      );
+
+      assert.deepStrictEqual(
+        globalThis.Erlang_Aaa_Bbb.__exports__,
+        new Set(["my_fun_b/0", "my_fun_a/2"]),
+      );
+    });
+
+    it("returns a local function without putting it on the module proxy", () => {
+      const fun = Interpreter.definePausableFunction(
+        "aaa_bbb",
+        "my_fun_a",
+        2,
+        entry,
+        false,
+      );
+
+      assert.strictEqual(fun.entry, entry);
+
+      assert.isFalse("my_fun_a/2" in globalThis.Erlang_Aaa_Bbb);
+      assert.deepStrictEqual(globalThis.Erlang_Aaa_Bbb.__exports__, new Set());
+    });
+
+    it("makes the function's code its entry block with client stacktraces off", () => {
+      const fun = Interpreter.definePausableFunction(
+        "aaa_bbb",
+        "my_fun_a",
+        2,
+        entry,
+      );
+
+      assert.strictEqual(fun.entry, entry);
+    });
+
+    it("gives the function an entry block that pushes its frame with client stacktraces on", () => {
+      const code = sinon.spy(() => null);
+      const stack = [];
+      let fun;
+
+      ERTS.scheduler = Scheduler;
+      globalThis.Hologram.config.stacktraces = true;
+
+      try {
+        fun = Interpreter.definePausableFunction(
+          "aaa_bbb",
+          "my_fun_a",
+          2,
+          code,
+        );
+      } finally {
+        ERTS.scheduler = null;
+        globalThis.Hologram.config.stacktraces = false;
+      }
+
+      try {
+        fun.entry(stack);
+
+        assert.deepStrictEqual(CallStack.snapshot(), [frame]);
+        assert.strictEqual(stack.length, 1);
+        sinon.assert.calledOnceWithExactly(code, stack);
+      } finally {
+        CallStack.reset();
+      }
+    });
+
+    it("marks the code as catching errors only when told to", () => {
+      const define = (code, ...opts) =>
+        Interpreter.definePausableFunction(
+          "aaa_bbb",
+          "my_fun_a",
+          2,
+          code,
+          ...opts,
+        );
+
+      const plain = () => null;
+      const catching = () => null;
+
+      define(plain, true);
+      define(catching, true, true);
+
+      assert.isUndefined(plain.catches);
+      assert.isTrue(catching.catches);
+    });
+
+    it("raises when JS code calls the function", () => {
+      const entrySpy = sinon.spy();
+
+      const fun = Interpreter.definePausableFunction(
+        "aaa_bbb",
+        "my_fun_a",
+        2,
+        entrySpy,
+      );
+
+      assert.throw(
+        () => fun(Type.integer(1), Type.integer(2)),
+        HologramInterpreterError,
+        "JS code can't call :aaa_bbb.my_fun_a/2, because it can't start pausable code yet",
+      );
+
+      sinon.assert.notCalled(entrySpy);
+    });
+
+    describe("waiting copy defined in a script", () => {
+      const defineCopy = () =>
+        Interpreter.defineErlangFunctionCopy("aaa_bbb", "my_fun_a", 2, () =>
+          Type.atom("copy"),
+        );
+
+      afterEach(() => {
+        Interpreter.definingScriptDigest = null;
+      });
+
+      for (const isExported of [true, false]) {
+        it(`is dropped once its script is released, ${isExported ? "exported" : "local"} function`, () => {
+          const digest = `pausable_page_a_${isExported}_digest`;
+
+          Interpreter.definingScriptDigest = digest;
+          defineCopy();
+
+          Interpreter.releaseScriptCopies(digest);
+
+          Interpreter.definingScriptDigest = `pausable_page_b_${isExported}_digest`;
+
+          Interpreter.definePausableFunction(
+            "aaa_bbb",
+            "my_fun_a",
+            2,
+            entry,
+            isExported,
+          );
+
+          assert.isFalse("my_fun_a@async/2" in globalThis.Erlang_Aaa_Bbb);
+        });
+      }
+
+      it("is kept while its script isn't released", () => {
+        Interpreter.definingScriptDigest = "pausable_page_c_digest";
+        defineCopy();
+
+        Interpreter.definingScriptDigest = "pausable_page_d_digest";
+        Interpreter.definePausableFunction("aaa_bbb", "my_fun_a", 2, entry);
+
+        assert.deepStrictEqual(
+          globalThis.Erlang_Aaa_Bbb["my_fun_a@async/2"](),
+          Type.atom("copy"),
+        );
+      });
+    });
+  });
+
   describe("dotOperator()", () => {
     it("handles remote function call", () => {
       // setup
@@ -18010,6 +18206,53 @@ describe("Interpreter", () => {
           Type.list(),
         ]),
       );
+    });
+
+    describe("entry block of a function", () => {
+      beforeEach(() => {
+        Scheduler.reset();
+      });
+
+      afterEach(() => {
+        ERTS.scheduler = null;
+        Scheduler.reset();
+      });
+
+      it("raises undef with the args from the registers", () => {
+        ERTS.scheduler = Scheduler;
+
+        // The last register is one the caller used for something else.
+        Scheduler.state.x.push(
+          Type.integer(1),
+          Type.integer(2),
+          Type.integer(3),
+        );
+
+        const error = raised(
+          Interpreter.missingModule("nomod")["my_fun/2"].entry,
+        );
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(error.value, Type.atom("undef"));
+
+        assert.deepStrictEqual(
+          Erlang["hd/1"](Interpreter.boxStacktrace(error)),
+          Type.tuple([
+            Type.atom("nomod"),
+            Type.atom("my_fun"),
+            Type.list([Type.integer(1), Type.integer(2)]),
+            Type.list(),
+          ]),
+        );
+      });
+
+      it("raises when the build doesn't ship the scheduler", () => {
+        assert.throw(
+          Interpreter.missingModule("nomod")["my_fun/2"].entry,
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      });
     });
 
     it("returns the same proxy for the same module", () => {

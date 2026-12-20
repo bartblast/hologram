@@ -6,13 +6,13 @@ alias Hologram.Reflection
 
 Benchee.run(
   %{
-    "create_runtime_entry_file/6" => fn {runtime_mfas, ir_plt, encode_plt, async_sets,
-                                         app_versions, opts} ->
+    "create_runtime_entry_file/6" => fn {runtime_mfas, ir_plt, encode_plt, mfa_sets, app_versions,
+                                         opts} ->
       Compiler.create_runtime_entry_file(
         runtime_mfas,
         ir_plt,
         encode_plt,
-        async_sets,
+        mfa_sets,
         app_versions,
         opts
       )
@@ -24,9 +24,10 @@ Benchee.run(
     module_info_plt = CallGraph.module_info_plt(call_graph)
     async_mfas = CallGraph.list_async_mfas(call_graph)
 
-    async_sets = %{
+    mfa_sets = %{
+      async_mfas: async_mfas,
       copy_mfas: CallGraph.list_async_copy_mfas(call_graph, async_mfas),
-      mfas: async_mfas
+      pausable_mfas: MapSet.new()
     }
 
     runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
@@ -41,15 +42,15 @@ Benchee.run(
         Path.join([Reflection.tmp_dir(), "benchmarks", "compiler", "create_runtime_entry_file_6"])
     ]
 
-    {runtime_mfas, ir_plt, PLT.start(), async_sets, app_versions, opts}
+    {runtime_mfas, ir_plt, PLT.start(), mfa_sets, app_versions, opts}
   end,
-  before_each: fn {runtime_mfas, ir_plt, encode_plt, async_sets, app_versions, opts} ->
+  before_each: fn {runtime_mfas, ir_plt, encode_plt, mfa_sets, app_versions, opts} ->
     FileUtils.recreate_dir(opts[:tmp_dir])
 
     # Every iteration starts from an empty encode PLT, the way a compile does.
     PLT.reset(encode_plt)
 
-    {runtime_mfas, ir_plt, encode_plt, async_sets, app_versions, opts}
+    {runtime_mfas, ir_plt, encode_plt, mfa_sets, app_versions, opts}
   end,
   formatters: [
     Benchee.Formatters.Console,

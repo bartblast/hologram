@@ -1278,9 +1278,9 @@ defmodule Hologram.Compiler.CallGraph do
   Must be called on the graph the copy MFAs were listed on (see `list_async_copy_mfas/2`). The
   walk runs inside the call graph's agent, and only the small graph it returns is copied out.
   """
-  @spec build_waiting_graph(t, %{copy_mfas: MapSet.t(mfa), mfas: MapSet.t(mfa)}) :: Digraph.t()
-  def build_waiting_graph(call_graph, async_sets) do
-    waiting_mfas = MapSet.union(async_sets.mfas, async_sets.copy_mfas)
+  @spec build_waiting_graph(t, Hologram.Compiler.mfa_sets()) :: Digraph.t()
+  def build_waiting_graph(call_graph, mfa_sets) do
+    waiting_mfas = MapSet.union(mfa_sets.async_mfas, mfa_sets.copy_mfas)
 
     read_graph(call_graph.pid, fn graph ->
       present_mfas = Enum.filter(waiting_mfas, &Digraph.has_vertex?(graph, &1))
