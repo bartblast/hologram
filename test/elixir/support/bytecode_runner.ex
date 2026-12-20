@@ -123,7 +123,8 @@ defmodule Hologram.Test.BytecodeRunner do
   `Hologram.Test.MadeFun.build/2`, also inside a list, tuple or map, or `{:js, expression}` for
   pids, ports, refs and other local funs. Pids, ports, refs and funs come back as
   `{:js_term, type, inspect_text}`. A failed node run raises with node's output, and a run past
-  the timeout kills node and raises. Each call starts with an empty mailbox. Options:
+  the timeout kills node and raises. Each call starts with an empty mailbox and an empty process
+  dictionary. Options:
 
     * `:families` - the instruction families to compile with (default: `families/0`, which
       has every family)

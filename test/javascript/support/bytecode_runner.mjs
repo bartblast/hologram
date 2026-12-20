@@ -278,7 +278,8 @@ export async function runCalls(module, calls) {
     Interpreter.missingModule(module);
 
   for (const [name, args, isAwaited] of calls) {
-    // So a message an earlier call left isn't in the mailbox.
+    // So a message an earlier call left isn't in the mailbox, and a key it put isn't in the process
+    // dictionary.
     Scheduler.reset();
 
     console.log(

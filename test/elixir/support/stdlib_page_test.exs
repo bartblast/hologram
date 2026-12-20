@@ -3,6 +3,7 @@ defmodule Hologram.Test.StdlibPageTest do
 
   import Hologram.Test.StdlibPage
 
+  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.Fixtures.Stdlib.Helper
   alias Hologram.Test.Fixtures.Stdlib.Required
   alias Hologram.Test.StdlibSuite
@@ -45,6 +46,43 @@ defmodule Hologram.Test.StdlibPageTest do
       assert runner_js =~ ~s'defineFunctionClauseHeads("Code","ensure_compiled",1'
       assert functions_js =~ ~s'defineElixirFunction("ExUnit.Assertions","assert",2'
     end
+  end
+
+  test "runCase() starts each case with an empty process dictionary", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(stdlib_page_test_identity).
+    -export([id/1]).
+    id(X) -> X.
+    """
+
+    page_js_path = Path.expand("../../javascript/support/stdlib_page.mjs", __DIR__)
+
+    # The case returns whether the dictionary was empty, and leaves a key in it.
+    setup_js = """
+    const {runCase} = await import(#{Jason.encode!("file://" <> page_js_path)});
+
+    Interpreter.defineErlangFunction("stdlib_page_test_suite", "my_case", 1, (_config) => {
+      const isEmpty = ERTS.processDictionary.entries().length === 0;
+      ERTS.processDictionary.put(Type.atom("my_key"), Type.integer(1));
+
+      return Type.boolean(isEmpty);
+    });
+
+    const results = [];
+
+    for (let i = 0; i < 2; ++i) {
+      results.push(await runCase("stdlib_page_test_suite", "my_case", Type.list()));
+    }
+    """
+
+    results_js = "Type.list(results.map((result) => Type.bitstring(result)))"
+
+    assert [{:ok, [result, result]}] =
+             source
+             |> BytecodeRunner.compile_erlang()
+             |> BytecodeRunner.run_js([{:id, [{:js, results_js}]}], tmp_dir, setup_js: setup_js)
+
+    assert BytecodeRunner.decode_js_result(result) == {:ok, true}
   end
 
   defp beam_dir(tmp_dir), do: Path.join(tmp_dir, "beams")

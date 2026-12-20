@@ -29,5 +29,6 @@ describe("Process", () => {
     assert.strictEqual(process.receiveIndex, 0);
     assert.isFalse(process.waitingForMessage);
     assert.deepStrictEqual(process.frames, []);
+    assert.isNull(process.dictionary);
   });
 });

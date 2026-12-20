@@ -23,6 +23,9 @@
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs, once
 //   it has ended, and always for the root process, whose frames are the call stack installed
 //   outside the scheduler loop.
+// - dictionary: its dictionary (erts/process_dictionary.mjs) while it's switched out. Null while
+//   it's empty, while the process runs, once it has ended, and always for the root process, whose
+//   dictionary is the one installed outside the scheduler loop.
 export default class Process {
   constructor(pid, id, entry, args) {
     this.pid = pid;
@@ -38,5 +41,6 @@ export default class Process {
     this.receiveIndex = 0;
     this.waitingForMessage = false;
     this.frames = [];
+    this.dictionary = null;
   }
 }
