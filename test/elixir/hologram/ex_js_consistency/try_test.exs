@@ -23,6 +23,30 @@ defmodule Hologram.ExJsConsistency.TryTest do
       assert result == {:rescued_normalized, "argument error"}
     end
 
+    test "rescues a bare reason normalized with the stacktrace" do
+      result =
+        try do
+          1
+          |> wrap_term()
+          |> :erlang.atom_to_list()
+        rescue
+          e -> Exception.message(e)
+        end
+
+      assert result == build_argument_error_msg(1, "not an atom")
+    end
+
+    test "rescues a bare reason normalized without the stacktrace" do
+      result =
+        try do
+          :erlang.open_port({:spawn_executable, "/nosuch_hologram"}, [])
+        rescue
+          e -> Exception.message(e)
+        end
+
+      assert result == build_erlang_error_msg(":enoent")
+    end
+
     test "rescues without a module" do
       result =
         try do
