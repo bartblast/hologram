@@ -15,8 +15,9 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
   describe "run/4" do
     test "runs an OTP suite, with a new browser after a case that hangs", %{tmp_dir: tmp_dir} do
-      # Shows that browsers/0 finds a running browser, for the check that none is left.
-      browser_seen = Task.async(fn -> wait_until(fn -> browsers() != [] end, 10_000) end)
+      # Shows that browsers/0 finds a running browser, for the check that none is left. It starts
+      # before the suite is compiled, so it may wait as long as the test may run.
+      browser_seen = Task.async(fn -> wait_until(fn -> browsers() != [] end, 300_000) end)
 
       statuses =
         @fixtures_dir
