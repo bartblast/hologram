@@ -13,9 +13,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   #
   # In pausable mode wait ends the block, and the process waits until it gets a message. The cursor
   # stays where it is, so the function goes on at loop_rec with the new message. The x registers
-  # aren't kept, as on the BEAM.
-  #
-  # wait_timeout doesn't do that yet (#2306): in every mode it raises when it would have to wait.
+  # aren't kept, as on the BEAM. wait_timeout does the same, and when the timeout passes first, the
+  # function goes on at the code after it, which starts with the timeout instruction. In the other
+  # modes both raise when the process would have to wait.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Blocks
@@ -93,6 +93,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # It always throws, so the jump back to the loop isn't written.
   def encode({:wait, {:f, _label}}, context),
     do: {"Interpreter.raiseReceiveWouldWait();", context}
+
+  # A bad timeout raises an error, so the location is written first.
+  def encode({:wait_timeout, {:f, label}, src}, %Context{mode: :pausable} = context) do
+    {js, new_context} = Blocks.wait_timeout(context, label, src)
+    {[Context.location_js(context), js], new_context}
+  end
 
   # It returns only when the timeout is 0, and then the timeout instruction after it runs. Otherwise
   # it throws, so the jump back to the loop isn't written.

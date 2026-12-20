@@ -2323,8 +2323,9 @@ export default class Interpreter {
 
   // For compiled receive: called when no message matches and the receive has a timeout (the
   // wait_timeout instruction). With timeout 0 it returns, and the code after it, which starts with
-  // the timeout instruction, runs the after clause.
-  // TODO: in #2306, make a pausable function's process wait instead.
+  // the timeout instruction, runs the after clause. A pausable function makes its process wait
+  // instead, so only plain code and waiting copies call it.
+  // TODO: in #2304, remove this with the waiting copies.
   static receiveWaitTimeout(term) {
     if (Interpreter.receiveTimeout(term) !== 0) {
       Interpreter.raiseReceiveWouldWait();

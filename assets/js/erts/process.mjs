@@ -23,8 +23,8 @@
 // - waitingForMessage: whether it waits in a receive for a new message.
 // - receiveTimer: the timer (erts/timer.mjs) of the receive it's in. Null when it's in no receive,
 //   and when the receive has no timeout or hasn't waited yet.
-// - timeoutNext: the block to run when the receive it waits in times out. Null when it doesn't wait
-//   in a receive, and when the receive has no timeout.
+// - timeoutNext: the block to run, or a label like in next, when the receive it waits in times out.
+//   Null when it doesn't wait in a receive, and when the receive has no timeout.
 // - timers: the set of the scheduler's entries for the active message timers that send to it. Null
 //   until the first one is set, and once it has ended.
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs, once

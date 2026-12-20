@@ -1146,6 +1146,52 @@ describe("Scheduler", () => {
       assert.isNull(process.receiveTimer);
     });
 
+    describe("with labels", () => {
+      // Waits with label 5 for a message and label 6 for the timeout, and ends with the label it goes
+      // on at and the saved value.
+      function spawnWaiting(timeout) {
+        return Scheduler.spawn((stack) => {
+          stack.push("saved", (stack, label) => {
+            Scheduler.resetReceive();
+            x[0] = [label, stack.pop()];
+            return stack.pop();
+          });
+
+          return Scheduler.waitForMessage(5, timeout, 6);
+        }, []);
+      }
+
+      it("goes on at the first one when a message arrives in time", () => {
+        const process = spawnWaiting(100);
+        Scheduler.run();
+        Scheduler.send(process.pid, a);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, [5, "saved"]);
+      });
+
+      it("goes on at the second one when the timeout passes", () => {
+        const process = spawnWaiting(100);
+        Scheduler.run();
+        assert.strictEqual(process.status, "waiting");
+
+        clock.tick(101);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, [6, "saved"]);
+      });
+
+      it("goes on at the second one at once with timeout 0", () => {
+        const process = spawnWaiting(0);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, [6, "saved"]);
+      });
+    });
+
     it("runs a process that timed out on a microtask", async () => {
       const process = Scheduler.spawn(timedReceiver(a, 100), []);
       Scheduler.run();

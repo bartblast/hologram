@@ -116,6 +116,66 @@ defmodule Hologram.Compiler.Bytecode.TimersTest do
     end
   end
 
+  describe "waiting in pausable mode" do
+    # The other messages that arrive meanwhile don't end the sleep, and stay in the mailbox.
+    defp sleep_source(module, sleep) do
+      """
+      -module(#{module}).
+      -export([f/1]).
+      f(T) ->
+        erlang:send_after(1, self(), msg),
+        Start = erlang:monotonic_time(millisecond),
+        Result = #{sleep}(T),
+        Time = erlang:monotonic_time(millisecond) - Start,
+        {Result, Time >= T, receive M -> M after 0 -> none end}.
+      """
+    end
+
+    defp assert_waits_like_beam(source, calls, module, tmp_dir) do
+      {^module, module_binary, _file} = :code.get_object_code(module)
+      binary = compile_erlang(source)
+
+      js_results =
+        run_js(binary, calls, tmp_dir, other_modules: [module_binary], pausable: :all)
+
+      assert js_results == run_beam(binary, calls)
+
+      js_results
+    end
+
+    test ":timer.sleep/1", %{tmp_dir: tmp_dir} do
+      source = sleep_source(:timers_test_waiting_sleep, "timer:sleep")
+
+      assert assert_waits_like_beam(source, [{:f, [50]}], :timer, tmp_dir) ==
+               [{:ok, {:ok, true, :msg}}]
+    end
+
+    test "Process.sleep/1", %{tmp_dir: tmp_dir} do
+      source = sleep_source(:timers_test_waiting_process_sleep, "'Elixir.Process':sleep")
+
+      assert assert_waits_like_beam(source, [{:f, [50]}], Process, tmp_dir) ==
+               [{:ok, {:ok, true, :msg}}]
+    end
+
+    test "a receive gets the message of Process.send_after/3", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(timers_test_waiting_send_after).
+      -export([no_timeout/1, timeout/1]).
+      no_timeout(T) ->
+        Ref = 'Elixir.Process':send_after(self(), msg, T),
+        {receive M -> M end, 'Elixir.Process':read_timer(Ref)}.
+      timeout(T) ->
+        'Elixir.Process':send_after(self(), msg, T),
+        receive M -> M after 20000 -> none end.
+      """
+
+      calls = [{:no_timeout, [5]}, {:timeout, [5]}]
+
+      assert assert_waits_like_beam(source, calls, Process, tmp_dir) ==
+               [{:ok, {:msg, false}}, {:ok, :msg}]
+    end
+  end
+
   describe "Process" do
     test "send_after/3, read_timer/1 and cancel_timer/1", %{tmp_dir: tmp_dir} do
       source = """

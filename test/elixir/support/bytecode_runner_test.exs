@@ -646,6 +646,17 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              ]
     end
 
+    test "a process that a timer wakes ends its call", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_pausable_timer).
+      -export([f/0]).
+      f() -> receive after 5 -> done end.
+      """
+
+      assert run_js(compile_erlang(source), [{:f, []}, {:f, []}], tmp_dir, pausable: :all) ==
+               [{:ok, :done}, {:ok, :done}]
+    end
+
     test "a process left waiting crashes its call only", %{tmp_dir: tmp_dir} do
       # Entered as a pausable function would be, but it waits for nothing.
       setup_js = """
