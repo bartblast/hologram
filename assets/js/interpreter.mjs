@@ -1208,7 +1208,14 @@ export default class Interpreter {
       moduleProxy.__exports__.add(functionArityStr);
     }
 
-    Interpreter.#dropStaleCopy(moduleProxy, functionName, arity);
+    Interpreter.#updateCompiledWaitingVersion(
+      moduleProxy,
+      moduleExName,
+      functionName,
+      arity,
+      wrapper,
+      isExported,
+    );
 
     return wrapper;
   }
@@ -1342,14 +1349,26 @@ export default class Interpreter {
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
 
-    globalThis[moduleJsName][`${functionName}/${arity}`] = () => {
+    const moduleProxy = globalThis[moduleJsName];
+
+    const fun = () => {
+      const module = Interpreter.inspect(Type.atom(moduleExName));
+
       const message =
-        `Function :${moduleExName}.${functionName}/${arity} is not yet ported.\n` +
+        `Function ${module}.${functionName}/${arity} is not yet ported.\n` +
         `  * Check implementation status: https://hologram.page/reference/client-runtime\n` +
         `  * If the function is not marked 'in progress' and is critical for your project, you may request it here: https://github.com/bartblast/hologram/issues`;
 
       throw new HologramInterpreterError(message);
     };
+
+    moduleProxy[`${functionName}/${arity}`] = fun;
+
+    // Waiting code made from Elixir source calls "<fun>@async/<arity>" directly. The stub is on the
+    // module proxy whether the function is exported or not, so it's always registered there too.
+    if (Interpreter.#isElixirModuleName(moduleExName)) {
+      Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
+    }
   }
 
   // Registers a compiled Erlang function that can pause, and returns it. Its code runs as blocks of
@@ -1411,7 +1430,14 @@ export default class Interpreter {
       moduleProxy.__exports__.add(functionArityStr);
     }
 
-    Interpreter.#dropStaleCopy(moduleProxy, functionName, arity);
+    Interpreter.#updateCompiledWaitingVersion(
+      moduleProxy,
+      moduleExName,
+      functionName,
+      arity,
+      fun,
+      isExported,
+    );
 
     return fun;
   }
@@ -4601,6 +4627,11 @@ export default class Interpreter {
     return Type.isAtom(term) && !Type.isNil(term) && !Type.isBoolean(term);
   }
 
+  // Tells whether the given atom text is the name of an Elixir module.
+  static #isElixirModuleName(name) {
+    return name.startsWith("Elixir.");
+  }
+
   // Mirrors List.ascii_printable?/1 on a proper, nonempty list: 7..13 are the
   // characters "\a\b\t\n\v\f\r", 27 is "\e", and 32..126 are the printable
   // ASCII ones. Such a list is what Elixir shows as a charlist.
@@ -5236,6 +5267,25 @@ export default class Interpreter {
     }
 
     return null;
+  }
+
+  // Updates what waiting code calls for a compiled function that was just defined. Waiting code made
+  // from Elixir source calls "<fun>@async/<arity>" directly, so an exported function of an Elixir
+  // module is registered there too. Other waiting code falls back to the function itself (see
+  // waitingFunction()), so for the rest only a stale copy is dropped.
+  static #updateCompiledWaitingVersion(
+    moduleProxy,
+    moduleExName,
+    functionName,
+    arity,
+    fun,
+    isExported,
+  ) {
+    if (isExported && Interpreter.#isElixirModuleName(moduleExName)) {
+      Interpreter.#setWaitingVersion(moduleProxy, functionName, arity, fun);
+    } else {
+      Interpreter.#dropStaleCopy(moduleProxy, functionName, arity);
+    }
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncWalkComprehension().

@@ -9331,6 +9331,108 @@ describe("Interpreter", () => {
         Type.atom("async"),
       );
     });
+
+    describe("function of an Elixir module", () => {
+      afterEach(() => {
+        Interpreter.definingScriptDigest = null;
+        delete globalThis.Elixir_Aaa_Bbb;
+      });
+
+      it("is registered under the async key, which isn't exported", () => {
+        Interpreter.defineErlangFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("plain"),
+          true,
+        );
+
+        assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun_a/2"]);
+
+        assert.strictEqual(
+          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
+          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
+        );
+
+        assert.deepStrictEqual(
+          globalThis.Elixir_Aaa_Bbb.__exports__,
+          new Set(["my_fun_a/2"]),
+        );
+      });
+
+      it("doesn't register a local function under the async key", () => {
+        Interpreter.defineErlangFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("plain"),
+          false,
+        );
+
+        assert.isFalse("my_fun_a@async/2" in globalThis.Elixir_Aaa_Bbb);
+      });
+
+      it("doesn't replace a waiting copy whose script isn't released", () => {
+        Interpreter.definingScriptDigest = "compiled_page_a_digest";
+
+        const copy = Interpreter.defineErlangFunctionCopy(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("copy"),
+        );
+
+        Interpreter.definingScriptDigest = "compiled_page_b_digest";
+        Interpreter.defineErlangFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("plain"),
+          true,
+        );
+
+        assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"], copy);
+      });
+
+      it("replaces a waiting copy whose script is released", () => {
+        Interpreter.definingScriptDigest = "compiled_page_c_digest";
+
+        Interpreter.defineErlangFunctionCopy(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("copy"),
+        );
+
+        Interpreter.releaseScriptCopies("compiled_page_c_digest");
+
+        Interpreter.definingScriptDigest = "compiled_page_d_digest";
+        Interpreter.defineErlangFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("plain"),
+          true,
+        );
+
+        assert.strictEqual(
+          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
+          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
+        );
+      });
+    });
+
+    it("doesn't register a function of an Erlang module under the async key", () => {
+      Interpreter.defineErlangFunction(
+        "aaa_bbb",
+        "my_fun_a",
+        2,
+        () => Type.atom("plain"),
+        true,
+      );
+
+      assert.isFalse("my_fun_a@async/2" in globalThis.Erlang_Aaa_Bbb);
+    });
   });
 
   describe("defineErlangFunctionCopy()", () => {
@@ -9833,6 +9935,102 @@ describe("Interpreter", () => {
         expectedMessage,
       );
     });
+
+    it("names an Elixir module the way Elixir does in the exception", () => {
+      Interpreter.defineNotImplementedErlangFunction(
+        "Elixir.Aaa.Bbb",
+        "my_fun_a",
+        2,
+      );
+
+      try {
+        assert.throw(
+          () => globalThis.Elixir_Aaa_Bbb["my_fun_a/2"](),
+          HologramInterpreterError,
+          "Function Aaa.Bbb.my_fun_a/2 is not yet ported.",
+        );
+      } finally {
+        delete globalThis.Elixir_Aaa_Bbb;
+      }
+    });
+
+    describe("function of an Elixir module", () => {
+      afterEach(() => {
+        Interpreter.definingScriptDigest = null;
+        delete globalThis.Elixir_Aaa_Bbb;
+      });
+
+      it("is registered under the async key, which isn't exported", () => {
+        Interpreter.defineNotImplementedErlangFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+        );
+
+        assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun_a/2"]);
+
+        assert.strictEqual(
+          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
+          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
+        );
+
+        assert.deepStrictEqual(
+          globalThis.Elixir_Aaa_Bbb.__exports__,
+          new Set(),
+        );
+      });
+
+      it("doesn't replace a waiting copy whose script isn't released", () => {
+        Interpreter.definingScriptDigest = "not_implemented_page_a_digest";
+
+        const copy = Interpreter.defineErlangFunctionCopy(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("copy"),
+        );
+
+        Interpreter.definingScriptDigest = "not_implemented_page_b_digest";
+        Interpreter.defineNotImplementedErlangFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+        );
+
+        assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"], copy);
+      });
+
+      it("replaces a waiting copy whose script is released", () => {
+        Interpreter.definingScriptDigest = "not_implemented_page_c_digest";
+
+        Interpreter.defineErlangFunctionCopy(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("copy"),
+        );
+
+        Interpreter.releaseScriptCopies("not_implemented_page_c_digest");
+
+        Interpreter.definingScriptDigest = "not_implemented_page_d_digest";
+        Interpreter.defineNotImplementedErlangFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+        );
+
+        assert.strictEqual(
+          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
+          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
+        );
+      });
+    });
+
+    it("doesn't register a function of an Erlang module under the async key", () => {
+      Interpreter.defineNotImplementedErlangFunction("aaa_bbb", "my_fun_a", 2);
+
+      assert.isFalse("my_fun_a@async/2" in globalThis.Erlang_Aaa_Bbb);
+    });
   });
 
   describe("definePausableFunction()", () => {
@@ -10028,6 +10226,102 @@ describe("Interpreter", () => {
           Type.atom("copy"),
         );
       });
+    });
+
+    describe("function of an Elixir module", () => {
+      afterEach(() => {
+        Interpreter.definingScriptDigest = null;
+        delete globalThis.Elixir_Aaa_Bbb;
+      });
+
+      it("is registered under the async key, which isn't exported", () => {
+        Interpreter.definePausableFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          entry,
+          true,
+        );
+
+        assert.isDefined(globalThis.Elixir_Aaa_Bbb["my_fun_a/2"]);
+
+        assert.strictEqual(
+          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
+          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
+        );
+
+        assert.deepStrictEqual(
+          globalThis.Elixir_Aaa_Bbb.__exports__,
+          new Set(["my_fun_a/2"]),
+        );
+      });
+
+      it("doesn't register a local function under the async key", () => {
+        Interpreter.definePausableFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          entry,
+          false,
+        );
+
+        assert.isFalse("my_fun_a@async/2" in globalThis.Elixir_Aaa_Bbb);
+      });
+
+      it("doesn't replace a waiting copy whose script isn't released", () => {
+        Interpreter.definingScriptDigest = "compiled_pausable_page_a_digest";
+
+        const copy = Interpreter.defineErlangFunctionCopy(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("copy"),
+        );
+
+        Interpreter.definingScriptDigest = "compiled_pausable_page_b_digest";
+        Interpreter.definePausableFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          entry,
+          true,
+        );
+
+        assert.strictEqual(globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"], copy);
+      });
+
+      it("replaces a waiting copy whose script is released", () => {
+        Interpreter.definingScriptDigest = "compiled_pausable_page_c_digest";
+
+        Interpreter.defineErlangFunctionCopy(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          () => Type.atom("copy"),
+        );
+
+        Interpreter.releaseScriptCopies("compiled_pausable_page_c_digest");
+
+        Interpreter.definingScriptDigest = "compiled_pausable_page_d_digest";
+        Interpreter.definePausableFunction(
+          "Elixir.Aaa.Bbb",
+          "my_fun_a",
+          2,
+          entry,
+          true,
+        );
+
+        assert.strictEqual(
+          globalThis.Elixir_Aaa_Bbb["my_fun_a@async/2"],
+          globalThis.Elixir_Aaa_Bbb["my_fun_a/2"],
+        );
+      });
+    });
+
+    it("doesn't register a function of an Erlang module under the async key", () => {
+      Interpreter.definePausableFunction("aaa_bbb", "my_fun_a", 2, entry, true);
+
+      assert.isFalse("my_fun_a@async/2" in globalThis.Erlang_Aaa_Bbb);
     });
   });
 
