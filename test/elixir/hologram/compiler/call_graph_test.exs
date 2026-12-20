@@ -3178,9 +3178,10 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   describe "build_waiting_graph/2" do
     test "holds the waiting and copy functions and the calls between them" do
-      async_sets = %{
+      mfa_sets = %{
+        async_mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}]),
         copy_mfas: MapSet.new([{MyModule, :helper, 1}, {OtherModule, :fun, 2}]),
-        mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+        pausable_mfas: MapSet.new()
       }
 
       waiting_graph =
@@ -3190,7 +3191,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> add_edge({MyModule, :helper, 1}, {OtherModule, :fun, 2})
         |> add_edge({MyModule, :action, 3}, {MyModule, :plain, 0})
         |> add_edge({MyModule, :plain, 0}, {OtherModule, :fun, 2})
-        |> build_waiting_graph(async_sets)
+        |> build_waiting_graph(mfa_sets)
 
       assert Digraph.sorted_vertices(waiting_graph) ==
                Enum.sort([
@@ -3209,15 +3210,16 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "leaves out the waiting functions the graph doesn't hold" do
-      async_sets = %{
+      mfa_sets = %{
+        async_mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}]),
         copy_mfas: MapSet.new([{MyModule, :helper, 1}]),
-        mfas: MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+        pausable_mfas: MapSet.new()
       }
 
       waiting_graph =
         start()
         |> add_edge({MyModule, :action, 3}, {Task, :await, 1})
-        |> build_waiting_graph(async_sets)
+        |> build_waiting_graph(mfa_sets)
 
       assert Digraph.sorted_vertices(waiting_graph) ==
                Enum.sort([{MyModule, :action, 3}, {Task, :await, 1}])
@@ -5481,7 +5483,14 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {"elixir/io.mjs", "erlang.iolist_to_binary/1"} in calls
       assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
 
-      assert Enum.reject(calls, fn {_path, mfa} -> MapSet.member?(entry_mfas, mfa) end) == []
+      # The scheduler calls erlang:apply/2 only for a compiled block that calls it, and that call is an
+      # edge of the graph, so the port ships with the block.
+      called_for_blocks = {"erts/scheduler.mjs", "erlang.apply/2"}
+      assert called_for_blocks in calls
+
+      assert Enum.reject(calls, fn {_path, mfa} = call ->
+               call == called_for_blocks or MapSet.member?(entry_mfas, mfa)
+             end) == []
     end
   end
 
