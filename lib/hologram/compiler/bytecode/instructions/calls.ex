@@ -27,6 +27,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # The float register ops, which aren't erlang functions, and their JS operators.
   @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
 
+  # The functions that the BEAM implements in C and that can pause the process, with the names of
+  # the scheduler's blocks for them, which pausable code enters instead of calling the ports.
+  @scheduler_blocks %{{:erlang, :hibernate, 3} => "hibernate", {:erlang, :yield, 0} => "yield"}
+
   # The BIFs computed in place when both operands are small integers. erlc swaps the operands of >
   # and =<, so it emits only these two comparisons.
   @in_place_bifs [:*, :+, :-, :<, :>=]
@@ -102,6 +106,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       when arity in [2, 3],
       do: encode_apply(context, erlang_apply(context, arity))
 
+  def encode(
+        {:call_ext, _arity, {:extfunc, module, name, arity}},
+        %Context{mode: :pausable} = context
+      )
+      when is_map_key(@scheduler_blocks, {module, name, arity}) do
+    mfa = {module, name, arity}
+    split_call(context, mfa, scheduler_entry(context, mfa))
+  end
+
   def encode({:call_ext, _arity, {:extfunc, module, name, arity}}, context) do
     mfa = {module, name, arity}
 
@@ -120,6 +133,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode({:call_ext_only, _arity, {:extfunc, :erlang, :apply, arity}}, context)
       when arity in [2, 3],
       do: encode_tail_apply(context, erlang_apply(context, arity))
+
+  # The BEAM keeps the caller's frame for a function it implements in C, so the frame isn't dropped.
+  def encode(
+        {:call_ext_only, _arity, {:extfunc, module, name, arity}},
+        %Context{mode: :pausable} = context
+      )
+      when is_map_key(@scheduler_blocks, {module, name, arity}) do
+    mfa = {module, name, arity}
+    {entry_js, entry_context} = scheduler_entry(context, mfa)
+    {args_js, new_context} = pass_args(entry_context, mfa)
+    {[Context.location_js(context), args_js, "return #{entry_js};"], new_context}
+  end
 
   def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
     mfa = {module, name, arity}
@@ -278,6 +303,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp external_entry(context, {module, name, arity} = mfa) do
     {"#{external_function(context, module, name, arity)}.entry", Context.put_call(context, mfa)}
   end
+
+  # The port is recorded, so it ships too: calls through apply or a fun look for it.
+  defp scheduler_entry(context, mfa),
+    do: {"$.#{@scheduler_blocks[mfa]}", Context.put_call(context, mfa)}
 
   defp encode_bif(name, {:f, 0}, args, dst, context) do
     {target, target_context} = bif_target(context, name, args)

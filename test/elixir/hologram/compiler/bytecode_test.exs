@@ -1042,6 +1042,37 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    test "hibernate/3 with the module, the function and the args list written out" do
+      assert calls("""
+             -export([body/1, tail/1, args/1]).
+             body(X) -> [erlang:hibernate(m, w, [X])].
+             tail(X) -> erlang:hibernate(m, w, [X]).
+             args(Args) -> erlang:hibernate(m, w, Args).
+             """) == %{
+               {:body, 1} => [{:erlang, :hibernate, 3}, {:m, :w, 1}],
+               {:tail, 1} => [{:erlang, :hibernate, 3}, {:m, :w, 1}],
+               {:args, 1} => [{:erlang, :hibernate, 3}]
+             }
+    end
+
+    test "wrappers of spawn/3 and hibernate/3 with the function written out" do
+      assert calls("""
+             -export([proc_lib_spawn/1, proc_lib/1, process/1]).
+             proc_lib_spawn(X) -> proc_lib:spawn(m, w, [X]).
+             proc_lib(X) -> proc_lib:hibernate(m, w, [X]).
+             process(X) -> 'Elixir.Process':hibernate(m, w, [X]).
+             """) == %{
+               {:proc_lib_spawn, 1} => [{:m, :w, 1}, {:proc_lib, :spawn, 3}],
+               {:proc_lib, 1} => [{:m, :w, 1}, {:proc_lib, :hibernate, 3}],
+               {:process, 1} => [{Process, :hibernate, 3}, {:m, :w, 1}]
+             }
+    end
+
+    test "the function proc_lib:hibernate/3 wakes up in" do
+      assert stdlib_calls(:proc_lib)[{:hibernate, 3}] ==
+               MapSet.new([{:erlang, :hibernate, 3}, {:proc_lib, :wake_up, 3}])
+    end
+
     test "fun call" do
       assert calls("""
              -export([f/1, g/1]).
