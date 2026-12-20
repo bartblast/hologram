@@ -1,0 +1,28 @@
+-module(runner_SUITE).
+
+-compile(export_all).
+
+all() ->
+    [passes, fails_match, misses_function, returns_failure, returns_skip, throws_skip, loops,
+     never_settles, passes_after_hangs, not_run].
+
+passes(_Config) -> any_value.
+
+fails_match(_Config) -> expected = passes([]).
+
+misses_function(_Config) -> missing_module:missing_function(1).
+
+returns_failure(_Config) -> {failed, returned}.
+
+returns_skip(_Config) -> {skip, "returned"}.
+
+throws_skip(_Config) -> throw({skipped, "thrown"}).
+
+loops(Config) -> loops(Config).
+
+never_settles(_Config) ->
+    'Elixir.Task':await('Elixir.Hologram.JS':eval(<<"new Promise(() => {})">>)).
+
+passes_after_hangs(_Config) -> ok.
+
+not_run(Config) -> loops(Config).

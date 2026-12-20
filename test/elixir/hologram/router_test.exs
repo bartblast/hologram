@@ -1223,10 +1223,14 @@ defmodule Hologram.RouterTest do
 
     @tag store: false
     test "stays open while no store runs" do
-      port = start_server!()
-      client = start_client!()
+      socket = connect!(start_server!())
+      request(socket, "/", [])
+      request(socket, "/", [{"connection", "close"}])
 
-      assert request_pooled(client, port, []) == request_pooled(client, port, [])
+      # The second request asks for the close, so both are answered only when the first left the
+      # connection open.
+      assert {:closed, response} = read_until_closed(socket)
+      assert [_answer_1, _answer_2] = Regex.scan(~r/200 OK/, response)
     end
   end
 

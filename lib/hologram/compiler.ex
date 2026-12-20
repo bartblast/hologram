@@ -125,16 +125,18 @@ defmodule Hologram.Compiler do
   @struct_key_ir %IR.AtomType{value: :__struct__}
 
   # The hand-written runtime modules a build ships only when it needs them, each with its file under
-  # the js dir, its class, the handle the runtime reads it through and the Elixir modules whose
-  # manually ported functions it defines. The handle is a public static of Hologram, null when the
-  # module is not shipped, which the runtime calls through `?.`. The bundler only follows imports,
-  # so a module no other runtime module imports is left out of a bundle whose entry file does not
-  # import it either.
+  # the js dir, its class, the handle the runtime reads it through, the class that owns the handle
+  # and the Elixir modules whose manually ported functions it defines. The handle is a public static
+  # of its owner, null when the module is not shipped: the runtime calls the data layer's through
+  # `?.` and gets the scheduler's from Interpreter.scheduler(), which throws when it is null. The
+  # bundler only follows imports, so a module no other runtime module imports is left out of a
+  # bundle whose entry file does not import it either.
   @optional_runtime_subsystems [
     data_layer: %{
       class: "DataLayer",
       file: "data_layer.mjs",
       handle: "dataLayer",
+      owner: "Hologram",
       ported_modules: [
         Hologram.Auth,
         Hologram.DB,
@@ -147,6 +149,7 @@ defmodule Hologram.Compiler do
       class: "Scheduler",
       file: "erts/scheduler.mjs",
       handle: "scheduler",
+      owner: "ERTS",
       ported_modules: []
     }
   ]
@@ -484,14 +487,15 @@ defmodule Hologram.Compiler do
   @doc """
   Returns the optional runtime subsystems: the hand-written runtime modules a build ships only when
   it needs them, by key, each with its file under the js dir, its class, the name of the
-  `Hologram` static the runtime reads it through and the Elixir modules whose manually ported
-  functions it defines.
+  static the runtime reads it through, the runtime class that owns the static and the Elixir
+  modules whose manually ported functions it defines.
   """
   @spec optional_runtime_subsystems() ::
           keyword(%{
             class: String.t(),
             file: String.t(),
             handle: String.t(),
+            owner: String.t(),
             ported_modules: [module]
           })
   def optional_runtime_subsystems, do: @optional_runtime_subsystems
@@ -826,16 +830,18 @@ defmodule Hologram.Compiler do
   """
   @spec build_data_model_js(String.t()) :: String.t()
   def build_data_model_js(sync_constants_js) do
+    # The function is in parentheses for the same reason as a script's define function (see
+    # render_script_announcement/1).
     """
     "use strict";
 
     globalThis.Hologram ??= {};
 
-    globalThis.Hologram.pendingDataModel = (deps) => {
+    globalThis.Hologram.pendingDataModel = ((deps) => {
       #{render_script_deps(2)}
 
       #{sync_constants_js}
-    };
+    });
 
     document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
     """
@@ -1451,7 +1457,7 @@ defmodule Hologram.Compiler do
 
     subsystem_handles =
       subsystems
-      |> Enum.map_join("\n", &"Hologram.#{&1.handle} = #{&1.class};")
+      |> Enum.map_join("\n", &"#{&1.owner}.#{&1.handle} = #{&1.class};")
       |> render_block()
 
     """
@@ -3374,6 +3380,34 @@ defmodule Hologram.Compiler do
     Enum.each(removed_paths, &File.rm/1)
 
     removed_paths != []
+  end
+
+  @doc """
+  Renders the clause heads of the manually ported Elixir functions, from the IR of the functions the
+  ports stand in for. The clauses of a port aren't encoded, so without the heads its raise sites have
+  no attempted clauses to report. The heads of the ports an optional subsystem defines are rendered
+  only when it's among the given ones, since without it those ports are never defined.
+  """
+  @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
+  def render_manually_ported_clause_heads(ir_plt, subsystems) do
+    shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
+
+    optional_modules =
+      Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
+        subsystem.ported_modules
+      end)
+
+    CallGraph.manually_ported_elixir_mfas()
+    |> Enum.reject(fn {module, _function, _arity} ->
+      module in optional_modules and module not in shipped_modules
+    end)
+    |> Enum.map(fn {module, function, _arity} -> {module, function} end)
+    |> Enum.uniq()
+    |> Enum.sort()
+    |> Enum.flat_map(fn {module, function} ->
+      render_manually_ported_clause_heads(ir_plt, module, function)
+    end)
+    |> Enum.join("\n")
   end
 
   @doc """
@@ -7198,8 +7232,8 @@ defmodule Hologram.Compiler do
   # page holds only because another bundle owns it. A build passes a PLT to keep the read BEAM files
   # and the JS in, since many bundles hold the same functions. A protocol's dispatcher names no
   # implementation among the given dropped ones, which differ from bundle to bundle, so they are a
-  # part of the keys. The async sets aren't part of the JS's key, because they're fixed for one build,
-  # the PLT's lifetime.
+  # part of the keys. The async sets and the client stacktraces option aren't part of the JS's key,
+  # because they're fixed for one build, the PLT's lifetime.
   defp render_compiled_erlang_module(
          {module, source, functions, dropped_impls},
          async_sets,
@@ -7218,7 +7252,8 @@ defmodule Hologram.Compiler do
         async_mfas: async_sets.mfas,
         copy_mfas: async_sets.copy_mfas,
         functions: MapSet.new(functions),
-        skip: source.skipped
+        skip: source.skipped,
+        stacktraces?: Hologram.client_stacktraces?()
       )
       |> String.trim_trailing()
     end)
@@ -7256,32 +7291,6 @@ defmodule Hologram.Compiler do
       )
     end)
     |> Enum.join("\n\n")
-  end
-
-  # A manually ported function's clauses aren't encoded, so its raise sites have
-  # no attempted clauses to report. Their heads are registered separately, from
-  # the IR of the Elixir function the port stands in for. The heads of the ports
-  # an optional subsystem defines are registered only when it ships, since
-  # without it those ports are never defined.
-  defp render_manually_ported_clause_heads(ir_plt, subsystems) do
-    shipped_modules = Enum.flat_map(subsystems, & &1.ported_modules)
-
-    optional_modules =
-      Enum.flat_map(@optional_runtime_subsystems, fn {_key, subsystem} ->
-        subsystem.ported_modules
-      end)
-
-    CallGraph.manually_ported_elixir_mfas()
-    |> Enum.reject(fn {module, _function, _arity} ->
-      module in optional_modules and module not in shipped_modules
-    end)
-    |> Enum.map(fn {module, function, _arity} -> {module, function} end)
-    |> Enum.uniq()
-    |> Enum.sort()
-    |> Enum.flat_map(fn {module, function} ->
-      render_manually_ported_clause_heads(ir_plt, module, function)
-    end)
-    |> Enum.join("\n")
   end
 
   # A raise reports the arity the function was defined with, which a default
@@ -7406,15 +7415,19 @@ defmodule Hologram.Compiler do
   # define, with the script's digest, and announces the script (see assets/js/script_registry.mjs).
   # The digest is read from the file name of the script element running the script: both kinds of
   # file end in a dash, the digest and `.js`.
+  #
+  # The define function is in parentheses, which esbuild keeps, because V8 compiles a parenthesized
+  # function while it loads the script. Without them V8 goes through the code twice: it only checks
+  # the function at load, and reads it in full when the runtime calls it, right after the load.
   defp render_script_announcement(defs) do
     """
     globalThis.Hologram.pendingScripts ??= [];
 
     globalThis.Hologram.pendingScripts.push({
       digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\\.js$/)[1],
-      define: (deps) => {
+      define: ((deps) => {
         #{render_script_deps(4)}#{defs}
-      },
+      }),
     });
 
     document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));\

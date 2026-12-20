@@ -1836,9 +1836,10 @@ export default class Interpreter {
   // BIF frame, not both - which also lets it carry a different identity
   // (e.g. :maps.get/2 reporting as :erlang.map_get/2).
   // To keep raise sites small, the reason is given unboxed and args is a
-  // plain array of boxed terms. A non-null cause is an unboxed atom planted
-  // as the error_info map's cause entry, refining the formatter's diagnosis
-  // the way OTP raise sites do (e.g. :binary.replace/4 planting :badopt).
+  // plain array of boxed terms. A non-null cause is an unboxed atom or a
+  // boxed term planted as the error_info map's cause entry, refining the
+  // formatter's diagnosis the way OTP raise sites do (e.g. :binary.replace/4
+  // planting :badopt).
   // The format module defaults to the one the raising module's OTP
   // application defines, so a raise site states it only to depart from that.
   // A null format module omits the error_info entry entirely, for raising
@@ -1857,7 +1858,10 @@ export default class Interpreter {
       const errorInfoData = [[Type.atom("module"), Type.atom(formatModule)]];
 
       if (cause !== null) {
-        errorInfoData.push([Type.atom("cause"), Type.atom(cause)]);
+        errorInfoData.push([
+          Type.atom("cause"),
+          typeof cause === "string" ? Type.atom(cause) : cause,
+        ]);
       }
 
       errorInfo = Type.map(errorInfoData);
@@ -2123,6 +2127,18 @@ export default class Interpreter {
     Interpreter.raiseError("Hologram.MisuseError", message);
   }
 
+  // For compiled receive: called when no message matches and the process would have to wait for one
+  // (the wait instruction).
+  // TODO: in #2302, make the process wait here instead.
+  static raiseReceiveWouldWait() {
+    // The next receive has to start at the first message.
+    Interpreter.receiveReset();
+
+    throw new HologramInterpreterError(
+      "receive has no matching message and would have to wait, which compiled code can't do yet",
+    );
+  }
+
   // Raises in place of a call to a function that runs only on the server, which
   // no bundle defines (see Hologram.Compiler.CallGraph.server_only_mfas/0). The
   // caller is the Module.function/arity text of the function making the call,
@@ -2183,6 +2199,29 @@ export default class Interpreter {
     ]);
   }
 
+  // For compiled receive: moves on to the next message (the loop_rec_end instruction).
+  static receiveNext() {
+    Interpreter.scheduler().nextMessage();
+  }
+
+  // For compiled receive: the message to match next, or undefined when there are no more messages
+  // (the loop_rec instruction).
+  static receivePeek() {
+    return Interpreter.scheduler().peekMessage();
+  }
+
+  // For compiled receive: takes the message that matched out of the mailbox (the remove_message
+  // instruction). The next receive starts at the first message.
+  static receiveRemove() {
+    Interpreter.scheduler().removeMessage();
+  }
+
+  // For compiled receive: makes the next receive start at the first message (the timeout
+  // instruction).
+  static receiveReset() {
+    Interpreter.scheduler().resetReceive();
+  }
+
   static registerJsBindings(bindingsMap) {
     for (const [moduleExName, bindings] of Object.entries(bindingsMap)) {
       const moduleJsName = Interpreter.moduleJsName("Elixir." + moduleExName);
@@ -2228,6 +2267,18 @@ export default class Interpreter {
     }
 
     return null;
+  }
+
+  // Returns the scheduler's class (see erts/scheduler.mjs), or throws in a build that doesn't ship
+  // it.
+  static scheduler() {
+    if (ERTS.scheduler === null) {
+      throw new HologramInterpreterError(
+        "client processes need pausable execution, which is off",
+      );
+    }
+
+    return ERTS.scheduler;
   }
 
   // Records where execution has reached in the function currently running, so
@@ -4316,7 +4367,7 @@ export default class Interpreter {
   }
 
   // TODO: inspect structs
-  // Deps: [:lists.sort/1, :maps.to_list/1]
+  // Deps: [:lists.sort/1]
   static #inspectMap(term, depth, results, opts) {
     if (Type.isRange(term)) {
       return Interpreter.#inspectRange(term, depth, results, opts);
@@ -4337,7 +4388,9 @@ export default class Interpreter {
     const pairs = Type.isTrue(optSortMaps)
       ? Array.from(
           Type.listItems(
-            Erlang_Lists["sort/1"](Erlang_Maps["to_list/1"](term)),
+            Erlang_Lists["sort/1"](
+              Type.list(Type.mapEntries(term).map((pair) => Type.tuple(pair))),
+            ),
           ),
           (tuple) => Type.tupleToArray(tuple),
         )

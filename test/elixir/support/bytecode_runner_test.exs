@@ -111,7 +111,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     in_list([_, F], Args) -> apply(F, Args).
     in_improper_list([_ | F], Args) -> apply(F, Args).
     in_tuple({_, {F}}, Args) -> apply(F, Args).
-    in_map(Map, Args) -> [{F, G}] = maps:to_list(Map), {apply(F, Args), apply(G, Args)}.
+    in_map(Map, Args) -> [F] = maps:keys(Map), [G] = maps:values(Map), {apply(F, Args), apply(G, Args)}.
     nested(F, Args) -> apply(apply(F, []), Args).
     """
 
@@ -387,6 +387,68 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              {:ok, :a},
              {:error, :error, :undef}
            ]
+  end
+
+  test "run_beam/3 raises for a timeout that isn't 1 to 4294967295 milliseconds" do
+    for timeout <- [:infinity, 0, 4_294_967_296] do
+      assert_raise ArgumentError, ~r/:timeout must be .*, got: #{inspect(timeout)}$/, fn ->
+        run_beam(compile_erlang(@identity_source), [{:id, [:a]}], timeout: timeout)
+      end
+    end
+  end
+
+  test "run_beam/3 runs each call with an empty mailbox" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_mailbox).
+      -export([leave/0, take/0]).
+      leave() -> self() ! left.
+      take() -> receive M -> M after 0 -> empty end.
+      """)
+
+    send(self(), :from_test)
+
+    assert run_beam(binary, [{:leave, []}, {:take, []}]) == [{:ok, :left}, {:ok, :empty}]
+    assert_received :from_test
+    refute_received _message
+  end
+
+  test "run_beam/3 raises naming a call that blocks past the timeout" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_block).
+      -export([block/1]).
+      block(X) -> receive X -> X end.
+      """)
+
+    assert_raise RuntimeError,
+                 ":bytecode_runner_test_block.block(:a) didn't finish on the BEAM in 50 ms or was killed",
+                 fn -> run_beam(binary, [{:block, [:a]}], timeout: 50) end
+
+    refute_receive _message
+  end
+
+  test "run_beam/3 gives an exit signal as an exit error" do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_exit_signal).
+      -export([f/0]).
+      f() -> exit(self(), stop), receive after infinity -> ok end.
+      """)
+
+    assert run_beam(binary, [{:f, []}]) == [{:error, :exit, :stop}]
+    assert run_beam_with_stacktrace(binary, [{:f, []}]) == [{:error, :exit, :stop, []}]
+  end
+
+  test "erlang:self/0 runs on the JS side", %{tmp_dir: tmp_dir} do
+    binary =
+      compile_erlang("""
+      -module(bytecode_runner_test_self).
+      -export([f/0]).
+      f() -> self().
+      """)
+
+    assert run_js(binary, [{:f, []}], tmp_dir) == [{:ok, {:js_term, :pid, "#PID<0.0.0>"}}]
   end
 
   test "other modules are loaded on both sides", %{tmp_dir: tmp_dir} do
@@ -1101,6 +1163,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     assert {:file, path} = :code.is_loaded(:win32reg)
     assert is_list(path)
+  end
+
+  test "run_beam/3 runs a preloaded module given as its BEAM file" do
+    {:erlang, binary, _file} = :code.get_object_code(:erlang)
+
+    assert run_beam(binary, [{:binary_to_integer, ["12"]}]) == [{:ok, 12}]
+    assert :code.which(:erlang) == :preloaded
+  end
+
+  test "run_beam/3 refuses other code for a preloaded module" do
+    binary = compile_erlang("-module(erlang).\n-export([f/0]).\nf() -> a.\n")
+
+    assert_raise ArgumentError, ~r/sticky module :erlang/, fn -> run_beam(binary, [{:f, []}]) end
   end
 
   test "run_beam_with_stacktrace/3 gives the stacktrace of an error" do

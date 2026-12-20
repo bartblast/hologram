@@ -11,6 +11,7 @@ import {
   buildBadFunctionErrorMsg,
   buildCantWaitErrorMsg,
   buildCaseClauseErrorMsg,
+  buildErlangErrorMsg,
   buildFunctionClauseErrorMsg,
   buildMatchErrorMsg,
   buildUndefinedFunctionErrorMsg,
@@ -36,6 +37,7 @@ import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
+import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -503,6 +505,10 @@ function testPendingLambda(call, {tailCall}) {
 }
 
 describe("Interpreter", () => {
+  const message1 = Type.atom("message_1");
+  const message2 = Type.atom("message_2");
+  const message3 = Type.atom("message_3");
+
   describe("accessKeywordListElement()", () => {
     const keywordList = Type.keywordList([
       [Type.atom("a"), Type.integer(1)],
@@ -18589,6 +18595,39 @@ describe("Interpreter", () => {
       );
     });
 
+    it("plants a cause given as a boxed term", () => {
+      const args = [Type.charlist("ls")];
+      const cause = Type.tuple([Type.atom("open_port"), Type.atom("enoent")]);
+
+      let caught;
+
+      try {
+        Interpreter.raiseBifError(
+          "badarg",
+          "os",
+          "cmd",
+          args,
+          "erl_kernel_errors",
+          cause,
+        );
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(
+        caught.stacktrace[0].errorInfo,
+        Type.map([
+          [Type.atom("module"), Type.atom("erl_kernel_errors")],
+          [Type.atom("cause"), cause],
+        ]),
+      );
+
+      assert.equal(
+        boxedErrorMessage(caught),
+        "(ArgumentError) errors were found at the given arguments: no such file or directory (enoent)",
+      );
+    });
+
     it("omits error_info when the format module is null", () => {
       const args = [Type.atom("a"), Type.list()];
 
@@ -19678,6 +19717,39 @@ describe("Interpreter", () => {
     );
   });
 
+  describe("raiseReceiveWouldWait()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("throws, keeps the messages and makes the next receive start at the first one", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      assert.throw(
+        () => Interpreter.raiseReceiveWouldWait(),
+        HologramInterpreterError,
+        "receive has no matching message and would have to wait, which compiled code can't do yet",
+      );
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+
+      Interpreter.receiveRemove();
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+
+      Interpreter.receiveRemove();
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+  });
+
   it("raiseServerOnlyCallError()", () => {
     let caught;
 
@@ -20131,6 +20203,120 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("receiveNext()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("moves to the second message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+
+      Interpreter.receiveNext();
+
+      assert.strictEqual(Interpreter.receivePeek(), message2);
+    });
+
+    it("moves past the last message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+
+      Interpreter.receiveNext();
+
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+  });
+
+  describe("receivePeek()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+
+    it("returns undefined when the mailbox is empty", () => {
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+
+    it("returns the message the receive has moved on to", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Scheduler.send(ERTS.INIT_PID, message3);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      assert.strictEqual(Interpreter.receivePeek(), message3);
+    });
+  });
+
+  describe("receiveRemove()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("takes out the message the receive is at and keeps the others in order", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Scheduler.send(ERTS.INIT_PID, message3);
+      Interpreter.receiveNext();
+
+      Interpreter.receiveRemove();
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+
+      Interpreter.receiveNext();
+      assert.strictEqual(Interpreter.receivePeek(), message3);
+
+      Interpreter.receiveNext();
+      assert.isUndefined(Interpreter.receivePeek());
+    });
+  });
+
+  describe("receiveReset()", () => {
+    beforeEach(() => {
+      ERTS.scheduler = Scheduler;
+      Scheduler.reset();
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("makes the next receive start at the first message", () => {
+      Scheduler.send(ERTS.INIT_PID, message1);
+      Scheduler.send(ERTS.INIT_PID, message2);
+      Interpreter.receiveNext();
+      Interpreter.receiveNext();
+
+      Interpreter.receiveReset();
+
+      assert.strictEqual(Interpreter.receivePeek(), message1);
+    });
+  });
+
   describe("registerJsBindings()", () => {
     const $1 = {name: "import_1"};
     const $2 = {name: "import_2"};
@@ -20395,6 +20581,29 @@ describe("Interpreter", () => {
       assert.isNull(result);
       assert.strictEqual(fun.lambda, lambda);
       assert.equal(fun.name, "-my_fun/0-fun-0-");
+    });
+  });
+
+  describe("scheduler()", () => {
+    afterEach(() => {
+      ERTS.scheduler = null;
+    });
+
+    it("returns the scheduler when the build ships it", () => {
+      const scheduler = class {};
+      ERTS.scheduler = scheduler;
+
+      assert.strictEqual(Interpreter.scheduler(), scheduler);
+    });
+
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => Interpreter.scheduler(),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
     });
   });
 
@@ -21040,6 +21249,75 @@ describe("Interpreter", () => {
         result,
         Type.errorStruct("ArgumentError", "argument error"),
       );
+    });
+
+    describe("bare reason raised with error details", () => {
+      // Gives an ErlangError the details of the raising frame, which the test double of
+      // Exception.normalize/3 leaves out.
+      const normalizeWithDetails = (kind, reason, stacktrace) => {
+        const struct = normalize.wrappedMethod(kind, reason, stacktrace);
+
+        return Type.isStruct(struct, "ErlangError") &&
+          !Type.isEmptyList(stacktrace)
+          ? Type.errorStruct("ErlangError", "with details")
+          : struct;
+      };
+
+      const rescueMessage = (body) =>
+        Interpreter.try(
+          body,
+          [
+            {
+              variable: Type.variablePattern("e"),
+              modules: [],
+              body: (context) => Elixir_Exception["message/1"](context.vars.e),
+            },
+          ],
+          [],
+          [],
+          null,
+          context,
+        );
+
+      let normalize;
+
+      beforeEach(() => {
+        normalize = sinon
+          .stub(Elixir_Exception, "normalize/3")
+          .callsFake(normalizeWithDetails);
+      });
+
+      afterEach(() => {
+        normalize.restore();
+      });
+
+      it("rescues it normalized with the stacktrace", () => {
+        const result = rescueMessage(() =>
+          Erlang["atom_to_list/1"](Type.integer(1)),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.bitstring(buildArgumentErrorMsg(1, "not an atom")),
+        );
+      });
+
+      it("rescues it normalized without the stacktrace", () => {
+        const result = rescueMessage(() =>
+          Erlang["open_port/2"](
+            Type.tuple([
+              Type.atom("spawn_executable"),
+              Type.bitstring("/nosuch_hologram"),
+            ]),
+            Type.list(),
+          ),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.bitstring(buildErlangErrorMsg(":enoent")),
+        );
+      });
     });
 
     // Case not possible on the server - normalizing a reason there always

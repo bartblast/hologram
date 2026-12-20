@@ -1945,6 +1945,127 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "remote function call using :erlang.spawn/3, args field is not a list", %{
+      empty_call_graph: call_graph
+    } do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.Variable{name: :my_args}
+        ]
+      }
+
+      result = build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert result == call_graph
+
+      assert sorted_vertices(call_graph) == [
+               DateTime,
+               {Module1, :my_fun_1, 4},
+               {:erlang, :spawn, 3}
+             ]
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.spawn/3, function field is not an atom", %{
+      empty_call_graph: call_graph
+    } do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.Variable{name: :my_fun},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+        ]
+      }
+
+      result = build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert result == call_graph
+
+      assert sorted_vertices(call_graph) == [
+               Calendar.ISO,
+               DateTime,
+               {Module1, :my_fun_1, 4},
+               {:erlang, :spawn, 3}
+             ]
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.spawn/3, module field is not an atom", %{
+      empty_call_graph: call_graph
+    } do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn,
+        args: [
+          %IR.Variable{name: :module},
+          %IR.AtomType{value: :utc_now},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+        ]
+      }
+
+      result = build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert result == call_graph
+
+      assert sorted_vertices(call_graph) == [
+               Calendar.ISO,
+               {Module1, :my_fun_1, 4},
+               {:erlang, :spawn, 3}
+             ]
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.spawn/3, module, function and args are all spelled out",
+         %{
+           empty_call_graph: call_graph
+         } do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+        ]
+      }
+
+      result = build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert result == call_graph
+
+      assert sorted_vertices(call_graph) == [
+               Calendar.ISO,
+               {DateTime, :utc_now, 1},
+               {Module1, :my_fun_1, 4},
+               {:erlang, :spawn, 3}
+             ]
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, {DateTime, :utc_now, 1}},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn, 3}}
+             ]
+    end
+
     test "tuple", %{empty_call_graph: call_graph} do
       tuple = {%IR.AtomType{value: Module1}, %IR.AtomType{value: Module5}}
       result = build(call_graph, tuple, :vertex_1)
@@ -2320,6 +2441,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_beam_module(call_graph, :base64, CompiledErlang.info(:base64, @erlang_js_dir), nil)
 
       assert has_edge?(call_graph, {:base64, :decode_binary, 6}, {:base64, :format_error, 2})
+    end
+
+    test "adds an edge to the function a spelled-out spawn/3 names",
+         %{empty_call_graph: call_graph} do
+      build_beam_module(call_graph, :heart, CompiledErlang.info(:heart, @erlang_js_dir), nil)
+
+      assert has_edge?(call_graph, {:heart, :start, 0}, {:heart, :init, 2})
     end
 
     test "adds an edge to each module a function names by its alias atom",
@@ -3262,7 +3390,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert is_list(result)
       assert {{:binary, :match, 2}, {:binary, :match, 3}} in result
-      assert {{:erlang, :atom_to_binary, 1}, {:erlang, :atom_to_binary, 2}} in result
+      assert {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}} in result
     end
 
     # Ported functions are JavaScript, so no IR analysis finds the calls between
@@ -3488,16 +3616,32 @@ defmodule Hologram.Compiler.CallGraphTest do
                MapSet.new([{MyModule, :map_caller, 1}])
     end
 
-    test "lists functions that reach the callback only through :binary.replace/3" do
+    test "lists functions that reach the callback only through :binary.replace/4" do
       async_mfas = MapSet.new([{MyModule, :action, 3}])
 
       call_graph =
         start()
         |> add_edge({MyModule, :action, 3}, {MyModule, :helper, 1})
-        |> add_edge({MyModule, :helper, 1}, {:binary, :replace, 3})
+        |> add_edge({MyModule, :helper, 1}, {:binary, :replace, 4})
         |> add_non_discoverable_edges()
 
       assert list_async_copy_mfas(call_graph, async_mfas) == MapSet.new([{MyModule, :helper, 1}])
+    end
+
+    test "lists a compiled Erlang function that calls an async ported Erlang function" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+
+      erlang_info_plt = PLT.put(PLT.start(), :binary, erlang_info(%{{:replace, 3} => []}))
+
+      result =
+        [erlang_info_plt: erlang_info_plt]
+        |> start()
+        |> add_edge({MyModule, :action, 3}, {:binary, :replace, 3})
+        |> add_edge({:binary, :replace, 3}, {:binary, :replace, 4})
+        |> add_non_discoverable_edges()
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new([{:binary, :replace, 3}])
     end
 
     test "lists functions built with an anonymous function call" do
@@ -6118,7 +6262,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   test "async_ported_erlang_mfas/0" do
     result = async_ported_erlang_mfas()
 
-    assert {:binary, :replace, 3} in result
+    assert {:binary, :replace, 4} in result
     assert {:lists, :foldr, 3} in result
     assert {:lists, :map, 2} in result
   end

@@ -18,6 +18,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.Tracer
+  alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Entity
   alias Hologram.Entity.Derived.Validator, as: DerivedValidator
   alias Hologram.Entity.Metadata
@@ -3991,6 +3992,48 @@ defmodule Mix.Tasks.Compile.HologramTest do
                  run(Keyword.put(opts, :data_model_ready, data_model_ready))
                end
              end) == 0
+    end
+  end
+
+  describe "outdated Unicode warning" do
+    setup %{opts: opts} do
+      original_shell = Mix.shell()
+      Mix.shell(Mix.Shell.Process)
+
+      on_exit(fn -> Mix.shell(original_shell) end)
+
+      versions = %{otp: {99, 0}, elixir: {99, 0, 0}, regex_newer?: true}
+
+      [
+        opts: Keyword.put(opts, :unicode_versions, fn -> versions end),
+        warning: UnicodeDifferences.outdated_warning(versions)
+      ]
+    end
+
+    test "only the first compile in a VM warns when the server's Unicode is newer than the list",
+         %{opts: opts, warning: warning} do
+      assert run(opts) == :ok
+      assert_received {:mix_shell, :info, [^warning]}
+
+      assert run(opts) == :ok
+      refute_received {:mix_shell, :info, [^warning]}
+    end
+
+    test "a run with nothing to compile doesn't warn", %{opts: opts, warning: warning} do
+      # Leaves the record of the compile inputs that the next VM's first run finds nothing changed by.
+      run(opts)
+      assert_received {:mix_shell, :info, [^warning]}
+      Cache.reset()
+
+      assert run(opts) == :noop
+      refute_received {:mix_shell, :info, [^warning]}
+    end
+
+    test "a compile on the running server doesn't warn", %{opts: opts} do
+      opts = Keyword.delete(opts, :unicode_versions)
+
+      assert run(opts) == :ok
+      refute_received {:mix_shell, :info, ["warning: this version of Hologram" <> _rest]}
     end
   end
 

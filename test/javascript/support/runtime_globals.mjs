@@ -402,12 +402,14 @@ function defineElixirHologramRouterHelpersModule() {
       return page_path_2(arg, Type.keywordList());
     },
 
-    // Deps: [String.Chars.to_string/1, :lists.keyfind/3, :maps.to_list/1]
+    // Deps: [String.Chars.to_string/1, :lists.keyfind/3]
     "page_path/2": (pageModule, params) => {
       const context = Interpreter.buildContext();
 
       if (Type.isMap(params)) {
-        params = Erlang_Maps["to_list/1"](params);
+        params = Type.list(
+          Type.mapEntries(params).map((pair) => Type.tuple(pair)),
+        );
       }
 
       const declaredParams = Interpreter.callNamedFunction(

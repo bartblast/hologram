@@ -1018,7 +1018,7 @@ defmodule Hologram.CompilerTest do
         |> normalize_newlines()
 
       expected =
-        ~s'ElementRefRegistry.putPageRefNames("Elixir.MyApp.Page", [["item",1],["my-search",0]]);\n  },'
+        ~s'ElementRefRegistry.putPageRefNames("Elixir.MyApp.Page", [["item",1],["my-search",0]]);\n  }),'
 
       assert String.contains?(result, expected)
     end
@@ -1067,7 +1067,7 @@ defmodule Hologram.CompilerTest do
       js_fragment_3 =
         ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
-      js_fragment_4 = "define: (deps) => {"
+      js_fragment_4 = "define: ((deps) => {"
       js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       js_fragment_6 =
@@ -1702,6 +1702,7 @@ defmodule Hologram.CompilerTest do
                class: "DataLayer",
                file: "data_layer.mjs",
                handle: "dataLayer",
+               owner: "Hologram",
                ported_modules: [
                  Hologram.Auth,
                  Hologram.DB,
@@ -1714,6 +1715,7 @@ defmodule Hologram.CompilerTest do
                class: "Scheduler",
                file: "erts/scheduler.mjs",
                handle: "scheduler",
+               owner: "ERTS",
                ported_modules: []
              }
            ]
@@ -4693,7 +4695,7 @@ defmodule Hologram.CompilerTest do
       js_fragment_3 =
         ~S"digest: new URL(document.currentScript.src).pathname.match(/-([^-]+)\.js$/)[1],"
 
-      js_fragment_4 = "define: (deps) => {"
+      js_fragment_4 = "define: ((deps) => {"
       js_fragment_5 = ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
 
       assert String.contains?(result, js_fragment_1)
@@ -4957,6 +4959,60 @@ defmodule Hologram.CompilerTest do
       PLT.put(erlang_info_plt, :queue, %{info | beam_path: ~c"/nonexistent.beam"})
 
       assert render.(opts) == expected
+    end
+  end
+
+  describe "build_chunk_js/5, compiled Erlang functions with client_stacktraces" do
+    setup %{ir_plt: ir_plt, tmp_dir: tmp_dir} do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      module = :compiler_test_erlang_locations
+
+      write_erlang_module(
+        """
+        -module(compiler_test_erlang_locations).
+        -export([run/1]).
+        run([X]) -> last(lists:last(X)).
+        last(X) -> X.
+        """,
+        module,
+        tmp_dir
+      )
+
+      # Renders the compiled code of the module with the client_stacktraces option set as given.
+      render = fn stacktraces? ->
+        Application.put_env(:hologram, :client_stacktraces, stacktraces?)
+
+        js =
+          build_chunk_js([{module, :run, 1}], ir_plt, PLT.start(), @async_sets,
+            erlang_info_plt: erlang_info_plt([module]),
+            js_dir: @js_dir
+          )
+
+        assert [module_js] = erlang_iifes(js)
+        assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
+        module_js
+      end
+
+      [render: render]
+    end
+
+    @tag :tmp_dir
+    test "on writes the source locations", %{render: render} do
+      js = render.(true)
+
+      assert js =~ "Interpreter.setFrameLocation("
+      assert js =~ "Interpreter.markTailCall("
+      assert js =~ "compiler_test_erlang_locations.erl"
+    end
+
+    @tag :tmp_dir
+    test "off leaves out the source locations", %{render: render} do
+      js = render.(false)
+
+      refute js =~ "setFrameLocation"
+      refute js =~ "markTailCall"
+      refute js =~ ".erl"
     end
   end
 
@@ -5639,7 +5695,7 @@ defmodule Hologram.CompilerTest do
 
       globalThis.Hologram ??= {};
 
-      globalThis.Hologram.pendingDataModel = (deps) => {
+      globalThis.Hologram.pendingDataModel = ((deps) => {
         const {
           Bitstring,
           ERTS,
@@ -5653,7 +5709,7 @@ defmodule Hologram.CompilerTest do
         } = deps;
 
         globalThis.Hologram.sync = {model: {}};
-      };
+      });
 
       document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));\
       """
@@ -6499,7 +6555,7 @@ defmodule Hologram.CompilerTest do
       result = build_regex_engine_js(@js_dir)
 
       assert String.contains?(result, "globalThis.Hologram.pendingScripts.push({")
-      assert String.contains?(result, "define: (deps) => {")
+      assert String.contains?(result, "define: ((deps) => {")
 
       assert String.ends_with?(
                result,
@@ -7259,7 +7315,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               "\n\nHologram.dataLayer = DataLayer;\nHologram.scheduler = Scheduler;\n\nHologram.run();\n\n"
+               "\n\nHologram.dataLayer = DataLayer;\nERTS.scheduler = Scheduler;\n\nHologram.run();\n\n"
              )
     end
 
@@ -7742,6 +7798,23 @@ defmodule Hologram.CompilerTest do
 
       assert digest != "STALE222"
       assert File.ls!(output_dir) == []
+    end
+
+    # V8 compiles a parenthesized function while it loads the script, instead of going through its
+    # code twice, so an esbuild version that drops the parentheses must not go unnoticed.
+    test "keeps the parentheses around the define function of a page script", %{ir_plt: ir_plt} do
+      opts = bundling_opts("bundle_4_define_parentheses")
+
+      page_js =
+        build_page_js([{Module22, :my_fun, 0}], ir_plt, PLT.start(), @async_sets, js_dir: @js_dir)
+
+      entry_file_path = Path.join(opts[:tmp_dir], "MyPage.entry.js")
+      File.write!(entry_file_path, page_js)
+
+      assert %{static_bundle_path: static_bundle_path} =
+               bundle(MyPage, entry_file_path, "page", opts)
+
+      assert File.read!(static_bundle_path) =~ ~r/define:\(\w+=>\{/
     end
 
     test "invalid entry file" do

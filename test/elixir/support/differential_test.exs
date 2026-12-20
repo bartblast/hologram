@@ -284,22 +284,33 @@ defmodule Hologram.Test.DifferentialTest do
   Interpreter.defineErlangFunction("lists", "reverse", 1, (list) => Type.atom("planted"));
   """
 
-  defp await_loop_worker(0), do: flunk("no BEAM call worker runs loop/1")
+  # Looks only at the processes the caller monitors, the worker among them. Searching all processes
+  # can outlast the worker's time limit on a loaded machine. There's no try count since the worker
+  # can start late there too, and the caller always ends. It can also monitor a process by name,
+  # which Process.info/2 raises on.
+  defp await_loop_worker(caller) do
+    case Process.info(caller, :monitors) do
+      {:monitors, monitors} ->
+        case Enum.find(monitors, &loop_worker?/1) do
+          {:process, worker} ->
+            worker
 
-  defp await_loop_worker(tries) do
-    worker =
-      Enum.find(Process.list(), fn pid ->
-        Process.info(pid, :current_function) ==
-          {:current_function, {:differential_test_run, :loop, 1}}
-      end)
+          nil ->
+            Process.sleep(10)
+            await_loop_worker(caller)
+        end
 
-    if worker do
-      worker
-    else
-      Process.sleep(10)
-      await_loop_worker(tries - 1)
+      nil ->
+        flunk("the caller ended before its BEAM call worker was seen running loop/1")
     end
   end
+
+  defp loop_worker?({:process, pid}) when is_pid(pid) do
+    Process.info(pid, :current_function) ==
+      {:current_function, {:differential_test_run, :loop, 1}}
+  end
+
+  defp loop_worker?(_monitor), do: false
 
   # Runs part/1 with each of the args and nothing generated.
   defp run_part(tmp_dir, args, opts \\ []) do
@@ -415,7 +426,7 @@ defmodule Hologram.Test.DifferentialTest do
 
         answer() -> 42.
 
-        wait() -> receive _Message -> ok after 0 -> ok end.
+        wait() -> receive _Message -> ok after 1 -> ok end.
         """,
         [:debug_info]
       )
@@ -679,7 +690,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "a BEAM call worker dies with the module run's process", %{tmp_dir: tmp_dir} do
     binary = run_binary()
     caller = spawn(fn -> run_module(binary, tmp_dir, only: [{:loop, 1}], calls: 1) end)
-    worker = await_loop_worker(50)
+    worker = await_loop_worker(caller)
 
     worker_monitor = Process.monitor(worker)
     Process.exit(caller, :kill)
@@ -698,7 +709,7 @@ defmodule Hologram.Test.DifferentialTest do
   test "a module run gives a BEAM call killed by an exit signal an exit result", %{
     tmp_dir: tmp_dir
   } do
-    # The client has no erlang:self/0, so the JS side returns ok to show the BEAM's result.
+    # The client has no erlang:exit/2, so the JS side returns ok to show the BEAM's result.
     setup_js = """
     Interpreter.defineErlangFunction("differential_test_run", "die", 1, (x) => Type.atom("ok"));
     """

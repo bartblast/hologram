@@ -193,6 +193,13 @@ describe("KeyHash", () => {
         );
       });
 
+      it("port with a BigInt ID", () => {
+        assertSame(
+          Type.port("nonode@nohost", [2n ** 53n + 1n, 0]),
+          Type.port("nonode@nohost", [2n ** 53n + 1n, 0]),
+        );
+      });
+
       it("reference", () => {
         assertSame(
           Type.reference("nonode@nohost", 0, [3, 2, 1]),
@@ -379,6 +386,20 @@ describe("KeyHash", () => {
         assertDifferent(
           Type.anonymousFunction(0, [], context),
           Type.anonymousFunction(0, [], context),
+        );
+      });
+
+      it("ports with BigInt IDs that differ only in the low 32 bits", () => {
+        assertDifferent(
+          Type.port("nonode@nohost", [2n ** 60n + 1n, 0]),
+          Type.port("nonode@nohost", [2n ** 60n + 2n, 0]),
+        );
+      });
+
+      it("ports with BigInt IDs that differ only in the high 32 bits", () => {
+        assertDifferent(
+          Type.port("nonode@nohost", [2n ** 60n, 0]),
+          Type.port("nonode@nohost", [2n ** 61n, 0]),
         );
       });
 

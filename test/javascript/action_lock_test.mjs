@@ -434,11 +434,6 @@ describe("ActionLock", () => {
         "apply@async/2": () => [first(["a"]), Type.list([one])],
       },
       Erlang_Binary: {
-        "replace@async/3": () => [
-          Bitstring.fromText("abc"),
-          Bitstring.fromText("b"),
-          first(["matched"]),
-        ],
         "replace@async/4": () => [
           Bitstring.fromText("abc"),
           Bitstring.fromText("b"),
@@ -464,10 +459,7 @@ describe("ActionLock", () => {
         "sort@async/2": () => [lessOrEqual, list],
       },
       Erlang_Maps: {
-        "fold@async/3": () => [last(["k", "v", "acc"]), one, map],
-        "intersect_with@async/3": () => [last(["k", "v1", "v2"]), map, map],
         "map@async/2": () => [last(["k", "v"]), map],
-        "merge_with@async/3": () => [last(["k", "v1", "v2"]), map, map],
       },
       Erlang_Sets: {
         "filter@async/2": () => [truthy(["x"]), set],

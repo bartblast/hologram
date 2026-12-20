@@ -91,7 +91,8 @@ defmodule Hologram.Test.MadeFun do
     mix(mix(acc, 1), rem(term, 999_983) + 999_983)
   end
 
-  defp hash(term, acc) when is_atom(term), do: hash(:erlang.atom_to_binary(term), mix(acc, 2))
+  defp hash(term, acc) when is_atom(term),
+    do: hash(:erlang.atom_to_binary(term, :utf8), mix(acc, 2))
 
   # By its bits, so 0.0 and -0.0 hash apart.
   defp hash(term, acc) when is_float(term), do: hash(<<term::float>>, mix(acc, 3))

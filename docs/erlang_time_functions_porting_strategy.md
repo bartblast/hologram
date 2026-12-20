@@ -29,7 +29,8 @@ All other functions should delegate to these rather than calling JS APIs directl
 
 | Function | Implementation |
 |----------|----------------|
-| `:erlang.convert_time_unit/3` | Pure math conversion between time units |
+| `:erlang.convert_time_unit/3` | Not ported: compiled from its Erlang source, pure math conversion between time units |
+| `:erlang._convert_native_time/2` | Private helper, pure math conversion from native time to the given unit, rounds down and expects a unit already checked with `:erlang._is_valid_time_unit/1` |
 | `:erlang.universaltime_to_posixtime/1` | Pure calendar math (ERTS `gregday`), validates the datetime with `:erlang._parse_datetime/2` |
 | `:erlang.posixtime_to_universaltime/1` | Pure calendar math (ERTS `seconds_to_univ`), takes a signed 64-bit integer |
 | `:erlang.universaltime_to_localtime/1` | Local getters of a `Date` built from the UTC datetime, validates the datetime with `:erlang._parse_datetime/2`, moves years from 10000 up into 9600..9999 by a multiple of 400 because `Date` stops at year 275760 |
@@ -50,20 +51,20 @@ Supported units: `second`, `millisecond`, `microsecond`, `nanosecond`, `native`
 | `:erlang.localtime/0` | `universaltime_to_localtime(universaltime())` |
 | `:erlang.date/0` | The date element of `localtime()` |
 | `:erlang.time/0` | The time element of `localtime()` |
-| `:erlang.localtime_to_universaltime/1` | `localtime_to_universaltime(localtime, :undefined)`, validates the datetime with `:erlang._parse_datetime/2` first, so that the error carries its own args |
+| `:erlang.localtime_to_universaltime/1` | Not ported: compiled from its Erlang source, `localtime_to_universaltime(localtime, :undefined)` |
 | `:os.perf_counter/0` | Delegate to `:erlang.monotonic_time/0` (the `perf_counter` unit is nanoseconds) |
 | `:os.timestamp/0` | Split `:os.system_time/0` into `{MegaSecs, Secs, MicroSecs}` |
 
 ### Layer 4: Unit variants
 
-Most `/1` variants delegate to their `/0` counterpart + `convert_time_unit/3`:
+Most `/1` variants delegate to their `/0` counterpart + `:erlang._convert_native_time/2`, a private helper that turns a native time into the given unit, rounding down like `convert_time_unit/3`:
 
 | Function | Implementation |
 |----------|----------------|
-| `:os.system_time/1` | `convert_time_unit(os.system_time(), :native, unit)` |
-| `:erlang.monotonic_time/1` | `convert_time_unit(erlang.monotonic_time(), :native, unit)` |
+| `:os.system_time/1` | `_convert_native_time(os.system_time(), unit)` |
+| `:erlang.monotonic_time/1` | `_convert_native_time(erlang.monotonic_time(), unit)` |
 | `:erlang.system_time/1` | Delegate to `:os.system_time/1` (same rationale as `/0` variant) |
-| `:erlang.time_offset/1` | `convert_time_unit(erlang.time_offset(), :native, unit)` |
+| `:erlang.time_offset/1` | `_convert_native_time(erlang.time_offset(), unit)` |
 
 ## Dependency Graph
 
@@ -73,7 +74,8 @@ Layer 1 (Base functions):
     performance.now()  ──────►  :erlang.monotonic_time/0
 
 Layer 2 (Utility):
-    :erlang.convert_time_unit/3  (no dependencies, pure math)
+    :erlang.convert_time_unit/3  (compiled, not ported, pure math)
+    :erlang._convert_native_time/2  (no dependencies, pure math)
     :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_posixtime/1  (pure math)
     :erlang.posixtime_to_universaltime/1  (no dependencies, pure math)
     :erlang._parse_datetime/2  ──►  :erlang.universaltime_to_localtime/1  (local time zone)
@@ -101,13 +103,11 @@ Layer 3 (Derived):
     :erlang.localtime/0  ────►  :erlang.date/0
     :erlang.localtime/0  ────►  :erlang.time/0
 
-    :erlang._parse_datetime/2
-            +                              ──►  :erlang.localtime_to_universaltime/1
-    :erlang.localtime_to_universaltime/2
+    :erlang.localtime_to_universaltime/2  ──►  :erlang.localtime_to_universaltime/1  (compiled, not ported)
 
 Layer 4 (Unit variants):
-    :foo/0 + :erlang.convert_time_unit/3  ──►  :foo/1
-    :os.system_time/1  ───────────────────►  :erlang.system_time/1
+    :foo/0 + :erlang._convert_native_time/2  ──►  :foo/1
+    :os.system_time/1  ──────────────────────►  :erlang.system_time/1
 ```
 
 ## Implementation Order
@@ -116,9 +116,9 @@ If you're implementing multiple functions, this order respects dependencies:
 
 1. `:os.system_time/0`
 2. `:erlang.monotonic_time/0`
-3. `:erlang.convert_time_unit/3`
-4. `:erlang.time_offset/0`
-5. `:erlang.system_time/0`
+3. `:erlang.time_offset/0`
+4. `:erlang.system_time/0`
+5. `:erlang._convert_native_time/2`
 6. All `/1` variants
 7. `:erlang.universaltime_to_posixtime/1`
 8. `:erlang.posixtime_to_universaltime/1`
@@ -129,7 +129,8 @@ If you're implementing multiple functions, this order respects dependencies:
 13. `:erlang.date/0`
 14. `:erlang.time/0`
 15. `:erlang.localtime_to_universaltime/2`
-16. `:erlang.localtime_to_universaltime/1`
+
+`:erlang.convert_time_unit/3` and `:erlang.localtime_to_universaltime/1` aren't on the list, since they are compiled from their Erlang source.
 
 ## Why This Strategy?
 

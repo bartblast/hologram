@@ -114,6 +114,13 @@ export default class ERTS {
   static pcre2Version = null;
 
   static referenceSequence = new Sequence();
+
+  // The scheduler's class (see erts/scheduler.mjs), set by the runtime entry file of a build with
+  // pausable execution on and null otherwise. Public because the entry file sets it. Ported Erlang
+  // functions reach it here through Interpreter.scheduler(). Not imported in this file, which would
+  // put it in every build.
+  static scheduler = null;
+
   static uniqueIntegerSequence = new Sequence();
 
   // The tables the compiled table lookups of :unicode_util search, see UnicodeTables.

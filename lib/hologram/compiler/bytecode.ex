@@ -34,10 +34,11 @@ defmodule Hologram.Compiler.Bytecode do
        own loop),
     4. never fall through after a jump or a return,
     5. write the current location (`context.location`) onto the function's frame with
-       `Interpreter.setFrameLocation(file, line)` before a call or a raise, since frames are
-       registered without a file or line, or with `Interpreter.markTailCall(file, line)` before
-       a tail call the BEAM drops the caller's frame on (a runtime function that checks the
-       call first, like `Interpreter.callFunLast`, hides the frame itself),
+       `Context.location_js/1` before a call or a raise, since frames are registered without a
+       file or line, or with `Context.tail_call_js/1` before a tail call the BEAM drops the
+       caller's frame on (a runtime function that checks the call first, like
+       `Interpreter.callFunLast`, hides the frame itself). Both write nothing when client
+       stacktraces are off,
     6. never change a term in place: each constant is one JS object shared by every call, so
        neither compiled code nor the runtime functions it calls may mutate a term they get.
        The one exception is `set_tuple_element`, which changes the fresh tuple
@@ -47,16 +48,19 @@ defmodule Hologram.Compiler.Bytecode do
        through a module proxy, each fun call and each native record definition they name by its
        module, since `list_calls/2` returns only what is recorded (`Context.constant/2` records
        what a constant holds). `list_calls/2` adds the formatter each error_info option in the
-       function's constants names to the calls of a function that calls `erlang:error/3`. An
-       atom operand a family reads itself instead of through `Context.operand/2`, like a
-       select_val value, goes through `Context.put_alias/2`, which records the Elixir module an
-       Elixir-named module's code names by its alias atom.
+       function's constants names to the calls of a function that calls `erlang:error/3`, and
+       the function each `erlang:spawn/3` call names (see
+       `Hologram.Compiler.Bytecode.SpawnTargets`). An atom operand a family reads itself instead
+       of through `Context.operand/2`, like a select_val value, goes through
+       `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
+       by its alias atom.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.Instructions
+  alias Hologram.Compiler.Bytecode.SpawnTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
@@ -96,6 +100,8 @@ defmodule Hologram.Compiler.Bytecode do
       code calls a local function's copy when it has one, and a fun it makes of a local function
       carries the function's copy, or its waiting version looked up at run time when the function
       is left out of the output.
+    * `:stacktraces?` - whether client stacktraces are on (default: `true`). When they are off,
+      the output holds no source file or line, and no statement that sets a frame's location.
 
   Raises `Hologram.Compiler.Bytecode.UnsupportedError` for an instruction or a literal it can't
   compile yet in a function it compiles, and `ArgumentError` when two families claim one key.
@@ -104,9 +110,10 @@ defmodule Hologram.Compiler.Bytecode do
           functions: MapSet.t({atom, arity}),
           skip: MapSet.t({atom, arity}),
           async_mfas: MapSet.t(mfa),
-          copy_mfas: MapSet.t(mfa)
+          copy_mfas: MapSet.t(mfa),
+          stacktraces?: boolean
         ) :: String.t()
-  def compile(%BeamFile{} = beam_file, families \\ @families, opts \\ []) do
+  def compile(%BeamFile{} = beam_file, families \\ families(), opts \\ []) do
     table = build_table(families)
 
     module_context =
@@ -137,14 +144,22 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   @doc """
-  Returns the instruction families used by default.
+  Returns the instruction families used by default. The family of sends and receives is one of them
+  only when pausable execution is on (see `Hologram.pausable_execution?/0`), read on each call.
   """
   @spec families() :: [module]
-  def families, do: @families
+  def families do
+    if Hologram.pausable_execution?(),
+      do: [Instructions.Receives | @families],
+      else: @families
+  end
 
   @doc """
   Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
-  for a function holding an instruction or a literal that can't be compiled yet.
+  for a function holding an instruction or a literal that can't be compiled yet. A function that
+  calls `erlang:spawn/3` with the module, the function and the args list written out also calls the
+  function it spawns, when the instructions show it (see `Hologram.Compiler.Bytecode.SpawnTargets`),
+  and one that calls `erlang:error/3` the formatters its error_info options name.
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -152,7 +167,7 @@ defmodule Hologram.Compiler.Bytecode do
   @spec list_calls(BeamFile.t(), [module]) :: %{
           {atom, arity} => MapSet.t(Context.call()) | :unsupported
         }
-  def list_calls(%BeamFile{} = beam_file, families \\ @families) do
+  def list_calls(%BeamFile{} = beam_file, families \\ families()) do
     table = build_table(families)
     module_context = new_context(beam_file)
 
@@ -188,7 +203,11 @@ defmodule Hologram.Compiler.Bytecode do
         Keyword.get(opts, :copy_mfas, MapSet.new())
       )
 
-    %{context | tables: UnicodeTables.literals(beam_file)}
+    %{
+      context
+      | stacktraces?: Keyword.get(opts, :stacktraces?, true),
+        tables: UnicodeTables.literals(beam_file)
+    }
   end
 
   defp skip_functions(module_context, nil), do: module_context
@@ -256,22 +275,37 @@ defmodule Hologram.Compiler.Bytecode do
       else: :plain
   end
 
-  # Waiting mode calls the same functions, so the calls are those of plain mode. erlang:error/3
-  # calls the formatter its error_info option names when the error is formatted, so a function
-  # calling it calls the formatters its literals name.
+  # Waiting mode calls the same functions, so the calls are those of plain mode.
   defp function_calls(function, module_context, exports, table) do
     {_js, context} = compile_function(function, module_context, exports, table, :plain)
 
     calls =
-      if MapSet.member?(context.calls, {:erlang, :error, 3}) do
-        MapSet.union(context.calls, context.error_info_formatters)
-      else
-        context.calls
-      end
+      context.calls
+      |> MapSet.union(error_info_formatters(context))
+      |> MapSet.union(spawn_targets(function, context))
 
     {{{function.name, function.arity}, calls}, context}
   rescue
     UnsupportedError -> {{{function.name, function.arity}, :unsupported}, module_context}
+  end
+
+  # erlang:error/3 calls the formatter its error_info option names when the error is formatted, so
+  # a function calling it calls the formatters its literals name.
+  defp error_info_formatters(context) do
+    if MapSet.member?(context.calls, {:erlang, :error, 3}),
+      do: context.error_info_formatters,
+      else: MapSet.new()
+  end
+
+  # The function a spawn/3 call names runs in the new process.
+  defp spawn_targets(function, context) do
+    if MapSet.member?(context.calls, {:erlang, :spawn, 3}) do
+      function.body
+      |> SpawnTargets.list()
+      |> MapSet.new()
+    else
+      MapSet.new()
+    end
   end
 
   # The copy is compiled in waiting mode, after the plain function, whose constants it shares.

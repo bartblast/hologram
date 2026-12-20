@@ -9,6 +9,7 @@ defmodule Hologram.Compiler.BytecodeTest do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.NativeRecord
+  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module2
   alias Hologram.Test.Fixtures.Compiler.Bytecode.Module3
@@ -541,6 +542,139 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
   end
 
+  describe "compile/3 with :stacktraces?" do
+    # The -file attribute gives the functions the path of a source file, as in an Erlang dep.
+    @source ~S"""
+    -module(location_test).
+    -file("/home/me/app/location_test.erl", 1).
+    -export([run/2, catch_badmatch/1, catch_error/1, catch_undef/1, catch_tail_error/1,
+             catch_function_clause/1]).
+
+    run(F, M) ->
+        A = local(M),
+        B = lists:last([A]),
+        C = F(B),
+        self() ! C,
+        D = <<C:8, (maps:size(M)):8>>,
+        E = map_get(key, M),
+        case E of
+            D -> erlang:error(same);
+            _ -> tail(E)
+        end.
+
+    local(#{key := V}) -> V.
+
+    tail(X) -> local(#{key => X}).
+
+    catch_badmatch(X) ->
+        try {ok, _} = X, ok catch C:R:St -> {C, R, St} end.
+
+    catch_error(X) ->
+        try erlang:error({boom, X}), ok catch C:R:St -> {C, R, St} end.
+
+    catch_undef(X) ->
+        try location_test_missing:f(X), ok catch C:R:St -> {C, R, St} end.
+
+    catch_tail_error(X) ->
+        try tail_error(X), ok catch C:R:St -> {C, R, St} end.
+
+    tail_error(X) -> raise(X).
+
+    raise(X) -> erlang:error({tail, X}).
+
+    catch_function_clause(X) ->
+        try local(X), ok catch C:R:St -> {C, R, St} end.
+    """
+
+    @location_marks ["Interpreter.setFrameLocation(", "Interpreter.markTailCall(", ".erl"]
+
+    # Compiled with every family, since a send needs the one builds use only with pausable
+    # execution on.
+    defp compile_locations(opts) do
+      @source
+      |> compile_erlang()
+      |> BeamFile.read()
+      |> compile(BytecodeRunner.families(), opts)
+    end
+
+    defp location_marks(js), do: Enum.filter(@location_marks, &String.contains?(js, &1))
+
+    defp async_location_mfas do
+      beam_file =
+        @source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      MapSet.new(beam_file.functions, &{:location_test, &1.name, &1.arity})
+    end
+
+    test "off leaves out the locations" do
+      js = compile_locations(stacktraces?: false)
+
+      assert js =~
+               ~s/Interpreter.raiseFunctionClause("location_test", "local", [x0], null, null);/
+
+      assert location_marks(js) == []
+    end
+
+    test "off leaves out the locations in waiting code" do
+      js = compile_locations(async_mfas: async_location_mfas(), stacktraces?: false)
+
+      assert js =~ ~s/Interpreter.defineErlangFunction("location_test", "run", 2, async (/
+      assert location_marks(js) == []
+    end
+
+    test "on writes the locations" do
+      js = compile_locations(stacktraces?: true)
+
+      assert location_marks(js) == @location_marks
+      assert js =~ ~s/"local", [x0], "\/home\/me\/app\/location_test.erl", /
+    end
+
+    test "is on by default" do
+      assert compile_locations([]) == compile_locations(stacktraces?: true)
+    end
+
+    @tag :tmp_dir
+    test "off raises the same errors, without the file and line of a function_clause", %{
+      tmp_dir: tmp_dir
+    } do
+      binary = compile_erlang(@source)
+
+      calls = [
+        catch_badmatch: [1],
+        catch_error: [1],
+        catch_undef: [1],
+        catch_tail_error: [1],
+        catch_function_clause: [1]
+      ]
+
+      on = run_js(binary, calls, tmp_dir, stacktraces?: true)
+      off = run_js(binary, calls, tmp_dir, stacktraces?: false)
+
+      {on_function_clause, on_others} = List.pop_at(on, -1)
+      {off_function_clause, off_others} = List.pop_at(off, -1)
+
+      assert [
+               ok: {:error, {:badmatch, 1}, _badmatch_stacktrace},
+               ok: {:error, {:boom, 1}, _error_stacktrace},
+               ok: {:error, :undef, _undef_stacktrace},
+               ok: {:error, {:tail, 1}, _tail_stacktrace}
+             ] = on_others
+
+      assert off_others == on_others
+
+      assert {:ok, {:error, :function_clause, [{:location_test, :local, [1], location} | rest]}} =
+               on_function_clause
+
+      assert [file: ~c"/home/me/app/location_test.erl", line: line] = location
+      assert is_integer(line)
+
+      assert off_function_clause ==
+               {:ok, {:error, :function_clause, [{:location_test, :local, [1], []} | rest]}}
+    end
+  end
+
   describe "list_calls/2" do
     test "local call" do
       assert calls("""
@@ -646,6 +780,109 @@ defmodule Hologram.Compiler.BytecodeTest do
                {:f, 3} => apply_calls,
                {:g, 3} => apply_calls,
                {:h, 2} => [{:erlang, :apply, 2}]
+             }
+    end
+
+    test "spawn/3 with the module, the function and the args list written out" do
+      assert calls("""
+             -export([body/1, tail/1, own_module/1]).
+             body(X) -> [spawn(m, w, [X])].
+             tail(X) -> spawn(m, w, [X]).
+             own_module(X) -> spawn(calls_test, body, [X]).
+             """) == %{
+               {:body, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
+               {:tail, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
+               {:own_module, 1} => [{:calls_test, :body, 1}, {:erlang, :spawn, 3}]
+             }
+    end
+
+    test "args lists of a spelled-out spawn/3" do
+      calls =
+        calls("""
+        -export([empty/0, literal/0, variables/3, computed/2, literal_tail/1, tuples/2]).
+        empty() -> spawn(m, w, []).
+        literal() -> spawn(m, w, [1, a]).
+        variables(X, Y, Z) -> spawn(m, w, [Z, X, Y]).
+        computed(X, Y) -> spawn(m, w, [X + 1, n:g(Y), X]).
+        literal_tail(X) -> spawn(m, w, [X, a, b]).
+        tuples(X, Y) -> spawn(m, w, [{a, X}, {b, Y}]).
+        """)
+
+      spawned =
+        Map.new(calls, fn {{name, _arity}, function_calls} ->
+          {name, for({:m, :w, arity} <- function_calls, do: arity)}
+        end)
+
+      assert spawned == %{
+               empty: [0],
+               literal: [2],
+               variables: [3],
+               computed: [3],
+               literal_tail: [3],
+               tuples: [2]
+             }
+    end
+
+    test "spelled-out spawn/3 in a try and in a catch" do
+      assert calls("""
+             -export([f/1, g/1, h/2]).
+             f(X) -> try spawn(m, w, [X]) catch _:_ -> ok end.
+             g(X) -> catch spawn(m, w, [X]).
+             h(F, X) -> try F(), spawn(m, w, [X]) catch _:_ -> ok end.
+             """) == %{
+               {:f, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
+               {:g, 1} => [{:erlang, :spawn, 3}, {:m, :w, 1}],
+               {:h, 2} => [:callback, {:erlang, :spawn, 3}, {:m, :w, 1}]
+             }
+    end
+
+    test "spelled-out spawn/3 with values the function's arguments were matched with" do
+      assert calls("""
+             -export([module/1, function/2, empty/3, literal/3]).
+             module(m) -> spawn(m, w, []).
+             function(_, w) -> spawn(m, w, []).
+             empty(_, _, []) -> spawn(m, w, []).
+             literal(_, _, [a]) -> spawn(m, w, [a]).
+             """) == %{
+               {:module, 1} => [{:erlang, :spawn, 3}, {:m, :w, 0}],
+               {:function, 2} => [{:erlang, :spawn, 3}, {:m, :w, 0}],
+               {:empty, 3} => [{:erlang, :spawn, 3}, {:m, :w, 0}],
+               {:literal, 3} => [{:erlang, :spawn, 3}, {:m, :w, 1}]
+             }
+    end
+
+    test "spawn/3 with a module, function or args list known at run time only" do
+      spawn_calls = [{:erlang, :spawn, 3}]
+
+      assert calls("""
+             -export([module/2, function/2, args/1, tail/2, branches/1]).
+             module(M, X) -> spawn(M, w, [X]).
+             function(F, X) -> spawn(m, F, [X]).
+             args(Args) -> spawn(m, w, Args).
+             tail(X, T) -> spawn(m, w, [X | T]).
+             branches(X) ->
+               case X of
+                 a -> M = m;
+                 _ -> M = n
+               end,
+               spawn(M, w, [X]).
+             """) == %{
+               {:module, 2} => spawn_calls,
+               {:function, 2} => spawn_calls,
+               {:args, 1} => spawn_calls,
+               {:tail, 2} => spawn_calls,
+               {:branches, 1} => spawn_calls
+             }
+    end
+
+    test "several spawn/3 calls in one function" do
+      assert calls("""
+             -export([f/1, g/2]).
+             f(X) -> spawn(m, u, [X]), spawn(m, v, [X, X]), spawn(m, w, []).
+             g(F, X) -> spawn(m, w, [X]), spawn(m, F, [X, X]).
+             """) == %{
+               {:f, 1} => [{:erlang, :spawn, 3}, {:m, :u, 1}, {:m, :v, 2}, {:m, :w, 0}],
+               {:g, 2} => [{:erlang, :spawn, 3}, {:m, :w, 1}]
              }
     end
 
