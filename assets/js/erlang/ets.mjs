@@ -33,6 +33,81 @@ const Erlang_Ets = {
   // End delete/1
   // Deps: []
 
+  // Start insert/2
+  "insert/2": (tableId, objectOrObjects) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "insert",
+        [tableId, objectOrObjects],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    // A keypos below 1, which a very high one is cut to, is in no tuple. On the BEAM a keypos of 0
+    // crashes the VM here, so there's nothing to match.
+    const isStorable = (term) =>
+      Type.isTuple(term) &&
+      table.keypos >= 1 &&
+      Type.tupleSize(term) >= table.keypos;
+
+    if (!Type.isList(objectOrObjects)) {
+      if (!isStorable(objectOrObjects)) {
+        raiseBadarg();
+      }
+
+      table.insert(objectOrObjects);
+
+      return Type.boolean(true);
+    }
+
+    if (!Type.isProperList(objectOrObjects)) {
+      raiseBadarg();
+    }
+
+    const objects = Type.listToArray(objectOrObjects);
+
+    // All are checked before any is stored, because either all of them are inserted or none.
+    if (!objects.every(isStorable)) {
+      raiseBadarg();
+    }
+
+    for (const object of objects) {
+      table.insert(object);
+    }
+
+    return Type.boolean(true);
+  },
+  // End insert/2
+  // Deps: []
+
+  // Start lookup/2
+  "lookup/2": (tableId, key) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "lookup",
+        [tableId, key],
+        undefined,
+        table,
+      );
+    }
+
+    return Type.list(table.lookup(key));
+  },
+  // End lookup/2
+  // Deps: []
+
   // Start new/2
   "new/2": (name, options) => {
     // The highest keypos the BEAM takes, 2^59 - 1

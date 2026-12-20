@@ -360,7 +360,8 @@ const Erlang_Erl_Stdlib_Errors = {
   // End _format_error_map/3
   // Deps: [:erl_stdlib_errors._expand_error/1]
 
-  // Mirrors OTP's private format_ets_error/3 and its format_cause/2 helper.
+  // Mirrors OTP's private format_ets_error/3 and its format_cause/2 and
+  // format_objects/2 helpers.
   // The cause is the boxed atom from the frame's error_info map (:none when
   // absent). A function without a clause of its own here is formatted by its
   // cause alone, like in OTP's catch-all clause. The clauses for functions
@@ -405,6 +406,46 @@ const Erlang_Erl_Stdlib_Errors = {
           Interpreter.raiseCaseClauseError(cause);
       }
     };
+
+    // Mirrors OTP's format_objects/2 after its clause head.
+    const formatObjects = (objects) => {
+      const isNonEmptyTuple = (term) =>
+        Type.isTuple(term) && Type.tupleSize(term) > 0;
+
+      if (isNonEmptyTuple(objects)) {
+        return "";
+      }
+
+      if (Type.isTuple(objects)) {
+        return "empty_tuple";
+      }
+
+      if (Type.isList(objects)) {
+        return Type.isProperList(objects) &&
+          Type.listToArray(objects).every(isNonEmptyTuple)
+          ? ""
+          : "not_tuple_or_list";
+      }
+
+      return "not_tuple";
+    };
+
+    if (funName === "insert") {
+      // OTP's clause head is [_, Term | _], and the last of the args of an improper list is its
+      // tail.
+      const minLength = Type.isProperList(argsOrArity) ? 2 : 3;
+
+      if (args === null || args.length < minLength) {
+        Interpreter.raiseFunctionClauseError(
+          "erl_stdlib_errors",
+          "format_objects",
+          2,
+          [argsOrArity, cause],
+        );
+      }
+
+      return [formatCause(), formatObjects(args[1])];
+    }
 
     if (
       funName === "new" &&
