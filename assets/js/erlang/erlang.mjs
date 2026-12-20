@@ -4744,6 +4744,52 @@ const Erlang = {
   // End length/1
   // Deps: []
 
+  // The client has no distribution, so a link to a process of another node goes down at once, and
+  // it has no live ports.
+  // Start link/1
+  "link/1": (pidOrPort) => {
+    const scheduler = Interpreter.scheduler();
+    const isPid = Type.isPid(pidOrPort);
+
+    const isLocalPort =
+      Type.isPort(pidOrPort) &&
+      pidOrPort.node === ERTS.nodeTable.CLIENT_NODE &&
+      pidOrPort.segments[1] === 0;
+
+    if (!isPid && !isLocalPort) {
+      Interpreter.raiseBifError("badarg", "erlang", "link", [pidOrPort]);
+    }
+
+    const current = scheduler.current();
+
+    // A PID of the client's node from another creation goes on to lookup(), which finds no process
+    // for it, so it gets noproc, as on the BEAM.
+    if (isPid && pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE) {
+      scheduler.exitSignal(
+        pidOrPort,
+        current,
+        Type.atom("noconnection"),
+        "link",
+      );
+
+      return Type.boolean(true);
+    }
+
+    const process = isPid ? scheduler.lookup(pidOrPort) : null;
+
+    if (process !== null) {
+      scheduler.link(current, process);
+    } else if (current.trapExit) {
+      scheduler.exitSignal(pidOrPort, current, Type.atom("noproc"), "link");
+    } else {
+      Interpreter.raiseBifError("noproc", "erlang", "link", [pidOrPort]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End link/1
+  // Deps: []
+
   // Start list_to_atom/1
   "list_to_atom/1": (codePoints) => {
     const raiseBadarg = () => {
@@ -6084,6 +6130,68 @@ const Erlang = {
   // End posixtime_to_universaltime/1
   // Deps: []
 
+  // Only the trap_exit flag is ported.
+  // Start process_flag/2
+  "process_flag/2": (flag, value) => {
+    const process = Interpreter.scheduler().current();
+
+    if (Type.isAtom(flag) && Type.atomToString(flag) === "trap_exit") {
+      if (!Type.isBoolean(value)) {
+        Interpreter.raiseBifError("badarg", "erlang", "process_flag", [
+          flag,
+          value,
+        ]);
+      }
+
+      const oldValue = process.trapExit;
+      process.trapExit = Type.isTrue(value);
+
+      return Type.boolean(oldValue);
+    }
+
+    const otherFlags = [
+      "async_dist",
+      "error_handler",
+      "fullsweep_after",
+      "max_heap_size",
+      "message_queue_data",
+      "min_bin_vheap_size",
+      "min_heap_size",
+      "monitor_nodes",
+      "priority",
+      "save_calls",
+      "scheduler",
+      "sensitive",
+    ];
+
+    const isOtherFlag =
+      (Type.isAtom(flag) && otherFlags.includes(Type.atomToString(flag))) ||
+      (Type.isTuple(flag) &&
+        Type.tupleSize(flag) === 2 &&
+        Type.isAtom(Type.tupleGet(flag, 0)) &&
+        Type.atomToString(Type.tupleGet(flag, 0)) === "monitor_nodes");
+
+    if (isOtherFlag) {
+      Interpreter.raiseNotYetPortedError(
+        "erlang",
+        "process_flag",
+        2,
+        `the ${Interpreter.inspect(flag)} flag`,
+      );
+    }
+
+    Interpreter.raiseBifError(
+      "badarg",
+      "erlang",
+      "process_flag",
+      [flag, value],
+      undefined,
+      "badopt",
+    );
+  },
+  // End process_flag/2
+  // Deps: []
+
   // Start raise/3
   "raise/3": (kind, reason, stacktrace) => {
     if (
@@ -6866,6 +6974,29 @@ const Erlang = {
   },
   // End universaltime_to_posixtime/1
   // Deps: [:erlang._parse_datetime/2]
+
+  // Start unlink/1
+  "unlink/1": (pidOrPort) => {
+    const scheduler = Interpreter.scheduler();
+
+    if (Type.isPid(pidOrPort)) {
+      const process = scheduler.lookup(pidOrPort);
+
+      if (process !== null) {
+        scheduler.unlink(scheduler.current(), process);
+      }
+    } else if (
+      !Type.isPort(pidOrPort) ||
+      pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE ||
+      pidOrPort.segments[1] !== 0
+    ) {
+      Interpreter.raiseBifError("badarg", "erlang", "unlink", [pidOrPort]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End unlink/1
+  // Deps: []
 
   // Start xor/2
   "xor/2": (left, right) => {

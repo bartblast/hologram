@@ -866,6 +866,23 @@ describe("Scheduler", () => {
         );
       });
 
+      it("is dropped when console.error throws, and the loop goes on", () => {
+        consoleErrorStub.throws(new Error("boom"));
+
+        const process1 = Scheduler.spawn(
+          buildThrower(new Error("my error")),
+          [],
+        );
+
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process1.status, "failed");
+        assert.strictEqual(process2.status, "done");
+        sinon.assert.calledOnce(consoleErrorStub);
+      });
+
       it("isn't logged for an exit", () => {
         failWith(boxedError(Type.atom("my_reason"), "exit"), {framed: true});
 
@@ -901,7 +918,7 @@ describe("Scheduler", () => {
           [],
         );
 
-        assert.throw(() => Scheduler.run(), "boom");
+        Scheduler.run();
 
         assertNothingLeft(process);
       });

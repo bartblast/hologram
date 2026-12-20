@@ -505,18 +505,23 @@ function loadEntry(fun, args, env = []) {
 
 // Logs the crash report of a process that failed with the thrown value. An exit isn't a crash, so it
 // logs nothing. The report of a value that isn't a boxed error has the value itself as well, so its
-// JS stack isn't lost.
+// JS stack isn't lost. Never throws, also when console.error does, since that would stop the loop
+// with processes still queued.
 function logCrash(process, error) {
   const title = `Process ${inspectPid(process.pid)} raised an exception`;
 
-  if (!isBoxedError(error)) {
-    const {name, message} = jsErrorParts(error);
+  try {
+    if (!isBoxedError(error)) {
+      const {name, message} = jsErrorParts(error);
 
-    // With more than one argument the first one is a format string, and the message can have a % in
-    // it.
-    console.error("%s", `${title}\n** (${name}) ${message}`, error);
-  } else if (Type.atomToString(error.kind) !== "exit") {
-    console.error(`${title}\n${formatCrash(error)}`);
+      // With more than one argument the first one is a format string, and the message can have a %
+      // in it.
+      console.error("%s", `${title}\n** (${name}) ${message}`, error);
+    } else if (Type.atomToString(error.kind) !== "exit") {
+      console.error(`${title}\n${formatCrash(error)}`);
+    }
+  } catch {
+    // There is nowhere left to report it.
   }
 }
 

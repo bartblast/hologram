@@ -442,6 +442,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang link/1: pid" do
+      stacktrace = [{:erlang, :link, [remote_pid()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the pid does not refer to an existing process"
+             }
+    end
+
+    test "erlang link/1: port" do
+      stacktrace = [{:erlang, :link, [remote_port()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the port identifier does not refer to an existing port"
+             }
+    end
+
+    test "erlang link/1: not a pid or a port" do
+      stacktrace = [{:erlang, :link, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid or a port"}
+    end
+
     test "erlang list_to_atom: not a list" do
       stacktrace = [{:erlang, :list_to_atom, [:a], @error_info}]
 
@@ -1542,6 +1564,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
     end
 
+    test "erlang process_flag/2: invalid flag" do
+      stacktrace = [{:erlang, :process_flag, [:a, true], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid process flag"}
+    end
+
+    test "erlang process_flag/2: invalid value" do
+      stacktrace = [{:erlang, :process_flag, [:trap_exit, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid value for this process flag"
+             }
+    end
+
     test "erlang read_timer/1: not a reference" do
       stacktrace = [{:erlang, :read_timer, [:a], @error_info}]
 
@@ -1876,6 +1912,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
                1 => "not a valid universal time"
              }
+    end
+
+    test "erlang unlink: not a pid" do
+      stacktrace = [{:erlang, :unlink, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
     end
 
     test "persistent_term get: missing key" do

@@ -8413,6 +8413,138 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "link/1" do
+    # The client-only tests have no counterpart here:
+    # "throws a ProcessExit outside the loop for a process of another node when the caller doesn't trap exits"
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "links the caller and the process with the PID" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      Process.unlink(pid)
+
+      assert :erlang.link(pid) === true
+      assert {:links, [pid]} == Process.info(self(), :links)
+      assert {:links, [self()]} == Process.info(pid, :links)
+    end
+
+    test "makes one link when called twice" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.link(pid) === true
+      assert :erlang.link(pid) === true
+      assert {:links, [pid]} == Process.info(self(), :links)
+    end
+
+    test "does nothing for the caller itself" do
+      assert :erlang.link(self()) === true
+      assert {:links, []} == Process.info(self(), :links)
+    end
+
+    test "raises ErlangError for a process that has ended" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      assert_error ErlangError, build_erlang_error_msg(":noproc"), {:erlang, :link, [pid]}
+    end
+
+    test "raises ErlangError for a PID of the client's node from another creation" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":noproc"),
+                   {:erlang, :link, [remote_pid(node(), 7)]}
+    end
+
+    test "raises ErlangError for a port, since the client has none open" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":noproc"),
+                   {:erlang, :link, [closed_port()]}
+    end
+
+    test "gives a caller that traps exits an EXIT message for a process that has ended" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      Process.flag(:trap_exit, true)
+
+      assert :erlang.link(pid) === true
+      assert_receive {:EXIT, ^pid, :noproc}
+    end
+
+    test "gives a caller that traps exits an EXIT message for a PID of the client's node from another creation" do
+      pid = remote_pid(node(), 7)
+      Process.flag(:trap_exit, true)
+
+      assert :erlang.link(pid) === true
+      assert_receive {:EXIT, ^pid, :noproc}
+    end
+
+    test "gives a caller that traps exits an EXIT message for a port" do
+      port = closed_port()
+      Process.flag(:trap_exit, true)
+
+      assert :erlang.link(port) === true
+      assert_receive {:EXIT, ^port, :noproc}
+    end
+
+    test "gives a caller that traps exits an EXIT message for a process of another node" do
+      pid = remote_pid()
+      Process.flag(:trap_exit, true)
+
+      assert :erlang.link(pid) === true
+      assert_receive {:EXIT, ^pid, :noconnection}
+    end
+
+    test "ends the caller for a process of another node when it doesn't trap exits" do
+      pid = remote_pid()
+
+      # The signal reaches the caller after the call returns, so the caller waits for it.
+      {caller, monitor} =
+        spawn_monitor(fn ->
+          :erlang.link(pid)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:DOWN, ^monitor, :process, ^caller, :noconnection}
+    end
+
+    test "raises ArgumentError if the argument is not a pid or a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid or a port"),
+                   {:erlang, :link, [:a]}
+    end
+
+    test "raises ArgumentError if the argument is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the port identifier does not refer to an existing port"
+                   ),
+                   {:erlang, :link, [remote_port()]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.link(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :link, [:a], @erts_info}
+
+      port = wrap_term(closed_port())
+
+      noproc_frame =
+        try do
+          :erlang.link(port)
+        catch
+          :error, :noproc -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert noproc_frame == {:erlang, :link, [closed_port()], @erts_info}
+    end
+  end
+
   describe "list_to_atom/1" do
     test "empty list" do
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -12111,6 +12243,81 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "process_flag/2" do
+    # The client-only tests have no counterpart here:
+    # "throws the error of a function that isn't ported for the other flags"
+    # "throws when the build doesn't ship the scheduler, also for an invalid flag"
+
+    test "sets trap_exit and gives its old value" do
+      assert :erlang.process_flag(:trap_exit, true) === false
+      assert {:trap_exit, true} == Process.info(self(), :trap_exit)
+
+      assert :erlang.process_flag(:trap_exit, true) === true
+      assert :erlang.process_flag(:trap_exit, false) === true
+      assert {:trap_exit, false} == Process.info(self(), :trap_exit)
+
+      assert :erlang.process_flag(:trap_exit, false) === false
+    end
+
+    test "sets trap_exit of the process that calls it" do
+      test_pid = self()
+
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          :erlang.process_flag(:trap_exit, true)
+          send(test_pid, {:trap_exit, Process.info(self(), :trap_exit)})
+        end)
+
+      assert_receive {:trap_exit, {:trap_exit, true}}
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      assert {:trap_exit, false} == Process.info(self(), :trap_exit)
+    end
+
+    test "raises ArgumentError if the trap_exit value is not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid value for this process flag"),
+                   {:erlang, :process_flag, [:trap_exit, 1]}
+    end
+
+    test "raises ArgumentError if the flag is an unknown atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid process flag"),
+                   {:erlang, :process_flag, [:a, true]}
+    end
+
+    test "raises ArgumentError if the flag is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid process flag"),
+                   {:erlang, :process_flag, [1, true]}
+    end
+
+    test "error frame carries args and error_info" do
+      value = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.process_flag(:trap_exit, value)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :process_flag, [:trap_exit, 1], @erts_info}
+
+      flag = wrap_term(:a)
+
+      badopt_frame =
+        try do
+          :erlang.process_flag(flag, value)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert badopt_frame ==
+               {:erlang, :process_flag, [:a, 1],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+  end
+
   describe "raise/3" do
     test "raises with the given kind and reason" do
       reason = :my_reason
@@ -14307,6 +14514,67 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :universaltime_to_posixtime, [:a], @erts_info}
+    end
+  end
+
+  describe "unlink/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "takes the link away from both ends" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.unlink(pid) === true
+      assert {:links, []} == Process.info(self(), :links)
+      assert {:links, []} == Process.info(pid, :links)
+    end
+
+    test "returns true for a process it isn't linked to, itself, a process that has ended, a process of another node and a port" do
+      waiting = spawn(fn -> Process.sleep(:infinity) end)
+      {ended, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^ended, :normal}
+
+      for arg <- [waiting, self(), ended, remote_pid(), closed_port()] do
+        assert :erlang.unlink(arg) === true
+      end
+    end
+
+    test "leaves an EXIT message that is already in the mailbox" do
+      Process.flag(:trap_exit, true)
+      pid = spawn_link(fn -> exit(:boom) end)
+      monitor = Process.monitor(pid)
+
+      # The ended process sends its link signals before its monitor ones, and signals from one sender
+      # keep their order, so the EXIT message is in the mailbox once the DOWN one is.
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :boom}
+
+      assert :erlang.unlink(pid) === true
+      assert_received {:EXIT, ^pid, :boom}
+    end
+
+    test "raises ArgumentError if the argument is not a pid or a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unlink, [:a]}
+    end
+
+    test "raises ArgumentError if the argument is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unlink, [remote_port()]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.unlink(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :unlink, [:a], @erts_info}
     end
   end
 

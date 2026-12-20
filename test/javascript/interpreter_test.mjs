@@ -19998,6 +19998,34 @@ describe("Interpreter", () => {
     );
   });
 
+  describe("raiseNotYetPortedError()", () => {
+    const instructions =
+      `  * Check implementation status: https://hologram.page/reference/client-runtime\n` +
+      `  * If the function is not marked 'in progress' and is critical for your project, you may request it here: https://github.com/bartblast/hologram/issues`;
+
+    it("throws an error with instructions", () => {
+      assert.throw(
+        () => Interpreter.raiseNotYetPortedError("aaa_bbb", "my_fun", 2),
+        HologramInterpreterError,
+        `Function :aaa_bbb.my_fun/2 is not yet ported.\n${instructions}`,
+      );
+    });
+
+    it("names the case that isn't ported", () => {
+      assert.throw(
+        () =>
+          Interpreter.raiseNotYetPortedError(
+            "aaa_bbb",
+            "my_fun",
+            2,
+            "the :a option",
+          ),
+        HologramInterpreterError,
+        `Function :aaa_bbb.my_fun/2 is not yet ported for the :a option.\n${instructions}`,
+      );
+    });
+  });
+
   describe("raiseReceiveWouldWait()", () => {
     beforeEach(() => {
       ERTS.scheduler = Scheduler;

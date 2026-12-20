@@ -37,6 +37,8 @@ const Erlang_Erl_Erts_Errors = {
       bad_option: "invalid option in list",
       bad_unicode: "invalid UTF8 encoding",
       beyond_end_time: "exceeds the maximum supported time value",
+      dead_port: "the port identifier does not refer to an existing port",
+      dead_process: "the pid does not refer to an existing process",
       non_existing_atom: "not an already existing atom",
       not_atom: "not an atom",
       not_binary: "not a binary",
@@ -54,6 +56,7 @@ const Erlang_Erl_Erts_Errors = {
       not_map: "not a map",
       not_number: "not a number",
       not_pid: "not a pid",
+      not_pid_or_port: "not a pid or a port",
       not_port: "not a port",
       not_proper_list: "not a proper list",
       not_ref: "not a reference",
@@ -574,6 +577,18 @@ const Erlang_Erl_Erts_Errors = {
 
         return [];
 
+      case "link": {
+        if (args?.length !== 1) {
+          return [];
+        }
+
+        if (Type.isPid(args[0])) {
+          return ["dead_process"];
+        }
+
+        return Type.isPort(args[0]) ? ["dead_port"] : ["not_pid_or_port"];
+      }
+
       case "list_to_atom": {
         if (args?.length !== 1) {
           return [];
@@ -861,6 +876,16 @@ const Erlang_Erl_Erts_Errors = {
         return ["not_integer"];
       }
 
+      case "process_flag": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        return isCause("badopt")
+          ? ["invalid process flag"]
+          : ["", "invalid value for this process flag"];
+      }
+
       case "ref_to_list":
         return ["not_ref"];
 
@@ -943,6 +968,9 @@ const Erlang_Erl_Erts_Errors = {
 
         return ["bad_universaltime"];
       }
+
+      case "unlink":
+        return args?.length === 1 ? ["not_pid"] : [];
 
       case "length":
         return ["not_list"];

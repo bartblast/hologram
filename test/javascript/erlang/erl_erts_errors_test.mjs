@@ -1035,6 +1035,51 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang link/1: pid", () => {
+      const stacktrace = erlangStacktrace("link", Type.list([remotePid]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("the pid does not refer to an existing process"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang link/1: port", () => {
+      const stacktrace = erlangStacktrace("link", Type.list([remotePort]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "the port identifier does not refer to an existing port",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang link/1: not a pid or a port", () => {
+      const stacktrace = erlangStacktrace("link", Type.list([Type.atom("a")]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid or a port")]]),
+      );
+    });
+
     it("erlang list_to_atom: not a list", () => {
       const stacktrace = erlangStacktrace(
         "list_to_atom",
@@ -3485,6 +3530,40 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang process_flag/2: invalid flag", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([Type.atom("a"), Type.boolean(true)]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid process flag")]]),
+      );
+    });
+
+    it("erlang process_flag/2: invalid value", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([Type.atom("trap_exit"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("invalid value for this process flag"),
+          ],
+        ]),
+      );
+    });
+
     it("erlang read_timer/1: not a reference", () => {
       const stacktrace = erlangStacktrace(
         "read_timer",
@@ -4186,6 +4265,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
         Type.map([
           [Type.integer(1), Type.bitstring("not a valid universal time")],
         ]),
+      );
+    });
+
+    it("erlang unlink: not a pid", () => {
+      const stacktrace = erlangStacktrace(
+        "unlink",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
       );
     });
 
