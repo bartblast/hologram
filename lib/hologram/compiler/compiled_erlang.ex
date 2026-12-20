@@ -34,6 +34,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Constant,
     Context,
     Bytecode.ErlangForms,
+    Bytecode.FrameSizes,
     Bytecode.Instructions.Binaries,
     Bytecode.Instructions.Calls,
     Bytecode.Instructions.Collections,
