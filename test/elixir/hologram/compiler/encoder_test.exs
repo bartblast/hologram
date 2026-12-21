@@ -2010,6 +2010,66 @@ defmodule Hologram.Compiler.EncoderTest do
     end
   end
 
+  describe "comprehension frames" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      [context: %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}]
+    end
+
+    test "carries the name and the arity of each generator's function", %{context: context} do
+      code = "for x when x <- y, x, z <- a, into: [], do: {x, z, b}"
+
+      assert encode_code(code, context) ==
+               ~s'(Interpreter.setFrameLine(1), Interpreter.comprehension([{type: "generator", match: Type.variablePattern("x"), guards: [(context) => context.vars.x], body: (context) => context.vars.y, arity: 4}, {type: "filter", filter: (context) => context.vars.x}, {type: "generator", match: Type.variablePattern("z"), guards: [], body: (context) => context.vars.a, arity: 4}], Type.list([]), false, (context) => {\nreturn Type.tuple([context.vars.x, context.vars.z, context.vars.b]);\n}, context, "-my_fun/2-fun-0-"))'
+    end
+
+    test "carries the arity of a bitstring generator's function", %{context: context} do
+      js = encode_ir(@bitstring_generator_comprehension_ir, context)
+
+      assert js =~ ~s'{type: "integer"})]), arity: 1}], Type.list([])'
+      assert String.ends_with?(js, ~s', context, "-my_fun/2-fun-0-")')
+    end
+
+    test "carries them with a reducer", %{context: context} do
+      js = encode_code("for x <- y, reduce: 0 do acc -> {acc, x, a} end", context)
+
+      assert js =~ "body: (context) => context.vars.y, arity: 3}], Type.integer(0n), "
+      assert String.ends_with?(js, ~s'}], context, "-my_fun/2-fun-0-"))')
+    end
+
+    test "carries them in waiting code", %{context: context} do
+      waiting_context = %{context | async?: true}
+
+      js = encode_code("for x <- y, into: [], do: x", waiting_context)
+
+      assert js =~ "body: async (context) => context.vars.y, arity: 1}], Type.list([]), "
+      assert String.ends_with?(js, ~s', context, "-my_fun/2-fun-0-")))')
+
+      reduce_js = encode_code("for x <- y, reduce: 0 do acc -> {acc, x} end", waiting_context)
+
+      assert reduce_js =~
+               "body: async (context) => context.vars.y, arity: 2}], Type.integer(0n), "
+
+      assert String.ends_with?(reduce_js, ~s'}], context, "-my_fun/2-fun-0-")))')
+    end
+
+    test "carries neither when client stacktraces are disabled", %{context: context} do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert encode_code("for x <- y, into: [], do: x", context) ==
+               ~s'Interpreter.comprehension([{type: "generator", match: Type.variablePattern("x"), guards: [], body: (context) => context.vars.y}], Type.list([]), false, (context) => {\nreturn context.vars.x;\n}, context)'
+    end
+
+    test "carries neither outside a definition" do
+      js = encode_code("for x <- y, into: [], do: x", %Context{module: Aaa.Bbb})
+
+      refute js =~ "arity: "
+      assert String.ends_with?(js, ", context))")
+    end
+  end
+
   test "comprehension generator" do
     # {a, b} when my_guard(a, 2) -> [1, 2]
     ir = %IR.Clause{

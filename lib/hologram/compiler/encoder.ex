@@ -540,12 +540,13 @@ defmodule Hologram.Compiler.Encoder do
     collectable = encode_ir(comprehension.collectable, context)
     unique = comprehension.unique.value
     mapper = encode_closure(comprehension.mapper, body_context)
+    name = encode_optional_args([encode_generator_function_name(context)])
 
     call =
       if context.async? do
-        "(await Interpreter.asyncComprehension(#{qualifiers}, #{collectable}, #{unique}, #{mapper}, context))"
+        "(await Interpreter.asyncComprehension(#{qualifiers}, #{collectable}, #{unique}, #{mapper}, context#{name}))"
       else
-        "Interpreter.comprehension(#{qualifiers}, #{collectable}, #{unique}, #{mapper}, context)"
+        "Interpreter.comprehension(#{qualifiers}, #{collectable}, #{unique}, #{mapper}, context#{name})"
       end
 
     maybe_encode_frame_line(call, comprehension.line, context)
@@ -556,12 +557,13 @@ defmodule Hologram.Compiler.Encoder do
 
     initial_value = encode_ir(comprehension.reducer.initial_value, context)
     clauses = encode_as_array(comprehension.reducer.clauses, body_context)
+    name = encode_optional_args([encode_generator_function_name(context)])
 
     call =
       if context.async? do
-        "(await Interpreter.asyncComprehensionReduce(#{qualifiers}, #{initial_value}, #{clauses}, context))"
+        "(await Interpreter.asyncComprehensionReduce(#{qualifiers}, #{initial_value}, #{clauses}, context#{name}))"
       else
-        "Interpreter.comprehensionReduce(#{qualifiers}, #{initial_value}, #{clauses}, context)"
+        "Interpreter.comprehensionReduce(#{qualifiers}, #{initial_value}, #{clauses}, context#{name})"
       end
 
     maybe_encode_frame_line(call, comprehension.line, context)
@@ -1223,8 +1225,7 @@ defmodule Hologram.Compiler.Encoder do
       end
 
     # Only stacktrace frames use the frame arity.
-    present_frame_arity_js =
-      if context.function && Hologram.client_stacktraces?(), do: frame_arity_js
+    present_frame_arity_js = if generated_function_frame?(context), do: frame_arity_js
 
     optional_args_js = encode_optional_args([name_js, async_clauses_js, present_frame_arity_js])
 
@@ -1535,7 +1536,12 @@ defmodule Hologram.Compiler.Encoder do
   # A generator's source is encoded with the source context, everything else with the context.
   defp encode_comprehension_qualifier(%IR.Clause{} = clause, context, source_context) do
     type_js = encode_as_string("generator", true)
-    encode_as_object([type: type_js] ++ encode_clause_properties(clause, context, source_context))
+
+    encode_as_object(
+      [type: type_js] ++
+        encode_clause_properties(clause, context, source_context) ++
+        generator_frame_properties(context)
+    )
   end
 
   defp encode_comprehension_qualifier(
@@ -1547,7 +1553,9 @@ defmodule Hologram.Compiler.Encoder do
     match_js = encode_ir(generator.match, %{context | pattern?: true})
     body_js = encode_closure(generator.body, source_context)
 
-    encode_as_object(type: type_js, match: match_js, body: body_js)
+    encode_as_object(
+      [type: type_js, match: match_js, body: body_js] ++ generator_frame_properties(context)
+    )
   end
 
   defp encode_comprehension_qualifier(
@@ -1606,6 +1614,16 @@ defmodule Hologram.Compiler.Encoder do
       "(await Interpreter.asyncCallNamedFunction(#{module_js}, #{function_js}, #{args_js}, context))"
     else
       "Interpreter.callNamedFunction(#{module_js}, #{function_js}, #{args_js}, context)"
+    end
+  end
+
+  # The name in the stacktrace frames of the functions that the BEAM makes of a comprehension's
+  # generators, nil when they have none.
+  defp encode_generator_function_name(context) do
+    if generated_function_frame?(context) do
+      context
+      |> anonymous_function_name()
+      |> encode_as_string(true)
     end
   end
 
@@ -1924,6 +1942,18 @@ defmodule Hologram.Compiler.Encoder do
   defp frame_line?(_line, %Context{guard?: true}), do: false
 
   defp frame_line?(_line, _context), do: Hologram.client_stacktraces?()
+
+  # Whether the functions that the BEAM makes of parts of a definition get what the client needs for
+  # their stacktrace frames.
+  defp generated_function_frame?(context) do
+    context.function != nil and Hologram.client_stacktraces?()
+  end
+
+  # The generator's properties that only stacktrace frames use. The context is the one its function
+  # is encoded with.
+  defp generator_frame_properties(context) do
+    if generated_function_frame?(context), do: [arity: context.fun_arity], else: []
+  end
 
   # Replaces each literal run among the operands of a chain with one operand that stands for the
   # whole run: {:literal_run, subject, literals}. A literal run is two or more operands in a row

@@ -108,6 +108,354 @@ function nestedBigMapsFixture(position, depth, leaf) {
   return term;
 }
 
+// The tests the four comprehension functions share for the frames of their generators' functions.
+// comprehend() takes the qualifiers, the body, the context and the name of these functions.
+function defineComprehensionFrameTests(comprehend) {
+  const name = "-my_fun/0-fun-0-";
+
+  const callerFrame = () => ({
+    module: "Aaa.Bbb",
+    moduleIsAtom: false,
+    function: "my_fun",
+    arityOrArgs: 0,
+    file: "lib/aaa/bbb.ex",
+    line: 7,
+    errorInfo: null,
+    hidden: false,
+  });
+
+  const enumGenerator = (varName, arity, items, onSource, guards = []) => ({
+    type: "generator",
+    match: Type.variablePattern(varName),
+    guards,
+    body: (_context) => {
+      onSource();
+      return Type.list(items.map((item) => Type.integer(item)));
+    },
+    arity,
+  });
+
+  const bitstringGenerator = (varName, arity, items, onSource) => ({
+    type: "bitstring_generator",
+    match: Type.bitstringPattern([
+      Type.bitstringSegment(Type.variablePattern(varName), {type: "integer"}),
+    ]),
+    body: (_context) => {
+      onSource();
+
+      return Type.bitstring(
+        items.map((item) =>
+          Type.bitstringSegment(Type.integer(item), {type: "integer"}),
+        ),
+      );
+    },
+    arity,
+  });
+
+  const summarize = (frames) =>
+    frames.map((frame) => [frame.function, frame.arityOrArgs, frame.line]);
+
+  describe("frame tracking", () => {
+    let context, trace;
+
+    // Returns a function that moves the innermost frame to the given line, if any, and records the
+    // frames under the given label.
+    const recorder = (label, line) => () => {
+      if (line) {
+        Interpreter.setFrameLine(line);
+      }
+
+      trace.push([label, summarize(CallStack.snapshot())]);
+
+      return Type.boolean(true);
+    };
+
+    beforeEach(() => {
+      context = contextFixture({module: "Aaa.Bbb"});
+      trace = [];
+
+      CallStack.reset();
+      CallStack.push(callerFrame());
+      ERTS.moduleMetadata = {"Aaa.Bbb": {file: "lib/aaa/bbb.ex"}};
+      globalThis.Hologram.config = {stacktraces: true};
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+      ERTS.moduleMetadata = {};
+      globalThis.Hologram.config = {stacktraces: false};
+    });
+
+    it("runs each item of an enumerable generator in a frame", async () => {
+      await comprehend(
+        [
+          enumGenerator("x", 3, [1, 2], recorder("source 1"), [
+            recorder("guard"),
+          ]),
+          {type: "filter", filter: recorder("filter", 9)},
+          enumGenerator("y", 2, [3], recorder("source 2", 10)),
+        ],
+        recorder("body", 11),
+        context,
+        name,
+      );
+
+      const itemTrace = [
+        [
+          "guard",
+          [
+            [name, 3, 7],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "filter",
+          [
+            [name, 3, 9],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "source 2",
+          [
+            [name, 3, 10],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "body",
+          [
+            [name, 2, 11],
+            ["my_fun", 0, 7],
+          ],
+        ],
+      ];
+
+      assert.deepStrictEqual(trace, [
+        ["source 1", [["my_fun", 0, 7]]],
+        ...itemTrace,
+        ...itemTrace,
+      ]);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("runs each item of a bitstring generator in a frame", async () => {
+      await comprehend(
+        [
+          bitstringGenerator("x", 3, [1, 2], recorder("source 1")),
+          {type: "filter", filter: recorder("filter", 9)},
+          bitstringGenerator("y", 2, [3], recorder("source 2", 10)),
+        ],
+        recorder("body", 11),
+        context,
+        name,
+      );
+
+      const itemTrace = [
+        [
+          "filter",
+          [
+            [name, 3, 9],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "source 2",
+          [
+            [name, 3, 10],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "body",
+          [
+            [name, 2, 11],
+            ["my_fun", 0, 7],
+          ],
+        ],
+      ];
+
+      assert.deepStrictEqual(trace, [
+        ["source 1", [["my_fun", 0, 7]]],
+        ...itemTrace,
+        ...itemTrace,
+      ]);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("the frame has the module, its file and the caller's line", async () => {
+      let frames;
+
+      await comprehend(
+        [enumGenerator("x", 1, [1], () => {})],
+        () => {
+          frames = CallStack.snapshot();
+          return Type.atom("ok");
+        },
+        context,
+        name,
+      );
+
+      assert.deepStrictEqual(frames, [
+        {...callerFrame(), function: name, arityOrArgs: 1},
+        callerFrame(),
+      ]);
+    });
+
+    it("pops the frame of an item that is skipped", async () => {
+      const skip = (_context) => Type.boolean(false);
+
+      const literalGenerator = {
+        ...enumGenerator("x", 2, [1, 2], () => {}),
+        match: Type.integer(9),
+      };
+
+      const literalSegmentGenerator = {
+        ...bitstringGenerator("x", 2, [1, 2], () => {}),
+        match: Type.bitstringPattern([
+          Type.bitstringSegment(Type.integer(9), {type: "integer"}),
+        ]),
+      };
+
+      const qualifiersList = [
+        [literalGenerator],
+        [literalSegmentGenerator],
+        [enumGenerator("x", 2, [1, 2], () => {}, [skip])],
+        [
+          enumGenerator("x", 2, [1, 2], () => {}),
+          {type: "filter", filter: skip},
+        ],
+      ];
+
+      for (const qualifiers of qualifiersList) {
+        await comprehend(qualifiers, recorder("body"), context, name);
+
+        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+      }
+
+      assert.deepStrictEqual(trace, []);
+    });
+
+    it("pops the frames when the body raises", async () => {
+      for (const buildGenerator of [enumGenerator, bitstringGenerator]) {
+        let error;
+
+        try {
+          await comprehend(
+            [
+              buildGenerator("x", 3, [1], () => {}),
+              buildGenerator("y", 2, [2], () => {}),
+            ],
+            () => {
+              Interpreter.setFrameLine(11);
+              throw new Error("my message");
+            },
+            context,
+            name,
+          );
+        } catch (thrownError) {
+          error = thrownError;
+        }
+
+        assert.strictEqual(error?.message, "my message");
+        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+      }
+    });
+
+    it("raises for a bitstring generator's bad source in that generator's frame", async () => {
+      const badGenerator = {
+        ...bitstringGenerator("y", 2, [], () => {}),
+        body: (_context) => Type.integer(1),
+      };
+
+      const qualifiersList = [
+        [badGenerator],
+        [enumGenerator("x", 3, [1], () => {}), badGenerator],
+      ];
+
+      for (const qualifiers of qualifiersList) {
+        let error;
+
+        try {
+          await comprehend(qualifiers, recorder("body"), context, name);
+        } catch (thrownError) {
+          error = thrownError;
+        }
+
+        assert.deepStrictEqual(summarize(error?.stacktrace ?? []), [
+          [name, 2, 7],
+          ["my_fun", 0, 7],
+        ]);
+
+        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+      }
+    });
+
+    it("hides the outer generator's frame while the inner source is enumerated", async () => {
+      const recordToList = recorder("to_list");
+
+      // The describe around these tests puts the function back.
+      globalThis.Elixir_Enum["to_list/1"] = (enumerable) => {
+        recordToList();
+        return enumerable;
+      };
+
+      await comprehend(
+        [
+          enumGenerator("x", 3, [1], () => {}),
+          enumGenerator("y", 2, [2], () => {}),
+        ],
+        () => Type.atom("ok"),
+        context,
+        name,
+      );
+
+      const callerTrace = [["my_fun", 0, 7]];
+
+      assert.deepStrictEqual(trace, [
+        ["to_list", callerTrace],
+        ["to_list", callerTrace],
+      ]);
+    });
+
+    it("pushes no frames without a name", async () => {
+      await comprehend(
+        [
+          enumGenerator("x", undefined, [1], recorder("source 1")),
+          bitstringGenerator("y", undefined, [2], recorder("source 2")),
+        ],
+        recorder("body"),
+        context,
+      );
+
+      const callerTrace = [["my_fun", 0, 7]];
+
+      assert.deepStrictEqual(trace, [
+        ["source 1", callerTrace],
+        ["source 2", callerTrace],
+        ["body", callerTrace],
+      ]);
+    });
+  });
+}
+
+// Makes the closures of the given comprehension qualifiers wait before they run.
+function waitingQualifiers(qualifiers) {
+  return qualifiers.map((qualifier) => {
+    const key = "filter" in qualifier ? "filter" : "body";
+    return {...qualifier, [key]: waitingClosure(qualifier[key])};
+  });
+}
+
+function waitingClosure(closure) {
+  return async (context) => {
+    await Promise.resolve();
+    return closure(context);
+  };
+}
+
 // The tests isEqual() and isStrictlyEqual() share for deeply nested terms.
 function defineDeepEqualityTests(isEqual) {
   for (const shape of DEEP_TERM_SHAPES) {
@@ -2087,6 +2435,16 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
+      Interpreter.asyncComprehension(
+        waitingQualifiers(qualifiers),
+        Type.list(),
+        false,
+        waitingClosure(body),
+        ...rest,
+      ),
+    );
   });
 
   describe("asyncComprehensionReduce()", () => {
@@ -2272,6 +2630,21 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, Type.integer(3));
     });
+
+    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
+      Interpreter.asyncComprehensionReduce(
+        waitingQualifiers(qualifiers),
+        Type.integer(0),
+        [
+          {
+            match: Type.variablePattern("acc"),
+            guards: [],
+            body: waitingClosure(body),
+          },
+        ],
+        ...rest,
+      ),
+    );
   });
 
   describe("asyncCond()", () => {
@@ -7654,6 +8027,10 @@ describe("Interpreter", () => {
         Elixir_Enum["into/2"].restore();
       });
     });
+
+    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
+      Interpreter.comprehension(qualifiers, Type.list(), false, body, ...rest),
+    );
   });
 
   describe("comprehensionReduce()", () => {
@@ -8147,6 +8524,15 @@ describe("Interpreter", () => {
         buildCaseClauseErrorMsg(Type.integer(0)),
       );
     });
+
+    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
+      Interpreter.comprehensionReduce(
+        qualifiers,
+        Type.integer(0),
+        [{match: Type.variablePattern("acc"), guards: [], body: body}],
+        ...rest,
+      ),
+    );
   });
 
   describe("consOperator()", () => {
