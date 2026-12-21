@@ -26,6 +26,7 @@ describe("Erlang_Ets", () => {
   const ets_all = Erlang_Ets["all/0"];
   const ets_delete_1 = Erlang_Ets["delete/1"];
   const ets_delete_2 = Erlang_Ets["delete/2"];
+  const ets_delete_object = Erlang_Ets["delete_object/2"];
   const ets_first = Erlang_Ets["first/1"];
   const ets_first_lookup = Erlang_Ets["first_lookup/1"];
   const ets_insert = Erlang_Ets["insert/2"];
@@ -393,6 +394,175 @@ describe("Erlang_Ets", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an atom or a table identifier"),
       );
+    });
+  });
+
+  describe("delete_object/2", () => {
+    it("deletes the object and no others", () => {
+      const [object1, object2, object3] = [1, 2, 3].map((value) =>
+        tuple([a, integer(value)]),
+      );
+      const other = tuple([b, integer(1)]);
+
+      for (const [type, expected] of [
+        ["bag", [object1, object3]],
+        ["duplicate_bag", [object1, object3]],
+        ["ordered_set", []],
+        ["set", []],
+      ]) {
+        const table = newTable([atom(type)]);
+        ets_insert(
+          table,
+          Type.list([other, object2, object1, object2, object3, object2]),
+        );
+
+        // The bag keeps the first copy's place, so object1 comes first once object2 is gone.
+        assertBoxedTrue(ets_delete_object(table, object2));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list(expected));
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list([other]));
+      }
+    });
+
+    it("an object that isn't strictly equal to a stored one deletes nothing", () => {
+      const object = tuple([integer(1), integer(2)]);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        assertBoxedTrue(ets_delete_object(table, object));
+
+        ets_insert(table, object);
+
+        for (const other of [
+          tuple([integer(1), a]),
+          tuple([integer(1), float(2.0)]),
+          tuple([float(1.0), integer(2)]),
+          tuple([integer(1)]),
+          tuple([a, integer(2)]),
+        ]) {
+          assertBoxedTrue(ets_delete_object(table, other));
+          assert.deepStrictEqual(
+            ets_lookup(table, integer(1)),
+            Type.list([object]),
+          );
+        }
+      }
+    });
+
+    it("an object inserted again comes last", () => {
+      const object1 = tuple([a, integer(1)]);
+      const object2 = tuple([a, integer(2)]);
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        for (const isFixed of [false, true]) {
+          const table = newTable([atom(type)]);
+          ets_safe_fixtable(table, Type.boolean(isFixed));
+          ets_insert(table, Type.list([object1, object2]));
+          ets_delete_object(table, object1);
+          ets_insert(table, object1);
+
+          assert.deepStrictEqual(
+            ets_lookup(table, a),
+            Type.list([object2, object1]),
+          );
+        }
+      }
+    });
+
+    it("a walk of a fixed table goes on from a key whose last object was deleted", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list([tuple([a]), tuple([b])]));
+        ets_safe_fixtable(table, Type.boolean(true));
+
+        const key1 = ets_first(table);
+        const key2 = ets_next(table, key1);
+
+        assertBoxedTrue(ets_delete_object(table, tuple([key1])));
+        assertBoxedFalse(ets_member(table, key1));
+        assert.deepStrictEqual(ets_next(table, key1), key2);
+      }
+    });
+
+    it("keypos other than 1", () => {
+      const table = newTable([tuple([atom("keypos"), integer(2)])]);
+      ets_insert(table, tuple([a, b]));
+
+      assertBoxedTrue(ets_delete_object(table, tuple([b, b])));
+      assertBoxedTrue(ets_member(table, b));
+
+      assertBoxedTrue(ets_delete_object(table, tuple([a, b])));
+      assertBoxedFalse(ets_member(table, b));
+    });
+
+    it("public table of another process", () => {
+      const {result: table} = runInProcess(() => newTable([atom("public")]));
+      ets_insert(table, tuple([a]));
+
+      assertBoxedTrue(ets_delete_object(table, tuple([a])));
+      assertBoxedFalse(ets_member(table, a));
+    });
+
+    it("raises ArgumentError if the second argument can't be an object of the table", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+
+        for (const [object, message] of [
+          [tuple([a]), "argument error"],
+          [tuple([]), buildArgumentErrorMsg(2, "is an empty tuple")],
+          [a, buildArgumentErrorMsg(2, "not a tuple")],
+          [Type.list([tuple([a, b])]), buildArgumentErrorMsg(2, "not a tuple")],
+        ]) {
+          assertBoxedError(
+            () => ets_delete_object(table, object),
+            "ArgumentError",
+            message,
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table can't be written", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const inaccessibleTables = ["private", "protected"].map(
+        (protection) => runInProcess(() => newTable([atom(protection)])).result,
+      );
+
+      for (const [table, message] of [
+        ...inaccessibleTables.map((table) => [
+          table,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ]),
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_delete_object(table, tuple([a])),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+
+        assertBoxedError(
+          () => ets_delete_object(table, a),
+          "ArgumentError",
+          buildMultiArgumentErrorMsg([
+            [1, message],
+            [2, "not a tuple"],
+          ]),
+        );
+      }
     });
   });
 

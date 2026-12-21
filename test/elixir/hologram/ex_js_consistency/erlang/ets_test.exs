@@ -368,6 +368,129 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "delete_object/2" do
+    test "deletes the object and no others" do
+      for {type, expected} <- [
+            {:bag, [{:a, 1}, {:a, 3}]},
+            {:duplicate_bag, [{:a, 1}, {:a, 3}]},
+            {:ordered_set, []},
+            {:set, []}
+          ] do
+        table = new_table([type])
+        :ets.insert(table, [{:b, 1}, {:a, 2}, {:a, 1}, {:a, 2}, {:a, 3}, {:a, 2}])
+
+        # The bag keeps the first copy's place, so {:a, 1} comes first once {:a, 2} is gone.
+        assert :ets.delete_object(table, {:a, 2}) == true
+        assert :ets.lookup(table, :a) == expected
+        assert :ets.lookup(table, :b) == [{:b, 1}]
+      end
+    end
+
+    test "an object that isn't strictly equal to a stored one deletes nothing" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.delete_object(table, {1, 2}) == true
+
+        :ets.insert(table, {1, 2})
+
+        for other <- [{1, :a}, {1, 2.0}, {1.0, 2}, {1}, {:a, 2}] do
+          assert :ets.delete_object(table, other) == true
+          assert :ets.lookup(table, 1) === [{1, 2}]
+        end
+      end
+    end
+
+    test "an object inserted again comes last" do
+      for type <- [:bag, :duplicate_bag], fixed? <- [false, true] do
+        table = new_table([type])
+        :ets.safe_fixtable(table, fixed?)
+        :ets.insert(table, [{:a, 1}, {:a, 2}])
+        :ets.delete_object(table, {:a, 1})
+        :ets.insert(table, {:a, 1})
+
+        assert :ets.lookup(table, :a) == [{:a, 2}, {:a, 1}]
+      end
+    end
+
+    test "a walk of a fixed table goes on from a key whose last object was deleted" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}])
+        :ets.safe_fixtable(table, true)
+
+        key_1 = :ets.first(table)
+        key_2 = :ets.next(table, key_1)
+
+        assert :ets.delete_object(table, {key_1}) == true
+        assert :ets.member(table, key_1) == false
+        assert :ets.next(table, key_1) == key_2
+      end
+    end
+
+    test "keypos other than 1" do
+      table = new_table(keypos: 2)
+      :ets.insert(table, {:a, :b})
+
+      assert :ets.delete_object(table, {:b, :b}) == true
+      assert :ets.member(table, :b) == true
+
+      assert :ets.delete_object(table, {:a, :b}) == true
+      assert :ets.member(table, :b) == false
+    end
+
+    test "public table of another process" do
+      {_pid, table} = run_in_process(fn -> new_table([:public]) end)
+      :ets.insert(table, {:a})
+
+      assert :ets.delete_object(table, {:a}) == true
+      assert :ets.member(table, :a) == false
+    end
+
+    test "raises ArgumentError if the second argument can't be an object of the table" do
+      for type <- @table_types do
+        table = new_table([type, {:keypos, 2}])
+
+        for {object, message} <- [
+              {{:a}, "argument error"},
+              {{}, build_argument_error_msg(2, "is an empty tuple")},
+              {:a, build_argument_error_msg(2, "not a tuple")},
+              {[{:a, :b}], build_argument_error_msg(2, "not a tuple")}
+            ] do
+          assert_error ArgumentError, message, {:ets, :delete_object, [table, object]}
+        end
+      end
+    end
+
+    test "raises ArgumentError if the table can't be written" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private, :protected] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :delete_object, [table, {:a}]}
+
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([{1, message}, {2, "not a tuple"}]),
+                     {:ets, :delete_object, [table, :a]}
+      end
+    end
+  end
+
   describe "first/1" do
     test "empty table" do
       for type <- @table_types do

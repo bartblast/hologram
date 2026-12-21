@@ -74,6 +74,28 @@ export default class EtsTable {
     }
   }
 
+  // Deletes all objects that are =:= to the given one, which a duplicate_bag can have many of. In an
+  // ordered_set an object whose key is only == to the given one's stays.
+  deleteObject(object) {
+    const key = this.keyOf(object);
+    const stored = this.lookup(key);
+
+    const left = stored.filter(
+      (other) => !Interpreter.isStrictlyEqual(other, object),
+    );
+
+    if (left.length === stored.length) {
+      return;
+    }
+
+    if (left.length === 0) {
+      this.delete(key);
+    } else {
+      // Only the bags can have other objects with the key.
+      this.objects = HashMap.put(this.objects, key, left);
+    }
+  }
+
   // Returns {key, objects} for the first key, where objects is a new JS array of the objects with the
   // key, as lookup gives, or null for an empty table. An ordered_set walks its keys in the term order
   // and the other types in the HashMap's iteration order.

@@ -603,6 +603,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "ets delete_object: the table's cause and a bad object" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {args, cause, expected} <- [
+            {[:my_table, {1}], :none, %{}},
+            {[:my_table, {}], :none, %{2 => "is an empty tuple"}},
+            {[:my_table, [{1}]], :none, %{2 => "not a tuple"}},
+            {[:my_table, {1}], :id, %{1 => id_message}},
+            {[:my_table, :a], :id, %{1 => id_message, 2 => "not a tuple"}},
+            {[:my_table, :a | :b], :none, %{2 => "not a tuple"}}
+          ] do
+        stacktrace = [{:ets, :delete_object, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets insert: access cause" do
       stacktrace = [{:ets, :insert, [:my_table, {1}], ets_error_info(:access)}]
 
@@ -1985,6 +2002,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert_error CaseClauseError,
                    build_case_clause_error_msg(:already_exists),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets delete_object frame has no second argument" do
+      for args <- [2, [:my_table], [:my_table | :a]] do
+        stacktrace = [{:ets, :delete_object, args, ets_error_info(:id)}]
+
+        assert_error FunctionClauseError,
+                     build_function_clause_error_msg(":erl_stdlib_errors.format_object/2", [
+                       args,
+                       :id
+                     ]),
+                     {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+      end
     end
 
     test "raises FunctionClauseError when the ets insert frame carries an arity" do

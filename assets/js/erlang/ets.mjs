@@ -775,6 +775,35 @@ const Erlang_Ets = {
   // End delete/2
   // Deps: []
 
+  // Start delete_object/2
+  "delete_object/2": (tableId, object) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "delete_object",
+        [tableId, object],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.isStorable(object)) {
+      raiseBadarg();
+    }
+
+    table.deleteObject(object);
+
+    return Type.boolean(true);
+  },
+  // End delete_object/2
+  // Deps: []
+
   // Start first/1
   "first/1": (tableId) => {
     const table = ERTS.etsTables.find(tableId, "read");

@@ -1469,6 +1469,52 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("ets delete_object: the table's cause and a bad object", () => {
+      const a = Type.atom("a");
+      const object = Type.tuple([Type.integer(1)]);
+      const table = Type.atom("my_table");
+      const idFragment = [
+        Type.integer(1),
+        Type.bitstring(
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      ];
+      const objectFragment = (text) => [Type.integer(2), Type.bitstring(text)];
+
+      for (const [args, cause, expected] of [
+        [Type.list([table, object]), "none", []],
+        [
+          Type.list([table, Type.tuple([])]),
+          "none",
+          [objectFragment("is an empty tuple")],
+        ],
+        [
+          Type.list([table, Type.list([object])]),
+          "none",
+          [objectFragment("not a tuple")],
+        ],
+        [Type.list([table, object]), "id", [idFragment]],
+        [
+          Type.list([table, a]),
+          "id",
+          [idFragment, objectFragment("not a tuple")],
+        ],
+        [
+          Type.improperList([table, a, Type.atom("b")]),
+          "none",
+          [objectFragment("not a tuple")],
+        ],
+      ]) {
+        assert.deepStrictEqual(
+          format_error(
+            Type.atom("badarg"),
+            etsStacktrace("delete_object", args, cause),
+          ),
+          Type.map(expected),
+        );
+      }
+    });
+
     it("ets insert: access cause", () => {
       const stacktrace = etsStacktrace(
         "insert",
@@ -4674,6 +4720,29 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         "CaseClauseError",
         buildCaseClauseErrorMsg(Type.atom("already_exists")),
       );
+    });
+
+    it("raises FunctionClauseError when the ets delete_object frame has no second argument", () => {
+      const table = Type.atom("my_table");
+
+      for (const args of [
+        Type.integer(2),
+        Type.list([table]),
+        Type.improperList([table, Type.atom("a")]),
+      ]) {
+        assertBoxedError(
+          () =>
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace("delete_object", args, "id"),
+            ),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_object/2", [
+            args,
+            Type.atom("id"),
+          ]),
+        );
+      }
     });
 
     it("raises FunctionClauseError when the ets insert frame carries an arity", () => {

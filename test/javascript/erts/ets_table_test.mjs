@@ -181,6 +181,28 @@ describe("EtsTable", () => {
         assert.deepStrictEqual(table.lookup(b), [tuple([b])]);
       });
 
+      it("deletes an object only if it's =:= to the given one", () => {
+        for (const [key1, key2] of equalKeys()) {
+          const table = buildTable(type);
+          const object = tuple([key1, key1]);
+          insertAll(table, [object, tuple([b])]);
+
+          for (const other of [
+            tuple([key2, key1]),
+            tuple([key1, key2]),
+            tuple([key1]),
+            tuple([c]),
+          ]) {
+            table.deleteObject(other);
+            assert.deepStrictEqual(table.lookup(key1), [object]);
+          }
+
+          table.deleteObject(tuple([key1, key1]));
+          assert.isFalse(table.has(key1));
+          assert.isTrue(table.has(b));
+        }
+      });
+
       it("takes an object again after its key was deleted", () => {
         const table = buildTable(type);
         table.insert(tuple([a, integer(1)]));
@@ -455,6 +477,21 @@ describe("EtsTable", () => {
         assert.deepStrictEqual(table.slot(0), []);
         assert.deepStrictEqual(table.slot(255), []);
       }
+    });
+  }
+
+  for (const type of ["bag", "duplicate_bag"]) {
+    it(`${type} keeps a key's place in a fixed table once its last object is deleted`, () => {
+      const table = buildTable(type);
+      insertAll(table, [tuple([a, b]), tuple([a, c])]);
+      table.fix(ERTS.INIT_PID);
+
+      table.deleteObject(tuple([a, b]));
+      assert.deepStrictEqual(table.lookup(a), [tuple([a, c])]);
+
+      table.deleteObject(tuple([a, c]));
+      assert.isFalse(table.has(a));
+      assert.isTrue(table.hasPlace(a));
     });
   }
 

@@ -430,8 +430,8 @@ const Erlang_Erl_Stdlib_Errors = {
   // End _format_error_map/3
   // Deps: [:erl_stdlib_errors._expand_error/1]
 
-  // Mirrors OTP's private format_ets_error/3 and its format_cause/2 and
-  // format_objects/2 helpers.
+  // Mirrors OTP's private format_ets_error/3 and its format_cause/2,
+  // format_object/2, format_objects/2 and format_tuple/1 helpers.
   // The cause is the boxed atom from the frame's error_info map (:none when
   // absent). A function without a clause of its own here is formatted by its
   // cause alone, like in OTP's catch-all clause. The clauses for functions
@@ -477,19 +477,20 @@ const Erlang_Erl_Stdlib_Errors = {
       }
     };
 
-    // Mirrors OTP's format_objects/2 after its clause head.
-    const formatObjects = (objects) => {
-      const isNonEmptyTuple = (term) =>
-        Type.isTuple(term) && Type.tupleSize(term) > 0;
+    const isNonEmptyTuple = (term) =>
+      Type.isTuple(term) && Type.tupleSize(term) > 0;
 
-      if (isNonEmptyTuple(objects)) {
+    // Mirrors OTP's format_tuple/1, but returns the only element of its list.
+    const formatTuple = (term) => {
+      if (isNonEmptyTuple(term)) {
         return "";
       }
 
-      if (Type.isTuple(objects)) {
-        return "empty_tuple";
-      }
+      return Type.isTuple(term) ? "empty_tuple" : "not_tuple";
+    };
 
+    // Mirrors OTP's format_objects/2 after its clause head.
+    const formatObjects = (objects) => {
       if (Type.isList(objects)) {
         return Type.isProperList(objects) &&
           Type.listToArray(objects).every(isNonEmptyTuple)
@@ -497,22 +498,33 @@ const Erlang_Erl_Stdlib_Errors = {
           : "not_tuple_or_list";
       }
 
-      return "not_tuple";
+      return formatTuple(objects);
     };
 
-    if (funName === "insert" || funName === "insert_new") {
-      // OTP's clause head is [_, Term | _], and the last of the args of an improper list is its
-      // tail.
+    // Raises unless the args match [_, Term | _], the clause head of OTP's format_object/2 and
+    // format_objects/2.
+    const requireSecondArg = (helperName) => {
+      // The last of the args of an improper list is its tail.
       const minLength = Type.isProperList(argsOrArity) ? 2 : 3;
 
       if (args === null || args.length < minLength) {
         Interpreter.raiseFunctionClauseError(
           "erl_stdlib_errors",
-          "format_objects",
+          helperName,
           2,
           [argsOrArity, cause],
         );
       }
+    };
+
+    if (funName === "delete_object") {
+      requireSecondArg("format_object");
+
+      return [formatCause(), formatTuple(args[1])];
+    }
+
+    if (funName === "insert" || funName === "insert_new") {
+      requireSecondArg("format_objects");
 
       return [formatCause(), formatObjects(args[1])];
     }
