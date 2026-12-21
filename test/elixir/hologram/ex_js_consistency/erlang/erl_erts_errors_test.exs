@@ -1902,6 +1902,42 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang unregister: arity instead of args" do
+      stacktrace = [{:erlang, :unregister, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang unregister: unused name" do
+      stacktrace = [{:erlang, :unregister, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang unregister: wrong arg count" do
+      stacktrace = [{:erlang, :unregister, [:a, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang whereis: arity instead of args" do
+      stacktrace = [{:erlang, :whereis, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang whereis: not an atom" do
+      stacktrace = [{:erlang, :whereis, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang whereis: wrong arg count" do
+      stacktrace = [{:erlang, :whereis, [:a, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "persistent_term get: missing key" do
       stacktrace = [{:persistent_term, :get, [:a], @error_info}]
 

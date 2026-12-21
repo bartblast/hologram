@@ -953,6 +953,12 @@ const Erlang_Erl_Erts_Errors = {
         return ["bad_universaltime"];
       }
 
+      case "unregister":
+        return args?.length === 1 ? ["not_pid"] : [];
+
+      case "whereis":
+        return args?.length === 1 ? ["not_atom"] : [];
+
       case "length":
         return ["not_list"];
 

@@ -4251,6 +4251,72 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang unregister: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("unregister", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang unregister: unused name", () => {
+      const stacktrace = erlangStacktrace(
+        "unregister",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang unregister: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "unregister",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang whereis: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("whereis", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang whereis: not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "whereis",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang whereis: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "whereis",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("persistent_term get: missing key", () => {
       const stacktrace = persistentTermStacktrace(
         "get",
