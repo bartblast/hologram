@@ -19,7 +19,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The agent holds the graph, the modules whose definitions were built into it (see modules/1), and
   # what the walk that grows it reached (see build_reach/3). The Erlang info PLT holds the entry (see
-  # Hologram.Compiler.CompiledErlang.info/2) of every Erlang module the walk reached. With no such
+  # Hologram.Compiler.CompiledErlang.info/3) of every Erlang module the walk reached. With no such
   # PLT the walk asks for no Erlang module. The Elixir modules in beam_elixir_modules are built
   # from their BEAM files like Erlang modules, with entries in the Erlang info PLT, rather than from
   # their IR.
@@ -123,8 +123,10 @@ defmodule Hologram.Compiler.CallGraph do
   @dump_version 6
 
   # Edges for dynamic dispatch: the caller reads the callee module from data
-  # (e.g. a struct's calendar field), so static IR analysis can't see the
-  # target. Each edge points at the known implementation.
+  # (e.g. a struct's calendar field) or gets it passed in as an argument
+  # (e.g. the exception module elixir_errors:raise/3 is given), so static IR
+  # analysis can't see the target. Each edge points at the known
+  # implementation.
   @dynamic_dispatch_edges [
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
@@ -168,7 +170,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{Time, :new, 5}, {Calendar.ISO, :valid_time?, 4}},
     {{Time, :shift, 2}, {Calendar.ISO, :shift_time, 5}},
     {{Time, :to_day_fraction, 1}, {Calendar.ISO, :time_to_day_fraction, 4}},
-    {{Time, :to_string, 1}, {Calendar.ISO, :time_to_string, 4}}
+    {{Time, :to_string, 1}, {Calendar.ISO, :time_to_string, 4}},
+    {{:elixir_errors, :compile_error, 3}, {CompileError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}}
   ]
 
   # Each group names the client-runtime mechanism that needs its edges.
@@ -235,7 +241,9 @@ defmodule Hologram.Compiler.CallGraph do
      {:erl_stdlib_errors, :_must_be_binary_replacement, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3},
      {:erl_stdlib_errors, :_must_be_endianness, 1}},
+    {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_hex_case, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_integer, 1}},
+    {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_list, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3},
      {:erl_stdlib_errors, :_must_be_non_neg_integer, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_pattern, 1}},
@@ -247,9 +255,13 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :_format_maps_error, 2}, {:erl_stdlib_errors, :_must_be_list, 1}},
     {{:erl_stdlib_errors, :_format_maps_error, 2}, {:erl_stdlib_errors, :_must_be_map, 1}},
     {{:erl_stdlib_errors, :_format_maps_error, 2},
+     {:erl_stdlib_errors, :_must_be_map_iterator_order, 1}},
+    {{:erl_stdlib_errors, :_format_maps_error, 2},
      {:erl_stdlib_errors, :_must_be_map_or_iter, 1}},
     {{:erl_stdlib_errors, :_format_math_error, 2}, {:erl_stdlib_errors, :_must_be_number, 1}},
     {{:erl_stdlib_errors, :_format_re_error, 3}, {:erl_stdlib_errors, :_must_be_iodata, 1}},
+    {{:erl_stdlib_errors, :_format_re_error, 3},
+     {:erl_stdlib_errors, :_must_be_re_replacement, 1}},
     {{:erl_stdlib_errors, :_format_re_error, 3}, {:erl_stdlib_errors, :_must_be_regexp, 1}},
     {{:erl_stdlib_errors, :_format_re_error, 3}, {:erl_stdlib_errors, :_re_compile_error, 1}},
     {{:erl_stdlib_errors, :_format_unicode_error, 2},
@@ -259,6 +271,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :_must_be_iodata, 1}, {:erl_stdlib_errors, :_is_iodata, 1}},
     {{:erl_stdlib_errors, :_must_be_map_or_iter, 1}, {:maps, :_iterator_entries, 1}},
     {{:erl_stdlib_errors, :_must_be_pattern, 1}, {:binary, :_is_valid_pattern, 1}},
+    {{:erl_stdlib_errors, :_must_be_re_replacement, 1}, {:erl_stdlib_errors, :_is_iodata, 1}},
     {{:erl_stdlib_errors, :_must_be_regexp, 1}, {:erl_stdlib_errors, :_re_compile_error, 1}},
     {{:erl_stdlib_errors, :_re_compile_error, 1}, {:erl_stdlib_errors, :_is_iodata, 1}},
     {{:erl_stdlib_errors, :_re_compile_error, 1}, {:erlang, :iolist_to_binary, 1}},
@@ -277,6 +290,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :_make_hash, 1}, {:erlang, :_atom_hash, 1}},
     {{:erlang, :_make_hash, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :_make_hash2, 1}, {:erlang, :_atom_hash, 1}},
+    {{:erlang, :big_binary_to_int, 2}, {:erts_internal, :binary_to_integer, 2}},
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
     {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
@@ -300,6 +314,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
     {{:erlang, :localtime_to_universaltime, 2}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :map_get, 2}, {:maps, :get, 2}},
+    {{:erlang, :match_spec_test, 3}, {:ets, :_ms_compile, 1}},
     {{:erlang, :md5, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:erlang, :md5, 1}, {:erlang, :md5_final, 1}},
     {{:erlang, :md5, 1}, {:erlang, :md5_init, 0}},
@@ -375,6 +390,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:os, :system_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
     {{:os, :system_time, 1}, {:os, :system_time, 0}},
     {{:os, :timestamp, 0}, {:os, :system_time, 0}},
+    {{:rand, :uniform, 0}, {:rand, :uniform_s, 1}},
+    {{:rand, :uniform, 1}, {:rand, :uniform_s, 2}},
     {{:re, :compile, 1}, {:re, :compile, 2}},
     {{:re, :compile, 2}, {:erlang, :iolist_to_binary, 1}},
     {{:re, :compile, 2}, {:erlang, :make_ref, 0}},
@@ -1048,8 +1065,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Builds a module into the call graph from its BEAM file: adds the edges of every compiled function,
-  according to the module's info (see `Hologram.Compiler.CompiledErlang.info/2`). A skipped
-  function gets none: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or raises.
+  according to the module's info (see `Hologram.Compiler.CompiledErlang.info/3`). A skipped
+  function gets none: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or raises. A
+  manually ported Elixir function is listed as compiled too, so it gets them, as in the IR build.
 
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
@@ -1468,7 +1486,8 @@ defmodule Hologram.Compiler.CallGraph do
 
   The walk does not go through the type's own module vertex (the `:opaque_vertices` option of
   reachable_mfas/5): its struct functions name the type, and its entries, which hold those struct
-  functions and an exception's `message/1`, are what the vertex would bring the client.
+  functions and an exception's `message/1`, are what the vertex would bring the client, but for an
+  exception's `exception/1`, which only code that names the type needs.
 
   The walk stops at a function that runs only on the server, which is not listed either.
   """
@@ -2105,7 +2124,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Replaces the edges of the changed Erlang modules with those of their new infos, given by module
-  (see `Hologram.Compiler.CompiledErlang.info/2`), and puts the infos into the call graph's Erlang
+  (see `Hologram.Compiler.CompiledErlang.info/3`), and puts the infos into the call graph's Erlang
   info PLT. The BEAM-built Elixir modules (see start/1) among them are changed Erlang modules too,
   built with their definition IR from the given IR PLT when it holds it (see build_beam_module/4).
 
@@ -2219,14 +2238,14 @@ defmodule Hologram.Compiler.CallGraph do
 
     * `:opaque_vertices` - the vertices the traversal reaches but does not walk through. A
       module's vertex carries the edges for what a named module can be asked dynamically (its
-      struct functions, an exception's `message/1`, an Ecto schema's reflection functions), and a
-      struct function's default map names the struct's own module: the listing of a struct type's
-      chunks, whose entries are the type's own struct functions and an exception type's
-      `message/1` already, stops at the type's own vertex, or an Ecto schema's chunks would hold
-      the reflection functions of every schema its associations lead to. The listings of what ships
-      with implementations stop at the functions that run only on the server too (see
-      server_only_mfas/0), or a bundle would hold their server call trees, down to the database
-      driver. A `MapSet` of vertices (default: none).
+      struct functions, an exception's `exception/1` and `message/1`, an Ecto schema's reflection
+      functions), and a struct function's default map names the struct's own module: the listing
+      of a struct type's chunks, whose entries are the type's own struct functions and an
+      exception type's `message/1` already, stops at the type's own vertex, or an Ecto schema's
+      chunks would hold the reflection functions of every schema its associations lead to. The
+      listings of what ships with implementations stop at the functions that run only on the
+      server too (see server_only_mfas/0), or a bundle would hold their server call trees, down to
+      the database driver. A `MapSet` of vertices (default: none).
 
     * `:opaque_protocols` - the protocols whose functions the traversal stops at, entering an
       implementation only once its type is reachable, as described above. The functions of any
@@ -2437,7 +2456,7 @@ defmodule Hologram.Compiler.CallGraph do
   ## Options
 
     * `:erlang_info_plt` - the PLT of the infos of the Erlang modules the graph reaches (see
-      `Hologram.Compiler.CompiledErlang.info/2`); defaults to none, under which the graph isn't
+      `Hologram.Compiler.CompiledErlang.info/3`); defaults to none, under which the graph isn't
       grown by Erlang modules.
     * `:beam_elixir_modules` - the Elixir modules built into the graph from their BEAM files, like
       Erlang modules, rather than from their IR (see `build_beam_module/4`); defaults to none.
@@ -2705,9 +2724,9 @@ defmodule Hologram.Compiler.CallGraph do
   # the IR's local calls: a caller whose compiled code has no local call of it. A caller that erlc
   # inlined away too is followed to its own callers. Each IR function is followed once per search,
   # so that the search ends and callers shared by several branches aren't walked again. A caller
-  # that calls it only from a closure, or that is skipped, is taken too: that adds nothing to a
-  # reach, since the closure's edge leads to the function anyway and a skipped function has no
-  # edges.
+  # that calls it only from a closure, or that isn't compiled, is taken too: that adds nothing to a
+  # reach, since the closure's edge leads to the function anyway and a function that isn't compiled
+  # has no edges.
   defp beam_dynamic_call_hosts(function, info, ir_callers) do
     beam_dynamic_call_hosts([function], info, ir_callers, MapSet.new([function]), [])
   end
@@ -3614,12 +3633,16 @@ defmodule Hologram.Compiler.CallGraph do
     call_graph
   end
 
-  # Exception.message/1 dispatches on the module of the struct it is given, so
-  # the callback isn't reachable from any call site - a reached exception
-  # module brings its own.
+  # Exception.message/1 dispatches on the module of the struct it is given, and
+  # raise/1,2 with the module in a variable calls its exception/1, so neither
+  # callback is reachable from a call site - a reached exception module brings
+  # its own.
   defp maybe_add_exception_call_graph_edges(call_graph, module) do
     if module_flag?(call_graph, module, :exception?) do
-      add_edge(call_graph, module, {module, :message, 1})
+      add_edges(call_graph, [
+        {module, {module, :exception, 1}},
+        {module, {module, :message, 1}}
+      ])
     end
 
     call_graph

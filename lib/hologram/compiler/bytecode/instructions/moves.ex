@@ -5,6 +5,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.ExactComparisons
   alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
@@ -39,9 +40,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     is_ne: "!Interpreter.isEqual($1, $2)",
     is_ne_exact: "!Interpreter.isStrictlyEqual($1, $2)"
   }
-
-  # The JS operator each exact comparison with an integer literal is done with.
-  @exact_ops %{is_eq_exact: "===", is_ne_exact: "!=="}
 
   # The JS operator of each ordering comparison, which small integers are compared with in place.
   @ordering_ops %{is_ge: ">=", is_lt: "<"}
@@ -125,15 +123,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     |> String.replace("$2", right)
   end
 
-  # Relies on the form of integer terms, as select_val does.
-  defp condition(name, [operand, {:integer, value}], context) when is_map_key(@exact_ops, name) do
-    {js, new_context} = Context.operand(context, operand)
-    {"#{js} #{@exact_ops[name]} #{SmallIntegers.literal(value)}", new_context}
+  defp condition(name, args, context) when name in [:is_eq_exact, :is_ne_exact] do
+    case ExactComparisons.condition(context, args, name == :is_ne_exact) do
+      {:ok, js, new_context} -> {js, new_context}
+      :error -> general_condition(name, args, context)
+    end
   end
-
-  defp condition(name, [{:integer, _value} = literal, operand], context)
-       when is_map_key(@exact_ops, name),
-       do: condition(name, [operand, literal], context)
 
   defp condition(name, args, context) when is_map_key(@ordering_ops, name) do
     case SmallIntegers.operands(context, args) do

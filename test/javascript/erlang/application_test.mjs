@@ -71,6 +71,140 @@ describe("Erlang_Application", () => {
     });
   });
 
+  describe("get_env/2", () => {
+    const get_env = Erlang_Application["get_env/2"];
+
+    afterEach(() => {
+      ERTS.applicationEnv.clear();
+    });
+
+    it("key set", () => {
+      ERTS.applicationEnv.put(
+        Type.atom("my_app"),
+        Type.atom("my_key"),
+        Type.integer(123),
+      );
+
+      const result = get_env(Type.atom("my_app"), Type.atom("my_key"));
+      const expected = Type.tuple([Type.atom("ok"), Type.integer(123)]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("key not set", () => {
+      ERTS.applicationEnv.put(
+        Type.atom("my_app"),
+        Type.atom("my_key"),
+        Type.integer(123),
+      );
+
+      const result = get_env(Type.atom("my_app"), Type.atom("other_key"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("app not set", () => {
+      const result = get_env(Type.atom("no_such_app"), Type.atom("my_key"));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+
+    it("value is nil", () => {
+      ERTS.applicationEnv.put(
+        Type.atom("my_app"),
+        Type.atom("my_key"),
+        Type.nil(),
+      );
+
+      const result = get_env(Type.atom("my_app"), Type.atom("my_key"));
+      const expected = Type.tuple([Type.atom("ok"), Type.nil()]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("arguments that are not atoms", () => {
+      const result = get_env(Type.bitstring("my_app"), Type.integer(1));
+
+      assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+  });
+
+  describe("get_env/3", () => {
+    const get_env = Erlang_Application["get_env/3"];
+
+    afterEach(() => {
+      ERTS.applicationEnv.clear();
+    });
+
+    it("key set", () => {
+      ERTS.applicationEnv.put(
+        Type.atom("my_app"),
+        Type.atom("my_key"),
+        Type.integer(123),
+      );
+
+      const result = get_env(
+        Type.atom("my_app"),
+        Type.atom("my_key"),
+        Type.atom("my_default"),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(123));
+    });
+
+    it("key not set", () => {
+      ERTS.applicationEnv.put(
+        Type.atom("my_app"),
+        Type.atom("my_key"),
+        Type.integer(123),
+      );
+
+      const result = get_env(
+        Type.atom("my_app"),
+        Type.atom("other_key"),
+        Type.atom("my_default"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("my_default"));
+    });
+
+    it("app not set", () => {
+      const result = get_env(
+        Type.atom("no_such_app"),
+        Type.atom("my_key"),
+        Type.atom("my_default"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("my_default"));
+    });
+
+    it("value is nil", () => {
+      ERTS.applicationEnv.put(
+        Type.atom("my_app"),
+        Type.atom("my_key"),
+        Type.nil(),
+      );
+
+      const result = get_env(
+        Type.atom("my_app"),
+        Type.atom("my_key"),
+        Type.atom("my_default"),
+      );
+
+      assert.deepStrictEqual(result, Type.nil());
+    });
+
+    it("arguments that are not atoms", () => {
+      const result = get_env(
+        Type.bitstring("my_app"),
+        Type.integer(1),
+        Type.atom("my_default"),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("my_default"));
+    });
+  });
+
   describe("get_key/2", () => {
     const get_key = Erlang_Application["get_key/2"];
 

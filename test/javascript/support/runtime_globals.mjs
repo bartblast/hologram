@@ -10,6 +10,7 @@ import Elixir_Exception from "../../../assets/js/elixir/exception.mjs";
 import Elixir_FunctionClauseError from "../../../assets/js/elixir/function_clause_error.mjs";
 import Elixir_Kernel from "../../../assets/js/elixir/kernel.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Application from "../../../assets/js/erlang/application.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
@@ -19,6 +20,7 @@ import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
 import Erlang_Init from "../../../assets/js/erlang/init.mjs";
+import Erlang_Io from "../../../assets/js/erlang/io.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import Erlang_Math from "../../../assets/js/erlang/math.mjs";
@@ -30,6 +32,7 @@ import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import RegexEngine from "../../../assets/js/erts/regex/regex_engine.mjs";
@@ -655,6 +658,7 @@ export function defineRuntimeGlobals() {
   ERTS.regex = RegexEngine;
 
   defineGlobalModule("Erlang", Erlang);
+  defineGlobalModule("Erlang_Application", Erlang_Application);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
@@ -664,6 +668,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Ets", Erlang_Ets);
   defineGlobalModule("Erlang_File", Erlang_File);
   defineGlobalModule("Erlang_Init", Erlang_Init);
+  defineGlobalModule("Erlang_Io", Erlang_Io);
   defineGlobalModule("Erlang_Lists", Erlang_Lists);
   defineGlobalModule("Erlang_Maps", Erlang_Maps);
   defineGlobalModule("Erlang_Math", Erlang_Math);
@@ -952,7 +957,7 @@ function deriveApplyErrorMessage(stacktrace) {
 // the error_info names instead), and renders the fragments into the message -
 // the positional ones into the multi-argument listing, a general one into the
 // reason-prefixed one-liner. Returns null when no message can be derived (no
-// error_info, no format module, or no fragments).
+// error_info, no format module, a formatter that raises, or no fragments).
 function deriveErrorInfoMessage(reason, stacktrace) {
   if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
     return null;
@@ -993,7 +998,20 @@ function deriveErrorInfoMessage(reason, stacktrace) {
     return null;
   }
 
-  const fragments = errorModuleProxy[errorFunKey](reason, stacktrace);
+  let fragments;
+
+  try {
+    fragments = errorModuleProxy[errorFunKey](reason, stacktrace);
+  } catch (error) {
+    if (
+      error instanceof HologramBoxedError &&
+      Type.atomToString(error.kind) === "error"
+    ) {
+      return null;
+    }
+
+    throw error;
+  }
 
   const arity = Type.isInteger(argsOrArity)
     ? Type.integerToNumber(argsOrArity)

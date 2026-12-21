@@ -16,6 +16,9 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   A function that is neither compiled nor hand-ported raises on the client when it's called.
 
+  An Elixir module can be compiled the same way. Its hand-written functions are the ones in
+  `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0` (see `info/3`).
+
   The functions are compiled from the module's BEAM with the defaults of server-only attributes
   hidden and, for a protocol, its dispatcher pruned (see `beam_file/2`).
   """
@@ -27,10 +30,12 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.Bytecode.PauseTargets
   alias Hologram.Compiler.Bytecode.ProtocolDispatcher
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
   alias Hologram.NativeRecord
+  alias Hologram.Reflection
 
   @compiler_modules [
     __MODULE__,
@@ -40,7 +45,10 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Constant,
     Context,
     Bytecode.ErlangForms,
+    Bytecode.ErrorInfoFormatters,
+    Bytecode.ExactComparisons,
     Bytecode.FrameSizes,
+    Bytecode.GuardChecks,
     Bytecode.Instructions.Binaries,
     Bytecode.Instructions.Calls,
     Bytecode.Instructions.Collections,
@@ -65,7 +73,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
   # every other function the module defines, and records? says whether the module defines native
-  # records.
+  # records. A manually ported function of an Elixir module is in both compiled and skipped, and not in
+  # pause_targets (see info/3).
   @type info :: %{
           beam_path: charlist | nil,
           compiled: %{{atom, arity} => MapSet.t(Context.call())},
@@ -82,7 +91,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   given implementations dropped from its dispatcher (see
   `Hologram.Compiler.Bytecode.ProtocolDispatcher.prune/2`), read.
 
-  `info/2` is built from it with no implementation dropped, also for a protocol whose JS is compiled
+  `info/3` is built from it with no implementation dropped, also for a protocol whose JS is compiled
   from a pruned BEAM. The pruned code needs no other info: the dispatcher's clauses only name the
   implementations, and the local functions it calls are compiled along with it.
 
@@ -131,7 +140,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   end
 
   @doc """
-  Returns true if the function is compiled, according to its module's info (see `info/2`).
+  Returns true if the function is compiled, according to its module's info (see `info/3`).
+
+  It's true for a manually ported function of an Elixir module too, whose compiled code isn't used.
   """
   @spec compiled?(info, {atom, arity}) :: boolean
   def compiled?(info, function), do: Map.has_key?(info.compiled, function)
@@ -145,21 +156,38 @@ defmodule Hologram.Compiler.CompiledErlang do
   def compiler_modules, do: @compiler_modules
 
   @doc """
+  Returns the consolidated BEAM files to look the given modules up in (see
+  `Hologram.Reflection.list_consolidated_beams/0`), by module, or an empty map when no Elixir
+  module is among them, since listing the files walks directories.
+  """
+  @spec consolidated_beams([module]) :: %{module => charlist}
+  def consolidated_beams(modules) do
+    if Enum.any?(modules, &Reflection.alias?/1) do
+      Reflection.list_consolidated_beams()
+    else
+      %{}
+    end
+  end
+
+  @doc """
   Returns the digest of everything the given module's info is built from: the path and content of
   its BEAM file, the server-only attributes of the entity types it names, with their defaults (see
-  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden/1`), its hand-ported functions, the
-  compiler's own code, the Erlang/OTP version and whether pausable execution is on. Returns
-  `:missing` when the module has no BEAM file.
+  `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden/1`), its hand-ported functions, for an
+  Elixir module the manually ported ones, the compiler's own code, the Erlang/OTP version and
+  whether pausable execution is on. Returns `:missing` when the module has no BEAM file.
+
+  The BEAM file is looked up in the given consolidated ones first, as in `info/3`.
 
   The entity types count because the module's BEAM file doesn't change when one of their defaults
   does, or when an attribute becomes server-only or stops being so, but the code compiled from it
   does.
   """
-  @spec digest(module, Path.t()) :: binary | :missing
-  def digest(module, erlang_js_dir) do
-    case read_beam(module) do
+  @spec digest(module, Path.t(), %{module => charlist}) :: binary | :missing
+  def digest(module, erlang_js_dir, consolidated_beams \\ %{}) do
+    case read_beam(module, consolidated_beams) do
       {beam_path, binary} ->
-        build_digest(beam_path, binary, hand_ported_functions(module, erlang_js_dir))
+        hand_ported = hand_ported_functions(module, erlang_js_dir)
+        build_digest(beam_path, binary, hand_ported, manually_ported_functions(module))
 
       nil ->
         :missing
@@ -167,7 +195,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   end
 
   @doc """
-  Returns the digest of each of the given modules as it is now (see `digest/2`), by module.
+  Returns the digest of each of the given modules as it is now (see `digest/3`), by module, with a
+  consolidated protocol read from its consolidated BEAM file.
 
   The cache of the code path directories is cleared first, or a BEAM file added to one of them after
   it was cached wouldn't be found. Mix caches the directories of the dependencies.
@@ -176,8 +205,10 @@ defmodule Hologram.Compiler.CompiledErlang do
   def digests(modules, erlang_js_dir) do
     :code.clear_cache()
 
+    consolidated_beams = consolidated_beams(modules)
+
     modules
-    |> TaskUtils.map_concurrently(&{&1, digest(&1, erlang_js_dir)})
+    |> TaskUtils.map_concurrently(&{&1, digest(&1, erlang_js_dir, consolidated_beams)})
     |> Map.new()
   end
 
@@ -214,15 +245,26 @@ defmodule Hologram.Compiler.CompiledErlang do
   @doc """
   Returns which functions of the given module are compiled, with what each of them calls, and
   which are not, along with whether the module defines native records and the module's BEAM path and
-  digest (see `digest/2`).
+  digest (see `digest/3`).
+
+  The BEAM file is looked up in the given consolidated ones first (see `consolidated_beams/1`).
+  During `mix compile` the consolidated files are off the code path, where only a protocol's own
+  BEAM file is, whose dispatcher looks for the implementations at run time.
+
+  A function of an Elixir module that is ported by hand (see
+  `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0`) is listed both as compiled and as
+  skipped. Its calls are kept because the call graph built from the module's IR holds them too, until
+  the manually ported functions are removed from it. Its JS is never compiled, so it's skipped, which
+  also sends the module's own calls of it to the hand-written version, and it can't pause.
 
   A module with no BEAM file has no functions, and its digest is `:missing`.
   """
-  @spec info(module, Path.t()) :: info
-  def info(module, erlang_js_dir) do
-    case read_beam(module) do
+  @spec info(module, Path.t(), %{module => charlist}) :: info
+  def info(module, erlang_js_dir, consolidated_beams \\ %{}) do
+    case read_beam(module, consolidated_beams) do
       {beam_path, binary} ->
         hand_ported = hand_ported_functions(module, erlang_js_dir)
+        manually_ported = manually_ported_functions(module)
         beam_file = beam_file(binary)
 
         compiled =
@@ -236,17 +278,19 @@ defmodule Hologram.Compiler.CompiledErlang do
           beam_file
           |> PauseTargets.list()
           |> Map.take(Map.keys(compiled))
+          |> Map.drop(MapSet.to_list(manually_ported))
 
         skipped =
           for %{name: name, arity: arity} <- beam_file.functions,
-              not Map.has_key?(compiled, {name, arity}),
+              function = {name, arity},
+              not Map.has_key?(compiled, function) or MapSet.member?(manually_ported, function),
               into: MapSet.new(),
-              do: {name, arity}
+              do: function
 
         %{
           beam_path: beam_path,
           compiled: compiled,
-          digest: build_digest(beam_path, binary, hand_ported),
+          digest: build_digest(beam_path, binary, hand_ported, manually_ported),
           pause_targets: pause_targets,
           records?: beam_file.records != [],
           skipped: skipped
@@ -273,9 +317,11 @@ defmodule Hologram.Compiler.CompiledErlang do
   # listed from the original binary: a hidden one lists none. The struct keys of their entity types
   # count too, because the rewrite hides a map that has every key of the struct, and a field added
   # to the entity type changes that without changing the binary. The pausable execution setting
-  # counts because sends and receives are compiled only with it on.
+  # counts because sends and receives are compiled only with it on. An Erlang module has no manually
+  # ported functions, and an Elixir one has no port file.
   # sobelow_skip ["Crypto.WeakHash"]
-  defp build_digest(beam_path, binary, hand_ported) do
+  defp build_digest(beam_path, binary, hand_ported, manually_ported) do
+    ported = MapSet.union(hand_ported, manually_ported)
     hidden = ServerOnlyDefaults.list_hidden(binary)
 
     struct_keys =
@@ -292,8 +338,8 @@ defmodule Hologram.Compiler.CompiledErlang do
 
     otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
-    {beam_path, :erlang.md5(binary), hidden, struct_keys, Enum.sort(hand_ported),
-     compiler_digests, otp_version, Hologram.pausable_execution?()}
+    {beam_path, :erlang.md5(binary), hidden, struct_keys, Enum.sort(ported), compiler_digests,
+     otp_version, Hologram.pausable_execution?()}
     |> :erlang.term_to_binary(minor_version: 2)
     |> :erlang.md5()
   end
@@ -339,6 +385,13 @@ defmodule Hologram.Compiler.CompiledErlang do
     %{beam_file | functions: functions, md5: md5}
   end
 
+  # The functions of the module whose JS is hand-written in the client runtime.
+  defp manually_ported_functions(module) do
+    for {^module, function, arity} <- CallGraph.manually_ported_elixir_mfas(),
+        into: MapSet.new(),
+        do: {function, arity}
+  end
+
   defp original_fun_identity(
          {:make_fun3, {module, name, total_arity} = mfa, _index, _old_uniq, dst, env},
          table
@@ -358,12 +411,22 @@ defmodule Hologram.Compiler.CompiledErlang do
   defp original_fun_identity(instruction, _table), do: instruction
 
   # The file can be deleted between finding and reading it, which makes the module a missing one.
-  defp read_beam(module) do
-    with path when is_list(path) <- beam_path(module),
+  defp read_beam(module, consolidated_beams) do
+    with path when is_list(path) <- resolve_beam_path(module, consolidated_beams),
          {:ok, binary} <- File.read(path) do
       {path, binary}
     else
       _no_beam -> nil
+    end
+  end
+
+  defp resolve_beam_path(module, consolidated_beams) do
+    consolidated_path = consolidated_beams[module]
+
+    if beam_file?(consolidated_path) do
+      expand_path(consolidated_path)
+    else
+      beam_path(module)
     end
   end
 end

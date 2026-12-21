@@ -31,6 +31,10 @@ class MatchContext {
 // target leaves it as is.
 const WRITABLE_BUFFER_ENDS = new WeakMap();
 
+// What build() throws in place of a construction error while buildInGuard() runs it. Not an
+// Error, so throwing it captures no stack.
+const GUARD_BUILD_FAILURE = Object.freeze({});
+
 // A bitstring term is {type: "bitstring", text, bytes, bitOffset, leftoverBitCount, hex}:
 //
 //   text: the decoded string, false when the bytes aren't valid UTF-8, null when not decoded yet
@@ -82,6 +86,9 @@ export default class Bitstring {
   }
 
   static #encoder = new TextEncoder("utf-8");
+
+  // Set while buildInGuard() runs build().
+  static #isBuildingInGuard = false;
 
   // The two hex digits of each byte value.
   static #hexByByte = Array.from({length: 256}, (_item, byte) =>
@@ -145,6 +152,22 @@ export default class Bitstring {
     }
 
     return $.concat(segments.map((segment) => $.#buildSegment(segment)));
+  }
+
+  // Like build(), but returns null where build() would raise, without building the error. A
+  // compiled guard only needs to know that the construction failed, and building the error costs
+  // far more than the construction. Any other JS error still propagates.
+  static buildInGuard(segments) {
+    $.#isBuildingInGuard = true;
+
+    try {
+      return $.build(segments);
+    } catch (error) {
+      if (error === GUARD_BUILD_FAILURE) return null;
+      throw error;
+    } finally {
+      $.#isBuildingInGuard = false;
+    }
   }
 
   // The number of bytes toBytes() returns: the bit count divided by 8, rounded up. Never aligns the
@@ -380,6 +403,8 @@ export default class Bitstring {
     };
   }
 
+  // Gives null for a float chunk that is an infinity or NaN, and for an integer chunk whose value is
+  // too big for the BEAM: neither matches.
   // TODO: support utf8, utf16, utf32 modifiers
   static decodeSegmentChunk(segment, chunk) {
     let endianness, signedness;
@@ -396,7 +421,12 @@ export default class Bitstring {
       case "integer":
         signedness = segment.signedness || "unsigned";
         endianness = segment.endianness || "big";
-        return $.toInteger(chunk, signedness, endianness);
+        return $.matchIntegerChecked(
+          $.startMatch(chunk),
+          $.calculateBitCount(chunk),
+          signedness === "signed",
+          endianness === "little",
+        );
 
       // The chunk holds exactly the sequence that utf8SegmentBitCount() measured and validated, so
       // the code point is read without validating it again.
@@ -1581,16 +1611,11 @@ export default class Bitstring {
       codePoint = Number(codePoint);
     }
 
-    try {
-      String.fromCodePoint(codePoint);
-      return true;
-    } catch (error) {
-      if (error instanceof RangeError) {
-        return false;
-      } else {
-        throw error;
-      }
-    }
+    // The range String.fromCodePoint takes, checked without the RangeError it throws, which a
+    // compiled guard would otherwise build on every failing utf segment. 0x10FFFF = 1114111
+    return (
+      Number.isInteger(codePoint) && codePoint >= 0 && codePoint <= 0x10ffff
+    );
   }
 
   // Raises the BEAM's construction error for a segment it can't build, otherwise returns true.
@@ -1947,21 +1972,11 @@ export default class Bitstring {
 
   static #checkBuildAppendSegment([, index, unit, , value]) {
     if (!Type.isBitstring(value)) {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "binary",
-        "type",
-        value,
-      );
+      $.#raiseBuildError(index, "binary", "type", value);
     }
 
     if ($.calculateBitCount(value) % unit !== 0) {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        "binary",
-        "unit",
-        value,
-      );
+      $.#raiseBuildError(index, "binary", "unit", value);
     }
   }
 
@@ -1971,20 +1986,14 @@ export default class Bitstring {
       size !== null &&
       $.#buildSegmentBitCount(unit, size) > 2n ** 35n
     ) {
-      Interpreter.raiseBitstringConstructionError(
-        index,
-        type,
-        "size",
-        size,
-        "system_limit",
-      );
+      $.#raiseBuildError(index, type, "size", size, "system_limit");
     }
   }
 
   static #checkBuildSegmentFirstPass([type, index, unit, , value, size]) {
     if (size !== null) {
       if (!Type.isInteger(size) || Type.integerToBigInt(size) < 0n) {
-        Interpreter.raiseBitstringConstructionError(index, type, "size", size);
+        $.#raiseBuildError(index, type, "size", size);
       }
 
       // The BEAM raises system_limit here for a size of 2^59 or more, and with a unit above 1 for a
@@ -1994,20 +2003,14 @@ export default class Bitstring {
         Type.integerToBigInt(size) >= 2n ** 59n ||
         $.#buildSegmentBitCount(unit, size) >= 2n ** 64n
       ) {
-        Interpreter.raiseBitstringConstructionError(
-          index,
-          type,
-          "size",
-          size,
-          "system_limit",
-        );
+        $.#raiseBuildError(index, type, "size", size, "system_limit");
       }
     } else if (type === "binary" && !Type.isBitstring(value)) {
-      Interpreter.raiseBitstringConstructionError(index, type, "type", value);
+      $.#raiseBuildError(index, type, "type", value);
     }
 
     if ((type === "utf8" || type === "utf32") && !$.#isBuildCodePoint(value)) {
-      Interpreter.raiseBitstringConstructionError(index, type, "type", value);
+      $.#raiseBuildError(index, type, "type", value);
     }
   }
 
@@ -2016,30 +2019,15 @@ export default class Bitstring {
       case "binary":
         if (size === null) {
           if ($.calculateBitCount(value) % unit !== 0) {
-            Interpreter.raiseBitstringConstructionError(
-              index,
-              type,
-              "unit",
-              value,
-            );
+            $.#raiseBuildError(index, type, "unit", value);
           }
         } else if (!Type.isBitstring(value)) {
-          Interpreter.raiseBitstringConstructionError(
-            index,
-            type,
-            "type",
-            value,
-          );
+          $.#raiseBuildError(index, type, "type", value);
         } else if (
           BigInt($.calculateBitCount(value)) <
           $.#buildSegmentBitCount(unit, size)
         ) {
-          Interpreter.raiseBitstringConstructionError(
-            index,
-            type,
-            "short",
-            value,
-          );
+          $.#raiseBuildError(index, type, "short", value);
         }
 
         break;
@@ -2048,33 +2036,18 @@ export default class Bitstring {
         const bitCount = $.#buildSegmentBitCount(unit, size);
 
         if (bitCount !== 16n && bitCount !== 32n && bitCount !== 64n) {
-          Interpreter.raiseBitstringConstructionError(
-            index,
-            type,
-            "invalid",
-            Type.integer(bitCount),
-          );
+          $.#raiseBuildError(index, type, "invalid", Type.integer(bitCount));
         }
 
         if (!Type.isNumber(value)) {
-          Interpreter.raiseBitstringConstructionError(
-            index,
-            type,
-            "type",
-            value,
-          );
+          $.#raiseBuildError(index, type, "type", value);
         }
 
         if (
           Type.isInteger(value) &&
           !Number.isFinite(Type.integerToNumber(value))
         ) {
-          Interpreter.raiseBitstringConstructionError(
-            index,
-            type,
-            "no_float",
-            value,
-          );
+          $.#raiseBuildError(index, type, "no_float", value);
         }
 
         break;
@@ -2082,24 +2055,14 @@ export default class Bitstring {
 
       case "integer":
         if (!Type.isInteger(value)) {
-          Interpreter.raiseBitstringConstructionError(
-            index,
-            type,
-            "type",
-            value,
-          );
+          $.#raiseBuildError(index, type, "type", value);
         }
 
         break;
 
       case "utf16":
         if (!$.#isBuildCodePoint(value)) {
-          Interpreter.raiseBitstringConstructionError(
-            index,
-            type,
-            "type",
-            value,
-          );
+          $.#raiseBuildError(index, type, "type", value);
         }
 
         break;
@@ -2628,6 +2591,20 @@ export default class Bitstring {
     }
 
     dataView.setUint16(0, bits, isLittleEndian);
+  }
+
+  // Every construction error build() raises goes through here, so buildInGuard() can skip
+  // building it.
+  static #raiseBuildError(index, segmentType, errorTag, value, reason) {
+    if ($.#isBuildingInGuard) throw GUARD_BUILD_FAILURE;
+
+    Interpreter.raiseBitstringConstructionError(
+      index,
+      segmentType,
+      errorTag,
+      value,
+      reason,
+    );
   }
 
   // Reads bitCount bits (at most 32) from the bit offset as an unsigned big-endian number. The

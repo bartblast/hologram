@@ -197,4 +197,43 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run errors without args"))
     |> assert_text(css("#result"), expected)
   end
+
+  # The config is changed after the visit, as in the test above.
+  feature "error messages keep their details with client stacktraces off", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.error_details_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> execute_script("globalThis.Hologram.config.stacktraces = false;")
+    |> click(button("Run error details"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  # Run from a terminal, the server puts color codes in the messages, and the browser has none.
+  feature "Elixir's parser raises the server's exceptions with the server's messages", %{
+    session: session
+  } do
+    expected =
+      CompiledErlangPage.parser_errors_result()
+      |> KernelUtils.inspect()
+      |> String.replace(~r/\\e\[\d+m/, "")
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run parser errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "a shift past the BEAM's integer size limit raises, and fails a guard", %{
+    session: session
+  } do
+    expected = ~s'{{SystemLimitError, "a system limit has been reached"}, :fallback}'
+
+    assert KernelUtils.inspect(CompiledErlangPage.integer_limit_result()) == expected
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run integer limit"))
+    |> assert_text(css("#result"), expected)
+  end
 end

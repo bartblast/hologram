@@ -31,13 +31,17 @@ import Type from "../type.mjs";
 // 3. A call pushes what the caller needs after the call (saved values, then its continuation) on the
 //    stack and returns the callee's entry block. The continuation is a block, or a function and then
 //    the label to call it with. A return puts the result in x[0] and returns stack.pop(), which is
-//    the caller's continuation block or its label. The frame layout is the compiled code's choice:
-//    the runtime only places the bottom entry, the exit block, the one callEntry() puts below a call
-//    from JS, and the frame markers (see 8), which compiled code pops like any continuation. Blocks
-//    are the only JS functions on the stack: a saved value is a term or a plain JS value, never a
-//    bare function. A saved value may be a JS number too, like a handler's label. It's never taken
-//    for a continuation's label, because a block pops its own saved values before it returns
-//    stack.pop().
+//    the caller's continuation block or its label. A function whose own block is the continuation,
+//    under its label, may instead pop both and go on at that label in place, as the loop would run
+//    it, but only when the code at that label reads nothing but x[0] and what it pops, and not its
+//    thrown parameter, since the jump keeps the JS locals and parameters of the invocation that
+//    returns. A function may also enter itself by jumping to its own entry. The frame layout is the
+//    compiled code's choice: the runtime only places the bottom entry, the exit block, the one
+//    callEntry() puts below a call from JS, and the frame markers (see 8), which compiled code pops
+//    like any continuation. Blocks are the only JS functions on the stack: a saved value is a term or
+//    a plain JS value, never a bare function. A saved value may be a JS number too, like a handler's
+//    label. It's never taken for a continuation's label, because a block pops its own saved values
+//    before it returns stack.pop().
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
@@ -57,11 +61,13 @@ import Type from "../type.mjs";
 //    registers hold nothing it may use then. It handles the error or throws it again, and then the
 //    loop looks further down.
 // 8. With client stacktraces on, the entry block of a compiled function is the one tracedEntry()
-//    makes. It pushes a copy of the function's call stack frame on the call stack and a frame marker
-//    on the process's stack, and goes on in the function. The marker is a block that pops the call
-//    stack frame and returns to the caller, so a return needs no code for it. Before a tail call,
-//    with nothing of its own left on the stack, the function calls Scheduler.dropFrame(), which
-//    takes both away. With client stacktraces off there are no markers.
+//    makes, and a non-tail call in compiled code enters a function, itself included, through it. It
+//    pushes a copy of the function's call stack frame on the call stack and a frame marker on the
+//    process's stack, and goes on in the function. The marker is a block that pops the call stack
+//    frame and returns to the caller, so a return needs no code for it. Before a tail call to
+//    another function, with nothing of its own left on the stack, the function calls
+//    Scheduler.dropFrame(), which takes both away. A tail call to itself jumps to its own entry and
+//    keeps them. With client stacktraces off there are no markers.
 // 9. A call whose target is known only at run time pushes what the caller needs after it, and
 //    returns what callFun(), applyFun() or apply() returns: the target's entry block, or, for a
 //    target that can't pause, the caller's continuation, with the result of the plain call in x[0].
@@ -128,7 +134,13 @@ import Type from "../type.mjs";
 // never queued and never ending, with a mailbox but no entry. Its stack is used only by the calls
 // from JS, so it's empty outside them. Scheduler.current() is the running process, or the root
 // process outside the loop, also during a call from JS, when state.process stays null. reset()
-// starts the counter and the table over, makes a new root process and drops the ETS tables.
+// starts the counter and the table over, makes a new root process, frees the registered names and
+// drops the ETS tables.
+//
+// A process, the root one included, can have one registered name. register() gives it, and
+// lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
+// does the end of the process. The rules about which names and processes are valid are up to the
+// callers.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -146,7 +158,7 @@ import Type from "../type.mjs";
 // peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
 // removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
 // message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
-// process waits until send() gives it a new message. The cursor stays where it was, so the receive
+// process waits until a new message is sent to it. The cursor stays where it was, so the receive
 // looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
 // error that resets the cursor too), so the next receive starts at the first message.
 // takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
@@ -176,6 +188,9 @@ const state = {process: null, stack: null, x: []};
 
 // The live spawned processes by their number. The root process isn't in it.
 const processTable = new Map();
+
+// The live processes with a registered name, by the name's string.
+const processNames = new Map();
 
 // The number the next spawned process's PID is made from.
 let nextProcessNumber = 1;
@@ -209,12 +224,30 @@ function drain() {
   }
 }
 
+// Appends the message to the mailbox of a live process, and wakes the process when it waits for a
+// message. Terms are immutable, so the message isn't copied.
+function deliver(process, message) {
+  process.mailbox.push(message);
+
+  if (process.waitingForMessage) {
+    Scheduler.resume(process);
+  }
+}
+
 // Takes a message timer out of the active ones. Its JS timeout keeps running unless it's cancelled.
 function dropMessageTimer(entry) {
   messageTimers.delete(entry.key);
 
   if (entry.process !== null) {
     entry.process.timers.delete(entry);
+  }
+}
+
+// Frees the registered name of a process, if it has one.
+function dropName(process) {
+  if (process.registeredName !== null) {
+    processNames.delete(Type.atomToString(process.registeredName));
+    process.registeredName = null;
   }
 }
 
@@ -253,8 +286,8 @@ function dropTimers(process) {
 
 // Ends a process that isn't switched in, with the reason term it ended for, drops everything that
 // holds the process, and adds to the given list the exit signals to the processes it was linked to,
-// then the DOWN signals of the monitors on it.
-// Each later place that holds a process (registered names #2308) drops it here too.
+// then the DOWN signals of the monitors on it. Each later place that holds a process drops it here
+// too.
 function closeProcess(process, status, reason, signals) {
   process.status = status;
   process.exitReason = reason;
@@ -263,6 +296,7 @@ function closeProcess(process, status, reason, signals) {
   process.waitingForMessage = false;
 
   dropTimers(process);
+  dropName(process);
   process.timeoutNext = null;
 
   process.stack = null;
@@ -308,15 +342,6 @@ function closeProcess(process, status, reason, signals) {
   }
 }
 
-// Appends the message to the process's mailbox, and wakes the process when it waits for a message.
-function deliverMessage(process, message) {
-  process.mailbox.push(message);
-
-  if (process.waitingForMessage) {
-    Scheduler.resume(process);
-  }
-}
-
 // Delivers the exit signals in the list, along with the ones sent by the processes they end, which
 // are added to the list on the way. A signal is {from, process, reason, kind}, like the params of
 // exitSignal(), or the DOWN signal of a monitor, of kind "down" and with the monitor's entry as
@@ -340,7 +365,7 @@ function deliverExitSignals(signals) {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const {ref, type, item} = signal.entry;
 
-      deliverMessage(
+      deliver(
         process,
         Type.tuple([Type.atom("DOWN"), ref, type, item, signal.reason]),
       );
@@ -361,10 +386,7 @@ function deliverExitSignals(signals) {
         closeProcess(process, "exited", reason, signals);
       }
     } else if (process.trapExit) {
-      deliverMessage(
-        process,
-        Type.tuple([Type.atom("EXIT"), from, signal.reason]),
-      );
+      deliver(process, Type.tuple([Type.atom("EXIT"), from, signal.reason]));
     }
   }
 
@@ -1133,6 +1155,11 @@ export default class Scheduler {
     return processTable.get(number) ?? null;
   }
 
+  // The live process registered under the name (an atom), or null when nobody has it.
+  static lookupName(name) {
+    return processNames.get(Type.atomToString(name)) ?? null;
+  }
+
   // Makes a monitor from owner, a live process, with the reference ref. target is the live process
   // it watches, or null when there's nothing to watch, so the monitor never fires. type and item are
   // what the DOWN message names, like the atom process and the target's PID. Does nothing for a
@@ -1192,6 +1219,21 @@ export default class Scheduler {
     return entry === undefined ? null : entry.timer.timeLeft();
   }
 
+  // Registers the live process under the name (an atom). The caller has checked that the process has
+  // no name and that the name is free.
+  static register(name, process) {
+    processNames.set(Type.atomToString(name), process);
+    process.registeredName = name;
+  }
+
+  // The names of the live processes that have one, as an array of atoms.
+  static registeredNames() {
+    return Array.from(
+      processNames.values(),
+      (process) => process.registeredName,
+    );
+  }
+
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
   // moves the cursor back to the first message (remove_message). The cursor has to be at a message.
   // Ends the receive, so its timeout is dropped.
@@ -1219,6 +1261,7 @@ export default class Scheduler {
 
     messageTimers.clear();
     processTable.clear();
+    processNames.clear();
     nextProcessNumber = 1;
     rootProcess = null;
     queue.length = 0;
@@ -1375,18 +1418,28 @@ export default class Scheduler {
     }
   }
 
-  // Appends the message to the mailbox of the process with the given PID, and wakes the process when
-  // it waits for a message. The message is dropped when no live local process has the PID, the way
-  // the BEAM drops a message sent to a dead process. Terms are immutable, so the message isn't
-  // copied.
+  // Sends the message to the process with the given PID. The message is dropped when no live local
+  // process has the PID, the way the BEAM drops a message sent to a dead process.
   static send(pid, message) {
     const process = Scheduler.lookup(pid);
 
+    if (process !== null) {
+      deliver(process, message);
+    }
+  }
+
+  // Sends the message to the process registered under the name (an atom) and returns true, or returns
+  // false when nobody has the name.
+  static sendToName(name, message) {
+    const process = Scheduler.lookupName(name);
+
     if (process === null) {
-      return;
+      return false;
     }
 
-    deliverMessage(process, message);
+    deliver(process, message);
+
+    return true;
   }
 
   // Starts a process that runs entry with args in x[0..], and returns it.
@@ -1416,9 +1469,10 @@ export default class Scheduler {
     entry.timer = new Timer(deadline, () => {
       dropMessageTimer(entry);
 
-      // #2308 looks the name up here. No process has a name yet, and the BEAM drops a message to a
-      // name nobody has.
-      if (!isName) {
+      // The message is dropped when nobody has the name now.
+      if (isName) {
+        Scheduler.sendToName(dest, message);
+      } else {
         Scheduler.send(dest, message);
       }
     });
@@ -1476,6 +1530,19 @@ export default class Scheduler {
   static unlink(process1, process2) {
     process1.links?.delete(Type.encodeMapKey(process2.pid));
     process2.links?.delete(Type.encodeMapKey(process1.pid));
+  }
+
+  // Frees the name (an atom). Returns whether a process had it.
+  static unregister(name) {
+    const process = Scheduler.lookupName(name);
+
+    if (process === null) {
+      return false;
+    }
+
+    dropName(process);
+
+    return true;
   }
 
   // For receive: makes the running process wait for a new message, with next as the block (or label)

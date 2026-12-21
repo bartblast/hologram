@@ -13,6 +13,16 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_File", () => {
+  describe("get_cwd/0", () => {
+    // The client has no file system yet, so it has no working directory (#1532).
+    it("working directory", () => {
+      const result = Erlang_File["get_cwd/0"]();
+      const expected = Type.tuple([Type.atom("error"), Type.atom("enoent")]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+  });
+
   describe("native_name_encoding/0", () => {
     it("returns utf8", () => {
       const result = Erlang_File["native_name_encoding/0"]();

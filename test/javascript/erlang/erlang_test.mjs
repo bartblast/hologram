@@ -144,6 +144,19 @@ function buildCallerFrame() {
   };
 }
 
+// The raising frame that the raiser ["my_module", "my_fun", 2] gives.
+function buildRaiserFrame() {
+  return {
+    module: "my_module",
+    moduleIsAtom: true,
+    function: "my_fun",
+    arityOrArgs: 2,
+    file: null,
+    line: null,
+    errorInfo: null,
+  };
+}
+
 // A frame of the caller of a port, hidden as a tail call to it hides it.
 function buildFrame(module, functionName, hidden = false) {
   return {
@@ -1852,6 +1865,45 @@ describe("Erlang", () => {
       );
     });
 
+    // Divided back, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const left = Type.integer(2n ** 4_194_175n - 1n);
+      const right = Type.integer(2n ** 64n + 1n);
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(Erlang["div/2"](result, left), right);
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      const half = Type.integer(2n ** 2_097_120n);
+
+      assertBoxedError(
+        () => testedFun(half, half),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    // The steps of Integer.pow(3, 3_000_000)
+    it("raises SystemLimitError if repeated squaring gets past the integer size limit", () => {
+      const pow = (base, exponent) => {
+        if (exponent === 1) {
+          return base;
+        }
+
+        const rest = pow(testedFun(base, base), Math.floor(exponent / 2));
+
+        return exponent % 2 === 0 ? rest : testedFun(base, rest);
+      };
+
+      assertBoxedError(
+        () => pow(Type.integer(3), 3_000_000),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -1908,6 +1960,30 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("*", Type.list([atomA, integer1])),
       ]);
+    });
+
+    // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    it("error frame carries args and error_info if the result is too large", () => {
+      const half = Type.integer(2n ** 2_097_120n);
+
+      let caught;
+
+      try {
+        testedFun(half, half);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 1);
+
+      const [{arityOrArgs, ...frame}] = caught.stacktrace;
+      const {arityOrArgs: _args, ...expectedFrame} = ertsErrorFrame("*", null);
+
+      assert.deepStrictEqual(frame, expectedFrame);
+
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(arityOrArgs, Type.list([half, half])),
+      );
     });
   });
 
@@ -2005,6 +2081,25 @@ describe("Erlang", () => {
       );
     });
 
+    // Subtracted back, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const integer = Type.integer(2n ** 4_194_240n - 2n);
+
+      const result = testedFun(integer, integer1);
+
+      assert.deepStrictEqual(Erlang["-/2"](result, integer), integer1);
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      const max = Type.integer(2n ** 4_194_240n - 1n);
+
+      assertBoxedError(
+        () => testedFun(max, integer1),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -2051,6 +2146,30 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("+", Type.list([atomA, integer1])),
       ]);
+    });
+
+    // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    it("error frame carries args and error_info if the result is too large", () => {
+      const max = Type.integer(2n ** 4_194_240n - 1n);
+
+      let caught;
+
+      try {
+        testedFun(max, integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 1);
+
+      const [{arityOrArgs, ...frame}] = caught.stacktrace;
+      const {arityOrArgs: _args, ...expectedFrame} = ertsErrorFrame("+", null);
+
+      assert.deepStrictEqual(frame, expectedFrame);
+
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(arityOrArgs, Type.list([max, integer1])),
+      );
     });
   });
 
@@ -2301,6 +2420,25 @@ describe("Erlang", () => {
       );
     });
 
+    // Subtracted from the operand, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const integer = Type.integer(2n - 2n ** 4_194_240n);
+
+      const result = testedFun(integer, integer1);
+
+      assert.deepStrictEqual(testedFun(integer, result), integer1);
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      const min = Type.integer(1n - 2n ** 4_194_240n);
+
+      assertBoxedError(
+        () => testedFun(min, integer1),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -2347,6 +2485,30 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("-", Type.list([atomA, integer1])),
       ]);
+    });
+
+    // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    it("error frame carries args and error_info if the result is too large", () => {
+      const min = Type.integer(1n - 2n ** 4_194_240n);
+
+      let caught;
+
+      try {
+        testedFun(min, integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 1);
+
+      const [{arityOrArgs, ...frame}] = caught.stacktrace;
+      const {arityOrArgs: _args, ...expectedFrame} = ertsErrorFrame("-", null);
+
+      assert.deepStrictEqual(frame, expectedFrame);
+
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(arityOrArgs, Type.list([min, integer1])),
+      );
     });
   });
 
@@ -5485,6 +5647,28 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, integer1);
     });
 
+    // Subtracted from the operand, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const integer = Type.integer(3n - 2n ** 4_194_240n);
+
+      const result = testedFun(integer, Type.integer(-2));
+
+      assert.deepStrictEqual(Erlang["-/2"](integer, result), integer1);
+    });
+
+    // The BEAM gives a broken term here instead of raising, so there's no consistency test for it
+    // or for the error frame below.
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      const min = Type.integer(1n - 2n ** 4_194_240n);
+      const power = Type.integer(-(2n ** 4_194_239n));
+
+      assertBoxedError(
+        () => testedFun(min, power),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(float5, integer3),
@@ -5513,6 +5697,70 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("band", Type.list([Type.float(5.0), Type.integer(3)])),
       ]);
+    });
+
+    // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    it("error frame carries args and error_info if the result is too large", () => {
+      const min = Type.integer(1n - 2n ** 4_194_240n);
+      const power = Type.integer(-(2n ** 4_194_239n));
+
+      let caught;
+
+      try {
+        testedFun(min, power);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 1);
+
+      const [{arityOrArgs, ...frame}] = caught.stacktrace;
+
+      const {arityOrArgs: _args, ...expectedFrame} = ertsErrorFrame(
+        "band",
+        null,
+      );
+
+      assert.deepStrictEqual(frame, expectedFrame);
+
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(arityOrArgs, Type.list([min, power])),
+      );
+    });
+  });
+
+  // Private in OTP, so it has no Elixir consistency tests.
+  describe("big_binary_to_int/2", () => {
+    const big_binary_to_int = Erlang["big_binary_to_int/2"];
+
+    it("integer within the size limit", () => {
+      const result = big_binary_to_int(
+        Type.bitstring("-123456789012345678901234567890"),
+        Type.integer(10),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(-123456789012345678901234567890n),
+      );
+    });
+
+    it("integer past the size limit", () => {
+      const result = big_binary_to_int(
+        Type.bitstring("1" + "0".repeat(1_048_560)),
+        Type.integer(16),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("system_limit"));
+    });
+
+    it("invalid character", () => {
+      const result = big_binary_to_int(
+        Type.bitstring("123456789012345678901234567890x"),
+        Type.integer(10),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
     });
   });
 
@@ -6408,6 +6656,31 @@ describe("Erlang", () => {
         const result = binary_to_term(binary);
 
         assertBoxedStrictEqual(result, Type.integer(2n ** 2048n));
+      });
+
+      it("decodes LARGE_BIG_EXT with the most digit bytes the BEAM takes", () => {
+        // 524280 bytes (0x0007fff8)
+        const bytes = new Uint8Array(7 + 524_280).fill(0xff);
+        bytes.set([131, 111, 0, 7, 0xff, 0xf8, 1]);
+
+        const result = binary_to_term(Bitstring.fromBytes(bytes));
+
+        // isTrue keeps the huge integer out of the failure message.
+        assert.isTrue(Type.integerToBigInt(result) === 1n - (1n << 4_194_240n));
+      });
+
+      it("raises ArgumentError for LARGE_BIG_EXT with more digit bytes than the BEAM takes", () => {
+        // 524281 bytes (0x0007fff9), all zeros
+        const bytes = new Uint8Array(7 + 524_281);
+        bytes.set([131, 111, 0, 7, 0xff, 0xf9, 0]);
+
+        const binary = Bitstring.fromBytes(bytes);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
       });
 
       it("raises ArgumentError for INTEGER_EXT boundary - value truncated", () => {
@@ -10022,6 +10295,25 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(-(2n ** 53n)));
     });
 
+    // Added to the operand, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const integer = Type.integer(2n ** 4_194_240n - 2n);
+
+      const result = testedFun(integer);
+
+      assert.deepStrictEqual(Erlang["+/2"](result, integer), Type.integer(-1));
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      const max = Type.integer(2n ** 4_194_240n - 1n);
+
+      assertBoxedError(
+        () => testedFun(max),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(float2),
@@ -10042,6 +10334,32 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("bnot", Type.list([Type.float(2.0)])),
       ]);
+    });
+
+    // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    it("error frame carries args and error_info if the result is too large", () => {
+      const max = Type.integer(2n ** 4_194_240n - 1n);
+
+      let caught;
+
+      try {
+        testedFun(max);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 1);
+
+      const [{arityOrArgs, ...frame}] = caught.stacktrace;
+
+      const {arityOrArgs: _args, ...expectedFrame} = ertsErrorFrame(
+        "bnot",
+        null,
+      );
+
+      assert.deepStrictEqual(frame, expectedFrame);
+
+      assert.isTrue(Interpreter.isStrictlyEqual(arityOrArgs, Type.list([max])));
     });
   });
 
@@ -10252,6 +10570,46 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2n ** 53n + 2n));
     });
 
+    // Shifted back, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const result = testedFun(Type.integer(1), Type.integer(4_194_239));
+
+      assert.deepStrictEqual(
+        testedFun(result, Type.integer(-4_194_239)),
+        Type.integer(1),
+      );
+    });
+
+    it("zero with a huge shift", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(0), Type.integer(2n ** 64n)),
+        Type.integer(0),
+      );
+    });
+
+    it("-1 with a huge negative shift", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-1), Type.integer(-(2n ** 64n))),
+        Type.integer(-1),
+      );
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Type.integer(4_194_240)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the shift is huge", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Type.integer(2n ** 64n)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(Type.float(1.0), Type.integer(2)),
@@ -10279,6 +10637,23 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("bsl", Type.list([Type.float(1.0), Type.integer(2)])),
+      ]);
+    });
+
+    it("error frame carries args and error_info if the result is too large", () => {
+      let caught;
+
+      try {
+        testedFun(Type.integer(1), Type.integer(2n ** 64n));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "bsl",
+          Type.list([Type.integer(1), Type.integer(2n ** 64n)]),
+        ),
       ]);
     });
   });
@@ -10361,6 +10736,46 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2 ** 52));
     });
 
+    // Shifted back, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const result = testedFun(Type.integer(1), Type.integer(-4_194_239));
+
+      assert.deepStrictEqual(
+        testedFun(result, Type.integer(4_194_239)),
+        Type.integer(1),
+      );
+    });
+
+    it("zero with a huge negative shift", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(0), Type.integer(-(2n ** 64n))),
+        Type.integer(0),
+      );
+    });
+
+    it("-1 with a huge shift", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-1), Type.integer(2n ** 64n)),
+        Type.integer(-1),
+      );
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Type.integer(-4_194_240)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the negative shift is huge", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Type.integer(-(2n ** 64n))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(Type.float(1.0), Type.integer(2)),
@@ -10388,6 +10803,23 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("bsr", Type.list([Type.float(1.0), Type.integer(2)])),
+      ]);
+    });
+
+    it("error frame carries args and error_info if the result is too large", () => {
+      let caught;
+
+      try {
+        testedFun(Type.integer(1), Type.integer(-(2n ** 64n)));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "bsr",
+          Type.list([Type.integer(1), Type.integer(-(2n ** 64n))]),
+        ),
       ]);
     });
   });
@@ -10488,6 +10920,25 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(-(2n ** 53n)));
     });
 
+    // Added to the operand, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const integer = Type.integer(2n ** 4_194_240n - 2n);
+
+      const result = testedFun(integer, Type.integer(-1));
+
+      assert.deepStrictEqual(Erlang["+/2"](result, integer), Type.integer(-1));
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      const max = Type.integer(2n ** 4_194_240n - 1n);
+
+      assertBoxedError(
+        () => testedFun(max, Type.integer(-1)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(float5, integer3),
@@ -10516,6 +10967,37 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("bxor", Type.list([Type.float(5.0), Type.integer(3)])),
       ]);
+    });
+
+    // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    it("error frame carries args and error_info if the result is too large", () => {
+      const max = Type.integer(2n ** 4_194_240n - 1n);
+
+      let caught;
+
+      try {
+        testedFun(max, Type.integer(-1));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 1);
+
+      const [{arityOrArgs, ...frame}] = caught.stacktrace;
+
+      const {arityOrArgs: _args, ...expectedFrame} = ertsErrorFrame(
+        "bxor",
+        null,
+      );
+
+      assert.deepStrictEqual(frame, expectedFrame);
+
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(
+          arityOrArgs,
+          Type.list([max, Type.integer(-1)]),
+        ),
+      );
     });
   });
 
@@ -12360,6 +12842,20 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("names the raising frame after the raiser when the call stack is empty", () => {
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), ["my_module", "my_fun", 2]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildRaiserFrame()]);
+    });
   });
 
   describe("error/2", () => {
@@ -12390,6 +12886,24 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         {...buildCallerFrame(), arityOrArgs: args},
+      ]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("names the raising frame after the raiser when the call stack is empty", () => {
+      const args = Type.list([Type.integer(1), Type.integer(2)]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), args, ["my_module", "my_fun", 2]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildRaiserFrame(), arityOrArgs: args},
       ]);
     });
   });
@@ -12685,6 +13199,66 @@ describe("Erlang", () => {
           errorInfo: null,
         },
       ]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("names the raising frame after the raiser when the call stack is empty", () => {
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, emptyOptions, [
+          "my_module",
+          "my_fun",
+          2,
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildRaiserFrame()]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("replaces the raiser's arity with args given as a list", () => {
+      const args = Type.list([Type.integer(1), Type.integer(2)]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), args, emptyOptions, [
+          "my_module",
+          "my_fun",
+          2,
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildRaiserFrame(), arityOrArgs: args},
+      ]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("prefers the caller frame over the raiser", () => {
+      CallStack.push(buildCallerFrame());
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, emptyOptions, [
+          "my_module",
+          "my_fun",
+          2,
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
 
     it("leaves a caller that a tail call hid out of the trace", () => {
@@ -16568,6 +17142,110 @@ describe("Erlang", () => {
     });
   });
 
+  describe("is_integer/3", () => {
+    const is_integer = Erlang["is_integer/3"];
+
+    it("integer in range", () => {
+      assertBoxedTrue(is_integer(integer5, integer1, integer10));
+    });
+
+    it("integer equal to the lower bound", () => {
+      assertBoxedTrue(is_integer(integer1, integer1, integer10));
+    });
+
+    it("integer equal to the upper bound", () => {
+      assertBoxedTrue(is_integer(integer10, integer1, integer10));
+    });
+
+    it("integer below the lower bound", () => {
+      assertBoxedFalse(is_integer(integer0, integer1, integer10));
+    });
+
+    it("integer above the upper bound", () => {
+      assertBoxedFalse(is_integer(integer11, integer1, integer10));
+    });
+
+    it("float in range", () => {
+      assertBoxedFalse(is_integer(float5, integer1, integer10));
+    });
+
+    it("non-number", () => {
+      assertBoxedFalse(is_integer(atomAbc, integer1, integer10));
+    });
+
+    it("lower bound above the upper bound", () => {
+      assertBoxedFalse(is_integer(integer5, integer10, integer1));
+    });
+
+    it("big integers in range", () => {
+      const term = Type.integer(2n ** 70n);
+      const upper = Type.integer(2n ** 71n);
+
+      assertBoxedTrue(is_integer(term, integer1, upper));
+    });
+
+    it("big integer above a big upper bound", () => {
+      const term = Type.integer(2n ** 71n + 1n);
+      const upper = Type.integer(2n ** 71n);
+
+      assertBoxedFalse(is_integer(term, integer1, upper));
+    });
+
+    it("small integer between big bounds", () => {
+      const lower = Type.integer(-(2n ** 70n));
+      const upper = Type.integer(2n ** 70n);
+
+      assertBoxedTrue(is_integer(integer0, lower, upper));
+    });
+
+    it("integers next to each other beyond 2^53", () => {
+      const bound = Type.integer(2n ** 60n);
+      const term = Type.integer(2n ** 60n + 1n);
+
+      assertBoxedFalse(is_integer(term, bound, bound));
+    });
+
+    it("raises ArgumentError when the lower bound is not an integer", () => {
+      assertBoxedError(
+        () => is_integer(integer5, atomA, integer10),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the lower bound is a float", () => {
+      assertBoxedError(
+        () => is_integer(integer5, float1, integer10),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when the upper bound is not an integer", () => {
+      assertBoxedError(
+        () => is_integer(integer5, integer1, atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError for a bad bound when the term is not an integer", () => {
+      assertBoxedError(
+        () => is_integer(atomA, atomA, integer10),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError for a bad upper bound when the lower bound is above it", () => {
+      assertBoxedError(
+        () => is_integer(integer5, integer10, atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+  });
+
   describe("is_list/1", () => {
     const is_list = Erlang["is_list/1"];
 
@@ -20000,6 +20678,22 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError when arity is one past the max tuple size", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(16_777_216), atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when arity is past the max JavaScript array length", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(10_000_000_000_000n), atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -20085,6 +20779,1013 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("map_size", Type.list([Type.atom("abc")])),
       ]);
+    });
+  });
+
+  describe("match_spec_test/3", () => {
+    const match_spec_test = Erlang["match_spec_test/3"];
+
+    const atomOk = Type.atom("ok");
+    const atomTable = Type.atom("table");
+    const atomY = Type.atom("y");
+    const allVars = Type.atom("$$");
+    const var1 = Type.atom("$1");
+    const var2 = Type.atom("$2");
+
+    const clause = (head, guards, body) => Type.tuple([head, guards, body]);
+
+    const errorResult = (...texts) =>
+      Type.tuple([
+        Type.atom("error"),
+        Type.list(
+          texts.map((text) =>
+            Type.tuple([Type.atom("error"), Type.charlist(text)]),
+          ),
+        ),
+      ]);
+
+    const okResult = (result) =>
+      Type.tuple([atomOk, result, Type.list(), Type.list()]);
+
+    it("returns an error if the spec is not a list", () => {
+      const result = match_spec_test(atomA, atomX, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match programs are not in a list."),
+      );
+    });
+
+    it("returns an error if the spec is an empty list", () => {
+      const result = match_spec_test(atomA, Type.list(), atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match programs are not in a list."),
+      );
+    });
+
+    it("returns an error if the spec is not a proper list", () => {
+      const spec = Type.improperList([
+        clause(atomA, Type.list(), Type.list([atomOk])),
+        atomY,
+      ]);
+
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match programs are not in a proper list."),
+      );
+    });
+
+    it("returns an error if a clause is not a tuple of arity 3", () => {
+      const spec = Type.list([
+        clause(atomA, Type.list(), Type.list([atomOk])),
+        Type.tuple([atomA, atomB]),
+      ]);
+
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match program part is not a tuple of arity 3."),
+      );
+    });
+
+    it("returns an error if the guards are not a list", () => {
+      const spec = Type.list([clause(atomA, atomX, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match expression is not a list."),
+      );
+    });
+
+    it("returns an error if the guards are not a proper list", () => {
+      const guards = Type.improperList([Type.boolean(true), atomX]);
+      const spec = Type.list([clause(atomA, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match expression is not a proper list."),
+      );
+    });
+
+    it("returns an error if the body is not a proper list", () => {
+      const body = Type.improperList([atomOk, atomX]);
+      const spec = Type.list([clause(atomA, Type.list(), body)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Match expression is not a proper list."),
+      );
+    });
+
+    it("returns an error if the body is an empty list", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list())]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Body clause does not return anything."),
+      );
+    });
+
+    it("returns an error if the body is not a list", () => {
+      const spec = Type.list([clause(atomA, Type.list(), atomX)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Body clause does not return anything."),
+      );
+    });
+
+    it("returns the errors of one clause in order", () => {
+      const spec = Type.list([clause(atomA, atomX, atomY)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult(
+          "Match expression is not a list.",
+          "Body clause does not return anything.",
+        ),
+      );
+    });
+
+    it("returns only the errors of the first clause that has errors", () => {
+      const spec = Type.list([
+        clause(atomA, Type.list(), atomX),
+        clause(atomB, atomY, Type.list()),
+      ]);
+
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Body clause does not return anything."),
+      );
+    });
+
+    it("returns the body result if the term matches a constant head", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns false if the term doesn't match a constant head", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list([atomOk]))]);
+      const result = match_spec_test(atomB, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("matches a term that is not a tuple against an underscore head", () => {
+      const spec = Type.list([
+        clause(Type.atom("_"), Type.list(), Type.list([atomOk])),
+      ]);
+
+      const result = match_spec_test(Type.list([atomA]), spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns the body result if the guard is true", () => {
+      const guards = Type.list([Type.boolean(true)]);
+      const spec = Type.list([clause(atomA, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns false if the guard is false", () => {
+      const guards = Type.list([Type.boolean(false)]);
+      const spec = Type.list([clause(atomA, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("returns the last expression of a body with several", () => {
+      const body = Type.list([atomX, Type.integer(1), Type.bitstring("b")]);
+      const spec = Type.list([clause(atomA, Type.list(), body)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.bitstring("b")));
+    });
+
+    it("binds the variables of a tuple head", () => {
+      const head = Type.tuple([var1, Type.atom("_"), atomB]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([var1]))]);
+      const term = Type.tuple([atomA, atomX, atomB]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomA));
+    });
+
+    it("returns false if the term is a tuple of another size than the head", () => {
+      const head = Type.tuple([var1]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.tuple([atomA, atomB]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("matches a list head", () => {
+      const head = Type.list([var1, var2]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.list([atomA, atomB]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([atomA, atomB])));
+    });
+
+    it("matches an improper list head", () => {
+      const head = Type.improperList([var1, var2]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.improperList([atomA, atomB, atomC]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        okResult(Type.list([atomA, Type.improperList([atomB, atomC])])),
+      );
+    });
+
+    it("doesn't match an integer head against a float", () => {
+      const spec = Type.list([
+        clause(integer1, Type.list(), Type.list([atomOk])),
+      ]);
+      const result = match_spec_test(float1, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("matches a map head against a map with more keys", () => {
+      const head = Type.map([[atomA, var1]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([var1]))]);
+
+      const term = Type.map([
+        [atomA, integer1],
+        [atomB, integer2],
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(integer1));
+    });
+
+    it("matches an empty map head against any map", () => {
+      const spec = Type.list([
+        clause(Type.map(), Type.list(), Type.list([atomOk])),
+      ]);
+
+      const term = Type.map([[atomA, integer1]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns false if the term lacks a key of the map head", () => {
+      const head = Type.map([[atomC, Type.atom("_")]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.map([[atomA, integer1]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("doesn't match a float key of a map head against an integer key", () => {
+      const head = Type.map([[float1, var1]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([var1]))]);
+      const term = Type.map([[integer1, atomA]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("returns an error if a key of a map head is a variable", () => {
+      const head = Type.map([[var1, atomA]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.map([[integer1, atomA]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, errorResult("Variable found in map key."));
+    });
+
+    it("returns an error if a key of a map head is an underscore", () => {
+      const head = Type.map([[Type.atom("_"), atomA]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.map([[integer1, atomA]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Underscore found in map key."),
+      );
+    });
+
+    it("matches a variable nested in a key of a map head as an atom", () => {
+      const key = Type.tuple([atomA, var1]);
+      const head = Type.map([[key, var2]]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.map([[key, integer1]]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer1])));
+    });
+
+    it("returns the error of the last container of a head first", () => {
+      const head = Type.tuple([
+        Type.map([[var1, integer1]]),
+        Type.map([[Type.atom("_"), integer2]]),
+      ]);
+
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const term = Type.tuple([Type.map(), Type.map()]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult("Underscore found in map key."),
+      );
+    });
+
+    it("matches a repeated variable against equal terms", () => {
+      const head = Type.tuple([var1, var1]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([integer1, integer1]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer1])));
+    });
+
+    it("doesn't match a repeated variable against different terms", () => {
+      const head = Type.tuple([var1, var1]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([integer1, float1]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("binds variable $0", () => {
+      const var0 = Type.atom("$0");
+      const spec = Type.list([clause(var0, Type.list(), Type.list([var0]))]);
+      const result = match_spec_test(atomX, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomX));
+    });
+
+    it("matches a dollar atom with a leading zero as an atom", () => {
+      const head = Type.atom("$01");
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const result = match_spec_test(atomX, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("binds the variable with the largest number", () => {
+      const variable = Type.atom("$2147483647");
+      const spec = Type.list([
+        clause(variable, Type.list(), Type.list([variable])),
+      ]);
+      const result = match_spec_test(atomX, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomX));
+    });
+
+    it("matches a dollar atom with a number past the largest as an atom", () => {
+      const head = Type.atom("$2147483648");
+      const spec = Type.list([clause(head, Type.list(), Type.list([atomOk]))]);
+      const result = match_spec_test(atomX, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("reads a variable number past 32 bits as its wrapped value", () => {
+      const head = Type.tuple([var1, Type.atom("$4294967297")]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([atomA, atomA]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([atomA])));
+    });
+
+    it("returns the values of the variables in the order of their numbers", () => {
+      const head = Type.tuple([Type.atom("$3"), var1, var2]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([integer1, atomA, Type.list([atomX])]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        okResult(Type.list([atomA, Type.list([atomX]), integer1])),
+      );
+    });
+
+    it("returns the whole term for $_", () => {
+      const spec = Type.list([
+        clause(var1, Type.list(), Type.list([Type.atom("$_")])),
+      ]);
+
+      const term = Type.tuple([atomA, atomB]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(term));
+    });
+
+    it("returns the body result if a bound variable guard is true", () => {
+      const guards = Type.list([var1]);
+      const spec = Type.list([clause(var1, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(Type.boolean(true), spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomOk));
+    });
+
+    it("returns false if a bound variable guard is not true", () => {
+      const guards = Type.list([var1]);
+      const spec = Type.list([clause(var1, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("returns the unbound variable errors of the guards and the body in order", () => {
+      const guards = Type.list([var2, Type.atom("$3")]);
+      const body = Type.list([Type.atom("$4")]);
+      const spec = Type.list([clause(var1, guards, body)]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult(
+          "Variable $2 is unbound.",
+          "Variable $3 is unbound.",
+          "Variable $4 is unbound.",
+        ),
+      );
+    });
+
+    it("returns an unbound variable error before the error of the list tail", () => {
+      const guards = Type.improperList([var2, atomX]);
+      const spec = Type.list([clause(var1, guards, Type.list([atomOk]))]);
+      const result = match_spec_test(atomA, spec, atomTable);
+
+      assertBoxedStrictEqual(
+        result,
+        errorResult(
+          "Variable $2 is unbound.",
+          "Match expression is not a proper list.",
+        ),
+      );
+    });
+
+    it("renumbers the variables in map keys when a head has a variable numbered 25 or more", () => {
+      const var30 = Type.atom("$30");
+      const head = Type.tuple([
+        Type.map([[Type.tuple([atomA, var30]), integer1]]),
+        var30,
+      ]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+
+      const term = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$0")]), integer1]]),
+        integer2,
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2])));
+    });
+
+    it("doesn't match the variables in map keys by their old numbers after renumbering", () => {
+      const var30 = Type.atom("$30");
+      const key = Type.tuple([atomA, var30]);
+      const head = Type.tuple([Type.map([[key, integer1]]), var30]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([Type.map([[key, integer1]]), integer2]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("renumbers the variables in map keys of clauses before the one that has a variable numbered 25 or more", () => {
+      const key = Type.tuple([atomA, var1]);
+
+      const spec = Type.list([
+        clause(
+          Type.tuple([Type.map([[key, integer1]])]),
+          Type.list(),
+          Type.list([atomOk]),
+        ),
+        clause(Type.tuple([Type.atom("$30")]), Type.list(), Type.list([atomX])),
+      ]);
+
+      const term = Type.tuple([Type.map([[key, integer1]])]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(atomX));
+    });
+
+    it("keeps the order of the variables after renumbering", () => {
+      const head = Type.tuple([Type.atom("$30"), var1]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([integer1, integer2]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2, integer1])));
+    });
+
+    it("returns an unbound variable error with the old number after renumbering", () => {
+      const head = Type.tuple([Type.atom("$30"), var1]);
+      const body = Type.list([Type.atom("$101")]);
+      const spec = Type.list([clause(head, Type.list(), body)]);
+      const term = Type.tuple([integer1, integer2]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, errorResult("Variable $101 is unbound."));
+    });
+
+    it("renumbers the variables that are only in map keys too", () => {
+      const head = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$5")]), integer1]]),
+        Type.atom("$30"),
+      ]);
+
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+
+      const term = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$0")]), integer1]]),
+        integer2,
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2])));
+    });
+
+    it("doesn't renumber the variables when the largest in a head is $24", () => {
+      const var24 = Type.atom("$24");
+      const key = Type.tuple([atomA, var24]);
+      const head = Type.tuple([Type.map([[key, integer1]]), var24]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+      const term = Type.tuple([Type.map([[key, integer1]]), integer2]);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2])));
+    });
+
+    it("renumbers the variables when a head has $25", () => {
+      const var25 = Type.atom("$25");
+      const head = Type.tuple([
+        Type.map([[Type.tuple([atomA, var25]), integer1]]),
+        var25,
+      ]);
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+
+      const term = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$0")]), integer1]]),
+        integer2,
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.list([integer2])));
+    });
+
+    it("needs as many keys in the term as in a map head whose keys are the same after renumbering", () => {
+      const head = Type.tuple([
+        Type.map([
+          [Type.tuple([atomA, var1]), var2],
+          [Type.tuple([atomA, Type.atom("$4294967297")]), Type.atom("$3")],
+        ]),
+        Type.atom("$30"),
+      ]);
+
+      const spec = Type.list([clause(head, Type.list(), Type.list([allVars]))]);
+
+      const term = Type.tuple([
+        Type.map([[Type.tuple([atomA, Type.atom("$0")]), integer1]]),
+        integer2,
+      ]);
+
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(Type.boolean(false)));
+    });
+
+    it("matches a deeply nested head", () => {
+      const nest = (leaf) => {
+        let term = leaf;
+
+        for (let i = 0; i < Math.floor(DEEP_NESTING / 3); ++i) {
+          term = Type.improperList([
+            Type.map([[atomA, Type.tuple([term])]]),
+            integer1,
+          ]);
+        }
+
+        return term;
+      };
+
+      const spec = Type.list([
+        clause(nest(var1), Type.list(), Type.list([var1])),
+      ]);
+
+      const term = nest(integer2);
+      const result = match_spec_test(term, spec, atomTable);
+
+      assertBoxedStrictEqual(result, okResult(integer2));
+    });
+
+    describe("terms in guards and bodies", () => {
+      const var3 = Type.atom("$3");
+      const var4 = Type.atom("$4");
+      const var5 = Type.atom("$5");
+      const wholeTerm = Type.atom("$_");
+
+      const term = Type.tuple([integer1, integer2]);
+      const head = Type.tuple([var1, var2]);
+
+      // A tuple expression, {{...}}
+      const tupleExpr = (...elements) => Type.tuple([Type.tuple(elements)]);
+
+      const constExpr = (constant) =>
+        Type.tuple([Type.atom("const"), constant]);
+
+      // A map with the keys from 1 to 40, each its own value but for the key 7
+      const bigMap = (value) => {
+        const pairs = [];
+
+        for (let i = 1; i <= 40; ++i) {
+          pairs.push([Type.integer(i), i === 7 ? value : Type.integer(i)]);
+        }
+
+        return Type.map(pairs);
+      };
+
+      const nestTerm = (leaf, wrap, depth) => {
+        let nested = leaf;
+
+        for (let i = 0; i < depth; ++i) {
+          nested = wrap(nested);
+        }
+
+        return nested;
+      };
+
+      const run = (guards, body) =>
+        match_spec_test(
+          term,
+          Type.list([clause(head, Type.list(guards), Type.list(body))]),
+          atomTable,
+        );
+
+      it("builds the terms of a body", () => {
+        const rows = [
+          [[tupleExpr(var1, var2)], term],
+          [
+            [tupleExpr(var1, tupleExpr(var2, tupleExpr(var1)))],
+            Type.tuple([
+              integer1,
+              Type.tuple([integer2, Type.tuple([integer1])]),
+            ]),
+          ],
+          [[tupleExpr()], Type.tuple()],
+          [[Type.list([var1, var2])], Type.list([integer1, integer2])],
+          [
+            [Type.improperList([var1, var2])],
+            Type.improperList([integer1, integer2]),
+          ],
+          // The tail's value is a list, so the built list is a proper one.
+          [
+            [Type.improperList([var1, allVars])],
+            Type.list([integer1, integer1, integer2]),
+          ],
+          [
+            [Type.list(new Array(500).fill(var1))],
+            Type.list(new Array(500).fill(integer1)),
+          ],
+          [
+            [tupleExpr(wholeTerm, allVars)],
+            Type.tuple([term, Type.list([integer1, integer2])]),
+          ],
+          [
+            [Type.list([wholeTerm, allVars])],
+            Type.list([term, Type.list([integer1, integer2])]),
+          ],
+          [
+            [tupleExpr(atomA, Type.improperList([integer1, integer2]))],
+            Type.tuple([atomA, Type.improperList([integer1, integer2])]),
+          ],
+          [
+            [Type.list([atomA, tupleExpr(atomB)])],
+            Type.list([atomA, Type.tuple([atomB])]),
+          ],
+          [
+            [tupleExpr(atomA, var1, atomB, Type.list([atomX, var2, atomY]))],
+            Type.tuple([
+              atomA,
+              integer1,
+              atomB,
+              Type.list([atomX, integer2, atomY]),
+            ]),
+          ],
+          [[var1, tupleExpr(var1), Type.list([var2])], Type.list([integer2])],
+          [
+            [
+              Type.map([
+                [atomA, var1],
+                [integer3, var2],
+              ]),
+            ],
+            Type.map([
+              [atomA, integer1],
+              [integer3, integer2],
+            ]),
+          ],
+          [[Type.map([[var1, var2]])], Type.map([[integer1, integer2]])],
+          [[Type.map()], Type.map()],
+          [
+            [Type.map([[atomA, tupleExpr(integer1)]])],
+            Type.map([[atomA, Type.tuple([integer1])]]),
+          ],
+          [
+            [tupleExpr(atomA, Type.map([[atomB, var1]]))],
+            Type.tuple([atomA, Type.map([[atomB, integer1]])]),
+          ],
+          [
+            [Type.map([[tupleExpr(var1), tupleExpr(var2)]])],
+            Type.map([[Type.tuple([integer1]), Type.tuple([integer2])]]),
+          ],
+          [[bigMap(var2)], bigMap(integer2)],
+          [
+            [Type.mapPut(bigMap(var2), tupleExpr(var1), var2)],
+            Type.mapPut(bigMap(integer2), Type.tuple([integer1]), integer2),
+          ],
+          [
+            [constExpr(tupleExpr(integer3))],
+            Type.tuple([Type.tuple([integer3])]),
+          ],
+          [[constExpr(var1)], var1],
+          [[constExpr(Type.tuple([integer1]))], Type.tuple([integer1])],
+          [
+            [Type.list([tupleExpr(integer3), constExpr(tupleExpr(atomA))])],
+            Type.list([
+              Type.tuple([integer3]),
+              Type.tuple([Type.tuple([atomA])]),
+            ]),
+          ],
+          [[tupleExpr(var1, constExpr(var2))], Type.tuple([integer1, var2])],
+        ];
+
+        for (const [body, expected] of rows) {
+          assertBoxedStrictEqual(run([], body), okResult(expected));
+        }
+      });
+
+      it("fails the clause for a guard that builds a term other than true", () => {
+        const atomTrue = Type.boolean(true);
+
+        const guards = [
+          tupleExpr(atomTrue),
+          Type.list([atomTrue]),
+          Type.map([[atomTrue, atomTrue]]),
+          constExpr(atomX),
+        ];
+
+        for (const guard of guards) {
+          assertBoxedStrictEqual(
+            run([guard], [atomOk]),
+            okResult(Type.boolean(false)),
+          );
+        }
+      });
+
+      it("passes a guard that is the constant true", () => {
+        assertBoxedStrictEqual(
+          run([constExpr(Type.boolean(true))], [atomOk]),
+          okResult(atomOk),
+        );
+      });
+
+      it("renumbers the variables in a constant when a head has $25", () => {
+        const var25 = Type.atom("$25");
+
+        const spec = Type.list([
+          clause(
+            Type.tuple([var25]),
+            Type.list(),
+            Type.list([constExpr(var25)]),
+          ),
+        ]);
+
+        assertBoxedStrictEqual(
+          match_spec_test(Type.tuple([integer1]), spec, atomTable),
+          okResult(Type.atom("$0")),
+        );
+      });
+
+      it("returns the unbound variable errors in the order the parts are compiled", () => {
+        // The keys from 1 to 40 and one key that is a variable
+        const bigMapWithVariableKey = Type.map([
+          ...Array.from({length: 40}, (_, i) => [
+            Type.integer(i + 1),
+            Type.integer(i + 1),
+          ]),
+          [var3, var4],
+        ]);
+
+        const rows = [
+          [[], [tupleExpr(var1, Type.list([var2, var3]), var4)], [4, 2, 3, 1]],
+          [
+            [],
+            [tupleExpr(var1, Type.improperList([var2, var3, var4]), var5)],
+            [5, 2, 3, 4, 1],
+          ],
+          [[Type.list([var2])], [tupleExpr(var3, var1)], [2, 1, 3]],
+          [[], [Type.map([[var3, var4]])], [4, 3]],
+          [
+            [],
+            [
+              Type.map([
+                [tupleExpr(var1), var2],
+                [Type.list([var3]), var4],
+              ]),
+            ],
+            [4, 2, 3, 1],
+          ],
+          [[], [bigMapWithVariableKey], [3, 4]],
+        ];
+
+        for (const [guards, body, numbers] of rows) {
+          const spec = Type.list([
+            clause(atomA, Type.list(guards), Type.list(body)),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, spec, atomTable),
+            errorResult(
+              ...numbers.map((number) => `Variable $${number} is unbound.`),
+            ),
+          );
+        }
+      });
+
+      it("builds nested tuples and lists", () => {
+        const wrapList = (nested) => Type.list([nested]);
+        const wrapTuple = (nested) => Type.tuple([nested]);
+        const depth = 500;
+
+        const rows = [
+          [nestTerm(var1, tupleExpr, depth), wrapTuple],
+          [nestTerm(var1, wrapList, depth), wrapList],
+        ];
+
+        for (const [body, wrap] of rows) {
+          assertBoxedStrictEqual(
+            run([], [body]),
+            okResult(nestTerm(integer1, wrap, depth)),
+          );
+        }
+      });
+
+      // The server refuses bodies this deep, so these can't be mirrored by the consistency tests.
+      it("builds terms of any depth without overflowing the stack", () => {
+        const wrapTuple = (nested) => Type.tuple([nested]);
+        const depth = 100_000;
+
+        const rows = [
+          [
+            nestTerm(var1, tupleExpr, depth),
+            nestTerm(integer1, wrapTuple, depth),
+          ],
+          [
+            Type.list(new Array(depth).fill(var1)),
+            Type.list(new Array(depth).fill(integer1)),
+          ],
+        ];
+
+        for (const [body, expected] of rows) {
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(run([], [body]), okResult(expected)),
+          );
+        }
+      });
+    });
+
+    it("raises ArgumentError if the third argument is not a valid type", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list([atomOk]))]);
+
+      assertBoxedError(
+        () => match_spec_test(atomA, spec, atomX),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid type for match spec"),
+      );
+    });
+
+    it("raises ArgumentError if the type is trace and the term is not a list", () => {
+      const spec = Type.list([clause(atomA, Type.list(), Type.list([atomOk]))]);
+
+      assertBoxedError(
+        () => match_spec_test(atomA, spec, Type.atom("trace")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    // The server answers these, so they can't be mirrored by the consistency tests. A bare tuple
+    // like {is_atom, a} is a function call, and one like {1} is malformed.
+    describe("what Hologram doesn't implement yet", () => {
+      it("throws for the trace dialect", () => {
+        const spec = Type.list([
+          clause(Type.list(), Type.list(), Type.list([atomOk])),
+        ]);
+
+        assert.throw(
+          () => match_spec_test(Type.list(), spec, Type.atom("trace")),
+          HologramInterpreterError,
+          "erlang:match_spec_test/3 with the trace dialect is not yet implemented in Hologram",
+        );
+      });
+
+      const call = Type.tuple([Type.atom("is_atom"), atomA]);
+
+      const callsMessage =
+        "function calls in match specification guards and bodies are not yet implemented in Hologram";
+
+      const malformedTuplesMessage =
+        "errors for malformed tuples in match specification guards and bodies are not yet implemented in Hologram";
+
+      const assertThrows = (guards, body, message) => {
+        const spec = Type.list([clause(atomA, guards, body)]);
+
+        assert.throw(
+          () => match_spec_test(atomA, spec, atomTable),
+          HologramInterpreterError,
+          message,
+        );
+      };
+
+      it("throws for a function call or a malformed tuple in a body", () => {
+        const malformedTuple = Type.tuple([integer1]);
+
+        const rows = [
+          [call, callsMessage],
+          [Type.list([atomA, call]), callsMessage],
+          [Type.improperList([atomA, call]), callsMessage],
+          [malformedTuple, malformedTuplesMessage],
+          [Type.tuple(), malformedTuplesMessage],
+          [Type.tuple([var1, atomX]), malformedTuplesMessage],
+          [
+            Type.tuple([Type.tuple([integer1]), integer2]),
+            malformedTuplesMessage,
+          ],
+          // The last element is compiled first.
+          [
+            Type.tuple([Type.tuple([call, malformedTuple])]),
+            malformedTuplesMessage,
+          ],
+          [Type.map([[atomA, call]]), callsMessage],
+          [Type.tuple([Type.atom("const")]), malformedTuplesMessage],
+          [
+            Type.tuple([Type.atom("const"), atomA, atomB]),
+            malformedTuplesMessage,
+          ],
+        ];
+
+        for (const [expression, message] of rows) {
+          assertThrows(Type.list(), Type.list([expression]), message);
+        }
+      });
+
+      it("throws for a clause that has both an error and a function call", () => {
+        assertThrows(Type.list([call]), atomX, callsMessage);
+      });
+
+      it("returns the error of a clause before the clause with a function call", () => {
+        const body = Type.list([call]);
+
+        const spec = Type.list([
+          clause(atomA, Type.list(), Type.list()),
+          clause(atomB, Type.list(), body),
+        ]);
+
+        const result = match_spec_test(atomA, spec, atomTable);
+
+        assertBoxedStrictEqual(
+          result,
+          errorResult("Body clause does not return anything."),
+        );
+      });
     });
   });
 
@@ -20736,7 +22437,62 @@ describe("Erlang", () => {
       ]);
     });
 
-    it("sends DOWN with noproc at once for a name, also given with the client's node", () => {
+    it("monitors a process by its name, also given with the client's node", () => {
+      const process = spawnWaiting();
+      const namedItem = Type.tuple([name, clientNode]);
+      Scheduler.register(name, process);
+
+      const ref1 = monitor(processAtom, name);
+      const ref2 = monitor(processAtom, namedItem);
+
+      assert.deepStrictEqual(mailbox(), []);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref1, processAtom, namedItem, reason),
+        downMessage(ref2, processAtom, namedItem, reason),
+      ]);
+    });
+
+    it("keeps watching the process when its name is unregistered", () => {
+      const process = spawnWaiting();
+      Scheduler.register(name, process);
+
+      const ref = monitor(processAtom, name);
+      Scheduler.unregister(name);
+
+      assert.deepStrictEqual(mailbox(), []);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref, processAtom, Type.tuple([name, clientNode]), reason),
+      ]);
+    });
+
+    it("makes no monitor of the caller on itself by its name", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      const ref = monitor(processAtom, name);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.isNull(Scheduler.current().monitors);
+      assert.isNull(Scheduler.current().monitoredBy);
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("sends DOWN with noproc at once for a port monitor on the name of a process", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      const ref = monitor(port, name);
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref, port, Type.tuple([name, clientNode]), noproc),
+      ]);
+    });
+
+    it("sends DOWN with noproc at once for a name nobody has, also given with the client's node", () => {
       for (const type of [processAtom, port]) {
         for (const item of [name, Type.tuple([name, clientNode])]) {
           const ref = monitor(type, item);
@@ -24824,6 +26580,312 @@ describe("Erlang", () => {
     });
   });
 
+  describe("register/2", () => {
+    const register = Erlang["register/2"];
+    const whereis = Erlang["whereis/1"];
+    const name = Type.atom("my_name_to_register");
+    const otherName = Type.atom("my_other_name_to_register");
+
+    function assertInvalid(args, errors) {
+      assertBoxedError(
+        () => register(...args),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg(errors),
+      );
+    }
+
+    function endedPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return process.pid;
+    }
+
+    function waitingPid() {
+      return Scheduler.spawn(() => Scheduler.pause(() => null), []).pid;
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("registers the process itself and returns true", () => {
+      assertBoxedTrue(register(name, ERTS.INIT_PID));
+      assert.strictEqual(whereis(name), ERTS.INIT_PID);
+    });
+
+    it("registers another process and returns true", () => {
+      const pid = waitingPid();
+
+      assertBoxedTrue(register(name, pid));
+      assert.strictEqual(whereis(name), pid);
+    });
+
+    it("takes nil, true and false as names", () => {
+      for (const specialName of [
+        Type.nil(),
+        Type.boolean(true),
+        Type.boolean(false),
+      ]) {
+        assertBoxedTrue(register(specialName, ERTS.INIT_PID));
+        assert.strictEqual(whereis(specialName), ERTS.INIT_PID);
+
+        Erlang["unregister/1"](specialName);
+      }
+    });
+
+    it("gives a process a new name after its name is unregistered", () => {
+      register(name, ERTS.INIT_PID);
+      Erlang["unregister/1"](name);
+
+      assertBoxedTrue(register(otherName, ERTS.INIT_PID));
+      assert.strictEqual(whereis(otherName), ERTS.INIT_PID);
+    });
+
+    it("takes the name of an ended process", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      register(name, process.pid);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      assertBoxedTrue(register(name, ERTS.INIT_PID));
+      assert.strictEqual(whereis(name), ERTS.INIT_PID);
+    });
+
+    it("raises ArgumentError if the name is not an atom", () => {
+      assertInvalid([integer1, ERTS.INIT_PID], [[1, "not an atom"]]);
+    });
+
+    it("raises ArgumentError if the name is undefined", () => {
+      assertInvalid(
+        [Type.atom("undefined"), ERTS.INIT_PID],
+        [[1, "'undefined' is not a valid name"]],
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a PID or a port", () => {
+      assertInvalid([name, integer1], [[2, "not a pid or port"]]);
+      assertInvalid([name, name], [[2, "not a pid or port"]]);
+    });
+
+    it("raises ArgumentError if the PID is of another node", () => {
+      // The same segments as the root process's PID, so only the node tells them apart.
+      const pid = Type.pid("my_node@my_host", ERTS.INIT_PID.segments);
+
+      assertInvalid([name, pid], [[2, "not a local pid"]]);
+    });
+
+    it("raises ArgumentError if the port is of another node", () => {
+      assertInvalid([name, remotePort], [[2, "not a local port"]]);
+    });
+
+    // The BEAM blames the name here, since the node is the local one.
+    it("raises ArgumentError if the PID is of another creation of the local node", () => {
+      const [id, serial, creation] = ERTS.INIT_PID.segments;
+
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        id,
+        serial,
+        creation + 1,
+      ]);
+
+      assertInvalid([name, pid], [[1, "name is in use"]]);
+    });
+
+    // The BEAM blames the name here, since the port is a local one.
+    it("raises ArgumentError if the port is closed", () => {
+      assertInvalid([name, closedPort], [[1, "name is in use"]]);
+    });
+
+    it("raises ArgumentError that reports both invalid arguments", () => {
+      assertInvalid(
+        [integer1, integer2],
+        [
+          [1, "not an atom"],
+          [2, "not a pid or port"],
+        ],
+      );
+    });
+
+    it("raises ArgumentError if the process has ended", () => {
+      assertInvalid(
+        [name, endedPid()],
+        [[2, "the pid does not refer to an existing process"]],
+      );
+    });
+
+    it("raises ArgumentError if the process already has a name", () => {
+      register(name, ERTS.INIT_PID);
+
+      for (const newName of [name, otherName]) {
+        assertInvalid(
+          [newName, ERTS.INIT_PID],
+          [[2, "this process or port already has a name"]],
+        );
+      }
+
+      assert.strictEqual(whereis(name), ERTS.INIT_PID);
+      assert.deepStrictEqual(whereis(otherName), Type.atom("undefined"));
+    });
+
+    it("raises ArgumentError if another process has the name", () => {
+      const pid = waitingPid();
+      register(name, pid);
+
+      assertInvalid([name, ERTS.INIT_PID], [[1, "name is in use"]]);
+      assert.strictEqual(whereis(name), pid);
+    });
+
+    it("blames the name if it's invalid and the process has ended", () => {
+      assertInvalid(
+        [Type.atom("undefined"), endedPid()],
+        [[1, "'undefined' is not a valid name"]],
+      );
+    });
+
+    it("blames the ended process if the name is taken too", () => {
+      register(name, ERTS.INIT_PID);
+
+      assertInvalid(
+        [name, endedPid()],
+        [[2, "the pid does not refer to an existing process"]],
+      );
+    });
+
+    it("blames the process that has a name if the name is taken too", () => {
+      register(name, waitingPid());
+      register(otherName, ERTS.INIT_PID);
+
+      assertInvalid(
+        [name, ERTS.INIT_PID],
+        [[2, "this process or port already has a name"]],
+      );
+    });
+
+    it("error frame carries args and error_info with the none cause for invalid arguments", () => {
+      assert.deepStrictEqual(
+        catchError(() => register(integer1, integer2)).stacktrace,
+        [ertsErrorFrame("register", Type.list([integer1, integer2]), "none")],
+      );
+    });
+
+    it("error frame carries args and error_info with the notalive cause for an ended process", () => {
+      const pid = endedPid();
+
+      assert.deepStrictEqual(catchError(() => register(name, pid)).stacktrace, [
+        ertsErrorFrame("register", Type.list([name, pid]), "notalive"),
+      ]);
+    });
+
+    it("error frame carries args and error_info with the registered_name cause for a process that has a name", () => {
+      register(otherName, ERTS.INIT_PID);
+
+      assert.deepStrictEqual(
+        catchError(() => register(name, ERTS.INIT_PID)).stacktrace,
+        [
+          ertsErrorFrame(
+            "register",
+            Type.list([name, ERTS.INIT_PID]),
+            "registered_name",
+          ),
+        ],
+      );
+    });
+
+    it("error frame carries args and error_info with the none cause for a taken name", () => {
+      register(name, waitingPid());
+
+      assert.deepStrictEqual(
+        catchError(() => register(name, ERTS.INIT_PID)).stacktrace,
+        [ertsErrorFrame("register", Type.list([name, ERTS.INIT_PID]), "none")],
+      );
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const args of [
+        [name, ERTS.INIT_PID],
+        [integer1, integer2],
+      ]) {
+        assert.throw(
+          () => register(...args),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("registered/0", () => {
+    const registered = Erlang["registered/0"];
+    const name1 = Type.atom("my_registered_name_1");
+    const name2 = Type.atom("my_registered_name_2");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the names of all processes that have one", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.register(name1, Scheduler.current());
+      Scheduler.register(name2, process);
+
+      const result = registered();
+
+      assert.isTrue(Type.isProperList(result));
+      assert.sameDeepMembers(Type.listToArray(result), [name1, name2]);
+    });
+
+    it("includes nil as a name", () => {
+      Scheduler.register(Type.nil(), Scheduler.current());
+
+      assert.deepStrictEqual(registered(), Type.list([Type.nil()]));
+    });
+
+    it("leaves out an unregistered name", () => {
+      Scheduler.register(name1, Scheduler.current());
+      Erlang["unregister/1"](name1);
+
+      assert.deepStrictEqual(registered(), Type.list());
+    });
+
+    it("leaves out the name of an ended process", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.register(name1, process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(registered(), Type.list());
+    });
+
+    // Client-only: some processes always have a name on the BEAM.
+    it("returns an empty list when no process has a name", () => {
+      assert.deepStrictEqual(registered(), Type.list());
+    });
+
+    // Client-only
+    it("returns an empty list when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.deepStrictEqual(registered(), Type.list());
+    });
+  });
+
   describe("rem/2", () => {
     const testedFun = Erlang["rem/2"];
 
@@ -25121,15 +27183,11 @@ describe("Erlang", () => {
       assert.strictEqual(process.result, process.pid);
     });
 
-    // Client-only
-    it("throws when the build doesn't ship the scheduler", () => {
+    // Client-only: a build without pausable execution runs everything in the root process.
+    it("returns the root process's PID when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
-      assert.throw(
-        () => self(),
-        HologramInterpreterError,
-        "client processes need pausable execution, which is off",
-      );
+      assert.strictEqual(self(), ERTS.INIT_PID);
     });
   });
 
@@ -25157,6 +27215,14 @@ describe("Erlang", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "invalid destination"),
       );
+    }
+
+    // Registers a new process that keeps living under the name, and returns the process.
+    function registerProcess(name) {
+      const process = runProcess(() => Scheduler.pause(() => null));
+      Scheduler.register(name, process);
+
+      return process;
     }
 
     beforeEach(() => {
@@ -25201,6 +27267,33 @@ describe("Erlang", () => {
       assert.strictEqual(process.result, message);
     });
 
+    it("sends to a registered name", () => {
+      const name = Type.atom("my_name_to_send_to");
+      const process = registerProcess(name);
+
+      assert.strictEqual(send(name, message), message);
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("sends to the name of the process itself", () => {
+      const name = Type.atom("my_name_to_send_to");
+      Scheduler.register(name, Scheduler.current());
+
+      assert.strictEqual(send(name, message), message);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("sends to a registered name on the local node", () => {
+      const name = Type.atom("my_name_to_send_to");
+      const process = registerProcess(name);
+      const dest = Type.tuple([name, Erlang["node/0"]()]);
+
+      assert.strictEqual(send(dest, message), message);
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
     it("drops a message to an ended process", () => {
       const process = runProcess(() => Scheduler.state.stack.pop());
       assert.strictEqual(process.status, "done");
@@ -25236,8 +27329,42 @@ describe("Erlang", () => {
       );
     });
 
+    it("drops a message to a name on another node if the name is registered on the local one", () => {
+      const name = Type.atom("my_name_to_send_to");
+      Scheduler.register(name, Scheduler.current());
+
+      assertDropped(Type.tuple([name, Type.atom("my_node@my_host")]));
+    });
+
+    it("drops a message to undefined on the local node", () => {
+      assertDropped(Type.tuple([Type.atom("undefined"), Erlang["node/0"]()]));
+    });
+
     it("raises ArgumentError if the destination is an unregistered name", () => {
       assertInvalidDestination(Type.atom("my_unregistered_name"));
+    });
+
+    it("raises ArgumentError if the name of the destination is no longer registered", () => {
+      const name = Type.atom("my_name_to_send_to");
+      Scheduler.register(name, Scheduler.current());
+      Scheduler.unregister(name);
+
+      assertInvalidDestination(name);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("raises ArgumentError if the destination is the name of an ended process", () => {
+      const name = Type.atom("my_name_to_send_to");
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.register(name, process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      assertInvalidDestination(name);
+    });
+
+    it("raises ArgumentError if the destination is undefined", () => {
+      assertInvalidDestination(Type.atom("undefined"));
     });
 
     it("raises ArgumentError if the destination is an integer", () => {
@@ -25373,6 +27500,16 @@ describe("Erlang", () => {
       assert.isTrue(Type.isReference(ref));
       assert.isNull(Scheduler.readTimer(ref));
       assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("sends to a registered name", () => {
+      const name = Type.atom("my_name_to_send_after_to");
+      Scheduler.register(name, Scheduler.current());
+
+      send_after(integer10, name, message);
+      clock.tick(11);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
     });
 
     it("sets a timer for an unregistered name, and drops the message", () => {
@@ -27016,6 +29153,18 @@ describe("Erlang", () => {
       ]);
     });
 
+    it("sends to a registered name", () => {
+      const name = Type.atom("my_name_to_start_timer_to");
+      Scheduler.register(name, Scheduler.current());
+
+      const ref = start_timer(integer10, name, message);
+      clock.tick(11);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([Type.atom("timeout"), ref, message]),
+      ]);
+    });
+
     it("raises ArgumentError if the time is invalid", () => {
       assertInvalid(
         [Type.integer(-1), ERTS.INIT_PID, message],
@@ -27201,6 +29350,12 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("otp_release"));
 
       assert.deepEqual(result, Type.charlist("29"));
+    });
+
+    it("returns the word size", () => {
+      const result = system_info(Type.atom("wordsize"));
+
+      assert.deepEqual(result, Type.integer(8));
     });
 
     it("raises ArgumentError on non-atom item", () => {
@@ -29096,6 +31251,228 @@ describe("Erlang", () => {
           "client processes need pausable execution, which is off",
         );
       }
+    });
+  });
+
+  describe("unregister/1", () => {
+    const unregister = Erlang["unregister/1"];
+    const whereis = Erlang["whereis/1"];
+    const name = Type.atom("my_name_to_unregister");
+
+    function assertNotRegistered(arg) {
+      assertBoxedError(
+        () => unregister(arg),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns true and frees the name", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      assertBoxedTrue(unregister(name));
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+    });
+
+    it("frees the name of another process", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.register(name, process);
+
+      assertBoxedTrue(unregister(name));
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+    });
+
+    it("frees nil as a name", () => {
+      Scheduler.register(Type.nil(), Scheduler.current());
+
+      assertBoxedTrue(unregister(Type.nil()));
+      assert.deepStrictEqual(whereis(Type.nil()), Type.atom("undefined"));
+    });
+
+    it("lets the process get a new name", () => {
+      const newName = Type.atom("my_new_name");
+      const process = Scheduler.current();
+
+      Scheduler.register(name, process);
+      unregister(name);
+      Scheduler.register(newName, process);
+
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+      assert.strictEqual(whereis(newName), process.pid);
+    });
+
+    it("raises ArgumentError if nobody has the name", () => {
+      assertNotRegistered(Type.atom("my_unused_name"));
+    });
+
+    it("raises ArgumentError if the name is already unregistered", () => {
+      Scheduler.register(name, Scheduler.current());
+      unregister(name);
+
+      assertNotRegistered(name);
+    });
+
+    it("raises ArgumentError if the process with the name has ended", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.register(name, process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assertNotRegistered(name);
+    });
+
+    it("raises ArgumentError if the name is undefined", () => {
+      assertNotRegistered(Type.atom("undefined"));
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertNotRegistered(integer1);
+      assertNotRegistered(ERTS.INIT_PID);
+    });
+
+    it("error frame carries args and error_info without a cause", () => {
+      assert.deepStrictEqual(
+        catchError(() => unregister(integer1)).stacktrace,
+        [ertsErrorFrame("unregister", Type.list([integer1]))],
+      );
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const arg of [name, integer1]) {
+        assert.throw(
+          () => unregister(arg),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("whereis/1", () => {
+    const whereis = Erlang["whereis/1"];
+    const name = Type.atom("my_name_to_find");
+
+    function assertNotAnAtom(arg) {
+      assertBoxedError(
+        () => whereis(arg),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the PID of the process itself", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      assert.strictEqual(whereis(name), Erlang["self/0"]());
+    });
+
+    it("returns the PID of another process", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.register(name, process);
+
+      assert.strictEqual(whereis(name), process.pid);
+    });
+
+    it("finds a process named nil, true or false", () => {
+      for (const specialName of [
+        Type.nil(),
+        Type.boolean(true),
+        Type.boolean(false),
+      ]) {
+        Scheduler.register(specialName, Scheduler.current());
+        assert.strictEqual(whereis(specialName), ERTS.INIT_PID);
+
+        Erlang["unregister/1"](specialName);
+      }
+    });
+
+    it("returns undefined if nobody has the name", () => {
+      assert.deepStrictEqual(
+        whereis(Type.atom("my_unused_name")),
+        Type.atom("undefined"),
+      );
+    });
+
+    it("returns undefined for undefined", () => {
+      assert.deepStrictEqual(
+        whereis(Type.atom("undefined")),
+        Type.atom("undefined"),
+      );
+    });
+
+    it("returns undefined if the process with the name has finished", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.register(name, process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+    });
+
+    it("returns undefined if the process with the name has crashed", () => {
+      const consoleStub = sinon.stub(console, "error");
+
+      try {
+        const process = Scheduler.spawn(() => {
+          throw new Error("my error");
+        }, []);
+
+        Scheduler.register(name, process);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "failed");
+        assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+      } finally {
+        consoleStub.restore();
+      }
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertNotAnAtom(integer1);
+      assertNotAnAtom(ERTS.INIT_PID);
+    });
+
+    it("error frame carries args and error_info without a cause", () => {
+      assert.deepStrictEqual(catchError(() => whereis(integer1)).stacktrace, [
+        ertsErrorFrame("whereis", Type.list([integer1])),
+      ]);
+    });
+
+    // Client-only
+    it("returns undefined when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+    });
+
+    // Client-only
+    it("raises ArgumentError for a non-atom also when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assertNotAnAtom(integer1);
     });
   });
 

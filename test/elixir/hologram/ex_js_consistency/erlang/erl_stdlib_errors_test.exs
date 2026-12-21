@@ -76,6 +76,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "binary bin_to_list/1: not a binary" do
+      stacktrace = [{:binary, :bin_to_list, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary bin_to_list/2: delegates to the part clauses" do
+      stacktrace = [{:binary, :bin_to_list, ["abc", {1, 5}], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    test "binary bin_to_list/3: delegates to the part clauses" do
+      stacktrace = [{:binary, :bin_to_list, ["abc", 1, 5], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{3 => "out of range"}
+    end
+
     test "binary compile_pattern: not a valid pattern" do
       stacktrace = [{:binary, :compile_pattern, [""], @error_info}]
 
@@ -90,6 +108,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
                1 => "not a binary",
                2 => "out of range"
+             }
+    end
+
+    test "binary decode_hex: odd number of bytes" do
+      stacktrace = [{:binary, :decode_hex, ["abc"], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "must contain an even number of bytes"
+             }
+    end
+
+    test "binary decode_hex: not hex digits" do
+      stacktrace = [{:binary, :decode_hex, ["zz"], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "must only contain hex digits 0-9, A-F, and a-f"
+             }
+    end
+
+    test "binary decode_hex: not a binary" do
+      stacktrace = [{:binary, :decode_hex, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary decode_hex: bitstring subject" do
+      stacktrace = [{:binary, :decode_hex, [<<1::1>>], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "is a bitstring (expected a binary)"
              }
     end
 
@@ -118,6 +166,37 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
 
     test "binary decode_unsigned/2: bitstring subject" do
       stacktrace = [{:binary, :decode_unsigned, [<<1::3>>, :little], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "is a bitstring (expected a binary)"
+             }
+    end
+
+    test "binary encode_hex/1: not a binary" do
+      stacktrace = [{:binary, :encode_hex, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary encode_hex/2: bad subject and case" do
+      stacktrace = [{:binary, :encode_hex, [:x, :y], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "not 'uppercase' or 'lowercase'"
+             }
+    end
+
+    test "binary encode_hex/2: lowercase is valid" do
+      stacktrace = [{:binary, :encode_hex, [<<1::1>>, :lowercase], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "is a bitstring (expected a binary)"
+             }
+    end
+
+    test "binary encode_hex/2: uppercase is valid" do
+      stacktrace = [{:binary, :encode_hex, [<<1::1>>, :uppercase], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
                1 => "is a bitstring (expected a binary)"
@@ -165,6 +244,32 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       stacktrace = [{:binary, :first, [:x], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "binary join: not a list of binaries" do
+      stacktrace = [{:binary, :join, [["a", :x], ","], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of binaries"
+             }
+    end
+
+    test "binary join: improper list" do
+      stacktrace = [{:binary, :join, [["a" | "b"], ","], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a proper list"}
+    end
+
+    test "binary join: not a list" do
+      stacktrace = [{:binary, :join, [:x, ","], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a list"}
+    end
+
+    test "binary join: bad separator hides the bad list" do
+      stacktrace = [{:binary, :join, [:x, :y], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "not a binary"}
     end
 
     test "binary last: empty binary" do
@@ -416,6 +521,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       stacktrace = [{:binary, :split, ["abc", "b", [:x]], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{3 => "invalid options"}
+    end
+
+    test "binary unhex: not a valid hex" do
+      stacktrace = [{:binary, :unhex, ["zz"], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "zz is not a valid hex"
+             }
+    end
+
+    test "binary unhex: invalid UTF-8" do
+      stacktrace = [{:binary, :unhex, [<<255>>], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => <<255, " is not a valid hex">>
+             }
     end
 
     test "ets delete/1: access cause" do
@@ -807,6 +928,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "maps filter delegates to the map clause" do
+      stacktrace = [{:maps, :filter, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a fun that takes two arguments",
+               2 => "not a map or an iterator"
+             }
+    end
+
+    test "maps filtermap delegates to the map clause" do
+      stacktrace = [{:maps, :filtermap, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a fun that takes two arguments",
+               2 => "not a map or an iterator"
+             }
+    end
+
     test "maps find: not a map" do
       stacktrace = [{:maps, :find, [:a, :b], @error_info}]
 
@@ -854,6 +993,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "maps foreach delegates to the map clause" do
+      stacktrace = [{:maps, :foreach, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a fun that takes two arguments",
+               2 => "not a map or an iterator"
+             }
+    end
+
     test "maps from_keys: improper list" do
       stacktrace = [{:maps, :from_keys, [[1 | 2], :a], @error_info}]
 
@@ -882,6 +1030,38 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       stacktrace = [{:maps, :get, [:a, :b, :c], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "not a map"}
+    end
+
+    test "maps groups_from_list/2: bad fun and bad list" do
+      stacktrace = [{:maps, :groups_from_list, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a fun that takes one argument",
+               2 => "not a list"
+             }
+    end
+
+    test "maps groups_from_list/3: bad second fun and improper list" do
+      stacktrace = [
+        {:maps, :groups_from_list, [fn _arg -> :ok end, fn _arg1, _arg2 -> :ok end, [1 | 2]],
+         @error_info}
+      ]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a fun that takes one argument",
+               3 => "not a proper list"
+             }
+    end
+
+    test "maps groups_from_list/3: bad first fun" do
+      stacktrace = [
+        {:maps, :groups_from_list, [fn _arg1, _arg2 -> :ok end, fn _arg -> :ok end, []],
+         @error_info}
+      ]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a fun that takes one argument"
+             }
     end
 
     test "maps intersect: both arguments not maps" do
@@ -913,6 +1093,51 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       stacktrace = [{:maps, :iterator, [:a], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a map"}
+    end
+
+    test "maps iterator/2: bad map and order" do
+      stacktrace = [{:maps, :iterator, [1, :x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a map",
+               2 => "not 'undefined', 'ordered', 'reversed', or a fun that takes two arguments"
+             }
+    end
+
+    test "maps iterator/2: undefined order is valid" do
+      stacktrace = [{:maps, :iterator, [1, :undefined], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a map"}
+    end
+
+    test "maps iterator/2: ordered order is valid" do
+      stacktrace = [{:maps, :iterator, [1, :ordered], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a map"}
+    end
+
+    test "maps iterator/2: fun order is valid" do
+      stacktrace = [{:maps, :iterator, [1, fn _arg1, _arg2 -> :ok end], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a map"}
+    end
+
+    test "maps iterator/2: fun order with a wrong arity" do
+      stacktrace = [{:maps, :iterator, [1, fn _arg -> :ok end], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a map",
+               2 => "not 'undefined', 'ordered', 'reversed', or a fun that takes two arguments"
+             }
+    end
+
+    test "maps iterator/2: reversed order gets a fragment" do
+      stacktrace = [{:maps, :iterator, [1, :reversed], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a map",
+               2 => "not 'undefined', 'ordered', 'reversed', or a fun that takes two arguments"
+             }
     end
 
     test "maps keys: not a map" do
@@ -969,6 +1194,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "not a map"}
     end
 
+    test "maps size: not a map" do
+      stacktrace = [{:maps, :size, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a map"}
+    end
+
     test "maps take: not a map" do
       stacktrace = [{:maps, :take, [:a, :b], @error_info}]
 
@@ -997,10 +1228,46 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{3 => "not a map"}
     end
 
+    test "maps update_with/3: bad fun and bad map" do
+      stacktrace = [{:maps, :update_with, [:k, :x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a fun that takes one argument",
+               3 => "not a map"
+             }
+    end
+
+    test "maps update_with/4: bad fun and bad map" do
+      stacktrace = [{:maps, :update_with, [:k, :x, 0, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a fun that takes one argument",
+               4 => "not a map"
+             }
+    end
+
     test "maps values: not a map" do
       stacktrace = [{:maps, :values, [:a], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not a map"}
+    end
+
+    test "maps with: bad list and bad map" do
+      stacktrace = [{:maps, :with, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list",
+               2 => "not a map"
+             }
+    end
+
+    test "maps without: bad list and bad map" do
+      stacktrace = [{:maps, :without, [:x, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list",
+               2 => "not a map"
+             }
     end
 
     test "math ceil: not a number" do
@@ -1158,6 +1425,67 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "re replace/3: bad subject, pattern and replacement" do
+      stacktrace = [{:re, :replace, [:abc, :bad, :x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an iodata term",
+               2 => "neither an iodata term nor a compiled regular expression",
+               3 => "not a valid replacement"
+             }
+    end
+
+    test "re replace/3: arity 2 function replacement" do
+      stacktrace = [{:re, :replace, ["abc", "a", fn _arg1, _arg2 -> :ok end], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               3 => "not a valid replacement"
+             }
+    end
+
+    test "re replace/3: arity 1 function replacement is valid" do
+      stacktrace = [{:re, :replace, ["abc", "a", fn _arg -> :ok end], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "re replace/3: iolist replacement is valid" do
+      stacktrace = [{:re, :replace, ["abc", "a", [98, "c"]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "re replace/4: valid arguments with badopt cause" do
+      stacktrace = [{:re, :replace, ["abc", "a", "b", [:bad]], @badopt_error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{4 => "invalid options"}
+    end
+
+    test "re replace/4: bad subject, pattern and replacement with badopt cause" do
+      stacktrace = [{:re, :replace, [:abc, :bad, :x, [:y]], @badopt_error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an iodata term",
+               2 => "neither an iodata term nor a compiled regular expression",
+               3 => "not a valid replacement",
+               4 => "invalid options"
+             }
+    end
+
+    test "re replace/4: non-atom cause adds no options fragment" do
+      stacktrace = [{:re, :replace, ["abc", "a", "b", [:bad]], @non_atom_cause_error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "re replace/4: bad replacement without a cause" do
+      stacktrace = [{:re, :replace, ["abc", "a", :x, [:global]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               3 => "not a valid replacement"
+             }
+    end
+
     test "re run/2: bad subject and pattern" do
       stacktrace = [{:re, :run, [:abc, :bad], @error_info}]
 
@@ -1262,6 +1590,57 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       stacktrace = [{:re, :run, ["abc", "a", [:caseless]], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "re split/2: bad subject and pattern" do
+      stacktrace = [{:re, :split, [:abc, :bad], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an iodata term",
+               2 => "neither an iodata term nor a compiled regular expression"
+             }
+    end
+
+    test "re split/2: valid arguments produce no fragments" do
+      stacktrace = [{:re, :split, ["abc", "a"], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "re split/3: valid arguments with badopt cause" do
+      stacktrace = [{:re, :split, ["abc", "a", [:bad]], @badopt_error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{3 => "invalid options"}
+    end
+
+    test "re split/3: bad subject and pattern with badopt cause" do
+      stacktrace = [{:re, :split, [:abc, :bad, [:x]], @badopt_error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an iodata term",
+               2 => "neither an iodata term nor a compiled regular expression",
+               3 => "invalid options"
+             }
+    end
+
+    test "re split/3: non-atom cause adds no options fragment" do
+      stacktrace = [{:re, :split, ["abc", "a", [:bad]], @non_atom_cause_error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "re split/3: bad subject without a cause" do
+      stacktrace = [{:re, :split, [:abc, "a", [:trim]], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{1 => "not an iodata term"}
+    end
+
+    test "unicode category: bad character" do
+      stacktrace = [{:unicode, :category, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid character"
+             }
     end
 
     test "unicode characters_to_binary/1: bad chardata" do
@@ -1384,6 +1763,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "unicode is_id_continue: bad character" do
+      stacktrace = [{:unicode, :is_id_continue, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid character"
+             }
+    end
+
+    test "unicode is_id_start: bad character" do
+      stacktrace = [{:unicode, :is_id_start, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid character"
+             }
+    end
+
+    test "unicode is_whitespace: bad character" do
+      stacktrace = [{:unicode, :is_whitespace, [:x], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid character"
+             }
+    end
+
     test "raises FunctionClauseError when the stacktrace is empty" do
       stacktrace = []
 
@@ -1426,6 +1829,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                    build_function_clause_error_msg(":erl_stdlib_errors.format_binary_error/3", [
                      1,
                      ["abc", 0],
+                     :none
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when bin_to_list delegates a frame that carries an arity" do
+      stacktrace = [{:binary, :bin_to_list, 1, @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_binary_error/3", [
+                     :part,
+                     1,
                      :none
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
@@ -1528,6 +1943,50 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                    build_function_clause_error_msg(":erl_stdlib_errors.format_maps_error/2", [
                      :get,
                      2
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when filter delegates a frame that carries an arity" do
+      stacktrace = [{:maps, :filter, 2, @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_maps_error/2", [
+                     :map,
+                     2
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when a maps groups_from_list frame carries an arity" do
+      stacktrace = [{:maps, :groups_from_list, 2, @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_maps_error/2", [
+                     :groups_from_list,
+                     2
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when a maps iterator frame carries an arity" do
+      stacktrace = [{:maps, :iterator, 2, @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_maps_error/2", [
+                     :iterator,
+                     2
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when a maps update_with frame carries an arity" do
+      stacktrace = [{:maps, :update_with, 3, @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_maps_error/2", [
+                     :update_with,
+                     3
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end

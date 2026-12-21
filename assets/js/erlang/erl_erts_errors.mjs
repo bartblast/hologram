@@ -225,6 +225,27 @@ const Erlang_Erl_Erts_Errors = {
       return operation >= 0n && operation < 2n ** 32n ? "" : "range";
     };
 
+    // Mirrors the name check of OTP's register clause.
+    const mustBeRegistrableName = (term) =>
+      Type.isAtom(term) && Type.atomToString(term) === "undefined"
+        ? "'undefined' is not a valid name"
+        : mustBeAtom(term);
+
+    // Mirrors the process check of OTP's register clause, which compares only the node names.
+    const mustBeRegistrableProcess = (term) => {
+      const isPid = Type.isPid(term);
+
+      if (!isPid && !Type.isPort(term)) {
+        return "not a pid or port";
+      }
+
+      if (term.node === ERTS.nodeTable.CLIENT_NODE) {
+        return "";
+      }
+
+      return isPid ? "not_local_pid" : "not_local_port";
+    };
+
     const mustBeTuple = (term) => (Type.isTuple(term) ? "" : "not_tuple");
 
     // Mirrors OTP's must_be_time_unit/1, which probes the term with a
@@ -581,6 +602,10 @@ const Erlang_Erl_Erts_Errors = {
         return ["", mustBeNonNegInt(args[1])];
       }
 
+      // OTP points at argument 1 even when a bound is the bad argument.
+      case "is_integer":
+        return args?.length === 3 ? ["not_integer"] : [];
+
       case "is_map_key":
         return ["", "not_map"];
 
@@ -931,6 +956,29 @@ const Erlang_Erl_Erts_Errors = {
       case "ref_to_list":
         return ["not_ref"];
 
+      case "register": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        if (isCause("registered_name")) {
+          return ["", "this process or port already has a name"];
+        }
+
+        if (isCause("notalive")) {
+          return ["", "dead_process"];
+        }
+
+        const errors = [
+          mustBeRegistrableName(args[0]),
+          mustBeRegistrableProcess(args[1]),
+        ];
+
+        return errors.every((error) => error === "")
+          ? ["name is in use"]
+          : errors;
+      }
+
       case "send":
         return args?.length === 2 ? ["bad_destination"] : [];
 
@@ -1053,6 +1101,12 @@ const Erlang_Erl_Erts_Errors = {
       case "unlink":
         return args?.length === 1 ? ["not_pid"] : [];
 
+      case "unregister":
+        return args?.length === 1 ? ["not_pid"] : [];
+
+      case "whereis":
+        return args?.length === 1 ? ["not_atom"] : [];
+
       case "length":
         return ["not_list"];
 
@@ -1062,6 +1116,25 @@ const Erlang_Erl_Erts_Errors = {
         }
 
         return Type.isMap(args[1]) ? ["not present in map"] : ["", "not_map"];
+      }
+
+      case "match_spec_test": {
+        if (args?.length !== 3) {
+          return [];
+        }
+
+        const type = Type.isAtom(args[2]) ? Type.atomToString(args[2]) : null;
+
+        if (type === "trace") {
+          return ["not_list"];
+        }
+
+        // OTP notes that this one can't happen.
+        if (type === "table") {
+          return ["not_tuple"];
+        }
+
+        return ["", "", "invalid type for match spec"];
       }
 
       case "md5":

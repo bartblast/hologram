@@ -38,6 +38,9 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_binary"> Run binary </button>
       <button $click="run_erlang"> Run erlang </button>
       <button $click="run_errors_without_args"> Run errors without args </button>
+      <button $click="run_error_details"> Run error details </button>
+      <button $click="run_parser_errors"> Run parser errors </button>
+      <button $click="run_integer_limit"> Run integer limit </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -137,6 +140,18 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     put_state(component, :result, errors_without_args_result())
   end
 
+  def action(:run_error_details, _params, component) do
+    put_state(component, :result, error_details_result())
+  end
+
+  def action(:run_parser_errors, _params, component) do
+    put_state(component, :result, parser_errors_result())
+  end
+
+  def action(:run_integer_limit, _params, component) do
+    put_state(component, :result, integer_limit_result())
+  end
+
   # replace/3 is compiled from bytecode and calls the hand-written replace/4. The last subject
   # has enough matches to overflow the JavaScript stack in a compiled replace/4.
   def binary_result do
@@ -175,6 +190,22 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       argument_error_message(fn ->
         :erlang.localtime_to_universaltime({{2024, bad_month, 1}, {0, 0, 0}})
       end)
+    }
+  end
+
+  # The messages depend on the function that raised the error. The bad argument is looked up, so that
+  # the type checker and Dialyzer accept the calls.
+  def error_details_result do
+    bad_arg = Enum.at([:a], 0)
+
+    {
+      argument_error_message(fn -> :maps.intersect_with(bad_arg, %{}, %{}) end),
+      argument_error_message(fn -> :maps.filter(bad_arg, %{}) end),
+      argument_error_message(fn -> :binary.replace(bad_arg, "x", "y") end),
+      argument_error_message(fn -> :re.replace(bad_arg, "x", "y") end),
+      argument_error_message(fn -> :re.split(bad_arg, "x") end),
+      normalized_error_message(fn -> :base64.decode("abc") end),
+      normalized_error_message(&raise_function_clause/0)
     }
   end
 
@@ -237,6 +268,18 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     Enum.map([:"\u0431\u00B7", :"\u0628\u088F", :aμ, :"fox狐", :fox_狐], &inspect/1)
   end
 
+  # A shift by 2^64 bits gives an integer past the BEAM's size limit. The shift is parsed, so that
+  # Dialyzer doesn't see a call that always raises. The guard is in an Erlang module, so it runs as
+  # compiled code.
+  def integer_limit_result do
+    shift = :erlang.binary_to_integer("18446744073709551616")
+
+    {
+      rescued_error(fn -> :erlang.bsl(1, shift) end),
+      :compiled_fixture.shift_guard_clause(shift)
+    }
+  end
+
   # :lists functions compiled from bytecode, then functions given a list that would overflow
   # the JavaScript stack in compiled code that takes a stack frame per element.
   def lists_result do
@@ -279,6 +322,30 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       :lists.sort(pairs),
       iterator_entries(ordered_iterator)
     }
+  end
+
+  # Each source fails in Elixir's parser. The page doesn't name the exceptions, so only the parser
+  # ships them. A message marks the error's column with a caret, so its spaces are made visible,
+  # since the browser would show a run of them as one. The errors are in a tuple, since the browser
+  # prints a list of pairs with alias keys as a keyword list.
+  def parser_errors_result do
+    sources = [
+      {"5 + 5h", []},
+      {"foo(", []},
+      {"(1]", []},
+      {~s("a" 1), []},
+      {"~s(a) ~s(b)", []},
+      {"5h", [file: "/foo/bar.ex"]}
+    ]
+
+    eval_errors =
+      Enum.map(sources, fn {source, opts} ->
+        parser_error(fn -> Code.eval_string(source, [], opts) end)
+      end)
+
+    quoted_error = parser_error(fn -> Code.string_to_quoted!("5 + 5h") end)
+
+    List.to_tuple([quoted_error | eval_errors])
   end
 
   # :sets functions on both set formats. Version 1 sets are tuples of buckets, version 2 sets are maps.
@@ -418,10 +485,45 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     end
   end
 
+  # A rescue drops the details that :base64 gives for its errors, also on the server, so the error is
+  # caught and normalized with its stacktrace.
+  defp normalized_error_message(fun) do
+    fun.()
+  catch
+    :error, reason ->
+      :error
+      |> Exception.normalize(reason, __STACKTRACE__)
+      |> Exception.message()
+      |> String.split("\n  * ")
+  end
+
+  defp raise_function_clause do
+    :erlang.error(:function_clause)
+  end
+
+  defp parser_error(fun) do
+    fun.()
+  rescue
+    error ->
+      message =
+        error
+        |> Exception.message()
+        |> String.replace(" ", "_")
+
+      {error.__struct__, message}
+  end
+
   defp rescued_erlang_error(fun) do
     fun.()
   rescue
     error in ErlangError -> error
+  end
+
+  # The browser prints structs as maps, so the error is given as its module and message.
+  defp rescued_error(fun) do
+    fun.()
+  rescue
+    error -> {error.__struct__, Exception.message(error)}
   end
 
   defp set_result(version) do

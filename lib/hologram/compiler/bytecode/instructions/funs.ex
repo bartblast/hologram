@@ -160,8 +160,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
     |> Enum.map_join(&", #{&1}")
   end
 
-  # A function left out of the output (implemented in C or skipped) has no JS name, so its proxy
-  # entry is read at call time.
+  # A function left out of the output (implemented in C, skipped or in another bundle) has no JS
+  # name, so its proxy entry is read at call time.
   defp lambda(context, {module, name, arity} = mfa) do
     if Map.has_key?(context.functions, {name, arity}) do
       {Context.local_function(context, mfa), Context.put_call(context, {:local, {name, arity}})}

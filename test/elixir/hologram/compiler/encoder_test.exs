@@ -1075,6 +1075,187 @@ defmodule Hologram.Compiler.EncoderTest do
     end
   end
 
+  describe "bitstring segment, variable in a pattern" do
+    defp clause_ir(segments, body_exprs) do
+      %IR.FunctionClause{
+        params: [%IR.BitstringType{segments: segments}],
+        guards: [],
+        body: %IR.Block{expressions: body_exprs}
+      }
+    end
+
+    defp segment_ir(value, modifiers \\ [type: :integer]) do
+      %IR.BitstringSegment{value: value, modifiers: modifiers}
+    end
+
+    @x %IR.Variable{name: :x, version: 0}
+    @x_js ~s/Type.bitstringSegment(Type.variablePattern("x_0"), {type: "integer"})/
+    @placeholder_js ~s/Type.bitstringSegment(Type.matchPlaceholder(), {type: "integer"})/
+
+    test "never read" do
+      # (<<x>>) do :ok end
+      js =
+        [segment_ir(@x)]
+        |> clause_ir([%IR.AtomType{value: :ok}])
+        |> encode_ir()
+
+      assert js =~ "Type.bitstringPattern([#{@placeholder_js}])"
+    end
+
+    test "never read, in a nested anonymous function" do
+      # () do fn <<x>> -> :ok end end
+      fun = %IR.AnonymousFunctionType{
+        arity: 1,
+        clauses: [clause_ir([segment_ir(@x)], [%IR.AtomType{value: :ok}])]
+      }
+
+      clause = %IR.FunctionClause{
+        params: [],
+        guards: [],
+        body: %IR.Block{expressions: [fun]}
+      }
+
+      assert encode_ir(clause) =~ "Type.bitstringPattern([#{@placeholder_js}])"
+    end
+
+    test "never read, while another version of it is" do
+      # (<<x>>) do x = 1; x end, where the second x has a version of its own
+      other_x = %IR.Variable{name: :x, version: 1}
+      match = %IR.MatchOperator{left: other_x, right: %IR.IntegerType{value: 1}}
+      js = encode_ir(clause_ir([segment_ir(@x)], [match, other_x]))
+
+      assert js =~ "Type.bitstringPattern([#{@placeholder_js}])"
+    end
+
+    test "never read, in the function's waiting copy too" do
+      clauses = [clause_ir([segment_ir(@x)], [%IR.AtomType{value: :ok}])]
+
+      context = %Context{
+        module: Aaa.Bbb,
+        async_copy_mfas: MapSet.new([{Aaa.Bbb, :fun_1, 1}])
+      }
+
+      js = encode_elixir_function("Aaa.Bbb", :fun_1, 1, :public, clauses, context)
+
+      assert length(String.split(js, "Type.bitstringPattern([#{@placeholder_js}])")) == 3
+    end
+
+    test "read in the body" do
+      # (<<x>>) do x end
+      js = encode_ir(clause_ir([segment_ir(@x)], [@x]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}])"
+    end
+
+    test "read only in the body, clause heads encoded alone" do
+      # (<<x>>) do x end
+      clause = %{
+        clause_ir([segment_ir(@x)], [@x])
+        | line: 1,
+          blame: %{params: ["<<x>>"], guards: []}
+      }
+
+      js =
+        encode_elixir_function_clause_heads("Aaa.Bbb", :my_fun, 1, :public, [clause], %Context{
+          module: Aaa.Bbb
+        })
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}])"
+    end
+
+    test "read only in a nested anonymous function" do
+      # (<<x>>) do fn -> x end end
+      fun = %IR.AnonymousFunctionType{
+        arity: 0,
+        clauses: [
+          %IR.FunctionClause{params: [], guards: [], body: %IR.Block{expressions: [@x]}}
+        ]
+      }
+
+      js = encode_ir(clause_ir([segment_ir(@x)], [fun]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}])"
+    end
+
+    test "read as the size of a later segment" do
+      # (<<x, _::binary-size(x)>>) do :ok end
+      rest = segment_ir(%IR.MatchPlaceholder{}, type: :binary, size: @x)
+      js = encode_ir(clause_ir([segment_ir(@x), rest], [%IR.AtomType{value: :ok}]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}, "
+    end
+
+    test "bound twice" do
+      # (<<x, x>>) do :ok end
+      js = encode_ir(clause_ir([segment_ir(@x), segment_ir(@x)], [%IR.AtomType{value: :ok}]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}, #{@x_js}])"
+    end
+
+    test "without a version" do
+      # (<<x>>) do :ok end
+      js =
+        [segment_ir(%IR.Variable{name: :x})]
+        |> clause_ir([%IR.AtomType{value: :ok}])
+        |> encode_ir()
+
+      assert js =~
+               ~s/Type.bitstringPattern([Type.bitstringSegment(Type.variablePattern("x"), {type: "integer"})])/
+    end
+
+    test "never read, in a segment that isn't an integer one" do
+      # (<<x::binary>>) do :ok end
+      js = encode_ir(clause_ir([segment_ir(@x, type: :binary)], [%IR.AtomType{value: :ok}]))
+
+      assert js =~
+               ~s/Type.bitstringPattern([Type.bitstringSegment(Type.variablePattern("x_0"), {type: "binary"})])/
+    end
+
+    test "in a compiled module" do
+      source = """
+      defmodule Hologram.Compiler.EncoderTest.UnusedVariables do
+        @compile :debug_info
+
+        def case_unused(b), do: (case b do <<x, r::binary>> -> r end)
+        def case_read(b), do: (case b do <<x, r::binary>> -> {x, r} end)
+        def rebound(<<x, r::binary>>), do: (x = r; x)
+        def read_in_fn(<<x, _r::binary>>), do: fn -> x end
+      end
+      """
+
+      {[{module, binary}], _diagnostics} =
+        Code.with_diagnostics(fn -> Code.compile_string(source) end)
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      functions =
+        module
+        |> IR.for_module(binary)
+        |> IR.aggregate_module_funs()
+
+      placeholder? =
+        Map.new(functions, fn {{function, arity}, {visibility, clauses}} ->
+          context = %Context{module: module}
+          js = encode_elixir_function("Aaa", function, arity, visibility, clauses, context)
+
+          {function, js =~ @placeholder_js}
+        end)
+
+      assert %{case_unused: true, case_read: false, rebound: true, read_in_fn: false} =
+               placeholder?
+    end
+
+    test "outside a function clause" do
+      # <<x>>
+      ir = %IR.BitstringType{segments: [segment_ir(@x)]}
+
+      assert encode_ir(ir, %Context{pattern?: true}) == "Type.bitstringPattern([#{@x_js}])"
+    end
+  end
+
   describe "block" do
     test "empty" do
       # do
@@ -2937,7 +3118,14 @@ defmodule Hologram.Compiler.EncoderTest do
         normalize_newlines("""
         Interpreter.defineErlangFunction("erlang", "+", 2, (left, right) => {
             if (Type.isInteger(left) && Type.isInteger(right)) {
-              return Type.integerAdd(left, right);
+              const result = Type.integerAdd(left, right);
+
+              // The result is past the BEAM's integer size limit
+              if (result === null) {
+                Interpreter.raiseBifError("system_limit", "erlang", "+", [left, right]);
+              }
+
+              return result;
             }
 
             if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -5045,6 +5233,141 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_ir(ir, %Context{async_copy_mfas: MapSet.new([{Aaa.Bbb, :my_fun, 1}])}) ==
                ~s'(globalThis.Elixir_Aaa_Bbb ?? Interpreter.missingModule("Elixir.Aaa.Bbb"))["my_fun/1"](Type.integer(1n))'
+    end
+  end
+
+  describe "remote function call to :erlang.error/1,2,3" do
+    setup do
+      [context: %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}]
+    end
+
+    test "passes the function that raises", %{context: context} do
+      assert encode_code(":erlang.error(x)", context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+
+      assert encode_code(":erlang.error(x, y)", context) =~
+               ~s'Erlang["error/2"](context.vars.x, context.vars.y, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+
+      assert encode_code(":erlang.error(x, y, z)", context) =~
+               ~s'Erlang["error/3"](context.vars.x, context.vars.y, context.vars.z, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "escapes the function name", %{context: context} do
+      assert encode_code(":erlang.error(x)", %{context | function: :"a\"b"}) =~
+               ~S'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "a\"b", 2])'
+    end
+
+    test "passes it for the literal reasons whose message names it", %{context: context} do
+      for reason <- ["function_clause", "undef"] do
+        assert encode_code(":erlang.error(:#{reason})", context) =~
+                 ~s'Erlang["error/1"](Type.atom("#{reason}"), ["Elixir.Aaa.Bbb", "my_fun", 2])'
+
+        assert encode_code(":erlang.error(:#{reason}, x)", context) =~
+                 ~s'Erlang["error/2"](Type.atom("#{reason}"), context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+      end
+    end
+
+    test "doesn't pass it to error/1 and error/2 for other literal reasons", %{context: context} do
+      assert encode_code(":erlang.error(:badarg)", context) =~
+               ~s'Erlang["error/1"](Type.atom("badarg"))'
+
+      assert encode_code(":erlang.error(:badarg, x)", context) =~
+               ~s'Erlang["error/2"](Type.atom("badarg"), context.vars.x)'
+
+      reasons = ["{:badkey, x}", "{:a, x, y}", "[x]", "%{a: x}", "1", "1.5", ~s'"a"', "<<x>>"]
+
+      for reason <- reasons do
+        refute encode_code(":erlang.error(#{reason})", context) =~ "my_fun"
+      end
+    end
+
+    test "passes it to error/3 for any literal reason", %{context: context} do
+      assert encode_code(":erlang.error(:badarg, x, y)", context) =~
+               ~s'Erlang["error/3"](Type.atom("badarg"), context.vars.x, context.vars.y, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "doesn't pass it for an expanded raise", %{context: context} do
+      # raise "my message", raise ArgumentError, message: x and raise x
+      reasons = [
+        ~s'RuntimeError.exception("my message")',
+        "ArgumentError.exception(message: x)",
+        "Kernel.Utils.raise(x)"
+      ]
+
+      for reason <- reasons do
+        refute encode_code(":erlang.error(#{reason})", context) =~ "my_fun"
+        refute encode_code(":erlang.error(#{reason}, :none, x)", context) =~ "my_fun"
+      end
+    end
+
+    test "passes it for an exception struct raised with args", %{context: context} do
+      raiser_js = ~s'["Elixir.Aaa.Bbb", "my_fun", 2]'
+
+      assert encode_code(":erlang.error(ArgumentError.exception(x), [y])", context) =~ raiser_js
+
+      assert encode_code(":erlang.error(ArgumentError.exception(x), [y], z)", context) =~
+               raiser_js
+
+      assert encode_code(":erlang.error(%ArgumentError{}, [y])", context) =~ raiser_js
+      assert encode_code(":erlang.error(%{__struct__: ArgumentError}, [y])", context) =~ raiser_js
+
+      refute encode_code(":erlang.error(%{__struct__: ArgumentError})", context) =~ raiser_js
+    end
+
+    test "passes the anonymous function that raises", %{context: context} do
+      assert encode_code("fn x -> :erlang.error(x) end", context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+    end
+
+    test "passes the innermost anonymous function that raises", %{context: context} do
+      js =
+        encode_code(
+          "fn x -> fn a, b, c -> :erlang.error(a, b, c) end; :erlang.error(x) end",
+          context
+        )
+
+      assert js =~
+               ~s'Erlang["error/3"](context.vars.a, context.vars.b, context.vars.c, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 3])'
+
+      assert js =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+    end
+
+    test "passes the enclosing function inside a comprehension", %{context: context} do
+      assert encode_code("for x <- y, do: :erlang.error(x)", context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "doesn't pass it in a capture", %{context: context} do
+      for arity <- 1..3 do
+        js = encode_code("&:erlang.error/#{arity}", context)
+
+        assert js =~ ~s'Erlang["error/#{arity}"]('
+        refute js =~ "my_fun"
+      end
+    end
+
+    test "doesn't pass it outside a function definition" do
+      assert encode_code(":erlang.error(x)") =~ ~s'Erlang["error/1"](context.vars.x)'
+    end
+
+    test "passes it in waiting code", %{context: context} do
+      waiting_context = %{context | async?: true, copy?: true}
+
+      assert encode_code(":erlang.error(x)", waiting_context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "passes it in both bodies of an anonymous function in waiting code", %{context: context} do
+      waiting_context = %{context | async?: true, copy?: true}
+      js = encode_code("fn x -> :erlang.error(x) end", waiting_context)
+
+      raiser_js = ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1]'
+      assert length(String.split(js, raiser_js)) == 3
+    end
+
+    test "doesn't pass it to other functions", %{context: context} do
+      assert encode_code(":erlang.exit(x)", context) =~ ~s'Erlang["exit/1"](context.vars.x)'
     end
   end
 

@@ -10,6 +10,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.UnsupportedError
 
+  # The BEAM's integers hold magnitudes below 2^4194240.
+  @max_integer_bits 4_194_240
+
   @doc """
   Returns the instruction keys this family encodes.
   """
@@ -62,9 +65,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
       |> Enum.map_reduce(context, &segment(&2, &1))
 
     {dst, dst_context} = Context.operand(segments_context, dst)
-    build = "#{dst} = Bitstring.build([#{Enum.join(segments, ", ")}]);"
 
-    construction(dst_context, fail, build)
+    construction(dst_context, fail, dst, "[#{Enum.join(segments, ", ")}]")
   end
 
   # Matching never raises, so no matching instruction writes the location. erlc never emits a
@@ -286,6 +288,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
     {"if (#{match_context}.bitCount - #{match_context}.offset !== #{bits}) #{jump}", context}
   end
 
+  # Only a read of more bits than the BEAM's integers hold can give a value that is too big, and
+  # then the match fails, like a variable-size get. The BEAM itself crashes on such a value here.
+  defp command(
+         context,
+         {:integer, _live, {:literal, flags} = literal, size, unit, dst},
+         match_context,
+         jump,
+         _instruction
+       )
+       when is_integer(size) and is_integer(unit) and size * unit > @max_integer_bits do
+    {dst, new_context} = Context.operand(context, dst)
+
+    {"{const v = Bitstring.matchIntegerChecked(#{match_context}, #{size * unit}, " <>
+       "#{:signed in flags}, #{little?(literal)}); if (v === null) #{jump} #{dst} = v;}",
+     new_context}
+  end
+
   defp command(
          context,
          {:integer, _live, {:literal, flags} = literal, size, unit, dst},
@@ -359,16 +378,19 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   defp utf_match_js(op, match_context, flags) when op in [:bs_get_utf32, :bs_skip_utf32],
     do: "Bitstring.matchUtf32(#{match_context}, #{little?(flags)})"
 
-  defp construction(context, {:f, 0}, build), do: {[Context.location_js(context), build], context}
+  defp construction(context, {:f, 0}, dst, segments),
+    do: {[Context.location_js(context), "#{dst} = Bitstring.build(#{segments});"], context}
 
-  # A boxed error means the guard failed, a too-large segment's system_limit included. Any other
-  # JS error keeps propagating: a bug, or segments that each fit but together need more memory
-  # than the browser allocates. Nothing escapes, so no location is written.
-  defp construction(context, {:f, label}, build) do
+  # Bitstring.buildInGuard/1 gives null where Bitstring.build/1 raises, a too-large segment's
+  # system_limit included, without building the error. Any other JS error keeps propagating: a
+  # bug, or segments that each fit but together need more memory than the browser allocates.
+  # Nothing escapes, so no location is written. Dst is written only on success, since the fail
+  # label can be the func_info label, whose FunctionClauseError reads the argument registers.
+  defp construction(context, {:f, label}, dst, segments) do
     {jump, new_context} = Context.jump(context, label)
 
-    {"try { #{build} } catch (error) { " <>
-       "if (!(error instanceof HologramBoxedError)) throw error; #{jump} }", new_context}
+    {"{const b = Bitstring.buildInGuard(#{segments}); if (b === null) #{jump} #{dst} = b;}",
+     new_context}
   end
 
   # A string segment holds a binary constant, which Bitstring.build/1 takes whole.
