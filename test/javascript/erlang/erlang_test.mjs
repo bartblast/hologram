@@ -22503,8 +22503,8 @@ describe("Erlang", () => {
 
         // The limit is the client's own, since the server's depends on its C stack, so these can't be
         // mirrored by the consistency tests.
-        it("builds terms up to 4,000 levels deep", () => {
-          const maxDepth = 4000;
+        it("builds terms up to 8,000 levels deep", () => {
+          const maxDepth = 8000;
 
           const rows = [
             [
@@ -22524,8 +22524,8 @@ describe("Erlang", () => {
         });
 
         // The limit is the client's own here too.
-        it("returns an error for a term 4,001 levels deep", () => {
-          const tooDeep = 4001;
+        it("returns an error for a term 8,001 levels deep", () => {
+          const tooDeep = 8001;
 
           const rows = [
             [nestTerm(var1, tupleExpr, tooDeep), ["'$1'"]],

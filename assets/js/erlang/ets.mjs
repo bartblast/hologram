@@ -35,11 +35,14 @@ const Erlang_Ets = {
     // How deep a part of a guard or body expression can be. The BEAM's limit is in bytes of the C
     // stack, so it depends on the platform, the OTP version, the shape of the term and the +sss flag.
     // By default, the deepest that pass on macOS are 1,297 {{}} tuples, 1,869 list cells and 1,513
-    // maps on OTP 29, and 1,324, 1,869 and 1,513 on OTP 27. The limit here is about twice the
-    // highest, since refusing a spec that works on the BEAM is worse than building one the BEAM
-    // refuses, which is what happens between the two limits. A long flat list gives an error on both,
-    // but the text can name another element.
-    const MAX_NESTING_DEPTH = 4000;
+    // maps on OTP 29, and 1,324, 1,869 and 1,513 on OTP 27. For Linux the numbers are calculated from
+    // the stack frames of the OTP 29.2 builds, not measured: about 4,890 {{}} tuples, 4,240 list
+    // cells and 1,800 maps on x86-64, and about 4,540 tuples and 4,000 list cells on arm64. The limit
+    // here is well above the highest of them, since refusing a spec that works on the BEAM is worse
+    // than building one the BEAM refuses, which is what happens between the two limits. A BEAM with a
+    // bigger stack (+sss) can still accept more. A long flat list gives an error on both, but the
+    // text can name another element.
+    const MAX_NESTING_DEPTH = 8000;
 
     const errors = [];
 
