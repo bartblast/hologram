@@ -19,6 +19,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
@@ -60,6 +61,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page8, as: ImplPage8
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page9, as: ImplPage9
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol, as: ImplProtocol
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol2, as: ImplProtocol2
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct1, as: ImplStruct1
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct2, as: ImplStruct2
   alias Hologram.Test.Fixtures.Compiler.Module50, as: StructLiterals
@@ -575,9 +577,16 @@ defmodule Hologram.CompilerTest do
     |> List.flatten()
   end
 
-  # The functions of the given Erlang module that the script defines, sorted.
-  defp defined_erlang_functions(js, module) do
-    ~r/Interpreter\.defineErlangFunction\("#{module}", "([^"]+)", (\d+),/
+  # The plain functions of the given Erlang module that the script defines, sorted.
+  defp defined_erlang_functions(js, module),
+    do: functions_defined_with(js, "defineErlangFunction", module)
+
+  # The pausable functions of the given Erlang module that the script defines, sorted.
+  defp defined_pausable_functions(js, module),
+    do: functions_defined_with(js, "definePausableFunction", module)
+
+  defp functions_defined_with(js, define, module) do
+    ~r/Interpreter\.#{define}\("#{module}", "([^"]+)", (\d+),/
     |> Regex.scan(js, capture: :all_but_first)
     |> Enum.map(&Enum.join(&1, "/"))
     |> Enum.sort()
@@ -5323,12 +5332,15 @@ defmodule Hologram.CompilerTest do
   describe "build_page_js/5, Elixir modules rendered from their BEAM files" do
     setup %{ir_plt: ir_plt, module_info_plt: module_info_plt} do
       # Renders a page script of the given functions, with the infos of the given Elixir modules.
+      # The :mfa_sets option replaces the empty sets.
       render = fn mfas, modules, opts ->
+        {mfa_sets, opts} = Keyword.pop(opts, :mfa_sets, @mfa_sets)
+
         build_page_js(
           mfas,
           ir_plt,
           PLT.start(),
-          @mfa_sets,
+          mfa_sets,
           [
             erlang_info_plt: erlang_info_plt(modules),
             js_dir: @js_dir,
@@ -5508,6 +5520,75 @@ defmodule Hologram.CompilerTest do
 
       assert run_js(caller, [run: [5]], tmp_dir, setup_js: setup_js) == [
                {:ok, {integer_impl, 5}}
+             ]
+    end
+
+    # The functions of the given modules that can pause, as a build lists them.
+    defp pausable_mfas(modules) do
+      modules
+      |> erlang_info_plt()
+      |> PausableFunctions.list(MapSet.new())
+    end
+
+    for {protocol, function, arity} = mfa <- [
+          {Enumerable, :slice, 1},
+          {String.Chars, :to_string, 1}
+        ] do
+      test "enters the dispatcher another bundle has from pausable #{Exception.format_mfa(protocol, function, arity)}",
+           %{render: render} do
+        {protocol, function, arity} = mfa = unquote(Macro.escape(mfa))
+        mfa_sets = %{@mfa_sets | pausable_mfas: pausable_mfas([protocol])}
+        js = render.([mfa], [protocol], mfa_sets: mfa_sets)
+
+        assert defined_pausable_functions(js, protocol) == ["#{function}/#{arity}"]
+        assert defined_erlang_functions(js, protocol) == []
+
+        class_name = Encoder.encode_as_class_name(protocol)
+        assert js =~ ~s/return #{class_name}["impl_for!\/1"].entry;/
+      end
+    end
+
+    @tag :tmp_dir
+    test "runs a pausable protocol function with the dispatcher another bundle has", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      atom_impl = ImplProtocol2.Atom
+      modules = [ImplProtocol2, atom_impl]
+      pausable_mfas = pausable_mfas(modules)
+      opts = [mfa_sets: %{@mfa_sets | pausable_mfas: pausable_mfas}]
+
+      run_js = render.([{ImplProtocol2, :run, 1}], modules, opts)
+      assert defined_pausable_functions(run_js, ImplProtocol2) == ["run/1"]
+
+      dispatcher_mfas = [
+        {ImplProtocol2, :impl_for, 1},
+        {ImplProtocol2, :impl_for!, 1},
+        {ImplProtocol2, :struct_impl_for, 1},
+        {atom_impl, :run, 1}
+      ]
+
+      dispatcher_js = render.(dispatcher_mfas, modules, opts)
+      assert "impl_for!/1" in defined_pausable_functions(dispatcher_js, ImplProtocol2)
+      refute "run/1" in defined_pausable_functions(dispatcher_js, ImplProtocol2)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_pausable_protocol_caller).
+        -export([run/1]).
+        run(X) -> {ran, '#{ImplProtocol2}':run(X)}.
+        """)
+
+      caller_mfa = {:compiler_test_pausable_protocol_caller, :run, 1}
+
+      # The dispatcher raises for a value with no implementation, building the error first.
+      assert run_js(caller, [run: [:a], run: [5]], tmp_dir,
+               missing: [{Protocol.UndefinedError, :exception, 1}],
+               pausable: [caller_mfa | MapSet.to_list(pausable_mfas)],
+               setup_js: page_defs_js(run_js) <> page_defs_js(dispatcher_js)
+             ) == [
+               {:ok, {:ran, :a}},
+               {:missing, {Protocol.UndefinedError, :exception, 1}}
              ]
     end
   end

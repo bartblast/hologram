@@ -272,7 +272,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              "if (!(x0 < x1)) return Interpreter.raiseFunctionClause(\"m\", \"g\", [], null, null);\n// any test\n"
   end
 
-  describe "compile/3 with :functions and :skip" do
+  describe "compile/3 with :functions, :skip and :external" do
     @source """
     -module(compile_test).
     -export([a/1, b/1, d/1, e/1]).
@@ -355,6 +355,13 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       assert defined(js) == ["e/1"]
       assert js =~ ~s/(...args) => Erlang_Compile_Test["-e\/1-fun-0-\/3"](...args)/
+    end
+
+    test "leaves out an external function and calls it through the module proxy" do
+      js = compile_source(@source, functions: MapSet.new(a: 1), external: MapSet.new(c: 1))
+
+      assert defined(js) == ["a/1"]
+      assert js =~ ~s/Erlang_Compile_Test["c\/1"](x0)/
     end
 
     test "leaves out given functions that are BIFs or don't exist" do
@@ -553,11 +560,12 @@ defmodule Hologram.Compiler.BytecodeTest do
   describe "compile/3 with :pausable_mfas" do
     @source """
     -module(pausable_test).
-    -export([a/1, b/1, t/1]).
+    -export([a/1, b/1, t/1, d/1]).
     a(X) -> {a_constant, c(X)}.
     b(X) -> X.
     c(X) -> b(X).
     t(F) -> F().
+    d(X) -> {d_constant, b(X)}.
     """
 
     @functions MapSet.new(a: 1, b: 1)
@@ -652,6 +660,71 @@ defmodule Hologram.Compiler.BytecodeTest do
                      compile_source(@source,
                        skip: MapSet.new(b: 1),
                        pausable_mfas: MapSet.new([{:pausable_test, :b, 1}])
+                     )
+                   end
+    end
+
+    test "enters an external function of the set through the module proxy" do
+      js =
+        compile_source(@source,
+          functions: MapSet.new(c: 1, d: 1),
+          external: MapSet.new(b: 1),
+          pausable_mfas:
+            MapSet.new([
+              {:pausable_test, :b, 1},
+              {:pausable_test, :c, 1},
+              {:pausable_test, :d, 1}
+            ])
+        )
+
+      refute js =~ ~s/"pausable_test", "b"/
+
+      # The body call of d/1
+      assert js =~ ~r/S\.push\(p, \d+\); return Erlang_Pausable_Test\["b\/1"\]\.entry;/
+
+      # The tail call of c/1
+      assert js =~ ~s/X[0] = x0; $.dropFrame(); return Erlang_Pausable_Test["b\/1"].entry;/
+    end
+
+    test "raises for an external function in the async set or skipped too" do
+      mfas = MapSet.new([{:pausable_test, :b, 1}])
+      external = MapSet.new(b: 1)
+
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in both the pausable set and the async set",
+                   fn ->
+                     compile_source(@source,
+                       external: external,
+                       async_mfas: mfas,
+                       pausable_mfas: mfas
+                     )
+                   end
+
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in the pausable set, but it's skipped, so it has no " <>
+                     "pausable version",
+                   fn ->
+                     compile_source(@source,
+                       external: external,
+                       skip: external,
+                       pausable_mfas: mfas
+                     )
+                   end
+    end
+
+    test "raises for an external BIF" do
+      {:lists, binary, _file} = :code.get_object_code(:lists)
+
+      assert_raise ArgumentError,
+                   ":lists.member/2 is in the pausable set, but it's a BIF, so it has no " <>
+                     "pausable version",
+                   fn ->
+                     binary
+                     |> BeamFile.read()
+                     |> compile(families(),
+                       functions: MapSet.new(reverse: 1),
+                       external: MapSet.new(member: 2),
+                       pausable_mfas: MapSet.new([{:lists, :member, 2}])
                      )
                    end
     end

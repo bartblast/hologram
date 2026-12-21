@@ -8554,6 +8554,114 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # is_integer/3 is new in OTP 29.
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "is_integer/3" do
+      test "integer in range" do
+        assert :erlang.is_integer(5, 1, 10) == true
+      end
+
+      test "integer equal to the lower bound" do
+        assert :erlang.is_integer(1, 1, 10) == true
+      end
+
+      test "integer equal to the upper bound" do
+        assert :erlang.is_integer(10, 1, 10) == true
+      end
+
+      test "integer below the lower bound" do
+        assert :erlang.is_integer(0, 1, 10) == false
+      end
+
+      test "integer above the upper bound" do
+        assert :erlang.is_integer(11, 1, 10) == false
+      end
+
+      test "float in range" do
+        assert :erlang.is_integer(5.0, 1, 10) == false
+      end
+
+      test "non-number" do
+        assert :erlang.is_integer(:abc, 1, 10) == false
+      end
+
+      test "lower bound above the upper bound" do
+        assert :erlang.is_integer(5, 10, 1) == false
+      end
+
+      test "big integers in range" do
+        term = 2 ** 70
+        upper = 2 ** 71
+
+        assert :erlang.is_integer(term, 1, upper) == true
+      end
+
+      test "big integer above a big upper bound" do
+        upper = 2 ** 71
+        term = upper + 1
+
+        assert :erlang.is_integer(term, 1, upper) == false
+      end
+
+      test "small integer between big bounds" do
+        upper = 2 ** 70
+        lower = -upper
+
+        assert :erlang.is_integer(0, lower, upper) == true
+      end
+
+      test "integers next to each other beyond 2^53" do
+        bound = 2 ** 60
+        term = bound + 1
+
+        assert :erlang.is_integer(term, bound, bound) == false
+      end
+
+      test "raises ArgumentError when the lower bound is not an integer" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [5, :a, 10]}
+      end
+
+      test "raises ArgumentError when the lower bound is a float" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [5, 1.0, 10]}
+      end
+
+      test "raises ArgumentError when the upper bound is not an integer" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [5, 1, :a]}
+      end
+
+      test "raises ArgumentError for a bad bound when the term is not an integer" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [:a, :a, 10]}
+      end
+
+      test "raises ArgumentError for a bad upper bound when the lower bound is above it" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [5, 10, :a]}
+      end
+
+      test "error frame carries args and error_info" do
+        upper = wrap_term(:a)
+
+        top_frame =
+          try do
+            :erlang.is_integer(5, 1, upper)
+          rescue
+            _error -> hd(wrap_term(__STACKTRACE__))
+          end
+
+        assert top_frame == {:erlang, :is_integer, [5, 1, :a], @erts_info}
+      end
+    end
+  end
+
   describe "is_list/1" do
     test "list" do
       assert :erlang.is_list([1, 2]) == true

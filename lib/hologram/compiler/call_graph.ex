@@ -382,6 +382,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:os, :system_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
     {{:os, :system_time, 1}, {:os, :system_time, 0}},
     {{:os, :timestamp, 0}, {:os, :system_time, 0}},
+    {{:rand, :uniform, 0}, {:rand, :uniform_s, 1}},
+    {{:rand, :uniform, 1}, {:rand, :uniform_s, 2}},
     {{:re, :compile, 1}, {:re, :compile, 2}},
     {{:re, :compile, 2}, {:erlang, :iolist_to_binary, 1}},
     {{:re, :compile, 2}, {:erlang, :make_ref, 0}},
