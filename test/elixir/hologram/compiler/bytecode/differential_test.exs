@@ -329,9 +329,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
       other_modules: other_modules,
-      # uniform_s/1 and uniform_s/2 call the algorithm's funs, so they can pause, and a hand port
-      # can't call pausable code yet (#2303)
-      pausable: nil,
       ported: [{:rand, :uniform, 0}, {:rand, :uniform, 1}]
     )
   end
