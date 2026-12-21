@@ -114,5 +114,6 @@ defmodule Hologram.Test.StdlibPageTest do
     {functions_js, runner_js}
   end
 
-  defp case_mfas(suite), do: for({module, name} <- suite.cases, do: {module, name, 1})
+  defp case_mfas(suite),
+    do: for(suite_case <- suite.cases, do: {suite_case.module, suite_case.name, 1})
 end

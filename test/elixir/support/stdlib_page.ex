@@ -94,7 +94,11 @@ defmodule Hologram.Test.StdlibPage do
         supervisor: sup
       )
 
-    case_edges = for {module, name} <- suite.cases, do: {@case_entry, {module, name, 1}}
+    # A case is listed once per group it's in.
+    case_edges =
+      suite.cases
+      |> Enum.map(&{@case_entry, {&1.module, &1.name, 1}})
+      |> Enum.uniq()
 
     call_graph
     |> CallGraph.add_edges(case_edges)

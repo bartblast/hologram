@@ -38,7 +38,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
                throws_skip: {:skipped, ~c"thrown"},
                loops: {:failed, "no answer within 1000 ms"},
                never_settles: {:failed, "no answer within 1000 ms"},
-               passes_after_hangs: :passed
+               passes_after_hangs: :passed,
+               passes: :passed
              ] = statuses
 
       Task.await(browser_seen)
@@ -68,7 +69,14 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       suite = %StdlibSuite{
         beam_dir: tmp_dir,
-        cases: [my_suite: :passes, my_suite: :hangs_once],
+        cases: [
+          %{module: :my_suite, name: :passes, groups: []},
+          %{
+            module: :my_suite,
+            name: :hangs_once,
+            groups: [%{id: 1, name: :outer}, %{id: 2, name: :inner}]
+          }
+        ],
         kind: :otp,
         modules: [:my_suite]
       }
@@ -76,7 +84,15 @@ defmodule Hologram.Test.StdlibRunnerTest do
       {results, output} =
         with_io(fn -> run(suite, "page.html", tmp_dir, case_timeout: 1_000, log_dir: tmp_dir) end)
 
-      assert [%{name: :passes, status: :passed}, %{name: :hangs_once, status: :passed}] = results
+      assert [
+               %{module: :my_suite, name: :passes, groups: [], status: :passed},
+               %{
+                 module: :my_suite,
+                 name: :hangs_once,
+                 groups: [:outer, :inner],
+                 status: :passed
+               }
+             ] = results
 
       message =
         ":my_suite :hangs_once answered only in a second browser: no answer within 1000 ms\n"
@@ -98,7 +114,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       suite = %StdlibSuite{
         beam_dir: tmp_dir,
-        cases: [my_suite: :my_case],
+        cases: [%{module: :my_suite, name: :my_case, groups: []}],
         kind: :otp,
         modules: [:my_suite]
       }

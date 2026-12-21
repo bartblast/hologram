@@ -4,7 +4,9 @@
 
 all() ->
     [passes, fails_match, misses_function, returns_failure, returns_skip, throws_skip, loops,
-     never_settles, passes_after_hangs, not_run].
+     never_settles, passes_after_hangs, not_run, {group, again}].
+
+groups() -> [{again, [], [passes, not_run]}].
 
 passes(_Config) -> any_value.
 

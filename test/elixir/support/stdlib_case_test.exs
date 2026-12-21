@@ -3,7 +3,19 @@ defmodule Hologram.Test.StdlibCaseTest do
 
   import Hologram.Test.StdlibCase, only: [problems: 3]
 
-  @cases [my_module: :a, my_module: :b, my_module: :c]
+  @cases [
+    %{module: :my_module, name: :a, groups: []},
+    %{module: :my_module, name: :b, groups: []},
+    %{module: :my_module, name: :c, groups: []}
+  ]
+
+  # :a is in three places and :b in one.
+  @grouped_cases [
+    %{module: :my_module, name: :a, groups: []},
+    %{module: :my_module, name: :a, groups: [%{id: 1, name: :outer}]},
+    %{module: :my_module, name: :a, groups: [%{id: 1, name: :outer}, %{id: 2, name: :inner}]},
+    %{module: :my_module, name: :b, groups: [%{id: 1, name: :outer}]}
+  ]
 
   describe "problems/3" do
     test "finds none when only the listed cases fail" do
@@ -33,6 +45,47 @@ defmodule Hologram.Test.StdlibCaseTest do
              ]
     end
 
+    test "accepts a case listed as failing that failed in only one of its groups" do
+      results = [
+        result(:a, :passed),
+        result(:a, {:failed, "my message"}, [:outer]),
+        result(:a, :passed, [:outer, :inner])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [{"", [:a]}], not_run: []) == []
+    end
+
+    test "finds a case listed as failing that failed in none of its groups, once" do
+      results = [
+        result(:a, :passed),
+        result(:a, {:skipped, :my_reason}, [:outer]),
+        result(:a, :passed, [:outer, :inner])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [{"", [:a]}], not_run: []) ==
+               [":a is listed as failing, but it didn't fail"]
+    end
+
+    test "accepts a case listed as failing that has no result" do
+      assert problems(@cases, [result(:b, :passed)], failing: [{"", [:a]}], not_run: []) == []
+    end
+
+    test "names the groups of a failed case only when the case is in several places" do
+      results = [
+        result(:a, {:failed, "message 1"}),
+        result(:a, {:failed, "message 2"}, [:outer]),
+        result(:a, {:failed, "message 3"}, [:outer, :inner]),
+        result(:b, {:failed, "message 4"}, [:outer])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [], not_run: []) == [
+               ":a failed: message 1",
+               ":a in :outer failed: message 2",
+               ":a in :outer > :inner failed: message 3",
+               ":b failed: message 4"
+             ]
+    end
+
     test "finds a suite without cases" do
       assert problems([], [], failing: [], not_run: []) == ["the suite has no cases"]
     end
@@ -59,5 +112,6 @@ defmodule Hologram.Test.StdlibCaseTest do
     end
   end
 
-  defp result(name, status), do: %{module: :my_module, name: name, status: status, time_ms: 1}
+  defp result(name, status, groups \\ []),
+    do: %{module: :my_module, name: name, groups: groups, status: status, time_ms: 1}
 end

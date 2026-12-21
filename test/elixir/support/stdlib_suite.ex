@@ -11,13 +11,19 @@ defmodule Hologram.Test.StdlibSuite do
   @enforce_keys [:kind, :modules, :beam_dir, :cases]
   defstruct [:kind, :modules, :beam_dir, :cases]
 
+  # A place where a group is used. A group that is used twice has two ids.
+  @type group :: %{id: pos_integer, name: atom}
+
+  # The groups are the ones the case sits in, outermost first. An ExUnit case has none.
+  @type suite_case :: %{module: module, name: atom, groups: [group]}
+
   # The modules include the ones without cases, like the helpers of an ExUnit test file. The cases
   # are in source order, or in the order of all/0 for a Common Test suite.
   @type t :: %__MODULE__{
           kind: :elixir | :otp,
           modules: [module],
           beam_dir: Path.t(),
-          cases: [{module, atom}]
+          cases: [suite_case]
         }
 
   @doc """
@@ -49,13 +55,15 @@ defmodule Hologram.Test.StdlibSuite do
       for module <- modules,
           exports?(module, :__ex_unit__),
           test <- module.__ex_unit__().tests,
-          do: {module, test.name}
+          do: %{module: module, name: test.name, groups: []}
 
     %__MODULE__{kind: :elixir, modules: modules, beam_dir: beam_dir, cases: cases}
   end
 
   @doc """
-  Compiles the Common Test suite. A case that is in several groups is listed once.
+  Compiles the Common Test suite. A case that is in several groups, or several times in one, is
+  listed once per place, since Common Test runs it in each. The properties of the groups, like
+  `repeat` or `shuffle`, are ignored.
   """
   @spec compile_otp!(Path.t(), Path.t()) :: t
   def compile_otp!(path, beam_dir) do
@@ -93,11 +101,7 @@ defmodule Hologram.Test.StdlibSuite do
 
     groups = if exports?(module, :groups), do: module.groups(), else: []
 
-    cases =
-      module.all()
-      |> case_names(groups)
-      |> Enum.uniq()
-      |> Enum.map(&{module, &1})
+    {cases, _next_id} = list_cases(module.all(), %{groups: groups, module: module, path: []}, 1)
 
     %__MODULE__{kind: :otp, modules: [module], beam_dir: beam_dir, cases: cases}
   end
@@ -117,27 +121,6 @@ defmodule Hologram.Test.StdlibSuite do
 
     :ok
   end
-
-  defp case_names(members, groups) do
-    Enum.flat_map(members, fn
-      name when is_atom(name) -> [name]
-      {:testcase, name, _props} -> [name]
-      {:group, name} -> group_case_names(name, groups)
-      {:group, name, _props} -> group_case_names(name, groups)
-      {:group, name, _props, _subgroup_props} -> group_case_names(name, groups)
-      group -> case_names(group_members(group), groups)
-    end)
-  end
-
-  defp group_case_names(name, groups) do
-    groups
-    |> List.keyfind!(name, 0)
-    |> group_members()
-    |> case_names(groups)
-  end
-
-  defp group_members({_name, members}), do: members
-  defp group_members({_name, _props, members}), do: members
 
   # The elixir script of the running Elixir, which may not be the one in PATH.
   defp elixir_path do
@@ -161,4 +144,38 @@ defmodule Hologram.Test.StdlibSuite do
   defp format_location({line, column}), do: "#{line}:#{column}:"
   defp format_location(:none), do: ""
   defp format_location(line), do: "#{line}:"
+
+  defp group_members({_name, members}), do: members
+  defp group_members({_name, _props, members}), do: members
+
+  # Returns the cases together with the next free group id. The path in the context is innermost
+  # first.
+  defp list_cases(members, context, next_id) do
+    Enum.flat_map_reduce(members, next_id, fn
+      name, next_id when is_atom(name) ->
+        {[suite_case(name, context)], next_id}
+
+      {:testcase, name, _props}, next_id ->
+        {[suite_case(name, context)], next_id}
+
+      member, next_id ->
+        group = resolve_group(member, context.groups)
+        path = [%{id: next_id, name: elem(group, 0)} | context.path]
+
+        group
+        |> group_members()
+        |> list_cases(%{context | path: path}, next_id + 1)
+    end)
+  end
+
+  defp resolve_group({:group, name}, groups), do: List.keyfind!(groups, name, 0)
+  defp resolve_group({:group, name, _props}, groups), do: List.keyfind!(groups, name, 0)
+
+  defp resolve_group({:group, name, _props, _subgroup_props}, groups),
+    do: List.keyfind!(groups, name, 0)
+
+  defp resolve_group(group, _groups), do: group
+
+  defp suite_case(name, context),
+    do: %{module: context.module, name: name, groups: Enum.reverse(context.path)}
 end

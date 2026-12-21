@@ -35,9 +35,11 @@ defmodule Hologram.Test.StdlibRunner do
   # The name of the test's exit callback that kills the current browser. A test has one per name.
   @kill_callback {__MODULE__, :kill_browser}
 
+  # The groups are the names of the ones the case sits in, outermost first.
   @type result :: %{
           module: module,
           name: atom,
+          groups: [atom],
           status: :passed | {:failed, String.t()} | {:skipped, term},
           time_ms: non_neg_integer
         }
@@ -55,13 +57,14 @@ defmodule Hologram.Test.StdlibRunner do
     * `:case_timeout` - how long a case may run, in ms, defaults to #{@default_case_timeout}. Has to
       stay well below the 60 s after which Wallaby sends a request again
     * `:log_dir` - the dir of `hangs.txt`, defaults to the one of this run's ChromeDriver logs
-    * `:not_run` - the names of the cases to leave out, which get no result
+    * `:not_run` - the names of the cases to leave out, which get no result in any of
+      their groups
   """
   @spec run(StdlibSuite.t(), String.t(), Path.t(), keyword) :: [result]
   def run(suite, page, static_dir, opts \\ []) do
     case_timeout = Keyword.get(opts, :case_timeout, @default_case_timeout)
     not_run = Keyword.get(opts, :not_run, [])
-    cases = Enum.reject(suite.cases, fn {_module, name} -> name in not_run end)
+    cases = Enum.reject(suite.cases, &(&1.name in not_run))
 
     ensure_wallaby_started()
 
@@ -98,6 +101,12 @@ defmodule Hologram.Test.StdlibRunner do
     end
   end
 
+  @doc """
+  Returns the names of the groups the case sits in, outermost first, as in its result.
+  """
+  @spec group_names(StdlibSuite.suite_case()) :: [atom]
+  def group_names(suite_case), do: Enum.map(suite_case.groups, & &1.name)
+
   @impl Plug
   def init(static_dir), do: Plug.Static.init(at: "/", from: static_dir)
 
@@ -125,9 +134,9 @@ defmodule Hologram.Test.StdlibRunner do
     end
   end
 
-  defp run_case({module, name} = suite_case, browser, kind, log_dir, first_error \\ nil) do
+  defp run_case(suite_case, browser, kind, log_dir, first_error \\ nil) do
     started_at = System.monotonic_time(:millisecond)
-    answer = execute(browser, module, name)
+    answer = execute(browser, suite_case.module, suite_case.name)
     time_ms = System.monotonic_time(:millisecond) - started_at
 
     case answer do
@@ -135,20 +144,19 @@ defmodule Hologram.Test.StdlibRunner do
         if first_error, do: report_recovery(suite_case, first_error, log_dir)
 
         status = status(kind, BytecodeRunner.decode_js_result(json))
-        {%{module: module, name: name, status: status, time_ms: time_ms}, browser}
+        {result(suite_case, status, time_ms), browser}
 
       {:error, message} when is_nil(first_error) ->
         run_case(suite_case, restart_browser(browser), kind, log_dir, message)
 
       {:error, message} ->
-        result = %{module: module, name: name, status: {:failed, message}, time_ms: time_ms}
-        {result, restart_browser(browser)}
+        {result(suite_case, {:failed, message}, time_ms), restart_browser(browser)}
     end
   end
 
   # Reports like BrowserSession does, whose function for it is private and part of the library. CI
   # uploads the ChromeDriver logs when there's a hangs.txt.
-  defp report_recovery({module, name}, error, log_dir) do
+  defp report_recovery(%{module: module, name: name}, error, log_dir) do
     message = "#{inspect(module)} #{inspect(name)} answered only in a second browser: #{error}"
 
     prefix =
@@ -221,6 +229,16 @@ defmodule Hologram.Test.StdlibRunner do
   defp restart_browser(browser) do
     end_browser(browser)
     start_browser(browser.url, browser.case_timeout)
+  end
+
+  defp result(suite_case, status, time_ms) do
+    %{
+      module: suite_case.module,
+      name: suite_case.name,
+      groups: group_names(suite_case),
+      status: status,
+      time_ms: time_ms
+    }
   end
 
   defp start_browser(url, case_timeout) do
