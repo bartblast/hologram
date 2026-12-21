@@ -10,6 +10,7 @@ import {
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -553,6 +554,53 @@ describe("HologramBoxedError", () => {
 
       const struct = Type.errorStruct("MyType", "my message");
       const error = new HologramBoxedError(struct);
+
+      assert.equal(boxedErrorMessage(error), "(MyType) my message");
+    });
+  });
+
+  describe("exit signal that ends the process", () => {
+    const processExit = new ProcessExit(Type.atom("my_reason"));
+
+    let stub = null;
+
+    afterEach(() => {
+      stub?.restore();
+      stub = null;
+    });
+
+    function assertCarriedOut() {
+      let thrown;
+
+      try {
+        new HologramBoxedError(Type.atom("my_error"));
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.strictEqual(thrown, processExit);
+    }
+
+    it("is carried out when sent while an error derives", () => {
+      stub = sinon.stub(Interpreter, "blameError").throws(processExit);
+
+      assertCarriedOut();
+    });
+
+    it("is carried out when sent while the message is rendered", () => {
+      stub = sinon.stub(Interpreter, "formatBoxedError").throws(processExit);
+
+      assertCarriedOut();
+    });
+
+    it("leaves the next error deriving normally", () => {
+      stub = sinon.stub(Interpreter, "blameError").throws(processExit);
+      assertCarriedOut();
+      stub.restore();
+
+      const error = new HologramBoxedError(
+        Type.errorStruct("MyType", "my message"),
+      );
 
       assert.equal(boxedErrorMessage(error), "(MyType) my message");
     });

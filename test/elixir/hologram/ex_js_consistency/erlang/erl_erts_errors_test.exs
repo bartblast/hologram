@@ -446,6 +446,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang link/1: pid" do
+      stacktrace = [{:erlang, :link, [remote_pid()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the pid does not refer to an existing process"
+             }
+    end
+
+    test "erlang link/1: port" do
+      stacktrace = [{:erlang, :link, [remote_port()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the port identifier does not refer to an existing port"
+             }
+    end
+
+    test "erlang link/1: not a pid or a port" do
+      stacktrace = [{:erlang, :link, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid or a port"}
+    end
+
     test "erlang list_to_atom: not a list" do
       stacktrace = [{:erlang, :list_to_atom, [:a], @error_info}]
 
@@ -643,6 +665,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang exit/2: invalid destination" do
+      stacktrace = [{:erlang, :exit, [:a, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
+    end
+
     test "erlang is_function/2: non-integer arity" do
       stacktrace = [{:erlang, :is_function, [:f, :x], @error_info}]
 
@@ -795,6 +823,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang demonitor: arity instead of args" do
+      stacktrace = [{:erlang, :demonitor, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang demonitor/1: not a reference" do
+      stacktrace = [{:erlang, :demonitor, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a reference"}
+    end
+
+    test "erlang demonitor/2: options not a proper list" do
+      stacktrace = [{:erlang, :demonitor, [make_ref(), [:info | :flush]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
+    test "erlang demonitor/2: bad option" do
+      stacktrace = [{:erlang, :demonitor, [make_ref(), [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang demonitor/2: not a reference and options not a list" do
+      stacktrace = [{:erlang, :demonitor, [:a, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a reference",
+               2 => "not a list"
+             }
+    end
+
+    test "erlang demonitor/2: bad option not blamed next to a bad reference" do
+      stacktrace = [{:erlang, :demonitor, [:a, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a reference"}
+    end
+
     test "erlang float: not a number" do
       stacktrace = [{:erlang, :float, [:a], @error_info}]
 
@@ -935,6 +1004,48 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
 
     test "erlang md5_update: valid args" do
       stacktrace = [{:erlang, :md5_update, [:erlang.md5_init(), "data"], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang monitor: arity instead of args" do
+      stacktrace = [{:erlang, :monitor, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang monitor/2: badtype cause" do
+      stacktrace = [{:erlang, :monitor, [:a, self()], @badtype_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid monitor type"}
+    end
+
+    test "erlang monitor/2: process type and not a pid" do
+      stacktrace = [{:erlang, :monitor, [:process, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a pid"}
+    end
+
+    test "erlang monitor/2: process type and a pid" do
+      stacktrace = [{:erlang, :monitor, [:process, self()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang monitor/2: port type and not a port" do
+      stacktrace = [{:erlang, :monitor, [:port, {:a, :b}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a port"}
+    end
+
+    test "erlang monitor/2: port type and a server node port" do
+      stacktrace = [{:erlang, :monitor, [:port, remote_port()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a local port"}
+    end
+
+    test "erlang monitor/2: port type and a name" do
+      stacktrace = [{:erlang, :monitor, [:port, :a], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
@@ -1570,6 +1681,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
     end
 
+    test "erlang process_flag/2: invalid flag" do
+      stacktrace = [{:erlang, :process_flag, [:a, true], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid process flag"}
+    end
+
+    test "erlang process_flag/2: invalid value" do
+      stacktrace = [{:erlang, :process_flag, [:trap_exit, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid value for this process flag"
+             }
+    end
+
     test "erlang read_timer/1: not a reference" do
       stacktrace = [{:erlang, :read_timer, [:a], @error_info}]
 
@@ -1892,6 +2017,166 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang spawn/2: bad node and not a fun" do
+      stacktrace = [{:erlang, :spawn, [1, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a fun"
+             }
+    end
+
+    test "erlang spawn/4: bad node, module, function and args" do
+      stacktrace = [{:erlang, :spawn, [1, 2, 3, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom",
+               3 => "not an atom",
+               4 => "not a list"
+             }
+    end
+
+    test "erlang spawn_link/1: not a fun" do
+      stacktrace = [{:erlang, :spawn_link, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a fun"}
+    end
+
+    test "erlang spawn_link/2: bad node and not a fun" do
+      stacktrace = [{:erlang, :spawn_link, [1, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a fun"
+             }
+    end
+
+    test "erlang spawn_link/2: a fun" do
+      stacktrace = [{:erlang, :spawn_link, [1, fn -> :ok end], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang spawn_link/3: bad module, function and args" do
+      stacktrace = [{:erlang, :spawn_link, [1, 2, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom",
+               3 => "not a list"
+             }
+    end
+
+    test "erlang spawn_link/4: bad node, module, function and args" do
+      stacktrace = [{:erlang, :spawn_link, [1, 2, 3, [1 | 2]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom",
+               3 => "not an atom",
+               4 => "not a proper list"
+             }
+    end
+
+    test "erlang spawn_monitor/1: not a fun" do
+      stacktrace = [{:erlang, :spawn_monitor, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a fun"}
+    end
+
+    test "erlang spawn_monitor/2: bad node and not a fun" do
+      stacktrace = [{:erlang, :spawn_monitor, [1, 2], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a fun"
+             }
+    end
+
+    test "erlang spawn_monitor/3: bad module, function and args" do
+      stacktrace = [{:erlang, :spawn_monitor, [1, 2, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom",
+               3 => "not a list"
+             }
+    end
+
+    test "erlang spawn_monitor/4: bad node, module, function and args" do
+      stacktrace = [{:erlang, :spawn_monitor, [1, 2, 3, :bad], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom",
+               3 => "not an atom",
+               4 => "not a list"
+             }
+    end
+
+    test "erlang spawn_opt/2: not a fun" do
+      stacktrace = [{:erlang, :spawn_opt, [1, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a fun"}
+    end
+
+    test "erlang spawn_opt/2: bad option" do
+      stacktrace = [{:erlang, :spawn_opt, [fn -> :ok end, [:bad]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "invalid spawn option"}
+    end
+
+    test "erlang spawn_opt/3: bad node, not a fun and options not a list" do
+      stacktrace = [{:erlang, :spawn_opt, [1, 2, :bad], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a fun",
+               3 => "not a list"
+             }
+    end
+
+    test "erlang spawn_opt/4: bad module, function and args" do
+      stacktrace = [{:erlang, :spawn_opt, [1, 2, :bad, [:bad]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom",
+               3 => "not a list"
+             }
+    end
+
+    test "erlang spawn_opt/4: bad option" do
+      stacktrace = [{:erlang, :spawn_opt, [:m, :f, [], [:bad]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{4 => "invalid spawn option"}
+    end
+
+    test "erlang spawn_opt/4: options not a proper list" do
+      stacktrace = [{:erlang, :spawn_opt, [:m, :f, [], [:link | :bad]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{4 => "not a proper list"}
+    end
+
+    test "erlang spawn_opt/5: all args bad" do
+      stacktrace = [{:erlang, :spawn_opt, [1, 2, 3, :bad, :bad], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not an atom",
+               3 => "not an atom",
+               4 => "not a list",
+               5 => "not a list"
+             }
+    end
+
+    test "erlang spawn_opt: arity instead of args" do
+      stacktrace = [{:erlang, :spawn_opt, 4, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang split_binary: bad args" do
       stacktrace = [{:erlang, :split_binary, [:a, -1], @error_info}]
 
@@ -2026,6 +2311,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
                1 => "not a valid universal time"
              }
+    end
+
+    test "erlang unlink: not a pid" do
+      stacktrace = [{:erlang, :unlink, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
     end
 
     test "erlang unregister: arity instead of args" do

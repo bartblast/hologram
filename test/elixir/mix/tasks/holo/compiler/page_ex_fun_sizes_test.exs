@@ -61,4 +61,22 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
     refute output =~ "__changeset__"
     refute output =~ "__schema__"
   end
+
+  test "run/1 leaves out the functions of modules compiled from bytecode" do
+    on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
+
+    Application.put_env(:hologram, :bytecode_elixir_modules, [
+      Hologram.Test.Fixtures.LayoutFixture
+    ])
+
+    arg = "Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module1"
+
+    output =
+      capture_io(fn ->
+        assert Task.run([arg]) == :ok
+      end)
+
+    assert output =~ "PageExFunSizes.Module1"
+    refute output =~ "LayoutFixture"
+  end
 end

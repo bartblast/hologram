@@ -15,6 +15,14 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # JavaScript calls (an entry), one no reached function calls, a module vertex among the callers
   # (the runtime calls a component's functions), and a caller whose code shows no call of the
   # function (a capture, a protocol dispatch, a call the graph was given by hand).
+  #
+  # The graph of a module built from its BEAM file (see beam_elixir_modules in
+  # Hologram.Compiler.CallGraph) holds what erlc made of the code, while the arguments are read from
+  # the module's IR. A function erlc inlined into its caller has no edge from that caller, so the
+  # callers the IR shows are followed too, when their code runs, and a caller's code is read with
+  # that of the functions inlined into it, whose calls are edges of the caller. An anonymous
+  # function or a comprehension is a function of its own there, so the function it was written in is
+  # read instead.
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
@@ -25,13 +33,21 @@ defmodule Hologram.Compiler.DynamicCallGate do
   alias Hologram.Reflection
 
   # What the gate is given besides the page's reach: what the runtime's own dynamic calls open (see
-  # runtime_dynamic_calls/3), and the IR PLT the callers' code is read from, where a module it does
-  # not hold yet is put once read.
-  @type t :: %{ir_plt: PLT.t(), runtime: CallGraph.runtime_dynamic_calls()}
+  # runtime_dynamic_calls/4), the IR PLT the callers' code is read from, where a module it does not
+  # hold yet is put once read, and the Elixir modules the graph holds from their BEAM files.
+  @type t :: %{
+          beam_elixir_modules: MapSet.t(module),
+          ir_plt: PLT.t(),
+          runtime: CallGraph.runtime_dynamic_calls()
+        }
+
+  # The name erlc gives an anonymous function or a comprehension: the name and arity of the function
+  # it was written in, then what it is, like -my_fun/1-fun-0- or -my_fun/1-lc$^0/1-0-.
+  @nested_function_regex ~r"^-(.+?)/(\d+)-.+-$"s
 
   # The literal empty `MapSet.new()` a resolution starts from reads as concrete and won't unify with
   # the opaque `MapSet.t()` the visited parameters are put into (see the same note in CallGraph).
-  @dialyzer {:no_opaque, [{:resolve_param, 4}]}
+  @dialyzer {:no_opaque, [{:resolve_exposed, 5}, {:resolve_site, 4}]}
 
   @doc """
   Returns the reflection functions, as `{name, arity}` tuples, that the given gate opens for code
@@ -40,8 +56,12 @@ defmodule Hologram.Compiler.DynamicCallGate do
   module that is not its function's parameter, those a dynamic call makes on a parameter some
   caller can pass anything else than a module written in the code, those the runtime opens, and
   those of a runtime function's closed dynamic call that a reached caller of the runtime function
-  can open (see runtime_dynamic_calls/3). With no gate, every reflection function is open, which is
+  can open (see runtime_dynamic_calls/4). With no gate, every reflection function is open, which is
   what the compiler did before it had one.
+
+  The callers of a function are the reached ones the graph has. In a module the gate says was built
+  from its BEAM file, they are also the ones its IR shows whose code runs, though the graph lacks
+  the call: erlc inlined the function into them, or inlined them into their own callers.
   """
   @spec open_functions(Digraph.t(), Enumerable.t(CallGraph.vertex()), [mfa], t | nil) ::
           MapSet.t({atom, arity})
@@ -53,6 +73,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
   def open_functions(graph, reached_vertices, entries, gate) do
     context = %{
+      beam_elixir_modules: gate.beam_elixir_modules,
       entries: MapSet.new(entries),
       graph: graph,
       ir_plt: gate.ir_plt,
@@ -62,24 +83,32 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
     %{exposed: exposed, open: runtime_open, page_callers: page_callers} = gate.runtime
 
-    open =
-      for {:dynamic_call, function, name, arity, kind} <- reached_vertices,
-          open_site?(kind, function, context),
-          into: runtime_open do
-        {name, arity}
-      end
+    {open, beam_modules} =
+      Enum.reduce(reached_vertices, {runtime_open, %{}}, fn
+        {:dynamic_call, function, name, arity, kind}, {open, beam_modules} ->
+          {result, new_beam_modules} = resolve_site(kind, function, context, beam_modules)
+          {put_when_open(open, result, [{name, arity}]), new_beam_modules}
 
-    for {{function, index}, functions} <- exposed,
-        open_exposed?(function, index, page_callers, context),
-        reflection_function <- functions,
-        into: open do
-      reflection_function
-    end
+        _vertex, acc ->
+          acc
+      end)
+
+    {all_open, _beam_modules} =
+      Enum.reduce(exposed, {open, beam_modules}, fn
+        {{function, index}, functions}, {open, beam_modules} ->
+          {result, new_beam_modules} =
+            resolve_exposed(function, index, page_callers, context, beam_modules)
+
+          {put_when_open(open, result, functions), new_beam_modules}
+      end)
+
+    all_open
   end
 
   @doc """
   Returns what the runtime's own dynamic calls open for every page, from the graph that still holds
-  the runtime's MFAs, the MFAs and the IR PLT the callers' code is read from:
+  the runtime's MFAs, the MFAs, the IR PLT the callers' code is read from and the Elixir modules the
+  graph holds from their BEAM files, whose functions' callers are found as in open_functions/4:
 
     * `:open` - the reflection functions, as `{name, arity}` tuples, that a runtime function's
       dynamic call opens, followed up the runtime's own functions from the runtime's entries.
@@ -89,11 +118,13 @@ defmodule Hologram.Compiler.DynamicCallGate do
     * `:page_callers` - the callers of each exposed function that are not runtime MFAs, taken
       here because the pages graph has the runtime's MFAs and their edges taken out.
   """
-  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t()) :: CallGraph.runtime_dynamic_calls()
-  def runtime_dynamic_calls(graph, runtime_mfas, ir_plt) do
+  @spec runtime_dynamic_calls(Digraph.t(), [mfa], PLT.t(), MapSet.t(module)) ::
+          CallGraph.runtime_dynamic_calls()
+  def runtime_dynamic_calls(graph, runtime_mfas, ir_plt, beam_elixir_modules) do
     runtime = MapSet.new(runtime_mfas)
 
     context = %{
+      beam_elixir_modules: beam_elixir_modules,
       entries: MapSet.new(CallGraph.list_runtime_entry_mfas()),
       graph: graph,
       ir_plt: ir_plt,
@@ -108,18 +139,15 @@ defmodule Hologram.Compiler.DynamicCallGate do
         {function, {name, arity}, kind}
       end
 
-    %{exposed: exposed, open: open} =
-      Enum.reduce(sites, %{exposed: %{}, open: MapSet.new()}, fn
-        {_function, reflection_function, :open}, acc ->
-          %{acc | open: MapSet.put(acc.open, reflection_function)}
+    {exposed, open, _beam_modules} =
+      Enum.reduce(sites, {%{}, MapSet.new(), %{}}, fn
+        {function, reflection_function, kind}, {exposed, open, beam_modules} ->
+          case resolve_site(kind, function, context, beam_modules) do
+            {:open, new_beam_modules} ->
+              {exposed, MapSet.put(open, reflection_function), new_beam_modules}
 
-        {function, reflection_function, {:param, index}}, acc ->
-          case resolve_param(function, index, context, MapSet.new()) do
-            {:open, _visited} ->
-              %{acc | open: MapSet.put(acc.open, reflection_function)}
-
-            {:closed, visited} ->
-              %{acc | exposed: expose(acc.exposed, visited, reflection_function)}
+            {{:closed, visited}, new_beam_modules} ->
+              {expose(exposed, visited, reflection_function), open, new_beam_modules}
           end
       end)
 
@@ -133,7 +161,62 @@ defmodule Hologram.Compiler.DynamicCallGate do
     %{exposed: exposed, open: open, page_callers: page_callers}
   end
 
-  # The clauses of the given function, read from its module's IR, or nil when the module has no IR
+  # What the callers of a module built from its BEAM file are found with, taken from its IR:
+  #
+  #   * :callers - the functions whose code runs that call each function with a local call
+  #   * :clauses - the clauses of each function, grouped once, since many functions can be read
+  #   * :inlined - the functions each function calls with a local call and may hold inlined
+  #
+  # A reached function with no edge to a function it calls holds it inlined. The edges of one that
+  # isn't reached say nothing about the copy of its code in the caller it was inlined into, so there
+  # every call is taken for an inlined one. So is a call of a function whose edges were taken out of
+  # the graph, like a runtime function on the pages graph, which can open more than the page needs.
+  defp beam_module(module, context) do
+    ir_callers = ir_local_callers(module, context.ir_plt)
+
+    inlined =
+      for {callee, callers} <- ir_callers,
+          caller <- callers,
+          not (MapSet.member?(context.reached, caller) and
+                 Digraph.has_edge?(context.graph, caller, callee)),
+          reduce: %{} do
+        acc -> Map.update(acc, caller, [callee], &[callee | &1])
+      end
+
+    live =
+      ir_callers
+      |> Enum.flat_map(fn {_callee, callers} -> callers end)
+      |> Enum.filter(&MapSet.member?(context.reached, &1))
+      |> with_inlined(inlined)
+
+    callers =
+      Map.new(ir_callers, fn {callee, callers} ->
+        {callee, Enum.filter(callers, &MapSet.member?(live, &1))}
+      end)
+
+    %{callers: callers, clauses: module_clauses(module, context.ir_plt), inlined: inlined}
+  end
+
+  # The callers of a function whose arguments decide what its parameters hold: the reached ones the
+  # graph has, and in a module built from its BEAM file, those its IR shows whose code runs.
+  defp callers({module, _name, _arity} = function, context, state) do
+    graph_callers =
+      for {caller, _function} <- Digraph.incoming_edges(context.graph, function),
+          reached_caller?(caller, context) do
+        caller
+      end
+
+    if MapSet.member?(context.beam_elixir_modules, module) do
+      new_state = put_beam_module(state, module, context)
+      ir_callers = Map.get(new_state.beam_modules[module].callers, function, [])
+
+      {Enum.uniq(graph_callers ++ ir_callers), new_state}
+    else
+      {graph_callers, state}
+    end
+  end
+
+  # The clauses of the given function, read from its module's IR, or none when the module has no IR
   # (an Erlang module) or does not define the function.
   defp clauses({module, function, arity}, ir_plt) do
     with {:ok, module_def} <- module_ir(module, ir_plt),
@@ -143,7 +226,42 @@ defmodule Hologram.Compiler.DynamicCallGate do
            |> List.keyfind({function, arity}, 0) do
       clauses
     else
-      _no_clauses -> nil
+      _no_clauses -> []
+    end
+  end
+
+  # The functions the caller's code is written in, with their clauses. In a module built from its
+  # BEAM file that is the caller, or the function an anonymous function or a comprehension was
+  # written in, with every function inlined into it. In any other module it's the caller alone.
+  defp code_functions({module, _name, _arity} = caller, context, state) do
+    if MapSet.member?(context.beam_elixir_modules, module) do
+      new_state = put_beam_module(state, module, context)
+
+      %{clauses: clauses, inlined: inlined} = new_state.beam_modules[module]
+
+      functions =
+        for function <- with_inlined([enclosing_function(caller)], inlined) do
+          {function, Map.get(clauses, function, [])}
+        end
+
+      {functions, new_state}
+    else
+      {[{caller, clauses(caller, context.ir_plt)}], state}
+    end
+  end
+
+  # The function an anonymous function or a comprehension of a BEAM file was written in, or the
+  # given function when it's neither.
+  # sobelow_skip ["DOS.StringToAtom"]
+  defp enclosing_function({module, name, _arity} = function) do
+    case Regex.run(@nested_function_regex, Atom.to_string(name)) do
+      [_name, enclosing_name, enclosing_arity] ->
+        # The name comes from the module's own code, so this makes no more atoms than the code has.
+        # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+        {module, String.to_atom(enclosing_name), String.to_integer(enclosing_arity)}
+
+      nil ->
+        function
     end
   end
 
@@ -159,8 +277,41 @@ defmodule Hologram.Compiler.DynamicCallGate do
   end
 
   # Stops a reduction over callers or calls at the first one that opens.
-  defp halt_when_open({:open, _visited} = open), do: {:halt, open}
+  defp halt_when_open({:open, _state} = open), do: {:halt, open}
   defp halt_when_open(closed), do: {:cont, closed}
+
+  # The functions of the module that call each of its functions with a local call, each once.
+  defp ir_local_callers(module, ir_plt) do
+    case module_ir(module, ir_plt) do
+      {:ok, module_def} ->
+        function_defs =
+          for %IR.FunctionDefinition{} = expr <- module_def.body.expressions, do: expr
+
+        function_defs
+        |> CallGraph.ir_local_callers()
+        |> Map.new(fn {callee, callers} ->
+          {to_mfa(module, callee), for(caller <- callers, uniq: true, do: to_mfa(module, caller))}
+        end)
+
+      :error ->
+        %{}
+    end
+  end
+
+  # The clauses of each function of the module, read from its IR.
+  defp module_clauses(module, ir_plt) do
+    case module_ir(module, ir_plt) do
+      {:ok, module_def} ->
+        module_def
+        |> IR.aggregate_module_funs()
+        |> Map.new(fn {function, {_visibility, clauses}} ->
+          {to_mfa(module, function), clauses}
+        end)
+
+      :error ->
+        %{}
+    end
+  end
 
   # Builds a module's IR the way the compile task does (see Hologram.Compiler.build_ir_plt/1), so that
   # in an umbrella a module still loaded from a consolidated beam the code reloader deleted is read
@@ -183,28 +334,15 @@ defmodule Hologram.Compiler.DynamicCallGate do
     |> Enum.sort()
   end
 
-  # A runtime function's closed dynamic call opens for a page when one of the page's reached
-  # functions calls the runtime function with an argument that opens it. The runtime's own callers
-  # were followed already, so a page that reaches no such caller leaves it closed.
-  defp open_exposed?(function, index, page_callers, context) do
-    page_callers
-    |> Map.fetch!(function)
-    |> Enum.filter(&MapSet.member?(context.reached, &1))
-    |> resolve_callers(function, index, context, MapSet.new())
-    |> elem(0)
-    |> Kernel.==(:open)
+  defp put_beam_module(state, module, context) do
+    beam_modules =
+      Map.put_new_lazy(state.beam_modules, module, fn -> beam_module(module, context) end)
+
+    %{state | beam_modules: beam_modules}
   end
 
-  # A call on a module that is not the function's parameter opens: the code does not say which
-  # module it is. A call on a parameter is decided by what the function's callers pass.
-  defp open_site?(:open, _function, _context), do: true
-
-  defp open_site?({:param, index}, function, context) do
-    function
-    |> resolve_param(index, context, MapSet.new())
-    |> elem(0)
-    |> Kernel.==(:open)
-  end
+  defp put_when_open(open, :open, functions), do: Enum.into(functions, open)
+  defp put_when_open(open, {:closed, _visited}, _functions), do: open
 
   # The runtime's reached set holds its MFAs only, so there a module vertex among the callers is
   # taken whether or not the runtime reaches it: the runtime calls a component's or an exception's
@@ -213,66 +351,113 @@ defmodule Hologram.Compiler.DynamicCallGate do
   defp reached_caller?(caller, %{module_callers?: true}) when is_atom(caller), do: true
   defp reached_caller?(caller, context), do: MapSet.member?(context.reached, caller)
 
-  defp resolve_argument({:literal, _ir}, _caller, _context, visited), do: {:closed, visited}
+  defp resolve_argument({:literal, _ir}, _caller, _context, state), do: {:closed, state}
 
-  defp resolve_argument({{:param, caller_index}, _ir}, caller, context, visited) do
-    resolve_param(caller, caller_index, context, visited)
+  defp resolve_argument({{:param, caller_index}, _ir}, caller, context, state) do
+    resolve_param(caller, caller_index, context, state)
   end
 
   # Anything else than an atom written in the code or the caller's own parameter opens.
-  defp resolve_argument({:other, _ir}, _caller, _context, visited), do: {:open, visited}
+  defp resolve_argument({:other, _ir}, _caller, _context, state), do: {:open, state}
 
-  defp resolve_caller({module, _function, _arity} = caller, function, index, context, visited) do
-    with clauses when clauses != nil <- clauses(caller, context.ir_plt),
-         [_call | _calls] = calls <-
-           Enum.flat_map(clauses, &DynamicCallSites.call_args(&1, module, function)) do
-      Enum.reduce_while(calls, {:closed, visited}, fn args, {:closed, acc} ->
-        args
-        |> Enum.at(index)
-        |> resolve_argument(caller, context, acc)
+  defp resolve_caller({module, _name, _arity} = caller, function, index, context, state) do
+    {code_functions, new_state} = code_functions(caller, context, state)
+
+    calls =
+      for {code_function, clauses} <- code_functions,
+          clause <- clauses,
+          args <- DynamicCallSites.call_args(clause, module, function) do
+        {code_function, Enum.at(args, index)}
+      end
+
+    if calls == [] do
+      {:open, new_state}
+    else
+      Enum.reduce_while(calls, {:closed, new_state}, fn {code_function, arg}, {:closed, acc} ->
+        arg
+        |> resolve_argument(code_function, context, acc)
         |> halt_when_open()
       end)
-    else
-      _no_call -> {:open, visited}
     end
   end
 
-  defp resolve_caller(_module_vertex, _function, _index, _context, visited), do: {:open, visited}
+  defp resolve_caller(_module_vertex, _function, _index, _context, state), do: {:open, state}
 
-  defp resolve_callers(callers, function, index, context, visited) do
-    Enum.reduce_while(callers, {:closed, visited}, fn caller, {:closed, acc} ->
+  defp resolve_callers(callers, function, index, context, state) do
+    Enum.reduce_while(callers, {:closed, state}, fn caller, {:closed, acc} ->
       caller
       |> resolve_caller(function, index, context, acc)
       |> halt_when_open()
     end)
   end
 
+  # A runtime function's closed dynamic call opens for a page when one of the page's reached
+  # functions calls the runtime function with an argument that opens it. The runtime's own callers
+  # were followed already, so a page that reaches no such caller leaves it closed.
+  defp resolve_exposed(function, index, page_callers, context, beam_modules) do
+    page_callers
+    |> Map.fetch!(function)
+    |> Enum.filter(&MapSet.member?(context.reached, &1))
+    |> resolve_callers(function, index, context, start_state(beam_modules))
+    |> split_state()
+  end
+
   # Whether a parameter can hold anything else than a module written in the code, with the
   # parameters visited so far: a visited parameter is closed here, since the first result that
   # opens ends the resolution, so one visited before either closed or is being followed further up
   # this chain, where its other callers decide.
-  defp resolve_param(function, index, context, visited) do
+  defp resolve_param(function, index, context, state) do
     cond do
-      MapSet.member?(visited, {function, index}) ->
-        {:closed, visited}
+      MapSet.member?(state.visited, {function, index}) ->
+        {:closed, state}
 
       MapSet.member?(context.entries, function) ->
-        {:open, visited}
+        {:open, state}
 
       true ->
-        new_visited = MapSet.put(visited, {function, index})
+        visited_state = %{state | visited: MapSet.put(state.visited, {function, index})}
 
-        callers =
-          for {caller, _function} <- Digraph.incoming_edges(context.graph, function),
-              reached_caller?(caller, context) do
-            caller
-          end
-
-        if callers == [] do
-          {:open, new_visited}
-        else
-          resolve_callers(callers, function, index, context, new_visited)
+        case callers(function, context, visited_state) do
+          {[], new_state} -> {:open, new_state}
+          {callers, new_state} -> resolve_callers(callers, function, index, context, new_state)
         end
     end
+  end
+
+  # A call on a module that is not the function's parameter opens: the code does not say which
+  # module it is. A call on a parameter is decided by what the function's callers pass.
+  defp resolve_site(:open, _function, _context, beam_modules), do: {:open, beam_modules}
+
+  defp resolve_site({:param, index}, function, context, beam_modules) do
+    function
+    |> resolve_param(index, context, start_state(beam_modules))
+    |> split_state()
+  end
+
+  # What a finished resolution gives: whether it opens, with the parameters a closed one visited, and
+  # the BEAM-built modules read so far for the next resolution.
+  defp split_state({:open, state}), do: {:open, state.beam_modules}
+  defp split_state({:closed, state}), do: {{:closed, state.visited}, state.beam_modules}
+
+  # What a resolution carries along: the parameters it visited, and what was read of the BEAM-built
+  # modules met so far (see beam_module/2), which the resolutions of one listing share, so that each
+  # module is read once.
+  defp start_state(beam_modules), do: %{beam_modules: beam_modules, visited: MapSet.new()}
+
+  defp to_mfa(module, {name, arity}), do: {module, name, arity}
+
+  # The given functions with every function inlined into them, whether directly or through another.
+  defp with_inlined(functions, inlined),
+    do: with_inlined(functions, inlined, MapSet.new(functions))
+
+  defp with_inlined([], _inlined, visited), do: visited
+
+  defp with_inlined([function | functions], inlined, visited) do
+    new_functions =
+      inlined
+      |> Map.get(function, [])
+      |> Enum.reject(&MapSet.member?(visited, &1))
+
+    with_inlined(new_functions ++ functions, inlined, Enum.into(new_functions, visited))
   end
 end

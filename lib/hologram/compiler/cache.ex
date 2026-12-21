@@ -18,10 +18,11 @@ defmodule Hologram.Compiler.Cache do
   # entries of the modules it changed. So is what the data layer was derived from, so that a compile
   # derives again only the pages' part an edit reaches. The inputs every bundle depends on besides
   # its modules (Hologram's own code and JavaScript, the esbuild version, the PCRE2 version, the
-  # client stack traces setting) are kept with the bundles, so that a compile whose inputs differ
-  # forgets them. Started on first use and not linked to the caller, so it outlives the compile that
-  # started it. A compile that finds the module infos untrusted here (no editable modules kept)
-  # starts from the build dir, so nothing depends on the cache for correctness.
+  # settings that change what is built) are kept with the bundles, so that a compile whose inputs
+  # differ forgets them. Started on first use and not linked to the caller, so it outlives the
+  # compile that started it. A compile that finds the module infos untrusted here (no editable
+  # modules kept), or the call graph built with another setting of the compiler per module, starts
+  # from the build dir, so nothing depends on the cache for correctness.
   # The cache also registers Hologram.Compiler.Tracer when it starts, and owns its table: the
   # modules the tracer records are only of use to a compile that has the kept state to apply them
   # to, so the two live and die together.
@@ -663,10 +664,17 @@ defmodule Hologram.Compiler.Cache do
   defp initial_state do
     erlang_info_plt = PLT.start()
 
+    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
+    beam_elixir_modules = MapSet.new(Hologram.bytecode_elixir_modules())
+
     %{
       app_versions: nil,
       bundle_inputs: nil,
-      call_graph: CallGraph.start(erlang_info_plt: erlang_info_plt),
+      call_graph:
+        CallGraph.start(
+          beam_elixir_modules: beam_elixir_modules,
+          erlang_info_plt: erlang_info_plt
+        ),
       chunks: nil,
       compile_started?: false,
       compile_state_changed?: false,
