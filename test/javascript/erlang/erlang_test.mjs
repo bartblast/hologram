@@ -25133,6 +25133,14 @@ describe("Erlang", () => {
       );
     }
 
+    // Registers a new process that keeps living under the name, and returns the process.
+    function registerProcess(name) {
+      const process = runProcess(() => Scheduler.pause(() => null));
+      Scheduler.register(name, process);
+
+      return process;
+    }
+
     beforeEach(() => {
       Scheduler.reset();
       ERTS.scheduler = Scheduler;
@@ -25175,6 +25183,33 @@ describe("Erlang", () => {
       assert.strictEqual(process.result, message);
     });
 
+    it("sends to a registered name", () => {
+      const name = Type.atom("my_name_to_send_to");
+      const process = registerProcess(name);
+
+      assert.strictEqual(send(name, message), message);
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("sends to the name of the process itself", () => {
+      const name = Type.atom("my_name_to_send_to");
+      Scheduler.register(name, Scheduler.current());
+
+      assert.strictEqual(send(name, message), message);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("sends to a registered name on the local node", () => {
+      const name = Type.atom("my_name_to_send_to");
+      const process = registerProcess(name);
+      const dest = Type.tuple([name, Erlang["node/0"]()]);
+
+      assert.strictEqual(send(dest, message), message);
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
     it("drops a message to an ended process", () => {
       const process = runProcess(() => Scheduler.state.stack.pop());
       assert.strictEqual(process.status, "done");
@@ -25210,8 +25245,42 @@ describe("Erlang", () => {
       );
     });
 
+    it("drops a message to a name on another node if the name is registered on the local one", () => {
+      const name = Type.atom("my_name_to_send_to");
+      Scheduler.register(name, Scheduler.current());
+
+      assertDropped(Type.tuple([name, Type.atom("my_node@my_host")]));
+    });
+
+    it("drops a message to undefined on the local node", () => {
+      assertDropped(Type.tuple([Type.atom("undefined"), Erlang["node/0"]()]));
+    });
+
     it("raises ArgumentError if the destination is an unregistered name", () => {
       assertInvalidDestination(Type.atom("my_unregistered_name"));
+    });
+
+    it("raises ArgumentError if the name of the destination is no longer registered", () => {
+      const name = Type.atom("my_name_to_send_to");
+      Scheduler.register(name, Scheduler.current());
+      Scheduler.unregister(name);
+
+      assertInvalidDestination(name);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("raises ArgumentError if the destination is the name of an ended process", () => {
+      const name = Type.atom("my_name_to_send_to");
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.register(name, process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      assertInvalidDestination(name);
+    });
+
+    it("raises ArgumentError if the destination is undefined", () => {
+      assertInvalidDestination(Type.atom("undefined"));
     });
 
     it("raises ArgumentError if the destination is an integer", () => {
@@ -25347,6 +25416,16 @@ describe("Erlang", () => {
       assert.isTrue(Type.isReference(ref));
       assert.isNull(Scheduler.readTimer(ref));
       assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("sends to a registered name", () => {
+      const name = Type.atom("my_name_to_send_after_to");
+      Scheduler.register(name, Scheduler.current());
+
+      send_after(integer10, name, message);
+      clock.tick(11);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
     });
 
     it("sets a timer for an unregistered name, and drops the message", () => {
@@ -26532,6 +26611,18 @@ describe("Erlang", () => {
       assert.deepStrictEqual(Scheduler.current().mailbox, []);
 
       clock.tick(2);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([Type.atom("timeout"), ref, message]),
+      ]);
+    });
+
+    it("sends to a registered name", () => {
+      const name = Type.atom("my_name_to_start_timer_to");
+      Scheduler.register(name, Scheduler.current());
+
+      const ref = start_timer(integer10, name, message);
+      clock.tick(11);
 
       assert.deepStrictEqual(Scheduler.current().mailbox, [
         Type.tuple([Type.atom("timeout"), ref, message]),

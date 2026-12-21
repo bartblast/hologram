@@ -6448,15 +6448,28 @@ const Erlang = {
       return message;
     }
 
-    // The client has no live ports, aliases or registered names, and the BEAM drops a message sent
-    // to a dead port or alias, or to a {name, node} tuple whose name isn't registered.
+    if (Type.isAtom(dest) && scheduler.sendToName(dest, message)) {
+      return message;
+    }
+
     if (
-      Type.isReference(dest) ||
-      Type.isPort(dest) ||
-      (Type.isTuple(dest) &&
-        Type.tupleSize(dest) === 2 &&
-        Type.tupleToArray(dest).every(Type.isAtom))
+      Type.isTuple(dest) &&
+      Type.tupleSize(dest) === 2 &&
+      Type.tupleToArray(dest).every(Type.isAtom)
     ) {
+      const [name, node] = Type.tupleToArray(dest);
+
+      // The BEAM drops a message to a name nobody has here. The client isn't connected to other
+      // nodes, so a message to a name on one of them is dropped too.
+      if (Type.atomToString(node) === ERTS.nodeTable.CLIENT_NODE) {
+        scheduler.sendToName(name, message);
+      }
+
+      return message;
+    }
+
+    // The client has no live ports or aliases, and the BEAM drops a message sent to a dead one.
+    if (Type.isReference(dest) || Type.isPort(dest)) {
       return message;
     }
 

@@ -13897,6 +13897,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_receive {:woken_with, @message}
     end
 
+    test "sends to a registered name" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_send_to_1, pid)
+
+      assert :erlang.send(:my_name_to_send_to_1, @message) === @message
+      assert Process.info(pid, :messages) == {:messages, [@message]}
+      refute_received @message
+
+      end_process(pid)
+    end
+
+    test "sends to the name of the process itself" do
+      :erlang.register(:my_name_to_send_to_2, self())
+
+      assert :erlang.send(:my_name_to_send_to_2, @message) === @message
+      assert_received @message
+    end
+
+    test "sends to a registered name on the local node" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_send_to_3, pid)
+
+      assert :erlang.send({:my_name_to_send_to_3, node()}, @message) === @message
+      assert Process.info(pid, :messages) == {:messages, [@message]}
+      refute_received @message
+
+      end_process(pid)
+    end
+
     test "drops a message to an ended process" do
       {pid, monitor} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
@@ -13930,10 +13959,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute_received @message
     end
 
+    test "drops a message to a name on another node if the name is registered on the local one" do
+      :erlang.register(:my_name_to_send_to_4, self())
+
+      assert :erlang.send({:my_name_to_send_to_4, :my_node@my_host}, @message) === @message
+      refute_received @message
+    end
+
+    test "drops a message to undefined on the local node" do
+      assert :erlang.send({:undefined, node()}, @message) === @message
+      refute_received @message
+    end
+
     test "raises ArgumentError if the destination is an unregistered name" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid destination"),
                    {:erlang, :send, [:my_unregistered_name, @message]}
+    end
+
+    test "raises ArgumentError if the name of the destination is no longer registered" do
+      :erlang.register(:my_name_to_send_to_5, self())
+      :erlang.unregister(:my_name_to_send_to_5)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:my_name_to_send_to_5, @message]}
+
+      refute_received @message
+    end
+
+    test "raises ArgumentError if the destination is the name of an ended process" do
+      register_ended_process(:my_name_to_send_to_6, :normal)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:my_name_to_send_to_6, @message]}
+    end
+
+    test "raises ArgumentError if the destination is undefined" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:undefined, @message]}
     end
 
     test "raises ArgumentError if the destination is an integer" do
@@ -14033,6 +14099,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert is_reference(ref)
       assert :erlang.read_timer(ref) == false
+    end
+
+    test "sends to a registered name" do
+      :erlang.register(:my_name_to_send_after_to, self())
+      :erlang.send_after(10, :my_name_to_send_after_to, @message)
+
+      assert_receive @message, 5_000
     end
 
     test "sets a timer for an unregistered name, and drops the message" do
@@ -14653,6 +14726,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert System.monotonic_time() - start_time >=
                System.convert_time_unit(100, :millisecond, :native)
+    end
+
+    test "sends to a registered name" do
+      :erlang.register(:my_name_to_start_timer_to, self())
+      ref = :erlang.start_timer(10, :my_name_to_start_timer_to, @message)
+
+      assert_receive {:timeout, ^ref, @message}, 5_000
     end
 
     test "raises ArgumentError if the time is invalid" do
