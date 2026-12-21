@@ -1011,6 +1011,82 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "member/2" do
+    test "tells whether the table has an object with the key" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.member(table, :a) == false
+
+        :ets.insert(table, [{:a, 1}, {:a, 2}])
+        assert :ets.member(table, :a) == true
+        assert :ets.member(table, :b) == false
+
+        :ets.delete(table, :a)
+        assert :ets.member(table, :a) == false
+      end
+    end
+
+    test "keys that are equal but not strictly equal" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {1})
+
+        assert :ets.member(table, 1) == true
+        assert :ets.member(table, 1.0) == (type == :ordered_set)
+      end
+    end
+
+    test "key deleted from a fixed table" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:a})
+        :ets.safe_fixtable(table, true)
+        :ets.delete(table, :a)
+
+        assert :ets.member(table, :a) == false
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} =
+          run_in_process(fn ->
+            new_table_id = new_table([protection])
+            :ets.insert(new_table_id, {:a})
+
+            new_table_id
+          end)
+
+        assert :ets.member(table, :a) == true
+      end
+    end
+
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :member, [table, :a]}
+      end
+    end
+  end
+
   describe "new/2" do
     test "returns a new reference for each unnamed table" do
       table_1 = new_table()
@@ -1712,6 +1788,97 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(1, message),
                      {:ets, :slot, [table, -1]}
+      end
+    end
+  end
+
+  describe "take/2" do
+    test "returns the objects with the key and deletes them and no others" do
+      for type <- @table_types do
+        table = new_table([type])
+        objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+        :ets.insert(table, [{:b, 1} | objects])
+
+        expected = if type in [:bag, :duplicate_bag], do: objects, else: [{:a, 2}]
+
+        assert :ets.take(table, :a) == expected
+        assert :ets.lookup(table, :a) == []
+        assert :ets.lookup(table, :b) == [{:b, 1}]
+      end
+    end
+
+    test "missing key" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.take(table, :a) == []
+
+        :ets.insert(table, {:b})
+        assert :ets.take(table, :a) == []
+        assert :ets.lookup(table, :b) == [{:b}]
+      end
+    end
+
+    test "keys that are equal but not strictly equal" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {1, :a})
+
+        {taken, left} = if type == :ordered_set, do: {[{1, :a}], []}, else: {[], [{1, :a}]}
+
+        assert :ets.take(table, 1.0) === taken
+        assert :ets.lookup(table, 1) === left
+      end
+    end
+
+    test "a walk of a fixed table goes on from a taken key" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}])
+        :ets.safe_fixtable(table, true)
+
+        key_1 = :ets.first(table)
+        key_2 = :ets.next(table, key_1)
+
+        assert :ets.take(table, key_1) == [{key_1}]
+        assert :ets.next(table, key_1) == key_2
+      end
+    end
+
+    test "public table of another process" do
+      {_pid, table} =
+        run_in_process(fn ->
+          new_table_id = new_table([:public])
+          :ets.insert(new_table_id, {:a})
+
+          new_table_id
+        end)
+
+      assert :ets.take(table, :a) == [{:a}]
+      assert :ets.lookup(table, :a) == []
+    end
+
+    test "raises ArgumentError if the table can't be written" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private, :protected] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :take, [table, :a]}
       end
     end
   end

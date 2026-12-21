@@ -92,13 +92,20 @@ export default class EtsTable {
     }
   }
 
+  // Returns whether the table has an object with the given key.
+  has(key) {
+    return this.type === "ordered_set"
+      ? this.#findOrdered(key).isFound
+      : HashMap.has(this.objects, key);
+  }
+
   // Returns whether a walk can go on from the given key. As on the BEAM, an ordered_set takes any key
   // but the atom that ends a walk, and the other types take only the keys they have and, while the
   // table is fixed, the ones deleted since.
   hasPlace(key) {
     return this.type === "ordered_set"
       ? !Interpreter.isStrictlyEqual(key, Type.atom("$end_of_table"))
-      : HashMap.has(this.objects, key) ||
+      : this.has(key) ||
           (this.deletedKeys !== null && HashMap.has(this.deletedKeys, key));
   }
 

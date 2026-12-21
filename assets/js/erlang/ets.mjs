@@ -938,6 +938,26 @@ const Erlang_Ets = {
   // End lookup/2
   // Deps: []
 
+  // Start member/2
+  "member/2": (tableId, key) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "member",
+        [tableId, key],
+        undefined,
+        table,
+      );
+    }
+
+    return Type.boolean(table.has(key));
+  },
+  // End member/2
+  // Deps: []
+
   // Start new/2
   "new/2": (name, options) => {
     // The highest keypos the BEAM takes, 2^59 - 1
@@ -1332,6 +1352,29 @@ const Erlang_Ets = {
       : Type.list(table.slot(slotIndex));
   },
   // End slot/2
+  // Deps: []
+
+  // Start take/2
+  "take/2": (tableId, key) => {
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "take",
+        [tableId, key],
+        undefined,
+        table,
+      );
+    }
+
+    const objects = table.lookup(key);
+    table.delete(key);
+
+    return Type.list(objects);
+  },
+  // End take/2
   // Deps: []
 
   // Start whereis/1

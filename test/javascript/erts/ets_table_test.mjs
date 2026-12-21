@@ -175,6 +175,28 @@ describe("EtsTable", () => {
         assert.deepStrictEqual(table.lookup(a), [tuple([a, integer(2)])]);
       });
 
+      it("has a key while it has an object with it", () => {
+        const table = buildTable(type);
+        assert.isFalse(table.has(a));
+
+        table.insert(tuple([a]));
+        assert.isTrue(table.has(a));
+        assert.isFalse(table.has(b));
+
+        // A key deleted from a fixed table keeps its place, but the table doesn't have it.
+        table.fix(ERTS.INIT_PID);
+        table.delete(a);
+        assert.isFalse(table.has(a));
+      });
+
+      it("has 1.0 for a stored 1 only if it's an ordered_set", () => {
+        const table = buildTable(type);
+        table.insert(tuple([integer(1)]));
+
+        assert.isTrue(table.has(integer(1)));
+        assert.strictEqual(table.has(float(1.0)), type === "ordered_set");
+      });
+
       it("uses the element at keypos as the key", () => {
         const table = buildTable(type, 2);
         insertAll(table, [tuple([a, b]), tuple([a, c])]);
