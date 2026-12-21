@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedFalse,
   assertBoxedTrue,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
@@ -12,6 +13,7 @@ import {
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -21,11 +23,27 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Ets", () => {
+  const ets_all = Erlang_Ets["all/0"];
   const ets_delete_1 = Erlang_Ets["delete/1"];
   const ets_delete_2 = Erlang_Ets["delete/2"];
+  const ets_delete_object = Erlang_Ets["delete_object/2"];
+  const ets_first = Erlang_Ets["first/1"];
+  const ets_first_lookup = Erlang_Ets["first_lookup/1"];
   const ets_insert = Erlang_Ets["insert/2"];
+  const ets_insert_new = Erlang_Ets["insert_new/2"];
+  const ets_last = Erlang_Ets["last/1"];
+  const ets_last_lookup = Erlang_Ets["last_lookup/1"];
   const ets_lookup = Erlang_Ets["lookup/2"];
+  const ets_lookup_element_3 = Erlang_Ets["lookup_element/3"];
+  const ets_lookup_element_4 = Erlang_Ets["lookup_element/4"];
+  const ets_member = Erlang_Ets["member/2"];
   const ets_new = Erlang_Ets["new/2"];
+  const ets_next = Erlang_Ets["next/2"];
+  const ets_rename = Erlang_Ets["rename/2"];
+  const ets_safe_fixtable = Erlang_Ets["safe_fixtable/2"];
+  const ets_slot = Erlang_Ets["slot/2"];
+  const ets_take = Erlang_Ets["take/2"];
+  const ets_whereis = Erlang_Ets["whereis/1"];
 
   const TABLE_TYPES = ["bag", "duplicate_bag", "ordered_set", "set"];
 
@@ -36,7 +54,9 @@ describe("Erlang_Ets", () => {
 
   const a = atom("a");
   const b = atom("b");
+  const endOfTable = atom("$end_of_table");
   const namedTable = atom("named_table");
+  const newName = atom("hologram_ets_test_renamed");
   const tableName = atom("hologram_ets_test");
 
   function newTable(options = []) {
@@ -81,6 +101,41 @@ describe("Erlang_Ets", () => {
     ERTS.etsTables.reset();
     Scheduler.reset();
     ERTS.scheduler = null;
+  });
+
+  // The Elixir tests look only at their own tables, since the VM has others.
+  describe("all/0", () => {
+    it("no tables", () => {
+      assert.deepStrictEqual(ets_all(), Type.list());
+    });
+
+    it("has the name of a named table and the reference of an unnamed one", () => {
+      const unnamedTable = newTable();
+      newTable([namedTable]);
+
+      assert.deepStrictEqual(ets_all(), Type.list([unnamedTable, tableName]));
+    });
+
+    it("has the private tables of other processes", () => {
+      const {result: table} = runInProcess(() => newTable([atom("private")]));
+
+      assert.deepStrictEqual(ets_all(), Type.list([table]));
+    });
+
+    it("doesn't have a deleted table", () => {
+      const table1 = newTable();
+      const table2 = newTable();
+      ets_delete_1(table1);
+
+      assert.deepStrictEqual(ets_all(), Type.list([table2]));
+    });
+
+    it("has the new name of a renamed table", () => {
+      newTable([namedTable]);
+      ets_rename(tableName, newName);
+
+      assert.deepStrictEqual(ets_all(), Type.list([newName]));
+    });
   });
 
   describe("delete/1", () => {
@@ -344,6 +399,410 @@ describe("Erlang_Ets", () => {
     });
   });
 
+  describe("delete_object/2", () => {
+    it("deletes the object and no others", () => {
+      const [object1, object2, object3] = [1, 2, 3].map((value) =>
+        tuple([a, integer(value)]),
+      );
+      const other = tuple([b, integer(1)]);
+
+      for (const [type, expected] of [
+        ["bag", [object1, object3]],
+        ["duplicate_bag", [object1, object3]],
+        ["ordered_set", []],
+        ["set", []],
+      ]) {
+        const table = newTable([atom(type)]);
+        ets_insert(
+          table,
+          Type.list([other, object2, object1, object2, object3, object2]),
+        );
+
+        // The bag keeps the first copy's place, so object1 comes first once object2 is gone.
+        assertBoxedTrue(ets_delete_object(table, object2));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list(expected));
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list([other]));
+      }
+    });
+
+    it("an object that isn't strictly equal to a stored one deletes nothing", () => {
+      const object = tuple([integer(1), integer(2)]);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        assertBoxedTrue(ets_delete_object(table, object));
+
+        ets_insert(table, object);
+
+        for (const other of [
+          tuple([integer(1), a]),
+          tuple([integer(1), float(2.0)]),
+          tuple([float(1.0), integer(2)]),
+          tuple([integer(1)]),
+          tuple([a, integer(2)]),
+        ]) {
+          assertBoxedTrue(ets_delete_object(table, other));
+          assert.deepStrictEqual(
+            ets_lookup(table, integer(1)),
+            Type.list([object]),
+          );
+        }
+      }
+    });
+
+    it("an object inserted again comes last", () => {
+      const object1 = tuple([a, integer(1)]);
+      const object2 = tuple([a, integer(2)]);
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        for (const isFixed of [false, true]) {
+          const table = newTable([atom(type)]);
+          ets_safe_fixtable(table, Type.boolean(isFixed));
+          ets_insert(table, Type.list([object1, object2]));
+          ets_delete_object(table, object1);
+          ets_insert(table, object1);
+
+          assert.deepStrictEqual(
+            ets_lookup(table, a),
+            Type.list([object2, object1]),
+          );
+        }
+      }
+    });
+
+    it("a walk of a fixed table goes on from a key whose last object was deleted", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list([tuple([a]), tuple([b])]));
+        ets_safe_fixtable(table, Type.boolean(true));
+
+        const key1 = ets_first(table);
+        const key2 = ets_next(table, key1);
+
+        assertBoxedTrue(ets_delete_object(table, tuple([key1])));
+        assertBoxedFalse(ets_member(table, key1));
+        assert.deepStrictEqual(ets_next(table, key1), key2);
+      }
+    });
+
+    it("keypos other than 1", () => {
+      const table = newTable([tuple([atom("keypos"), integer(2)])]);
+      ets_insert(table, tuple([a, b]));
+
+      assertBoxedTrue(ets_delete_object(table, tuple([b, b])));
+      assertBoxedTrue(ets_member(table, b));
+
+      assertBoxedTrue(ets_delete_object(table, tuple([a, b])));
+      assertBoxedFalse(ets_member(table, b));
+    });
+
+    it("public table of another process", () => {
+      const {result: table} = runInProcess(() => newTable([atom("public")]));
+      ets_insert(table, tuple([a]));
+
+      assertBoxedTrue(ets_delete_object(table, tuple([a])));
+      assertBoxedFalse(ets_member(table, a));
+    });
+
+    it("raises ArgumentError if the second argument can't be an object of the table", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+
+        for (const [object, message] of [
+          [tuple([a]), "argument error"],
+          [tuple([]), buildArgumentErrorMsg(2, "is an empty tuple")],
+          [a, buildArgumentErrorMsg(2, "not a tuple")],
+          [Type.list([tuple([a, b])]), buildArgumentErrorMsg(2, "not a tuple")],
+        ]) {
+          assertBoxedError(
+            () => ets_delete_object(table, object),
+            "ArgumentError",
+            message,
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table can't be written", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const inaccessibleTables = ["private", "protected"].map(
+        (protection) => runInProcess(() => newTable([atom(protection)])).result,
+      );
+
+      for (const [table, message] of [
+        ...inaccessibleTables.map((table) => [
+          table,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ]),
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_delete_object(table, tuple([a])),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+
+        assertBoxedError(
+          () => ets_delete_object(table, a),
+          "ArgumentError",
+          buildMultiArgumentErrorMsg([
+            [1, message],
+            [2, "not a tuple"],
+          ]),
+        );
+      }
+    });
+  });
+
+  describe("first/1", () => {
+    it("empty table", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        assert.deepStrictEqual(ets_first(table), endOfTable);
+
+        ets_insert(table, tuple([a]));
+        ets_delete_2(table, a);
+        assert.deepStrictEqual(ets_first(table), endOfTable);
+      }
+    });
+
+    it("one key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, tuple([a, b]));
+
+        assert.deepStrictEqual(ets_first(table), b);
+      }
+    });
+
+    it("several objects with the key", () => {
+      const objects = [3, 1, 2].map((value) => tuple([a, integer(value)]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list(objects));
+
+        assert.deepStrictEqual(ets_first(table), a);
+      }
+    });
+
+    it("several keys in an ordered set", () => {
+      const table = newTable([atom("ordered_set")]);
+      const keys = [b, integer(2), Type.bitstring("c"), float(1.0), a];
+      ets_insert(table, Type.list(keys.map((key) => tuple([key]))));
+
+      assert.deepStrictEqual(ets_first(table), float(1.0));
+    });
+
+    it("several keys in a table that isn't an ordered set", () => {
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newTable([atom(type)]);
+        const objects = [tuple([a]), tuple([b]), tuple([integer(1)])];
+        ets_insert(table, Type.list(objects));
+
+        const result = ets_first(table);
+
+        assert.isTrue(
+          objects.some((object) =>
+            Interpreter.isStrictlyEqual(result, Type.tupleGet(object, 0)),
+          ),
+        );
+      }
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() => {
+          const newTableId = newTable([atom(protection)]);
+          ets_insert(newTableId, tuple([a]));
+
+          return newTableId;
+        });
+
+        assert.deepStrictEqual(ets_first(table), a);
+      }
+    });
+
+    it("raises ArgumentError if the table of another process is private", () => {
+      const {result: table} = runInProcess(() => newTable([atom("private")]));
+
+      assertBoxedError(
+        () => ets_first(table),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if there's no such table", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const [table, message] of [
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_first(table),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("first_lookup/1", () => {
+    it("empty table", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        assert.deepStrictEqual(ets_first_lookup(table), endOfTable);
+
+        ets_insert(table, tuple([a]));
+        ets_delete_2(table, a);
+        assert.deepStrictEqual(ets_first_lookup(table), endOfTable);
+      }
+    });
+
+    it("one key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, tuple([a, b]));
+
+        assert.deepStrictEqual(
+          ets_first_lookup(table),
+          tuple([b, Type.list([tuple([a, b])])]),
+        );
+      }
+    });
+
+    it("several objects with the key", () => {
+      const objects = [3, 1, 2].map((value) => tuple([a, integer(value)]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list(objects));
+
+        assert.deepStrictEqual(
+          ets_first_lookup(table),
+          tuple([a, Type.list(objects)]),
+        );
+      }
+    });
+
+    it("several keys in an ordered set", () => {
+      const table = newTable([atom("ordered_set")]);
+      const keys = [b, integer(2), Type.bitstring("c"), float(1.0), a];
+      ets_insert(table, Type.list(keys.map((key) => tuple([key]))));
+
+      assert.deepStrictEqual(
+        ets_first_lookup(table),
+        tuple([float(1.0), Type.list([tuple([float(1.0)])])]),
+      );
+    });
+
+    it("several keys in a table that isn't an ordered set", () => {
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newTable([atom(type)]);
+        const objects = [tuple([a]), tuple([b]), tuple([integer(1)])];
+        ets_insert(table, Type.list(objects));
+
+        const result = ets_first_lookup(table);
+
+        assert.isTrue(
+          objects.some((object) =>
+            Interpreter.isStrictlyEqual(
+              result,
+              tuple([Type.tupleGet(object, 0), Type.list([object])]),
+            ),
+          ),
+        );
+      }
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() => {
+          const newTableId = newTable([atom(protection)]);
+          ets_insert(newTableId, tuple([a]));
+
+          return newTableId;
+        });
+
+        assert.deepStrictEqual(
+          ets_first_lookup(table),
+          tuple([a, Type.list([tuple([a])])]),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the table of another process is private", () => {
+      const {result: table} = runInProcess(() => newTable([atom("private")]));
+
+      assertBoxedError(
+        () => ets_first_lookup(table),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if there's no such table", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const [table, message] of [
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_first_lookup(table),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
   describe("insert/2", () => {
     it("one object", () => {
       for (const type of TABLE_TYPES) {
@@ -586,6 +1045,432 @@ describe("Erlang_Ets", () => {
     });
   });
 
+  describe("insert_new/2", () => {
+    it("one object", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        const object = tuple([a, integer(1)]);
+
+        assertBoxedTrue(ets_insert_new(table, object));
+        assertBoxedFalse(ets_insert_new(table, object));
+        assertBoxedFalse(ets_insert_new(table, tuple([a, integer(2)])));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+      }
+    });
+
+    it("list of objects", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        const object1 = tuple([a, integer(1)]);
+        const object2 = tuple([b]);
+
+        assertBoxedTrue(ets_insert_new(table, Type.list([object1, object2])));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list([object1]));
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list([object2]));
+      }
+    });
+
+    it("list with a taken key inserts nothing", () => {
+      const stored = tuple([a, integer(1)]);
+      const taken = tuple([a, integer(2)]);
+      const other = tuple([b]);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, stored);
+
+        for (const objects of [[taken], [taken, other], [other, taken]]) {
+          assertBoxedFalse(ets_insert_new(table, Type.list(objects)));
+          assert.deepStrictEqual(ets_lookup(table, a), Type.list([stored]));
+          assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+        }
+      }
+    });
+
+    it("list with a repeated key", () => {
+      const object1 = tuple([a, integer(1)]);
+      const object2 = tuple([a, integer(2)]);
+
+      for (const [type, expected] of [
+        ["bag", [object1, object2]],
+        ["duplicate_bag", [object1, object2, object1]],
+        ["ordered_set", [object1]],
+        ["set", [object1]],
+      ]) {
+        const table = newTable([atom(type)]);
+        const objects = Type.list([object1, object2, object1]);
+
+        assertBoxedTrue(ets_insert_new(table, objects));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list(expected));
+      }
+    });
+
+    it("empty list", () => {
+      for (const type of TABLE_TYPES) {
+        assertBoxedTrue(ets_insert_new(newTable([atom(type)]), Type.list()));
+      }
+    });
+
+    it("keys that are equal but not strictly equal", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([integer(1)]));
+
+        assert.deepStrictEqual(
+          ets_insert_new(table, tuple([float(1.0)])),
+          Type.boolean(type !== "ordered_set"),
+        );
+        assert.deepStrictEqual(
+          ets_lookup(table, integer(1)),
+          Type.list([tuple([integer(1)])]),
+        );
+      }
+    });
+
+    it("key deleted from a fixed table", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        const object = tuple([a, integer(2)]);
+        ets_insert(table, tuple([a, integer(1)]));
+        ets_safe_fixtable(table, Type.boolean(true));
+        ets_delete_2(table, a);
+
+        assertBoxedTrue(ets_insert_new(table, object));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+      }
+    });
+
+    it("keypos other than 1", () => {
+      const table = newTable([tuple([atom("keypos"), integer(2)])]);
+
+      assertBoxedTrue(ets_insert_new(table, tuple([a, b])));
+      assertBoxedTrue(ets_insert_new(table, tuple([a, a])));
+      assertBoxedFalse(ets_insert_new(table, tuple([b, b])));
+    });
+
+    it("public table of another process", () => {
+      const {result: table} = runInProcess(() => newTable([atom("public")]));
+
+      assertBoxedTrue(ets_insert_new(table, tuple([a])));
+      assert.deepStrictEqual(ets_lookup(table, a), Type.list([tuple([a])]));
+    });
+
+    it("raises ArgumentError if the second argument is invalid, also with a taken key, and inserts nothing", () => {
+      const notTuples = "not a non-empty tuple or a list of non-empty tuples";
+      const taken = tuple([a]);
+      const other = tuple([b]);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, taken);
+
+        for (const [objects, message] of [
+          [tuple([]), "is an empty tuple"],
+          [a, "not a tuple"],
+          [Type.list([other, tuple([])]), notTuples],
+          [Type.list([taken, a]), notTuples],
+          [Type.improperList([other, a]), notTuples],
+          [Type.improperList([taken, other]), notTuples],
+        ]) {
+          assertBoxedError(
+            () => ets_insert_new(table, objects),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, message),
+          );
+
+          assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+        }
+      }
+    });
+
+    it("raises ArgumentError if a tuple is smaller than keypos, and inserts nothing", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+
+        for (const objects of [
+          tuple([a]),
+          Type.list([tuple([a, b]), tuple([a])]),
+        ]) {
+          assertBoxedError(
+            () => ets_insert_new(table, objects),
+            "ArgumentError",
+            "argument error",
+          );
+
+          assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table can't be written, also with an empty list", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const inaccessibleTables = ["private", "protected"].map(
+        (protection) => runInProcess(() => newTable([atom(protection)])).result,
+      );
+
+      for (const [table, message] of [
+        ...inaccessibleTables.map((table) => [
+          table,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ]),
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const objects of [tuple([a]), Type.list()]) {
+          assertBoxedError(
+            () => ets_insert_new(table, objects),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, message),
+          );
+        }
+
+        assertBoxedError(
+          () => ets_insert_new(table, a),
+          "ArgumentError",
+          buildMultiArgumentErrorMsg([
+            [1, message],
+            [2, "not a tuple"],
+          ]),
+        );
+      }
+    });
+  });
+
+  describe("last/1", () => {
+    it("empty table", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        assert.deepStrictEqual(ets_last(table), endOfTable);
+
+        ets_insert(table, tuple([a]));
+        ets_delete_2(table, a);
+        assert.deepStrictEqual(ets_last(table), endOfTable);
+      }
+    });
+
+    it("one key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, tuple([a, b]));
+
+        assert.deepStrictEqual(ets_last(table), b);
+      }
+    });
+
+    it("several objects with the key", () => {
+      const objects = [3, 1, 2].map((value) => tuple([a, integer(value)]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list(objects));
+
+        assert.deepStrictEqual(ets_last(table), a);
+      }
+    });
+
+    it("several keys in an ordered set", () => {
+      const table = newTable([atom("ordered_set")]);
+      const keys = [b, integer(2), Type.bitstring("c"), float(1.0), a];
+      ets_insert(table, Type.list(keys.map((key) => tuple([key]))));
+
+      assert.deepStrictEqual(ets_last(table), Type.bitstring("c"));
+    });
+
+    it("several keys in a table that isn't an ordered set", () => {
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newTable([atom(type)]);
+        const objects = [tuple([a]), tuple([b]), tuple([integer(1)])];
+        ets_insert(table, Type.list(objects));
+
+        // Only an ordered set has a last key of its own.
+        assert.deepStrictEqual(ets_last(table), ets_first(table));
+      }
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() => {
+          const newTableId = newTable([atom(protection)]);
+          ets_insert(newTableId, tuple([a]));
+
+          return newTableId;
+        });
+
+        assert.deepStrictEqual(ets_last(table), a);
+      }
+    });
+
+    it("raises ArgumentError if the table of another process is private", () => {
+      const {result: table} = runInProcess(() => newTable([atom("private")]));
+
+      assertBoxedError(
+        () => ets_last(table),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if there's no such table", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const [table, message] of [
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_last(table),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("last_lookup/1", () => {
+    it("empty table", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        assert.deepStrictEqual(ets_last_lookup(table), endOfTable);
+
+        ets_insert(table, tuple([a]));
+        ets_delete_2(table, a);
+        assert.deepStrictEqual(ets_last_lookup(table), endOfTable);
+      }
+    });
+
+    it("one key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, tuple([a, b]));
+
+        assert.deepStrictEqual(
+          ets_last_lookup(table),
+          tuple([b, Type.list([tuple([a, b])])]),
+        );
+      }
+    });
+
+    it("several objects with the key", () => {
+      const objects = [3, 1, 2].map((value) => tuple([a, integer(value)]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list(objects));
+
+        assert.deepStrictEqual(
+          ets_last_lookup(table),
+          tuple([a, Type.list(objects)]),
+        );
+      }
+    });
+
+    it("several keys in an ordered set", () => {
+      const table = newTable([atom("ordered_set")]);
+      const keys = [b, integer(2), Type.bitstring("c"), float(1.0), a];
+      ets_insert(table, Type.list(keys.map((key) => tuple([key]))));
+
+      assert.deepStrictEqual(
+        ets_last_lookup(table),
+        tuple([Type.bitstring("c"), Type.list([tuple([Type.bitstring("c")])])]),
+      );
+    });
+
+    it("several keys in a table that isn't an ordered set", () => {
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newTable([atom(type)]);
+        const objects = [tuple([a]), tuple([b]), tuple([integer(1)])];
+        ets_insert(table, Type.list(objects));
+
+        // Only an ordered set has a last key of its own.
+        assert.deepStrictEqual(ets_last_lookup(table), ets_first_lookup(table));
+      }
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() => {
+          const newTableId = newTable([atom(protection)]);
+          ets_insert(newTableId, tuple([a]));
+
+          return newTableId;
+        });
+
+        assert.deepStrictEqual(
+          ets_last_lookup(table),
+          tuple([a, Type.list([tuple([a])])]),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the table of another process is private", () => {
+      const {result: table} = runInProcess(() => newTable([atom("private")]));
+
+      assertBoxedError(
+        () => ets_last_lookup(table),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if there's no such table", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const [table, message] of [
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_last_lookup(table),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
   describe("lookup/2", () => {
     it("missing key", () => {
       for (const type of TABLE_TYPES) {
@@ -705,6 +1590,291 @@ describe("Erlang_Ets", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an atom or a table identifier"),
       );
+    });
+  });
+
+  // Each case runs with 3 and with 4 args, since the functions differ only for a missing key.
+  describe("lookup_element/3 and lookup_element/4", () => {
+    const myDefault = atom("my_default");
+
+    const VARIANTS = [
+      ets_lookup_element_3,
+      (table, key, position) =>
+        ets_lookup_element_4(table, key, position, myDefault),
+    ];
+
+    it("gives the element, or a list of them in a bag", () => {
+      const [one, two, three, four] = [1, 2, 3, 4].map((value) =>
+        integer(value),
+      );
+      const bagObjects = [
+        tuple([a, two]),
+        tuple([a, one, three]),
+        tuple([a, two]),
+      ];
+
+      for (const [type, objects, expected] of [
+        ["bag", bagObjects, Type.list([two, one])],
+        ["duplicate_bag", bagObjects, Type.list([two, one, two])],
+        ["ordered_set", [tuple([a, two])], two],
+        ["set", [tuple([a, two])], two],
+      ]) {
+        for (const lookupElement of VARIANTS) {
+          const table = newTable([atom(type)]);
+          ets_insert(table, Type.list([tuple([b, four]), ...objects]));
+
+          assert.deepStrictEqual(lookupElement(table, a, two), expected);
+
+          // The BEAM cuts the position to 32 bits.
+          assert.deepStrictEqual(
+            lookupElement(table, a, integer(2n ** 32n + 2n)),
+            expected,
+          );
+        }
+      }
+    });
+
+    it("the key's own position", () => {
+      const key = integer(1);
+
+      for (const [type, expected] of [
+        ["bag", Type.list([key])],
+        ["duplicate_bag", Type.list([key])],
+        ["ordered_set", key],
+        ["set", key],
+      ]) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, tuple([a, key]));
+
+        for (const lookupElement of VARIANTS) {
+          assert.deepStrictEqual(
+            lookupElement(table, key, integer(2)),
+            expected,
+          );
+        }
+      }
+    });
+
+    it("missing key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([b, integer(1)]));
+
+        // The default comes back even when no object could have the position.
+        for (const value of [1n, 3n, 2n ** 31n, 2n ** 59n - 1n]) {
+          const position = integer(value);
+
+          assert.deepStrictEqual(
+            ets_lookup_element_4(table, a, position, myDefault),
+            myDefault,
+          );
+
+          assertBoxedError(
+            () => ets_lookup_element_3(table, a, position),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "not a key that exists in the table"),
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if the position is bad, whether the key is there or not", () => {
+      const sizeMessage = "position is greater than the size of the object";
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([a, integer(1)]));
+
+        for (const [position, message] of [
+          [integer(0), "out of range"],
+          [integer(-1), "out of range"],
+          [integer(-(2n ** 70n)), "out of range"],
+          [float(2.0), "not an integer"],
+          [b, "not an integer"],
+          [integer(2n ** 59n), sizeMessage],
+          [integer(2n ** 70n), sizeMessage],
+        ]) {
+          for (const key of [a, b]) {
+            for (const lookupElement of VARIANTS) {
+              assertBoxedError(
+                () => lookupElement(table, key, position),
+                "ArgumentError",
+                buildArgumentErrorMsg(3, message),
+              );
+            }
+          }
+        }
+      }
+    });
+
+    // A position of 2 ** 32 is cut to 0, which crashes the VM, so the Elixir test doesn't have it.
+    it("raises ArgumentError if an object with the key doesn't have the position", () => {
+      const small = tuple([a, integer(1)]);
+      const large = tuple([a, integer(1), integer(2)]);
+
+      for (const [type, objects] of [
+        ["bag", [large, small]],
+        ["duplicate_bag", [large, small]],
+        ["ordered_set", [small]],
+        ["set", [small]],
+      ]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list(objects));
+
+        for (const position of [
+          3n,
+          2n ** 31n,
+          2n ** 32n,
+          2n ** 32n + 3n,
+          2n ** 59n - 1n,
+        ]) {
+          for (const lookupElement of VARIANTS) {
+            assertBoxedError(
+              () => lookupElement(table, a, integer(position)),
+              "ArgumentError",
+              buildArgumentErrorMsg(
+                3,
+                "position is greater than the size of the object",
+              ),
+            );
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table can't be read", () => {
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const lookupElement of VARIANTS) {
+          assertBoxedError(
+            () => lookupElement(table, a, integer(1)),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, message),
+          );
+
+          assertBoxedError(
+            () => lookupElement(table, a, integer(0)),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([
+              [1, message],
+              [3, "out of range"],
+            ]),
+          );
+        }
+      }
+    });
+  });
+
+  describe("member/2", () => {
+    it("tells whether the table has an object with the key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        assertBoxedFalse(ets_member(table, a));
+
+        ets_insert(
+          table,
+          Type.list([tuple([a, integer(1)]), tuple([a, integer(2)])]),
+        );
+        assertBoxedTrue(ets_member(table, a));
+        assertBoxedFalse(ets_member(table, b));
+
+        ets_delete_2(table, a);
+        assertBoxedFalse(ets_member(table, a));
+      }
+    });
+
+    it("keys that are equal but not strictly equal", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([integer(1)]));
+
+        assertBoxedTrue(ets_member(table, integer(1)));
+
+        assert.deepStrictEqual(
+          ets_member(table, float(1.0)),
+          Type.boolean(type === "ordered_set"),
+        );
+      }
+    });
+
+    it("key deleted from a fixed table", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([a]));
+        ets_safe_fixtable(table, Type.boolean(true));
+        ets_delete_2(table, a);
+
+        assertBoxedFalse(ets_member(table, a));
+      }
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() => {
+          const newTableId = newTable([atom(protection)]);
+          ets_insert(newTableId, tuple([a]));
+
+          return newTableId;
+        });
+
+        assertBoxedTrue(ets_member(table, a));
+      }
+    });
+
+    it("raises ArgumentError if the table can't be read", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const inaccessibleTables = ["private"].map(
+        (protection) => runInProcess(() => newTable([atom(protection)])).result,
+      );
+
+      for (const [table, message] of [
+        ...inaccessibleTables.map((table) => [
+          table,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ]),
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_member(table, a),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
     });
   });
 
@@ -1008,6 +2178,1434 @@ describe("Erlang_Ets", () => {
           () => newTable([option]),
           "ArgumentError",
           buildArgumentErrorMsg(2, "invalid options"),
+        );
+      }
+    });
+  });
+
+  describe("next/2, next_lookup/2, prev/2 and prev_lookup/2", () => {
+    const FUNCTIONS = [
+      {name: "next", startName: "first"},
+      {name: "next_lookup", startName: "first_lookup"},
+      {name: "prev", startName: "last"},
+      {name: "prev_lookup", startName: "last_lookup"},
+    ];
+
+    const isLookup = (name) => name.endsWith("_lookup");
+    const step = (name, table, key) => Erlang_Ets[`${name}/2`](table, key);
+
+    // What the function returns for a step to the given key.
+    function stepResult(name, key, objects = [tuple([key])]) {
+      return isLookup(name) ? tuple([key, Type.list(objects)]) : key;
+    }
+
+    // The results of a whole walk, the one of the starting function included.
+    function walk({name, startName}, table) {
+      const results = [];
+      let result = Erlang_Ets[`${startName}/1`](table);
+
+      while (!Interpreter.isStrictlyEqual(result, endOfTable)) {
+        results.push(result);
+        // No table here has more keys, so a walk that never ends fails instead of hanging.
+        assert.isAtMost(results.length, 100);
+
+        const key = isLookup(name) ? Type.tupleGet(result, 0) : result;
+        result = step(name, table, key);
+      }
+
+      return results;
+    }
+
+    it("a whole walk gives every key once", () => {
+      const keys = Array.from({length: 100}, (_item, i) => integer(i));
+      const objects = keys.map((key) => tuple([a, key]));
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, Type.list(objects));
+
+        for (const fun of FUNCTIONS) {
+          const results = walk(fun, table);
+          const expected = keys.map((key, i) =>
+            stepResult(fun.name, key, [objects[i]]),
+          );
+
+          if (type !== "ordered_set") {
+            assert.sameDeepMembers(results, expected);
+          } else if (fun.startName.startsWith("last")) {
+            assert.deepStrictEqual(results, expected.reverse());
+          } else {
+            assert.deepStrictEqual(results, expected);
+          }
+        }
+      }
+    });
+
+    it("several objects with a key", () => {
+      const objects = [3, 1, 2].map((value) => tuple([a, integer(value)]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list([tuple([b]), ...objects]));
+
+        for (const fun of FUNCTIONS) {
+          assert.sameDeepMembers(walk(fun, table), [
+            stepResult(fun.name, a, objects),
+            stepResult(fun.name, b),
+          ]);
+        }
+      }
+    });
+
+    it("missing key in an ordered set", () => {
+      const table = newTable([atom("ordered_set")]);
+      const emptyTable = newTable([atom("ordered_set")]);
+      ets_insert(table, Type.list([tuple([integer(1)]), tuple([integer(3)])]));
+
+      for (const {name} of FUNCTIONS) {
+        const isNext = name.startsWith("next");
+        const one = stepResult(name, integer(1));
+        const three = stepResult(name, integer(3));
+
+        for (const [key, expected] of [
+          [integer(0), isNext ? one : endOfTable],
+          [integer(2), isNext ? three : one],
+          [a, isNext ? endOfTable : three],
+        ]) {
+          assert.deepStrictEqual(step(name, table, key), expected);
+          assert.deepStrictEqual(step(name, emptyTable, key), endOfTable);
+        }
+      }
+    });
+
+    it("1.0 as the key in an ordered set with 1", () => {
+      const table = newTable([atom("ordered_set")]);
+      const keys = [integer(0), integer(1), integer(2)];
+      ets_insert(table, Type.list(keys.map((key) => tuple([key]))));
+
+      for (const {name} of FUNCTIONS) {
+        assert.deepStrictEqual(
+          step(name, table, float(1.0)),
+          stepResult(name, integer(name.startsWith("next") ? 2 : 0)),
+        );
+      }
+    });
+
+    it(":$end_of_table as a stored key in a table that isn't an ordered set", () => {
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([endOfTable]));
+
+        for (const {name} of FUNCTIONS) {
+          assert.deepStrictEqual(step(name, table, endOfTable), endOfTable);
+        }
+      }
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() => {
+          const newTableId = newTable([atom(protection)]);
+          ets_insert(newTableId, tuple([a]));
+
+          return newTableId;
+        });
+
+        for (const {name} of FUNCTIONS) {
+          assert.deepStrictEqual(step(name, table, a), endOfTable);
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table doesn't take the key", () => {
+      const cases = [[atom("ordered_set"), endOfTable]];
+
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        for (const key of [a, float(1.0), endOfTable]) {
+          cases.push([atom(type), key]);
+        }
+      }
+
+      for (const [type, key] of cases) {
+        const table = newTable([type]);
+        ets_insert(table, tuple([integer(1)]));
+
+        for (const {name} of FUNCTIONS) {
+          assertBoxedError(
+            () => step(name, table, key),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "not a key that exists in the table"),
+          );
+        }
+      }
+    });
+
+    // The key is missing too, but only the table is reported.
+    it("raises ArgumentError if the table can't be read", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const {name} of FUNCTIONS) {
+          assertBoxedError(
+            () => step(name, table, a),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, message),
+          );
+        }
+      }
+    });
+  });
+
+  describe("rename/2", () => {
+    const object = tuple([a, integer(1)]);
+
+    it("named table", () => {
+      newTable([namedTable]);
+      ets_insert(tableName, object);
+      const reference = ets_whereis(tableName);
+
+      assert.strictEqual(ets_rename(tableName, newName), newName);
+
+      assert.deepStrictEqual(ets_lookup(newName, a), Type.list([object]));
+      assert.deepStrictEqual(ets_whereis(newName), reference);
+
+      // The old name is free again.
+      assert.deepStrictEqual(ets_whereis(tableName), atom("undefined"));
+      assert.strictEqual(newTable([namedTable]), tableName);
+    });
+
+    it("named table by its reference", () => {
+      newTable([namedTable]);
+      const reference = ets_whereis(tableName);
+
+      assert.strictEqual(ets_rename(reference, newName), newName);
+      assert.deepStrictEqual(ets_whereis(newName), reference);
+    });
+
+    it("named table back to its old name", () => {
+      newTable([namedTable]);
+      ets_rename(tableName, newName);
+
+      assert.strictEqual(ets_rename(newName, tableName), tableName);
+      assert.deepStrictEqual(ets_whereis(newName), atom("undefined"));
+    });
+
+    it("the new name is free after the table is deleted", () => {
+      newTable([namedTable]);
+      ets_rename(tableName, newName);
+      ets_delete_1(newName);
+
+      assert.deepStrictEqual(ets_whereis(newName), atom("undefined"));
+    });
+
+    it("unnamed table, also to its own name and to a taken one", () => {
+      const table = newTable();
+      ets_insert(table, object);
+
+      assert.deepStrictEqual(ets_rename(table, newName), table);
+      assert.deepStrictEqual(ets_whereis(newName), atom("undefined"));
+      assert.deepStrictEqual(ets_rename(table, newName), table);
+
+      newTable([namedTable]);
+      const reference = ets_whereis(tableName);
+
+      assert.deepStrictEqual(ets_rename(table, tableName), table);
+      assert.deepStrictEqual(ets_whereis(tableName), reference);
+      assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+    });
+
+    it("public table of another process", () => {
+      runInProcess(() => newTable([namedTable, atom("public")]));
+
+      assert.strictEqual(ets_rename(tableName, newName), newName);
+    });
+
+    it("raises ArgumentError if the name is taken, also by the table itself", () => {
+      newTable([namedTable]);
+      ets_new(newName, Type.list([namedTable]));
+
+      for (const name of [newName, tableName]) {
+        const reference = ets_whereis(name);
+
+        assertBoxedError(
+          () => ets_rename(tableName, name),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "table name already exists"),
+        );
+
+        assert.deepStrictEqual(ets_whereis(name), reference);
+      }
+    });
+
+    it("raises ArgumentError if the name isn't an atom", () => {
+      for (const table of [newTable(), newTable([namedTable])]) {
+        assertBoxedError(
+          () => ets_rename(table, integer(1)),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid table name (must be an atom)"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => ets_rename(tableName, integer(1)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "the table identifier does not refer to an existing ETS table"],
+          [2, "invalid table name (must be an atom)"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if the table of another process isn't public", () => {
+      for (const protection of ["protected", "private"]) {
+        const {result: table} = runInProcess(() =>
+          newTable([atom(protection)]),
+        );
+
+        assertBoxedError(
+          () => ets_rename(table, newName),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "the table identifier refers to an ETS table with insufficient access rights",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if there's no such table", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const [table, message] of [
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_rename(table, newName),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("safe_fixtable/2", () => {
+    const isFalse = Type.boolean(false);
+    const isTrue = Type.boolean(true);
+
+    // A public table with the object {:a}.
+    function newFilledTable(type) {
+      const table = newTable([atom(type), atom("public")]);
+      ets_insert(table, tuple([a]));
+
+      return table;
+    }
+
+    function assertNoPlace(table) {
+      assertBoxedError(
+        () => ets_next(table, a),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a key that exists in the table"),
+      );
+    }
+
+    it("a walk goes on from each key it deletes", () => {
+      const keys = Array.from({length: 100}, (_item, i) => integer(i));
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(
+          table,
+          Type.list(keys.flatMap((key) => [tuple([key, a]), tuple([key, b])])),
+        );
+
+        assert.deepStrictEqual(ets_safe_fixtable(table, isTrue), isTrue);
+
+        const walked = [];
+        let key = ets_first(table);
+
+        while (!Interpreter.isStrictlyEqual(key, endOfTable)) {
+          walked.push(key);
+          ets_delete_2(table, key);
+
+          assert.deepStrictEqual(ets_lookup(table, key), Type.list());
+          assert.deepStrictEqual(ets_first(table), ets_next(table, key));
+
+          key = ets_next(table, key);
+        }
+
+        assert.sameDeepMembers(walked, keys);
+        assert.deepStrictEqual(ets_safe_fixtable(table, isFalse), isTrue);
+      }
+    });
+
+    it("a deleted key put back", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newFilledTable(type);
+        ets_safe_fixtable(table, isTrue);
+        ets_delete_2(table, a);
+        ets_insert(table, tuple([a, b]));
+
+        assert.deepStrictEqual(ets_first(table), a);
+        assert.deepStrictEqual(ets_next(table, a), endOfTable);
+        assert.deepStrictEqual(
+          ets_lookup(table, a),
+          Type.list([tuple([a, b])]),
+        );
+      }
+    });
+
+    it("only a key deleted while the table is fixed keeps its place", () => {
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newFilledTable(type);
+        ets_delete_2(table, a);
+        ets_safe_fixtable(table, isTrue);
+        ets_safe_fixtable(table, isTrue);
+        ets_delete_2(table, a);
+        assertNoPlace(table);
+
+        ets_insert(table, tuple([a]));
+        ets_delete_2(table, a);
+
+        ets_safe_fixtable(table, isFalse);
+
+        for (const name of ["next", "next_lookup", "prev", "prev_lookup"]) {
+          assert.deepStrictEqual(Erlang_Ets[`${name}/2`](table, a), endOfTable);
+        }
+
+        ets_safe_fixtable(table, isFalse);
+        assertNoPlace(table);
+      }
+    });
+
+    it("unfixing by a process that has no fixation does nothing", () => {
+      const table = newFilledTable("set");
+      assert.deepStrictEqual(ets_safe_fixtable(table, isFalse), isTrue);
+
+      ets_safe_fixtable(table, isTrue);
+      ets_delete_2(table, a);
+
+      const {result} = runInProcess(() => ets_safe_fixtable(table, isFalse));
+
+      assert.deepStrictEqual(result, isTrue);
+      assert.deepStrictEqual(ets_next(table, a), endOfTable);
+    });
+
+    it("a process that ends lets go of the table", () => {
+      const table = newFilledTable("set");
+
+      const {process} = runInProcess(() => {
+        ets_safe_fixtable(table, isTrue);
+        ets_safe_fixtable(table, isTrue);
+      });
+
+      ets_delete_2(table, a);
+      assert.deepStrictEqual(ets_next(table, a), endOfTable);
+
+      process.next = () => Scheduler.state.stack.pop();
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assertNoPlace(table);
+    });
+
+    it("raises ArgumentError if the second argument isn't a boolean", () => {
+      for (const arg of [a, integer(1), atom("nil")]) {
+        assertBoxedError(
+          () => ets_safe_fixtable(newTable(), arg),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a boolean value"),
+        );
+      }
+    });
+
+    // The second argument is wrong too, but only the table is reported.
+    it("raises ArgumentError if the table can't be read", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_safe_fixtable(table, integer(1)),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("slot/2", () => {
+    // The lists of objects in all the slots, from 0 to the end of the table.
+    function allSlots(table) {
+      const slots = [];
+      let result = ets_slot(table, integer(0));
+
+      while (!Interpreter.isStrictlyEqual(result, endOfTable)) {
+        slots.push(result);
+        // No table here has more slots, so a walk that never ends fails instead of hanging.
+        assert.isAtMost(slots.length, 1_000);
+
+        result = ets_slot(table, integer(slots.length));
+      }
+
+      return slots;
+    }
+
+    it("the slots until the end of the table have every object once", () => {
+      for (const type of TABLE_TYPES) {
+        for (const count of [1, 100, 1_000]) {
+          const table = newTable([atom(type)]);
+          const objects = Array.from({length: count}, (_item, i) =>
+            tuple([integer(i), a]),
+          );
+          ets_insert(table, Type.list(objects));
+
+          const slots = allSlots(table);
+
+          if (type === "ordered_set") {
+            assert.deepStrictEqual(
+              slots,
+              objects.map((object) => Type.list([object])),
+            );
+          } else {
+            assert.sameDeepMembers(slots.flatMap(Type.listToArray), objects);
+          }
+        }
+      }
+    });
+
+    it("several objects with a key", () => {
+      const objects = [3, 1, 2].map((value) => tuple([a, integer(value)]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list(objects));
+
+        assert.deepStrictEqual(
+          allSlots(table).flatMap(Type.listToArray),
+          objects,
+        );
+      }
+    });
+
+    it("empty table", () => {
+      for (const type of TABLE_TYPES) {
+        const slots = allSlots(newTable([atom(type)]));
+
+        assert.deepStrictEqual(
+          slots,
+          Array(type === "ordered_set" ? 0 : 256).fill(Type.list()),
+        );
+      }
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() =>
+          newTable([atom("ordered_set"), atom(protection)]),
+        );
+
+        assert.deepStrictEqual(ets_slot(table, integer(0)), endOfTable);
+      }
+    });
+
+    it("raises ArgumentError if there's no such slot", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([a]));
+        const end = allSlots(table).length;
+
+        for (const index of [
+          integer(end + 1),
+          integer(-1),
+          integer(2n ** 70n),
+          float(0.0),
+          a,
+        ]) {
+          assertBoxedError(
+            () => ets_slot(table, index),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "out of range"),
+          );
+        }
+      }
+    });
+
+    // The slot is out of range too, but only the table is reported.
+    it("raises ArgumentError if the table can't be read", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_slot(table, integer(-1)),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("take/2", () => {
+    it("returns the objects with the key and deletes them and no others", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        const objects = [3, 1, 2].map((value) => tuple([a, integer(value)]));
+        const other = tuple([b, integer(1)]);
+        ets_insert(table, Type.list([other, ...objects]));
+
+        const expected = type.endsWith("bag") ? objects : objects.slice(-1);
+
+        assert.deepStrictEqual(ets_take(table, a), Type.list(expected));
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list());
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list([other]));
+      }
+    });
+
+    it("missing key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        assert.deepStrictEqual(ets_take(table, a), Type.list());
+
+        ets_insert(table, tuple([b]));
+        assert.deepStrictEqual(ets_take(table, a), Type.list());
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list([tuple([b])]));
+      }
+    });
+
+    it("keys that are equal but not strictly equal", () => {
+      const object = tuple([integer(1), a]);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, object);
+
+        const [taken, left] =
+          type === "ordered_set" ? [[object], []] : [[], [object]];
+
+        assert.deepStrictEqual(ets_take(table, float(1.0)), Type.list(taken));
+        assert.deepStrictEqual(ets_lookup(table, integer(1)), Type.list(left));
+      }
+    });
+
+    it("a walk of a fixed table goes on from a taken key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list([tuple([a]), tuple([b])]));
+        ets_safe_fixtable(table, Type.boolean(true));
+
+        const key1 = ets_first(table);
+        const key2 = ets_next(table, key1);
+
+        assert.deepStrictEqual(
+          ets_take(table, key1),
+          Type.list([tuple([key1])]),
+        );
+        assert.deepStrictEqual(ets_next(table, key1), key2);
+      }
+    });
+
+    it("public table of another process", () => {
+      const {result: table} = runInProcess(() => {
+        const newTableId = newTable([atom("public")]);
+        ets_insert(newTableId, tuple([a]));
+
+        return newTableId;
+      });
+
+      assert.deepStrictEqual(ets_take(table, a), Type.list([tuple([a])]));
+      assert.deepStrictEqual(ets_lookup(table, a), Type.list());
+    });
+
+    it("raises ArgumentError if the table can't be written", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const inaccessibleTables = ["private", "protected"].map(
+        (protection) => runInProcess(() => newTable([atom(protection)])).result,
+      );
+
+      for (const [table, message] of [
+        ...inaccessibleTables.map((table) => [
+          table,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ]),
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_take(table, a),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  // Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
+  // the default.
+  describe("update_counter/3 and update_counter/4", () => {
+    const [c, x] = ["c", "x"].map((name) => atom(name));
+
+    const counterMessage =
+      "the value in the given position, in the object, is not an integer";
+    const invalidMessage = "not a valid update operation";
+    const keyposMessage = "the position is the same as the key position";
+    const positionMessage =
+      "the position in the update operation is out of range";
+
+    // The largest integer the BEAM takes
+    const maxInteger = 2n ** 4_194_240n - 1n;
+
+    // Boxes the JS numbers and BigInts among the elements.
+    const box = (...elements) =>
+      tuple(
+        elements.map((element) =>
+          ["bigint", "number"].includes(typeof element)
+            ? integer(element)
+            : element,
+        ),
+      );
+
+    const integers = (...values) =>
+      Type.list(values.map((value) => integer(value)));
+
+    const updateCounter = (...args) =>
+      Erlang_Ets[`update_counter/${args.length}`](...args);
+
+    it("updates the object with the key and no others", () => {
+      const other = box(b, 10, 5, x);
+
+      for (const type of ["ordered_set", "set"]) {
+        for (const [updateOp, result, second, third] of [
+          [integer(3), integer(13), 13, 5],
+          [integer(-30), integer(-20), -20, 5],
+          [box(3, 2), integer(7), 10, 7],
+          [box(2, 0), integer(10), 10, 5],
+          [box(2, 10, 5, 0), integer(0), 0, 5],
+          [box(2, 10, 20, 0), integer(20), 20, 5],
+          [box(2, 11, 20, 0), integer(0), 0, 5],
+          [box(2, -10, 0, 7), integer(0), 0, 5],
+          [box(3, -10, 0, 7), integer(7), 10, 7],
+          [box(2, 0, -1, 7), integer(7), 7, 5],
+          [box(2, 0, 10, 7), integer(10), 10, 5],
+          [box(2, 0, 11, 7), integer(10), 10, 5],
+          [box(2, 1, 0, 2n ** 70n), integer(2n ** 70n), 2n ** 70n, 5],
+          [box(2, 1, 2n ** 70n, 0), integer(11), 11, 5],
+          [box(2, 2n ** 53n), integer(2n ** 53n + 10n), 2n ** 53n + 10n, 5],
+          [box(2, -(2n ** 64n)), integer(10n - 2n ** 64n), 10n - 2n ** 64n, 5],
+          [Type.list(), Type.list(), 10, 5],
+          [Type.list([box(3, 1)]), integers(6), 10, 6],
+          [Type.list([box(3, 1), box(2, 1, 5, 0)]), integers(6, 0), 0, 6],
+          [
+            Type.list([box(2, 2n ** 64n), box(2, 1), box(2, -(2n ** 64n))]),
+            integers(2n ** 64n + 10n, 2n ** 64n + 11n, 11),
+            11,
+            5,
+          ],
+        ]) {
+          for (const rest of [[], [box(c, 0)]]) {
+            const table = newTable([atom(type)]);
+            const object = box(a, 10, 5, x);
+            ets_insert(table, Type.list([object, other]));
+
+            assert.deepStrictEqual(
+              updateCounter(table, a, updateOp, ...rest),
+              result,
+            );
+            assert.deepStrictEqual(
+              ets_lookup(table, a),
+              Type.list([box(a, second, third, x)]),
+            );
+            assert.deepStrictEqual(ets_lookup(table, b), Type.list([other]));
+
+            // The inserted term itself stays as it was.
+            assert.deepStrictEqual(object, box(a, 10, 5, x));
+          }
+        }
+      }
+    });
+
+    it("missing key with a default, and a keypos other than 1", () => {
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+
+        for (const [updateOp, result, expected] of [
+          [integer(1), integer(4), box(1, a, 4)],
+          [box(1, 1), integer(2), box(2, a, 3)],
+          [
+            Type.list([box(1, 1), box(3, 1), box(1, 1)]),
+            integers(2, 4, 3),
+            box(3, a, 4),
+          ],
+          [Type.list(), Type.list(), box(1, a, 3)],
+        ]) {
+          const defaultObject = box(1, x, 3);
+
+          assert.deepStrictEqual(
+            updateCounter(table, a, updateOp, defaultObject),
+            result,
+          );
+          assert.deepStrictEqual(ets_take(table, a), Type.list([expected]));
+
+          // The default term itself stays as it was.
+          assert.deepStrictEqual(defaultObject, box(1, x, 3));
+        }
+      }
+    });
+
+    it("keys that are equal but not strictly equal", () => {
+      const key = float(1.0);
+
+      for (const [type, result, expected] of [
+        ["ordered_set", 6, box(1, 6)],
+        ["set", 1, box(key, 1)],
+      ]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, box(1, 5));
+
+        assert.deepStrictEqual(
+          updateCounter(table, key, integer(1), box(c, 0)),
+          integer(result),
+        );
+        assert.deepStrictEqual(ets_lookup(table, key), Type.list([expected]));
+      }
+    });
+
+    it("raises ArgumentError if the key is missing and there's no default", () => {
+      const keyMessage = "not a key that exists in the table";
+
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([atom(type)]);
+
+        for (const [updateOp, ...otherErrors] of [
+          [integer(1)],
+          [box(1, 1)],
+          [x, [3, invalidMessage]],
+        ]) {
+          assertBoxedError(
+            () => updateCounter(table, a, updateOp),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([[2, keyMessage], ...otherErrors]),
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError and changes nothing if the update operation is bad", () => {
+      const object = box(a, 1, x);
+      const defaultObject = box(c, 1, x);
+
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, object);
+
+        for (const [updateOp, message] of [
+          [x, invalidMessage],
+          [float(1.0), invalidMessage],
+          [box(), invalidMessage],
+          [box(2), invalidMessage],
+          [box(2, 1, 1), invalidMessage],
+          [box(2, x), invalidMessage],
+          [box(float(2.0), 1), invalidMessage],
+          [box(1, x), invalidMessage],
+          [box(1, 1, x, 1), invalidMessage],
+          [box(1, 1, 1, x), invalidMessage],
+          [box(1, 1), keyposMessage],
+          [box(0, 1), positionMessage],
+          [box(-(2n ** 59n), 1), positionMessage],
+          [box(4, 1), positionMessage],
+          [box(2n ** 32n + 2n, 1), positionMessage],
+          [box(2n ** 59n - 1n, 1), positionMessage],
+          [box(2n ** 59n, 1), counterMessage],
+          [box(-(2n ** 59n) - 1n, 1), counterMessage],
+          [box(3, 1), counterMessage],
+          [Type.list([integer(1)]), counterMessage],
+          [Type.list([box(2, 1), x]), invalidMessage],
+          [Type.list([box(2, 1), box(3, 1), box(1, 1)]), counterMessage],
+          [Type.list([box(2, 1), box(1, 1), box(4, 1)]), keyposMessage],
+          [Type.list([box(2, 1), box(4, 1), box(1, 1)]), positionMessage],
+          [Type.improperList([box(1, 1), integer(0)]), keyposMessage],
+        ]) {
+          for (const [key, ...rest] of [
+            [a],
+            [a, defaultObject],
+            [b, defaultObject],
+          ]) {
+            assertBoxedError(
+              () => updateCounter(table, key, updateOp, ...rest),
+              "ArgumentError",
+              buildArgumentErrorMsg(3, message),
+            );
+
+            assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+            assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError without details if the update operation is an improper list of valid ones", () => {
+      const table = newTable();
+      const object = box(a, 1);
+      ets_insert(table, object);
+
+      const improper = Type.improperList([box(2, 1), integer(0)]);
+
+      for (const args of [
+        [table, a, improper],
+        [table, b, improper],
+        [table, a, Type.improperList([box(2, 1), box(2, 1)]), box(c, 1)],
+        [table, b, improper, box(c, 1)],
+        [table, a, improper, c],
+        [tableName, a, improper],
+      ]) {
+        assertBoxedError(
+          () => updateCounter(...args),
+          "ArgumentError",
+          "argument error",
+        );
+
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+      }
+    });
+
+    it("raises ArgumentError if the default is bad, whether the key is there or not", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, box(1, a));
+
+        for (const [defaultObject, message] of [
+          [c, "not a tuple"],
+          [box(), "default tuple too small"],
+          [box(c), "default tuple too small"],
+        ]) {
+          for (const key of [a, b]) {
+            for (const [updateOp, ...otherErrors] of [
+              [box(1, 1)],
+              [box(2, 1)],
+              [x, [3, invalidMessage]],
+            ]) {
+              assertBoxedError(
+                () => updateCounter(table, key, updateOp, defaultObject),
+                "ArgumentError",
+                buildMultiArgumentErrorMsg([...otherErrors, [4, message]]),
+              );
+            }
+          }
+        }
+      }
+    });
+
+    // Compares inside isTrue, so a failure doesn't print a million-digit integer.
+    it("raises SystemLimitError if the result is past the integer size limit", () => {
+      const message = `a system limit has been reached due to ${buildArgumentErrorMsg(3, counterMessage).replace("were found ", "")}`;
+      const list = Type.list([box(2, 1), box(3, 1), box(2, 1)]);
+
+      for (const type of ["ordered_set", "set"]) {
+        // The operations before the failed one stay, but only in an object that was there.
+        for (const [second, ...args] of [
+          [1, a, box(3, 1)],
+          [1, a, box(3, 1, 5, 0)],
+          [2, a, list],
+          [2, a, list, box(c, 1, 1)],
+          [1, b, list, box(c, 1, maxInteger)],
+        ]) {
+          const table = newTable([atom(type)]);
+          ets_insert(table, box(a, 1, maxInteger));
+
+          assertBoxedError(
+            () => updateCounter(table, ...args),
+            "SystemLimitError",
+            message,
+          );
+
+          assert.deepStrictEqual(
+            ets_lookup_element_3(table, a, integer(2)),
+            integer(second),
+          );
+          assert.isTrue(
+            ets_lookup_element_3(table, a, integer(3)) === maxInteger,
+          );
+          assertBoxedFalse(ets_member(table, b));
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table is a bag or can't be written", () => {
+      const {result: protectedTable} = runInProcess(() =>
+        newTable([atom("protected")]),
+      );
+
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const typeMessage =
+        "the table identifier refers to an ETS table of a type not supported by this operation";
+
+      for (const [table, message] of [
+        [newTable([atom("bag")]), typeMessage],
+        [newTable([atom("duplicate_bag")]), typeMessage],
+        [
+          protectedTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const [args, ...otherErrors] of [
+          [[box(2, 1)]],
+          [[x], [3, invalidMessage]],
+          [[box(2, 1), box(c, 1)]],
+          [[x, box(c, 1)]],
+        ]) {
+          assertBoxedError(
+            () => updateCounter(table, a, ...args),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([[1, message], ...otherErrors]),
+          );
+        }
+      }
+    });
+  });
+
+  // Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
+  // the default.
+  describe("update_element/3 and update_element/4", () => {
+    const [c, x, y, z] = ["c", "x", "y", "z"].map((name) => atom(name));
+    const [one, two, three] = [1, 2, 3].map((value) => integer(value));
+
+    const pair = (position, value) => tuple([integer(position), value]);
+
+    const updateElement = (...args) =>
+      Erlang_Ets[`update_element/${args.length}`](...args);
+
+    it("updates the object with the key and no others", () => {
+      const other = tuple([b, one, two]);
+
+      for (const type of ["ordered_set", "set"]) {
+        for (const [elementSpec, expected] of [
+          [pair(2, x), tuple([a, x, two])],
+          [Type.list([pair(3, x), pair(2, y)]), tuple([a, y, x])],
+          [Type.list([pair(2, x), pair(3, y), pair(2, z)]), tuple([a, z, y])],
+          [Type.list(), tuple([a, one, two])],
+        ]) {
+          for (const rest of [[], [tuple([c])]]) {
+            const table = newTable([atom(type)]);
+            const object = tuple([a, one, two]);
+            ets_insert(table, Type.list([object, other]));
+
+            assertBoxedTrue(updateElement(table, a, elementSpec, ...rest));
+            assert.deepStrictEqual(ets_lookup(table, a), Type.list([expected]));
+            assert.deepStrictEqual(ets_lookup(table, b), Type.list([other]));
+
+            // The inserted term itself stays as it was.
+            assert.deepStrictEqual(object, tuple([a, one, two]));
+          }
+        }
+      }
+    });
+
+    it("missing key", () => {
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+
+        // Without a default the element spec isn't checked.
+        for (const elementSpec of [
+          pair(1, x),
+          pair(2, x),
+          pair(4, x),
+          x,
+          Type.improperList([pair(1, x), integer(0)]),
+        ]) {
+          assertBoxedFalse(updateElement(table, a, elementSpec));
+          assert.deepStrictEqual(ets_first(table), endOfTable);
+        }
+
+        for (const [elementSpec, expected] of [
+          [pair(1, x), tuple([x, a, three])],
+          [Type.list([pair(1, x), pair(3, y), pair(1, z)]), tuple([z, a, y])],
+          [Type.list(), tuple([one, a, three])],
+        ]) {
+          const defaultObject = tuple([one, two, three]);
+
+          assertBoxedTrue(updateElement(table, a, elementSpec, defaultObject));
+          assert.deepStrictEqual(ets_take(table, a), Type.list([expected]));
+
+          // The default term itself stays as it was.
+          assert.deepStrictEqual(defaultObject, tuple([one, two, three]));
+        }
+      }
+    });
+
+    it("keys that are equal but not strictly equal", () => {
+      const key = float(1.0);
+
+      for (const [type, isUpdated, expected3, expected4] of [
+        ["ordered_set", true, [tuple([one, x])], [tuple([one, y])]],
+        ["set", false, [], [tuple([key, y])]],
+      ]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([one, a]));
+
+        assert.deepStrictEqual(
+          updateElement(table, key, pair(2, x)),
+          Type.boolean(isUpdated),
+        );
+        assert.deepStrictEqual(ets_lookup(table, key), Type.list(expected3));
+
+        assertBoxedTrue(updateElement(table, key, pair(2, y), tuple([c, b])));
+        assert.deepStrictEqual(ets_lookup(table, key), Type.list(expected4));
+      }
+    });
+
+    it("raises ArgumentError and changes nothing if the element spec is bad", () => {
+      const invalidMessage = "is not a valid element specification";
+      const keyposMessage = "the position is the same as the key position";
+      const positionMessage =
+        "the position in the update operation is out of range";
+
+      const object = tuple([a, one]);
+      const defaultObject = tuple([c, two]);
+
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, object);
+
+        for (const [elementSpec, message] of [
+          [x, invalidMessage],
+          [tuple([]), invalidMessage],
+          [tuple([two]), invalidMessage],
+          [tuple([two, x, y]), invalidMessage],
+          [tuple([float(2.0), x]), invalidMessage],
+          [pair(-(2n ** 59n) - 1n, x), invalidMessage],
+          [Type.list([Type.list([pair(2, x)])]), invalidMessage],
+          [pair(2n ** 59n, x), "out of range"],
+          [pair(2n ** 70n, x), "out of range"],
+          [pair(1, a), keyposMessage],
+          [pair(0, x), positionMessage],
+          [pair(-(2n ** 59n), x), positionMessage],
+          [pair(3, x), positionMessage],
+          [pair(2n ** 32n + 2n, x), positionMessage],
+          [pair(2n ** 59n - 1n, x), positionMessage],
+          [Type.list([pair(2, x), x]), invalidMessage],
+          [Type.list([pair(2, x), pair(1, x), pair(3, x)]), keyposMessage],
+          [Type.list([pair(2, x), pair(3, x), pair(1, x)]), positionMessage],
+          [Type.improperList([pair(1, x), integer(0)]), keyposMessage],
+        ]) {
+          for (const [key, ...rest] of [
+            [a],
+            [a, defaultObject],
+            [b, defaultObject],
+          ]) {
+            assertBoxedError(
+              () => updateElement(table, key, elementSpec, ...rest),
+              "ArgumentError",
+              buildArgumentErrorMsg(3, message),
+            );
+
+            assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+            assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError without details if the element spec is an improper list of valid pairs", () => {
+      const table = newTable();
+      const object = tuple([a, one]);
+      ets_insert(table, object);
+
+      const improper = Type.improperList([pair(2, x), integer(0)]);
+      const defaultObject = tuple([c, two]);
+
+      for (const args of [
+        [table, a, improper],
+        [table, a, Type.improperList([pair(2, x), pair(2, y)]), defaultObject],
+        [table, b, improper, defaultObject],
+        [table, a, improper, c],
+        [tableName, a, improper],
+      ]) {
+        assertBoxedError(
+          () => updateElement(...args),
+          "ArgumentError",
+          "argument error",
+        );
+
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+      }
+    });
+
+    it("raises ArgumentError if the default is bad, whether the key is there or not", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, tuple([one, a]));
+
+        for (const [defaultObject, message] of [
+          [c, "not a tuple"],
+          [tuple([]), "default tuple too small"],
+          [tuple([c]), "default tuple too small"],
+        ]) {
+          for (const key of [a, b]) {
+            for (const elementSpec of [pair(1, x), pair(2, x), x]) {
+              assertBoxedError(
+                () => updateElement(table, key, elementSpec, defaultObject),
+                "ArgumentError",
+                buildArgumentErrorMsg(4, message),
+              );
+            }
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table is a bag", () => {
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([a, one]));
+
+        for (const key of [a, b]) {
+          for (const [elementSpec, message] of [
+            [pair(1, x), "out of range"],
+            [pair(2, x), "out of range"],
+            [x, "is not a valid element specification"],
+          ]) {
+            for (const rest of [[], [tuple([c, two])]]) {
+              assertBoxedError(
+                () => updateElement(table, key, elementSpec, ...rest),
+                "ArgumentError",
+                buildArgumentErrorMsg(3, message),
+              );
+            }
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table can't be written", () => {
+      const {result: protectedTable} = runInProcess(() =>
+        newTable([atom("protected")]),
+      );
+
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const specMessage = "is not a valid element specification";
+      const defaultObject = tuple([c, two]);
+
+      for (const [table, message] of [
+        [
+          protectedTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const [args, otherErrors] of [
+          [[pair(2, x)], []],
+          [[x], [[3, specMessage]]],
+          [[pair(2, x), defaultObject], [[3, "out of range"]]],
+          [[x, defaultObject], [[3, specMessage]]],
+          [[x, c], [[4, "not a tuple"]]],
+        ]) {
+          assertBoxedError(
+            () => updateElement(table, a, ...args),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([[1, message], ...otherErrors]),
+          );
+        }
+      }
+    });
+  });
+
+  describe("whereis/1", () => {
+    it("returns the same reference of a named table each time", () => {
+      newTable([namedTable]);
+      const result = ets_whereis(tableName);
+
+      assert.isTrue(Type.isReference(result));
+      assert.deepStrictEqual(ets_whereis(tableName), result);
+    });
+
+    it("private table of another process", () => {
+      runInProcess(() => newTable([namedTable, atom("private")]));
+
+      assert.isTrue(Type.isReference(ets_whereis(tableName)));
+    });
+
+    it("name with no table", () => {
+      // An unnamed table doesn't take its name.
+      newTable();
+
+      assert.deepStrictEqual(ets_whereis(tableName), atom("undefined"));
+    });
+
+    it("name of a deleted table", () => {
+      newTable([namedTable]);
+      ets_delete_1(tableName);
+
+      assert.deepStrictEqual(ets_whereis(tableName), atom("undefined"));
+    });
+
+    it("a new table with the same name has another reference", () => {
+      newTable([namedTable]);
+      const oldReference = ets_whereis(tableName);
+      ets_delete_1(tableName);
+      newTable([namedTable]);
+
+      assert.notDeepEqual(ets_whereis(tableName), oldReference);
+    });
+
+    it("the reference works as the table's id", () => {
+      newTable([namedTable]);
+      const reference = ets_whereis(tableName);
+
+      assertBoxedTrue(ets_insert(reference, tuple([a, integer(1)])));
+
+      const objects = Type.list([tuple([a, integer(1)])]);
+      assert.deepStrictEqual(ets_lookup(reference, a), objects);
+      assert.deepStrictEqual(ets_lookup(tableName, a), objects);
+
+      assertBoxedTrue(ets_delete_1(reference));
+      assert.deepStrictEqual(ets_whereis(tableName), atom("undefined"));
+    });
+
+    it("the reference of a deleted table is known as one", () => {
+      newTable([namedTable]);
+      const reference = ets_whereis(tableName);
+      ets_delete_1(tableName);
+
+      assertBoxedError(
+        () => ets_lookup(reference, a),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if the argument isn't an atom", () => {
+      for (const name of [
+        integer(1),
+        Type.bitstring("hologram_ets_test"),
+        ERTS.uniqueReference(),
+        newTable(),
+      ]) {
+        assertBoxedError(
+          () => ets_whereis(name),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid table name (must be an atom)"),
         );
       }
     });

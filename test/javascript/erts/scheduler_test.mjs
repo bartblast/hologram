@@ -5324,6 +5324,23 @@ describe("Scheduler", () => {
       );
     });
 
+    it("the message has the current name of a renamed table", () => {
+      const heirProcess = spawnWaiting();
+      const newName = Type.atom("new_name");
+
+      const {process, table} = spawnOwner({
+        heir: {pid: heirProcess.pid, data},
+        isNamed: true,
+      });
+
+      EtsTables.rename(table, newName);
+      end(process);
+
+      assert.deepStrictEqual(liveMessages(heirProcess), [
+        transferMessage(newName, process.pid),
+      ]);
+    });
+
     it("deletes a table whose heir ended", () => {
       const heirProcess = spawnWaiting();
 
@@ -5350,6 +5367,31 @@ describe("Scheduler", () => {
 
       assert.strictEqual(EtsTables.find(table.id, "read"), "id");
       assert.strictEqual(EtsTables.owned.size, 0);
+    });
+
+    it("drops the fixations of a process that ended, also of its own table that went to the heir", () => {
+      const rootTable = createTable();
+      let ownTable;
+
+      Scheduler.spawn(() => {
+        ownTable = createTable({heir: {pid: ERTS.INIT_PID, data: null}});
+        EtsTables.fix(rootTable);
+        EtsTables.fix(ownTable);
+        EtsTables.fix(createTable());
+
+        return identity;
+      }, []);
+
+      EtsTables.fix(rootTable);
+      Scheduler.run();
+
+      assert.strictEqual(ownTable.owner, ERTS.INIT_PID);
+      assert.strictEqual(ownTable.fixations.size, 0);
+      assert.deepStrictEqual([...rootTable.fixations], [[ERTS.INIT_PID, 1]]);
+      assert.deepStrictEqual(
+        [...EtsTables.fixed],
+        [[ERTS.INIT_PID, new Set([rootTable])]],
+      );
     });
 
     it("deletes the table of a process that is its own heir", () => {

@@ -920,6 +920,8 @@ defmodule Hologram.Test.DifferentialTest do
       for {compiler_opts, text} <- [
             {[], "compiled from bytecode with seed 7"},
             {[pausable: :all], "compiled from bytecode as pausable code with seed 7"},
+            {[pausable: :all, stacktraces?: false],
+             "compiled from bytecode as pausable code without stacktraces with seed 7"},
             {[compiler: :ir], "compiled from IR with seed 7"}
           ] do
         error =
@@ -1177,7 +1179,7 @@ defmodule Hologram.Test.DifferentialTest do
     Process.register(self(), :differential_test_counter)
 
     runs =
-      assert_module_runs_like_beam_in_modes(binary, tmp_dir, [nil, :all],
+      assert_module_runs_like_beam_in_modes(binary, tmp_dir, [[], [pausable: :all]],
         calls: 0,
         args: %{{:f, 1} => [[1], [2]]},
         setup_js: setup_js
@@ -1196,7 +1198,10 @@ defmodule Hologram.Test.DifferentialTest do
     # The plain mode comes first, so the pausable one flunks only when the plain one passes.
     error =
       assert_raise ExUnit.AssertionError, fn ->
-        assert_module_runs_like_beam_in_modes(pausable_binary(), tmp_dir, [nil, @pausable_mfas],
+        assert_module_runs_like_beam_in_modes(
+          pausable_binary(),
+          tmp_dir,
+          [[], [pausable: @pausable_mfas]],
           only: [f: 1],
           args: %{{:f, 1} => [[1]]},
           setup_js: pausable_setup_js("x", ~s'Type.atom("pausable")')
@@ -1207,6 +1212,36 @@ defmodule Hologram.Test.DifferentialTest do
              ":differential_test_pausable compiled from bytecode as pausable code with seed"
 
     assert error.message =~ "JS:   {:ok, :pausable}"
+  end
+
+  test "assert_module_runs_like_beam_in_modes/4 takes the stacktraces of each mode", %{
+    tmp_dir: tmp_dir
+  } do
+    # Only code compiled with stacktraces marks the tail call of f/1 with its line.
+    setup_js = """
+    let marked = false;
+    Interpreter.markTailCall = () => { marked = true; };
+
+    Interpreter.defineErlangFunction("differential_test_pausable_js", "f", 1, (_x) =>
+      Type.atom(marked ? "with" : "without"),
+    );
+    """
+
+    runs =
+      assert_module_runs_like_beam_in_modes(
+        pausable_binary(),
+        tmp_dir,
+        [[], [stacktraces?: false]],
+        calls: 0,
+        args: %{{:f, 1} => [[1]], {:id, 1} => [[1]]},
+        known: %{{:f, 1} => "#0"},
+        setup_js: setup_js
+      )
+
+    assert [
+             [{{:f, [1]}, {:ok, 1}, {:ok, :with}}],
+             [{{:f, [1]}, {:ok, 1}, {:ok, :without}}]
+           ] = Enum.map(runs, & &1.known)
   end
 
   test "assert_module_runs_like_beam_in_modes/4 checks a mode before it runs the next one", %{
@@ -1222,11 +1257,16 @@ defmodule Hologram.Test.DifferentialTest do
     binary = pausable_binary()
 
     assert_raise RuntimeError, ~r/planted/, fn ->
-      assert_module_runs_like_beam_in_modes(binary, tmp_dir, [@pausable_mfas], opts)
+      assert_module_runs_like_beam_in_modes(binary, tmp_dir, [[pausable: @pausable_mfas]], opts)
     end
 
     assert_raise ExUnit.AssertionError, ~r/compiled from bytecode with seed/, fn ->
-      assert_module_runs_like_beam_in_modes(binary, tmp_dir, [nil, @pausable_mfas], opts)
+      assert_module_runs_like_beam_in_modes(
+        binary,
+        tmp_dir,
+        [[], [pausable: @pausable_mfas]],
+        opts
+      )
     end
   end
 
@@ -1234,7 +1274,10 @@ defmodule Hologram.Test.DifferentialTest do
     tmp_dir: tmp_dir
   } do
     runs =
-      assert_module_runs_like_beam_in_modes(pausable_binary(), tmp_dir, [nil, @pausable_mfas],
+      assert_module_runs_like_beam_in_modes(
+        pausable_binary(),
+        tmp_dir,
+        [[], [pausable: @pausable_mfas]],
         calls: 0,
         args: %{{:f, 1} => [[1]], {:id, 1} => [[1]]},
         known: %{{:f, 1} => "#0"},
@@ -1251,17 +1294,20 @@ defmodule Hologram.Test.DifferentialTest do
   test "assert_module_runs_like_beam_in_modes/4 raises on bad modes before it runs anything", %{
     tmp_dir: tmp_dir
   } do
-    for {pausables, opts, message} <- [
-          {[nil], [pausable: :all],
+    for {modes, opts, message} <- [
+          {[[]], [pausable: :all],
            ":pausable can't be given as an option next to a list of modes"},
+          {[[]], [stacktraces?: false],
+           ":stacktraces? can't be given as an option next to a list of modes"},
+          {[[seed: 1]], [], ~r/unknown keys \[:seed\]/},
           {[], [], "the list of modes can't be empty"},
-          {[nil, :all], [compiler: :ir], ":pausable can't be given with compiler: :ir"}
+          {[[], [pausable: :all]], [compiler: :ir], ":pausable can't be given with compiler: :ir"}
         ] do
       assert_raise ArgumentError, message, fn ->
         assert_module_runs_like_beam_in_modes(
           :differential_test_absent,
           tmp_dir,
-          pausables,
+          modes,
           opts
         )
       end
