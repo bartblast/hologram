@@ -1681,7 +1681,14 @@ const Erlang = {
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
-      return Type.integerMultiply(left, right);
+      const result = Type.integerMultiply(left, right);
+
+      // The result is past the BEAM's integer size limit
+      if (result === null) {
+        Interpreter.raiseBifError("system_limit", "erlang", "*", [left, right]);
+      }
+
+      return result;
     }
 
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -1710,7 +1717,14 @@ const Erlang = {
   // Start +/2
   "+/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
-      return Type.integerAdd(left, right);
+      const result = Type.integerAdd(left, right);
+
+      // The result is past the BEAM's integer size limit
+      if (result === null) {
+        Interpreter.raiseBifError("system_limit", "erlang", "+", [left, right]);
+      }
+
+      return result;
     }
 
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -1790,7 +1804,14 @@ const Erlang = {
   // Start -/2
   "-/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
-      return Type.integerSubtract(left, right);
+      const result = Type.integerSubtract(left, right);
+
+      // The result is past the BEAM's integer size limit
+      if (result === null) {
+        Interpreter.raiseBifError("system_limit", "erlang", "-", [left, right]);
+      }
+
+      return result;
     }
 
     if (!Type.isNumber(left) || !Type.isNumber(right)) {

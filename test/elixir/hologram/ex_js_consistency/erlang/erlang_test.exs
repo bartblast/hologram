@@ -57,6 +57,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     reason
   end
 
+  # The largest integer below the BEAM's integer size limit. The shift is wrapped, since the compiler
+  # would build the integer itself otherwise.
+  defp max_integer do
+    power = :erlang.bsl(1, wrap_term(4_194_239))
+
+    power - 1 + power
+  end
+
   defp nest_deeply(leaf, wrapper, depth \\ @deep_nesting) do
     Enum.reduce(1..depth, leaf, fn _index, term -> wrapper.(term) end)
   end
@@ -116,6 +124,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.*(n, 1.0) === 1.329_227_995_784_916_2e36
     end
 
+    # Divided back, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      left = :erlang.bsl(1, wrap_term(4_194_175)) - 1
+      right = Integer.pow(2, 64) + 1
+
+      result = :erlang.*(left, right)
+
+      assert div(result, left) == right
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      half = :erlang.bsl(1, wrap_term(2_097_120))
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :*, [half, half]}
+    end
+
+    test "raises SystemLimitError if repeated squaring gets past the integer size limit" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {Integer, :pow, [3, 3_000_000]}
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a * 1",
@@ -161,6 +193,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :*, [:a, 1], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer.
+    test "error frame carries args and error_info if the result is too large" do
+      half = :erlang.bsl(1, wrap_term(2_097_120))
+
+      {module, function, args, info} =
+        try do
+          :erlang.*(half, half)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :*, @erts_info}
+
+      same_args? = args == [half, half]
+      assert same_args?
     end
   end
 
@@ -239,6 +288,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.+(0.0, n) === 1.329_227_995_784_916_2e36
     end
 
+    # Subtracted back, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      integer = max_integer() - 1
+
+      result = :erlang.+(integer, 1)
+
+      assert result - integer == 1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      max = max_integer()
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :+, [max, 1]}
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a + 1",
@@ -276,6 +342,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :+, [:a, 1], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer.
+    test "error frame carries args and error_info if the result is too large" do
+      max = max_integer()
+
+      {module, function, args, info} =
+        try do
+          :erlang.+(max, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :+, @erts_info}
+
+      same_args? = args == [max, 1]
+      assert same_args?
     end
   end
 
@@ -405,6 +488,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.-(n, 0.0) === 1.329_227_995_784_916_2e36
     end
 
+    # Subtracted from the operand, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      integer = 1 - max_integer()
+
+      result = :erlang.-(integer, 1)
+
+      assert integer - result == 1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      min = -max_integer()
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :-, [min, 1]}
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a - 1",
@@ -442,6 +542,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :-, [:a, 1], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer.
+    test "error frame carries args and error_info if the result is too large" do
+      min = -max_integer()
+
+      {module, function, args, info} =
+        try do
+          :erlang.-(min, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :-, @erts_info}
+
+      same_args? = args == [min, 1]
+      assert same_args?
     end
   end
 

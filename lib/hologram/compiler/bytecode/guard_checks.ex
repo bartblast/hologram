@@ -61,8 +61,8 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   }
 
   # The BIFs that can raise on arguments the predicates pass: +, -, * and / on a float overflow or
-  # an integer too big for a double, float/1 on such an integer, bsl/2 and bsr/2 on a result past
-  # the BEAM's integer size limit.
+  # an integer too big for a double, float/1 on such an integer, +, -, *, bsl/2 and bsr/2 on a result
+  # past the BEAM's integer size limit.
   @partial_predicates %{
     {:*, 2} => [:number, :number],
     {:+, 2} => [:number, :number],

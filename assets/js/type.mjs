@@ -466,8 +466,8 @@ export default class Type {
   // and return an integer term. Two numbers stay on number arithmetic while the result is a safe
   // integer: if the true result is safe, the number operation computes it exactly, and if it isn't,
   // the rounded result is at least 2^53 in magnitude and fails the check, so BigInt redoes it.
-  // integerBsl and integerBsr return null when the result is past the BEAM's integer size limit,
-  // and the caller raises system_limit.
+  // integerAdd, integerBsl, integerBsr, integerMultiply and integerSubtract return null when the
+  // result is past the BEAM's integer size limit, and the caller raises system_limit.
 
   static integerAbs(integer) {
     if (typeof integer === "number") {
@@ -486,7 +486,7 @@ export default class Type {
       }
     }
 
-    return Type.#integerFromBigInt(BigInt(left) + BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) + BigInt(right));
   }
 
   // JS number bitwise operators work on 32-bit signed integers, so two numbers take them only
@@ -588,7 +588,7 @@ export default class Type {
       }
     }
 
-    return Type.#integerFromBigInt(BigInt(left) * BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) * BigInt(right));
   }
 
   static integerNegate(integer) {
@@ -618,7 +618,7 @@ export default class Type {
       }
     }
 
-    return Type.#integerFromBigInt(BigInt(left) - BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) - BigInt(right));
   }
 
   // Returns the integer as a BigInt, for BigInt arithmetic.
@@ -1513,11 +1513,15 @@ export default class Type {
       return null;
     }
 
-    const result = BigInt(integer) << BigInt(shift);
+    return Type.#integerWithinLimitFromBigInt(BigInt(integer) << BigInt(shift));
+  }
 
-    return Type.#isPastIntegerLimit(result)
+  // Like Type.#integerFromBigInt(), but returns null when the value is past the BEAM's integer size
+  // limit.
+  static #integerWithinLimitFromBigInt(value) {
+    return Type.#isPastIntegerLimit(value)
       ? null
-      : Type.#integerFromBigInt(result);
+      : Type.#integerFromBigInt(value);
   }
 
   // Whether the term is of a kind that can hold other terms, so it can be nested deeply.

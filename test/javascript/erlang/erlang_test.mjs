@@ -1863,6 +1863,45 @@ describe("Erlang", () => {
       );
     });
 
+    // Divided back, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const left = Type.integer(2n ** 4_194_175n - 1n);
+      const right = Type.integer(2n ** 64n + 1n);
+
+      const result = testedFun(left, right);
+
+      assert.deepStrictEqual(Erlang["div/2"](result, left), right);
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      const half = Type.integer(2n ** 2_097_120n);
+
+      assertBoxedError(
+        () => testedFun(half, half),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    // The steps of Integer.pow(3, 3_000_000)
+    it("raises SystemLimitError if repeated squaring gets past the integer size limit", () => {
+      const pow = (base, exponent) => {
+        if (exponent === 1) {
+          return base;
+        }
+
+        const rest = pow(testedFun(base, base), Math.floor(exponent / 2));
+
+        return exponent % 2 === 0 ? rest : testedFun(base, rest);
+      };
+
+      assertBoxedError(
+        () => pow(Type.integer(3), 3_000_000),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -1919,6 +1958,30 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("*", Type.list([atomA, integer1])),
       ]);
+    });
+
+    // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    it("error frame carries args and error_info if the result is too large", () => {
+      const half = Type.integer(2n ** 2_097_120n);
+
+      let caught;
+
+      try {
+        testedFun(half, half);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 1);
+
+      const [{arityOrArgs, ...frame}] = caught.stacktrace;
+      const {arityOrArgs: _args, ...expectedFrame} = ertsErrorFrame("*", null);
+
+      assert.deepStrictEqual(frame, expectedFrame);
+
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(arityOrArgs, Type.list([half, half])),
+      );
     });
   });
 
@@ -2016,6 +2079,25 @@ describe("Erlang", () => {
       );
     });
 
+    // Subtracted back, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const integer = Type.integer(2n ** 4_194_240n - 2n);
+
+      const result = testedFun(integer, integer1);
+
+      assert.deepStrictEqual(Erlang["-/2"](result, integer), integer1);
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      const max = Type.integer(2n ** 4_194_240n - 1n);
+
+      assertBoxedError(
+        () => testedFun(max, integer1),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -2062,6 +2144,30 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("+", Type.list([atomA, integer1])),
       ]);
+    });
+
+    // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    it("error frame carries args and error_info if the result is too large", () => {
+      const max = Type.integer(2n ** 4_194_240n - 1n);
+
+      let caught;
+
+      try {
+        testedFun(max, integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 1);
+
+      const [{arityOrArgs, ...frame}] = caught.stacktrace;
+      const {arityOrArgs: _args, ...expectedFrame} = ertsErrorFrame("+", null);
+
+      assert.deepStrictEqual(frame, expectedFrame);
+
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(arityOrArgs, Type.list([max, integer1])),
+      );
     });
   });
 
@@ -2312,6 +2418,25 @@ describe("Erlang", () => {
       );
     });
 
+    // Subtracted from the operand, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const integer = Type.integer(2n - 2n ** 4_194_240n);
+
+      const result = testedFun(integer, integer1);
+
+      assert.deepStrictEqual(testedFun(integer, result), integer1);
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      const min = Type.integer(1n - 2n ** 4_194_240n);
+
+      assertBoxedError(
+        () => testedFun(min, integer1),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not a number", () => {
       assertBoxedError(
         () => testedFun(atomA, integer1),
@@ -2358,6 +2483,30 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("-", Type.list([atomA, integer1])),
       ]);
+    });
+
+    // Compared inside isTrue, so a failure doesn't print a million-digit integer.
+    it("error frame carries args and error_info if the result is too large", () => {
+      const min = Type.integer(1n - 2n ** 4_194_240n);
+
+      let caught;
+
+      try {
+        testedFun(min, integer1);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 1);
+
+      const [{arityOrArgs, ...frame}] = caught.stacktrace;
+      const {arityOrArgs: _args, ...expectedFrame} = ertsErrorFrame("-", null);
+
+      assert.deepStrictEqual(frame, expectedFrame);
+
+      assert.isTrue(
+        Interpreter.isStrictlyEqual(arityOrArgs, Type.list([min, integer1])),
+      );
     });
   });
 

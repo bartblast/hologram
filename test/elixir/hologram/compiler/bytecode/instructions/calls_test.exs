@@ -2919,6 +2919,42 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
     end
 
+    # The functions build the big integers from a shift and return something small, like the ones for
+    # the shifts above. They catch the errors, whose args would be slow to pass around too.
+    test "arithmetic near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_calls_arithmetic_limit).
+      -export([a/2, ag/2, m/2, mg/2, p/2, s/2, sg/2]).
+      a(S, Y) -> M = max(S), try M + Y of R -> R - M catch error:E -> E end.
+      ag(S, Y) -> add_guard(max(S), Y).
+      m(S, Y) -> X = max(S), try X * Y of R -> R div X catch error:E -> E end.
+      mg(S, Y) -> multiply_guard(max(S), Y).
+      p(X, N) -> try pow(X, N) of _ -> ok catch error:E -> E end.
+      s(S, Y) -> M = -max(S), try M - Y of R -> R - M catch error:E -> E end.
+      sg(S, Y) -> subtract_guard(-max(S), Y).
+      add_guard(X, Y) when X + Y > 0 -> yes; add_guard(_, _) -> no.
+      max(S) -> P = 1 bsl (S - 1), P - 1 + P.
+      multiply_guard(X, Y) when X * Y > 0 -> yes; multiply_guard(_, _) -> no.
+      pow(X, 1) -> X;
+      pow(X, N) when N rem 2 =:= 0 -> pow(X * X, N div 2);
+      pow(X, N) -> X * pow(X * X, N div 2).
+      subtract_guard(X, Y) when X - Y < 0 -> yes; subtract_guard(_, _) -> no.
+      """
+
+      # max(S) is 2^S - 1, so with this factor the product fits for 4_194_175 bits, not for one more
+      factor = Integer.pow(2, 64) + 1
+
+      calls =
+        for(name <- [:a, :ag, :s, :sg], other <- [-1, 0, 1], do: {name, [4_194_240, other]}) ++
+          for(
+            name <- [:m, :mg],
+            args <- [[4_194_175, factor], [4_194_176, factor], [4_194_240, 1], [4_194_240, 2]],
+            do: {name, args}
+          ) ++ [{:p, [3, 1000]}, {:p, [3, 3_000_000]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
     test "node/1 in a guard", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_guard_node).
