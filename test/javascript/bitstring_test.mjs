@@ -2861,6 +2861,36 @@ describe("Bitstring", () => {
 
         assert.deepStrictEqual(result, Type.integer(-17494n));
       });
+
+      it("decodes the largest integer the BEAM holds", () => {
+        const chunk = Bitstring.fromBytes(new Uint8Array(524_280).fill(0xff));
+
+        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+          type: "integer",
+          size: Type.integer(4_194_240),
+        });
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        // isTrue keeps the huge integer out of the failure message.
+        assert.isTrue(Type.integerToBigInt(result) === (1n << 4_194_240n) - 1n);
+      });
+
+      it("gives null for a value too big for the BEAM", () => {
+        const chunk = Bitstring.fromBytes(
+          new Uint8Array(524_281).fill(0xff),
+          1,
+        );
+
+        const segment = Type.bitstringSegment(Type.variablePattern("value"), {
+          type: "integer",
+          size: Type.integer(4_194_241),
+        });
+
+        const result = Bitstring.decodeSegmentChunk(segment, chunk);
+
+        assert.isTrue(result === null);
+      });
     });
 
     describe("utf8 segment type", () => {

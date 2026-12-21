@@ -45,6 +45,46 @@ defmodule Hologram.Compiler.EncoderTest do
 
   defdelegate encode_ir(ir, context \\ %Context{}), to: Hologram.Compiler.Encoder
 
+  # fn x -> {x, y, z} end
+  defp outer_variables_fun_ir do
+    %IR.AnonymousFunctionType{
+      arity: 1,
+      captured_function: nil,
+      captured_module: nil,
+      clauses: [
+        %IR.FunctionClause{
+          params: [%IR.Variable{name: :x, version: 2}],
+          guards: [],
+          body: %IR.Block{
+            expressions: [
+              %IR.TupleType{
+                data: [
+                  %IR.Variable{name: :x, version: 2},
+                  %IR.Variable{name: :y, version: 0},
+                  %IR.Variable{name: :z, version: 1}
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  end
+
+  # Params for the given args of a call, in code
+  defp called_function_params(""), do: ""
+  defp called_function_params("y, " <> _rest), do: "a, b"
+  defp called_function_params(_args), do: "a"
+
+  # Encodes the given code, where raiser(x) stands for a call that raises an error whose message
+  # names the function it's in.
+  defp encode_raiser_code(code, context) do
+    code
+    |> String.replace("raiser()", ":erlang.error(:function_clause)")
+    |> String.replace("raiser(", ":erlang.error(:function_clause, ")
+    |> encode_code(context)
+  end
+
   # :erlang.orelse/2 calls nested to the left over the given operands, the way `or` and `in` nest
   defp orelse_chain_ir([first_ir | rest_irs]) do
     Enum.reduce(rest_irs, first_ir, fn operand_ir, acc ->
@@ -63,6 +103,18 @@ defmodule Hologram.Compiler.EncoderTest do
       function: :"=:=",
       args: [left_ir, right_ir]
     }
+  end
+
+  # The arity of the generated function that the raiser call in the given code is in.
+  defp raiser_arity(code, context) do
+    js = encode_raiser_code(code, context)
+
+    assert [[_match, arity]] =
+             ~r/\["Elixir\.Aaa\.Bbb", "-my_fun\/2-fun-0-", (\d+)\]/
+             |> Regex.scan(js)
+             |> Enum.uniq()
+
+    String.to_integer(arity)
   end
 
   describe "anonymous function call" do
@@ -97,6 +149,100 @@ defmodule Hologram.Compiler.EncoderTest do
     test "records the line before awaiting an async call", %{ir: ir} do
       assert encode_ir(%{ir | line: 123}, %Context{async?: true}) ==
                "(Interpreter.setFrameLine(123), (await Interpreter.asyncCallAnonymousFunction(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)])))"
+    end
+  end
+
+  describe "call of an anonymous function right where it's written" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # (fn x -> {x, y, z} end).(1)
+      ir = %IR.AnonymousFunctionCall{
+        function: outer_variables_fun_ir(),
+        args: [%IR.IntegerType{value: 1}]
+      }
+
+      [context: %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}, ir: ir]
+    end
+
+    test "carries null as the frame arity", %{context: context, ir: ir} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      expected =
+        normalize_newlines("""
+        Interpreter.callAnonymousFunctionSync(Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], context, "-my_fun/2-fun-0-", null, null), [Type.integer(1n)])\
+        """)
+
+      assert encode_ir(ir, context) == expected
+    end
+
+    test "in waiting code carries null after the waiting body", %{context: context, ir: ir} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      expected =
+        normalize_newlines("""
+        (await Interpreter.asyncCallAnonymousFunction(Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], context, "-my_fun/2-fun-0-", [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: async (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], null), [Type.integer(1n)]))\
+        """)
+
+      assert encode_ir(ir, %{context | async?: true, copy?: true}) == expected
+    end
+
+    test "carries the arity with the outer variables when an arg isn't simple", %{
+      context: context,
+      ir: ir
+    } do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      # (fn x -> {x, y, z} end).(my_fun())
+      call_ir = %{ir | args: [%IR.LocalFunctionCall{function: :my_fun, args: []}]}
+
+      assert encode_ir(call_ir, context) =~ ~s'}}], context, "-my_fun/2-fun-0-", null, 3), ['
+    end
+
+    test "carries null for a capture with the module in a variable, whatever the args" do
+      Application.put_env(:hologram, :client_stacktraces, true)
+      context = %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}
+
+      assert encode_code("(&mod.my_fun/1).(other_fun(y))", context) =~
+               ~s'}], context, "-my_fun/2-fun-0-", null, null), ['
+
+      # These only look similar.
+      codes = [
+        "(fn x -> mod.my_fun(x) end).(other_fun(y))",
+        "(& &1.my_fun(&1)).(other_fun(y))",
+        "(& &1.mod.my_fun(&1)).(other_fun(y))",
+        "(&other_fun(y).my_fun/1).(other_fun(y))"
+      ]
+
+      for code <- codes do
+        js = encode_code(code, context)
+
+        assert js =~ ~s'context, "-my_fun/2-fun-0-"'
+        refute js =~ "null, null), ["
+      end
+    end
+
+    test "carries no frame arity when client stacktraces are disabled", %{
+      context: context,
+      ir: ir
+    } do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert encode_ir(ir, context) =~
+               ~r/}}\], context, "-my_fun\/2-fun-0-"\), \[Type\.integer\(1n\)\]\)$/
+    end
+
+    test "carries no frame arity outside a definition", %{ir: ir} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      assert encode_ir(ir, %Context{module: Aaa.Bbb}) =~
+               ~r/}}\], context\), \[Type\.integer\(1n\)\]\)$/
     end
   end
 
@@ -860,6 +1006,61 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_ir(ir, %Context{async?: true, module: Aaa.Bbb}) == expected
     end
+
+    test "carries the frame arity, which counts the outer variables" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      context = %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}
+
+      expected =
+        normalize_newlines("""
+        Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], context, "-my_fun/2-fun-0-", null, 3)\
+        """)
+
+      assert encode_ir(outer_variables_fun_ir(), context) == expected
+    end
+
+    test "in waiting code carries the frame arity after the waiting body" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      context = %Context{
+        arity: 2,
+        async?: true,
+        copy?: true,
+        function: :my_fun,
+        module: Aaa.Bbb
+      }
+
+      expected =
+        normalize_newlines("""
+        Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], context, "-my_fun/2-fun-0-", [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: async (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], 3)\
+        """)
+
+      assert encode_ir(outer_variables_fun_ir(), context) == expected
+    end
+
+    test "carries no frame arity when client stacktraces are disabled" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      context = %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}
+
+      assert encode_ir(outer_variables_fun_ir(), context) =~
+               ~r/}}\], context, "-my_fun\/2-fun-0-"\)$/
+    end
+
+    test "carries no frame arity outside a definition" do
+      assert encode_ir(outer_variables_fun_ir(), %Context{module: Aaa.Bbb}) =~
+               ~r/}}\], context\)$/
+    end
   end
 
   describe "atom type" do
@@ -1072,6 +1273,187 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert encode_ir(ir) ==
                ~s/Type.bitstringSegment(Type.integer(123n), {type: "integer", endianness: "big"})/
+    end
+  end
+
+  describe "bitstring segment, variable in a pattern" do
+    defp clause_ir(segments, body_exprs) do
+      %IR.FunctionClause{
+        params: [%IR.BitstringType{segments: segments}],
+        guards: [],
+        body: %IR.Block{expressions: body_exprs}
+      }
+    end
+
+    defp segment_ir(value, modifiers \\ [type: :integer]) do
+      %IR.BitstringSegment{value: value, modifiers: modifiers}
+    end
+
+    @x %IR.Variable{name: :x, version: 0}
+    @x_js ~s/Type.bitstringSegment(Type.variablePattern("x_0"), {type: "integer"})/
+    @placeholder_js ~s/Type.bitstringSegment(Type.matchPlaceholder(), {type: "integer"})/
+
+    test "never read" do
+      # (<<x>>) do :ok end
+      js =
+        [segment_ir(@x)]
+        |> clause_ir([%IR.AtomType{value: :ok}])
+        |> encode_ir()
+
+      assert js =~ "Type.bitstringPattern([#{@placeholder_js}])"
+    end
+
+    test "never read, in a nested anonymous function" do
+      # () do fn <<x>> -> :ok end end
+      fun = %IR.AnonymousFunctionType{
+        arity: 1,
+        clauses: [clause_ir([segment_ir(@x)], [%IR.AtomType{value: :ok}])]
+      }
+
+      clause = %IR.FunctionClause{
+        params: [],
+        guards: [],
+        body: %IR.Block{expressions: [fun]}
+      }
+
+      assert encode_ir(clause) =~ "Type.bitstringPattern([#{@placeholder_js}])"
+    end
+
+    test "never read, while another version of it is" do
+      # (<<x>>) do x = 1; x end, where the second x has a version of its own
+      other_x = %IR.Variable{name: :x, version: 1}
+      match = %IR.MatchOperator{left: other_x, right: %IR.IntegerType{value: 1}}
+      js = encode_ir(clause_ir([segment_ir(@x)], [match, other_x]))
+
+      assert js =~ "Type.bitstringPattern([#{@placeholder_js}])"
+    end
+
+    test "never read, in the function's waiting copy too" do
+      clauses = [clause_ir([segment_ir(@x)], [%IR.AtomType{value: :ok}])]
+
+      context = %Context{
+        module: Aaa.Bbb,
+        async_copy_mfas: MapSet.new([{Aaa.Bbb, :fun_1, 1}])
+      }
+
+      js = encode_elixir_function("Aaa.Bbb", :fun_1, 1, :public, clauses, context)
+
+      assert length(String.split(js, "Type.bitstringPattern([#{@placeholder_js}])")) == 3
+    end
+
+    test "read in the body" do
+      # (<<x>>) do x end
+      js = encode_ir(clause_ir([segment_ir(@x)], [@x]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}])"
+    end
+
+    test "read only in the body, clause heads encoded alone" do
+      # (<<x>>) do x end
+      clause = %{
+        clause_ir([segment_ir(@x)], [@x])
+        | line: 1,
+          blame: %{params: ["<<x>>"], guards: []}
+      }
+
+      js =
+        encode_elixir_function_clause_heads("Aaa.Bbb", :my_fun, 1, :public, [clause], %Context{
+          module: Aaa.Bbb
+        })
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}])"
+    end
+
+    test "read only in a nested anonymous function" do
+      # (<<x>>) do fn -> x end end
+      fun = %IR.AnonymousFunctionType{
+        arity: 0,
+        clauses: [
+          %IR.FunctionClause{params: [], guards: [], body: %IR.Block{expressions: [@x]}}
+        ]
+      }
+
+      js = encode_ir(clause_ir([segment_ir(@x)], [fun]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}])"
+    end
+
+    test "read as the size of a later segment" do
+      # (<<x, _::binary-size(x)>>) do :ok end
+      rest = segment_ir(%IR.MatchPlaceholder{}, type: :binary, size: @x)
+      js = encode_ir(clause_ir([segment_ir(@x), rest], [%IR.AtomType{value: :ok}]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}, "
+    end
+
+    test "bound twice" do
+      # (<<x, x>>) do :ok end
+      js = encode_ir(clause_ir([segment_ir(@x), segment_ir(@x)], [%IR.AtomType{value: :ok}]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}, #{@x_js}])"
+    end
+
+    test "without a version" do
+      # (<<x>>) do :ok end
+      js =
+        [segment_ir(%IR.Variable{name: :x})]
+        |> clause_ir([%IR.AtomType{value: :ok}])
+        |> encode_ir()
+
+      assert js =~
+               ~s/Type.bitstringPattern([Type.bitstringSegment(Type.variablePattern("x"), {type: "integer"})])/
+    end
+
+    test "never read, in a segment that isn't an integer one" do
+      # (<<x::binary>>) do :ok end
+      js = encode_ir(clause_ir([segment_ir(@x, type: :binary)], [%IR.AtomType{value: :ok}]))
+
+      assert js =~
+               ~s/Type.bitstringPattern([Type.bitstringSegment(Type.variablePattern("x_0"), {type: "binary"})])/
+    end
+
+    test "in a compiled module" do
+      source = """
+      defmodule Hologram.Compiler.EncoderTest.UnusedVariables do
+        @compile :debug_info
+
+        def case_unused(b), do: (case b do <<x, r::binary>> -> r end)
+        def case_read(b), do: (case b do <<x, r::binary>> -> {x, r} end)
+        def rebound(<<x, r::binary>>), do: (x = r; x)
+        def read_in_fn(<<x, _r::binary>>), do: fn -> x end
+      end
+      """
+
+      {[{module, binary}], _diagnostics} =
+        Code.with_diagnostics(fn -> Code.compile_string(source) end)
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      functions =
+        module
+        |> IR.for_module(binary)
+        |> IR.aggregate_module_funs()
+
+      placeholder? =
+        Map.new(functions, fn {{function, arity}, {visibility, clauses}} ->
+          context = %Context{module: module}
+          js = encode_elixir_function("Aaa", function, arity, visibility, clauses, context)
+
+          {function, js =~ @placeholder_js}
+        end)
+
+      assert %{case_unused: true, case_read: false, rebound: true, read_in_fn: false} =
+               placeholder?
+    end
+
+    test "outside a function clause" do
+      # <<x>>
+      ir = %IR.BitstringType{segments: [segment_ir(@x)]}
+
+      assert encode_ir(ir, %Context{pattern?: true}) == "Type.bitstringPattern([#{@x_js}])"
     end
   end
 
@@ -1806,6 +2188,66 @@ defmodule Hologram.Compiler.EncoderTest do
                result,
                "(Interpreter.setFrameLine(123), Interpreter.comprehension("
              )
+    end
+  end
+
+  describe "comprehension frames" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      [context: %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}]
+    end
+
+    test "carries the name and the arity of each generator's function", %{context: context} do
+      code = "for x when x <- y, x, z <- a, into: [], do: {x, z, b}"
+
+      assert encode_code(code, context) ==
+               ~s'(Interpreter.setFrameLine(1), Interpreter.comprehension([{type: "generator", match: Type.variablePattern("x"), guards: [(context) => context.vars.x], body: (context) => context.vars.y, arity: 4}, {type: "filter", filter: (context) => context.vars.x}, {type: "generator", match: Type.variablePattern("z"), guards: [], body: (context) => context.vars.a, arity: 4}], Type.list([]), false, (context) => {\nreturn Type.tuple([context.vars.x, context.vars.z, context.vars.b]);\n}, context, "-my_fun/2-fun-0-"))'
+    end
+
+    test "carries the arity of a bitstring generator's function", %{context: context} do
+      js = encode_ir(@bitstring_generator_comprehension_ir, context)
+
+      assert js =~ ~s'{type: "integer"})]), arity: 1}], Type.list([])'
+      assert String.ends_with?(js, ~s', context, "-my_fun/2-fun-0-")')
+    end
+
+    test "carries them with a reducer", %{context: context} do
+      js = encode_code("for x <- y, reduce: 0 do acc -> {acc, x, a} end", context)
+
+      assert js =~ "body: (context) => context.vars.y, arity: 3}], Type.integer(0n), "
+      assert String.ends_with?(js, ~s'}], context, "-my_fun/2-fun-0-"))')
+    end
+
+    test "carries them in waiting code", %{context: context} do
+      waiting_context = %{context | async?: true}
+
+      js = encode_code("for x <- y, into: [], do: x", waiting_context)
+
+      assert js =~ "body: async (context) => context.vars.y, arity: 1}], Type.list([]), "
+      assert String.ends_with?(js, ~s', context, "-my_fun/2-fun-0-")))')
+
+      reduce_js = encode_code("for x <- y, reduce: 0 do acc -> {acc, x} end", waiting_context)
+
+      assert reduce_js =~
+               "body: async (context) => context.vars.y, arity: 2}], Type.integer(0n), "
+
+      assert String.ends_with?(reduce_js, ~s'}], context, "-my_fun/2-fun-0-")))')
+    end
+
+    test "carries neither when client stacktraces are disabled", %{context: context} do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert encode_code("for x <- y, into: [], do: x", context) ==
+               ~s'Interpreter.comprehension([{type: "generator", match: Type.variablePattern("x"), guards: [], body: (context) => context.vars.y}], Type.list([]), false, (context) => {\nreturn context.vars.x;\n}, context)'
+    end
+
+    test "carries neither outside a definition" do
+      js = encode_code("for x <- y, into: [], do: x", %Context{module: Aaa.Bbb})
+
+      refute js =~ "arity: "
+      assert String.ends_with?(js, ", context))")
     end
   end
 
@@ -2937,7 +3379,14 @@ defmodule Hologram.Compiler.EncoderTest do
         normalize_newlines("""
         Interpreter.defineErlangFunction("erlang", "+", 2, (left, right) => {
             if (Type.isInteger(left) && Type.isInteger(right)) {
-              return Type.integerAdd(left, right);
+              const result = Type.integerAdd(left, right);
+
+              // The result is past the BEAM's integer size limit
+              if (result === null) {
+                Interpreter.raiseBifError("system_limit", "erlang", "+", [left, right]);
+              }
+
+              return result;
             }
 
             if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -5145,9 +5594,406 @@ defmodule Hologram.Compiler.EncoderTest do
                ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
     end
 
-    test "passes the enclosing function inside a comprehension", %{context: context} do
-      assert encode_code("for x <- y, do: :erlang.error(x)", context) =~
-               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    test "counts the outer variables in an anonymous function's arity", %{context: context} do
+      assert encode_code("fn x -> :erlang.error(x, y) end", context) =~
+               ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
+
+      assert encode_code("fn x -> :erlang.error(x, [y, z, z]) end", context) =~
+               ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 3])'
+    end
+
+    test "counts an outer function's param in a nested function's arity", %{context: context} do
+      js =
+        encode_code(
+          "fn x -> fn a, b -> :erlang.error(a, {b, x}) end; :erlang.error(x) end",
+          context
+        )
+
+      assert js =~
+               ~r/Erlang\["error\/2"\]\(.+?, \["Elixir\.Aaa\.Bbb", "-my_fun\/2-fun-0-", 3\]\)/
+
+      assert js =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+    end
+
+    test "counts the outer variables in a capture's arity", %{context: context} do
+      assert encode_code("&:erlang.error(&1, x)", context) =~
+               ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
+    end
+
+    test "passes the enclosing function in a function called where it's written", %{
+      context: context
+    } do
+      codes = [
+        "(fn x -> :erlang.error(x) end).(1)",
+        "(fn x -> :erlang.error(x, y) end).(1)",
+        "(&:erlang.error(&1, y)).(1)"
+      ]
+
+      for code <- codes, waiting? <- [false, true] do
+        js = encode_code(code, %{context | async?: waiting?, copy?: waiting?})
+
+        assert js =~ ~s'["Elixir.Aaa.Bbb", "my_fun", 2])'
+        refute js =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-"'
+      end
+    end
+
+    test "passes the enclosing function in a function called where it's written with simple args",
+         %{context: context} do
+      args = [
+        "",
+        "y",
+        "y, 1",
+        "1.5",
+        ~s'"a"',
+        ":a",
+        "%{}",
+        ~s'%{{1, "b"} => [%{a: 2}]}',
+        ~s'%URI{path: "a"}',
+        "[y, 1]",
+        "[1 | y]",
+        "{y, [1, {y}]}",
+        "[%{a: 1}, y]",
+        "&String.upcase/1",
+        "{&String.upcase/1, y}"
+      ]
+
+      for arg <- args, waiting? <- [false, true] do
+        js =
+          encode_code(
+            "(fn #{called_function_params(arg)} -> :erlang.error(z) end).(#{arg})",
+            %{context | async?: waiting?, copy?: waiting?}
+          )
+
+        assert js =~ ~s'Erlang["error/1"](context.vars.z, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+        refute js =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-"'
+      end
+    end
+
+    test "passes the anonymous function when it's called where it's written with other args", %{
+      context: context
+    } do
+      args = [
+        "String.upcase(y)",
+        "other_fun(y)",
+        "y + 1",
+        "y.field",
+        ~S'"a#{y}"',
+        "<<y::binary, 1>>",
+        "%{a: y}",
+        "%{y => 1}",
+        "%{a: [1, {y}]}",
+        "%URI{path: y}",
+        "%{y | a: 1}",
+        "fn -> y end",
+        "&other_fun/1",
+        "{1, String.upcase(y)}",
+        "[1, {y, %{a: y}}]",
+        "[y | String.upcase(y)]",
+        "[String.upcase(y) | y]",
+        "y, String.upcase(y)",
+        "(case y do 1 -> 2 end)"
+      ]
+
+      for arg <- args, waiting? <- [false, true] do
+        params = called_function_params(arg)
+        arity = if params == "a, b", do: 3, else: 2
+
+        js =
+          encode_code(
+            "(fn #{params} -> :erlang.error(z) end).(#{arg})",
+            %{context | async?: waiting?, copy?: waiting?}
+          )
+
+        assert js =~
+                 ~s'Erlang["error/1"](context.vars.z, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", #{arity}])'
+
+        refute js =~ ~s'["Elixir.Aaa.Bbb", "my_fun", 2]'
+      end
+    end
+
+    test "passes the anonymous function around a function called where it's written", %{
+      context: context
+    } do
+      assert encode_code("fn a, b -> (fn x -> :erlang.error(x, {b, y}) end).(a) end", context) =~
+               ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 3])'
+    end
+
+    test "passes an anonymous function inside a function called where it's written", %{
+      context: context
+    } do
+      js =
+        encode_code(
+          "(fn x -> fn a -> :erlang.error(a, x) end; :erlang.error(x) end).(y)",
+          context
+        )
+
+      assert js =~
+               ~s'Erlang["error/2"](context.vars.a, context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
+
+      assert js =~ ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "passes the anonymous function when a variable that holds it is called", %{
+      context: context
+    } do
+      assert encode_code("f = fn x -> :erlang.error(x) end; f.(1)", context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+    end
+
+    test "passes the function of a comprehension with a single plain generator", %{
+      context: context
+    } do
+      for pattern <- ["x", "_x", "_"], into <- ["[]", "%{}"] do
+        assert raiser_arity("for #{pattern} <- y, into: #{into}, do: raiser()", context) == 1
+      end
+    end
+
+    test "counts the outer variables in the arity of a comprehension's function", %{
+      context: context
+    } do
+      assert raiser_arity("for x <- y, into: [], do: raiser({x, a})", context) == 2
+      assert raiser_arity("for x <- y, into: [], do: raiser({x, a, b, b})", context) == 3
+      assert raiser_arity("for x <- y, a, into: [], do: raiser(x)", context) == 3
+      assert raiser_arity("for x when x > a <- y, into: [], do: raiser(x)", context) == 3
+      assert raiser_arity("for {^a, x} <- y, into: [], do: raiser(x)", context) == 3
+      assert raiser_arity("for x <- y, reduce: a do b -> raiser({b, c}) end", context) == 3
+    end
+
+    test "counts the accumulator in the arity of a comprehension's function", %{
+      context: context
+    } do
+      codes = [
+        # Filter
+        "for x <- y, x, into: [], do: raiser()",
+        "for x <- y, x, into: %{}, do: raiser()",
+        "for x <- y, raiser(x), into: [], do: x",
+        # Guard
+        "for x when x > 1 <- y, into: [], do: raiser()",
+        # Pattern that is not a plain variable
+        "for {x, _} <- y, into: [], do: raiser(x)",
+        "for 1 <- y, into: [], do: raiser()",
+        "for x = z <- y, into: [], do: raiser({x, z})",
+        # Uniq
+        "for x <- y, uniq: true, into: [], do: raiser(x)",
+        # Reduce
+        "for x <- y, reduce: 0 do acc -> raiser({x, acc}) end",
+        "for x <- y, reduce: 0 do acc when acc > x -> raiser(); _ -> 1 end",
+        # Unused result
+        "for x <- y, do: raiser(x)",
+        # Empty binary
+        ~s'for x <- y, into: "", do: raiser(x)',
+        "for x <- y, into: <<>>, do: raiser(x)"
+      ]
+
+      for code <- codes do
+        assert {code, raiser_arity(code, context)} == {code, 2}
+      end
+    end
+
+    test "counts the collector function in the arity of a comprehension's function", %{
+      context: context
+    } do
+      collectables = [
+        "a",
+        "[1]",
+        "%{a: 1}",
+        ~s'"a"',
+        "my_fun()",
+        "MapSet.new([1])",
+        "MapSet.new(a)"
+      ]
+
+      for collectable <- collectables do
+        code = "for x <- y, into: #{collectable}, do: raiser(x)"
+        assert {code, raiser_arity(code, context)} == {code, 3}
+      end
+    end
+
+    test "counts the collector function of an empty MapSet only before Elixir 1.20", %{
+      context: context
+    } do
+      arity = if Version.match?(System.version(), ">= 1.20.0"), do: 2, else: 3
+
+      collectables = [
+        "MapSet.new()",
+        "MapSet.new([])",
+        # %MapSet{} once it's expanded
+        "%MapSet{map: %{}}",
+        # A module attribute with an empty MapSet once it's expanded
+        "%{__struct__: MapSet, map: %{}}"
+      ]
+
+      for collectable <- collectables do
+        code = "for x <- y, into: #{collectable}, do: raiser(x)"
+        assert {code, raiser_arity(code, context)} == {code, arity}
+      end
+    end
+
+    test "passes the enclosing function in what a comprehension evaluates first", %{
+      context: context
+    } do
+      codes = [
+        "for x <- raiser(y), z <- x, into: [], do: raiser(z)",
+        "for <<x <- raiser(y)>>, into: [], do: raiser(x)",
+        "for x <- y, into: raiser(z), do: raiser(x)",
+        "for x <- y, reduce: raiser(z) do acc -> raiser({x, acc}) end"
+      ]
+
+      for code <- codes do
+        js = encode_raiser_code(code, context)
+
+        # One call is in the enclosing function and the other one in the body.
+        assert length(String.split(js, ~s'["Elixir.Aaa.Bbb", "my_fun", 2])')) == 2
+        assert length(String.split(js, ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", ')) == 2
+      end
+    end
+
+    test "passes the function of the generator that a comprehension's part belongs to", %{
+      context: context
+    } do
+      # The function of the first generator also uses what the code of the second one does.
+      source = "for x <- y, z <- raiser({x, a}), into: [], do: {z, b}"
+      assert raiser_arity(source, context) == 4
+
+      first_filter = "for x <- y, raiser(x), z <- x, into: [], do: {z, a}"
+      assert raiser_arity(first_filter, context) == 3
+
+      second_filter = "for x <- y, z <- a, raiser(z), into: [], do: x"
+      assert raiser_arity(second_filter, context) == 3
+
+      body = "for x <- y, z <- a, into: [], do: raiser({x, z, b})"
+      assert raiser_arity(body, context) == 4
+
+      reducer = "for x <- y, z <- a, reduce: 0 do acc -> raiser({x, z, acc}) end"
+      assert raiser_arity(reducer, context) == 3
+
+      collector = "for x <- y, z <- raiser(x), into: a, do: z"
+      assert raiser_arity(collector, context) == 3
+    end
+
+    test "passes the function of a comprehension with bitstring generators", %{context: context} do
+      cases = [
+        {"for <<x <- y>>, into: [], do: raiser(x)", 1},
+        {"for <<x <- y>>, do: raiser(x)", 1},
+        {"for <<x <- y>>, x, into: [], do: raiser(a)", 2},
+        {"for <<x::size(a) <- y>>, into: [], do: raiser(x)", 2},
+        {"for <<x <- y>>, <<z <- x>>, into: [], do: raiser(z)", 1},
+        {"for <<x <- y>>, uniq: true, into: [], do: raiser(x)", 2},
+        {"for <<x <- y>>, reduce: 0 do acc -> raiser({x, acc}) end", 2},
+        {~s'for <<x <- y>>, into: "", do: raiser(x)', 2},
+        {"for <<x <- y>>, into: %{}, do: raiser(x)", 2},
+        {"for <<x <- y>>, into: a, do: raiser(x)", 3},
+        {"for <<x <- y>>, z <- a, into: [], do: raiser(z)", 2}
+      ]
+
+      for {code, arity} <- cases do
+        assert {code, raiser_arity(code, context)} == {code, arity}
+      end
+    end
+
+    test "passes an anonymous function in a comprehension's body", %{context: context} do
+      js =
+        encode_raiser_code(
+          "for x <- y, into: [], do: (raiser(x); fn a, b -> raiser({a, b, x}) end)",
+          context
+        )
+
+      assert js =~
+               ~s'Erlang["error/2"](Type.atom("function_clause"), context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+
+      assert js =~
+               ~s'Type.tuple([context.vars.a, context.vars.b, context.vars.x]), ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 3])'
+    end
+
+    test "passes the function of a comprehension in an anonymous function", %{context: context} do
+      code = "fn a, b, c -> for x <- a, into: [], do: raiser({x, b}); c end"
+      assert raiser_arity(code, context) == 2
+
+      code_after = "fn a, b, c -> for x <- a, into: [], do: x; raiser({b, c}) end"
+      assert raiser_arity(code_after, context) == 3
+    end
+
+    test "passes the function of a comprehension in waiting code", %{context: context} do
+      waiting_context = %{context | async?: true, copy?: true}
+
+      assert raiser_arity("for x <- y, into: [], do: raiser({x, a})", waiting_context) == 2
+    end
+
+    test "tells a comprehension's variable from the outer one with the same name", %{
+      context: context
+    } do
+      # for x <- x, into: [], do: :erlang.error(x)
+      ir = %IR.Comprehension{
+        qualifiers: [
+          %IR.Clause{
+            match: %IR.Variable{name: :x, version: 1},
+            guards: [],
+            body: %IR.Variable{name: :x, version: 0}
+          }
+        ],
+        collectable: %IR.ListType{data: []},
+        unique: %IR.AtomType{value: false},
+        mapper: %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :error,
+          args: [%IR.Variable{name: :x, version: 1}]
+        }
+      }
+
+      assert encode_ir(ir, context) =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+
+      # for x <- y, x <- x, into: [], do: :erlang.error(x)
+      nested_ir = %{
+        ir
+        | qualifiers: [
+            %IR.Clause{
+              match: %IR.Variable{name: :x, version: 0},
+              guards: [],
+              body: %IR.Variable{name: :y, version: 2}
+            }
+            | ir.qualifiers
+          ]
+      }
+
+      assert encode_ir(nested_ir, context) =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
+    end
+
+    test "passes the function of the else clauses of a with", %{context: context} do
+      cases = [
+        {"with 1 <- y do z else _ -> raiser() end", 1},
+        {"with 1 <- y do z else x -> raiser(x) end", 1},
+        {"with 1 <- y do z else x -> raiser({x, a}) end", 2},
+        {"with 1 <- y do z else x when x > a -> raiser(b); 2 -> c end", 4},
+        {"with 1 <- y, 2 <- z do z else {x, ^a} -> raiser(x) end", 2},
+        {"with 1 <- y do z else x -> with 2 <- a do b else c -> raiser({c, x}) end end", 2},
+        {"with 1 <- y do z else x -> with 2 <- a do raiser(x) else c -> c end end", 2},
+        {"with 1 <- y do z else x -> with {:ok, v} <- a do raiser({v, x}) else c -> c end end",
+         2},
+        {"fn a, b, c -> with 1 <- a do b else x -> raiser({x, c}) end end", 2}
+      ]
+
+      for {code, arity} <- cases, waiting? <- [false, true] do
+        waiting_context = %{context | async?: waiting?, copy?: waiting?}
+
+        assert {code, raiser_arity(code, waiting_context)} == {code, arity}
+      end
+    end
+
+    test "passes the enclosing function in the other parts of a with", %{context: context} do
+      codes = [
+        "with 1 <- y do raiser(z) else x -> x end",
+        "with 1 <- raiser(y) do z else x -> x end",
+        "with 1 <- y do z else x -> x end; raiser(y)",
+        "with 1 <- y do raiser(z) end"
+      ]
+
+      for code <- codes do
+        js = encode_raiser_code(code, context)
+
+        assert js =~ ~s'["Elixir.Aaa.Bbb", "my_fun", 2])'
+        refute js =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-"'
+      end
     end
 
     test "doesn't pass it in a capture", %{context: context} do
@@ -6710,6 +7556,53 @@ defmodule Hologram.Compiler.EncoderTest do
       result = encode_ir(ir)
 
       assert String.starts_with?(result, "(Interpreter.setFrameLine(123), Interpreter.with(")
+    end
+  end
+
+  describe "frame of the else clauses of a with" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      [
+        code: "with 1 <- y do z else x -> {x, a, b} end",
+        context: %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}
+      ]
+    end
+
+    test "carries the name and the arity of the else clauses' function", %{
+      code: code,
+      context: context
+    } do
+      assert encode_code(code, context) ==
+               ~s'(Interpreter.setFrameLine(1), Interpreter.with((context) => {\nreturn context.vars.z;\n}, [{match: Type.integer(1n), guards: [], expression: (context) => context.vars.y}], [{match: Type.variablePattern("x"), guards: [], body: (context) => {\nreturn Type.tuple([context.vars.x, context.vars.a, context.vars.b]);\n}}], context, "-my_fun/2-fun-0-", 3))'
+    end
+
+    test "carries them in waiting code", %{code: code, context: context} do
+      js = encode_code(code, %{context | async?: true})
+
+      assert js =~ "(await Interpreter.asyncWith("
+      assert String.ends_with?(js, ~s'}], context, "-my_fun/2-fun-0-", 3)))')
+    end
+
+    test "carries neither without else clauses", %{context: context} do
+      js = encode_code("with 1 <- y do z end", context)
+
+      assert String.ends_with?(js, "], [], context))")
+    end
+
+    test "carries neither when client stacktraces are disabled", %{code: code, context: context} do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      js = encode_code(code, context)
+
+      assert String.ends_with?(js, "}], context)")
+    end
+
+    test "carries neither outside a definition", %{code: code} do
+      js = encode_code(code, %Context{module: Aaa.Bbb})
+
+      assert String.ends_with?(js, "}], context))")
     end
   end
 

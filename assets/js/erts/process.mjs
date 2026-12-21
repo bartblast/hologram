@@ -13,9 +13,20 @@
 //   Null while it runs and once it has ended.
 // - x: the values to load into the registers when it next runs (the spawn args or the resume
 //   values). Null once loaded.
-// - status: "runnable", "running", "waiting", "done" or "failed".
+// - status: "runnable", "running", "waiting", or how it ended: "done" when its first function
+//   returned, "failed" when something thrown ended it, "exited" when an exit signal did.
 // - result: the value it ended with when done. Null until then.
 // - error: the value thrown when it failed. Null until then.
+// - exitReason: the reason term it ended with, as on the BEAM: normal when done, the reason
+//   of the exit or {Reason, Stacktrace} when it failed, and the one the exit signal gave when it
+//   exited. Null until then, and always for the root process, which never ends.
+// - trapExit: whether it traps exits, so exit signals become messages (the trap_exit flag).
+// - links: the processes it's linked to, as a map of their PIDs by the PID's map key. The other
+//   process has this one in its links too. Null until the first link, and once it has ended.
+// - monitors: the monitors it made, as a map of the scheduler's monitor entries by the map key of
+//   their reference. Null until the first one, and once it has ended.
+// - monitoredBy: the set of the monitor entries that watch it, oldest first. Each is in its
+//   owner's monitors too. Null until the first one, and once it has ended.
 // - mailbox: the messages sent to it, oldest first. The live ones start at mailboxHead. Null once
 //   it has ended.
 // - mailboxHead: the index in mailbox of the first live message.
@@ -28,6 +39,7 @@
 //   Null when it doesn't wait in a receive, and when the receive has no timeout.
 // - timers: the set of the scheduler's entries for the active message timers that send to it. Null
 //   until the first one is set, and once it has ended.
+// - registeredName: the atom it's registered under. Null when it has no name, and once it has ended.
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs, once
 //   it has ended, and always for the root process, whose frames are the call stack installed
 //   outside the scheduler loop.
@@ -44,6 +56,11 @@ export default class Process {
     this.status = "runnable";
     this.result = null;
     this.error = null;
+    this.exitReason = null;
+    this.trapExit = false;
+    this.links = null;
+    this.monitors = null;
+    this.monitoredBy = null;
     this.mailbox = [];
     this.mailboxHead = 0;
     this.receiveIndex = 0;
@@ -51,6 +68,7 @@ export default class Process {
     this.receiveTimer = null;
     this.timeoutNext = null;
     this.timers = null;
+    this.registeredName = null;
     this.frames = [];
     this.dictionary = null;
   }

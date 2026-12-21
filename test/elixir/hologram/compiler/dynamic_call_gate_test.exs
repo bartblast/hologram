@@ -4,9 +4,14 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.IR
+  alias Hologram.Reflection
   alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module1
+  alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3
+
+  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
   @build {Module1, :build, 1}
   @site {:dynamic_call, @build, :__changeset__, 0, {:param, 0}}
@@ -19,8 +24,20 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
     open_functions(graph, reached_vertices, [entry], gate())
   end
 
+  # What the gate opens for the reach of the given entry function of Module3, on its graph built from
+  # its IR and on the one built from its BEAM file.
+  defp open_from_ir_and_beam(function, arity) do
+    entry = {Module3, function, arity}
+
+    for {graph, beam_elixir_modules} <- module_3_graphs() do
+      gate = %{gate() | beam_elixir_modules: beam_elixir_modules}
+      open_functions(graph, Digraph.reachable(graph, [entry]), [entry], gate)
+    end
+  end
+
   defp gate(runtime_open \\ []) do
     %{
+      beam_elixir_modules: MapSet.new(),
       ir_plt: PLT.start(),
       runtime: %{exposed: %{}, open: MapSet.new(runtime_open), page_callers: %{}}
     }
@@ -29,6 +46,38 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
   defp module_1_graph do
     CallGraph.start()
     |> CallGraph.build(IR.for_module(Module1))
+    |> CallGraph.get_graph()
+  end
+
+  # Both graphs of Module3 hold Module1 too, built from its IR.
+  defp module_3_beam_graph do
+    call_graph =
+      CallGraph.start(
+        beam_elixir_modules: MapSet.new([Module3]),
+        erlang_info_plt: PLT.start(),
+        erlang_js_dir: @erlang_js_dir
+      )
+
+    info = CompiledErlang.info(Module3, @erlang_js_dir)
+
+    call_graph
+    |> CallGraph.build(IR.for_module(Module1))
+    |> CallGraph.build_beam_module(Module3, info, IR.for_module(Module3))
+    |> CallGraph.get_graph()
+  end
+
+  # The two graphs of Module3, each with the modules it holds from their BEAM files.
+  defp module_3_graphs do
+    [
+      {module_3_ir_graph(), MapSet.new()},
+      {module_3_beam_graph(), MapSet.new([Module3])}
+    ]
+  end
+
+  defp module_3_ir_graph do
+    CallGraph.start()
+    |> CallGraph.build(IR.for_module(Module1))
+    |> CallGraph.build(IR.for_module(Module3))
     |> CallGraph.get_graph()
   end
 
@@ -165,13 +214,114 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
     end
   end
 
-  describe "runtime_dynamic_calls/3" do
+  describe "open_functions/4, a module built from its BEAM file" do
+    test "erlc inlines the fixture's functions" do
+      graph = module_3_beam_graph()
+      inlined = {Module3, :inlined, 1}
+
+      refute Digraph.has_edge?(graph, {Module3, :calling_inlined_with_param, 1}, inlined)
+      refute Digraph.has_edge?(graph, {Module3, :inlined_calling_inlined, 1}, inlined)
+
+      refute Digraph.has_edge?(
+               graph,
+               {Module3, :through_two_inlined, 1},
+               {Module3, :inlined_calling_inlined, 1}
+             )
+
+      refute Digraph.has_edge?(
+               graph,
+               {Module3, :through_inlined_calling_build, 1},
+               {Module3, :inlined_calling_build, 1}
+             )
+
+      refute Digraph.has_edge?(
+               graph,
+               {Module3, :through_inlined_calling_build_remotely, 1},
+               {Module3, :inlined_calling_build_remotely, 1}
+             )
+    end
+
+    test "a caller the function was inlined into, passing a value from state, opens" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:through_inlined, 1) == [opened, opened]
+    end
+
+    test "a caller inlined away itself is followed to the caller it was inlined into" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:through_two_inlined, 1) == [opened, opened]
+    end
+
+    test "a caller inlined away that keeps its own edge to the function is followed too" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:through_inlined_calling_build, 1) == [opened, opened]
+    end
+
+    test "a call of another module's function in a caller inlined away is followed too" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:through_inlined_calling_build_remotely, 1) == [opened, opened]
+    end
+
+    test "a page caller inlined away opens an exposed runtime call" do
+      build = {Module3, :build, 1}
+      site = {:dynamic_call, build, :__changeset__, 0, {:param, 0}}
+      entry = {Module3, :through_inlined_calling_build, 1}
+
+      for {full_graph, beam_elixir_modules} <- module_3_graphs() do
+        page_callers =
+          for {caller, _build} <- Digraph.incoming_edges(full_graph, build), do: caller
+
+        graph = Digraph.remove_vertices(full_graph, [build, site])
+
+        runtime = %{
+          exposed: %{{build, 0} => MapSet.new([{:__changeset__, 0}])},
+          open: MapSet.new(),
+          page_callers: %{build => page_callers}
+        }
+
+        gate = %{gate() | beam_elixir_modules: beam_elixir_modules, runtime: runtime}
+
+        assert open_functions(graph, Digraph.reachable(graph, [entry]), [entry], gate) ==
+                 MapSet.new([{:__changeset__, 0}])
+      end
+    end
+
+    test "a caller that isn't reached, nor inlined into a reached function, opens nothing" do
+      assert open_from_ir_and_beam(:without_inlined_caller, 0) == [MapSet.new(), MapSet.new()]
+    end
+
+    test "an anonymous function passing a written module keeps a site closed" do
+      assert open_from_ir_and_beam(:in_lambda_with_literal, 1) == [MapSet.new(), MapSet.new()]
+    end
+
+    test "a comprehension passing a written module keeps a site closed" do
+      assert open_from_ir_and_beam(:in_comprehension_with_literal, 1) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
+    test "an anonymous function passing its enclosing function's parameter is followed" do
+      assert open_from_ir_and_beam(:in_lambda_with_param_from_literal, 1) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
+    test "an anonymous function passing anything else opens" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:in_lambda_with_state_value, 1) == [opened, opened]
+    end
+  end
+
+  describe "runtime_dynamic_calls/4" do
     test "a call the runtime's own callers keep closed is exposed, with its page callers" do
       result =
         runtime_dynamic_calls(
           module_1_graph(),
           [@build, {Module1, :with_literal, 0}],
-          PLT.start()
+          PLT.start(),
+          MapSet.new()
         )
 
       assert result == %{
@@ -193,7 +343,8 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
         runtime_dynamic_calls(
           module_1_graph(),
           [@build, {Module1, :with_state_value, 1}],
-          PLT.start()
+          PLT.start(),
+          MapSet.new()
         )
 
       assert result.open == MapSet.new([{:__changeset__, 0}])
@@ -205,7 +356,13 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
     test "a module vertex among the callers opens a runtime call a runtime caller keeps closed" do
       graph = Digraph.add_edge(module_1_graph(), Module1, @build)
 
-      result = runtime_dynamic_calls(graph, [@build, {Module1, :with_literal, 0}], PLT.start())
+      result =
+        runtime_dynamic_calls(
+          graph,
+          [@build, {Module1, :with_literal, 0}],
+          PLT.start(),
+          MapSet.new()
+        )
 
       assert result.open == MapSet.new([{:__changeset__, 0}])
       assert result.exposed == %{}
@@ -218,7 +375,7 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
         {Module1, :forwarding_with_literal, 0}
       ]
 
-      result = runtime_dynamic_calls(module_1_graph(), runtime_mfas, PLT.start())
+      result = runtime_dynamic_calls(module_1_graph(), runtime_mfas, PLT.start(), MapSet.new())
 
       assert result.open == MapSet.new()
 
@@ -226,6 +383,22 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                {@build, 0} => MapSet.new([{:__changeset__, 0}]),
                {{Module1, :forwarding, 1}, 0} => MapSet.new([{:__changeset__, 0}])
              }
+    end
+
+    test "a runtime function inlined into its caller is resolved by what that caller passes" do
+      inlined = {Module3, :inlined, 1}
+      with_literal = {Module3, :calling_inlined_with_literal, 0}
+      with_param = {Module3, :calling_inlined_with_param, 1}
+
+      # through_inlined/1 calls with_param with a value from state.
+      runtime_mfas = [inlined, with_literal, with_param, {Module3, :through_inlined, 1}]
+
+      for {graph, beam_elixir_modules} <- module_3_graphs() do
+        result = runtime_dynamic_calls(graph, runtime_mfas, PLT.start(), beam_elixir_modules)
+
+        assert result.open == MapSet.new([{:__changeset__, 0}])
+        assert result.exposed == %{}
+      end
     end
   end
 end

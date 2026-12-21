@@ -90,6 +90,7 @@ describe("Type", () => {
         capturedModule: null,
         clauses: clauses,
         context: context,
+        frameArity: arity,
         name: null,
         uniq: 1,
         env: null,
@@ -130,6 +131,7 @@ describe("Type", () => {
         capturedModule: null,
         clauses: clauses,
         context: context,
+        frameArity: arity,
         name: "-my_fun/2-fun-0-",
         uniq: 1,
         env: null,
@@ -141,6 +143,20 @@ describe("Type", () => {
       };
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("with frame arity", () => {
+      const result = Type.anonymousFunction(
+        1,
+        ["clause_dummy"],
+        contextFixture(),
+        "-my_fun/2-fun-0-",
+        null,
+        3,
+      );
+
+      assert.strictEqual(result.arity, 1);
+      assert.strictEqual(result.frameArity, 3);
     });
   });
 
@@ -481,6 +497,7 @@ describe("Type", () => {
         capturedModule: null,
         clauses: null,
         context: {module: module, stacktrace: null, vars: {}},
+        frameArity: null,
         name: "-my_fun/1-fun-0-",
         uniq: 1,
         asyncLambda: null,
@@ -1474,6 +1491,7 @@ describe("Type", () => {
       capturedModule: capturedModule,
       clauses: clauses,
       context: contextFixture({module: "Aaa.Bbb", vars: {}}),
+      frameArity: null,
       name: null,
       uniq: 1,
       env: null,
@@ -1692,6 +1710,31 @@ describe("Type", () => {
     it("BigInt and number landing in the safe range", () => {
       assert.strictEqual(Type.integerAdd(2n ** 53n, -1), 2 ** 53 - 1);
     });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest integer below the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerAdd(max - 1n, 1) === max);
+      assert.isTrue(Type.integerAdd(-max + 1n, -1) === -max);
+    });
+
+    it("sum at the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerAdd(max, 1) === null);
+      assert.isTrue(Type.integerAdd(1, max) === null);
+      assert.isTrue(Type.integerAdd(-max, -1) === null);
+    });
+
+    it("BigInts with a sum past the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerAdd(max, max) === null);
+      assert.isTrue(Type.integerAdd(-max, -max) === null);
+    });
   });
 
   describe("integerBand()", () => {
@@ -1735,6 +1778,29 @@ describe("Type", () => {
     it("negative number and BigInt", () => {
       assert.strictEqual(Type.integerBand(-1, 2n ** 60n), 2n ** 60n);
     });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest integer below the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBand(max, -1) === max);
+      assert.isTrue(Type.integerBand(-max, -1) === -max);
+    });
+
+    it("negative BigInts with a result at the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBand(-max, -(2n ** 4_194_239n)) === null);
+      assert.isTrue(Type.integerBand(-max, -max + 1n) === null);
+    });
+
+    it("negative number and BigInt with a result at the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBand(-2, -max) === null);
+    });
   });
 
   describe("integerBnot()", () => {
@@ -1764,6 +1830,20 @@ describe("Type", () => {
 
     it("BigInt staying past 2^53", () => {
       assert.strictEqual(Type.integerBnot(2n ** 60n), -(2n ** 60n) - 1n);
+    });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest integer below the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBnot(max - 1n) === -max);
+      assert.isTrue(Type.integerBnot(-max) === max - 1n);
+    });
+
+    it("result at the integer size limit", () => {
+      assert.isTrue(Type.integerBnot(2n ** 4_194_240n - 1n) === null);
     });
   });
 
@@ -1871,6 +1951,61 @@ describe("Type", () => {
 
     it("BigInt shift", () => {
       assert.strictEqual(Type.integerBsl(5, -(2n ** 60n)), 0);
+    });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest power of 2 below the integer size limit", () => {
+      const result = Type.integerBsl(1, 4_194_239);
+
+      assert.isTrue(result > 0n);
+      assert.equal(result.toString(2).length, 4_194_240);
+    });
+
+    it("1 shifted to the integer size limit", () => {
+      assert.isTrue(Type.integerBsl(1, 4_194_240) === null);
+    });
+
+    it("-1 shifted to just below the integer size limit", () => {
+      assert.isTrue(Type.integerBsl(-1, 4_194_239) === -(2n ** 4_194_239n));
+    });
+
+    it("-1 shifted to the integer size limit", () => {
+      assert.isTrue(Type.integerBsl(-1, 4_194_240) === null);
+    });
+
+    it("positive number with a huge BigInt shift", () => {
+      assert.isTrue(Type.integerBsl(1, 2n ** 64n) === null);
+    });
+
+    it("negative number with a huge BigInt shift", () => {
+      assert.isTrue(Type.integerBsl(-1, 2n ** 64n) === null);
+    });
+
+    it("zero with a huge BigInt shift", () => {
+      assert.strictEqual(Type.integerBsl(0, 2n ** 64n), 0);
+    });
+
+    it("negative number with a huge negative BigInt shift", () => {
+      assert.strictEqual(Type.integerBsl(-1, -(2n ** 64n)), -1);
+    });
+
+    it("BigInt near the integer size limit", () => {
+      const integer = Type.integerBsl(1, 4_194_239);
+
+      assert.isTrue(Type.integerBsl(integer, 0) === integer);
+      assert.isTrue(Type.integerBsl(integer, 1) === null);
+      assert.isTrue(Type.integerBsl(2n ** 4_194_238n, 1) === integer);
+    });
+
+    it("BigInt of many bits shifted to the integer size limit", () => {
+      const shift = 4_194_176;
+      const result = Type.integerBsl(2n ** 64n - 1n, shift);
+
+      assert.isTrue(result === (2n ** 64n - 1n) << BigInt(shift));
+      assert.isTrue(Type.integerBsl(2n ** 64n, shift) === null);
+      assert.isTrue(Type.integerBsl(-(2n ** 64n), shift) === null);
     });
   });
 
@@ -1991,6 +2126,22 @@ describe("Type", () => {
         }
       }
     });
+
+    it("positive number with a huge negative BigInt shift", () => {
+      assert.isTrue(Type.integerBsr(1, -(2n ** 64n)) === null);
+    });
+
+    it("negative shift to the integer size limit", () => {
+      assert.isTrue(Type.integerBsr(1, -4_194_240) === null);
+    });
+
+    it("zero with a huge negative BigInt shift", () => {
+      assert.strictEqual(Type.integerBsr(0, -(2n ** 64n)), 0);
+    });
+
+    it("negative number with a huge BigInt shift", () => {
+      assert.strictEqual(Type.integerBsr(-1, 2n ** 64n), -1);
+    });
   });
 
   describe("integerBxor()", () => {
@@ -2020,6 +2171,24 @@ describe("Type", () => {
 
     it("number and BigInt", () => {
       assert.strictEqual(Type.integerBxor(5, 2n ** 60n), 2n ** 60n + 5n);
+    });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest integer below the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBxor(max - 1n, 1) === max);
+      assert.isTrue(Type.integerBxor(max - 1n, -1) === -max);
+    });
+
+    it("result at the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBxor(max, -1) === null);
+      assert.isTrue(Type.integerBxor(-1, max) === null);
+      assert.isTrue(Type.integerBxor(-max, 1) === null);
     });
   });
 
@@ -2120,6 +2289,31 @@ describe("Type", () => {
         Type.integerMultiply(2n ** 60n, -(2n ** 60n)),
         -(2n ** 120n),
       );
+    });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("product just below the integer size limit", () => {
+      const left = 2n ** 4_194_175n - 1n;
+      const right = 2n ** 64n + 1n;
+
+      assert.isTrue(Type.integerMultiply(left, right) === left * right);
+      assert.isTrue(Type.integerMultiply(-left, right) === -left * right);
+    });
+
+    it("product at the integer size limit", () => {
+      const half = 2n ** 2_097_120n;
+
+      assert.isTrue(Type.integerMultiply(half, half) === null);
+      assert.isTrue(Type.integerMultiply(-half, half) === null);
+    });
+
+    it("number and BigInt with a product at the integer size limit", () => {
+      const integer = 2n ** 4_194_239n;
+
+      assert.isTrue(Type.integerMultiply(2, integer) === null);
+      assert.isTrue(Type.integerMultiply(integer, -2) === null);
     });
   });
 
@@ -2223,6 +2417,31 @@ describe("Type", () => {
 
     it("BigInt and number landing in the safe range", () => {
       assert.strictEqual(Type.integerSubtract(2n ** 53n, 1), 2 ** 53 - 1);
+    });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest integer below the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerSubtract(max - 1n, -1) === max);
+      assert.isTrue(Type.integerSubtract(-max + 1n, 1) === -max);
+    });
+
+    it("difference at the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerSubtract(max, -1) === null);
+      assert.isTrue(Type.integerSubtract(-1, max) === null);
+      assert.isTrue(Type.integerSubtract(-max, 1) === null);
+    });
+
+    it("BigInts with a difference past the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerSubtract(max, -max) === null);
+      assert.isTrue(Type.integerSubtract(-max, max) === null);
     });
   });
 
@@ -2850,6 +3069,34 @@ describe("Type", () => {
       const result = Type.isNumber(arg);
 
       assert.isFalse(result);
+    });
+  });
+
+  describe("isPastIntegerLimit()", () => {
+    const limit = 1n << 4_194_240n;
+
+    it("small integer", () => {
+      assert.isFalse(Type.isPastIntegerLimit(1n));
+    });
+
+    it("integer too big for a float", () => {
+      assert.isFalse(Type.isPastIntegerLimit(1n << 2_000n));
+    });
+
+    it("biggest integer within the limit", () => {
+      assert.isFalse(Type.isPastIntegerLimit(limit - 1n));
+    });
+
+    it("smallest integer past the limit", () => {
+      assert.isTrue(Type.isPastIntegerLimit(limit));
+    });
+
+    it("biggest negative integer within the limit in magnitude", () => {
+      assert.isFalse(Type.isPastIntegerLimit(1n - limit));
+    });
+
+    it("smallest negative integer past the limit in magnitude", () => {
+      assert.isTrue(Type.isPastIntegerLimit(-limit));
     });
   });
 

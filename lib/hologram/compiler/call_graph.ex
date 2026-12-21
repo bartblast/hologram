@@ -1,6 +1,8 @@
 defmodule Hologram.Compiler.CallGraph do
   @moduledoc false
 
+  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
+
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SerializationUtils
@@ -12,6 +14,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Compiler.DynamicCallGate
   alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.SpawnFunctions
   alias Hologram.Reflection
 
   # The agent holds the graph, the modules whose definitions were built into it (see modules/1), and
@@ -287,12 +290,15 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :_make_hash, 1}, {:erlang, :_atom_hash, 1}},
     {{:erlang, :_make_hash, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :_make_hash2, 1}, {:erlang, :_atom_hash, 1}},
+    {{:erlang, :big_binary_to_int, 2}, {:erts_internal, :binary_to_integer, 2}},
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
     {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
     {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
+    {{:erlang, :demonitor, 1}, {:erlang, :_demonitor, 2}},
+    {{:erlang, :demonitor, 2}, {:erlang, :_demonitor, 2}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
     {{:erlang, :error, 2}, {:erlang, :error, 3}},
     {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},
@@ -343,6 +349,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :send_after, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :set_cookie, 2}, {:erlang, :error, 1}},
     {{:erlang, :split_binary, 2}, {:erlang, :byte_size, 1}},
+    {{:erlang, :spawn_link, 3}, {:erlang, :_spawn_with_options, 5}},
+    {{:erlang, :spawn_opt, 4}, {:erlang, :_spawn_with_options, 5}},
     {{:erlang, :start_timer, 3}, {:erlang, :_start_timer, 5}},
     {{:erlang, :start_timer, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
@@ -953,27 +961,31 @@ defmodule Hologram.Compiler.CallGraph do
     |> build(args, from_vertex)
   end
 
-  # The function a spelled-out :erlang.spawn/3 names runs in the new process. The edge to the port
-  # stays, unlike with :erlang.apply/3, because the encoder calls it as a normal function.
+  # The function a spawn with the module, the function and the args list written out names runs in
+  # the new process (see Hologram.Compiler.SpawnFunctions). The edge to the port stays, unlike with
+  # :erlang.apply/3, because the encoder calls it as a normal function.
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
           module: %IR.AtomType{value: :erlang},
-          function: :spawn,
-          args: [
-            %IR.AtomType{value: module},
-            %IR.AtomType{value: function},
-            %IR.ListType{data: args}
-          ]
+          function: function,
+          args: args
         },
         from_vertex
-      ) do
-    to_vertex = {module, function, Enum.count(args)}
+      )
+      when is_spawn(function, length(args)) do
+    add_edge(call_graph, from_vertex, {:erlang, function, length(args)})
 
-    call_graph
-    |> add_edge(from_vertex, {:erlang, :spawn, 3})
-    |> add_edge(from_vertex, to_vertex)
-    |> build(args, from_vertex)
+    case SpawnFunctions.split(function, args, &match?(%IR.AtomType{}, &1)) do
+      {%IR.AtomType{value: module}, %IR.AtomType{value: spawned_function},
+       %IR.ListType{data: spawned_args}, other_args} ->
+        call_graph
+        |> add_edge(from_vertex, {module, spawned_function, length(spawned_args)})
+        |> build([other_args, spawned_args], from_vertex)
+
+      _not_written_out ->
+        build(call_graph, args, from_vertex)
+    end
   end
 
   # An :erlang.error/3 raise site with an error_info option makes the runtime
@@ -1288,6 +1300,21 @@ defmodule Hologram.Compiler.CallGraph do
   @spec has_vertex?(t, vertex) :: boolean
   def has_vertex?(%{pid: pid}, vertex) do
     read_graph(pid, &Digraph.has_vertex?(&1, vertex))
+  end
+
+  # The IR functions of the module that call each IR function with a local call, by name and arity.
+  @doc false
+  @spec ir_local_callers([IR.FunctionDefinition.t()]) :: %{{atom, arity} => [{atom, arity}]}
+  def ir_local_callers(function_defs) do
+    Enum.reduce(function_defs, %{}, fn function_def, acc ->
+      caller = {function_def.name, function_def.arity}
+
+      function_def.clause
+      |> ir_local_callees(MapSet.new())
+      |> Enum.reduce(acc, fn callee, acc ->
+        Map.update(acc, callee, [caller], &[caller | &1])
+      end)
+    end)
   end
 
   @doc """
@@ -2072,9 +2099,8 @@ defmodule Hologram.Compiler.CallGraph do
   edges of a protocol to a removed implementation are not kept, since the protocol has none in a
   graph built from scratch.
 
-  The BEAM-built Elixir modules (see start/1) are only removed here: patch_erlang_modules/3 rebuilds
-  the edited ones and the restored ones that still have an Erlang info entry, and the walk of
-  build_reach/3 builds the other added ones it reaches.
+  The BEAM-built Elixir modules (see start/1) are only removed here: the compile task builds the
+  edited and the added ones with patch_erlang_modules/3, before the walk of build_reach/3.
 
   Benchmarks: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/patch_3/README.md
   """
@@ -2370,7 +2396,7 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Returns what the runtime's own dynamic calls open for every page, with what page code can still
   open through the runtime's functions (see
-  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/3`, which reads the callers' code from
+  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
   Called on the graph that still holds the runtime's MFAs: the pages graph has them and their
@@ -2382,7 +2408,12 @@ defmodule Hologram.Compiler.CallGraph do
   def runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt) do
     read_graph(
       call_graph.pid,
-      &DynamicCallGate.runtime_dynamic_calls(&1, runtime_mfas, ir_plt)
+      &DynamicCallGate.runtime_dynamic_calls(
+        &1,
+        runtime_mfas,
+        ir_plt,
+        call_graph.beam_elixir_modules
+      )
     )
   end
 
@@ -3342,19 +3373,6 @@ defmodule Hologram.Compiler.CallGraph do
     do: ir_local_callees(Tuple.to_list(tuple), acc)
 
   defp ir_local_callees(_ir, acc), do: acc
-
-  # The IR functions of the module that call each IR function with a local call, by name and arity.
-  defp ir_local_callers(function_defs) do
-    Enum.reduce(function_defs, %{}, fn function_def, acc ->
-      caller = {function_def.name, function_def.arity}
-
-      function_def.clause
-      |> ir_local_callees(MapSet.new())
-      |> Enum.reduce(acc, fn callee, acc ->
-        Map.update(acc, callee, [caller], &[caller | &1])
-      end)
-    end)
-  end
 
   # Like implemented_protocol/2 and implementation_for/2, a fact the traversal used to get by calling
   # the module, with that call as the fallback for a PLT that has no answer. A nil fact means the

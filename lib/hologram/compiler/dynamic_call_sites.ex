@@ -12,7 +12,10 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # `:erlang.make_fun/3`) is not, since the call graph adds no edge for such calls and no function
   # reached only that way is bundled, reflection functions included.
 
+  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
+
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.SpawnFunctions
 
   @reflection_functions [
     {:__changeset__, 0},
@@ -36,10 +39,11 @@ defmodule Hologram.Compiler.DynamicCallSites do
   Lists the calls of the given function in the given clause of a function of the given module, one
   list per call, holding each argument's kind and IR. A call is a remote call with the callee's
   module written in the code, a local call when the callee is a function of the clause's module, or
-  an apply/3 or spawn/3 with the module, the function and the argument list written out. An argument
-  is `:literal` when it is an atom written in the code, `{:param, index}` when it is the clause's
-  parameter at that index, and `:other` otherwise. A call in an anonymous function keeps its
-  arguments' kinds, since a closure sees the value its enclosing function was given.
+  an apply/3 or a spawn (see `Hologram.Compiler.SpawnFunctions`) with the module, the function and
+  the argument list written out. An argument is `:literal` when it is an atom written in the code,
+  `{:param, index}` when it is the clause's parameter at that index, and `:other` otherwise. A call
+  in an anonymous function keeps its arguments' kinds, since a closure sees the value its enclosing
+  function was given.
   """
   @spec call_args(IR.FunctionClause.t(), module, mfa) :: [[{arg_kind, IR.t()}]]
   def call_args(%IR.FunctionClause{params: params, guards: guards, body: body}, module, callee) do
@@ -79,6 +83,15 @@ defmodule Hologram.Compiler.DynamicCallSites do
     end
   end
 
+  # An apply or a spawn on a module the code does not name calls the function on it.
+  defp add_apply_sites(sites, %IR.AtomType{}, _function, _args, _params), do: sites
+
+  defp add_apply_sites(sites, module, function, args, params) do
+    function
+    |> apply_arities(args)
+    |> Enum.reduce(sites, &add_site(&2, function, &1, module, params))
+  end
+
   # An apply or a spawn with an argument list written out calls the function with that many
   # arguments; with any other argument list, it can call the function with any arity it has.
   defp apply_arities(function, %IR.ListType{data: args}) do
@@ -98,6 +111,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
     end
   end
 
+  defp atom_ir?(ir), do: match?(%IR.AtomType{}, ir)
+
   # The argument lists of the calls of the callee, the last found first.
   defp collect_calls(
          %IR.RemoteFunctionCall{
@@ -113,8 +128,33 @@ defmodule Hologram.Compiler.DynamicCallSites do
          {module, function, arity} = callee,
          calls
        )
-       when caller in [:apply, :spawn] and length(args) == arity do
+       when caller == :apply and length(args) == arity do
     collect_calls(Map.from_struct(ir), clause_module, callee, [args | calls])
+  end
+
+  defp collect_calls(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: :erlang},
+           function: caller,
+           args: caller_args
+         } = ir,
+         clause_module,
+         callee,
+         calls
+       )
+       when is_spawn(caller, length(caller_args)) do
+    new_calls =
+      case SpawnFunctions.split(caller, caller_args, &atom_ir?/1) do
+        {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
+         _other_args}
+        when {module, function, length(args)} == callee ->
+          [args | calls]
+
+        _no_call ->
+          calls
+      end
+
+    collect_calls(Map.from_struct(ir), clause_module, callee, new_calls)
   end
 
   defp collect_calls(
@@ -181,23 +221,36 @@ defmodule Hologram.Compiler.DynamicCallSites do
   defp collect_sites(
          %IR.RemoteFunctionCall{
            module: %IR.AtomType{value: :erlang},
-           function: caller,
+           function: :apply,
            args: [module, %IR.AtomType{value: function}, args]
          },
          params,
          sites
        )
-       when caller in [:apply, :spawn] and function in @names do
+       when function in @names do
+    collect_sites([module, args], params, add_apply_sites(sites, module, function, args, params))
+  end
+
+  defp collect_sites(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: :erlang},
+           function: caller,
+           args: caller_args
+         },
+         params,
+         sites
+       )
+       when is_spawn(caller, length(caller_args)) do
     new_sites =
-      if match?(%IR.AtomType{}, module) do
-        sites
-      else
-        function
-        |> apply_arities(args)
-        |> Enum.reduce(sites, &add_site(&2, function, &1, module, params))
+      case SpawnFunctions.split(caller, caller_args, &atom_ir?/1) do
+        {module, %IR.AtomType{value: function}, args, _other_args} when function in @names ->
+          add_apply_sites(sites, module, function, args, params)
+
+        _no_site ->
+          sites
       end
 
-    collect_sites([module, args], params, new_sites)
+    collect_sites(caller_args, params, new_sites)
   end
 
   defp collect_sites(

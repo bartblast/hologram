@@ -12,7 +12,8 @@ import Type from "../type.mjs";
 const Erlang_Erts_Internal = {
   // Start binary_to_integer/2
   "binary_to_integer/2": (binary, base) => {
-    // Never returns big: the client parses integers of any size exactly.
+    // Returns big only for an integer past the BEAM's size limit or a text erlang.erl refuses by its
+    // size, so the caller raises system_limit. The client parses any smaller integer exactly.
     const badarg = Type.atom("badarg");
 
     if (!Type.isBinary(binary) || !Type.isInteger(base)) {
@@ -49,6 +50,20 @@ const Erlang_Erts_Internal = {
 
     if (digitsStart === bytes.length) {
       return badarg;
+    }
+
+    let significantStart = digitsStart;
+
+    while (bytes[significantStart] === 48) {
+      ++significantStart;
+    }
+
+    // The sizes erlang.erl refuses before it looks at the characters
+    if (
+      bytes.length - significantStart >
+      (baseNum < 10 ? 4_194_304 : 1_262_611)
+    ) {
+      return Type.atom("big");
     }
 
     let digits = "";
@@ -92,6 +107,10 @@ const Erlang_Erts_Internal = {
       }
     }
 
+    if (Type.isPastIntegerLimit(value)) {
+      return Type.atom("big");
+    }
+
     return Type.integer(isNegative ? -value : value);
   },
   // End binary_to_integer/2
@@ -122,7 +141,8 @@ const Erlang_Erts_Internal = {
 
   // Start list_to_integer/2
   "list_to_integer/2": (list, base) => {
-    // Never returns big: the client parses integers of any size exactly.
+    // Returns big only for an integer past the BEAM's size limit or a text erlang.erl refuses by its
+    // size, so the caller raises system_limit. The client parses any smaller integer exactly.
     if (!Type.isList(list)) {
       return Type.atom("not_a_list");
     }
@@ -177,6 +197,7 @@ const Erlang_Erts_Internal = {
 
     let consumedCount = 0;
     let isNegative = false;
+    let leadingZeroCount = 0;
     let digits = "";
 
     for (const item of Type.listItems(list)) {
@@ -196,12 +217,29 @@ const Erlang_Erts_Internal = {
         break;
       }
 
+      if (digit === 0 && leadingZeroCount === digits.length) {
+        ++leadingZeroCount;
+      }
+
       digits += digit.toString(36);
       ++consumedCount;
     }
 
     if (digits === "") {
       return noInteger;
+    }
+
+    const signCount = consumedCount - digits.length;
+    const significantDigitCount = digits.length - leadingZeroCount;
+
+    // erlang.erl refuses these sizes before it looks at the characters, and it only gets to them when
+    // the digits before any other character may not fit in a machine word of the BEAM.
+    if (
+      significantDigitCount > Math.floor(59 / Math.log2(baseNum)) &&
+      headCount - signCount - leadingZeroCount >
+        (baseNum < 10 ? 4_194_304 : 1_262_611)
+    ) {
+      return Type.atom("big");
     }
 
     let value;
@@ -233,6 +271,10 @@ const Erlang_Erts_Internal = {
             ),
           );
       }
+    }
+
+    if (Type.isPastIntegerLimit(value)) {
+      return Type.atom("big");
     }
 
     return Type.tuple([

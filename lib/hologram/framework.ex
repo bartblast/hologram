@@ -157,9 +157,7 @@ defmodule Hologram.Framework do
   ]
 
   @stdlib_status_opts [
-    in_progress_erlang_funs: [
-      {:erlang, :exit, 2}
-    ],
+    in_progress_erlang_funs: [],
     overrides: %{
       # The dbg overrides go when :io.put_chars/2 runs on the client. The code dbg expands to always
       # prints with IO.write/1, which is built on it, so it raises on the client whatever its argument.
@@ -754,7 +752,7 @@ defmodule Hologram.Framework do
 
       iex> stdlib_status_opts()
       [
-        in_progress_erlang_funs: [{:erlang, :exit, 2}],
+        in_progress_erlang_funs: [],
         overrides: %{{Process, :sleep, 1} => {:todo, 0}, ...}
       ]
   """

@@ -36,6 +36,11 @@ defmodule HologramFeatureTests.StacktracePage do
       <button $click="anonymous_function"> Anonymous function </button>
       <button $click="nested_calls"> Nested calls </button>
       <button $click="no_matching_clause"> No matching clause </button>
+      <button $click={:raising_function, scenario: :closure}> Closure </button>
+      <button $click={:raising_function, scenario: :comprehension}> Comprehension </button>
+      <button $click={:raising_function, scenario: :then_with_call}> Then with a call </button>
+      <button $click={:raising_function, scenario: :then_with_variable}> Then with a variable </button>
+      <button $click={:raising_function, scenario: :with_else}> With else </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -86,6 +91,10 @@ defmodule HologramFeatureTests.StacktracePage do
       end
 
     put_state(component, :result, result)
+  end
+
+  def action(:raising_function, params, component) do
+    put_state(component, :result, StacktraceFixture.raising_function(params.scenario))
   end
 
   def action(:reset, _params, component) do

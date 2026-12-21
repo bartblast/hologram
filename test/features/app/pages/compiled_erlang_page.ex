@@ -40,6 +40,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_errors_without_args"> Run errors without args </button>
       <button $click="run_error_details"> Run error details </button>
       <button $click="run_parser_errors"> Run parser errors </button>
+      <button $click="run_integer_limit"> Run integer limit </button>
     </p>
     <p>
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
@@ -145,6 +146,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
 
   def action(:run_parser_errors, _params, component) do
     put_state(component, :result, parser_errors_result())
+  end
+
+  def action(:run_integer_limit, _params, component) do
+    put_state(component, :result, integer_limit_result())
   end
 
   # replace/3 is compiled from bytecode and calls the hand-written replace/4. The last subject
@@ -261,6 +266,18 @@ defmodule HologramFeatureTests.CompiledErlangPage do
   # ones are Cyrillic be with a middle dot, and Arabic beh with a letter new in Unicode 17.
   def inspect_atoms_result do
     Enum.map([:"\u0431\u00B7", :"\u0628\u088F", :aμ, :"fox狐", :fox_狐], &inspect/1)
+  end
+
+  # A shift by 2^64 bits gives an integer past the BEAM's size limit. The shift is parsed, so that
+  # Dialyzer doesn't see a call that always raises. The guard is in an Erlang module, so it runs as
+  # compiled code.
+  def integer_limit_result do
+    shift = :erlang.binary_to_integer("18446744073709551616")
+
+    {
+      rescued_error(fn -> :erlang.bsl(1, shift) end),
+      :compiled_fixture.shift_guard_clause(shift)
+    }
   end
 
   # :lists functions compiled from bytecode, then functions given a list that would overflow
@@ -500,6 +517,13 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     fun.()
   rescue
     error in ErlangError -> error
+  end
+
+  # The browser prints structs as maps, so the error is given as its module and message.
+  defp rescued_error(fun) do
+    fun.()
+  rescue
+    error -> {error.__struct__, Exception.message(error)}
   end
 
   defp set_result(version) do

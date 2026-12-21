@@ -18,6 +18,7 @@ import HologramInterpreterError from "../../../assets/js/errors/interpreter_erro
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import ProcessDictionary from "../../../assets/js/erts/process_dictionary.mjs";
+import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -490,39 +491,6 @@ describe("Scheduler", () => {
       assert.isFalse(Scheduler.isLocalPid(pid));
     });
 
-    it("drops everything about a process that is done", () => {
-      const process = Scheduler.spawn(identity, []);
-
-      Scheduler.run();
-
-      assert.isNull(Scheduler.lookup(process.pid));
-      assert.isNull(process.mailbox);
-      assert.isNull(process.stack);
-      assert.isFalse(consoleErrorStub.called);
-    });
-
-    it("drops everything about a process that failed and logs its failure once", () => {
-      const error = new Error("my error");
-
-      function thrower() {
-        throw error;
-      }
-
-      const process = Scheduler.spawn(thrower, []);
-
-      Scheduler.run();
-
-      assert.isNull(Scheduler.lookup(process.pid));
-      assert.isNull(process.mailbox);
-      assert.isNull(process.stack);
-
-      sinon.assert.calledOnceWithExactly(
-        consoleErrorStub,
-        "Hologram: process #PID<0.1.0> failed",
-        error,
-      );
-    });
-
     it("keeps a waiting process in the table", () => {
       const process = Scheduler.spawn(pauser, []);
 
@@ -541,6 +509,1796 @@ describe("Scheduler", () => {
         Scheduler.pidFor(2 ** 28 * 3 + 5),
         clientPid(5, 3),
       );
+    });
+  });
+
+  describe("ended processes", () => {
+    beforeEach(() => {
+      globalThis.Hologram.config.stacktraces = true;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+    });
+
+    const nocatch = (value) => Type.tuple([Type.atom("nocatch"), value]);
+
+    // The report's stacktrace and the boxed one of an error raised under buildFrame("my_fun").
+    const stacktraceText = "    MyModule.my_fun/0\n";
+
+    const boxedStacktrace = Type.list([
+      Type.tuple([
+        Type.alias("MyModule"),
+        Type.atom("my_fun"),
+        Type.integer(0),
+        Type.list(),
+      ]),
+    ]);
+
+    // Runs a process that fails with the error made by build, with a call stack frame or without.
+    function failWith(build, {framed = false} = {}) {
+      const process = Scheduler.spawn(() => {
+        if (framed) {
+          CallStack.push(buildFrame("my_fun"));
+        }
+
+        throw build();
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+
+      return process;
+    }
+
+    function boxedError(value, kind = "error") {
+      return () => new HologramBoxedError(value, Type.atom(kind));
+    }
+
+    // An error the way compiled code raises it, with the frame that raised it in its stacktrace also
+    // when there is no call stack.
+    function raisedError() {
+      try {
+        Erlang["error/1"](Type.errorStruct("MyError", "my message"));
+      } catch (error) {
+        return error;
+      }
+    }
+
+    function revokedProxy() {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      return proxy;
+    }
+
+    function assertNothingLeft(process) {
+      assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.dictionary);
+      assert.isNull(process.frames);
+      assert.isNull(process.mailbox);
+      assert.isNull(process.monitoredBy);
+      assert.isNull(process.monitors);
+      assert.isNull(process.next);
+      assert.isNull(process.receiveTimer);
+      assert.isNull(process.stack);
+      assert.isNull(process.timeoutNext);
+      assert.isNull(process.timers);
+      assert.isFalse(process.waitingForMessage);
+      assert.isNull(process.x);
+    }
+
+    describe("exitReason", () => {
+      it("is null while the process lives", () => {
+        const process = Scheduler.spawn(pauser, []);
+        assert.isNull(process.exitReason);
+
+        Scheduler.run();
+        assert.isNull(process.exitReason);
+      });
+
+      it("is normal for a process that returned", () => {
+        const process = Scheduler.spawn(identity, [Type.integer(1)]);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(process.exitReason, Type.atom("normal"));
+      });
+
+      it("is the reason of an exit", () => {
+        const reason = Type.atom("my_reason");
+        const process = failWith(boxedError(reason, "exit"), {framed: true});
+
+        assert.strictEqual(process.exitReason, reason);
+      });
+
+      it("is the raw reason and the stacktrace for an error", () => {
+        const process = failWith(boxedError(Type.atom("badarg")), {
+          framed: true,
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.atom("badarg"), boxedStacktrace]),
+        );
+      });
+
+      it("is the exception struct and the stacktrace for a raise", () => {
+        const struct = Type.errorStruct("MyError", "my message");
+        const process = failWith(boxedError(struct), {framed: true});
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([struct, boxedStacktrace]),
+        );
+      });
+
+      it("is nocatch with the value and the stacktrace for a throw", () => {
+        const process = failWith(boxedError(Type.atom("t"), "throw"), {
+          framed: true,
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([nocatch(Type.atom("t")), boxedStacktrace]),
+        );
+      });
+
+      it("has an empty stacktrace for an error without frames", () => {
+        const process = failWith(boxedError(Type.atom("badarg")));
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.atom("badarg"), Type.list()]),
+        );
+      });
+
+      it("keeps a stacktrace that is already boxed", () => {
+        const process = failWith(() => {
+          const error = new HologramBoxedError(Type.atom("badarg"));
+          error.stacktrace = boxedStacktrace;
+
+          return error;
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.atom("badarg"), boxedStacktrace]),
+        );
+      });
+
+      it("is js_error with the message for a JS error", () => {
+        const process = failWith(() => new TypeError("my error"), {
+          framed: true,
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my error")]),
+            Type.list(),
+          ]),
+        );
+      });
+
+      it("is js_error with the value as text for a thrown JS value that isn't an error", () => {
+        const process = failWith(() => "my value");
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my value")]),
+            Type.list(),
+          ]),
+        );
+      });
+
+      it("is js_error with a fixed text for a thrown JS value that can't be turned into a string", () => {
+        const process = failWith(() => Object.create(null));
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([
+            Type.tuple([
+              Type.atom("js_error"),
+              Type.bitstring("unprintable JavaScript value"),
+            ]),
+            Type.list(),
+          ]),
+        );
+      });
+
+      it("is js_error for a boxed error that can't be read, and the loop goes on", () => {
+        const error = new Proxy(new HologramBoxedError(Type.atom("badarg")), {
+          get(target, key) {
+            if (key === "value") {
+              throw new Error("boom");
+            }
+
+            return key === "message" ? "my message" : target[key];
+          },
+        });
+
+        const process1 = Scheduler.spawn(buildThrower(error), []);
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          process1.exitReason,
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my message")]),
+            Type.list(),
+          ]),
+        );
+
+        assertNothingLeft(process1);
+        assert.strictEqual(process2.status, "done");
+      });
+
+      it("is js_error for a ProcessExit whose reason can't be read, and the loop goes on", () => {
+        const error = new Proxy(new ProcessExit(Type.atom("boom")), {
+          get(target, key) {
+            if (key === "reason") {
+              throw new Error("boom");
+            }
+
+            return key === "message" ? "my message" : target[key];
+          },
+        });
+
+        const process1 = Scheduler.spawn(buildThrower(error), []);
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          process1.exitReason,
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my message")]),
+            Type.list(),
+          ]),
+        );
+
+        assert.strictEqual(process1.status, "failed");
+        assertNothingLeft(process1);
+        assert.strictEqual(process2.status, "done");
+      });
+
+      it("has an empty stacktrace for an already boxed one with client stacktraces off", () => {
+        globalThis.Hologram.config.stacktraces = false;
+
+        const process = failWith(() => {
+          const error = new HologramBoxedError(Type.atom("badarg"));
+          error.stacktrace = boxedStacktrace;
+
+          return error;
+        });
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.atom("badarg"), Type.list()]),
+        );
+      });
+
+      it("has an empty stacktrace for a raised error with client stacktraces off", () => {
+        globalThis.Hologram.config.stacktraces = false;
+        const process = failWith(raisedError);
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([Type.errorStruct("MyError", "my message"), Type.list()]),
+        );
+      });
+    });
+
+    describe("crash report", () => {
+      it("gives the banner and the stacktrace of an error", () => {
+        failWith(boxedError(Type.errorStruct("MyError", "my message")), {
+          framed: true,
+        });
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          `Process #PID<0.1.0> raised an exception\n** (MyError) my message\n${stacktraceText}`,
+        );
+      });
+
+      it("gives the banner alone for an error without a stacktrace", () => {
+        failWith(boxedError(Type.errorStruct("MyError", "my message")));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.1.0> raised an exception\n** (MyError) my message",
+        );
+      });
+
+      it("gives the banner alone for a raised error with client stacktraces off", () => {
+        globalThis.Hologram.config.stacktraces = false;
+        failWith(raisedError);
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.1.0> raised an exception\n** (MyError) my message",
+        );
+      });
+
+      it("gives a throw as a nocatch error with the stacktrace of the throw", () => {
+        failWith(boxedError(Type.atom("t"), "throw"), {framed: true});
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          `Process #PID<0.1.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}\n${stacktraceText}`,
+        );
+      });
+
+      it("gives the banner alone for a throw without a stacktrace", () => {
+        // A frame outside the process mustn't show in its report.
+        CallStack.push(buildFrame("outside"));
+        failWith(boxedError(Type.atom("t"), "throw"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.1.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}",
+        );
+      });
+
+      it("gives the name and the message of a JS error, and the error itself", () => {
+        const process = failWith(() => new TypeError("my error"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "%s",
+          "Process #PID<0.1.0> raised an exception\n** (TypeError) my error",
+          process.error,
+        );
+      });
+
+      it("gives the message of a JS error as it is when it has a format specifier", () => {
+        const process = failWith(() => new Error("bad %s width"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "%s",
+          "Process #PID<0.1.0> raised an exception\n** (Error) bad %s width",
+          process.error,
+        );
+      });
+
+      it("gives a thrown JS value that isn't an error", () => {
+        failWith(() => "my value");
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "%s",
+          "Process #PID<0.1.0> raised an exception\n** (throw) my value",
+          "my value",
+        );
+      });
+
+      it("gives a fixed text for a thrown JS value that can't be turned into a string", () => {
+        const value = Object.create(null);
+        failWith(() => value);
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "%s",
+          "Process #PID<0.1.0> raised an exception\n** (throw) unprintable JavaScript value",
+          value,
+        );
+      });
+
+      it("is logged for a thrown JS value whose class can't be checked, and the loop goes on", () => {
+        const process1 = Scheduler.spawn(buildThrower(revokedProxy()), []);
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process1.status, "failed");
+        assert.strictEqual(process2.status, "done");
+        sinon.assert.calledOnce(consoleErrorStub);
+
+        assert.strictEqual(
+          consoleErrorStub.firstCall.args[1],
+          "Process #PID<0.1.0> raised an exception\n** (throw) unprintable JavaScript value",
+        );
+      });
+
+      it("falls back to what the error says about itself when formatting it fails, and the loop goes on", () => {
+        sinon.stub(Interpreter, "formatBoxedError").throws(new Error("boom"));
+
+        const process1 = Scheduler.spawn(
+          buildThrower(
+            new HologramBoxedError(Type.atom("t"), Type.atom("throw")),
+          ),
+          [],
+        );
+
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process1.status, "failed");
+        assert.strictEqual(process2.status, "done");
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.1.0> raised an exception\n** (throw) :t",
+        );
+      });
+
+      it("is dropped when console.error throws, and the loop goes on", () => {
+        consoleErrorStub.throws(new Error("boom"));
+
+        const process1 = Scheduler.spawn(
+          buildThrower(new Error("my error")),
+          [],
+        );
+
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process1.status, "failed");
+        assert.strictEqual(process2.status, "done");
+        sinon.assert.calledOnce(consoleErrorStub);
+      });
+
+      it("isn't logged for an exit", () => {
+        failWith(boxedError(Type.atom("my_reason"), "exit"), {framed: true});
+
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("isn't logged for a process that returned", () => {
+        Scheduler.spawn(identity, []);
+        Scheduler.run();
+
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+    });
+
+    describe("cleanup", () => {
+      it("leaves nothing of a process that returned", () => {
+        const process = Scheduler.spawn(identity, []);
+
+        Scheduler.run();
+
+        assertNothingLeft(process);
+      });
+
+      it("leaves nothing of a process that failed", () => {
+        assertNothingLeft(failWith(() => new Error("my error")));
+      });
+
+      it("leaves nothing of a process whose crash report can't be logged", () => {
+        consoleErrorStub.throws(new Error("boom"));
+
+        const process = Scheduler.spawn(
+          buildThrower(new Error("my error")),
+          [],
+        );
+
+        Scheduler.run();
+
+        assertNothingLeft(process);
+      });
+
+      it("leaves nothing of a process that failed after it started to wait for a message", () => {
+        const process = Scheduler.spawn(() => {
+          Scheduler.waitForMessage(identity, 1_000, identity);
+          throw new Error("my error");
+        }, []);
+
+        Scheduler.run();
+
+        assertNothingLeft(process);
+      });
+
+      it("leaves nothing of a process that failed after it resumed itself", () => {
+        const process = Scheduler.spawn(() => {
+          Scheduler.pause(identity);
+          Scheduler.resume(state.process, [1]);
+          throw new Error("my error");
+        }, []);
+
+        Scheduler.run();
+
+        assertNothingLeft(process);
+      });
+    });
+  });
+
+  describe("links and exit signals", () => {
+    const kill = Type.atom("kill");
+    const killed = Type.atom("killed");
+    const normal = Type.atom("normal");
+    const reason = Type.atom("my_reason");
+
+    const exitMessage = (process, reason) =>
+      Type.tuple([Type.atom("EXIT"), process.pid, reason]);
+
+    // Sends an exit signal from the current process, like exit/2 does.
+    function exit(process, reason) {
+      Scheduler.exitSignal(Scheduler.current().pid, process, reason, "exit");
+    }
+
+    // Returns a block that exits with the reason, like exit/1.
+    function exiter(reason) {
+      return buildThrower(new HologramBoxedError(reason, Type.atom("exit")));
+    }
+
+    function linkKeys(process) {
+      return [...process.links.keys()];
+    }
+
+    // Starts a process that waits for a message that never comes.
+    function spawnWaiter() {
+      const process = Scheduler.spawn(
+        receiver(() => false),
+        [],
+      );
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return process;
+    }
+
+    function spawnTrappingWaiter() {
+      const process = spawnWaiter();
+      process.trapExit = true;
+
+      return process;
+    }
+
+    // Runs fun as the code of a new process, which returns :returned.
+    function runInProcess(fun) {
+      const process = Scheduler.spawn(() => {
+        fun(state.process);
+        x[0] = Type.atom("returned");
+        return state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      return process;
+    }
+
+    // The ProcessExit fun throws.
+    function processExitOf(fun) {
+      try {
+        fun();
+      } catch (error) {
+        assert.instanceOf(error, ProcessExit);
+        return error;
+      }
+
+      assert.fail("no ProcessExit was thrown");
+    }
+
+    function assertExited(process, expectedReason) {
+      assert.strictEqual(process.status, "exited");
+      assert.deepStrictEqual(process.exitReason, expectedReason);
+      assert.isNull(process.error);
+      assert.isNull(process.result);
+
+      assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.dictionary);
+      assert.isNull(process.frames);
+      assert.isNull(process.links);
+      assert.isNull(process.mailbox);
+      assert.isNull(process.monitoredBy);
+      assert.isNull(process.monitors);
+      assert.isNull(process.next);
+      assert.isNull(process.receiveTimer);
+      assert.isNull(process.stack);
+      assert.isNull(process.timeoutNext);
+      assert.isNull(process.timers);
+      assert.isFalse(process.waitingForMessage);
+      assert.isNull(process.x);
+    }
+
+    function assertReturned(process) {
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, Type.atom("returned"));
+    }
+
+    describe("link() and unlink()", () => {
+      it("link() puts the link on both ends", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+
+        Scheduler.link(process1, process2);
+
+        assert.deepStrictEqual(
+          [...process1.links],
+          [[Type.encodeMapKey(process2.pid), process2.pid]],
+        );
+
+        assert.deepStrictEqual(
+          [...process2.links],
+          [[Type.encodeMapKey(process1.pid), process1.pid]],
+        );
+      });
+
+      it("link() links processes once", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+
+        Scheduler.link(process1, process2);
+        Scheduler.link(process2, process1);
+
+        assert.strictEqual(process1.links.size, 1);
+        assert.strictEqual(process2.links.size, 1);
+      });
+
+      it("link() doesn't link a process to itself", () => {
+        const process = spawnWaiter();
+
+        Scheduler.link(process, process);
+
+        assert.isNull(process.links);
+      });
+
+      it("link() throws for a process that ended, and links nothing", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        exit(process2, reason);
+
+        for (const [first, second] of [
+          [process1, process2],
+          [process2, process1],
+        ]) {
+          assert.throw(
+            () => Scheduler.link(first, second),
+            HologramInterpreterError,
+            "can't link a process that has ended",
+          );
+        }
+
+        assert.isNull(process1.links);
+        assert.isNull(process2.links);
+      });
+
+      it("unlink() takes the link from both ends, and no signal goes through it anymore", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const process3 = spawnWaiter();
+        Scheduler.link(process1, process2);
+        Scheduler.link(process1, process3);
+
+        Scheduler.unlink(process2, process1);
+
+        assert.deepStrictEqual(linkKeys(process1), [
+          Type.encodeMapKey(process3.pid),
+        ]);
+        assert.strictEqual(process2.links.size, 0);
+
+        exit(process1, reason);
+
+        assert.strictEqual(process2.status, "waiting");
+        assertExited(process3, reason);
+      });
+
+      it("unlink() does nothing for processes that aren't linked", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+
+        Scheduler.unlink(process1, process2);
+
+        assert.isNull(process1.links);
+        assert.isNull(process2.links);
+      });
+    });
+
+    describe("from a process that ends by itself", () => {
+      // Starts a process with the entry, links it to the given one and runs it.
+      function runLinked(entry, linked) {
+        const process = Scheduler.spawn(entry, []);
+        Scheduler.link(process, linked);
+        Scheduler.run();
+
+        return process;
+      }
+
+      it("a normal end leaves a linked process alive, without the link", () => {
+        const linked = spawnWaiter();
+
+        const process = runLinked(identity, linked);
+
+        assert.strictEqual(process.status, "done");
+        assert.isNull(process.links);
+        assert.strictEqual(linked.status, "waiting");
+        assert.strictEqual(linked.links.size, 0);
+        assert.deepStrictEqual(liveMessages(linked), []);
+      });
+
+      it("a normal end sends a message to a linked process that traps exits", () => {
+        const linked = spawnTrappingWaiter();
+
+        const process = runLinked(identity, linked);
+
+        assert.deepStrictEqual(liveMessages(linked), [
+          exitMessage(process, normal),
+        ]);
+        assert.strictEqual(linked.links.size, 0);
+      });
+
+      it("an abnormal end ends a linked process with the same reason", () => {
+        const linked = spawnWaiter();
+
+        const process = runLinked(exiter(reason), linked);
+
+        assert.strictEqual(process.status, "failed");
+        assert.isNull(process.links);
+        assertExited(linked, reason);
+      });
+
+      it("an abnormal end sends a message to a linked process that traps exits", () => {
+        const linked = spawnTrappingWaiter();
+
+        const process = runLinked(exiter(reason), linked);
+
+        assert.strictEqual(linked.status, "waiting");
+        assert.deepStrictEqual(liveMessages(linked), [
+          exitMessage(process, reason),
+        ]);
+      });
+
+      it("an error ends a linked process with the reason and the stacktrace, and is reported once", () => {
+        const linked = spawnWaiter();
+
+        runLinked(buildThrower(new HologramBoxedError(reason)), linked);
+
+        assertExited(linked, Type.tuple([reason, Type.list()]));
+        sinon.assert.calledOnce(consoleErrorStub);
+      });
+
+      it("kill through a link ends the linked process with kill", () => {
+        const linked = spawnWaiter();
+
+        runLinked(exiter(kill), linked);
+
+        assertExited(linked, kill);
+      });
+
+      it("kill through a link is a message for a process that traps exits", () => {
+        const linked = spawnTrappingWaiter();
+
+        const process = runLinked(exiter(kill), linked);
+
+        assert.deepStrictEqual(liveMessages(linked), [
+          exitMessage(process, kill),
+        ]);
+      });
+    });
+
+    describe("through several links", () => {
+      it("end a whole chain, up to a process that traps exits", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const process3 = spawnTrappingWaiter();
+        const process4 = spawnWaiter();
+        Scheduler.link(process1, process2);
+        Scheduler.link(process2, process3);
+        Scheduler.link(process3, process4);
+
+        exit(process1, reason);
+
+        assertExited(process1, reason);
+        assertExited(process2, reason);
+
+        assert.deepStrictEqual(liveMessages(process3), [
+          exitMessage(process2, reason),
+        ]);
+        assert.deepStrictEqual(linkKeys(process3), [
+          Type.encodeMapKey(process4.pid),
+        ]);
+
+        assert.strictEqual(process4.status, "waiting");
+      });
+
+      it("end a cycle", () => {
+        const processes = [spawnWaiter(), spawnWaiter(), spawnWaiter()];
+        Scheduler.link(processes[0], processes[1]);
+        Scheduler.link(processes[1], processes[2]);
+        Scheduler.link(processes[2], processes[0]);
+
+        exit(processes[1], reason);
+
+        processes.forEach((process) => assertExited(process, reason));
+      });
+
+      it("end a chain of 10,000 links", () => {
+        const processes = Array.from({length: 10_001}, () =>
+          Scheduler.spawn(identity, []),
+        );
+
+        for (let i = 1; i < processes.length; ++i) {
+          Scheduler.link(processes[i - 1], processes[i]);
+        }
+
+        exit(processes[0], reason);
+
+        assert.isTrue(
+          processes.every(
+            (process) =>
+              process.status === "exited" && process.exitReason === reason,
+          ),
+        );
+      });
+    });
+
+    describe("sent directly", () => {
+      it("end a process with the reason", () => {
+        const process = spawnWaiter();
+
+        exit(process, reason);
+
+        assertExited(process, reason);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("do nothing with the reason normal", () => {
+        const process = spawnWaiter();
+
+        exit(process, normal);
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(liveMessages(process), []);
+      });
+
+      it("are a message for a process that traps exits, whatever the reason", () => {
+        const process = spawnTrappingWaiter();
+
+        exit(process, reason);
+        exit(process, normal);
+
+        const root = Scheduler.current();
+
+        assert.deepStrictEqual(liveMessages(process), [
+          exitMessage(root, reason),
+          exitMessage(root, normal),
+        ]);
+      });
+
+      it("wake a process that traps exits and waits for a message", () => {
+        const process = Scheduler.spawn(
+          receiver(() => true),
+          [],
+        );
+        process.trapExit = true;
+        Scheduler.run();
+
+        exit(process, reason);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+
+        assert.deepStrictEqual(
+          process.result,
+          exitMessage(Scheduler.current(), reason),
+        );
+      });
+
+      it("end a process with killed for kill, trapping exits or not", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnTrappingWaiter();
+
+        exit(process1, kill);
+        exit(process2, kill);
+
+        assertExited(process1, killed);
+        assertExited(process2, killed);
+      });
+
+      it("reach the processes linked to a killed one with the reason killed", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const process3 = spawnTrappingWaiter();
+        Scheduler.link(process1, process2);
+        Scheduler.link(process1, process3);
+
+        exit(process1, kill);
+
+        assertExited(process2, killed);
+
+        assert.deepStrictEqual(liveMessages(process3), [
+          exitMessage(process1, killed),
+        ]);
+      });
+
+      it("do nothing to a process that ended", () => {
+        const process = spawnWaiter();
+        exit(process, reason);
+
+        exit(process, kill);
+
+        assertExited(process, reason);
+      });
+
+      it("end a queued process before it runs", () => {
+        const entry = sinon.spy();
+        const process = Scheduler.spawn(entry, []);
+
+        exit(process, reason);
+        Scheduler.run();
+
+        assertExited(process, reason);
+        sinon.assert.notCalled(entry);
+      });
+
+      it("end a process woken by a message before it runs again", () => {
+        const process = spawnWaiter();
+        Scheduler.send(process.pid, reason);
+
+        exit(process, reason);
+        Scheduler.run();
+
+        assertExited(process, reason);
+      });
+
+      it("end a waiting process along with its receive timeout, its timers and its links", () => {
+        const clock = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "performance"],
+        });
+
+        try {
+          const onTimeout = sinon.spy();
+
+          const process = Scheduler.spawn(
+            () => Scheduler.waitForMessage(identity, 1_000, onTimeout),
+            [],
+          );
+
+          Scheduler.run();
+
+          const linked = spawnTrappingWaiter();
+          Scheduler.link(process, linked);
+
+          const ref = ERTS.uniqueReference();
+          Scheduler.startTimer(ref, process.pid, reason, 500);
+          assert.strictEqual(clock.countTimers(), 2);
+
+          exit(process, reason);
+
+          assertExited(process, reason);
+          assert.strictEqual(clock.countTimers(), 0);
+          assert.isNull(Scheduler.readTimer(ref));
+          assert.strictEqual(linked.links.size, 0);
+
+          clock.tick(2_000);
+          Scheduler.run();
+          sinon.assert.notCalled(onTimeout);
+        } finally {
+          Scheduler.reset();
+          clock.restore();
+        }
+      });
+    });
+
+    describe("that reach the running process", () => {
+      it("end it with the reason it sent to itself", () => {
+        const process = runInProcess((self) => exit(self, reason));
+
+        assertExited(process, reason);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("end it with normal when it sent that to itself", () => {
+        const process = runInProcess((self) => exit(self, normal));
+
+        assertExited(process, normal);
+      });
+
+      it("don't end it with normal through a link", () => {
+        const process = runInProcess((self) =>
+          Scheduler.exitSignal(self.pid, self, normal, "link"),
+        );
+
+        assertReturned(process);
+      });
+
+      it("end it with killed when it sent kill to itself, trapping exits or not", () => {
+        const process1 = runInProcess((self) => exit(self, kill));
+
+        const process2 = runInProcess((self) => {
+          self.trapExit = true;
+          exit(self, kill);
+        });
+
+        assertExited(process1, killed);
+        assertExited(process2, killed);
+      });
+
+      it("are messages when it traps exits", () => {
+        let messages;
+
+        const process = runInProcess((self) => {
+          self.trapExit = true;
+          exit(self, reason);
+          exit(self, normal);
+          messages = liveMessages(self);
+        });
+
+        assertReturned(process);
+
+        assert.deepStrictEqual(messages, [
+          exitMessage(process, reason),
+          exitMessage(process, normal),
+        ]);
+      });
+
+      it("end it when it kills a process it's linked to", () => {
+        const linked = spawnWaiter();
+
+        const process = runInProcess((self) => {
+          Scheduler.link(self, linked);
+          exit(linked, kill);
+        });
+
+        assertExited(linked, killed);
+        assertExited(process, killed);
+      });
+
+      it("end it through a chain, after all the signals are delivered", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const process3 = spawnWaiter();
+        Scheduler.link(process1, process2);
+
+        let statuses;
+
+        const process = runInProcess((self) => {
+          // Linked before process3, so its signal goes out before the one to process3.
+          Scheduler.link(self, process2);
+          Scheduler.link(process2, process3);
+
+          try {
+            exit(process1, reason);
+          } finally {
+            statuses = [process1, process2, process3, self].map(
+              ({status}) => status,
+            );
+          }
+        });
+
+        assert.deepStrictEqual(statuses, [
+          "exited",
+          "exited",
+          "exited",
+          "running",
+        ]);
+
+        assertExited(process, reason);
+      });
+
+      it("end it once when several processes it's linked to end", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        Scheduler.link(process1, process2);
+
+        const process = runInProcess((self) => {
+          Scheduler.link(self, process1);
+          Scheduler.link(self, process2);
+          exit(process1, reason);
+        });
+
+        assertExited(process, reason);
+      });
+
+      it("reach the other processes it's linked to", () => {
+        const linked = spawnWaiter();
+        const trapping = spawnTrappingWaiter();
+
+        const process = runInProcess((self) => {
+          Scheduler.link(self, linked);
+          Scheduler.link(self, trapping);
+          exit(self, reason);
+        });
+
+        assertExited(linked, reason);
+
+        assert.deepStrictEqual(liveMessages(trapping), [
+          exitMessage(process, reason),
+        ]);
+      });
+
+      it("aren't caught by a function that catches errors", () => {
+        const catcher = sinon.spy(buildCatcher());
+        catcher.catches = true;
+
+        const process = Scheduler.spawn(
+          buildCaller(() => exit(state.process, reason), catcher),
+          [],
+        );
+
+        Scheduler.run();
+
+        assertExited(process, reason);
+        sinon.assert.notCalled(catcher);
+      });
+
+      it("leave the loop running the other processes", () => {
+        Scheduler.spawn(() => exit(state.process, reason), []);
+        const process = Scheduler.spawn(identity, [1]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+      });
+    });
+
+    describe("to the root process", () => {
+      let root;
+
+      beforeEach(() => {
+        root = Scheduler.current();
+      });
+
+      function assertIgnoredExitLogged(from, expectedReasonText) {
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          `Process #PID<0.0.0> can't end, so it ignored an exit signal from #PID<0.${from.id}.0>\n** (exit) ${expectedReasonText}`,
+        );
+      }
+
+      function assertRootLives() {
+        assert.strictEqual(Scheduler.current(), root);
+        assert.strictEqual(Scheduler.lookup(ERTS.INIT_PID), root);
+        assert.strictEqual(root.status, "running");
+        assert.isNull(root.exitReason);
+        assert.isArray(root.mailbox);
+      }
+
+      it("through a link are logged and dropped, and the link is gone", () => {
+        const other = spawnWaiter();
+        const process = Scheduler.spawn(exiter(reason), []);
+        Scheduler.link(root, other);
+        Scheduler.link(root, process);
+
+        Scheduler.run();
+
+        assertIgnoredExitLogged(process, ":my_reason");
+        assertRootLives();
+        assert.deepStrictEqual(linkKeys(root), [Type.encodeMapKey(other.pid)]);
+        assert.strictEqual(other.status, "waiting");
+      });
+
+      it("with the reason normal do nothing", () => {
+        const process = Scheduler.spawn(identity, []);
+        Scheduler.link(root, process);
+
+        Scheduler.run();
+
+        sinon.assert.notCalled(consoleErrorStub);
+        assertRootLives();
+        assert.strictEqual(root.links.size, 0);
+      });
+
+      it("sent by a process are logged and dropped, and the process goes on", () => {
+        const process = runInProcess(() => exit(root, reason));
+
+        assertReturned(process);
+        assertIgnoredExitLogged(process, ":my_reason");
+        assertRootLives();
+      });
+
+      it("with kill are logged and dropped, trapping exits or not", () => {
+        const process1 = runInProcess(() => exit(root, kill));
+        assertIgnoredExitLogged(process1, ":killed");
+
+        consoleErrorStub.resetHistory();
+        root.trapExit = true;
+
+        const process2 = runInProcess(() => exit(root, kill));
+        assertIgnoredExitLogged(process2, ":killed");
+
+        assert.deepStrictEqual(liveMessages(root), []);
+        assertRootLives();
+      });
+
+      it("are delivered to the other processes even when they can't be logged", () => {
+        consoleErrorStub.throws(new Error("boom"));
+
+        const linked = spawnWaiter();
+        const process = Scheduler.spawn(exiter(reason), []);
+        Scheduler.link(process, root);
+        Scheduler.link(process, linked);
+
+        assert.doesNotThrow(() => Scheduler.run());
+
+        sinon.assert.calledOnce(consoleErrorStub);
+        assertExited(linked, reason);
+      });
+
+      it("are messages when it traps exits", () => {
+        root.trapExit = true;
+
+        const process = Scheduler.spawn(exiter(reason), []);
+        Scheduler.link(root, process);
+        Scheduler.run();
+
+        assert.deepStrictEqual(liveMessages(root), [
+          exitMessage(process, reason),
+        ]);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("from its own call stop that call, with nothing logged and its links kept", () => {
+        const linked = spawnWaiter();
+        Scheduler.link(root, linked);
+        Scheduler.send(root.pid, reason);
+
+        for (const [sent, expected] of [
+          [reason, reason],
+          [normal, normal],
+          [kill, killed],
+        ]) {
+          const error = processExitOf(() => exit(root, sent));
+          assert.deepStrictEqual(error.reason, expected);
+        }
+
+        sinon.assert.notCalled(consoleErrorStub);
+        assertRootLives();
+        assert.strictEqual(root.links.size, 1);
+        assert.deepStrictEqual(liveMessages(root), [reason]);
+        assert.strictEqual(linked.status, "waiting");
+      });
+
+      it("from its own call with kill stop that call when it traps exits too", () => {
+        root.trapExit = true;
+
+        const error = processExitOf(() => exit(root, kill));
+
+        assert.deepStrictEqual(error.reason, killed);
+        assert.deepStrictEqual(liveMessages(root), []);
+      });
+
+      it("from its own call are messages when it traps exits", () => {
+        root.trapExit = true;
+
+        exit(root, reason);
+
+        assert.deepStrictEqual(liveMessages(root), [exitMessage(root, reason)]);
+      });
+
+      it("that come back from its own call through a chain stop that call", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        Scheduler.link(process1, process2);
+        Scheduler.link(process2, root);
+
+        const error = processExitOf(() => exit(process1, kill));
+
+        assert.deepStrictEqual(error.reason, killed);
+        assertExited(process1, killed);
+        assertExited(process2, killed);
+        assertRootLives();
+        assert.strictEqual(root.links.size, 0);
+        sinon.assert.notCalled(consoleErrorStub);
+      });
+
+      it("reset() drops its links and its flag", () => {
+        root.trapExit = true;
+        Scheduler.link(root, spawnWaiter());
+
+        Scheduler.reset();
+
+        assert.isFalse(Scheduler.current().trapExit);
+        assert.isNull(Scheduler.current().links);
+      });
+    });
+
+    describe("monitors", () => {
+      // Makes a monitor from owner on target, and returns its reference.
+      function monitor(owner, target) {
+        const ref = ERTS.uniqueReference();
+        Scheduler.monitor(owner, target, ref, Type.atom("process"), target.pid);
+
+        return ref;
+      }
+
+      const downMessage = (ref, process, reason) =>
+        Type.tuple([
+          Type.atom("DOWN"),
+          ref,
+          Type.atom("process"),
+          process.pid,
+          reason,
+        ]);
+
+      it("monitor() puts the monitor on both ends", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+
+        const ref = monitor(owner, target);
+        const entry = owner.monitors.get(Type.encodeMapKey(ref));
+
+        assert.deepStrictEqual(entry, {
+          ref,
+          owner,
+          target,
+          type: Type.atom("process"),
+          item: target.pid,
+          key: Type.encodeMapKey(ref),
+        });
+
+        assert.strictEqual(owner.monitors.size, 1);
+        assert.deepStrictEqual([...target.monitoredBy], [entry]);
+        assert.isNull(owner.monitoredBy);
+        assert.isNull(target.monitors);
+      });
+
+      it("monitor() makes no monitor of a process on itself", () => {
+        const process = spawnWaiter();
+
+        monitor(process, process);
+
+        assert.isNull(process.monitors);
+        assert.isNull(process.monitoredBy);
+      });
+
+      it("monitor() throws for a process that ended, and makes no monitor", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        exit(process2, reason);
+
+        for (const [owner, target] of [
+          [process1, process2],
+          [process2, process1],
+        ]) {
+          assert.throw(
+            () => monitor(owner, target),
+            HologramInterpreterError,
+            "can't monitor from or on a process that has ended",
+          );
+        }
+
+        assert.isNull(process1.monitors);
+        assert.isNull(process1.monitoredBy);
+      });
+
+      it("a monitor without a target never fires, and goes when its owner ends", () => {
+        const owner = spawnWaiter();
+        const ref = ERTS.uniqueReference();
+
+        Scheduler.monitor(
+          owner,
+          null,
+          ref,
+          Type.atom("time_offset"),
+          Type.atom("clock_service"),
+        );
+
+        assert.strictEqual(owner.monitors.size, 1);
+
+        exit(owner, reason);
+
+        assertExited(owner, reason);
+      });
+
+      for (const [name, entry, expectedReason] of [
+        ["returns", identity, normal],
+        ["exits", exiter(reason), reason],
+        [
+          "raises",
+          buildThrower(new HologramBoxedError(reason)),
+          Type.tuple([reason, Type.list()]),
+        ],
+        [
+          "throws a JS error",
+          buildThrower(new Error("my error")),
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my error")]),
+            Type.list(),
+          ]),
+        ],
+      ]) {
+        it(`a process that ${name} sends DOWN with its exit reason, and nothing of the monitor is left`, () => {
+          const owner = spawnWaiter();
+          const target = Scheduler.spawn(entry, []);
+          const ref = monitor(owner, target);
+
+          Scheduler.run();
+
+          assert.deepStrictEqual(liveMessages(owner), [
+            downMessage(ref, target, expectedReason),
+          ]);
+
+          assert.strictEqual(owner.monitors.size, 0);
+          assert.isNull(target.monitoredBy);
+        });
+      }
+
+      it("a process an exit signal ends sends DOWN with the signal's reason", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ref = monitor(owner, target);
+
+        exit(target, kill);
+
+        assertExited(target, killed);
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref, target, killed),
+        ]);
+      });
+
+      it("a process ended by its own call sends DOWN", () => {
+        const owner = spawnWaiter();
+        let ref = null;
+
+        const process = runInProcess((self) => {
+          ref = monitor(owner, self);
+          exit(self, reason);
+        });
+
+        assertExited(process, reason);
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref, process, reason),
+        ]);
+      });
+
+      it("DOWN wakes an owner that waits for a message", () => {
+        const seen = [];
+        const owner = Scheduler.spawn(
+          receiver(() => true, seen),
+          [],
+        );
+        Scheduler.run();
+        const target = spawnWaiter();
+        const ref = monitor(owner, target);
+
+        exit(target, reason);
+        Scheduler.run();
+
+        assert.strictEqual(owner.status, "done");
+        assert.deepStrictEqual(seen, [downMessage(ref, target, reason)]);
+      });
+
+      it("the EXIT of a link comes before the DOWNs, which come oldest first", () => {
+        const owner = spawnTrappingWaiter();
+        const other = spawnWaiter();
+        const target = spawnWaiter();
+
+        const ref1 = monitor(owner, target);
+        const ref2 = monitor(other, target);
+        const ref3 = monitor(owner, target);
+        Scheduler.link(owner, target);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          exitMessage(target, reason),
+          downMessage(ref1, target, reason),
+          downMessage(ref3, target, reason),
+        ]);
+
+        assert.deepStrictEqual(liveMessages(other), [
+          downMessage(ref2, target, reason),
+        ]);
+      });
+
+      it("an owner that goes down along with the process gets no DOWN", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        monitor(owner, target);
+        Scheduler.link(owner, target);
+
+        exit(target, reason);
+
+        assertExited(target, reason);
+        assertExited(owner, reason);
+      });
+
+      it("an owner that ends takes its monitors away, so they never fire", () => {
+        const owner = spawnWaiter();
+        const other = spawnWaiter();
+        const target = spawnWaiter();
+        monitor(owner, target);
+        const ref = monitor(other, target);
+
+        exit(owner, reason);
+
+        assertExited(owner, reason);
+        assert.deepStrictEqual(
+          [...target.monitoredBy].map((entry) => entry.owner),
+          [other],
+        );
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(other), [
+          downMessage(ref, target, reason),
+        ]);
+      });
+
+      it("the root process gets DOWN like any other", () => {
+        const root = Scheduler.current();
+        const target = spawnWaiter();
+        const ref = monitor(root, target);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(root), [
+          downMessage(ref, target, reason),
+        ]);
+
+        assert.strictEqual(root.monitors.size, 0);
+      });
+
+      it("a process a link takes down sends DOWN after the process that took it down", () => {
+        const owner = spawnWaiter();
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+        const ref2 = monitor(owner, process2);
+        const ref1 = monitor(owner, process1);
+        Scheduler.link(process1, process2);
+
+        exit(process1, reason);
+
+        assertExited(process2, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref1, process1, reason),
+          downMessage(ref2, process2, reason),
+        ]);
+      });
+
+      it("a monitor on the root process goes when its owner ends", () => {
+        const root = Scheduler.current();
+        const owner = spawnWaiter();
+        monitor(owner, root);
+
+        assert.strictEqual(root.monitoredBy.size, 1);
+
+        exit(owner, reason);
+
+        assertExited(owner, reason);
+        assert.strictEqual(root.monitoredBy.size, 0);
+      });
+
+      it("demonitor() takes the monitor away from both ends, so it never fires", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ref = monitor(owner, target);
+
+        assert.isTrue(Scheduler.demonitor(owner, ref));
+        assert.strictEqual(owner.monitors.size, 0);
+        assert.strictEqual(target.monitoredBy.size, 0);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), []);
+      });
+
+      it("demonitor() takes away a monitor with no target", () => {
+        const owner = spawnWaiter();
+        const ref = ERTS.uniqueReference();
+        Scheduler.monitor(
+          owner,
+          null,
+          ref,
+          Type.atom("time_offset"),
+          Type.atom("clock_service"),
+        );
+
+        assert.isTrue(Scheduler.demonitor(owner, ref));
+        assert.strictEqual(owner.monitors.size, 0);
+      });
+
+      it("demonitor() returns false for a monitor that fired or is of another owner, and for a reference of no monitor", () => {
+        const owner = spawnWaiter();
+        const other = spawnWaiter();
+        const target1 = spawnWaiter();
+        const target2 = spawnWaiter();
+        const firedRef = monitor(owner, target1);
+        const otherRef = monitor(other, target2);
+        exit(target1, reason);
+
+        for (const ref of [firedRef, otherRef, ERTS.uniqueReference()]) {
+          assert.isFalse(Scheduler.demonitor(owner, ref));
+        }
+
+        assert.strictEqual(other.monitors.size, 1);
+        assert.strictEqual(target2.monitoredBy.size, 1);
+      });
+    });
+  });
+
+  describe("registered names", () => {
+    const message = Type.atom("my_message");
+    const name = Type.atom("my_name");
+    const otherName = Type.atom("other_name");
+
+    // A block that throws a JS error.
+    const thrower = buildThrower(new Error("my error"));
+
+    it("registers a spawned process", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.register(name, process);
+
+      assert.strictEqual(process.registeredName, name);
+      assert.strictEqual(Scheduler.lookupName(name), process);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [name]);
+    });
+
+    it("registers the root process", () => {
+      const root = Scheduler.current();
+
+      Scheduler.register(name, root);
+
+      assert.strictEqual(root.registeredName, name);
+      assert.strictEqual(Scheduler.lookupName(name), root);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [name]);
+    });
+
+    it("keeps several names at once", () => {
+      const process = Scheduler.spawn(pauser, []);
+      const otherProcess = Scheduler.spawn(pauser, []);
+
+      Scheduler.register(name, process);
+      Scheduler.register(otherName, otherProcess);
+
+      assert.strictEqual(Scheduler.lookupName(name), process);
+      assert.strictEqual(Scheduler.lookupName(otherName), otherProcess);
+      assert.sameMembers(Scheduler.registeredNames(), [name, otherName]);
+    });
+
+    it("lookupName() gives null and registeredNames() an empty array when nobody has a name", () => {
+      assert.isNull(Scheduler.lookupName(name));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+    });
+
+    it("unregister() frees the name", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+
+      assert.isTrue(Scheduler.unregister(name));
+
+      assert.isNull(process.registeredName);
+      assert.isNull(Scheduler.lookupName(name));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+    });
+
+    it("unregister() gives false for a name nobody has", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+
+      assert.isFalse(Scheduler.unregister(otherName));
+      assert.strictEqual(Scheduler.lookupName(name), process);
+
+      Scheduler.unregister(name);
+
+      assert.isFalse(Scheduler.unregister(name));
+    });
+
+    it("registers a process under a new name after unregister()", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.register(name, process);
+      Scheduler.unregister(name);
+      Scheduler.register(otherName, process);
+
+      assert.strictEqual(process.registeredName, otherName);
+      assert.isNull(Scheduler.lookupName(name));
+      assert.strictEqual(Scheduler.lookupName(otherName), process);
+    });
+
+    it("sendToName() sends the message to the process with the name", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+
+      assert.isTrue(Scheduler.sendToName(name, message));
+
+      assert.deepStrictEqual(liveMessages(process), [message]);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    it("sendToName() wakes a process that waits for a message", () => {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+
+      Scheduler.register(name, process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      assert.isTrue(Scheduler.sendToName(name, message));
+      assert.strictEqual(process.status, "runnable");
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, message);
+    });
+
+    it("sendToName() gives false for a name nobody has", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+
+      assert.isFalse(Scheduler.sendToName(otherName, message));
+
+      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    for (const [status, entry] of [
+      ["done", identity],
+      ["failed", thrower],
+    ]) {
+      it(`frees the name of a process that is ${status}`, () => {
+        const process = Scheduler.spawn(entry, []);
+        Scheduler.register(name, process);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, status);
+        assert.isNull(process.registeredName);
+        assert.isNull(Scheduler.lookupName(name));
+        assert.deepStrictEqual(Scheduler.registeredNames(), []);
+
+        const nextProcess = Scheduler.spawn(pauser, []);
+        Scheduler.register(name, nextProcess);
+
+        assert.strictEqual(Scheduler.lookupName(name), nextProcess);
+      });
+    }
+
+    it("frees the name of a waiting process that an exit signal ends, before its monitors get DOWN", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+      Scheduler.run();
+
+      const owner = Scheduler.current();
+      const type = Type.atom("process");
+      const ref = ERTS.uniqueReference();
+      Scheduler.monitor(owner, process, ref, type, process.pid);
+
+      let isNameFree = null;
+      const push = owner.mailbox.push;
+
+      owner.mailbox.push = (...messages) => {
+        isNameFree = Scheduler.lookupName(name) === null;
+        return push.apply(owner.mailbox, messages);
+      };
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("boom"), "exit");
+
+      assert.strictEqual(process.status, "exited");
+      assert.isTrue(isNameFree);
+      assert.isNull(process.registeredName);
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+    });
+
+    it("keeps the names of the others when a process without a name ends", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+      const unnamedProcess = Scheduler.spawn(identity, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(unnamedProcess.status, "done");
+      assert.strictEqual(Scheduler.lookupName(name), process);
+      assert.strictEqual(process.registeredName, name);
+    });
+
+    it("keeps a name another process took over when its earlier owner ends", () => {
+      const process = Scheduler.spawn(identity, []);
+      const nextProcess = Scheduler.spawn(pauser, []);
+
+      Scheduler.register(name, process);
+      Scheduler.unregister(name);
+      Scheduler.register(name, nextProcess);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(Scheduler.lookupName(name), nextProcess);
     });
   });
 
@@ -1139,6 +2897,54 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, c]);
       assert.strictEqual(Scheduler.current().receiveIndex, 0);
       assert.strictEqual(Scheduler.peekMessage(), a);
+    });
+
+    it("takeMessage() takes out the first matching message and returns true", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      assert.isTrue(
+        Scheduler.takeMessage(Scheduler.current(), (message) => message === b),
+      );
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, b]);
+    });
+
+    it("takeMessage() takes out the first live message", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+
+      assert.isTrue(
+        Scheduler.takeMessage(Scheduler.current(), (message) => message === a),
+      );
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [b]);
+      assert.strictEqual(Scheduler.peekMessage(), b);
+    });
+
+    it("takeMessage() returns false and takes nothing out when no message matches", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+
+      assert.isFalse(
+        Scheduler.takeMessage(Scheduler.current(), (message) => message === b),
+      );
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [a]);
+    });
+
+    it("takeMessage() moves a receive cursor that is past the message back with it", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.send(ERTS.INIT_PID, b);
+      Scheduler.send(ERTS.INIT_PID, c);
+      Scheduler.send(ERTS.INIT_PID, d);
+      Scheduler.nextMessage();
+      Scheduler.nextMessage();
+
+      Scheduler.takeMessage(Scheduler.current(), (message) => message === b);
+
+      assert.strictEqual(Scheduler.peekMessage(), c);
+
+      Scheduler.takeMessage(Scheduler.current(), (message) => message === d);
+
+      assert.strictEqual(Scheduler.peekMessage(), c);
     });
 
     it("receives a message sent after the mailbox was emptied", () => {
@@ -1797,14 +3603,74 @@ describe("Scheduler", () => {
       assert.strictEqual(clock.countTimers(), 0);
     });
 
-    it("sends nothing when a timer for a name expires", () => {
-      const sendSpy = sinon.spy(Scheduler, "send");
-      Scheduler.startTimer(ref, name, a, 100);
+    it("sends nothing when a timer for a name nobody has expires", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+      Scheduler.register(Type.atom("other_name"), process);
 
+      Scheduler.startTimer(ref, name, a, 100);
       clock.tick(101);
 
-      sinon.assert.notCalled(sendSpy);
+      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
       assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("sends the message to a name registered before the timer is set", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+      Scheduler.register(name, process);
+
+      Scheduler.startTimer(ref, name, a, 100);
+
+      clock.tick(99);
+      assert.deepStrictEqual(liveMessages(process), []);
+
+      clock.tick(2);
+      assert.deepStrictEqual(liveMessages(process), [a]);
+      assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("sends the message to a name registered after the timer is set", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      Scheduler.startTimer(ref, name, a, 100);
+      clock.tick(50);
+      Scheduler.register(name, process);
+
+      clock.tick(51);
+      assert.deepStrictEqual(liveMessages(process), [a]);
+    });
+
+    it("sends nothing to a name unregistered before the timer expires", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+      Scheduler.register(name, process);
+
+      Scheduler.startTimer(ref, name, a, 100);
+      Scheduler.unregister(name);
+
+      clock.tick(101);
+      assert.deepStrictEqual(liveMessages(process), []);
+      assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("sends the message to the process that took over the name of one that ended", () => {
+      const process = spawnReceiver();
+      Scheduler.register(name, process);
+      Scheduler.startTimer(ref, name, a, 100);
+
+      Scheduler.send(process.pid, b);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      const nextProcess = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+      Scheduler.register(name, nextProcess);
+
+      clock.tick(101);
+      assert.deepStrictEqual(liveMessages(nextProcess), [a]);
     });
 
     it("readTimer() gives the milliseconds left and keeps the timer running", () => {
@@ -3500,6 +5366,141 @@ describe("Scheduler", () => {
       assert.strictEqual(EtsTables.find(table.id, "read"), "id");
       assert.strictEqual(EtsTables.owned.size, 0);
     });
+
+    describe("ended by an exit signal", () => {
+      const dictionaryKey = Type.atom("my_key");
+      const reason = Type.atom("my_reason");
+
+      // Makes a table and puts a dictionary entry in the running process.
+      function setUpOwner() {
+        ProcessDictionary.put(dictionaryKey, data);
+        return createTable({isNamed: true});
+      }
+
+      function assertCleanedUp(process, table) {
+        assert.strictEqual(process.status, "exited");
+        assert.deepStrictEqual(process.exitReason, reason);
+        assert.isNull(process.dictionary);
+        assert.strictEqual(EtsTables.find(table.id, "read"), "id");
+        assert.strictEqual(EtsTables.owned.size, 0);
+      }
+
+      // Spawns a process that makes a table and puts a dictionary entry, then waits for a message
+      // that never comes. Returns {process, table}.
+      function spawnWaitingOwner() {
+        let table;
+
+        const process = Scheduler.spawn(() => {
+          table = setUpOwner();
+          return Scheduler.waitForMessage(identity);
+        }, []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+        assert.isNotNull(process.dictionary);
+
+        return {process, table};
+      }
+
+      it("cleans up a waiting process ended by a signal from the root process", () => {
+        const {process, table} = spawnWaitingOwner();
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+        assertCleanedUp(process, table);
+      });
+
+      it("cleans up a waiting process ended through a link by a process that failed", () => {
+        const {process, table} = spawnWaitingOwner();
+
+        const failing = Scheduler.spawn(() => {
+          throw new HologramBoxedError(reason, Type.atom("exit"));
+        }, []);
+
+        Scheduler.link(process, failing);
+        Scheduler.run();
+
+        assert.strictEqual(failing.status, "failed");
+        assertCleanedUp(process, table);
+      });
+
+      it("cleans up a process that ends itself with a signal it sent", () => {
+        let table;
+
+        const process = Scheduler.spawn(() => {
+          table = setUpOwner();
+          Scheduler.exitSignal(
+            state.process.pid,
+            state.process,
+            reason,
+            "exit",
+          );
+
+          return identity;
+        }, []);
+
+        Scheduler.run();
+
+        assertCleanedUp(process, table);
+      });
+
+      it("cleans up a hibernating process ended by a signal", () => {
+        let table;
+
+        const process = Scheduler.spawn(() => {
+          table = setUpOwner();
+
+          x[0] = Type.atom("my_module");
+          x[1] = Type.atom("my_fun");
+          x[2] = Type.list();
+
+          return Scheduler.hibernate;
+        }, []);
+
+        Scheduler.run();
+        assert.strictEqual(process.status, "waiting");
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+        assertCleanedUp(process, table);
+      });
+
+      it("gives the table to a live heir with ETS-TRANSFER before the EXIT and DOWN messages", () => {
+        const heirProcess = spawnWaiting();
+        heirProcess.trapExit = true;
+
+        const {process, table} = spawnOwner({
+          heir: {pid: heirProcess.pid, data},
+        });
+
+        const ref = ERTS.uniqueReference();
+        Scheduler.link(heirProcess, process);
+        Scheduler.monitor(
+          heirProcess,
+          process,
+          ref,
+          Type.atom("process"),
+          process.pid,
+        );
+
+        Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+        assert.strictEqual(table.owner, heirProcess.pid);
+
+        assert.deepStrictEqual(liveMessages(heirProcess), [
+          transferMessage(table.id, process.pid),
+          Type.tuple([Type.atom("EXIT"), process.pid, reason]),
+          Type.tuple([
+            Type.atom("DOWN"),
+            ref,
+            Type.atom("process"),
+            process.pid,
+            reason,
+          ]),
+        ]);
+      });
+    });
   });
 
   describe("process dictionaries", () => {
@@ -4402,6 +6403,85 @@ describe("Scheduler", () => {
         assert.strictEqual(process.status, "failed");
         assert.strictEqual(process.error, error);
       });
+
+      describe("ProcessExit", () => {
+        const reason = Type.atom("my_reason");
+
+        // A block that sends an exit signal with the reason to the current process.
+        function exitSelf() {
+          const process = Scheduler.current();
+          Scheduler.exitSignal(process.pid, process, reason, "exit");
+
+          return identity;
+        }
+
+        function assertProcessExit(thrown) {
+          assert.instanceOf(thrown, ProcessExit);
+          assert.deepStrictEqual(thrown.reason, reason);
+        }
+
+        it("throws a ProcessExit to the root process's JS caller, past the continuations that catch errors", () => {
+          const catcher = sinon.spy();
+          catcher.catches = true;
+
+          assertProcessExit(catchFromCall(buildCaller(exitSelf, catcher)));
+          assert.isFalse(catcher.called);
+        });
+
+        it("ends the process, past the continuations that catch errors in the call and below it", () => {
+          const innerCatcher = sinon.spy();
+          innerCatcher.catches = true;
+
+          const outerCatcher = sinon.spy();
+          outerCatcher.catches = true;
+
+          function body() {
+            return Scheduler.callEntry(buildCaller(exitSelf, innerCatcher), []);
+          }
+
+          const process = Scheduler.spawn(buildCaller(body, outerCatcher), []);
+
+          Scheduler.run();
+
+          assert.strictEqual(process.status, "exited");
+          assert.deepStrictEqual(process.exitReason, reason);
+          assert.isFalse(innerCatcher.called);
+          assert.isFalse(outerCatcher.called);
+        });
+
+        it("is thrown by a pausable function JS code calls, and ends the process", () => {
+          ERTS.scheduler = Scheduler;
+          Interpreter.definePausableFunction(
+            "call_entry_test",
+            "exit_self",
+            0,
+            exitSelf,
+          );
+          const module =
+            globalThis[Interpreter.moduleJsName("call_entry_test")];
+
+          try {
+            const catcher = sinon.spy();
+            catcher.catches = true;
+
+            const process = Scheduler.spawn(
+              buildCaller(() => module["exit_self/0"](), catcher),
+              [],
+            );
+
+            Scheduler.run();
+
+            assert.strictEqual(process.status, "exited");
+            assert.deepStrictEqual(process.exitReason, reason);
+            assert.isFalse(catcher.called);
+
+            assert.throws(() => module["exit_self/0"](), ProcessExit);
+          } finally {
+            delete globalThis[Interpreter.moduleJsName("call_entry_test")];
+            ERTS.scheduler = null;
+          }
+        });
+      });
     });
   });
 
@@ -4460,6 +6540,21 @@ describe("Scheduler", () => {
       Scheduler.reset();
 
       assert.isNull(Scheduler.lookup(process.pid));
+    });
+
+    it("frees the registered names", () => {
+      const name = Type.atom("my_name");
+      const rootName = Type.atom("my_root_name");
+
+      Scheduler.register(name, Scheduler.spawn(pauser, []));
+      Scheduler.register(rootName, Scheduler.current());
+
+      Scheduler.reset();
+
+      assert.isNull(Scheduler.lookupName(name));
+      assert.isNull(Scheduler.lookupName(rootName));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.isNull(Scheduler.current().registeredName);
     });
 
     it("makes a new root process", () => {

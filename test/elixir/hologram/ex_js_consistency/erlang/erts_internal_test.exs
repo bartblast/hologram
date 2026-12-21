@@ -114,6 +114,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     test "float base" do
       assert :erts_internal.binary_to_integer("1", 2.0) == :badarg
     end
+
+    test "value past the integer size limit" do
+      text = "1" <> String.duplicate("0", 1_048_560)
+
+      assert :erts_internal.binary_to_integer(text, 16) == :big
+    end
+
+    test "negative value past the integer size limit" do
+      text = "-1" <> String.duplicate("0", 1_048_560)
+
+      assert :erts_internal.binary_to_integer(text, 16) == :big
+    end
+
+    test "too many characters in base 10, with an invalid one" do
+      text = "-00x" <> String.duplicate("1", 1_262_611)
+
+      assert :erts_internal.binary_to_integer(text, 10) == :big
+    end
+
+    test "too many characters in base 2, with an invalid one" do
+      text = "x" <> String.duplicate("1", 4_194_304)
+
+      assert :erts_internal.binary_to_integer(text, 2) == :big
+    end
   end
 
   describe "cmp_term/2" do
@@ -265,6 +289,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
     test "float base" do
       assert :erts_internal.list_to_integer(~c"1", 2.0) == :badarg
+    end
+
+    test "value past the integer size limit" do
+      charlist = String.to_charlist("1" <> String.duplicate("0", 1_048_560))
+
+      assert :erts_internal.list_to_integer(charlist, 16) == :big
+    end
+
+    test "negative value past the integer size limit" do
+      charlist = String.to_charlist("-1" <> String.duplicate("0", 1_048_560))
+
+      assert :erts_internal.list_to_integer(charlist, 16) == :big
+    end
+
+    test "too many characters in base 10, with an invalid one after 18 digits" do
+      charlist =
+        String.to_charlist("-00" <> String.duplicate("1", 18) <> String.duplicate("x", 1_262_594))
+
+      assert :erts_internal.list_to_integer(charlist, 10) == :big
+    end
+
+    test "too many characters in base 2, with an invalid one after 60 digits" do
+      charlist = String.to_charlist(String.duplicate("1", 60) <> String.duplicate("x", 4_194_245))
+
+      assert :erts_internal.list_to_integer(charlist, 2) == :big
+    end
+
+    test "too many characters, with an invalid one after 17 digits" do
+      charlist = String.to_charlist(String.duplicate("1", 17) <> String.duplicate("x", 1_262_595))
+      {integer, rest} = :erts_internal.list_to_integer(charlist, 10)
+
+      assert integer == 11_111_111_111_111_111
+      assert length(rest) == 1_262_595
     end
   end
 
