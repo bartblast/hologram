@@ -3418,6 +3418,16 @@ defmodule Hologram.CompilerTest do
       allow :read
     end
 
+    defmodule BakedFormats do
+      use Hologram.Entity
+
+      attribute :callout, :string, format: ~r/a(?C1)b/
+      attribute :exported, :string, format: ~r/x/E
+      attribute :unicode, :string, format: ~r/é\d+/u
+
+      allow :read
+    end
+
     defmodule BakedDefaultMinLength do
       use Hologram.Entity
 
@@ -3707,15 +3717,15 @@ defmodule Hologram.CompilerTest do
     end
 
     # A compiled pattern exists only inside the runtime that compiled it, so what travels is what
-    # compiles into one - the source and the options it was written with.
-    test "injects a declared format as its source and its options" do
+    # compiles into one - the source, the options it was written with and the parsed pattern.
+    test "injects a declared format as its source, its options and its parsed form" do
       sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity10])}
 
       js = build_sync_constants_js(sync_constants)
 
       assert String.contains?(
                js,
-               ~s/"handle":{"format":{"opts":Type.list([]),"source":"^[a-z_]+$"},"min_length":3,"optional":true},/
+               ~s/"handle":{"format":{"opts":Type.list([]),"parsed":[0,[[8,0],[2,1,null,0,[3,0,[[4,97,122],"_"]]],[8,1]]],"source":"^[a-z_]+$"},"min_length":3,"optional":true},/
              )
     end
 
@@ -3729,8 +3739,31 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(
                js,
                ~s/"email":{"format":{"opts":Type.list([Type.atom("dotall"), / <>
-                 ~s/Type.tuple([Type.atom("newline"), Type.atom("anycrlf")])]),"source":"@"},/ <>
+                 ~s/Type.tuple([Type.atom("newline"), Type.atom("anycrlf")])]),"parsed":"@","source":"@"},/ <>
                  ~s/"min_length":1,"optional":true},/
+             )
+    end
+
+    test "injects the parsed form of a declared format with the E modifier" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BakedFormats])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"exported":{"format":{"opts":Type.list([Type.atom("export")]),"parsed":"x","source":"x"},/
+             )
+    end
+
+    # The build goes on, since the server still checks the attribute.
+    test "leaves out the parsed form of a declared format the parser doesn't handle" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BakedFormats])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"callout":{"format":{"opts":Type.list([]),"source":"a(?C1)b"},/
              )
     end
 
@@ -13781,11 +13814,28 @@ defmodule Hologram.CompilerTest do
                "email" => %{
                  "format" => %{
                    "opts" => serialized([:dotall, {:newline, :anycrlf}]),
+                   "parsed" => "@",
                    "source" => "@"
                  },
                  "min_length" => 1,
                  "optional" => true
                }
+             }
+    end
+
+    test "carries the parsed form of a format, unless the parser doesn't handle it" do
+      entity_type = Hologram.CompilerTest.BakedFormats
+      constraints = decoded_rules([entity_type])[inspect(entity_type)]["constraints"]
+
+      assert constraints["unicode"]["format"] == %{
+               "opts" => serialized(Regex.opts(~r/é\d+/u)),
+               "parsed" => [0, ["é", [2, 1, nil, 0, [5, "d", 0]]]],
+               "source" => "é\\d+"
+             }
+
+      assert constraints["callout"]["format"] == %{
+               "opts" => serialized([]),
+               "source" => "a(?C1)b"
              }
     end
 

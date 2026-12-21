@@ -36,7 +36,7 @@ defmodule HologramFeatureTests.EntityTest do
     |> assert_text(css("#result"), "changes_1_5")
   end
 
-  # The pattern travels as its source and is compiled in the browser, so a violation carries back
+  # The pattern travels parsed and is compiled in the browser, so a violation carries back
   # a regex struct rather than the text the declaration held.
   feature "judges changes against a declared pattern", %{session: session} do
     session

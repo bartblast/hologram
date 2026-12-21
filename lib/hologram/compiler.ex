@@ -37,6 +37,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Query.Stage
   alias Hologram.Query.Window
   alias Hologram.Reflection
+  alias Hologram.Regex, as: HologramRegex
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Fill
   alias Hologram.Sync.Frame
@@ -6295,26 +6296,29 @@ defmodule Hologram.Compiler do
     encode_term.(value)
   end
 
-  # A pattern travels as its source and its options rather than as a compiled one: a compiled
-  # pattern exists only inside the runtime that compiled it, and the encoded form of a Regex is a
-  # struct wrapping a :re.import/1 CALL, which this line sits above in the data model bundle. The
-  # client compiles it once instead, which is what the import would have done anyway.
+  # A pattern travels as its source, its options and its parsed form rather than as a compiled one:
+  # a compiled pattern exists only inside the runtime that compiled it, and the encoded form of
+  # a Regex is a struct wrapping a :re.import/1 CALL, which this line sits above in the data model
+  # bundle. The client builds the pattern from the parsed form, so it doesn't need the regex
+  # compiler. The parsed form is left out when the parser doesn't handle the pattern, and the client
+  # raises when it reads such a format.
   #
   # The options travel as an ENCODED TERM rather than as their names, because not all of them are
   # names: ~r/x/s reads back as [:dotall, {:newline, :anycrlf}], and a tuple has no name to write.
   # Model.normalize_value/1 keeps the same list whole for the same reason.
   defp render_constraint_value(:format, value, encode_term) do
-    opts =
-      value
-      |> Regex.opts()
-      |> encode_term.()
+    opts = Regex.opts(value)
+    source = Regex.source(value)
 
-    source =
-      value
-      |> Regex.source()
-      |> Jason.encode!()
+    source_entry = {"source", Jason.encode!(source)}
 
-    render_json_object([{"opts", opts}, {"source", source}])
+    entries =
+      case HologramRegex.to_parsed_json(source, opts) do
+        {:ok, parsed} -> [{"parsed", parsed}, source_entry]
+        :error -> [source_entry]
+      end
+
+    render_json_object([{"opts", encode_term.(opts)} | entries])
   end
 
   # A range travels as its three parts, the step included - `in: 0..100//5` admits 5 and refuses

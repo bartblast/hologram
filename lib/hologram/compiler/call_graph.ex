@@ -653,12 +653,11 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_router_helpers_module: [
       {Hologram.AssetNotFoundError, :message, 1}
     ],
-    # A declared format is baked as its source and its options, and the model compiles it into a
-    # pattern on the format's first check - reached through a module proxy like the port's own
-    # call. It rides in through the encoded-regex edge as well, which is a coupling rather
-    # than a guarantee: the model is a reader in its own right.
+    # A declared format is baked in its parsed form, and the model builds a pattern from it on the
+    # format's first check, under a new reference - made through a module proxy like the port's own
+    # call.
     model_class: [
-      {:re, :compile, 2}
+      {:erlang, :make_ref, 0}
     ],
     operation_class: [
       {:maps, :from_list, 1},

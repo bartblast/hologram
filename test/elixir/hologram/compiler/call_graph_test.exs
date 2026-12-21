@@ -5614,10 +5614,13 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert {:re, :import, 1} in result
 
-      # The regex engine the model and the entity port reach through a module proxy, which no
-      # client-reachable code names for the compiler to follow.
-      assert {:re, :compile, 2} in result
+      # What the model and the entity port reach through a module proxy, which no client-reachable
+      # code names for the compiler to follow.
+      assert {:erlang, :make_ref, 0} in result
       assert {:re, :run, 3} in result
+
+      # The model builds a declared format from its parsed form, not from its source.
+      refute {:re, :compile, 2} in result
 
       refute {:unicode, :characters_to_binary, 1} in result
       refute {Hologram.Router.Helpers, :asset_path, 1} in result
