@@ -99,8 +99,18 @@ defmodule Hologram.Compiler.Cache do
         }
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
-  # code makes regex patterns, and :regex_compiler when it compiles one from a string.
-  @type page_state :: %{bundle_info: map, chunk_types: [module], modules: MapSet.t(module)}
+  # code makes regex patterns, and :regex_compiler when it compiles one from a string. The waiting
+  # MFAs are the page's async MFAs, and the reached copies the copy MFAs of the page's modules that
+  # they reached in the waiting graph the page was built with (see
+  # Hologram.Compiler.list_reached_copy_mfas/4). They're kept here because the page's MFA list isn't
+  # dumped: the first edit in a new VM checks them too.
+  @type page_state :: %{
+          bundle_info: map,
+          chunk_types: [module],
+          modules: MapSet.t(module),
+          reached_copies: MapSet.t(mfa),
+          waiting_mfas: [mfa]
+        }
 
   @type runtime_state :: %{
           app_versions: keyword(String.t()),
@@ -542,13 +552,14 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Keeps the modules a page reaches, the struct types its client code names and the info of the
-  bundle built from them, so that the next compile can reuse that bundle when nothing the page
-  reaches has changed, and the page's reachable MFAs in a PLT of their own, which the page
-  partition reads only when the runtime's MFAs changed: the per-compile partition copies the state
-  of every page, and the MFAs are the bulk of it. Put right after the bundle is written, so the
-  state and the file on disk go together. The files the bundle read (`bundle_info.js_inputs`) join
-  the kept paths.
+  Keeps the modules a page reaches, the struct types its client code names, its waiting functions,
+  the waiting copies they reach and the info of the bundle built from them, so that the next compile
+  can reuse that bundle when neither anything the page reaches nor its waiting copies have changed,
+  and the page's reachable MFAs in a PLT of their own, which the page partition reads only when the
+  runtime's MFAs, or what its dynamic calls open, changed: the per-compile partition copies the state
+  of every page, and the MFAs are the bulk of it. Put right after the bundle is written, so the state
+  and the file on disk go together. The files the bundle read (`bundle_info.js_inputs`) join the kept
+  paths.
   """
   @spec put_page(module, page_state, [mfa]) :: :ok
   def put_page(page_module, page_state, mfas) do

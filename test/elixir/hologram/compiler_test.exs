@@ -374,6 +374,15 @@ defmodule Hologram.CompilerTest do
     PLT.start(items: items)
   end
 
+  # The MFA sets the waiting graph of put_waiting_pages/2 goes with.
+  defp waiting_mfa_sets(page_modules) do
+    %{
+      @mfa_sets
+      | async_mfas: MapSet.new(page_modules, &{&1, :action, 3}),
+        copy_mfas: MapSet.new(page_modules, &{&1, :helper, 1})
+    }
+  end
+
   # A copy of the given module info PLT in which the given entity type is the user entity type and
   # no other is.
   defp with_user_entity(module_info_plt, user_entity) do
@@ -541,6 +550,27 @@ defmodule Hologram.CompilerTest do
     Application.put_env(:hologram, :bytecode_elixir_modules, modules)
   end
 
+  # Records an action that waits and the given reached copies in the kept state of each page, and
+  # returns a waiting graph where each action reaches a helper of its page.
+  defp put_waiting_pages(pages_plt, reached_copies_by_page) do
+    Enum.each(reached_copies_by_page, fn {page_module, reached_copies} ->
+      page_state = PLT.get!(pages_plt, page_module)
+
+      PLT.put(pages_plt, page_module, %{
+        page_state
+        | reached_copies: reached_copies,
+          waiting_mfas: [{page_module, :action, 3}]
+      })
+    end)
+
+    edges =
+      Enum.map(reached_copies_by_page, fn {page_module, _reached_copies} ->
+        {{page_module, :action, 3}, {page_module, :helper, 1}}
+      end)
+
+    Digraph.add_edges(Digraph.new(), edges)
+  end
+
   # Bundles the given regex script and returns the names of the regex files in the bundle, sorted.
   # The script's entry file has to be the only other one: the runtime's classes come from the runtime.
   defp regex_bundle_sources(js, opts) do
@@ -586,6 +616,25 @@ defmodule Hologram.CompilerTest do
     File.cp_r!(@js_dir, js_dir)
 
     [opts: [js_dir: js_dir]]
+  end
+
+  # A graph of two actions that wait and the helpers they reach, with the MFA sets it goes with.
+  defp setup_waiting_graph(_context) do
+    waiting_graph =
+      Digraph.add_edges(Digraph.new(), [
+        {{Module1, :action, 3}, {Module2, :helper, 1}},
+        {{Module2, :helper, 1}, {Module3, :mapper, 2}},
+        {{Module4, :action, 3}, {Module5, :helper, 1}}
+      ])
+
+    mfa_sets = %{
+      @mfa_sets
+      | async_mfas: MapSet.new([{Module1, :action, 3}, {Module4, :action, 3}]),
+        copy_mfas:
+          MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}])
+    }
+
+    [mfa_sets: mfa_sets, waiting_graph: waiting_graph]
   end
 
   # A module info PLT holding Module1, Module2, Module3 and Hologram.JS, the module of the manually
@@ -12948,23 +12997,7 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_page_copy_mfas/3" do
-    setup do
-      waiting_graph =
-        Digraph.add_edges(Digraph.new(), [
-          {{Module1, :action, 3}, {Module2, :helper, 1}},
-          {{Module2, :helper, 1}, {Module3, :mapper, 2}},
-          {{Module4, :action, 3}, {Module5, :helper, 1}}
-        ])
-
-      mfa_sets = %{
-        @mfa_sets
-        | async_mfas: MapSet.new([{Module1, :action, 3}, {Module4, :action, 3}]),
-          copy_mfas:
-            MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}])
-      }
-
-      [mfa_sets: mfa_sets, waiting_graph: waiting_graph]
-    end
+    setup :setup_waiting_graph
 
     test "a page with no waiting function holds no copy", %{
       mfa_sets: mfa_sets,
@@ -13048,6 +13081,39 @@ defmodule Hologram.CompilerTest do
                Module1 => MapSet.new([Module2]),
                Module2 => MapSet.new()
              }
+    end
+  end
+
+  describe "list_reached_copy_mfas/4" do
+    setup :setup_waiting_graph
+
+    test "lists the copies of the modules' functions the waiting functions reach only", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      modules = MapSet.new([Module1, Module2, Module3, Module5])
+
+      assert list_reached_copy_mfas([{Module1, :action, 3}], modules, mfa_sets, waiting_graph) ==
+               MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}])
+    end
+
+    test "leaves out the copies of other modules' functions, but walks through them", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      modules = MapSet.new([Module1, Module3])
+
+      assert list_reached_copy_mfas([{Module1, :action, 3}], modules, mfa_sets, waiting_graph) ==
+               MapSet.new([{Module3, :mapper, 2}])
+    end
+
+    test "lists nothing without waiting functions", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      modules = MapSet.new([Module1, Module2, Module3])
+
+      assert list_reached_copy_mfas([], modules, mfa_sets, waiting_graph) == MapSet.new()
     end
   end
 
@@ -13498,7 +13564,9 @@ defmodule Hologram.CompilerTest do
             static_bundle_path: bundle_path,
             static_source_map_path: bundle_path <> ".map"
           },
-          modules: MapSet.new(mfas, &elem(&1, 0))
+          modules: MapSet.new(mfas, &elem(&1, 0)),
+          reached_copies: MapSet.new(),
+          waiting_mfas: []
         })
 
         PLT.put(page_mfas_plt, page_module, mfas)
@@ -13736,6 +13804,52 @@ defmodule Hologram.CompilerTest do
                )
 
       assert Enum.sort(rebuilt) == Enum.sort(page_modules)
+    end
+
+    test "rebuilds a page whose waiting code reaches other copies than recorded only", %{
+      page_modules: page_modules,
+      pages_plt: pages_plt,
+      static_dir: static_dir
+    } do
+      [changed_page, unchanged_page | _rest] = page_modules
+
+      waiting_graph =
+        put_waiting_pages(pages_plt, %{
+          changed_page => MapSet.new(),
+          unchanged_page => MapSet.new([{unchanged_page, :helper, 1}])
+        })
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(page_modules, nil,
+          mfa_sets: waiting_mfa_sets([changed_page, unchanged_page]),
+          pages_plt: pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: static_dir,
+          waiting_graph: waiting_graph
+        )
+
+      assert rebuilt == [changed_page]
+      assert length(kept) == length(page_modules) - 1
+      refute changed_page in Enum.map(kept, &elem(&1, 0))
+    end
+
+    test "checks no copies without a waiting graph", %{
+      page_modules: page_modules,
+      pages_plt: pages_plt,
+      static_dir: static_dir
+    } do
+      [changed_page | _rest] = page_modules
+      put_waiting_pages(pages_plt, %{changed_page => MapSet.new()})
+
+      assert {[], kept} =
+               partition_pages_to_rebuild(page_modules, nil,
+                 mfa_sets: waiting_mfa_sets([changed_page]),
+                 pages_plt: pages_plt,
+                 reaching_modules: MapSet.new(),
+                 static_dir: static_dir
+               )
+
+      assert length(kept) == length(page_modules)
     end
   end
 

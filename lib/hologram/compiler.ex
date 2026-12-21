@@ -2751,11 +2751,9 @@ defmodule Hologram.Compiler do
       waiting_mfas ->
         page_mfas = MapSet.new(mfas)
 
-        waiting_graph
-        |> Digraph.reachable(waiting_mfas)
-        |> Enum.filter(
-          &(MapSet.member?(mfa_sets.copy_mfas, &1) and MapSet.member?(page_mfas, &1))
-        )
+        waiting_mfas
+        |> walk_waiting_copies(mfa_sets, waiting_graph)
+        |> Enum.filter(&MapSet.member?(page_mfas, &1))
         |> MapSet.new()
     end
   end
@@ -2783,6 +2781,21 @@ defmodule Hologram.Compiler do
       end)
 
     Map.new(page_modules, &{&1, Map.get(links, &1, MapSet.new())})
+  end
+
+  @doc """
+  Returns the functions of the given modules whose waiting copy the given waiting functions reach in
+  the given waiting graph (see `CallGraph.build_waiting_graph/2`). For a page's own async MFAs and
+  its modules, that's what a page state records: a page whose MFAs are unchanged holds other copies
+  only when this differs. A function of its modules that is in the runtime or a chunk is listed too,
+  since a page state has no MFA list to leave it out by.
+  """
+  @spec list_reached_copy_mfas([mfa], MapSet.t(module), mfa_sets, Digraph.t()) :: MapSet.t(mfa)
+  def list_reached_copy_mfas(waiting_mfas, modules, mfa_sets, waiting_graph) do
+    waiting_mfas
+    |> walk_waiting_copies(mfa_sets, waiting_graph)
+    |> Enum.filter(fn {module, _function, _arity} -> MapSet.member?(modules, module) end)
+    |> MapSet.new()
   end
 
   @doc """
@@ -2987,12 +3000,14 @@ defmodule Hologram.Compiler do
   VM), when the modules of its kept MFAs meet `reaching_modules` (see
   `Hologram.Compiler.CallGraph.list_modules_reaching/2`: every way a page's bundle depends on a
   module is a path in the call graph from a vertex of the page, or of a component it renders, to that
-  module), when the bundle its kept state describes, its gzip copy or its source map is no longer on
-  disk, or when that bundle belongs to a static dir other than the given one. A page whose bundle's recorded inputs no longer
-  match `js_fingerprints`, the fingerprints of the files now, is rebuilt as well (see
-  `js_inputs_changed?/2`): no beam moves when a JavaScript file a bundle inlines is edited. A page
-  in `pending_pages` is rebuilt too: an earlier compile set out to build it and did not, so its kept
-  bundle may predate an edit.
+  module, except what changes through a protocol), when the bundle its kept state describes, its gzip
+  copy or its source map is no longer on disk, or when that bundle belongs to a static dir other than
+  the given one. For what changes through a protocol, the compile task adds the modules whose waiting
+  functions or copies changed to `reaching_modules`, and `partition_pages_to_rebuild/3` checks the
+  copies each page holds. A page whose bundle's recorded inputs no longer match `js_fingerprints`, the
+  fingerprints of the files now, is rebuilt as well (see `js_inputs_changed?/2`): no beam moves when a
+  JavaScript file a bundle inlines is edited. A page in `pending_pages` is rebuilt too: an earlier
+  compile set out to build it and did not, so its kept bundle may predate an edit.
 
   Returns `{pages_to_rebuild, kept_pages}`, where the kept pages carry their state, both in the order
   the pages were given.
@@ -3298,15 +3313,17 @@ defmodule Hologram.Compiler do
     * `:gate` - the dynamic call gate the pages are listed with (see
       `Hologram.Compiler.DynamicCallGate`); read only with `:relist_all?`, where the kept pages are
       listed again with it, as their kept MFA lists were. Defaults to none.
+    * `:mfa_sets` - the MFA sets `:waiting_graph` was built with; read only with it.
     * `:pages_plt` - the PLT of page states kept by `Hologram.Compiler.Cache`.
     * `:page_mfas_plt` - the PLT of page MFA lists kept by `Hologram.Compiler.Cache`; read only with
       `:relist_all?`. A kept page it has no list for is rebuilt then.
     * `:pending_pages` - the pages an earlier compile left unbuilt (see
       `Hologram.Compiler.Cache.put_pending_pages/1`); they are rebuilt whether or not the edit reaches
       them. Defaults to none.
-    * `:reaching_modules` - the modules that reach the changed ones, from
-      `Hologram.Compiler.CallGraph.list_modules_reaching/2`; see `partition_affected_pages/6` for
-      what makes a page affected.
+    * `:reaching_modules` - the modules whose JavaScript can differ from what the kept bundles hold:
+      the ones that reach the changed ones, from
+      `Hologram.Compiler.CallGraph.list_modules_reaching/2`, and the ones whose waiting functions or
+      copies changed; see `partition_affected_pages/6` for what makes a page affected.
     * `:js_fingerprints` - the fingerprints now of the files the kept bundles read (see
       `fingerprint_js_inputs/2`); a kept page whose recorded inputs no longer match them is
       rebuilt. Defaults to none, which only a page that recorded no input matches.
@@ -3320,6 +3337,12 @@ defmodule Hologram.Compiler do
       batch: few pages move, and a page's list is taken when the page is built.
     * `:rebuild_all?` - when the JS import modules the runtime registers changed. Page bundles leave
       those imports out, which their MFA lists do not show, so every page is rebuilt.
+    * `:waiting_graph` - the graph of waiting code (see `CallGraph.build_waiting_graph/2`), given when
+      it can have changed. The waiting copies a page holds can then have changed although nothing it
+      reaches was edited, since `:reaching_modules` stops at protocol functions and waiting code
+      reaches copies through them. The otherwise kept pages whose waiting code reaches other copies
+      than their state recorded are rebuilt (see `list_reached_copy_mfas/4`). Defaults to none, which
+      checks nothing.
 
   The call graph is read only with `:relist_all?`, so a caller that passes it false may pass nil.
   """
@@ -3340,14 +3363,17 @@ defmodule Hologram.Compiler do
         )
       end
 
-    if opts[:relist_all?] do
-      {moved_pages, still_kept_pages} =
+    {moved_pages, still_kept_pages} =
+      if opts[:relist_all?] do
         relist_kept_pages(kept_pages, call_graph, opts[:page_mfas_plt], opts[:gate])
+      else
+        {[], kept_pages}
+      end
 
-      {pages_to_rebuild ++ moved_pages, still_kept_pages}
-    else
-      {pages_to_rebuild, kept_pages}
-    end
+    {copy_changed_pages, unchanged_pages} =
+      partition_copy_changed_pages(still_kept_pages, opts[:mfa_sets], opts[:waiting_graph])
+
+    {pages_to_rebuild ++ moved_pages ++ copy_changed_pages, unchanged_pages}
   end
 
   @doc """
@@ -5823,6 +5849,30 @@ defmodule Hologram.Compiler do
   defp parts_text(1), do: "1 part"
 
   defp parts_text(part_count), do: "#{part_count} parts"
+
+  # The kept pages whose waiting code reaches other copies in the given waiting graph than their
+  # state recorded, and the rest with their states. A page with no waiting code holds no copy, so it
+  # isn't walked. Without a waiting graph every page stays kept.
+  defp partition_copy_changed_pages(kept_pages, _mfa_sets, nil), do: {[], kept_pages}
+
+  defp partition_copy_changed_pages(kept_pages, mfa_sets, waiting_graph) do
+    {changed_pages, unchanged_pages} =
+      Enum.split_with(kept_pages, fn {_page_module, page_state} ->
+        page_state.waiting_mfas != [] and
+          page_state.reached_copies !=
+            list_reached_copy_mfas(
+              page_state.waiting_mfas,
+              page_state.modules,
+              mfa_sets,
+              waiting_graph
+            )
+      end)
+
+    changed_page_modules =
+      Enum.map(changed_pages, fn {page_module, _page_state} -> page_module end)
+
+    {changed_page_modules, unchanged_pages}
+  end
 
   # A compiled module is read. Any other beam is checked against its entry's mtime and size first:
   # another OS process can rewrite it, as a new implementation rewrites a consolidated protocol's,
@@ -8344,6 +8394,13 @@ defmodule Hologram.Compiler do
       validate_ref_part_counts(name, occurrences, root_label)
       validate_atom_ref(name, Enum.filter(occurrences, &(&1.part_count == 0)), root_label)
     end)
+  end
+
+  # The copy MFAs the given waiting functions reach in the given waiting graph.
+  defp walk_waiting_copies(waiting_mfas, mfa_sets, waiting_graph) do
+    waiting_graph
+    |> Digraph.reachable(waiting_mfas)
+    |> Enum.filter(&MapSet.member?(mfa_sets.copy_mfas, &1))
   end
 
   # Whether the given map literal pairs spell all the fields of the given module's struct and nothing
