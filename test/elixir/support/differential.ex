@@ -22,7 +22,9 @@ defmodule Hologram.Test.Differential do
   # A BEAM call running longer, or growing its heap past this many words, is dropped.
   @beam_timeout 1_000
 
-  @beam_max_heap_words 10_000_000
+  # This low because a dropped call costs time in proportion to it, and generated args like a huge
+  # repeat count make many of them.
+  @beam_max_heap_words 1_000_000
 
   @max_reported_differences 10
 
@@ -340,7 +342,7 @@ defmodule Hologram.Test.Differential do
   whose BEAM file is read from the code path, or a BEAM binary with debug info.
 
   Skips the functions `compilable/2` skips, whichever compiler runs, and those the generator can't
-  build args for, and drops the calls that run longer than 1 s or grow their heap past 10 M words on
+  build args for, and drops the calls that run longer than 1 s or grow their heap past 1 M words on
   the BEAM.
 
   A function outside `:known` with no passing call that returned a value is skipped too, when no

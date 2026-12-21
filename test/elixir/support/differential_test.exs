@@ -326,7 +326,7 @@ defmodule Hologram.Test.DifferentialTest do
   -spec rev([integer()]) -> [integer()].
   rev(L) -> lists:reverse(L).
   -spec grow(ok) -> non_neg_integer().
-  grow(_) -> length(lists:seq(1, 12000000)).
+  grow(_) -> length(lists:seq(1, 1000000)).
   -spec loop(ok) -> ok.
   loop(X) -> loop(X).
   -spec die(ok) -> ok.
@@ -943,8 +943,8 @@ defmodule Hologram.Test.DifferentialTest do
     end
   end
 
-  # grow/1 builds a list of 24 M words in a few hundred ms, so it's dropped by the heap limit, not
-  # the time limit, which it would finish under.
+  # grow/1 builds a list of 2 M words in under 100 ms, so it's dropped by the heap limit, not the time
+  # limit, which it would finish under.
   test "a module run drops a BEAM call past the heap limit", %{tmp_dir: tmp_dir} do
     run = run_module(run_binary(), tmp_dir, only: [{:grow, 1}], calls: 1)
 
