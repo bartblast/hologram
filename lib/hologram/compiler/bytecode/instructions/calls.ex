@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.GuardChecks
   alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Encoder
 
@@ -309,20 +310,49 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     do: {"$.#{@scheduler_blocks[mfa]}", Context.put_call(context, mfa)}
 
   defp encode_bif(name, {:f, 0}, args, dst, context) do
-    {target, target_context} = bif_target(context, name, args)
-    {dst, new_context} = Context.operand(target_context, dst)
-    {[Context.location_js(context), dst, " = ", target, ";"], new_context}
+    {assignment, new_context} = bif_assignment(context, name, args, dst)
+    {[Context.location_js(context), assignment], new_context}
   end
 
-  # A boxed error means the guard failed. Any other JS error is a bug or a function that isn't
-  # ported yet and keeps propagating. Nothing escapes, so no location is written.
+  # A guard BIF whose arguments have a check (see GuardChecks) jumps to the fail label when the
+  # check fails, so the error the call would raise is never built. Without a check, or after one
+  # that doesn't rule out every raise, a boxed error from the call means the guard failed. Any
+  # other JS error is a bug or a function that isn't ported yet and keeps propagating. No boxed
+  # error escapes, so no location is written.
   defp encode_bif(name, {:f, label}, args, dst, context) do
-    {target, target_context} = bif_target(context, name, args)
-    {dst, dst_context} = Context.operand(target_context, dst)
-    {jump, new_context} = Context.jump(dst_context, label)
+    case GuardChecks.check(context, name, args) do
+      {:exact, check, check_context} ->
+        {assignment, assignment_context} = bif_assignment(check_context, name, args, dst)
+        {jump, new_context} = Context.jump(assignment_context, label)
+        {["if (!(", check, ")) ", jump, "\n", assignment], new_context}
 
-    {"try { #{dst} = #{target}; } catch (error) { " <>
-       "if (!(error instanceof HologramBoxedError)) throw error; #{jump} }", new_context}
+      {:never_raises, check_context} ->
+        bif_assignment(check_context, name, args, dst)
+
+      {:always_raises, check_context} ->
+        Context.jump(check_context, label)
+
+      {:partial, check, check_context} ->
+        {assignment, assignment_context} = bif_assignment(check_context, name, args, dst)
+        {jump, new_context} = Context.jump(assignment_context, label)
+        {["if (!(", check, ")) ", jump, "\n", guard_try_js(assignment, jump)], new_context}
+
+      :none ->
+        {assignment, assignment_context} = bif_assignment(context, name, args, dst)
+        {jump, new_context} = Context.jump(assignment_context, label)
+        {guard_try_js(assignment, jump), new_context}
+    end
+  end
+
+  defp guard_try_js(assignment, jump) do
+    catch_js = "if (!(error instanceof HologramBoxedError)) throw error; "
+    ["try { ", assignment, " } catch (error) { ", catch_js, jump, " }"]
+  end
+
+  defp bif_assignment(context, name, args, dst) do
+    {target, target_context} = bif_target(context, name, args)
+    {dst, new_context} = Context.operand(target_context, dst)
+    {[dst, " = ", target, ";"], new_context}
   end
 
   # error/1 always throws, so nothing follows the raise. It's called from the function itself, so
