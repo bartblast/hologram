@@ -134,7 +134,11 @@ defmodule Hologram.Compiler.CallGraph do
   # (e.g. a struct's calendar field) or gets it passed in as an argument
   # (e.g. the exception module elixir_errors:raise/3 is given), so static IR
   # analysis can't see the target. Each edge points at the known
-  # implementation.
+  # implementation. The printing functions of :io name the function that builds
+  # the text only as data in the request they send, and the device calls it.
+  # :io.request/1,2 and :io.requests/1,2 have no edges, since the app gives the
+  # whole request, and edges would put :io_lib in the bundles of all their
+  # callers.
   @dynamic_dispatch_edges [
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
@@ -182,7 +186,15 @@ defmodule Hologram.Compiler.CallGraph do
     {{:elixir_errors, :compile_error, 3}, {CompileError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
-    {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}}
+    {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}},
+    {{:io, :format, 1}, {:io_lib, :format, 2}},
+    {{:io, :format, 2}, {:io_lib, :format, 2}},
+    {{:io, :format, 3}, {:io_lib, :format, 2}},
+    {{:io, :fwrite, 1}, {:io_lib, :format, 2}},
+    {{:io, :fwrite, 2}, {:io_lib, :format, 2}},
+    {{:io, :fwrite, 3}, {:io_lib, :format, 2}},
+    {{:io, :write, 1}, {:io_lib, :write, 1}},
+    {{:io, :write, 2}, {:io_lib, :write, 1}}
   ]
 
   # Each group names the client-runtime mechanism that needs its edges.

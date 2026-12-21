@@ -159,8 +159,8 @@ defmodule Hologram.Framework do
   @stdlib_status_opts [
     in_progress_erlang_funs: [],
     overrides: %{
-      # The dbg overrides go when :io.put_chars/2 runs on the client. The code dbg expands to always
-      # prints with IO.write/1, which is built on it, so it raises on the client whatever its argument.
+      # The dbg overrides go when a feature test runs dbg in the browser. The code it expands to
+      # turns code into text at runtime, and it isn't checked yet that all of that runs there.
       {Kernel, :dbg, 0} => {:todo, 0},
       {Kernel, :dbg, 1} => {:todo, 0},
       {Kernel, :dbg, 2} => {:todo, 0},

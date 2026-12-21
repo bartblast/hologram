@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import ErlangTermPrinter from "../erlang_term_printer.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
@@ -83,6 +84,11 @@ export default class StandardDevices {
     return $.#userPid;
   }
 
+  // Prints the term in Erlang syntax on the user device, for :erlang.display/1.
+  static display(term) {
+    $.write("user", `${ErlangTermPrinter.print(term)}\n`);
+  }
+
   // Prints the unfinished line, if a device holds one.
   static flush() {
     if ($.#heldDevice !== null) {
@@ -106,6 +112,11 @@ export default class StandardDevices {
       default:
         return null;
     }
+  }
+
+  // The names of the devices, as an array of atoms.
+  static registeredNames() {
+    return [Type.atom("standard_error"), Type.atom("user")];
   }
 
   // The reply of the device with the given PID to the request of an io_request message.

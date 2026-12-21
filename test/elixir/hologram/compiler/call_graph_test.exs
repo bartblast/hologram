@@ -590,6 +590,29 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "adds edges to the :io_lib functions the printing functions of :io name in their requests",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      for name <- [:format, :fwrite], arity <- 1..3 do
+        assert has_edge?(call_graph, {:io, name, arity}, {:io_lib, :format, 2})
+      end
+
+      for arity <- 1..2 do
+        assert has_edge?(call_graph, {:io, :write, arity}, {:io_lib, :write, 1})
+      end
+
+      # The app gives them the whole request.
+      edges =
+        call_graph
+        |> get_graph()
+        |> Digraph.sorted_edges()
+
+      refute Enum.any?(edges, fn {source, _target} ->
+               match?({:io, name, _arity} when name in [:request, :requests], source)
+             end)
+    end
+
     test "adds edges to exception/1 of the exceptions elixir_errors raises", %{
       empty_call_graph: call_graph
     } do

@@ -535,7 +535,7 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     """
 
     @root {:js_term, :pid, "#PID<0.0.0>"}
-    @spawned {:js_term, :pid, "#PID<0.1.0>"}
+    @spawned {:js_term, :pid, "#PID<0.3.0>"}
 
     test "is off by default", %{tmp_dir: tmp_dir} do
       assert run_js(compile_erlang(@self_source), [{:a, []}], tmp_dir) == [{:ok, @root}]

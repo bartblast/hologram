@@ -1342,8 +1342,8 @@ defmodule Hologram.CompilerTest do
 
       assert CallGraph.has_edge?(
                call_graph,
-               {:code, :ensure_modules_loaded, 1},
-               {:code, :ensure_modules_loaded_1, 1}
+               {:code, :get_object_code, 1},
+               {:code, :call, 1}
              )
 
       # Hand-ported functions aren't compiled.

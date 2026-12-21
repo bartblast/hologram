@@ -4016,6 +4016,16 @@ const Erlang = {
   // End demonitor/2
   // Deps: [:erlang._demonitor/2]
 
+  // The term is laid out as io_lib's ~p does it. The BEAM uses a C printer for debugging here, which
+  // never breaks a line and writes some terms in another way, like 1.5 as 1.500000e+00.
+  // Start display/1
+  "display/1": (term) => {
+    ERTS.standardDevices.display(term);
+    return Type.boolean(true);
+  },
+  // End display/1
+  // Deps: []
+
   // The client never has distribution started, so there's nothing for this function to act on.
   // Start dist_ctrl_get_data/1
   "dist_ctrl_get_data/1": (handle) => {
@@ -4798,6 +4808,15 @@ const Erlang = {
     return Type.list(keys);
   },
   // End get_keys/1
+  // Deps: []
+
+  // All processes have the same group leader.
+  // TODO: in #2733, give each process its own.
+  // Start group_leader/0
+  "group_leader/0": () => {
+    return ERTS.standardDevices.groupLeader;
+  },
+  // End group_leader/0
   // Deps: []
 
   // Start hd/1
@@ -7001,7 +7020,10 @@ const Erlang = {
       raiseBadarg("registered_name");
     }
 
-    if (scheduler.lookupName(name) !== null) {
+    if (
+      ERTS.standardDevices.lookup(name) !== null ||
+      scheduler.lookupName(name) !== null
+    ) {
       raiseBadarg("none");
     }
 
@@ -7012,10 +7034,14 @@ const Erlang = {
   // End register/2
   // Deps: []
 
-  // A build without pausable execution has no scheduler, so no process has a name.
+  // A build without pausable execution has no scheduler, so only the standard output devices have a
+  // name.
   // Start registered/0
   "registered/0": () => {
-    return Type.list(ERTS.scheduler?.registeredNames() ?? []);
+    return Type.list([
+      ...ERTS.standardDevices.registeredNames(),
+      ...(ERTS.scheduler?.registeredNames() ?? []),
+    ]);
   },
   // End registered/0
   // Deps: []
@@ -7791,14 +7817,19 @@ const Erlang = {
   // End unregister/1
   // Deps: []
 
-  // A build without pausable execution has no scheduler, so no process has a name.
+  // A build without pausable execution has no scheduler, so only the standard output devices have a
+  // name.
   // Start whereis/1
   "whereis/1": (name) => {
     if (!Type.isAtom(name)) {
       Interpreter.raiseBifError("badarg", "erlang", "whereis", [name]);
     }
 
-    return ERTS.scheduler?.lookupName(name)?.pid ?? Type.atom("undefined");
+    return (
+      ERTS.standardDevices.lookup(name) ??
+      ERTS.scheduler?.lookupName(name)?.pid ??
+      Type.atom("undefined")
+    );
   },
   // End whereis/1
   // Deps: []

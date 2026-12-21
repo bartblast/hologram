@@ -112,6 +112,14 @@ describe("StandardDevices", () => {
     });
   });
 
+  describe("display()", () => {
+    it("prints the term in Erlang syntax as a line on user", () => {
+      StandardDevices.display(tuple([atom("a"), bin("b"), list([int(1)])]));
+
+      assert.deepStrictEqual(calls, [["log", '{a,<<"b">>,[1]}']]);
+    });
+  });
+
   describe("isDevice()", () => {
     it("is true for the devices, also for a copy of their PID", () => {
       const copy = Type.pid(StandardDevices.userPid.node, [1, 0, 0]);
@@ -124,6 +132,20 @@ describe("StandardDevices", () => {
     it("is false for another PID", () => {
       assert.isFalse(StandardDevices.isDevice(ERTS.INIT_PID));
       assert.isFalse(StandardDevices.isDevice(Type.pid("a@b", [1, 0, 0])));
+    });
+  });
+
+  describe("registeredNames()", () => {
+    it("gives the names lookup() finds the devices by", () => {
+      const names = StandardDevices.registeredNames();
+
+      assert.sameDeepMembers(names, [atom("user"), atom("standard_error")]);
+
+      assert.isTrue(
+        names.every((name) =>
+          StandardDevices.isDevice(StandardDevices.lookup(name)),
+        ),
+      );
     });
   });
 

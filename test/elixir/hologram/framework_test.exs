@@ -1560,15 +1560,6 @@ defmodule Hologram.FrameworkTest do
       assert overrides[{Process, :sleep, 1}] == {:todo, 0}
     end
 
-    test "dbg overrides are needed, as :io.put_chars/2 doesn't run on the client", %{
-      erlang_funs_availability: availability
-    } do
-      # The code dbg expands to prints with IO.write/1, which calls it.
-      assert availability[{:io, :put_chars, 2}] in [:partial, :missing],
-             ":io.put_chars/2 runs on the client now, so check that dbg works there and remove its " <>
-               "overrides from Hologram.Framework"
-    end
-
     test "receive overrides are needed, as the compiler doesn't support it", %{
       stdlib_call_graph: graph
     } do

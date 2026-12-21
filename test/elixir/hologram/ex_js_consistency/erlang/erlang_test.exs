@@ -6316,6 +6316,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "display/1" do
+    # The text goes to the OS process's stdout, which a test can't capture, so it shows up in the
+    # output of the test run.
+    test "prints the term and returns true" do
+      assert :erlang.display(:display_test) == true
+    end
+  end
+
   describe "dist_ctrl_get_data/1" do
     test "plausible args" do
       handle = make_ref()
@@ -8774,6 +8782,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end)
 
       assert result === {[], [:a]}
+    end
+  end
+
+  describe "group_leader/0" do
+    # The client-only tests have no counterpart here:
+    # "returns the user device by default, with and without the scheduler"
+    # "returns the group leader that was set"
+
+    test "returns the PID of the group leader" do
+      assert is_pid(:erlang.group_leader())
     end
   end
 
@@ -14914,6 +14932,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end_process(pid)
     end
 
+    test "raises ArgumentError if a standard output device has the name" do
+      for name <- [:user, :standard_error] do
+        assert_error ArgumentError, @name_in_use_msg, {:erlang, :register, [name, self()]}
+      end
+    end
+
     test "blames the name if it's invalid and the process has ended" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "'undefined' is not a valid name"),
@@ -14976,8 +15000,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "registered/0" do
     # The client-only tests have no counterpart here:
-    # "returns an empty list when no process has a name"
-    # "returns an empty list when the build doesn't ship the scheduler"
+    # "returns only the standard output devices when no process has a name"
+    # "returns only the standard output devices when the build doesn't ship the scheduler"
+
+    test "includes the standard output devices" do
+      result = :erlang.registered()
+
+      assert :user in result
+      assert :standard_error in result
+    end
 
     test "returns the names of all processes that have one" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
@@ -17422,7 +17453,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "whereis/1" do
     # The client-only tests have no counterpart here:
-    # "returns undefined when the build doesn't ship the scheduler"
+    # "finds only the standard output devices when the build doesn't ship the scheduler"
     # "raises ArgumentError for a non-atom also when the build doesn't ship the scheduler"
 
     test "returns the PID of the process itself" do
@@ -17447,6 +17478,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
         :erlang.unregister(name)
       end
+    end
+
+    test "finds the standard output devices" do
+      assert is_pid(:erlang.whereis(:user))
+      assert is_pid(:erlang.whereis(:standard_error))
     end
 
     test "returns undefined if nobody has the name" do

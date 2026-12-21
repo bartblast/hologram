@@ -423,7 +423,7 @@ describe("EtsTables", () => {
     it("only the root process can be an heir", () => {
       const rootPidCopy = Type.pid(NodeTable.CLIENT_NODE, [0, 0, 0]);
       const rootHeir = {pid: rootPidCopy, data: null};
-      const otherHeir = {pid: Scheduler.pidFor(1), data: null};
+      const otherHeir = {pid: Scheduler.pidFor(3), data: null};
 
       assert.strictEqual(create({heir: rootHeir}).heir, rootHeir);
       assert.isNull(create({heir: otherHeir}).heir);
