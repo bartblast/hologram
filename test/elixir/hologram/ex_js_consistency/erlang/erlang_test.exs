@@ -14607,6 +14607,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "process_info/2" do
     # The client-only tests have no counterpart here:
+    # "current_function, heap_size, initial_call, reductions and stack_size: the root process while
+    #   another process runs"
+    # "current_stacktrace: a process that hasn't run yet"
+    # "current_stacktrace: gives at most 8 entries, the innermost ones" (ExUnit raises the limit)
+    # "current_stacktrace: leaves out the frame of process_info/2 itself"
+    # "current_stacktrace: the root process while another process runs"
+    # "dictionary and {dictionary, Key}: the root process while another process runs"
     # "status: the root process while another process runs"
     # "throws the error of a function that isn't ported for the other valid items"
     # "throws when the build doesn't ship the scheduler, also for an invalid item"
@@ -14631,6 +14638,115 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         Process.sleep(1)
         wait_for_status(pid, status)
       end
+    end
+
+    # The tuples keep the recursive calls from being tail calls.
+    defp recursive_stacktrace(0), do: :erlang.process_info(self(), :current_stacktrace)
+
+    defp recursive_stacktrace(count), do: {recursive_stacktrace(count - 1)}
+
+    # The client gives the same placeholder values for every process, so only their shapes are
+    # compared here.
+    defp assert_placeholder_shapes(pid) do
+      assert [
+               current_function: {module, function, arity},
+               heap_size: heap_size,
+               initial_call: {:erlang, :apply, 2},
+               reductions: reductions,
+               stack_size: stack_size
+             ] =
+               :erlang.process_info(pid, [
+                 :current_function,
+                 :heap_size,
+                 :initial_call,
+                 :reductions,
+                 :stack_size
+               ])
+
+      assert is_atom(module)
+      assert is_atom(function)
+      assert is_integer(arity)
+
+      for size <- [heap_size, reductions, stack_size] do
+        assert is_integer(size)
+        assert size >= 0
+      end
+    end
+
+    test "current_function, heap_size, initial_call, reductions and stack_size: the process itself" do
+      test_pid = self()
+
+      # The test process is spawned with a module and function, which give another initial call.
+      spawn_link(fn ->
+        assert_placeholder_shapes(self())
+        send(test_pid, :done)
+      end)
+
+      assert_receive :done
+    end
+
+    test "current_function, heap_size, initial_call, reductions and stack_size: a waiting process" do
+      assert_placeholder_shapes(spawn_waiting_process())
+    end
+
+    test "current_stacktrace: the process itself" do
+      assert {:current_stacktrace, [{__MODULE__, _function, 1, location} | _rest]} =
+               :erlang.process_info(self(), :current_stacktrace)
+
+      assert [file: file, line: line] = location
+      assert List.to_string(file) =~ "erlang_test.exs"
+      assert is_integer(line)
+    end
+
+    test "current_stacktrace: a waiting process" do
+      assert {:current_stacktrace, [{Process, :sleep, 1, _location} | _rest]} =
+               :erlang.process_info(spawn_waiting_process(), :current_stacktrace)
+    end
+
+    test "current_stacktrace: gives one entry for the equal frames in a row of a recursive call" do
+      assert {{{{:current_stacktrace, [_inner, recursive, caller | _rest]}}}} =
+               recursive_stacktrace(3)
+
+      assert {__MODULE__, :recursive_stacktrace, 1, _location} = recursive
+      refute match?({__MODULE__, :recursive_stacktrace, 1, _location}, caller)
+    end
+
+    test "dictionary and {dictionary, Key}: the process itself" do
+      # The test process can have entries of its own.
+      assert_info(self(), {:dictionary, :a}, :undefined)
+
+      Process.put(:a, 1)
+
+      assert {:dictionary, dictionary} = :erlang.process_info(self(), :dictionary)
+      assert {:a, 1} in dictionary
+
+      assert_info(self(), {:dictionary, :a}, 1)
+      assert_info(self(), {:dictionary, :b}, :undefined)
+    end
+
+    test "dictionary and {dictionary, Key}: a waiting process" do
+      empty_pid = spawn_waiting_process()
+      assert_info(empty_pid, :dictionary, [])
+      assert_info(empty_pid, {:dictionary, :a}, :undefined)
+
+      filled_pid =
+        spawn_link(fn ->
+          Process.put(:a, 1)
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(filled_pid, :waiting)
+
+      assert_info(filled_pid, :dictionary, a: 1)
+      assert_info(filled_pid, {:dictionary, :a}, 1)
+      assert_info(filled_pid, {:dictionary, :b}, :undefined)
+    end
+
+    test "dictionary and {dictionary, Key}: compares the key exactly" do
+      Process.put(1, :a)
+
+      assert_info(self(), {:dictionary, 1}, :a)
+      assert_info(self(), {:dictionary, 1.0}, :undefined)
     end
 
     test "links: the process itself" do
@@ -14802,15 +14918,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       pid = ended_pid()
 
       items = [
+        :current_function,
+        :current_stacktrace,
+        :dictionary,
+        :heap_size,
+        :initial_call,
         :links,
         :message_queue_len,
         :messages,
+        :reductions,
         :registered_name,
+        :stack_size,
         :status,
         :trap_exit
       ]
 
-      for arg <- items ++ [items, [], :memory] do
+      for arg <- items ++ [items, [], {:dictionary, :a}, :memory] do
         assert :erlang.process_info(pid, arg) == :undefined
       end
     end

@@ -5630,6 +5630,39 @@ describe("Scheduler", () => {
       assert.isNull(seen);
     });
 
+    it("holds the root's dictionary and call stack in the root process only while another process runs", () => {
+      const frame = {module: "my_module", function: "my_fun"};
+      CallStack.reset();
+      CallStack.push(frame);
+      ProcessDictionary.put(key, outsideValue);
+
+      const root = Scheduler.current();
+      const seen = [];
+
+      function inspector() {
+        ProcessDictionary.put(key, insideValue);
+        seen.push([root.dictionary, root.frames]);
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(inspector, []);
+      Scheduler.spawn(inspector, []);
+      Scheduler.run();
+
+      const dictionary = Type.map([[key, outsideValue]]);
+
+      assert.deepStrictEqual(seen, [
+        [dictionary, [frame]],
+        [dictionary, [frame]],
+      ]);
+
+      assert.isNull(root.dictionary);
+      assert.isNull(root.frames);
+      assert.deepStrictEqual(CallStack.frames(), [frame]);
+
+      CallStack.reset();
+    });
+
     // The root's dictionary is null when it's empty.
     for (const [description, outsideEntries] of [
       ["filled", [[key, outsideValue]]],
@@ -5685,6 +5718,8 @@ describe("Scheduler", () => {
 
         assert.throws(() => Scheduler.run(), "boom");
         assert.deepStrictEqual(ProcessDictionary.entries(), outsideEntries);
+        assert.isNull(Scheduler.current().dictionary);
+        assert.isNull(Scheduler.current().frames);
       });
     }
 

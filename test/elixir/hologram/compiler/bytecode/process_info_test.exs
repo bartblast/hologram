@@ -5,9 +5,9 @@ defmodule Hologram.Compiler.Bytecode.ProcessInfoTest do
   @moduletag :tmp_dir
 
   # Only in pausable mode, since a spawned process doesn't run during a plain call.
-  defp assert_waits_like_beam(source, calls, tmp_dir) do
+  defp assert_waits_like_beam(source, calls, tmp_dir, opts \\ []) do
     binary = compile_erlang(source)
-    js_results = run_js(binary, calls, tmp_dir, pausable: :all)
+    js_results = run_js(binary, calls, tmp_dir, [{:pausable, :all} | opts])
 
     assert js_results == run_beam(binary, calls)
 
@@ -58,5 +58,65 @@ defmodule Hologram.Compiler.Bytecode.ProcessInfoTest do
     ]
 
     assert assert_waits_like_beam(source, calls, tmp_dir) == [{:ok, {infos, true, :undefined}}]
+  end
+
+  test "the dictionaries and stacktraces of the running and a waiting process", %{
+    tmp_dir: tmp_dir
+  } do
+    source = """
+    -module(process_info_test_dictionary).
+    -export([f/0]).
+    f() ->
+      Parent = self(),
+      put(a, 1),
+      Child = spawn(fun() ->
+        put(b, 2),
+        Parent ! {seen, process_info(Parent, {dictionary, a})},
+        wait(Parent)
+      end),
+      Seen = receive {seen, Value} -> Value end,
+      wait_for(Child, {status, waiting}, 5000),
+      Items = [dictionary, {dictionary, b}, {dictionary, a}],
+      Infos = process_info(Child, Items),
+      {_, ChildTrace} = process_info(Child, current_stacktrace),
+      Own = {process_info(self(), {dictionary, a}), own_trace()},
+      Child ! stop,
+      {Seen, Infos, short(ChildTrace), Own}.
+    wait(Parent) ->
+      receive stop -> ok after 20000 -> none end,
+      Parent ! stopped.
+    own_trace() ->
+      {_, [Own, Caller | _]} = process_info(self(), current_stacktrace),
+      short([Own, Caller]).
+    short(Trace) ->
+      [{M, F, A, lists:keyfind(line, 1, Location)} || {M, F, A, Location} <- Trace].
+    wait_for(_Pid, _Expected, 0) -> timeout;
+    wait_for(Pid, Expected, N) ->
+      case process_info(Pid, status) of
+        Expected -> Expected;
+        _Other ->
+          receive after 1 -> ok end,
+          wait_for(Pid, Expected, N - 1)
+      end.
+    """
+
+    assert [{:ok, {seen, infos, child_trace, {own_entry, own_trace}}}] =
+             assert_waits_like_beam(source, [f: []], tmp_dir, stacktraces: true)
+
+    assert seen == {{:dictionary, :a}, 1}
+
+    assert infos == [
+             {:dictionary, [b: 2]},
+             {{:dictionary, :b}, 2},
+             {{:dictionary, :a}, :undefined}
+           ]
+
+    assert [{:process_info_test_dictionary, :wait, 1, _line}] = child_trace
+    assert own_entry == {{:dictionary, :a}, 1}
+
+    assert [
+             {:process_info_test_dictionary, :own_trace, 0, _own_line},
+             {:process_info_test_dictionary, :f, 0, _caller_line}
+           ] = own_trace
   end
 end

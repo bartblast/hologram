@@ -150,9 +150,9 @@ import Type from "../type.mjs";
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
 // CallStack.swap() and ProcessDictionary.swap() when it switches the process in, and takes them back
-// when it switches it out. The root process keeps neither in its fields: outside the loop, the
-// installed ones are the root's. reset() empties the root's dictionary, as it makes a new root
-// process.
+// when it switches it out. Outside the loop, the installed ones are the root process's. While a
+// process is switched in, the root's are in its own fields, where process_info/2 reads them. reset()
+// empties the root's dictionary, as it makes a new root process.
 //
 // A process receives the way the BEAM does, with a cursor (the save pointer) into its mailbox.
 // peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
@@ -1328,12 +1328,9 @@ export default class Scheduler {
     running = true;
     drainScheduled = false;
 
-    // The root process's call stack while a process is switched in, null otherwise.
-    let outsideFrames = null;
-
-    // The root process's dictionary while a process is switched in. Null also when it's empty, so
-    // only outsideFrames tells whether a process is switched in.
-    let outsideDictionary = null;
+    // It holds its call stack and dictionary only while a process is switched in. The dictionary is null
+    // also when it's empty, so only root.frames tells whether a process is switched in.
+    const root = getRootProcess();
 
     try {
       while (queueHead < queue.length) {
@@ -1349,9 +1346,9 @@ export default class Scheduler {
         // and in the switch out below.
         state.process = process;
         state.stack = process.stack;
-        outsideFrames = CallStack.swap(process.frames);
+        root.frames = CallStack.swap(process.frames);
         process.frames = null;
-        outsideDictionary = ProcessDictionary.swap(process.dictionary);
+        root.dictionary = ProcessDictionary.swap(process.dictionary);
         process.dictionary = null;
 
         const values = process.x;
@@ -1388,10 +1385,10 @@ export default class Scheduler {
         }
 
         // Switching the process out.
-        process.frames = CallStack.swap(outsideFrames);
-        process.dictionary = ProcessDictionary.swap(outsideDictionary);
-        outsideFrames = null;
-        outsideDictionary = null;
+        process.frames = CallStack.swap(root.frames);
+        process.dictionary = ProcessDictionary.swap(root.dictionary);
+        root.frames = null;
+        root.dictionary = null;
         state.process = null;
         state.stack = null;
 
@@ -1407,9 +1404,11 @@ export default class Scheduler {
     } finally {
       // Puts the root process's call stack and dictionary back when something threw with a process
       // switched in.
-      if (outsideFrames !== null) {
-        CallStack.swap(outsideFrames);
-        ProcessDictionary.swap(outsideDictionary);
+      if (root.frames !== null) {
+        CallStack.swap(root.frames);
+        ProcessDictionary.swap(root.dictionary);
+        root.frames = null;
+        root.dictionary = null;
       }
 
       running = false;
