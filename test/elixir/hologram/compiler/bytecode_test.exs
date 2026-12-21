@@ -934,7 +934,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       # Without the direct calls between a/1 and b/1 the only cycle goes through c/1.
       no_cycle_js =
         source
-        |> String.replace("b([X]) -> a(X);\n", "")
+        |> String.replace("b([X]) -> a(X);", "")
         |> compile_groups()
 
       assert function_names(no_cycle_js) == ["f0", "f1", "f2"]
