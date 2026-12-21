@@ -106,7 +106,13 @@ import Type from "../type.mjs";
 // never queued and never ending, with a mailbox but no entry. Its stack is used only by the calls
 // from JS, so it's empty outside them. Scheduler.current() is the running process, or the root
 // process outside the loop, also during a call from JS, when state.process stays null. reset()
-// starts the counter and the table over, makes a new root process and drops the ETS tables.
+// starts the counter and the table over, makes a new root process, frees the registered names and
+// drops the ETS tables.
+//
+// A process, the root one included, can have one registered name. register() gives it, and
+// lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
+// does the end of the process. The rules about which names and processes are valid are up to the
+// callers.
 //
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
@@ -119,7 +125,7 @@ import Type from "../type.mjs";
 // peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
 // removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
 // message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
-// process waits until send() gives it a new message. The cursor stays where it was, so the receive
+// process waits until a new message is sent to it. The cursor stays where it was, so the receive
 // looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
 // error that resets the cursor too), so the next receive starts at the first message.
 //
@@ -148,6 +154,9 @@ const state = {process: null, stack: null, x: []};
 
 // The live spawned processes by their number. The root process isn't in it.
 const processTable = new Map();
+
+// The live processes with a registered name, by the name's string.
+const processNames = new Map();
 
 // The number the next spawned process's PID is made from.
 let nextProcessNumber = 1;
@@ -181,12 +190,31 @@ function drain() {
   }
 }
 
+// Appends the message to the mailbox of a live process, and wakes the process when it waits for a
+// message. Terms are immutable, so the message isn't copied.
+function deliver(process, message) {
+  process.mailbox.push(message);
+
+  if (process.waitingForMessage) {
+    Scheduler.resume(process);
+  }
+}
+
 // Takes a message timer out of the active ones. Its JS timeout keeps running unless it's cancelled.
 function dropMessageTimer(entry) {
   messageTimers.delete(entry.key);
 
   if (entry.process !== null) {
     entry.process.timers.delete(entry);
+  }
+}
+
+// Frees the registered name of a process, if it has one. Each place that ends a process has to call
+// it, also when the process isn't running (#2307).
+function dropName(process) {
+  if (process.registeredName !== null) {
+    processNames.delete(Type.atomToString(process.registeredName));
+    process.registeredName = null;
   }
 }
 
@@ -753,6 +781,11 @@ export default class Scheduler {
     return processTable.get(number) ?? null;
   }
 
+  // The live process registered under the name (an atom), or null when nobody has it.
+  static lookupName(name) {
+    return processNames.get(Type.atomToString(name)) ?? null;
+  }
+
   // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
   static nextMessage() {
     ++Scheduler.current().receiveIndex;
@@ -779,6 +812,21 @@ export default class Scheduler {
   static readTimer(ref) {
     const entry = messageTimers.get(Type.encodeMapKey(ref));
     return entry === undefined ? null : entry.timer.timeLeft();
+  }
+
+  // Registers the live process under the name (an atom). The caller has checked that the process has
+  // no name and that the name is free.
+  static register(name, process) {
+    processNames.set(Type.atomToString(name), process);
+    process.registeredName = name;
+  }
+
+  // The names of the live processes that have one, as an array of atoms.
+  static registeredNames() {
+    return Array.from(
+      processNames.values(),
+      (process) => process.registeredName,
+    );
   }
 
   // For receive: takes the message at the current process's receive cursor out of its mailbox and
@@ -808,6 +856,7 @@ export default class Scheduler {
 
     messageTimers.clear();
     processTable.clear();
+    processNames.clear();
     nextProcessNumber = 1;
     rootProcess = null;
     queue.length = 0;
@@ -949,9 +998,10 @@ export default class Scheduler {
         }
 
         // Dropping everything that holds an ended process. Each later place that holds a process
-        // (links and monitors #2307, registered names #2308) drops it here too.
+        // (links and monitors #2307) drops it here too.
         if (process.status === "done" || process.status === "failed") {
           dropTimers(process);
+          dropName(process);
           process.stack = null;
           process.frames = null;
           process.dictionary = null;
@@ -975,22 +1025,28 @@ export default class Scheduler {
     }
   }
 
-  // Appends the message to the mailbox of the process with the given PID, and wakes the process when
-  // it waits for a message. The message is dropped when no live local process has the PID, the way
-  // the BEAM drops a message sent to a dead process. Terms are immutable, so the message isn't
-  // copied.
+  // Sends the message to the process with the given PID. The message is dropped when no live local
+  // process has the PID, the way the BEAM drops a message sent to a dead process.
   static send(pid, message) {
     const process = Scheduler.lookup(pid);
 
+    if (process !== null) {
+      deliver(process, message);
+    }
+  }
+
+  // Sends the message to the process registered under the name (an atom) and returns true, or returns
+  // false when nobody has the name.
+  static sendToName(name, message) {
+    const process = Scheduler.lookupName(name);
+
     if (process === null) {
-      return;
+      return false;
     }
 
-    process.mailbox.push(message);
+    deliver(process, message);
 
-    if (process.waitingForMessage) {
-      Scheduler.resume(process);
-    }
+    return true;
   }
 
   // Starts a process that runs entry with args in x[0..], and returns it.
@@ -1020,9 +1076,10 @@ export default class Scheduler {
     entry.timer = new Timer(deadline, () => {
       dropMessageTimer(entry);
 
-      // #2308 looks the name up here. No process has a name yet, and the BEAM drops a message to a
-      // name nobody has.
-      if (!isName) {
+      // The message is dropped when nobody has the name now.
+      if (isName) {
+        Scheduler.sendToName(dest, message);
+      } else {
         Scheduler.send(dest, message);
       }
     });
@@ -1046,6 +1103,19 @@ export default class Scheduler {
 
       return block(stack);
     };
+  }
+
+  // Frees the name (an atom). Returns whether a process had it.
+  static unregister(name) {
+    const process = Scheduler.lookupName(name);
+
+    if (process === null) {
+      return false;
+    }
+
+    dropName(process);
+
+    return true;
   }
 
   // For receive: makes the running process wait for a new message, with next as the block (or label)

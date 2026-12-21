@@ -24,8 +24,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
   end
 
   # A PID of another node
-  defp remote_pid do
-    :erlang.binary_to_term(<<131, 88, 119, 6, "a@host", 5::32, 0::32, 7::32>>)
+  defp remote_pid(node \\ :a@host, creation \\ 7) do
+    name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 88, 119, byte_size(name), name::binary, 5::32, 0::32, creation::32>>
+    )
   end
 
   # A port of another node
@@ -1595,6 +1599,128 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a reference"}
     end
 
+    test "erlang register: another creation of the local node" do
+      stacktrace = [
+        {:erlang, :register, [:a, remote_pid(node(), :erlang.system_info(:creation) + 1)],
+         [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "name is in use"}
+    end
+
+    test "erlang register: arity instead of args" do
+      stacktrace = [
+        {:erlang, :register, 2, [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang register: both args invalid" do
+      stacktrace = [
+        {:erlang, :register, [1, 2], [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an atom",
+               2 => "not a pid or port"
+             }
+    end
+
+    test "erlang register: name is undefined" do
+      stacktrace = [
+        {:erlang, :register, [:undefined, self()],
+         [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "'undefined' is not a valid name"
+             }
+    end
+
+    test "erlang register: name not an atom" do
+      stacktrace = [
+        {:erlang, :register, [1, self()], [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang register: no invalid args, PID" do
+      stacktrace = [
+        {:erlang, :register, [:a, self()],
+         [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "name is in use"}
+    end
+
+    test "erlang register: no invalid args, port" do
+      stacktrace = [
+        {:erlang, :register, [:a, port("0.99999")],
+         [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "name is in use"}
+    end
+
+    test "erlang register: not a PID or a port" do
+      stacktrace = [
+        {:erlang, :register, [:a, 1], [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a pid or port"}
+    end
+
+    test "erlang register: notalive cause" do
+      stacktrace = [
+        {:erlang, :register, [:a, self()],
+         [error_info: %{cause: :notalive, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "the pid does not refer to an existing process"
+             }
+    end
+
+    test "erlang register: PID of another node" do
+      stacktrace = [
+        {:erlang, :register, [:a, remote_pid()],
+         [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a local pid"}
+    end
+
+    test "erlang register: port of another node" do
+      stacktrace = [
+        {:erlang, :register, [:a, remote_port()],
+         [error_info: %{cause: :none, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a local port"}
+    end
+
+    test "erlang register: registered_name cause" do
+      stacktrace = [
+        {:erlang, :register, [:a, self()],
+         [error_info: %{cause: :registered_name, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "this process or port already has a name"
+             }
+    end
+
+    test "erlang register: wrong arg count" do
+      stacktrace = [
+        {:erlang, :register, [:a],
+         [error_info: %{cause: :registered_name, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang round: not a number" do
       stacktrace = [{:erlang, :round, [:a], @error_info}]
 
@@ -1900,6 +2026,42 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
                1 => "not a valid universal time"
              }
+    end
+
+    test "erlang unregister: arity instead of args" do
+      stacktrace = [{:erlang, :unregister, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang unregister: unused name" do
+      stacktrace = [{:erlang, :unregister, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang unregister: wrong arg count" do
+      stacktrace = [{:erlang, :unregister, [:a, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang whereis: arity instead of args" do
+      stacktrace = [{:erlang, :whereis, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang whereis: not an atom" do
+      stacktrace = [{:erlang, :whereis, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang whereis: wrong arg count" do
+      stacktrace = [{:erlang, :whereis, [:a, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
     test "persistent_term get: missing key" do

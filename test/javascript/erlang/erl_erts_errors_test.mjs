@@ -3606,6 +3606,209 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang register: another creation of the local node", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([
+          Type.atom("a"),
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 1]),
+        ]),
+        "none",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("name is in use")]]),
+      );
+    });
+
+    it("erlang register: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("register", Type.integer(2), "none");
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang register: both args invalid", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.integer(1), Type.integer(2)]),
+        "none",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not a pid or port")],
+        ]),
+      );
+    });
+
+    it("erlang register: name is undefined", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.atom("undefined"), localPid]),
+        "none",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("'undefined' is not a valid name")],
+        ]),
+      );
+    });
+
+    it("erlang register: name not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.integer(1), localPid]),
+        "none",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang register: no invalid args, PID", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.atom("a"), localPid]),
+        "none",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("name is in use")]]),
+      );
+    });
+
+    it("erlang register: no invalid args, port", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.atom("a"), localPort]),
+        "none",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("name is in use")]]),
+      );
+    });
+
+    it("erlang register: not a PID or a port", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.atom("a"), Type.integer(1)]),
+        "none",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a pid or port")]]),
+      );
+    });
+
+    it("erlang register: notalive cause", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.atom("a"), localPid]),
+        "notalive",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("the pid does not refer to an existing process"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang register: PID of another node", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.atom("a"), remotePid]),
+        "none",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a local pid")]]),
+      );
+    });
+
+    it("erlang register: port of another node", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.atom("a"), remotePort]),
+        "none",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a local port")]]),
+      );
+    });
+
+    it("erlang register: registered_name cause", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.atom("a"), localPid]),
+        "registered_name",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("this process or port already has a name"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang register: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "register",
+        Type.list([Type.atom("a")]),
+        "registered_name",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang round: not a number", () => {
       const stacktrace = erlangStacktrace("round", Type.list([Type.atom("a")]));
 
@@ -4249,6 +4452,72 @@ describe("Erlang_Erl_Erts_Errors", () => {
           [Type.integer(1), Type.bitstring("not a valid universal time")],
         ]),
       );
+    });
+
+    it("erlang unregister: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("unregister", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang unregister: unused name", () => {
+      const stacktrace = erlangStacktrace(
+        "unregister",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang unregister: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "unregister",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang whereis: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("whereis", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang whereis: not an atom", () => {
+      const stacktrace = erlangStacktrace(
+        "whereis",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang whereis: wrong arg count", () => {
+      const stacktrace = erlangStacktrace(
+        "whereis",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("persistent_term get: missing key", () => {

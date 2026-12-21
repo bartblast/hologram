@@ -32,6 +32,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     nest_deeply(leaf, &[1, [1, &1, 2] | <<2>>], div(@deep_nesting, 2))
   end
 
+  # Ends a linked process and waits until it's gone, so its registered name is free for other tests.
+  defp end_process(pid) do
+    monitor = Process.monitor(pid)
+    Process.unlink(pid)
+    Process.exit(pid, :kill)
+
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+  end
+
   # Gives the reason the process that the spawner starts ends with. The process is traced from its
   # start, since it can end before a monitor is set, which then gives only :noproc.
   defp exit_reason_of_spawned(spawner) do
@@ -77,6 +86,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     :erlang.binary_to_term(
       <<131, 88, 119, byte_size(name), name::binary, 1::32, 0::32, creation::32>>
     )
+  end
+
+  # Registers a new process under the name, then ends it with the reason and waits until it's gone.
+  defp register_ended_process(name, reason) do
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        receive do
+          :stop -> exit(reason)
+        end
+      end)
+
+    :erlang.register(name, pid)
+    send(pid, :stop)
+
+    assert_receive {:DOWN, ^monitor, :process, ^pid, ^reason}
   end
 
   # A port of another node
@@ -13801,6 +13825,251 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "register/2" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    @name_in_use_msg build_argument_error_msg(1, "name is in use")
+
+    defp ended_pid do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      pid
+    end
+
+    defp register_error_frame(name, pid_or_port) do
+      :erlang.register(name, pid_or_port)
+    rescue
+      _error -> hd(wrap_term(__STACKTRACE__))
+    end
+
+    test "registers the process itself and returns true" do
+      assert :erlang.register(:my_name_to_register_1, self()) == true
+      assert :erlang.whereis(:my_name_to_register_1) == self()
+    end
+
+    test "registers another process and returns true" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.register(:my_name_to_register_2, pid) == true
+      assert :erlang.whereis(:my_name_to_register_2) == pid
+
+      end_process(pid)
+    end
+
+    test "takes nil, true and false as names" do
+      for name <- [nil, true, false] do
+        assert :erlang.register(name, self()) == true
+        assert :erlang.whereis(name) == self()
+
+        :erlang.unregister(name)
+      end
+    end
+
+    test "gives a process a new name after its name is unregistered" do
+      :erlang.register(:my_name_to_register_3, self())
+      :erlang.unregister(:my_name_to_register_3)
+
+      assert :erlang.register(:my_name_to_register_4, self()) == true
+      assert :erlang.whereis(:my_name_to_register_4) == self()
+    end
+
+    test "takes the name of an ended process" do
+      register_ended_process(:my_name_to_register_5, :normal)
+
+      assert :erlang.register(:my_name_to_register_5, self()) == true
+      assert :erlang.whereis(:my_name_to_register_5) == self()
+    end
+
+    test "raises ArgumentError if the name is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :register, [1, self()]}
+    end
+
+    test "raises ArgumentError if the name is undefined" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "'undefined' is not a valid name"),
+                   {:erlang, :register, [:undefined, self()]}
+    end
+
+    test "raises ArgumentError if the second argument is not a PID or a port" do
+      for arg <- [1, :my_name_to_register_6] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a pid or port"),
+                     {:erlang, :register, [:my_name_to_register_6, arg]}
+      end
+    end
+
+    test "raises ArgumentError if the PID is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a local pid"),
+                   {:erlang, :register, [:my_name_to_register_6, remote_pid()]}
+    end
+
+    test "raises ArgumentError if the port is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a local port"),
+                   {:erlang, :register, [:my_name_to_register_6, remote_port()]}
+    end
+
+    # The BEAM blames the name here, since the node is the local one.
+    test "raises ArgumentError if the PID is of another creation of the local node" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert_error ArgumentError,
+                   @name_in_use_msg,
+                   {:erlang, :register, [:my_name_to_register_6, pid]}
+    end
+
+    # The BEAM blames the name here, since the port is a local one.
+    test "raises ArgumentError if the port is closed" do
+      assert_error ArgumentError,
+                   @name_in_use_msg,
+                   {:erlang, :register, [:my_name_to_register_6, closed_port()]}
+    end
+
+    test "raises ArgumentError that reports both invalid arguments" do
+      expected_msg =
+        build_multi_argument_error_msg([{1, "not an atom"}, {2, "not a pid or port"}])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :register, [1, 2]}
+    end
+
+    test "raises ArgumentError if the process has ended" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "the pid does not refer to an existing process"),
+                   {:erlang, :register, [:my_name_to_register_6, ended_pid()]}
+    end
+
+    test "raises ArgumentError if the process already has a name" do
+      :erlang.register(:my_name_to_register_7, self())
+
+      for name <- [:my_name_to_register_7, :my_name_to_register_6] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "this process or port already has a name"),
+                     {:erlang, :register, [name, self()]}
+      end
+
+      assert :erlang.whereis(:my_name_to_register_7) == self()
+      assert :erlang.whereis(:my_name_to_register_6) == :undefined
+    end
+
+    test "raises ArgumentError if another process has the name" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_register_8, pid)
+
+      assert_error ArgumentError,
+                   @name_in_use_msg,
+                   {:erlang, :register, [:my_name_to_register_8, self()]}
+
+      assert :erlang.whereis(:my_name_to_register_8) == pid
+
+      end_process(pid)
+    end
+
+    test "blames the name if it's invalid and the process has ended" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "'undefined' is not a valid name"),
+                   {:erlang, :register, [:undefined, ended_pid()]}
+    end
+
+    test "blames the ended process if the name is taken too" do
+      :erlang.register(:my_name_to_register_9, self())
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "the pid does not refer to an existing process"),
+                   {:erlang, :register, [:my_name_to_register_9, ended_pid()]}
+    end
+
+    test "blames the process that has a name if the name is taken too" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_register_10, pid)
+      :erlang.register(:my_name_to_register_11, self())
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "this process or port already has a name"),
+                   {:erlang, :register, [:my_name_to_register_10, self()]}
+
+      end_process(pid)
+    end
+
+    test "error frame carries args and error_info with the none cause for invalid arguments" do
+      assert register_error_frame(1, 2) ==
+               {:erlang, :register, [1, 2],
+                [error_info: %{cause: :none, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info with the notalive cause for an ended process" do
+      pid = ended_pid()
+
+      assert register_error_frame(:my_name_to_register_6, pid) ==
+               {:erlang, :register, [:my_name_to_register_6, pid],
+                [error_info: %{cause: :notalive, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info with the registered_name cause for a process that has a name" do
+      :erlang.register(:my_name_to_register_12, self())
+
+      assert register_error_frame(:my_name_to_register_6, self()) ==
+               {:erlang, :register, [:my_name_to_register_6, self()],
+                [error_info: %{cause: :registered_name, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info with the none cause for a taken name" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_register_13, pid)
+
+      assert register_error_frame(:my_name_to_register_13, self()) ==
+               {:erlang, :register, [:my_name_to_register_13, self()],
+                [error_info: %{cause: :none, module: :erl_erts_errors}]}
+
+      end_process(pid)
+    end
+  end
+
+  describe "registered/0" do
+    # The client-only tests have no counterpart here:
+    # "returns an empty list when no process has a name"
+    # "returns an empty list when the build doesn't ship the scheduler"
+
+    test "returns the names of all processes that have one" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_registered_name_1, self())
+      :erlang.register(:my_registered_name_2, pid)
+
+      result = :erlang.registered()
+
+      assert :my_registered_name_1 in result
+      assert :my_registered_name_2 in result
+
+      end_process(pid)
+    end
+
+    test "includes nil as a name" do
+      :erlang.register(nil, self())
+
+      assert nil in :erlang.registered()
+
+      # The test process can outlive the test for a moment, and other tests take the same name.
+      :erlang.unregister(nil)
+    end
+
+    test "leaves out an unregistered name" do
+      :erlang.register(:my_registered_name_3, self())
+      :erlang.unregister(:my_registered_name_3)
+
+      refute :my_registered_name_3 in :erlang.registered()
+    end
+
+    test "leaves out the name of an ended process" do
+      register_ended_process(:my_registered_name_4, :normal)
+
+      refute :my_registered_name_4 in :erlang.registered()
+    end
+  end
+
   describe "rem/2" do
     test "returns remainder of positive integers" do
       assert :erlang.rem(10, 3) === 1
@@ -14031,6 +14300,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_receive {:woken_with, @message}
     end
 
+    test "sends to a registered name" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_send_to_1, pid)
+
+      assert :erlang.send(:my_name_to_send_to_1, @message) === @message
+      assert Process.info(pid, :messages) == {:messages, [@message]}
+      refute_received @message
+
+      end_process(pid)
+    end
+
+    test "sends to the name of the process itself" do
+      :erlang.register(:my_name_to_send_to_2, self())
+
+      assert :erlang.send(:my_name_to_send_to_2, @message) === @message
+      assert_received @message
+    end
+
+    test "sends to a registered name on the local node" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_send_to_3, pid)
+
+      assert :erlang.send({:my_name_to_send_to_3, node()}, @message) === @message
+      assert Process.info(pid, :messages) == {:messages, [@message]}
+      refute_received @message
+
+      end_process(pid)
+    end
+
     test "drops a message to an ended process" do
       {pid, monitor} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
@@ -14064,10 +14362,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute_received @message
     end
 
+    test "drops a message to a name on another node if the name is registered on the local one" do
+      :erlang.register(:my_name_to_send_to_4, self())
+
+      assert :erlang.send({:my_name_to_send_to_4, :my_node@my_host}, @message) === @message
+      refute_received @message
+    end
+
+    test "drops a message to undefined on the local node" do
+      assert :erlang.send({:undefined, node()}, @message) === @message
+      refute_received @message
+    end
+
     test "raises ArgumentError if the destination is an unregistered name" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid destination"),
                    {:erlang, :send, [:my_unregistered_name, @message]}
+    end
+
+    test "raises ArgumentError if the name of the destination is no longer registered" do
+      :erlang.register(:my_name_to_send_to_5, self())
+      :erlang.unregister(:my_name_to_send_to_5)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:my_name_to_send_to_5, @message]}
+
+      refute_received @message
+    end
+
+    test "raises ArgumentError if the destination is the name of an ended process" do
+      register_ended_process(:my_name_to_send_to_6, :normal)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:my_name_to_send_to_6, @message]}
+    end
+
+    test "raises ArgumentError if the destination is undefined" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:undefined, @message]}
     end
 
     test "raises ArgumentError if the destination is an integer" do
@@ -14167,6 +14502,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert is_reference(ref)
       assert :erlang.read_timer(ref) == false
+    end
+
+    test "sends to a registered name" do
+      :erlang.register(:my_name_to_send_after_to, self())
+      :erlang.send_after(10, :my_name_to_send_after_to, @message)
+
+      assert_receive @message, 5_000
     end
 
     test "sets a timer for an unregistered name, and drops the message" do
@@ -14787,6 +15129,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert System.monotonic_time() - start_time >=
                System.convert_time_unit(100, :millisecond, :native)
+    end
+
+    test "sends to a registered name" do
+      :erlang.register(:my_name_to_start_timer_to, self())
+      ref = :erlang.start_timer(10, :my_name_to_start_timer_to, @message)
+
+      assert_receive {:timeout, ^ref, @message}, 5_000
     end
 
     test "raises ArgumentError if the time is invalid" do
@@ -15717,6 +16066,165 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :universaltime_to_posixtime, [:a], @erts_info}
+    end
+  end
+
+  describe "unregister/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "returns true and frees the name" do
+      :erlang.register(:my_name_to_unregister_1, self())
+
+      assert :erlang.unregister(:my_name_to_unregister_1) == true
+      assert :erlang.whereis(:my_name_to_unregister_1) == :undefined
+    end
+
+    test "frees the name of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_unregister_2, pid)
+
+      assert :erlang.unregister(:my_name_to_unregister_2) == true
+      assert :erlang.whereis(:my_name_to_unregister_2) == :undefined
+
+      end_process(pid)
+    end
+
+    test "frees nil as a name" do
+      :erlang.register(nil, self())
+
+      assert :erlang.unregister(nil) == true
+      assert :erlang.whereis(nil) == :undefined
+    end
+
+    test "lets the process get a new name" do
+      :erlang.register(:my_name_to_unregister_3, self())
+      :erlang.unregister(:my_name_to_unregister_3)
+      :erlang.register(:my_new_name, self())
+
+      assert :erlang.whereis(:my_name_to_unregister_3) == :undefined
+      assert :erlang.whereis(:my_new_name) == self()
+    end
+
+    test "raises ArgumentError if nobody has the name" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unregister, [:my_unused_name]}
+    end
+
+    test "raises ArgumentError if the name is already unregistered" do
+      :erlang.register(:my_name_to_unregister_4, self())
+      :erlang.unregister(:my_name_to_unregister_4)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unregister, [:my_name_to_unregister_4]}
+    end
+
+    test "raises ArgumentError if the process with the name has ended" do
+      register_ended_process(:my_name_to_unregister_5, :normal)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unregister, [:my_name_to_unregister_5]}
+    end
+
+    test "raises ArgumentError if the name is undefined" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unregister, [:undefined]}
+    end
+
+    test "raises ArgumentError if the argument is not an atom" do
+      for arg <- [1, self()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a pid"),
+                     {:erlang, :unregister, [arg]}
+      end
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.unregister(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :unregister, [1], @erts_info}
+    end
+  end
+
+  describe "whereis/1" do
+    # The client-only tests have no counterpart here:
+    # "returns undefined when the build doesn't ship the scheduler"
+    # "raises ArgumentError for a non-atom also when the build doesn't ship the scheduler"
+
+    test "returns the PID of the process itself" do
+      :erlang.register(:my_name_to_find_1, self())
+
+      assert :erlang.whereis(:my_name_to_find_1) == self()
+    end
+
+    test "returns the PID of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_find_2, pid)
+
+      assert :erlang.whereis(:my_name_to_find_2) == pid
+
+      end_process(pid)
+    end
+
+    test "finds a process named nil, true or false" do
+      for name <- [nil, true, false] do
+        :erlang.register(name, self())
+        assert :erlang.whereis(name) == self()
+
+        :erlang.unregister(name)
+      end
+    end
+
+    test "returns undefined if nobody has the name" do
+      assert :erlang.whereis(:my_unused_name) == :undefined
+    end
+
+    test "returns undefined for undefined" do
+      assert :erlang.whereis(:undefined) == :undefined
+    end
+
+    test "returns undefined if the process with the name has finished" do
+      register_ended_process(:my_name_to_find_3, :normal)
+
+      assert :erlang.whereis(:my_name_to_find_3) == :undefined
+    end
+
+    test "returns undefined if the process with the name has crashed" do
+      register_ended_process(:my_name_to_find_4, :my_reason)
+
+      assert :erlang.whereis(:my_name_to_find_4) == :undefined
+    end
+
+    test "raises ArgumentError if the argument is not an atom" do
+      for arg <- [1, self()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an atom"),
+                     {:erlang, :whereis, [arg]}
+      end
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.whereis(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :whereis, [1], @erts_info}
     end
   end
 

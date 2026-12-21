@@ -25273,6 +25273,312 @@ describe("Erlang", () => {
     });
   });
 
+  describe("register/2", () => {
+    const register = Erlang["register/2"];
+    const whereis = Erlang["whereis/1"];
+    const name = Type.atom("my_name_to_register");
+    const otherName = Type.atom("my_other_name_to_register");
+
+    function assertInvalid(args, errors) {
+      assertBoxedError(
+        () => register(...args),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg(errors),
+      );
+    }
+
+    function endedPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return process.pid;
+    }
+
+    function waitingPid() {
+      return Scheduler.spawn(() => Scheduler.pause(() => null), []).pid;
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("registers the process itself and returns true", () => {
+      assertBoxedTrue(register(name, ERTS.INIT_PID));
+      assert.strictEqual(whereis(name), ERTS.INIT_PID);
+    });
+
+    it("registers another process and returns true", () => {
+      const pid = waitingPid();
+
+      assertBoxedTrue(register(name, pid));
+      assert.strictEqual(whereis(name), pid);
+    });
+
+    it("takes nil, true and false as names", () => {
+      for (const specialName of [
+        Type.nil(),
+        Type.boolean(true),
+        Type.boolean(false),
+      ]) {
+        assertBoxedTrue(register(specialName, ERTS.INIT_PID));
+        assert.strictEqual(whereis(specialName), ERTS.INIT_PID);
+
+        Erlang["unregister/1"](specialName);
+      }
+    });
+
+    it("gives a process a new name after its name is unregistered", () => {
+      register(name, ERTS.INIT_PID);
+      Erlang["unregister/1"](name);
+
+      assertBoxedTrue(register(otherName, ERTS.INIT_PID));
+      assert.strictEqual(whereis(otherName), ERTS.INIT_PID);
+    });
+
+    it("takes the name of an ended process", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      register(name, process.pid);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      assertBoxedTrue(register(name, ERTS.INIT_PID));
+      assert.strictEqual(whereis(name), ERTS.INIT_PID);
+    });
+
+    it("raises ArgumentError if the name is not an atom", () => {
+      assertInvalid([integer1, ERTS.INIT_PID], [[1, "not an atom"]]);
+    });
+
+    it("raises ArgumentError if the name is undefined", () => {
+      assertInvalid(
+        [Type.atom("undefined"), ERTS.INIT_PID],
+        [[1, "'undefined' is not a valid name"]],
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a PID or a port", () => {
+      assertInvalid([name, integer1], [[2, "not a pid or port"]]);
+      assertInvalid([name, name], [[2, "not a pid or port"]]);
+    });
+
+    it("raises ArgumentError if the PID is of another node", () => {
+      // The same segments as the root process's PID, so only the node tells them apart.
+      const pid = Type.pid("my_node@my_host", ERTS.INIT_PID.segments);
+
+      assertInvalid([name, pid], [[2, "not a local pid"]]);
+    });
+
+    it("raises ArgumentError if the port is of another node", () => {
+      assertInvalid([name, remotePort], [[2, "not a local port"]]);
+    });
+
+    // The BEAM blames the name here, since the node is the local one.
+    it("raises ArgumentError if the PID is of another creation of the local node", () => {
+      const [id, serial, creation] = ERTS.INIT_PID.segments;
+
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        id,
+        serial,
+        creation + 1,
+      ]);
+
+      assertInvalid([name, pid], [[1, "name is in use"]]);
+    });
+
+    // The BEAM blames the name here, since the port is a local one.
+    it("raises ArgumentError if the port is closed", () => {
+      assertInvalid([name, closedPort], [[1, "name is in use"]]);
+    });
+
+    it("raises ArgumentError that reports both invalid arguments", () => {
+      assertInvalid(
+        [integer1, integer2],
+        [
+          [1, "not an atom"],
+          [2, "not a pid or port"],
+        ],
+      );
+    });
+
+    it("raises ArgumentError if the process has ended", () => {
+      assertInvalid(
+        [name, endedPid()],
+        [[2, "the pid does not refer to an existing process"]],
+      );
+    });
+
+    it("raises ArgumentError if the process already has a name", () => {
+      register(name, ERTS.INIT_PID);
+
+      for (const newName of [name, otherName]) {
+        assertInvalid(
+          [newName, ERTS.INIT_PID],
+          [[2, "this process or port already has a name"]],
+        );
+      }
+
+      assert.strictEqual(whereis(name), ERTS.INIT_PID);
+      assert.deepStrictEqual(whereis(otherName), Type.atom("undefined"));
+    });
+
+    it("raises ArgumentError if another process has the name", () => {
+      const pid = waitingPid();
+      register(name, pid);
+
+      assertInvalid([name, ERTS.INIT_PID], [[1, "name is in use"]]);
+      assert.strictEqual(whereis(name), pid);
+    });
+
+    it("blames the name if it's invalid and the process has ended", () => {
+      assertInvalid(
+        [Type.atom("undefined"), endedPid()],
+        [[1, "'undefined' is not a valid name"]],
+      );
+    });
+
+    it("blames the ended process if the name is taken too", () => {
+      register(name, ERTS.INIT_PID);
+
+      assertInvalid(
+        [name, endedPid()],
+        [[2, "the pid does not refer to an existing process"]],
+      );
+    });
+
+    it("blames the process that has a name if the name is taken too", () => {
+      register(name, waitingPid());
+      register(otherName, ERTS.INIT_PID);
+
+      assertInvalid(
+        [name, ERTS.INIT_PID],
+        [[2, "this process or port already has a name"]],
+      );
+    });
+
+    it("error frame carries args and error_info with the none cause for invalid arguments", () => {
+      assert.deepStrictEqual(
+        catchError(() => register(integer1, integer2)).stacktrace,
+        [ertsErrorFrame("register", Type.list([integer1, integer2]), "none")],
+      );
+    });
+
+    it("error frame carries args and error_info with the notalive cause for an ended process", () => {
+      const pid = endedPid();
+
+      assert.deepStrictEqual(catchError(() => register(name, pid)).stacktrace, [
+        ertsErrorFrame("register", Type.list([name, pid]), "notalive"),
+      ]);
+    });
+
+    it("error frame carries args and error_info with the registered_name cause for a process that has a name", () => {
+      register(otherName, ERTS.INIT_PID);
+
+      assert.deepStrictEqual(
+        catchError(() => register(name, ERTS.INIT_PID)).stacktrace,
+        [
+          ertsErrorFrame(
+            "register",
+            Type.list([name, ERTS.INIT_PID]),
+            "registered_name",
+          ),
+        ],
+      );
+    });
+
+    it("error frame carries args and error_info with the none cause for a taken name", () => {
+      register(name, waitingPid());
+
+      assert.deepStrictEqual(
+        catchError(() => register(name, ERTS.INIT_PID)).stacktrace,
+        [ertsErrorFrame("register", Type.list([name, ERTS.INIT_PID]), "none")],
+      );
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const args of [
+        [name, ERTS.INIT_PID],
+        [integer1, integer2],
+      ]) {
+        assert.throw(
+          () => register(...args),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("registered/0", () => {
+    const registered = Erlang["registered/0"];
+    const name1 = Type.atom("my_registered_name_1");
+    const name2 = Type.atom("my_registered_name_2");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the names of all processes that have one", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.register(name1, Scheduler.current());
+      Scheduler.register(name2, process);
+
+      const result = registered();
+
+      assert.isTrue(Type.isProperList(result));
+      assert.sameDeepMembers(Type.listToArray(result), [name1, name2]);
+    });
+
+    it("includes nil as a name", () => {
+      Scheduler.register(Type.nil(), Scheduler.current());
+
+      assert.deepStrictEqual(registered(), Type.list([Type.nil()]));
+    });
+
+    it("leaves out an unregistered name", () => {
+      Scheduler.register(name1, Scheduler.current());
+      Erlang["unregister/1"](name1);
+
+      assert.deepStrictEqual(registered(), Type.list());
+    });
+
+    it("leaves out the name of an ended process", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.register(name1, process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(registered(), Type.list());
+    });
+
+    // Client-only: some processes always have a name on the BEAM.
+    it("returns an empty list when no process has a name", () => {
+      assert.deepStrictEqual(registered(), Type.list());
+    });
+
+    // Client-only
+    it("returns an empty list when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.deepStrictEqual(registered(), Type.list());
+    });
+  });
+
   describe("rem/2", () => {
     const testedFun = Erlang["rem/2"];
 
@@ -25604,6 +25910,14 @@ describe("Erlang", () => {
       );
     }
 
+    // Registers a new process that keeps living under the name, and returns the process.
+    function registerProcess(name) {
+      const process = runProcess(() => Scheduler.pause(() => null));
+      Scheduler.register(name, process);
+
+      return process;
+    }
+
     beforeEach(() => {
       Scheduler.reset();
       ERTS.scheduler = Scheduler;
@@ -25646,6 +25960,33 @@ describe("Erlang", () => {
       assert.strictEqual(process.result, message);
     });
 
+    it("sends to a registered name", () => {
+      const name = Type.atom("my_name_to_send_to");
+      const process = registerProcess(name);
+
+      assert.strictEqual(send(name, message), message);
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("sends to the name of the process itself", () => {
+      const name = Type.atom("my_name_to_send_to");
+      Scheduler.register(name, Scheduler.current());
+
+      assert.strictEqual(send(name, message), message);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("sends to a registered name on the local node", () => {
+      const name = Type.atom("my_name_to_send_to");
+      const process = registerProcess(name);
+      const dest = Type.tuple([name, Erlang["node/0"]()]);
+
+      assert.strictEqual(send(dest, message), message);
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
     it("drops a message to an ended process", () => {
       const process = runProcess(() => Scheduler.state.stack.pop());
       assert.strictEqual(process.status, "done");
@@ -25681,8 +26022,42 @@ describe("Erlang", () => {
       );
     });
 
+    it("drops a message to a name on another node if the name is registered on the local one", () => {
+      const name = Type.atom("my_name_to_send_to");
+      Scheduler.register(name, Scheduler.current());
+
+      assertDropped(Type.tuple([name, Type.atom("my_node@my_host")]));
+    });
+
+    it("drops a message to undefined on the local node", () => {
+      assertDropped(Type.tuple([Type.atom("undefined"), Erlang["node/0"]()]));
+    });
+
     it("raises ArgumentError if the destination is an unregistered name", () => {
       assertInvalidDestination(Type.atom("my_unregistered_name"));
+    });
+
+    it("raises ArgumentError if the name of the destination is no longer registered", () => {
+      const name = Type.atom("my_name_to_send_to");
+      Scheduler.register(name, Scheduler.current());
+      Scheduler.unregister(name);
+
+      assertInvalidDestination(name);
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("raises ArgumentError if the destination is the name of an ended process", () => {
+      const name = Type.atom("my_name_to_send_to");
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.register(name, process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      assertInvalidDestination(name);
+    });
+
+    it("raises ArgumentError if the destination is undefined", () => {
+      assertInvalidDestination(Type.atom("undefined"));
     });
 
     it("raises ArgumentError if the destination is an integer", () => {
@@ -25818,6 +26193,16 @@ describe("Erlang", () => {
       assert.isTrue(Type.isReference(ref));
       assert.isNull(Scheduler.readTimer(ref));
       assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    it("sends to a registered name", () => {
+      const name = Type.atom("my_name_to_send_after_to");
+      Scheduler.register(name, Scheduler.current());
+
+      send_after(integer10, name, message);
+      clock.tick(11);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
     });
 
     it("sets a timer for an unregistered name, and drops the message", () => {
@@ -27003,6 +27388,18 @@ describe("Erlang", () => {
       assert.deepStrictEqual(Scheduler.current().mailbox, []);
 
       clock.tick(2);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([Type.atom("timeout"), ref, message]),
+      ]);
+    });
+
+    it("sends to a registered name", () => {
+      const name = Type.atom("my_name_to_start_timer_to");
+      Scheduler.register(name, Scheduler.current());
+
+      const ref = start_timer(integer10, name, message);
+      clock.tick(11);
 
       assert.deepStrictEqual(Scheduler.current().mailbox, [
         Type.tuple([Type.atom("timeout"), ref, message]),
@@ -28995,6 +29392,228 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("universaltime_to_posixtime", Type.list([atomA])),
       ]);
+    });
+  });
+
+  describe("unregister/1", () => {
+    const unregister = Erlang["unregister/1"];
+    const whereis = Erlang["whereis/1"];
+    const name = Type.atom("my_name_to_unregister");
+
+    function assertNotRegistered(arg) {
+      assertBoxedError(
+        () => unregister(arg),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns true and frees the name", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      assertBoxedTrue(unregister(name));
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+    });
+
+    it("frees the name of another process", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.register(name, process);
+
+      assertBoxedTrue(unregister(name));
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+    });
+
+    it("frees nil as a name", () => {
+      Scheduler.register(Type.nil(), Scheduler.current());
+
+      assertBoxedTrue(unregister(Type.nil()));
+      assert.deepStrictEqual(whereis(Type.nil()), Type.atom("undefined"));
+    });
+
+    it("lets the process get a new name", () => {
+      const newName = Type.atom("my_new_name");
+      const process = Scheduler.current();
+
+      Scheduler.register(name, process);
+      unregister(name);
+      Scheduler.register(newName, process);
+
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+      assert.strictEqual(whereis(newName), process.pid);
+    });
+
+    it("raises ArgumentError if nobody has the name", () => {
+      assertNotRegistered(Type.atom("my_unused_name"));
+    });
+
+    it("raises ArgumentError if the name is already unregistered", () => {
+      Scheduler.register(name, Scheduler.current());
+      unregister(name);
+
+      assertNotRegistered(name);
+    });
+
+    it("raises ArgumentError if the process with the name has ended", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.register(name, process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assertNotRegistered(name);
+    });
+
+    it("raises ArgumentError if the name is undefined", () => {
+      assertNotRegistered(Type.atom("undefined"));
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertNotRegistered(integer1);
+      assertNotRegistered(ERTS.INIT_PID);
+    });
+
+    it("error frame carries args and error_info without a cause", () => {
+      assert.deepStrictEqual(
+        catchError(() => unregister(integer1)).stacktrace,
+        [ertsErrorFrame("unregister", Type.list([integer1]))],
+      );
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const arg of [name, integer1]) {
+        assert.throw(
+          () => unregister(arg),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("whereis/1", () => {
+    const whereis = Erlang["whereis/1"];
+    const name = Type.atom("my_name_to_find");
+
+    function assertNotAnAtom(arg) {
+      assertBoxedError(
+        () => whereis(arg),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the PID of the process itself", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      assert.strictEqual(whereis(name), Erlang["self/0"]());
+    });
+
+    it("returns the PID of another process", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.register(name, process);
+
+      assert.strictEqual(whereis(name), process.pid);
+    });
+
+    it("finds a process named nil, true or false", () => {
+      for (const specialName of [
+        Type.nil(),
+        Type.boolean(true),
+        Type.boolean(false),
+      ]) {
+        Scheduler.register(specialName, Scheduler.current());
+        assert.strictEqual(whereis(specialName), ERTS.INIT_PID);
+
+        Erlang["unregister/1"](specialName);
+      }
+    });
+
+    it("returns undefined if nobody has the name", () => {
+      assert.deepStrictEqual(
+        whereis(Type.atom("my_unused_name")),
+        Type.atom("undefined"),
+      );
+    });
+
+    it("returns undefined for undefined", () => {
+      assert.deepStrictEqual(
+        whereis(Type.atom("undefined")),
+        Type.atom("undefined"),
+      );
+    });
+
+    it("returns undefined if the process with the name has finished", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.register(name, process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+    });
+
+    it("returns undefined if the process with the name has crashed", () => {
+      const consoleStub = sinon.stub(console, "error");
+
+      try {
+        const process = Scheduler.spawn(() => {
+          throw new Error("my error");
+        }, []);
+
+        Scheduler.register(name, process);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "failed");
+        assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+      } finally {
+        consoleStub.restore();
+      }
+    });
+
+    it("raises ArgumentError if the argument is not an atom", () => {
+      assertNotAnAtom(integer1);
+      assertNotAnAtom(ERTS.INIT_PID);
+    });
+
+    it("error frame carries args and error_info without a cause", () => {
+      assert.deepStrictEqual(catchError(() => whereis(integer1)).stacktrace, [
+        ertsErrorFrame("whereis", Type.list([integer1])),
+      ]);
+    });
+
+    // Client-only
+    it("returns undefined when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
+    });
+
+    // Client-only
+    it("raises ArgumentError for a non-atom also when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assertNotAnAtom(integer1);
     });
   });
 

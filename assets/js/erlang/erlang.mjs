@@ -6429,6 +6429,59 @@ const Erlang = {
   // End ref_to_list/1
   // Deps: []
 
+  // Start register/2
+  "register/2": (name, pidOrPort) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "register",
+        [name, pidOrPort],
+        undefined,
+        cause,
+      );
+
+    // The client has no live ports, so a port is always an error.
+    if (
+      !Type.isAtom(name) ||
+      Type.atomToString(name) === "undefined" ||
+      !Type.isPid(pidOrPort) ||
+      !scheduler.isLocalPid(pidOrPort)
+    ) {
+      raiseBadarg("none");
+    }
+
+    const process = scheduler.lookup(pidOrPort);
+
+    if (process === null) {
+      raiseBadarg("notalive");
+    }
+
+    if (process.registeredName !== null) {
+      raiseBadarg("registered_name");
+    }
+
+    if (scheduler.lookupName(name) !== null) {
+      raiseBadarg("none");
+    }
+
+    scheduler.register(name, process);
+
+    return Type.boolean(true);
+  },
+  // End register/2
+  // Deps: []
+
+  // A build without pausable execution has no scheduler, so no process has a name.
+  // Start registered/0
+  "registered/0": () => {
+    return Type.list(ERTS.scheduler?.registeredNames() ?? []);
+  },
+  // End registered/0
+  // Deps: []
+
   // Start rem/2
   "rem/2": (integer1, integer2) => {
     if (
@@ -6485,15 +6538,28 @@ const Erlang = {
       return message;
     }
 
-    // The client has no live ports, aliases or registered names, and the BEAM drops a message sent
-    // to a dead port or alias, or to a {name, node} tuple whose name isn't registered.
+    if (Type.isAtom(dest) && scheduler.sendToName(dest, message)) {
+      return message;
+    }
+
     if (
-      Type.isReference(dest) ||
-      Type.isPort(dest) ||
-      (Type.isTuple(dest) &&
-        Type.tupleSize(dest) === 2 &&
-        Type.tupleToArray(dest).every(Type.isAtom))
+      Type.isTuple(dest) &&
+      Type.tupleSize(dest) === 2 &&
+      Type.tupleToArray(dest).every(Type.isAtom)
     ) {
+      const [name, node] = Type.tupleToArray(dest);
+
+      // The BEAM drops a message to a name nobody has here. The client isn't connected to other
+      // nodes, so a message to a name on one of them is dropped too.
+      if (Type.atomToString(node) === ERTS.nodeTable.CLIENT_NODE) {
+        scheduler.sendToName(name, message);
+      }
+
+      return message;
+    }
+
+    // The client has no live ports or aliases, and the BEAM drops a message sent to a dead one.
+    if (Type.isReference(dest) || Type.isPort(dest)) {
       return message;
     }
 
@@ -7125,6 +7191,31 @@ const Erlang = {
   },
   // End universaltime_to_posixtime/1
   // Deps: [:erlang._parse_datetime/2]
+
+  // Start unregister/1
+  "unregister/1": (name) => {
+    const scheduler = Interpreter.scheduler();
+
+    if (!Type.isAtom(name) || !scheduler.unregister(name)) {
+      Interpreter.raiseBifError("badarg", "erlang", "unregister", [name]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End unregister/1
+  // Deps: []
+
+  // A build without pausable execution has no scheduler, so no process has a name.
+  // Start whereis/1
+  "whereis/1": (name) => {
+    if (!Type.isAtom(name)) {
+      Interpreter.raiseBifError("badarg", "erlang", "whereis", [name]);
+    }
+
+    return ERTS.scheduler?.lookupName(name)?.pid ?? Type.atom("undefined");
+  },
+  // End whereis/1
+  // Deps: []
 
   // Start xor/2
   "xor/2": (left, right) => {
