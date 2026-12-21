@@ -398,7 +398,7 @@ defmodule Hologram.Compiler.Encoder do
   def encode_ir(ir, context)
 
   def encode_ir(%IR.AnonymousFunctionCall{function: function, args: args, line: line}, context) do
-    function_js = encode_ir(function, context)
+    function_js = encode_called_function(function, args, context)
     args_js = encode_as_array(args, context)
 
     awaited_call =
@@ -417,38 +417,14 @@ defmodule Hologram.Compiler.Encoder do
           captured_function: nil,
           captured_module: nil,
           clauses: clauses
-        },
+        } = ir,
         context
       ) do
-    # The clauses JavaScript, the ports and plain code call are encoded as outside waiting code,
-    # so closures inside them get no waiting body. A closure whose own body waits already is
-    # waiting code, so in waiting code that one body is the waiting body too.
-    async? = has_async_call?(clauses, context)
     free_variables = IR.free_variables(clauses)
     frame_arity = arity + MapSet.size(free_variables)
-    fun_context = %{context | fun_arity: frame_arity}
-    clause_context = %{fun_context | async?: async?, copy?: async? and context.copy?}
-    clauses_js = encode_as_array(clauses, clause_context)
+    frame_arity_js = if frame_arity != arity, do: to_string(frame_arity)
 
-    name_js =
-      if context.function, do: encode_as_string(anonymous_function_name(context), true)
-
-    # A closure built in waiting code also carries a waiting body, the one waiting code that calls
-    # it runs (see Interpreter.asyncCallAnonymousFunction()).
-    async_clauses_js =
-      if context.copy? and not async? do
-        encode_as_array(clauses, %{fun_context | async?: true})
-      end
-
-    # Only the function's stacktrace frame shows the arity that counts the outer variables.
-    frame_arity_js =
-      if context.function && frame_arity != arity && Hologram.client_stacktraces?() do
-        to_string(frame_arity)
-      end
-
-    optional_args_js = encode_optional_args([name_js, async_clauses_js, frame_arity_js])
-
-    "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{optional_args_js})"
+    encode_anonymous_function(ir, frame_arity_js, %{context | fun_arity: frame_arity})
   end
 
   def encode_ir(
@@ -1162,6 +1138,60 @@ defmodule Hologram.Compiler.Encoder do
 
   defp collect_chain_operands(_function, ir, last_line, acc), do: [{ir, last_line} | acc]
 
+  # Whether the given IR is a capture of a function in a module held in a variable, like
+  # &mod.my_fun/1. The BEAM never shows such a capture, whatever args it's called with. Its params
+  # are named $1, $2 and so on, as in any & function, so one that calls a function of its own
+  # param's module, like & &1.my_fun(&1), is told apart by that.
+  defp dynamic_module_capture?(%IR.AnonymousFunctionType{
+         clauses: [
+           %IR.FunctionClause{
+             params: [%IR.Variable{name: :"$1"} | _rest] = params,
+             guards: [],
+             body: %IR.Block{
+               expressions: [
+                 %IR.RemoteFunctionCall{module: %IR.Variable{} = module, args: params}
+               ]
+             }
+           }
+         ]
+       }),
+       do: module not in params
+
+  defp dynamic_module_capture?(_ir), do: false
+
+  # The clauses are encoded with the context's fun_arity. frame_arity_js is the arity shown in the
+  # function's stacktrace frame, nil when it is the function's own arity.
+  defp encode_anonymous_function(
+         %IR.AnonymousFunctionType{arity: arity, clauses: clauses},
+         frame_arity_js,
+         context
+       ) do
+    # The clauses JavaScript, the ports and plain code call are encoded as outside waiting code,
+    # so closures inside them get no waiting body. A closure whose own body waits already is
+    # waiting code, so in waiting code that one body is the waiting body too.
+    async? = has_async_call?(clauses, context)
+    clause_context = %{context | async?: async?, copy?: async? and context.copy?}
+    clauses_js = encode_as_array(clauses, clause_context)
+
+    name_js =
+      if context.function, do: encode_as_string(anonymous_function_name(context), true)
+
+    # A closure built in waiting code also carries a waiting body, the one waiting code that calls
+    # it runs (see Interpreter.asyncCallAnonymousFunction()).
+    async_clauses_js =
+      if context.copy? and not async? do
+        encode_as_array(clauses, %{context | async?: true})
+      end
+
+    # Only stacktrace frames use the frame arity.
+    present_frame_arity_js =
+      if context.function && Hologram.client_stacktraces?(), do: frame_arity_js
+
+    optional_args_js = encode_optional_args([name_js, async_clauses_js, present_frame_arity_js])
+
+    "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{optional_args_js})"
+  end
+
   defp encode_as_array(data, context, encoder \\ &encode_ir/2) do
     data
     |> Enum.map_join(", ", &encoder.(&1, context))
@@ -1325,6 +1355,23 @@ defmodule Hologram.Compiler.Encoder do
       args_js
     end
   end
+
+  # The BEAM merges an anonymous function called right where it's written into the function around
+  # it when the args are simple, so its body raises as that function and has no stacktrace frame of
+  # its own, which a null frame arity tells the client.
+  defp encode_called_function(
+         %IR.AnonymousFunctionType{captured_function: nil} = ir,
+         args,
+         context
+       ) do
+    if dynamic_module_capture?(ir) or Enum.all?(args, &simple_arg?(&1, context)) do
+      encode_anonymous_function(ir, "null", context)
+    else
+      encode_ir(ir, context)
+    end
+  end
+
+  defp encode_called_function(ir, _args, context), do: encode_ir(ir, context)
 
   # The last operand of a chain, which is the chain's value as it is.
   defp encode_chain_value({:literal_run, subject, literals}, context) do
@@ -1749,6 +1796,25 @@ defmodule Hologram.Compiler.Encoder do
       IR.has_call_to?(clauses, context.module, context.async_mfas)
   end
 
+  # Whether the given IR is a literal, or a map or struct with only such values in it.
+  defp fixed_value?(%IR.ListType{data: data}), do: Enum.all?(data, &fixed_value?/1)
+
+  defp fixed_value?(%IR.MapType{data: data}) do
+    Enum.all?(data, fn {key, value} -> fixed_value?(key) and fixed_value?(value) end)
+  end
+
+  # %MyStruct{...}, which the transformer turns into this call.
+  defp fixed_value?(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{},
+         function: :__struct__,
+         args: [%IR.ListType{} = fields]
+       }),
+       do: fixed_value?(fields)
+
+  defp fixed_value?(%IR.TupleType{data: data}), do: Enum.all?(data, &fixed_value?/1)
+
+  defp fixed_value?(ir), do: literal?(ir)
+
   # Whether a call to :erlang.error/1 or :erlang.error/2 with the given reason can give an error
   # whose message names the function that raises. A reason that isn't written out in the code may be one.
   defp frame_dependent_reason?(%IR.AtomType{value: value}),
@@ -1984,6 +2050,29 @@ defmodule Hologram.Compiler.Encoder do
     for(<<char <- segment>>, do: char in ?a..?z or char in ?0..?9)
     |> Enum.all?()
   end
+
+  # Whether the BEAM merges an anonymous function called right where it's written with the given arg
+  # into the function around it. These are the shapes known to be merged, any other isn't taken as
+  # one. A capture from the module being compiled may be a local one, which isn't merged.
+  defp simple_arg?(%IR.Variable{}, _context), do: true
+
+  defp simple_arg?(%IR.ListType{data: data}, context) do
+    Enum.all?(data, &simple_arg?(&1, context))
+  end
+
+  defp simple_arg?(%IR.TupleType{data: data}, context) do
+    Enum.all?(data, &simple_arg?(&1, context))
+  end
+
+  defp simple_arg?(%IR.ConsOperator{head: head, tail: tail}, context) do
+    simple_arg?(head, context) and simple_arg?(tail, context)
+  end
+
+  defp simple_arg?(%IR.AnonymousFunctionType{captured_module: module}, context) do
+    module not in [nil, context.module]
+  end
+
+  defp simple_arg?(ir, _context), do: fixed_value?(ir)
 
   # Splits the node atom at the start of a PID, port or reference body in the external term
   # format into the node name and what follows it. term_to_binary/2 with minor_version: 2 writes

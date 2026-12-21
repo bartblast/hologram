@@ -71,6 +71,11 @@ defmodule Hologram.Compiler.EncoderTest do
     }
   end
 
+  # Params for the given args of a call, in code
+  defp called_function_params(""), do: ""
+  defp called_function_params("y, " <> _rest), do: "a, b"
+  defp called_function_params(_args), do: "a"
+
   # :erlang.orelse/2 calls nested to the left over the given operands, the way `or` and `in` nest
   defp orelse_chain_ir([first_ir | rest_irs]) do
     Enum.reduce(rest_irs, first_ir, fn operand_ir, acc ->
@@ -123,6 +128,100 @@ defmodule Hologram.Compiler.EncoderTest do
     test "records the line before awaiting an async call", %{ir: ir} do
       assert encode_ir(%{ir | line: 123}, %Context{async?: true}) ==
                "(Interpreter.setFrameLine(123), (await Interpreter.asyncCallAnonymousFunction(context.vars.my_fun, [Type.integer(1n), Type.integer(2n)])))"
+    end
+  end
+
+  describe "call of an anonymous function right where it's written" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # (fn x -> {x, y, z} end).(1)
+      ir = %IR.AnonymousFunctionCall{
+        function: outer_variables_fun_ir(),
+        args: [%IR.IntegerType{value: 1}]
+      }
+
+      [context: %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}, ir: ir]
+    end
+
+    test "carries null as the frame arity", %{context: context, ir: ir} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      expected =
+        normalize_newlines("""
+        Interpreter.callAnonymousFunctionSync(Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], context, "-my_fun/2-fun-0-", null, null), [Type.integer(1n)])\
+        """)
+
+      assert encode_ir(ir, context) == expected
+    end
+
+    test "in waiting code carries null after the waiting body", %{context: context, ir: ir} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      expected =
+        normalize_newlines("""
+        (await Interpreter.asyncCallAnonymousFunction(Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], context, "-my_fun/2-fun-0-", [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: async (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], null), [Type.integer(1n)]))\
+        """)
+
+      assert encode_ir(ir, %{context | async?: true, copy?: true}) == expected
+    end
+
+    test "carries the arity with the outer variables when an arg isn't simple", %{
+      context: context,
+      ir: ir
+    } do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      # (fn x -> {x, y, z} end).(my_fun())
+      call_ir = %{ir | args: [%IR.LocalFunctionCall{function: :my_fun, args: []}]}
+
+      assert encode_ir(call_ir, context) =~ ~s'}}], context, "-my_fun/2-fun-0-", null, 3), ['
+    end
+
+    test "carries null for a capture with the module in a variable, whatever the args" do
+      Application.put_env(:hologram, :client_stacktraces, true)
+      context = %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}
+
+      assert encode_code("(&mod.my_fun/1).(other_fun(y))", context) =~
+               ~s'}], context, "-my_fun/2-fun-0-", null, null), ['
+
+      # These only look similar.
+      codes = [
+        "(fn x -> mod.my_fun(x) end).(other_fun(y))",
+        "(& &1.my_fun(&1)).(other_fun(y))",
+        "(& &1.mod.my_fun(&1)).(other_fun(y))",
+        "(&other_fun(y).my_fun/1).(other_fun(y))"
+      ]
+
+      for code <- codes do
+        js = encode_code(code, context)
+
+        assert js =~ ~s'context, "-my_fun/2-fun-0-"'
+        refute js =~ "null, null), ["
+      end
+    end
+
+    test "carries no frame arity when client stacktraces are disabled", %{
+      context: context,
+      ir: ir
+    } do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      assert encode_ir(ir, context) =~
+               ~r/}}\], context, "-my_fun\/2-fun-0-"\), \[Type\.integer\(1n\)\]\)$/
+    end
+
+    test "carries no frame arity outside a definition", %{ir: ir} do
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      assert encode_ir(ir, %Context{module: Aaa.Bbb}) =~
+               ~r/}}\], context\), \[Type\.integer\(1n\)\]\)$/
     end
   end
 
@@ -5251,6 +5350,126 @@ defmodule Hologram.Compiler.EncoderTest do
     test "counts the outer variables in a capture's arity", %{context: context} do
       assert encode_code("&:erlang.error(&1, x)", context) =~
                ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
+    end
+
+    test "passes the enclosing function in a function called where it's written", %{
+      context: context
+    } do
+      codes = [
+        "(fn x -> :erlang.error(x) end).(1)",
+        "(fn x -> :erlang.error(x, y) end).(1)",
+        "(&:erlang.error(&1, y)).(1)"
+      ]
+
+      for code <- codes, waiting? <- [false, true] do
+        js = encode_code(code, %{context | async?: waiting?, copy?: waiting?})
+
+        assert js =~ ~s'["Elixir.Aaa.Bbb", "my_fun", 2])'
+        refute js =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-"'
+      end
+    end
+
+    test "passes the enclosing function in a function called where it's written with simple args",
+         %{context: context} do
+      args = [
+        "",
+        "y",
+        "y, 1",
+        "1.5",
+        ~s'"a"',
+        ":a",
+        "%{}",
+        ~s'%{{1, "b"} => [%{a: 2}]}',
+        ~s'%URI{path: "a"}',
+        "[y, 1]",
+        "[1 | y]",
+        "{y, [1, {y}]}",
+        "[%{a: 1}, y]",
+        "&String.upcase/1",
+        "{&String.upcase/1, y}"
+      ]
+
+      for arg <- args, waiting? <- [false, true] do
+        js =
+          encode_code(
+            "(fn #{called_function_params(arg)} -> :erlang.error(z) end).(#{arg})",
+            %{context | async?: waiting?, copy?: waiting?}
+          )
+
+        assert js =~ ~s'Erlang["error/1"](context.vars.z, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+        refute js =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-"'
+      end
+    end
+
+    test "passes the anonymous function when it's called where it's written with other args", %{
+      context: context
+    } do
+      args = [
+        "String.upcase(y)",
+        "other_fun(y)",
+        "y + 1",
+        "y.field",
+        ~S'"a#{y}"',
+        "<<y::binary, 1>>",
+        "%{a: y}",
+        "%{y => 1}",
+        "%{a: [1, {y}]}",
+        "%URI{path: y}",
+        "%{y | a: 1}",
+        "fn -> y end",
+        "&other_fun/1",
+        "{1, String.upcase(y)}",
+        "[1, {y, %{a: y}}]",
+        "[y | String.upcase(y)]",
+        "[String.upcase(y) | y]",
+        "y, String.upcase(y)",
+        "(case y do 1 -> 2 end)"
+      ]
+
+      for arg <- args, waiting? <- [false, true] do
+        params = called_function_params(arg)
+        arity = if params == "a, b", do: 3, else: 2
+
+        js =
+          encode_code(
+            "(fn #{params} -> :erlang.error(z) end).(#{arg})",
+            %{context | async?: waiting?, copy?: waiting?}
+          )
+
+        assert js =~
+                 ~s'Erlang["error/1"](context.vars.z, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", #{arity}])'
+
+        refute js =~ ~s'["Elixir.Aaa.Bbb", "my_fun", 2]'
+      end
+    end
+
+    test "passes the anonymous function around a function called where it's written", %{
+      context: context
+    } do
+      assert encode_code("fn a, b -> (fn x -> :erlang.error(x, {b, y}) end).(a) end", context) =~
+               ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 3])'
+    end
+
+    test "passes an anonymous function inside a function called where it's written", %{
+      context: context
+    } do
+      js =
+        encode_code(
+          "(fn x -> fn a -> :erlang.error(a, x) end; :erlang.error(x) end).(y)",
+          context
+        )
+
+      assert js =~
+               ~s'Erlang["error/2"](context.vars.a, context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
+
+      assert js =~ ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    end
+
+    test "passes the anonymous function when a variable that holds it is called", %{
+      context: context
+    } do
+      assert encode_code("f = fn x -> :erlang.error(x) end; f.(1)", context) =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
     end
 
     test "passes the enclosing function inside a comprehension", %{context: context} do

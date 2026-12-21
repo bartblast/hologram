@@ -610,6 +610,10 @@ export default class Interpreter {
     let popsFrameOnExit =
       globalThis.Hologram.config.stacktraces && fun.capturedModule === null;
 
+    // The BEAM merges a function called right where it's written into the
+    // function around it. Its frame is only there for when no clause matches.
+    const isMerged = popsFrameOnExit && fun.frameArity === null;
+
     let frame = null;
 
     if (popsFrameOnExit) {
@@ -621,7 +625,7 @@ export default class Interpreter {
         module: definingModule,
         moduleIsAtom: false,
         function: fun.name,
-        arityOrArgs: fun.frameArity,
+        arityOrArgs: fun.frameArity ?? fun.arity,
         file: ERTS.moduleMetadata[definingModule]?.file ?? null,
         line: null,
         errorInfo: null,
@@ -642,6 +646,13 @@ export default class Interpreter {
           Interpreter.updateVarsToMatchedValues(contextClone);
 
           if (Interpreter.#evaluateGuards(clause.guards, contextClone)) {
+            if (isMerged) {
+              CallStack.pop();
+              popsFrameOnExit = false;
+
+              return Interpreter.#runMergedBody(clause, contextClone);
+            }
+
             // The frame is pushed before clause dispatch, so which line it
             // points at is known only now, once a clause has matched.
             if (frame) {
@@ -5196,6 +5207,30 @@ export default class Interpreter {
     error.rederive(Interpreter.boxStacktrace(error));
 
     throw error;
+  }
+
+  // Runs the body of a function called right where it's written, in the frame of the function
+  // around it. The body moves that frame's line, so the line is put back when the body returns,
+  // for the errors the code around the call raises with its result.
+  static #runMergedBody(clause, context) {
+    const frame = CallStack.peek();
+    const line = frame?.line;
+    const result = clause.body(context);
+
+    if (!frame) {
+      return result;
+    }
+
+    if (result instanceof Promise) {
+      return result.then((value) => {
+        frame.line = line;
+        return value;
+      });
+    }
+
+    frame.line = line;
+
+    return result;
   }
 
   // Registers the given function as the one waiting code calls for it, keyed
