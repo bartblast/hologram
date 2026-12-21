@@ -273,8 +273,9 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
           process_flag(trap_exit, true),
           Pid = waiting(fun() -> exit(boom) end),
           link(Pid),
+          Ref = monitor(process, Pid),
           Pid ! go,
-          receive after 50 -> ok end,
+          receive {'DOWN', Ref, process, Pid, boom} -> ok end,
           Result = unlink(Pid),
           {Result, receive M -> M =:= {'EXIT', Pid, boom} after 0 -> none end}.
         """)
