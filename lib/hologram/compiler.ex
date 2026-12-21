@@ -407,8 +407,9 @@ defmodule Hologram.Compiler do
 
   @doc """
   Returns what every bundle depends on besides the modules it carries, apart from Hologram's own
-  modules (see `build_bundle_inputs/2`): the client stack traces setting (bundles built with it on
-  register module metadata and app versions), the pausable execution setting (the runtime bundle
+  modules (see `build_bundle_inputs/2`): the Elixir modules compiled from their BEAM files, sorted
+  (see `Hologram.bytecode_elixir_modules/0`), the client stack traces setting (bundles built with it
+  on register module metadata and app versions), the pausable execution setting (the runtime bundle
   ships the scheduler only with it on), the version of esbuild, the version of PCRE2 (the runtime
   bundle carries it), and the mtime and size of each of Hologram's JavaScript sources under the
   `:js_dir` opt (esbuild copies them into every bundle).
@@ -417,6 +418,7 @@ defmodule Hologram.Compiler do
   dependency, which changes with an upgrade or a fetch, never within a second of a compile.
   """
   @spec build_bundle_inputs(T.opts()) :: %{
+          bytecode_elixir_modules: [module],
           client_stacktraces?: boolean,
           pausable_execution?: boolean,
           esbuild_version: String.t(),
@@ -424,7 +426,14 @@ defmodule Hologram.Compiler do
           pcre2: String.t()
         }
   def build_bundle_inputs(opts) do
+    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
+    bytecode_elixir_modules =
+      Hologram.bytecode_elixir_modules()
+      |> Enum.uniq()
+      |> Enum.sort()
+
     %{
+      bytecode_elixir_modules: bytecode_elixir_modules,
       client_stacktraces?: Hologram.client_stacktraces?(),
       pausable_execution?: Hologram.pausable_execution?(),
       esbuild_version: Esbuild.version(),
@@ -442,6 +451,7 @@ defmodule Hologram.Compiler do
   bundles were built with (see `Hologram.Compiler.Cache.forget_bundles/0`).
   """
   @spec build_bundle_inputs(PLT.t(), T.opts()) :: %{
+          bytecode_elixir_modules: [module],
           client_stacktraces?: boolean,
           pausable_execution?: boolean,
           esbuild_version: String.t(),

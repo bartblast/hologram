@@ -545,6 +545,7 @@ defmodule Hologram.CompilerTest do
   # A copy of Hologram's JavaScript sources, so that a test can edit them.
   defp setup_bundle_inputs_test(test_subdir) do
     on_exit(fn ->
+      Application.delete_env(:hologram, :bytecode_elixir_modules)
       Application.delete_env(:hologram, :client_stacktraces)
       Application.delete_env(:hologram, :pausable_execution)
     end)
@@ -1426,6 +1427,15 @@ defmodule Hologram.CompilerTest do
       refute opts
              |> build_bundle_inputs()
              |> Map.has_key?(:hologram_modules)
+    end
+
+    test "names the Elixir modules compiled from their BEAM files, sorted, each once", %{
+      opts: opts
+    } do
+      assert build_bundle_inputs(opts).bytecode_elixir_modules == []
+
+      Application.put_env(:hologram, :bytecode_elixir_modules, [Map, Enum, Map])
+      assert build_bundle_inputs(opts).bytecode_elixir_modules == [Enum, Map]
     end
 
     test "names the client stack traces setting", %{opts: opts} do

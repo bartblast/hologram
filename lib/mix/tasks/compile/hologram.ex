@@ -423,8 +423,8 @@ defmodule Mix.Tasks.Compile.Hologram do
       Tracer.forget(compiled_records)
 
       # Everything a bundle depends on besides its modules. Kept bundles built with other inputs
-      # (another Hologram build, another esbuild, another PCRE2, client stack traces toggled) are
-      # forgotten before anything reads them, so every page and the runtime are built again (see
+      # (another Hologram build, another esbuild, another PCRE2, a setting changed) are forgotten
+      # before anything reads them, so every page and the runtime are built again (see
       # Hologram.Compiler.Cache.forget_bundles/0).
       bundle_inputs = Compiler.build_bundle_inputs(new_module_info_plt, opts)
       cache = keep_bundle_inputs(cache, bundle_inputs)
@@ -3020,54 +3020,61 @@ defmodule Mix.Tasks.Compile.Hologram do
   # info reuse guard takes. The kept module infos are the proof that the kept IR PLT and call graph
   # are exactly in line with them, whatever another VM wrote to the build dir since, and they are
   # trusted only between two finished compiles (the cache keeps the editable modules then). Without
-  # them (the first compile in a VM, or after a failed one) the cache is emptied and the build dir
-  # is the before picture: the graph comes from its dump and the module info dump written next to it
-  # says what changed. The compile state dump next to them is the after picture, what the bundles on
-  # disk were built from.
+  # them (the first compile in a VM, or after a failed one), or when the setting that picks the
+  # compiler per module is no longer the one the kept graph was built with, the cache is emptied and
+  # the build dir is the before picture: the graph comes from its dump and the module info dump
+  # written next to it says what changed. The compile state dump next to them is the after picture,
+  # what the bundles on disk were built from.
   defp load_before_state(build_dir, paths, sup) do
-    case Cache.get() do
-      %{editable_modules: nil} ->
-        :ok = Cache.reset_kept_state()
-        cache = Cache.get()
+    kept_cache = Cache.get()
 
-        # The two dumps are one before picture, and the graph dump is never written without the
-        # module info dump, so a module info dump without a graph dump is not a before picture:
-        # diffing against it would report no changes and leave the empty graph with nothing to
-        # patch. Neither is a graph dump of another dump version, which the graph does not load (see
-        # CallGraph.load/2). Without a graph dump every module counts as added, of which the pages
-        # and the broadcast callers are patched in, and the graph is grown from them (see
-        # Hologram.Compiler.build_reach!/3). Nor are the dumps while a compile that stopped writing
-        # them left the before picture marker (see compile/1): the graph can be from an edit the
-        # infos are from before.
-        {module_info_plt, dump_stamp} =
-          with false <- paths.before_picture_pending?,
-               true <- File.exists?(paths.call_graph_dump_path),
-               :ok <- CallGraph.load(cache.call_graph, paths.call_graph_dump_path) do
-            # The after picture of the compile that wrote the before picture: the bundles it left and
-            # what they were built from. Its page states are trusted only against the diff of these
-            # module infos, which is why it is loaded here and not with a module info dump alone. A
-            # dump of another version, or none, leaves every page to be built.
-            maybe_load_compile_state(paths.compile_state_dump_path)
+    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
+    setting_changed? =
+      kept_cache.call_graph.beam_elixir_modules !=
+        MapSet.new(Hologram.bytecode_elixir_modules())
 
-            {plt, dump_path, _dumped_at} =
-              Compiler.maybe_load_module_info_plt(build_dir, supervisor: sup)
+    if kept_cache.editable_modules == nil or setting_changed? do
+      :ok = Cache.reset_kept_state()
+      cache = Cache.get()
 
-            {plt, Compiler.module_info_dump_stamp(dump_path)}
-          else
-            _no_usable_dump -> {PLT.start(supervisor: sup), nil}
-          end
+      # The two dumps are one before picture, and the graph dump is never written without the
+      # module info dump, so a module info dump without a graph dump is not a before picture:
+      # diffing against it would report no changes and leave the empty graph with nothing to
+      # patch. Neither is a graph dump of another dump version or of another setting of the compiler
+      # per module, which the graph does not load (see CallGraph.load/2). Without a graph dump every
+      # module counts as added, of which the pages and the broadcast callers are patched in, and the
+      # graph is grown from them (see Hologram.Compiler.build_reach!/3). Nor are the dumps while a
+      # compile that stopped writing them left the before picture marker (see compile/1): the graph
+      # can be from an edit the infos are from before.
+      {module_info_plt, dump_stamp} =
+        with false <- paths.before_picture_pending?,
+             true <- File.exists?(paths.call_graph_dump_path),
+             :ok <- CallGraph.load(cache.call_graph, paths.call_graph_dump_path) do
+          # The after picture of the compile that wrote the before picture: the bundles it left and
+          # what they were built from. Its page states are trusted only against the diff of these
+          # module infos, which is why it is loaded here and not with a module info dump alone. A
+          # dump of another version, or none, leaves every page to be built.
+          maybe_load_compile_state(paths.compile_state_dump_path)
 
-        # Taken after the loads, so that the snapshot holds what was loaded.
-        {Cache.get(), module_info_plt, dump_stamp}
+          {plt, dump_path, _dumped_at} =
+            Compiler.maybe_load_module_info_plt(build_dir, supervisor: sup)
 
-      cache ->
-        # Cleared before anything is patched in place: a compile that dies mid-patch can leave the
-        # kept graph without edges that only its callers would rebuild, and the kept infos half
-        # scanned, so the next compile must start from the dumps rather than from a half-patched
-        # graph. The infos are marked as kept again last, after the dumps.
-        :ok = Cache.clear_module_infos()
+          {plt, Compiler.module_info_dump_stamp(dump_path)}
+        else
+          _no_usable_dump -> {PLT.start(supervisor: sup), nil}
+        end
 
-        {cache, cache.module_info_plt, cache.dumped_at && {cache.dumped_at, cache.dump_token}}
+      # Taken after the loads, so that the snapshot holds what was loaded.
+      {Cache.get(), module_info_plt, dump_stamp}
+    else
+      # Cleared before anything is patched in place: a compile that dies mid-patch can leave the
+      # kept graph without edges that only its callers would rebuild, and the kept infos half
+      # scanned, so the next compile must start from the dumps rather than from a half-patched
+      # graph. The infos are marked as kept again last, after the dumps.
+      :ok = Cache.clear_module_infos()
+
+      {kept_cache, kept_cache.module_info_plt,
+       kept_cache.dumped_at && {kept_cache.dumped_at, kept_cache.dump_token}}
     end
   end
 
