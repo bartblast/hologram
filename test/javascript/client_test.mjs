@@ -11,6 +11,7 @@ import {
 } from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
+import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
@@ -1177,7 +1178,7 @@ describe("Client", () => {
       beforeEach(() => {
         globalThis.Hologram.pageUserSeal = "seal-1";
         reattachStub = sinon.stub(Sse, "reattach").resolves(true);
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
       });
 
       it("reattaches the stream, takes the session's token and answers null, so that it's asked again", async () => {
@@ -1333,7 +1334,7 @@ describe("Client", () => {
       Hologram.dataLayer = {catchUpIdentity: sinon.spy()};
 
       reattachStub = sinon.stub(Sse, "reattach").resolves(true);
-      reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+      reloadStub = sinon.stub(BrowserLocation, "reload");
     });
 
     afterEach(() => {
@@ -2022,7 +2023,7 @@ describe("Client", () => {
       beforeEach(() => {
         globalThis.Hologram.pageUserSeal = "seal-1";
         reattachStub = sinon.stub(Sse, "reattach").resolves(true);
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
       });
 
       it("takes the session's token, reattaches the stream and sends the command again with it", async () => {

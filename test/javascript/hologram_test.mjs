@@ -25,6 +25,7 @@ import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import Batches from "../../assets/js/batches.mjs";
+import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
@@ -100,7 +101,7 @@ describe("Hologram", () => {
       IdentityTracker.init("1.tag-1");
       confirmStub = sinon.stub(IdentityBroadcast, "confirm");
       fetchIdentityTagStub = sinon.stub(Client, "fetchIdentityTag");
-      reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+      reloadStub = sinon.stub(BrowserLocation, "reload");
     });
 
     afterEach(() => {
@@ -2183,7 +2184,7 @@ describe("Hologram", () => {
 
     it("waits for the store before leaving for a next page the server answers with no page", async () => {
       const fetchPageStub = sinon.stub(Client, "fetchPage");
-      const navigating = sinon.stub(Hologram, "navigateBrowserTo");
+      const navigating = sinon.stub(BrowserLocation, "assign");
       let record;
 
       ComponentRegistry.putEntry(
@@ -2966,7 +2967,7 @@ describe("Hologram", () => {
 
     // The page is loaded afresh, so asking the server for it first would render it twice.
     it("hands the page to the browser without fetching it in a tab the server stopped serving", async () => {
-      const navigating = sinon.stub(Hologram, "navigateBrowserTo");
+      const navigating = sinon.stub(BrowserLocation, "assign");
 
       Hologram.dataLayer = {saved: async () => null, stopped: () => true};
 
@@ -3072,7 +3073,7 @@ describe("Hologram", () => {
     // Kept rather than dropped, the entry lets the click hand the target straight to the browser
     // instead of fetching it again.
     it("hands the target to the browser when the prefetch found no page", async () => {
-      const navigateBrowserToStub = sinon.stub(Hologram, "navigateBrowserTo");
+      const assignStub = sinon.stub(BrowserLocation, "assign");
 
       eventTargetNode = {__hologramId__: "dummy_hologram_id"};
       const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
@@ -3104,14 +3105,14 @@ describe("Hologram", () => {
 
       await waitForEventLoop();
 
-      sinon.assert.calledOnceWithExactly(navigateBrowserToStub, pagePath);
+      sinon.assert.calledOnceWithExactly(assignStub, pagePath);
       sinon.assert.notCalled(loadNewPageStub);
 
-      navigateBrowserToStub.restore();
+      assignStub.restore();
     });
 
     it("waits for the store before handing over a target the prefetch found no page for", async () => {
-      const navigating = sinon.stub(Hologram, "navigateBrowserTo");
+      const navigating = sinon.stub(BrowserLocation, "assign");
       let record;
 
       eventTargetNode = {__hologramId__: "dummy_hologram_id"};
@@ -3160,14 +3161,14 @@ describe("Hologram", () => {
     // A click that no pointer press came before: Enter on a focused link, a screen reader,
     // element.click().
     describe("nothing prefetched", () => {
-      let navigateBrowserToStub;
+      let assignStub;
 
       beforeEach(() => {
         Hologram.prefetchedPages = new Map();
-        navigateBrowserToStub = sinon.stub(Hologram, "navigateBrowserTo");
+        assignStub = sinon.stub(BrowserLocation, "assign");
       });
 
-      afterEach(() => Hologram.navigateBrowserTo.restore());
+      afterEach(() => BrowserLocation.assign.restore());
 
       it("fetches the page and confirms navigate", () => {
         const navigationCount = Hologram.navigationCount;
@@ -3232,7 +3233,7 @@ describe("Hologram", () => {
 
         await waitForEventLoop();
 
-        sinon.assert.calledOnceWithExactly(navigateBrowserToStub, pagePath);
+        sinon.assert.calledOnceWithExactly(assignStub, pagePath);
         sinon.assert.notCalled(loadNewPageStub);
       });
     });
@@ -5140,7 +5141,7 @@ describe("Hologram", () => {
       assignedUrls = [];
 
       assignStub = sinon
-        .stub(Hologram, "navigateBrowserTo")
+        .stub(BrowserLocation, "assign")
         .callsFake((url) => assignedUrls.push(url));
 
       fetchPageStub = sinon.stub(Client, "fetchPage");
@@ -5244,8 +5245,8 @@ describe("Hologram", () => {
         });
 
         pushStateStub = sinon.stub(history, "pushState");
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
-        replaceLocationStub = sinon.stub(Hologram, "replaceBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
+        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
         replaceStateStub = sinon.stub(history, "replaceState");
 
         Hologram.dataLayer = {
@@ -7011,7 +7012,7 @@ describe("Hologram", () => {
 
         pushStateStub = sinon.stub(history, "pushState");
         replaceStateStub = sinon.stub(history, "replaceState");
-        replaceLocationStub = sinon.stub(Hologram, "replaceBrowserLocation");
+        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
       });
 
       afterEach(() => {
@@ -7122,7 +7123,7 @@ describe("Hologram", () => {
       beforeEach(() => {
         frames = [];
         window.requestAnimationFrame = (callback) => frames.push(callback);
-        replaceLocationStub = sinon.stub(Hologram, "replaceBrowserLocation");
+        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
 
         Hologram.dataLayer = {
           saved: () =>
@@ -7161,7 +7162,7 @@ describe("Hologram", () => {
       // The address bar shows the entry's URL already, and a replace to it would only jump within
       // the document when the URL has a fragment.
       it("reloads the entry the browser went to when it was meant for one", async () => {
-        const reloading = sinon.stub(Hologram, "reloadBrowserLocation");
+        const reloading = sinon.stub(BrowserLocation, "reload");
         const writingEntry = sinon.stub(history, "replaceState");
         const entryPath = window.location.pathname + window.location.search;
 
@@ -7188,7 +7189,7 @@ describe("Hologram", () => {
       // The path of an entry asked for again carries its fragment, and a replace to it would only
       // jump within the document.
       it("reloads the entry the browser went to when its URL has a fragment", async () => {
-        const reloading = sinon.stub(Hologram, "reloadBrowserLocation");
+        const reloading = sinon.stub(BrowserLocation, "reload");
         const writingEntry = sinon.stub(history, "replaceState");
         const entryPath = window.location.pathname + window.location.search;
 
@@ -7223,7 +7224,7 @@ describe("Hologram", () => {
       // for the entry's URL again could redirect elsewhere, so the browser goes where the server
       // sent it, in place of the entry.
       it("puts the page a redirect led to in place of the entry the browser went to", async () => {
-        const reloading = sinon.stub(Hologram, "reloadBrowserLocation");
+        const reloading = sinon.stub(BrowserLocation, "reload");
 
         try {
           const loading = Hologram.loadNewPage(
@@ -7345,7 +7346,7 @@ describe("Hologram", () => {
         frames = [];
         window.requestAnimationFrame = (callback) => frames.push(callback);
         pushStateStub = sinon.stub(history, "pushState");
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
         settlingStub = sinon.stub(Client, "settleIdentity").resolves();
         IdentityTracker.init("1.tag-1");
       });
@@ -8101,7 +8102,7 @@ describe("Hologram", () => {
         replaceStateStub = sinon.stub(history, "replaceState");
 
         // The popstate below finds nothing saved for the entry it goes to.
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
       });
 
       afterEach(() => {
@@ -9228,13 +9229,13 @@ describe("Hologram", () => {
   });
 
   describe("handlePrefetchPageNotPage()", () => {
-    let navigateBrowserToStub;
+    let assignStub;
 
     beforeEach(() => {
-      navigateBrowserToStub = sinon.stub(Hologram, "navigateBrowserTo");
+      assignStub = sinon.stub(BrowserLocation, "assign");
     });
 
-    afterEach(() => navigateBrowserToStub.restore());
+    afterEach(() => assignStub.restore());
 
     it("leaves the app when navigate has already been confirmed", async () => {
       Hologram.prefetchedPages = new Map([
@@ -9257,10 +9258,7 @@ describe("Hologram", () => {
 
       await waitForEventLoop();
 
-      sinon.assert.calledOnceWithExactly(
-        navigateBrowserToStub,
-        "/my-page-path",
-      );
+      sinon.assert.calledOnceWithExactly(assignStub, "/my-page-path");
     });
 
     it("waits for the store before leaving the app", async () => {
@@ -9293,15 +9291,12 @@ describe("Hologram", () => {
 
         await waitForEventLoop();
 
-        sinon.assert.notCalled(navigateBrowserToStub);
+        sinon.assert.notCalled(assignStub);
 
         record();
         await waitForEventLoop();
 
-        sinon.assert.calledOnceWithExactly(
-          navigateBrowserToStub,
-          "/my-page-path",
-        );
+        sinon.assert.calledOnceWithExactly(assignStub, "/my-page-path");
       } finally {
         Hologram.dataLayer = null;
       }
@@ -9326,7 +9321,7 @@ describe("Hologram", () => {
       Hologram.handlePrefetchPageNotPage("dummy_map_key");
 
       assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(navigateBrowserToStub);
+      sinon.assert.notCalled(assignStub);
     });
 
     // Before the click, the answer is only remembered: leaving the app on hover would take the
@@ -9351,7 +9346,7 @@ describe("Hologram", () => {
 
       assert.equal(Hologram.prefetchedPages.size, 1);
       assert.isFalse(Hologram.prefetchedPages.get(mapKey).isPage);
-      sinon.assert.notCalled(navigateBrowserToStub);
+      sinon.assert.notCalled(assignStub);
     });
 
     it("no prefetchedPages map entry", () => {
@@ -9360,7 +9355,7 @@ describe("Hologram", () => {
       Hologram.handlePrefetchPageNotPage("dummy_map_key");
 
       assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(navigateBrowserToStub);
+      sinon.assert.notCalled(assignStub);
     });
   });
 

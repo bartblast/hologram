@@ -2,6 +2,7 @@
 
 import App from "./app.mjs";
 import Bitstring from "./bitstring.mjs";
+import BrowserLocation from "./browser_location.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
 import Connection from "./connection.mjs";
@@ -707,7 +708,7 @@ export default class Client {
         return {sentToken, token: null};
       }
 
-      Hologram.reloadBrowserLocation();
+      BrowserLocation.reload();
 
       return $.#RELOADING;
     }
