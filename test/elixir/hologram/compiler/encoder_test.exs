@@ -76,6 +76,15 @@ defmodule Hologram.Compiler.EncoderTest do
   defp called_function_params("y, " <> _rest), do: "a, b"
   defp called_function_params(_args), do: "a"
 
+  # Encodes the given code, where raiser(x) stands for a call that raises an error whose message
+  # names the function it's in.
+  defp encode_raiser_code(code, context) do
+    code
+    |> String.replace("raiser()", ":erlang.error(:function_clause)")
+    |> String.replace("raiser(", ":erlang.error(:function_clause, ")
+    |> encode_code(context)
+  end
+
   # :erlang.orelse/2 calls nested to the left over the given operands, the way `or` and `in` nest
   defp orelse_chain_ir([first_ir | rest_irs]) do
     Enum.reduce(rest_irs, first_ir, fn operand_ir, acc ->
@@ -94,6 +103,18 @@ defmodule Hologram.Compiler.EncoderTest do
       function: :"=:=",
       args: [left_ir, right_ir]
     }
+  end
+
+  # The arity of the generated function that the raiser call in the given code is in.
+  defp raiser_arity(code, context) do
+    js = encode_raiser_code(code, context)
+
+    assert [[_match, arity]] =
+             ~r/\["Elixir\.Aaa\.Bbb", "-my_fun\/2-fun-0-", (\d+)\]/
+             |> Regex.scan(js)
+             |> Enum.uniq()
+
+    String.to_integer(arity)
   end
 
   describe "anonymous function call" do
@@ -5472,9 +5493,222 @@ defmodule Hologram.Compiler.EncoderTest do
                ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
     end
 
-    test "passes the enclosing function inside a comprehension", %{context: context} do
-      assert encode_code("for x <- y, do: :erlang.error(x)", context) =~
-               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "my_fun", 2])'
+    test "passes the function of a comprehension with a single plain generator", %{
+      context: context
+    } do
+      for pattern <- ["x", "_x", "_"], into <- ["[]", "%{}"] do
+        assert raiser_arity("for #{pattern} <- y, into: #{into}, do: raiser()", context) == 1
+      end
+    end
+
+    test "counts the outer variables in the arity of a comprehension's function", %{
+      context: context
+    } do
+      assert raiser_arity("for x <- y, into: [], do: raiser({x, a})", context) == 2
+      assert raiser_arity("for x <- y, into: [], do: raiser({x, a, b, b})", context) == 3
+      assert raiser_arity("for x <- y, a, into: [], do: raiser(x)", context) == 3
+      assert raiser_arity("for x when x > a <- y, into: [], do: raiser(x)", context) == 3
+      assert raiser_arity("for {^a, x} <- y, into: [], do: raiser(x)", context) == 3
+      assert raiser_arity("for x <- y, reduce: a do b -> raiser({b, c}) end", context) == 3
+    end
+
+    test "counts the accumulator in the arity of a comprehension's function", %{
+      context: context
+    } do
+      codes = [
+        # Filter
+        "for x <- y, x, into: [], do: raiser()",
+        "for x <- y, x, into: %{}, do: raiser()",
+        "for x <- y, raiser(x), into: [], do: x",
+        # Guard
+        "for x when x > 1 <- y, into: [], do: raiser()",
+        # Pattern that is not a plain variable
+        "for {x, _} <- y, into: [], do: raiser(x)",
+        "for 1 <- y, into: [], do: raiser()",
+        "for x = z <- y, into: [], do: raiser({x, z})",
+        # Uniq
+        "for x <- y, uniq: true, into: [], do: raiser(x)",
+        # Reduce
+        "for x <- y, reduce: 0 do acc -> raiser({x, acc}) end",
+        "for x <- y, reduce: 0 do acc when acc > x -> raiser(); _ -> 1 end",
+        # Unused result
+        "for x <- y, do: raiser(x)",
+        # Empty binary
+        ~s'for x <- y, into: "", do: raiser(x)',
+        "for x <- y, into: <<>>, do: raiser(x)"
+      ]
+
+      for code <- codes do
+        assert {code, raiser_arity(code, context)} == {code, 2}
+      end
+    end
+
+    test "counts the collector function in the arity of a comprehension's function", %{
+      context: context
+    } do
+      collectables = [
+        "a",
+        "[1]",
+        "%{a: 1}",
+        ~s'"a"',
+        "my_fun()",
+        "MapSet.new([1])",
+        "MapSet.new(a)"
+      ]
+
+      for collectable <- collectables do
+        code = "for x <- y, into: #{collectable}, do: raiser(x)"
+        assert {code, raiser_arity(code, context)} == {code, 3}
+      end
+    end
+
+    test "counts the collector function of an empty MapSet only before Elixir 1.20", %{
+      context: context
+    } do
+      arity = if Version.match?(System.version(), ">= 1.20.0"), do: 2, else: 3
+
+      collectables = [
+        "MapSet.new()",
+        "MapSet.new([])",
+        # %MapSet{} once it's expanded
+        "%MapSet{map: %{}}",
+        # A module attribute with an empty MapSet once it's expanded
+        "%{__struct__: MapSet, map: %{}}"
+      ]
+
+      for collectable <- collectables do
+        code = "for x <- y, into: #{collectable}, do: raiser(x)"
+        assert {code, raiser_arity(code, context)} == {code, arity}
+      end
+    end
+
+    test "passes the enclosing function in what a comprehension evaluates first", %{
+      context: context
+    } do
+      codes = [
+        "for x <- raiser(y), z <- x, into: [], do: raiser(z)",
+        "for <<x <- raiser(y)>>, into: [], do: raiser(x)",
+        "for x <- y, into: raiser(z), do: raiser(x)",
+        "for x <- y, reduce: raiser(z) do acc -> raiser({x, acc}) end"
+      ]
+
+      for code <- codes do
+        js = encode_raiser_code(code, context)
+
+        # One call is in the enclosing function and the other one in the body.
+        assert length(String.split(js, ~s'["Elixir.Aaa.Bbb", "my_fun", 2])')) == 2
+        assert length(String.split(js, ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", ')) == 2
+      end
+    end
+
+    test "passes the function of the generator that a comprehension's part belongs to", %{
+      context: context
+    } do
+      # The function of the first generator also uses what the code of the second one does.
+      source = "for x <- y, z <- raiser({x, a}), into: [], do: {z, b}"
+      assert raiser_arity(source, context) == 4
+
+      first_filter = "for x <- y, raiser(x), z <- x, into: [], do: {z, a}"
+      assert raiser_arity(first_filter, context) == 3
+
+      second_filter = "for x <- y, z <- a, raiser(z), into: [], do: x"
+      assert raiser_arity(second_filter, context) == 3
+
+      body = "for x <- y, z <- a, into: [], do: raiser({x, z, b})"
+      assert raiser_arity(body, context) == 4
+
+      reducer = "for x <- y, z <- a, reduce: 0 do acc -> raiser({x, z, acc}) end"
+      assert raiser_arity(reducer, context) == 3
+
+      collector = "for x <- y, z <- raiser(x), into: a, do: z"
+      assert raiser_arity(collector, context) == 3
+    end
+
+    test "passes the function of a comprehension with bitstring generators", %{context: context} do
+      cases = [
+        {"for <<x <- y>>, into: [], do: raiser(x)", 1},
+        {"for <<x <- y>>, do: raiser(x)", 1},
+        {"for <<x <- y>>, x, into: [], do: raiser(a)", 2},
+        {"for <<x::size(a) <- y>>, into: [], do: raiser(x)", 2},
+        {"for <<x <- y>>, <<z <- x>>, into: [], do: raiser(z)", 1},
+        {"for <<x <- y>>, uniq: true, into: [], do: raiser(x)", 2},
+        {"for <<x <- y>>, reduce: 0 do acc -> raiser({x, acc}) end", 2},
+        {~s'for <<x <- y>>, into: "", do: raiser(x)', 2},
+        {"for <<x <- y>>, into: %{}, do: raiser(x)", 2},
+        {"for <<x <- y>>, into: a, do: raiser(x)", 3},
+        {"for <<x <- y>>, z <- a, into: [], do: raiser(z)", 2}
+      ]
+
+      for {code, arity} <- cases do
+        assert {code, raiser_arity(code, context)} == {code, arity}
+      end
+    end
+
+    test "passes an anonymous function in a comprehension's body", %{context: context} do
+      js =
+        encode_raiser_code(
+          "for x <- y, into: [], do: (raiser(x); fn a, b -> raiser({a, b, x}) end)",
+          context
+        )
+
+      assert js =~
+               ~s'Erlang["error/2"](Type.atom("function_clause"), context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+
+      assert js =~
+               ~s'Type.tuple([context.vars.a, context.vars.b, context.vars.x]), ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 3])'
+    end
+
+    test "passes the function of a comprehension in an anonymous function", %{context: context} do
+      code = "fn a, b, c -> for x <- a, into: [], do: raiser({x, b}); c end"
+      assert raiser_arity(code, context) == 2
+
+      code_after = "fn a, b, c -> for x <- a, into: [], do: x; raiser({b, c}) end"
+      assert raiser_arity(code_after, context) == 3
+    end
+
+    test "passes the function of a comprehension in waiting code", %{context: context} do
+      waiting_context = %{context | async?: true, copy?: true}
+
+      assert raiser_arity("for x <- y, into: [], do: raiser({x, a})", waiting_context) == 2
+    end
+
+    test "tells a comprehension's variable from the outer one with the same name", %{
+      context: context
+    } do
+      # for x <- x, into: [], do: :erlang.error(x)
+      ir = %IR.Comprehension{
+        qualifiers: [
+          %IR.Clause{
+            match: %IR.Variable{name: :x, version: 1},
+            guards: [],
+            body: %IR.Variable{name: :x, version: 0}
+          }
+        ],
+        collectable: %IR.ListType{data: []},
+        unique: %IR.AtomType{value: false},
+        mapper: %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :error,
+          args: [%IR.Variable{name: :x, version: 1}]
+        }
+      }
+
+      assert encode_ir(ir, context) =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+
+      # for x <- y, x <- x, into: [], do: :erlang.error(x)
+      nested_ir = %{
+        ir
+        | qualifiers: [
+            %IR.Clause{
+              match: %IR.Variable{name: :x, version: 0},
+              guards: [],
+              body: %IR.Variable{name: :y, version: 2}
+            }
+            | ir.qualifiers
+          ]
+      }
+
+      assert encode_ir(nested_ir, context) =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
     end
 
     test "doesn't pass it in a capture", %{context: context} do

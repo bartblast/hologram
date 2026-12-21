@@ -535,12 +535,11 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   def encode_ir(%IR.Comprehension{reducer: nil} = comprehension, context) do
-    qualifiers =
-      encode_as_array(comprehension.qualifiers, context, &encode_comprehension_qualifier/2)
+    {qualifiers, body_context} = encode_comprehension_qualifiers(comprehension, context)
 
     collectable = encode_ir(comprehension.collectable, context)
     unique = comprehension.unique.value
-    mapper = encode_closure(comprehension.mapper, context)
+    mapper = encode_closure(comprehension.mapper, body_context)
 
     call =
       if context.async? do
@@ -553,11 +552,10 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   def encode_ir(%IR.Comprehension{} = comprehension, context) do
-    qualifiers =
-      encode_as_array(comprehension.qualifiers, context, &encode_comprehension_qualifier/2)
+    {qualifiers, body_context} = encode_comprehension_qualifiers(comprehension, context)
 
     initial_value = encode_ir(comprehension.reducer.initial_value, context)
-    clauses = encode_as_array(comprehension.reducer.clauses, context)
+    clauses = encode_as_array(comprehension.reducer.clauses, body_context)
 
     call =
       if context.async? do
@@ -1138,6 +1136,15 @@ defmodule Hologram.Compiler.Encoder do
 
   defp collect_chain_operands(_function, ir, last_line, acc), do: [{ir, last_line} | acc]
 
+  # The arity of the function the BEAM makes of each generator, without the outer variables the
+  # function uses: the item, the accumulator unless Elixir compiles the comprehension to a plain
+  # map, and the collector function when there is one.
+  defp comprehension_own_arity(%IR.Comprehension{} = comprehension) do
+    arity = if mapping_comprehension?(comprehension), do: 1, else: 2
+
+    if inline_collectable?(comprehension.collectable), do: arity, else: arity + 1
+  end
+
   # Whether the given IR is a capture of a function in a module held in a variable, like
   # &mod.my_fun/1. The BEAM never shows such a capture, whatever args it's called with. Its params
   # are named $1, $2 and so on, as in any & function, so one that calls a function of its own
@@ -1158,6 +1165,38 @@ defmodule Hologram.Compiler.Encoder do
        do: module not in params
 
   defp dynamic_module_capture?(_ir), do: false
+
+  # Whether the given IR is one of the shapes of an empty MapSet that Elixir recognizes when it
+  # compiles a comprehension: MapSet.new(), MapSet.new([]), %MapSet{} and a module attribute with
+  # an empty MapSet, which is written out as a map.
+  defp empty_map_set?(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: MapSet},
+         function: :new,
+         args: args
+       }) do
+    args in [[], [%IR.ListType{data: []}]]
+  end
+
+  defp empty_map_set?(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: MapSet},
+         function: :__struct__,
+         args: [
+           %IR.ListType{
+             data: [%IR.TupleType{data: [%IR.AtomType{value: :map}, %IR.MapType{data: []}]}]
+           }
+         ]
+       }),
+       do: true
+
+  defp empty_map_set?(%IR.MapType{
+         data: [
+           {%IR.AtomType{value: :__struct__}, %IR.AtomType{value: MapSet}},
+           {%IR.AtomType{value: :map}, %IR.MapType{data: []}}
+         ]
+       }),
+       do: true
+
+  defp empty_map_set?(_ir), do: false
 
   # The clauses are encoded with the context's fun_arity. frame_arity_js is the arity shown in the
   # function's stacktrace frame, nil when it is the function's own arity.
@@ -1461,14 +1500,14 @@ defmodule Hologram.Compiler.Encoder do
     end
   end
 
-  defp encode_clause_properties(%IR.Clause{} = clause, context) do
+  defp encode_clause_properties(%IR.Clause{} = clause, context, body_context \\ nil) do
     match = encode_ir(clause.match, %{context | pattern?: true})
 
     # Guards are never async — Elixir guards are restricted to a safe subset of functions.
     guards =
       encode_as_array(clause.guards, %{context | async?: false, guard?: true}, &encode_closure/2)
 
-    body = encode_closure(clause.body, context)
+    body = encode_closure(clause.body, body_context || context)
 
     [match: match, guards: guards, body: body]
   end
@@ -1493,25 +1532,68 @@ defmodule Hologram.Compiler.Encoder do
     "(context) => #{encode_ir(ir, context)}"
   end
 
-  defp encode_comprehension_qualifier(%IR.Clause{} = clause, context) do
+  # A generator's source is encoded with the source context, everything else with the context.
+  defp encode_comprehension_qualifier(%IR.Clause{} = clause, context, source_context) do
     type_js = encode_as_string("generator", true)
-    encode_as_object([type: type_js] ++ encode_clause_properties(clause, context))
+    encode_as_object([type: type_js] ++ encode_clause_properties(clause, context, source_context))
   end
 
   defp encode_comprehension_qualifier(
          %IR.ComprehensionBitstringGenerator{} = generator,
-         context
+         context,
+         source_context
        ) do
     type_js = encode_as_string("bitstring_generator", true)
     match_js = encode_ir(generator.match, %{context | pattern?: true})
-    body_js = encode_closure(generator.body, context)
+    body_js = encode_closure(generator.body, source_context)
 
     encode_as_object(type: type_js, match: match_js, body: body_js)
   end
 
-  defp encode_comprehension_qualifier(%IR.ComprehensionFilter{expression: expr}, context) do
+  defp encode_comprehension_qualifier(
+         %IR.ComprehensionFilter{expression: expr},
+         context,
+         _source_context
+       ) do
     type_js = encode_as_string("filter", true)
     encode_as_object(type: type_js, filter: encode_closure(expr, context))
+  end
+
+  # The BEAM makes a function of each generator. It runs the generator's guards, the filters after
+  # it and the source of the next generator, whose function is nested in it. The last one runs the
+  # body. The first generator's source runs in the function around the comprehension.
+  #
+  # Returns the encoded qualifiers and the context to encode the body with.
+  defp encode_comprehension_qualifiers(comprehension, context) do
+    own_arity = comprehension_own_arity(comprehension)
+    reducer_clauses = comprehension.reducer && comprehension.reducer.clauses
+    body = [comprehension.mapper, reducer_clauses]
+
+    {qualifiers_js, body_context} =
+      encode_comprehension_qualifiers(comprehension.qualifiers, own_arity, body, context)
+
+    {"[#{Enum.join(qualifiers_js, ", ")}]", body_context}
+  end
+
+  defp encode_comprehension_qualifiers([], _own_arity, _body, context), do: {[], context}
+
+  defp encode_comprehension_qualifiers([qualifier | rest], own_arity, body, context) do
+    qualifier_context =
+      case qualifier do
+        %IR.ComprehensionFilter{} ->
+          context
+
+        generator ->
+          free_variables = IR.free_variables([%{generator | body: nil}, rest, body])
+          %{context | fun_arity: own_arity + MapSet.size(free_variables)}
+      end
+
+    qualifier_js = encode_comprehension_qualifier(qualifier, qualifier_context, context)
+
+    {rest_js, body_context} =
+      encode_comprehension_qualifiers(rest, own_arity, body, qualifier_context)
+
+    {[qualifier_js | rest_js], body_context}
   end
 
   defp encode_dynamic_named_function_call(module, function, args, context) do
@@ -1882,6 +1964,21 @@ defmodule Hologram.Compiler.Encoder do
 
   defp has_match_operator?(_ast), do: false
 
+  # Whether Elixir compiles a comprehension that collects into the given IR without the collector
+  # function of the collectable.
+  defp inline_collectable?(%IR.ListType{data: []}), do: true
+
+  defp inline_collectable?(%IR.MapType{data: []}), do: true
+
+  defp inline_collectable?(%IR.StringType{value: ""}), do: true
+
+  defp inline_collectable?(%IR.BitstringType{segments: []}), do: true
+
+  # The app's modules are compiled with the Elixir version that runs this code.
+  defp inline_collectable?(ir) do
+    empty_map_set?(ir) and Version.match?(System.version(), ">= 1.20.0")
+  end
+
   # Whether the given IR is a term written out in the code, with nothing in it to evaluate.
   defp literal?(%IR.AtomType{}), do: true
 
@@ -1922,6 +2019,33 @@ defmodule Hologram.Compiler.Encoder do
       []
     end
   end
+
+  # Whether Elixir compiles the given comprehension to a plain map over its items, whose function
+  # takes no accumulator. The BEAM's own comprehensions, which Elixir uses for bitstring generators,
+  # count as one.
+  defp mapping_comprehension?(%IR.Comprehension{
+         reducer: nil,
+         unique: %IR.AtomType{value: false},
+         qualifiers: [
+           %IR.Clause{match: %match_struct{}, guards: []}
+         ],
+         collectable: collectable,
+         unused?: false
+       })
+       when match_struct in [IR.MatchPlaceholder, IR.Variable] do
+    collectable in [%IR.ListType{data: []}, %IR.MapType{data: []}]
+  end
+
+  defp mapping_comprehension?(%IR.Comprehension{
+         reducer: nil,
+         unique: %IR.AtomType{value: false},
+         qualifiers: qualifiers,
+         collectable: %IR.ListType{data: []}
+       }) do
+    not Enum.any?(qualifiers, &is_struct(&1, IR.Clause))
+  end
+
+  defp mapping_comprehension?(_comprehension), do: false
 
   # A stacktrace frame reports the line the function currently running has
   # reached, so each call records its own line before it is made - the way the

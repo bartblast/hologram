@@ -162,8 +162,9 @@ defmodule Hologram.Compiler.IR do
   defmodule Comprehension do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
-    defstruct [:qualifiers, :collectable, :unique, :mapper, :reducer, :line]
+    # unused? says nothing uses the result, which Elixir compiles to another function than a used
+    # one. See IR.AnonymousFunctionCall about line.
+    defstruct [:qualifiers, :collectable, :unique, :mapper, :reducer, :line, unused?: false]
 
     @type t :: %__MODULE__{
             qualifiers:
@@ -181,7 +182,8 @@ defmodule Hologram.Compiler.IR do
                 clauses: list(IR.Clause.t())
               }
               | nil,
-            line: integer | nil
+            line: integer | nil,
+            unused?: boolean
           }
   end
 
