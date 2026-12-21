@@ -535,6 +535,11 @@ defmodule Hologram.CompilerTest do
     }
   end
 
+  defp put_bytecode_elixir_modules(modules) do
+    on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
+    Application.put_env(:hologram, :bytecode_elixir_modules, modules)
+  end
+
   # The runtime's MFAs without the ones of modules that declare JS imports: the test build's runtime
   # carries a component that does (see Mix.Tasks.Compile.HologramTest), which a test that sets out
   # the imports itself leaves out.
@@ -1371,6 +1376,37 @@ defmodule Hologram.CompilerTest do
 
       refute vertex in reached_vertices
       assert vertex in page_reached_vertices
+    end
+
+    # erlc inlines inlined/1 into its caller, so only the IR has the call.
+    test "builds a reached module compiled from bytecode from its BEAM file", %{ir_plt: ir_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18
+      module = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3
+
+      caller = {module, :calling_inlined_with_param, 1}
+      callee = {module, :inlined, 1}
+
+      call_graph_from_ir = build_bundle_call_graph!(ir_plt, [page])
+
+      assert CallGraph.has_edge?(call_graph_from_ir, caller, callee)
+      refute PLT.member?(call_graph_from_ir.erlang_info_plt, module)
+
+      put_bytecode_elixir_modules([module])
+      call_graph_from_beam = build_bundle_call_graph!(ir_plt, [page])
+
+      assert caller in reached_vertices(call_graph_from_beam)
+      refute CallGraph.has_edge?(call_graph_from_beam, caller, callee)
+      assert PLT.member?(call_graph_from_beam.erlang_info_plt, module)
+    end
+
+    test "walks from a broadcast caller compiled from bytecode", %{ir_plt: ir_plt} do
+      broadcast_caller = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module6
+      put_bytecode_elixir_modules([broadcast_caller])
+
+      call_graph = build_bundle_call_graph!(ir_plt)
+
+      assert {broadcast_caller, :notify, 0} in reached_vertices(call_graph)
+      assert PLT.member?(call_graph.erlang_info_plt, broadcast_caller)
     end
   end
 

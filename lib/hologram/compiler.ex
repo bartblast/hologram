@@ -381,23 +381,36 @@ defmodule Hologram.Compiler do
   @doc """
   Builds the call graph the mix tasks that list bundle contents read: the graph of all modules in the
   given IR PLT (see `build_call_graph/1`), grown by the Erlang modules the runtime, the broadcast
-  callers and the given pages reach, as the compile task grows its graph.
+  callers and the given pages reach, as the compile task grows its graph. The Elixir modules compiled
+  from bytecode (see `Hologram.bytecode_elixir_modules/0`) are built from their BEAM files, and only
+  the reached ones, like the Erlang modules.
   """
   @spec build_bundle_call_graph!(PLT.t(), [module]) :: CallGraph.t()
   def build_bundle_call_graph!(ir_plt, page_modules \\ []) do
-    call_graph = %{
-      build_call_graph(ir_plt)
-      | erlang_info_plt: PLT.start(),
-        erlang_js_dir: Path.join([hologram_dir(), "assets", "js", "erlang"])
-    }
+    module_info_plt = build_module_info_plt!(PLT.start(), nil)
 
-    broadcast_callers =
-      call_graph
-      |> CallGraph.module_info_plt()
-      |> PLT.keys(%{broadcast_caller?: true})
+    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
+    beam_elixir_modules = MapSet.new(Hologram.bytecode_elixir_modules())
+
+    call_graph =
+      [
+        beam_elixir_modules: beam_elixir_modules,
+        erlang_info_plt: PLT.start(),
+        erlang_js_dir: Path.join([hologram_dir(), "assets", "js", "erlang"]),
+        module_info_plt: module_info_plt
+      ]
+      |> CallGraph.start()
+      |> build_ir_modules(ir_plt)
+
+    broadcast_callers = PLT.keys(module_info_plt, %{broadcast_caller?: true})
+    entry_modules = Enum.uniq(page_modules ++ broadcast_callers)
+
+    # Built before the walk, which reads the edges of a broadcast caller to know where to start.
+    entry_beam_modules = Enum.filter(entry_modules, &MapSet.member?(beam_elixir_modules, &1))
+    build_graph_modules!(call_graph, ir_plt, entry_beam_modules)
 
     build_reach!(call_graph, ir_plt, %{
-      added_modules: page_modules ++ broadcast_callers,
+      added_modules: entry_modules,
       edited_modules: [],
       removed_modules: []
     })
@@ -687,17 +700,9 @@ defmodule Hologram.Compiler do
   """
   @spec build_call_graph(PLT.t(), PLT.t()) :: CallGraph.t()
   def build_call_graph(ir_plt, module_info_plt) do
-    call_graph = CallGraph.start(module_info_plt: module_info_plt)
-
-    # Each task reads its own module's IR: a caller holding every module's IR can stall while
-    # erased persistent terms are being freed, since the VM checks each process before freeing them.
-    ir_plt
-    |> PLT.keys()
-    |> TaskUtils.map_concurrently(fn module ->
-      CallGraph.build(call_graph, PLT.get!(ir_plt, module))
-    end)
-
-    CallGraph.add_non_discoverable_edges(call_graph)
+    [module_info_plt: module_info_plt]
+    |> CallGraph.start()
+    |> build_ir_modules(ir_plt)
   end
 
   @doc """
@@ -4218,6 +4223,19 @@ defmodule Hologram.Compiler do
       beam_modules,
       &build_erlang_graph_module!(call_graph, ir_plt, &1, consolidated_beams)
     )
+  end
+
+  # Builds the modules of the IR PLT into the started call graph from their IR, except its BEAM-built
+  # Elixir modules, and adds the edges that can't be discovered.
+  defp build_ir_modules(call_graph, ir_plt) do
+    # Each task reads its own module's IR: a caller holding every module's IR can stall while
+    # erased persistent terms are being freed, since the VM checks each process before freeing them.
+    ir_plt
+    |> PLT.keys()
+    |> Enum.reject(&MapSet.member?(call_graph.beam_elixir_modules, &1))
+    |> TaskUtils.map_concurrently(&CallGraph.build_for_module(call_graph, ir_plt, &1))
+
+    CallGraph.add_non_discoverable_edges(call_graph)
   end
 
   # Whether the module is built into the call graph from its BEAM file, like every Erlang module and
