@@ -436,18 +436,8 @@ function failProcess(process, error) {
   }
 }
 
-// The exit reason of a process that failed with the thrown value, as on the BEAM. The BEAM has no
-// case for a thrown value that isn't a boxed error, so that one gives {{js_error, Message}, []}.
-function failureReason(error) {
-  if (!isBoxedError(error)) {
-    const message = Type.bitstring(jsErrorParts(error).message);
-
-    return Type.tuple([
-      Type.tuple([Type.atom("js_error"), message]),
-      Type.list(),
-    ]);
-  }
-
+// The exit reason of a process that failed with a boxed error, as on the BEAM.
+function boxedErrorReason(error) {
   // eslint-disable-next-line hologram/no-term-field-access -- not a term
   const value = error.value;
 
@@ -461,6 +451,27 @@ function failureReason(error) {
     default:
       return Type.tuple([value, crashStacktrace(error)]);
   }
+}
+
+// The exit reason of a process that failed with the thrown value. The BEAM has no case for a thrown
+// value that isn't a boxed error, so that one gives {{js_error, Message}, []}. So does a boxed error
+// that can't be read, like one behind a proxy that throws. Never throws, since that would stop the
+// loop before the process is ended.
+function failureReason(error) {
+  if (isBoxedError(error)) {
+    try {
+      return boxedErrorReason(error);
+    } catch {
+      // It gets the reason of a value that isn't a boxed error.
+    }
+  }
+
+  const message = Type.bitstring(jsErrorParts(error).message);
+
+  return Type.tuple([
+    Type.tuple([Type.atom("js_error"), message]),
+    Type.list(),
+  ]);
 }
 
 // Ends a block with the result of a plain call: returns from it to the continuation on the stack.
