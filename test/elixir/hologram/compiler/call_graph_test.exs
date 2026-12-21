@@ -595,6 +595,10 @@ defmodule Hologram.Compiler.CallGraphTest do
             {name, arity} <- callbacks,
             do: {from, {:supervisor, name, arity}}
 
+      timer_edges =
+        for {name, arity} <- callbacks,
+            do: {{:timer, :start_link, 0}, {:timer, name, arity}}
+
       gen_server_edges =
         for name <- [:start, :start_link, :start_monitor],
             arity <- [3, 4],
@@ -616,10 +620,13 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:gen, :do_spawn, 5}, {:gen, :init_it, 6}},
         {{:gen, :do_spawn, 6}, {:gen, :init_it, 7}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
-        {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}}
+        {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+        {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
-      for {from, to} <- supervisor_edges ++ gen_server_edges ++ system_edges ++ other_edges do
+      edges = supervisor_edges ++ timer_edges ++ gen_server_edges ++ system_edges ++ other_edges
+
+      for {from, to} <- edges do
         assert has_edge?(call_graph, from, to)
       end
 
@@ -630,6 +637,9 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
+
+      timer_info = CompiledErlang.info(:timer, @erlang_js_dir)
+      assert {:supervisor, :start_child, 2} in timer_info.compiled[{:do_start, 0}]
 
       # Every process proc_lib starts runs init_p/5, so an edge from it would ship gen_server to pages
       # with no server.
@@ -2171,25 +2181,29 @@ defmodule Hologram.Compiler.CallGraphTest do
       args = %IR.ListType{data: [%IR.Variable{name: :x}]}
       node = %IR.Variable{name: :node}
       options = %IR.ListType{data: []}
+      time = %IR.IntegerType{value: 5}
 
       calls = [
-        {:spawn, [module, function, args]},
-        {:spawn_link, [module, function, args]},
-        {:spawn_monitor, [module, function, args]},
-        {:spawn_opt, [module, function, args, options]},
-        {:spawn_request, [module, function, args]},
-        {:spawn_request, [module, function, args, options]},
-        {:spawn, [node, module, function, args]},
-        {:spawn_link, [node, module, function, args]},
-        {:spawn_monitor, [node, module, function, args]},
-        {:spawn_opt, [node, module, function, args, options]},
-        {:spawn_request, [node, module, function, args]},
-        {:spawn_request, [node, module, function, args, options]}
+        {:erlang, :spawn, [module, function, args]},
+        {:erlang, :spawn_link, [module, function, args]},
+        {:erlang, :spawn_monitor, [module, function, args]},
+        {:erlang, :spawn_opt, [module, function, args, options]},
+        {:erlang, :spawn_request, [module, function, args]},
+        {:erlang, :spawn_request, [module, function, args, options]},
+        {:erlang, :spawn, [node, module, function, args]},
+        {:erlang, :spawn_link, [node, module, function, args]},
+        {:erlang, :spawn_monitor, [node, module, function, args]},
+        {:erlang, :spawn_opt, [node, module, function, args, options]},
+        {:erlang, :spawn_request, [node, module, function, args]},
+        {:erlang, :spawn_request, [node, module, function, args, options]},
+        {:timer, :apply_after, [time, module, function, args]},
+        {:timer, :apply_interval, [time, module, function, args]},
+        {:timer, :apply_repeatedly, [time, module, function, args]}
       ]
 
-      for {{spawn_function, spawn_args}, index} <- Enum.with_index(calls) do
+      for {{spawn_module, spawn_function, spawn_args}, index} <- Enum.with_index(calls) do
         ir = %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: :erlang},
+          module: %IR.AtomType{value: spawn_module},
           function: spawn_function,
           args: spawn_args
         }
@@ -2199,7 +2213,10 @@ defmodule Hologram.Compiler.CallGraphTest do
 
         edges = for {^from_vertex, to_vertex} <- sorted_edges(call_graph), do: to_vertex
 
-        assert edges == [{DateTime, :utc_now, 1}, {:erlang, spawn_function, length(spawn_args)}]
+        assert edges == [
+                 {DateTime, :utc_now, 1},
+                 {spawn_module, spawn_function, length(spawn_args)}
+               ]
       end
     end
 

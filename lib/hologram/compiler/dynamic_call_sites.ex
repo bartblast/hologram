@@ -12,7 +12,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # `:erlang.make_fun/3`) is not, since the call graph adds no edge for such calls and no function
   # reached only that way is bundled, reflection functions included.
 
-  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
+  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 3]
 
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.SpawnFunctions
@@ -134,7 +134,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp collect_calls(
          %IR.RemoteFunctionCall{
-           module: %IR.AtomType{value: :erlang},
+           module: %IR.AtomType{value: caller_module},
            function: caller,
            args: caller_args
          } = ir,
@@ -142,9 +142,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
          callee,
          calls
        )
-       when is_spawn(caller, length(caller_args)) do
+       when is_spawn(caller_module, caller, length(caller_args)) do
     new_calls =
-      case SpawnFunctions.split(caller, caller_args, &atom_ir?/1) do
+      case SpawnFunctions.split(caller_module, caller, caller_args, &atom_ir?/1) do
         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
          _other_args}
         when {module, function, length(args)} == callee ->
@@ -233,16 +233,16 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp collect_sites(
          %IR.RemoteFunctionCall{
-           module: %IR.AtomType{value: :erlang},
+           module: %IR.AtomType{value: caller_module},
            function: caller,
            args: caller_args
          },
          params,
          sites
        )
-       when is_spawn(caller, length(caller_args)) do
+       when is_spawn(caller_module, caller, length(caller_args)) do
     new_sites =
-      case SpawnFunctions.split(caller, caller_args, &atom_ir?/1) do
+      case SpawnFunctions.split(caller_module, caller, caller_args, &atom_ir?/1) do
         {module, %IR.AtomType{value: function}, args, _other_args} when function in @names ->
           add_apply_sites(sites, module, function, args, params)
 

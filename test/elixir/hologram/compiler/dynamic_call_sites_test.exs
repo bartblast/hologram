@@ -77,6 +77,10 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:spawn_functions) == List.duplicate([{:param, 0}, :other], 12)
     end
 
+    test "each timer function with the module, the function and the argument list written out" do
+      assert call_arg_kinds(:timer_functions) == List.duplicate([{:param, 0}, :other], 3)
+    end
+
     test "a local call is not a call of another module's function of the same name" do
       assert :local_call
              |> clause(Module3)
@@ -180,6 +184,14 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "spawn/3 with a function name and a variable argument list" do
       assert list(clause(:spawn_with_function_name_and_variable_args)) == [
+               {:__schema__, 1, {:param, 0}},
+               {:__schema__, 2, {:param, 0}}
+             ]
+    end
+
+    test "timer functions with a function name and an argument list written out" do
+      assert list(clause(:timer_functions_with_function_name)) == [
+               {:__changeset__, 0, {:param, 0}},
                {:__schema__, 1, {:param, 0}},
                {:__schema__, 2, {:param, 0}}
              ]
