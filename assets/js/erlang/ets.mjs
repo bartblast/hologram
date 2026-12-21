@@ -21,8 +21,12 @@ const Erlang_Ets = {
     // compiled once, so running the program only matches against what's compiled here: a head
     // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
     // both run in a loop, so neither compiling nor running recurses. Throws
-    // HologramInterpreterError for a clause with a function call or a malformed tuple in its guards
-    // or body, which Hologram can't compile yet.
+    // HologramInterpreterError for a clause with a function call in its guards or body, which
+    // Hologram can't compile yet.
+
+    // The BEAM formats an error with a term in it into a buffer of 100 bytes (DMC_ERR_STR_LEN), the
+    // last one a NUL, and cuts what doesn't fit, even in the middle of a UTF-8 sequence.
+    const MAX_ERROR_BYTE_COUNT = 99;
 
     const errors = [];
 
@@ -455,6 +459,22 @@ const Erlang_Ets = {
     const compileClauses = (renamed) => {
       const compiledClauses = [];
 
+      // Adds an error whose text has a term in it, printed with its variables renumbered.
+      const addTermError = (prefix, term, suffix) => {
+        const printedTerm = Erlang_Ets["_ms_print_term/2"](
+          renamed === null ? term : renameVariables(term, renamed),
+          MAX_ERROR_BYTE_COUNT,
+        );
+
+        const bytes = [
+          ...ERTS.utf8Encoder.encode(prefix),
+          ...printedTerm,
+          ...ERTS.utf8Encoder.encode(suffix),
+        ];
+
+        errors.push(bytes.slice(0, MAX_ERROR_BYTE_COUNT));
+      };
+
       for (const clause of clauses) {
         const [head, guards, body] = Type.tupleToArray(clause);
 
@@ -506,11 +526,11 @@ const Erlang_Ets = {
 
         // Compiles an expression into instructions that push values on a stack and build containers
         // from the values on it. The parts are visited in the order dmc_expr() takes them, which is
-        // the order the BEAM lists the unbound variables in: a tuple's elements last to first, a
-        // list cell's head and then its tail, a flat map's values last to first and then its keys
-        // last to first, a big map's entries first to last, each key before its value. The BEAM
-        // keeps the entries of a big map in hash order, which the client doesn't, so the unbound
-        // variables of different entries can be listed in another order.
+        // the order the BEAM lists the errors in: a tuple's elements last to first, a list cell's
+        // head and then its tail, a flat map's values last to first and then its keys last to
+        // first, a big map's entries first to last, each key before its value. The BEAM keeps the
+        // entries of a big map in hash order, which the client doesn't, so the errors of different
+        // entries can be listed in another order.
         const compileExpression = (root) => {
           const instructions = [];
 
@@ -518,13 +538,10 @@ const Erlang_Ets = {
           // builds a container once its parts are visited.
           const pending = [{expression: root}];
 
-          // The placeholder stands for the part, so a container still finds one instruction for it,
-          // and isn't a constant, so the container isn't built from it. It never runs, since the
-          // clause throws.
-          const addUnsupported = (message) => {
-            unsupported ??= message;
-            instructions.push({op: "unsupported"});
-          };
+          // The placeholder stands for a part that can't be compiled, so a container still finds one
+          // instruction for it, and isn't a constant, so the container isn't built from it. It never
+          // runs, since its clause gives an error or throws.
+          const addPlaceholder = () => instructions.push({op: "placeholder"});
 
           while (pending.length > 0) {
             const {expression, instruction} = pending.pop();
@@ -566,13 +583,26 @@ const Erlang_Ets = {
                 !isAtomNamed(first, "const") &&
                 variableNumber(first) < 0
               ) {
-                addUnsupported(
-                  "function calls in match specification guards and bodies are not yet implemented in Hologram",
+                unsupported =
+                  "function calls in match specification guards and bodies are not yet implemented in Hologram";
+
+                addPlaceholder();
+              } else if (first !== null && isAtomNamed(first, "const")) {
+                addTermError(
+                  "Special form 'const' called with more than one argument in ",
+                  expression,
+                  ".",
                 );
+
+                addPlaceholder();
               } else {
-                addUnsupported(
-                  "errors for malformed tuples in match specification guards and bodies are not yet implemented in Hologram",
+                addTermError(
+                  "",
+                  expression,
+                  " is neither a function call, nor a tuple (tuples are written {{ ... }}).",
                 );
+
+                addPlaceholder();
               }
             } else if (Type.isMap(expression)) {
               const entries = Type.mapEntries(expression);
@@ -720,6 +750,93 @@ const Erlang_Ets = {
     return {program: {run}};
   },
   // End _ms_compile/1
+  // Deps: [:ets._ms_print_term/2]
+
+  // Start _ms_print_term/2
+  "_ms_print_term/2": (term, maxByteCount) => {
+    // Prints a term the way %T does in the BEAM's error texts, as print_term() in
+    // erl_printf_term.c, and returns the text's first maxByteCount bytes as an array. The term is
+    // walked with a stack, so its depth doesn't matter.
+
+    const ESCAPES = {
+      "'": "\\'",
+      "\\": "\\\\",
+      "\n": "\\n",
+      "\f": "\\f",
+      "\t": "\\t",
+      "\r": "\\r",
+      "\b": "\\b",
+      "\v": "\\v",
+    };
+
+    // Mirrors print_atom_name(). An atom needs no quotes when it starts with a lowercase Latin-1
+    // letter and goes on with Latin-1 letters, digits and underscores. A reserved word like "if" is
+    // not quoted, and "@" is.
+    const printAtom = (name) => {
+      if (/^[a-zß-öø-ÿ][0-9A-Za-zÀ-ÖØ-öø-ÿ_]*$/.test(name)) {
+        return name;
+      }
+
+      // The control characters with no escape of their own print as octal numbers.
+      const escaped = name.replace(
+        // eslint-disable-next-line no-control-regex
+        /['\\\u0000-\u001f\u0080-\u009f]/g,
+        (char) =>
+          ESCAPES[char] ??
+          "\\" + char.charCodeAt(0).toString(8).padStart(3, "0"),
+      );
+
+      return `'${escaped}'`;
+    };
+
+    const bytes = [];
+
+    // What's left to print, the next one last: a term, or a string that is printed as it is.
+    const pending = [term];
+
+    while (pending.length > 0 && bytes.length < maxByteCount) {
+      const item = pending.pop();
+
+      if (Type.isTuple(item)) {
+        // Every element prints at least one byte, so the elements after these are never reached.
+        const elements = Type.tupleToArray(item).slice(0, maxByteCount);
+
+        pending.push("}");
+
+        for (let i = elements.length - 1; i >= 0; --i) {
+          pending.push(elements[i]);
+
+          if (i > 0) {
+            pending.push(",");
+          }
+        }
+
+        pending.push("{");
+        continue;
+      }
+
+      let text;
+
+      if (typeof item === "string") {
+        text = item;
+      } else if (Type.isAtom(item)) {
+        text = printAtom(Type.atomToString(item));
+      } else if (Type.isInteger(item)) {
+        text = item.toString();
+      } else {
+        text = Interpreter.inspect(item);
+      }
+
+      bytes.push(
+        ...ERTS.utf8Encoder
+          .encode(text)
+          .subarray(0, maxByteCount - bytes.length),
+      );
+    }
+
+    return bytes;
+  },
+  // End _ms_print_term/2
   // Deps: []
 
   // Start delete/1
