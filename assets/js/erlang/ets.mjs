@@ -722,6 +722,15 @@ const Erlang_Ets = {
   // End _ms_compile/1
   // Deps: []
 
+  // Start all/0
+  "all/0": () => {
+    // OTP writes it in Erlang, but waits there for a message from each scheduler thread, which would
+    // make every caller pausable.
+    return Type.list(ERTS.etsTables.all());
+  },
+  // End all/0
+  // Deps: []
+
   // Start delete/1
   "delete/1": (tableId) => {
     const table = ERTS.etsTables.find(tableId, "write");
@@ -1027,6 +1036,33 @@ const Erlang_Ets = {
     return table.id;
   },
   // End new/2
+  // Deps: []
+
+  // Start rename/2
+  "rename/2": (tableId, name) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "rename",
+        [tableId, name],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!Type.isAtom(name) || !ERTS.etsTables.rename(table, name)) {
+      raiseBadarg();
+    }
+
+    return table.id;
+  },
+  // End rename/2
   // Deps: []
 
   // Start whereis/1

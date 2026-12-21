@@ -1980,6 +1980,103 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("ets rename: name already exists", () => {
+      const stacktrace = etsStacktrace(
+        "rename",
+        Type.list([Type.atom("my_table"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("table name already exists")],
+        ]),
+      );
+    });
+
+    it("ets rename: bad table name", () => {
+      const stacktrace = etsStacktrace(
+        "rename",
+        Type.list([Type.atom("my_table"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("invalid table name (must be an atom)"),
+          ],
+        ]),
+      );
+    });
+
+    it("ets rename: id cause", () => {
+      const stacktrace = etsStacktrace(
+        "rename",
+        Type.list([Type.atom("my_table"), Type.atom("a")]),
+        "id",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "the table identifier does not refer to an existing ETS table",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("ets rename: bad table name with a cause", () => {
+      const stacktrace = etsStacktrace(
+        "rename",
+        Type.list([Type.atom("my_table"), Type.integer(1)]),
+        "id",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "the table identifier does not refer to an existing ETS table",
+            ),
+          ],
+          [
+            Type.integer(2),
+            Type.bitstring("invalid table name (must be an atom)"),
+          ],
+        ]),
+      );
+    });
+
+    it("ets rename: an arity or improper arguments without a cause give no fragments", () => {
+      for (const args of [
+        Type.integer(2),
+        Type.improperList([Type.atom("my_table"), Type.integer(1)]),
+      ]) {
+        const result = format_error(
+          Type.atom("badarg"),
+          etsStacktrace("rename", args),
+        );
+
+        assert.deepStrictEqual(result, Type.map());
+      }
+    });
+
     it("ets whereis: bad table name, whatever the cause and arguments", () => {
       for (const stacktrace of [
         etsStacktrace("whereis", Type.list([Type.integer(1)])),

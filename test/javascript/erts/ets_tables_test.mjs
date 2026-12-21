@@ -78,6 +78,35 @@ describe("EtsTables", () => {
     assert.strictEqual(ERTS.etsTables, EtsTables);
   });
 
+  describe("all()", () => {
+    it("no tables", () => {
+      assert.deepStrictEqual(EtsTables.all(), []);
+    });
+
+    it("the ids of all tables, in the order they were made", () => {
+      const table1 = create();
+      const {result: table2} = runInProcess(() =>
+        create({protection: "private"}),
+      );
+      const table3 = createNamed();
+      const deletedTable = create();
+      EtsTables.delete(deletedTable);
+      const table4 = create();
+
+      assert.deepStrictEqual(EtsTables.all(), [
+        table1.reference,
+        table2.reference,
+        myTable,
+        table4.reference,
+      ]);
+
+      // A rename doesn't change a table's place.
+      const newName = Type.atom("new_name");
+      EtsTables.rename(table3, newName);
+      assert.strictEqual(EtsTables.all()[2], newName);
+    });
+  });
+
   describe("canonicalReference()", () => {
     it("a copy of a table's reference", () => {
       const table = create();
@@ -416,6 +445,45 @@ describe("EtsTables", () => {
       );
 
       assert.strictEqual(EtsTables.find(table.id, "read"), "access");
+    });
+  });
+
+  describe("rename()", () => {
+    const newName = Type.atom("new_name");
+
+    it("named table", () => {
+      const table = createNamed();
+      const reference = table.reference;
+
+      assert.isTrue(EtsTables.rename(table, newName));
+
+      assert.strictEqual(table.id, newName);
+      assert.strictEqual(table.reference, reference);
+      assert.strictEqual(EtsTables.whereis(newName), table);
+      assert.isNull(EtsTables.whereis(myTable));
+    });
+
+    it("unnamed table, whatever the name is", () => {
+      const namedTable = createNamed();
+      const table = create({name: newName});
+
+      assert.isTrue(EtsTables.rename(table, myTable));
+
+      assert.strictEqual(table.name, myTable);
+      assert.strictEqual(table.id, table.reference);
+      assert.strictEqual(EtsTables.whereis(myTable), namedTable);
+    });
+
+    it("returns false when the name is taken, also by the table itself", () => {
+      const table = createNamed();
+      const otherTable = createNamed({name: newName});
+
+      assert.isFalse(EtsTables.rename(table, newName));
+      assert.isFalse(EtsTables.rename(table, myTable));
+
+      assert.strictEqual(table.name, myTable);
+      assert.strictEqual(EtsTables.whereis(myTable), table);
+      assert.strictEqual(EtsTables.whereis(newName), otherTable);
     });
   });
 

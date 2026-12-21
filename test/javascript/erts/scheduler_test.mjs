@@ -3458,6 +3458,23 @@ describe("Scheduler", () => {
       );
     });
 
+    it("the message has the current name of a renamed table", () => {
+      const heirProcess = spawnWaiting();
+      const newName = Type.atom("new_name");
+
+      const {process, table} = spawnOwner({
+        heir: {pid: heirProcess.pid, data},
+        isNamed: true,
+      });
+
+      EtsTables.rename(table, newName);
+      end(process);
+
+      assert.deepStrictEqual(liveMessages(heirProcess), [
+        transferMessage(newName, process.pid),
+      ]);
+    });
+
     it("deletes a table whose heir ended", () => {
       const heirProcess = spawnWaiting();
 

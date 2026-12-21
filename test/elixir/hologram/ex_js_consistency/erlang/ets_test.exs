@@ -9,6 +9,7 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
   @moduletag :consistency
 
+  @new_name :hologram_ets_test_renamed
   @table_name :hologram_ets_test
   @table_types [:bag, :duplicate_bag, :ordered_set, :set]
 
@@ -47,6 +48,44 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     options
     |> new_table()
     |> :ets.info(item)
+  end
+
+  # The JavaScript tests compare the whole list, here the VM has other tables too.
+  describe "all/0" do
+    test "has the name of a named table and the reference of an unnamed one" do
+      unnamed_table = new_table()
+      new_table([:named_table])
+      result = :ets.all()
+
+      assert unnamed_table in result
+      assert @table_name in result
+      refute :ets.whereis(@table_name) in result
+    end
+
+    test "has the private tables of other processes" do
+      {_pid, table} = run_in_process(fn -> new_table([:private]) end)
+
+      assert table in :ets.all()
+    end
+
+    test "doesn't have a deleted table" do
+      table_1 = new_table()
+      table_2 = new_table()
+      :ets.delete(table_1)
+      result = :ets.all()
+
+      refute table_1 in result
+      assert table_2 in result
+    end
+
+    test "has the new name of a renamed table" do
+      new_table([:named_table])
+      :ets.rename(@table_name, @new_name)
+      result = :ets.all()
+
+      assert @new_name in result
+      refute @table_name in result
+    end
   end
 
   describe "delete/1" do
@@ -789,6 +828,130 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid options"),
                      {:ets, :new, [@table_name, [option]]}
+      end
+    end
+  end
+
+  describe "rename/2" do
+    test "named table" do
+      new_table([:named_table])
+      :ets.insert(@table_name, {:a, 1})
+      reference = :ets.whereis(@table_name)
+
+      assert :ets.rename(@table_name, @new_name) == @new_name
+
+      assert :ets.lookup(@new_name, :a) == [{:a, 1}]
+      assert :ets.whereis(@new_name) == reference
+
+      # The old name is free again.
+      assert :ets.whereis(@table_name) == :undefined
+      assert new_table([:named_table]) == @table_name
+    end
+
+    test "named table by its reference" do
+      new_table([:named_table])
+      reference = :ets.whereis(@table_name)
+
+      assert :ets.rename(reference, @new_name) == @new_name
+      assert :ets.whereis(@new_name) == reference
+    end
+
+    test "named table back to its old name" do
+      new_table([:named_table])
+      :ets.rename(@table_name, @new_name)
+
+      assert :ets.rename(@new_name, @table_name) == @table_name
+      assert :ets.whereis(@new_name) == :undefined
+    end
+
+    test "the new name is free after the table is deleted" do
+      new_table([:named_table])
+      :ets.rename(@table_name, @new_name)
+      :ets.delete(@new_name)
+
+      assert :ets.whereis(@new_name) == :undefined
+    end
+
+    test "unnamed table, also to its own name and to a taken one" do
+      table = new_table()
+      :ets.insert(table, {:a, 1})
+
+      assert :ets.rename(table, @new_name) == table
+      assert :ets.whereis(@new_name) == :undefined
+      assert :ets.rename(table, @new_name) == table
+
+      new_table([:named_table])
+      reference = :ets.whereis(@table_name)
+
+      assert :ets.rename(table, @table_name) == table
+      assert :ets.whereis(@table_name) == reference
+      assert :ets.lookup(table, :a) == [{:a, 1}]
+    end
+
+    test "public table of another process" do
+      run_in_process(fn -> new_table([:named_table, :public]) end)
+
+      assert :ets.rename(@table_name, @new_name) == @new_name
+    end
+
+    test "raises ArgumentError if the name is taken, also by the table itself" do
+      new_table([:named_table])
+      :ets.new(@new_name, [:named_table])
+
+      for name <- [@new_name, @table_name] do
+        reference = :ets.whereis(name)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "table name already exists"),
+                     {:ets, :rename, [@table_name, name]}
+
+        assert :ets.whereis(name) == reference
+      end
+    end
+
+    test "raises ArgumentError if the name isn't an atom" do
+      for table <- [new_table(), new_table([:named_table])] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid table name (must be an atom)"),
+                     {:ets, :rename, [table, 1]}
+      end
+    end
+
+    test "raises ArgumentError if both arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "the table identifier does not refer to an existing ETS table"},
+                     {2, "invalid table name (must be an atom)"}
+                   ]),
+                   {:ets, :rename, [@table_name, 1]}
+    end
+
+    test "raises ArgumentError if the table of another process isn't public" do
+      for protection <- [:protected, :private] do
+        {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       1,
+                       "the table identifier refers to an ETS table with insufficient access rights"
+                     ),
+                     {:ets, :rename, [table, @new_name]}
+      end
+    end
+
+    test "raises ArgumentError if there's no such table" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for {table, message} <- [
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :rename, [table, @new_name]}
       end
     end
   end

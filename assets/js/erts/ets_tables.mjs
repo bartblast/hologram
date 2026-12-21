@@ -78,6 +78,11 @@ export default class EtsTables {
   static deletedIds = deletedIds;
   static owned = owned;
 
+  // Returns a JS array of the ids of all tables, whoever may use them, in the order they were made.
+  static all() {
+    return Array.from(byReference.values(), (table) => table.id);
+  }
+
   // For the code that decodes references: returns the original object of a table's reference, given a
   // copy of it, and the given reference when there's no such table or its original is gone. So
   // holding a decoded copy keeps a deleted table's reference known, as on the BEAM.
@@ -207,6 +212,26 @@ export default class EtsTables {
         );
       }
     }
+  }
+
+  // Gives the table another name. Returns false when it's a named table and the name is taken, also
+  // when it's the table's own current name. An unnamed table can get any name, since it doesn't take
+  // it.
+  static rename(table, name) {
+    if (table.isNamed) {
+      const newKey = Type.atomToString(name);
+
+      if (named.has(newKey)) {
+        return false;
+      }
+
+      named.delete(Type.atomToString(table.name));
+      named.set(newKey, table);
+    }
+
+    table.name = name;
+
+    return true;
   }
 
   // Drops all tables and forgets the deleted ones.

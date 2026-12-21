@@ -21,11 +21,13 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Ets", () => {
+  const ets_all = Erlang_Ets["all/0"];
   const ets_delete_1 = Erlang_Ets["delete/1"];
   const ets_delete_2 = Erlang_Ets["delete/2"];
   const ets_insert = Erlang_Ets["insert/2"];
   const ets_lookup = Erlang_Ets["lookup/2"];
   const ets_new = Erlang_Ets["new/2"];
+  const ets_rename = Erlang_Ets["rename/2"];
   const ets_whereis = Erlang_Ets["whereis/1"];
 
   const TABLE_TYPES = ["bag", "duplicate_bag", "ordered_set", "set"];
@@ -38,6 +40,7 @@ describe("Erlang_Ets", () => {
   const a = atom("a");
   const b = atom("b");
   const namedTable = atom("named_table");
+  const newName = atom("hologram_ets_test_renamed");
   const tableName = atom("hologram_ets_test");
 
   function newTable(options = []) {
@@ -82,6 +85,41 @@ describe("Erlang_Ets", () => {
     ERTS.etsTables.reset();
     Scheduler.reset();
     ERTS.scheduler = null;
+  });
+
+  // The Elixir tests look only at their own tables, since the VM has others.
+  describe("all/0", () => {
+    it("no tables", () => {
+      assert.deepStrictEqual(ets_all(), Type.list());
+    });
+
+    it("has the name of a named table and the reference of an unnamed one", () => {
+      const unnamedTable = newTable();
+      newTable([namedTable]);
+
+      assert.deepStrictEqual(ets_all(), Type.list([unnamedTable, tableName]));
+    });
+
+    it("has the private tables of other processes", () => {
+      const {result: table} = runInProcess(() => newTable([atom("private")]));
+
+      assert.deepStrictEqual(ets_all(), Type.list([table]));
+    });
+
+    it("doesn't have a deleted table", () => {
+      const table1 = newTable();
+      const table2 = newTable();
+      ets_delete_1(table1);
+
+      assert.deepStrictEqual(ets_all(), Type.list([table2]));
+    });
+
+    it("has the new name of a renamed table", () => {
+      newTable([namedTable]);
+      ets_rename(tableName, newName);
+
+      assert.deepStrictEqual(ets_all(), Type.list([newName]));
+    });
   });
 
   describe("delete/1", () => {
@@ -1009,6 +1047,150 @@ describe("Erlang_Ets", () => {
           () => newTable([option]),
           "ArgumentError",
           buildArgumentErrorMsg(2, "invalid options"),
+        );
+      }
+    });
+  });
+
+  describe("rename/2", () => {
+    const object = tuple([a, integer(1)]);
+
+    it("named table", () => {
+      newTable([namedTable]);
+      ets_insert(tableName, object);
+      const reference = ets_whereis(tableName);
+
+      assert.strictEqual(ets_rename(tableName, newName), newName);
+
+      assert.deepStrictEqual(ets_lookup(newName, a), Type.list([object]));
+      assert.deepStrictEqual(ets_whereis(newName), reference);
+
+      // The old name is free again.
+      assert.deepStrictEqual(ets_whereis(tableName), atom("undefined"));
+      assert.strictEqual(newTable([namedTable]), tableName);
+    });
+
+    it("named table by its reference", () => {
+      newTable([namedTable]);
+      const reference = ets_whereis(tableName);
+
+      assert.strictEqual(ets_rename(reference, newName), newName);
+      assert.deepStrictEqual(ets_whereis(newName), reference);
+    });
+
+    it("named table back to its old name", () => {
+      newTable([namedTable]);
+      ets_rename(tableName, newName);
+
+      assert.strictEqual(ets_rename(newName, tableName), tableName);
+      assert.deepStrictEqual(ets_whereis(newName), atom("undefined"));
+    });
+
+    it("the new name is free after the table is deleted", () => {
+      newTable([namedTable]);
+      ets_rename(tableName, newName);
+      ets_delete_1(newName);
+
+      assert.deepStrictEqual(ets_whereis(newName), atom("undefined"));
+    });
+
+    it("unnamed table, also to its own name and to a taken one", () => {
+      const table = newTable();
+      ets_insert(table, object);
+
+      assert.deepStrictEqual(ets_rename(table, newName), table);
+      assert.deepStrictEqual(ets_whereis(newName), atom("undefined"));
+      assert.deepStrictEqual(ets_rename(table, newName), table);
+
+      newTable([namedTable]);
+      const reference = ets_whereis(tableName);
+
+      assert.deepStrictEqual(ets_rename(table, tableName), table);
+      assert.deepStrictEqual(ets_whereis(tableName), reference);
+      assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+    });
+
+    it("public table of another process", () => {
+      runInProcess(() => newTable([namedTable, atom("public")]));
+
+      assert.strictEqual(ets_rename(tableName, newName), newName);
+    });
+
+    it("raises ArgumentError if the name is taken, also by the table itself", () => {
+      newTable([namedTable]);
+      ets_new(newName, Type.list([namedTable]));
+
+      for (const name of [newName, tableName]) {
+        const reference = ets_whereis(name);
+
+        assertBoxedError(
+          () => ets_rename(tableName, name),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "table name already exists"),
+        );
+
+        assert.deepStrictEqual(ets_whereis(name), reference);
+      }
+    });
+
+    it("raises ArgumentError if the name isn't an atom", () => {
+      for (const table of [newTable(), newTable([namedTable])]) {
+        assertBoxedError(
+          () => ets_rename(table, integer(1)),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid table name (must be an atom)"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if both arguments are invalid", () => {
+      assertBoxedError(
+        () => ets_rename(tableName, integer(1)),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "the table identifier does not refer to an existing ETS table"],
+          [2, "invalid table name (must be an atom)"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError if the table of another process isn't public", () => {
+      for (const protection of ["protected", "private"]) {
+        const {result: table} = runInProcess(() =>
+          newTable([atom(protection)]),
+        );
+
+        assertBoxedError(
+          () => ets_rename(table, newName),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "the table identifier refers to an ETS table with insufficient access rights",
+          ),
+        );
+      }
+    });
+
+    it("raises ArgumentError if there's no such table", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const [table, message] of [
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_rename(table, newName),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
         );
       }
     });

@@ -809,6 +809,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "ets rename: name already exists" do
+      stacktrace = [{:ets, :rename, [:my_table, :a], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "table name already exists"
+             }
+    end
+
+    test "ets rename: bad table name" do
+      stacktrace = [{:ets, :rename, [:my_table, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid table name (must be an atom)"
+             }
+    end
+
+    test "ets rename: id cause" do
+      stacktrace = [{:ets, :rename, [:my_table, :a], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table"
+             }
+    end
+
+    test "ets rename: bad table name with a cause" do
+      stacktrace = [{:ets, :rename, [:my_table, 1], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table",
+               2 => "invalid table name (must be an atom)"
+             }
+    end
+
+    test "ets rename: an arity or improper arguments without a cause give no fragments" do
+      for args <- [2, [:my_table | 1]] do
+        stacktrace = [{:ets, :rename, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
     test "ets whereis: bad table name, whatever the cause and arguments" do
       for stacktrace <- [
             [{:ets, :whereis, [1], @error_info}],

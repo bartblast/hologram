@@ -532,6 +532,19 @@ const Erlang_Erl_Stdlib_Errors = {
         : ["", "bad_options"];
     }
 
+    if (
+      funName === "rename" &&
+      args?.length === 2 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+      const nameError = Type.isAtom(args[1]) ? "" : "bad_table_name";
+
+      return tableError === "" && nameError === ""
+        ? ["", "name_already_exists"]
+        : [tableError, nameError];
+    }
+
     if (funName === "whereis") {
       return ["bad_table_name"];
     }
