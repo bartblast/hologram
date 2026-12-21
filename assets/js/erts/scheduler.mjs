@@ -30,13 +30,17 @@ import Type from "../type.mjs";
 // 3. A call pushes what the caller needs after the call (saved values, then its continuation) on the
 //    stack and returns the callee's entry block. The continuation is a block, or a function and then
 //    the label to call it with. A return puts the result in x[0] and returns stack.pop(), which is
-//    the caller's continuation block or its label. The frame layout is the compiled code's choice:
-//    the runtime only places the bottom entry, the exit block, the one callEntry() puts below a call
-//    from JS, and the frame markers (see 8), which compiled code pops like any continuation. Blocks
-//    are the only JS functions on the stack: a saved value is a term or a plain JS value, never a
-//    bare function. A saved value may be a JS number too, like a handler's label. It's never taken
-//    for a continuation's label, because a block pops its own saved values before it returns
-//    stack.pop().
+//    the caller's continuation block or its label. A function whose own block is the continuation,
+//    under its label, may instead pop both and go on at that label in place, as the loop would run
+//    it, but only when the code at that label reads nothing but x[0] and what it pops, and not its
+//    thrown parameter, since the jump keeps the JS locals and parameters of the invocation that
+//    returns. A function may also enter itself by jumping to its own entry. The frame layout is the
+//    compiled code's choice: the runtime only places the bottom entry, the exit block, the one
+//    callEntry() puts below a call from JS, and the frame markers (see 8), which compiled code pops
+//    like any continuation. Blocks are the only JS functions on the stack: a saved value is a term or
+//    a plain JS value, never a bare function. A saved value may be a JS number too, like a handler's
+//    label. It's never taken for a continuation's label, because a block pops its own saved values
+//    before it returns stack.pop().
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
@@ -56,11 +60,13 @@ import Type from "../type.mjs";
 //    registers hold nothing it may use then. It handles the error or throws it again, and then the
 //    loop looks further down.
 // 8. With client stacktraces on, the entry block of a compiled function is the one tracedEntry()
-//    makes. It pushes a copy of the function's call stack frame on the call stack and a frame marker
-//    on the process's stack, and goes on in the function. The marker is a block that pops the call
-//    stack frame and returns to the caller, so a return needs no code for it. Before a tail call,
-//    with nothing of its own left on the stack, the function calls Scheduler.dropFrame(), which
-//    takes both away. With client stacktraces off there are no markers.
+//    makes, and a non-tail call in compiled code enters a function, itself included, through it. It
+//    pushes a copy of the function's call stack frame on the call stack and a frame marker on the
+//    process's stack, and goes on in the function. The marker is a block that pops the call stack
+//    frame and returns to the caller, so a return needs no code for it. Before a tail call to
+//    another function, with nothing of its own left on the stack, the function calls
+//    Scheduler.dropFrame(), which takes both away. A tail call to itself jumps to its own entry and
+//    keeps them. With client stacktraces off there are no markers.
 // 9. A call whose target is known only at run time pushes what the caller needs after it, and
 //    returns what callFun(), applyFun() or apply() returns: the target's entry block, or, for a
 //    target that can't pause, the caller's continuation, with the result of the plain call in x[0].

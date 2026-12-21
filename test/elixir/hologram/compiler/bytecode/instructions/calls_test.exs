@@ -1268,6 +1268,91 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       refute js =~ "dropFrame"
     end
 
+    test "a call to itself pushes the frame and jumps to the entry, and its returns go on in place" do
+      body = [
+        {:allocate, 1, 1},
+        {:move, {:x, 0}, {:y, 0}},
+        {:call, 1, {:m, :f, 1}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      beam_file =
+        beam_file(:m, [function(:f, 1, 2, body, {~c"m.erl", 5}), function(:g, 1, 4, [:return])])
+
+      compile = fn stacktraces? ->
+        Bytecode.compile(beam_file, @families,
+          pausable_mfas: MapSet.new([{:m, :f, 1}]),
+          stacktraces?: stacktraces?
+        )
+      end
+
+      return_js =
+        "{ const l = S.pop(); if (S[S.length - 1] === p) { S.pop(); label = l; continue body; } " <>
+          "X[0] = x0; return l; }"
+
+      assert compile.(false) =~
+               normalize_newlines("""
+               case 2:
+               y0 = x0;
+               S.push(y0, p, 3); {label = 2; continue body;}
+               case 3:
+               y0 = S.pop();
+               #{return_js}
+               }
+               """)
+
+      assert compile.(true) =~
+               normalize_newlines("""
+               case 2:
+               y0 = x0;
+               Interpreter.setFrameLocation("m.erl", 5);
+               S.push(y0, p, 3); if (f0.entry === p) {label = 2; continue body;} X[0] = x0; return f0.entry;
+               case 3:
+               y0 = S.pop();
+               #{return_js}
+               }
+               """)
+    end
+
+    test "a return of a tail call's result in a function that calls itself goes on in place" do
+      body = [{:call, 1, {:m, :f, 1}}, {:call_only, 1, {:m, :g, 1}}]
+
+      assert compile_pausable(body) =~
+               "x0 = f1(x0); { const l = S.pop(); if (S[S.length - 1] === p) { S.pop(); " <>
+                 "label = l; continue body; } X[0] = x0; return l; }"
+    end
+
+    test "a function that doesn't call itself, or does with a try, returns through the loop" do
+      try_body = [
+        {:allocate, 1, 1},
+        {:try, {:y, 0}, {:f, 2}},
+        {:call, 1, {:m, :f, 1}},
+        {:try_end, {:y, 0}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      families = [Instructions.Exceptions | @families]
+
+      for {body, pausable_mfas} <- [
+            {[{:call, 1, {:m, :g, 1}}, :return], [{:m, :g, 1}]},
+            {[{:call_ext, 1, {:extfunc, :m, :f, 1}}, :return], []},
+            {try_body, []}
+          ] do
+        js =
+          :m
+          |> beam_file([function(:f, 1, 2, body), function(:g, 1, 4, [:return])])
+          |> Bytecode.compile(families,
+            pausable_mfas: MapSet.new([{:m, :f, 1} | pausable_mfas])
+          )
+
+        assert js =~ "X[0] = x0; return S.pop();"
+        refute js =~ "const l"
+        refute js =~ "f0.entry === p"
+      end
+    end
+
     test "apply ends the block and goes on at the resume label" do
       body = [
         {:allocate, 2, 3},
@@ -1526,8 +1611,108 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       binary = compile_erlang(source)
       calls = [{:sum, [100_000]}]
 
-      # Plain functions run out of the JS stack here, so only the pausable ones run.
-      assert run_js(binary, calls, tmp_dir, pausable: :all) == [{:ok, 5_000_050_000}]
+      # Plain functions run out of the JS stack here, so only the pausable ones run. Both forms of
+      # the call to itself, the jump and the one that checks the entry first, run on the stack.
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: stacktraces?) ==
+                 [{:ok, 5_000_050_000}]
+      end
+    end
+
+    test "body recursion with two calls to itself", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_fib).
+      -export([fib/1]).
+      fib(N) when N < 2 -> N;
+      fib(N) -> fib(N - 1) + fib(N - 2).
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:fib, [0]}, {:fib, [1]}, {:fib, [15]}]
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: stacktraces?) ==
+                 run_beam(binary, calls)
+      end
+    end
+
+    test "a function that calls itself pauses deep down and goes on", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_self_wait).
+      -export([message/1, timeout/1]).
+      message(N) ->
+          Parent = self(),
+          spawn(fun() -> Parent ! {go, N} end),
+          down(N).
+      timeout(N) -> wait(N).
+      down(0) -> receive {go, N} -> [N] end;
+      down(N) -> [N | down(N - 1)].
+      wait(0) -> receive never -> never after 5 -> [done] end;
+      wait(N) -> [N | wait(N - 1)].
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:message, [3]}, {:timeout, [3]}]
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: stacktraces?) ==
+                 run_beam(binary, calls)
+      end
+    end
+
+    test "calls to itself mixed with calls between functions", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_self_mutual).
+      -export([f/1, remote/1, remote/2]).
+      f(0) -> [];
+      f(N) when N rem 3 =:= 0 -> [N | g(N - 1)];
+      f(N) -> [N | f(N - 1)].
+      g(N) -> {g, f(N)}.
+      remote(N) -> remote(N, fun remote/2).
+      remote(0, _F) -> [];
+      remote(N, F) when N rem 3 =:= 0 -> [N | calls_test_pausable_self_mutual:remote(N - 1, F)];
+      remote(N, F) when N rem 3 =:= 1 -> [N | F(N - 1, F)];
+      remote(N, F) -> [N | remote(N - 1, F)].
+      """
+
+      # The fun comes in as an arg of an exported function, so erlc can't make its call a local one.
+      binary = compile_erlang(source)
+      assert_keys(binary, [:call_fun])
+      calls = [{:f, [10]}, {:remote, [10]}, {:remote, [300]}]
+
+      for stacktraces? <- [false, true] do
+        assert_runs_like_beam(source, calls, tmp_dir, stacktraces?: stacktraces?)
+      end
+    end
+
+    test "errors under a function that calls itself", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_self_errors).
+      -export([caught/1, through/2]).
+      caught(0) -> error(deep);
+      caught(N) -> try [N | caught(N - 1)] catch error:deep -> {caught, N} end.
+      through(N, X) -> try down(N, X) catch error:Reason -> {caught, Reason} end.
+      down(0, X) -> check(X);
+      down(N, X) -> [N | down(N - 1, X)].
+      check(ok) -> [];
+      check(X) -> error(X).
+      """
+
+      # down/2 can return, so erlc keeps its call to itself a call. through(0, bad) checks the
+      # return order: the label a pop before the result would lose is the one right above the
+      # catching function.
+      calls = [{:caught, [3]}, {:through, [0, :bad]}, {:through, [3, :bad]}, {:through, [3, :ok]}]
+
+      pausable =
+        for f <- [caught: 1, through: 2, down: 2],
+            do: Tuple.insert_at(f, 0, :calls_test_pausable_self_errors)
+
+      for stacktraces? <- [false, true] do
+        assert_runs_like_beam(source, calls, tmp_dir,
+          pausable: pausable,
+          stacktraces?: stacktraces?
+        )
+      end
     end
 
     test "mutual tail calls 100,000 long", %{tmp_dir: tmp_dir} do
@@ -2041,6 +2226,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                setup_js: setup_js,
                pausable: :all
              ) == [{:ok, {{1, [g: 9, f: 4]}}}, {:ok, {{2, [g: 9, f: 4]}}}]
+    end
+
+    test "stacktraces hold a frame for each call of a function to itself", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_self_frames).
+      -export([f/1]).
+      f(0) ->
+          bytecode_runner_js:frames();
+      f(N) ->
+          [N | f(N - 1)].
+      """
+
+      # The base case calls frames/0 as a tail call, which drops its own frame.
+      setup_js = frames_js(:calls_test_pausable_self_frames)
+
+      assert run_js(compile_erlang(source), [{:f, [3]}], tmp_dir,
+               stacktraces: true,
+               stacktraces?: true,
+               setup_js: setup_js,
+               pausable: :all
+             ) == [{:ok, [3, 2, 1, f: 6, f: 6, f: 6]}]
     end
 
     # via/2 leaves the stack when it enters or calls the function, and no other frame does.
