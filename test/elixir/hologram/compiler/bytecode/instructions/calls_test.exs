@@ -59,6 +59,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
   end
 
+  # Asserts which functions get JS code they share with the ones they call in a cycle, when every
+  # function is pausable and client stacktraces are off.
+  defp assert_grouped(binary, functions) do
+    beam_file = BeamFile.read(binary)
+    pausable_mfas = MapSet.new(beam_file.functions, &{beam_file.module, &1.name, &1.arity})
+
+    js =
+      Bytecode.compile(beam_file, families(), pausable_mfas: pausable_mfas, stacktraces?: false)
+
+    grouped =
+      ~r/definePausableFunction\(m, "([^"]+)", (\d+), \(S\) => f\d+g\(/
+      |> Regex.scan(js, capture: :all_but_first)
+      |> Enum.map(&Enum.join(&1, "/"))
+
+    assert grouped == functions
+  end
+
   # Each 2-arity function with every pair of the terms, and each 1-arity function with every one
   # of them. The sums and differences are at, just past and far past both safe limits, and back in
   # the safe range from integers past it. The atom and the tuple are bad arguments. The terms also
@@ -1762,7 +1779,261 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       binary = compile_erlang(source)
       calls = [{:even, [100_000]}, {:even, [100_001]}]
 
-      assert run_js(binary, calls, tmp_dir, pausable: :all) == [{:ok, true}, {:ok, false}]
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: stacktraces?) ==
+                 [{:ok, true}, {:ok, false}]
+      end
+    end
+
+    test "a function that waits after tail calls between functions goes on", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_wait).
+      -export([message/1, timeout/1]).
+      message(N) ->
+          Parent = self(),
+          spawn(fun() -> Parent ! {go, N}, Parent ! {go, N + 1} end),
+          a(N, [], 2).
+      timeout(N) -> a(N, [], 0).
+      a(0, Acc, Left) -> wait(Acc, Left);
+      a(N, Acc, Left) -> b(N - 1, Left, x, [{a, N} | Acc]).
+      b(0, Left, _X, Acc) -> wait(Acc, Left);
+      b(N, Left, X, Acc) -> a(N - 1, [{b, N, X} | Acc], Left).
+      wait(Acc, 0) -> receive never -> never after 5 -> Acc end;
+      wait(Acc, Left) -> receive {go, N} -> a(N, [go | Acc], Left - 1) end.
+      """
+
+      binary = compile_erlang(source)
+      assert_grouped(binary, ["a/3", "b/4", "wait/2"])
+      calls = [{:message, [3]}, {:message, [4]}, {:timeout, [3]}, {:timeout, [4]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: false) ==
+               run_beam(binary, calls)
+    end
+
+    test "functions that call each other, with different arities and calls to another function",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_regs).
+      -export([a/1, b/3, id/1]).
+      a([]) -> done;
+      a([H | T]) -> X = id(H), Y = id({X, T}), b(T, X, Y).
+      b(T, X, Y) -> A = id(X), B = id([Y, A]), C = id(A), {A, B, C, X, Y, a(T)}.
+      id(X) -> X.
+      """
+
+      assert_grouped(compile_erlang(source), ["a/1", "b/3"])
+      calls = [{:a, [[1, 2, 3]]}, {:b, [[4], 5, 6]}, {:a, [[]]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces?: false)
+    end
+
+    test "a function_clause names the one of the functions that call each other that raised", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_group_clause).
+      -export([caught/1, a/1, b/2]).
+      caught(X) ->
+          try a(X) catch C:R:St -> [{M, F, Args, _} | _] = St, {C, R, {M, F, Args}} end.
+      a([H | T]) -> b(H, T).
+      b(x, T) -> a(T).
+      """
+
+      assert_grouped(compile_erlang(source), ["a/1", "b/2"])
+      calls = [{:caught, [[]]}, {:caught, [[:x, :x]]}, {:caught, [[:x, :y, :z]]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces?: false)
+    end
+
+    test "y registers come back after a return from another function called in a cycle", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_group_returns).
+      -export([a/1, b/2]).
+      a(0) -> [];
+      a(N) when N rem 2 =:= 0 -> X = {N}, L = a(N - 1), {a, N, X, L};
+      a(N) -> X = [N], L = b(N - 1, X), M = a(N - 1), {a, N, X, L, M}.
+      b(0, X) -> X;
+      b(N, X) -> L = a(N - 1), M = b(N - 1, N), {b, N, X, L, M}.
+      """
+
+      assert_grouped(compile_erlang(source), ["a/1", "b/2"])
+      calls = [{:a, [7]}, {:a, [8]}, {:b, [6, :x]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces?: false)
+    end
+
+    test "functions that call each other are called from outside", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_outside).
+      -export([a/1, apply_it/3, call_it/2, local/1, local_tail/1, plain/1,
+               through_fun/1]).
+      a([]) -> [];
+      a([H | T]) -> [H | b(T)].
+      b([]) -> {};
+      b([H | T]) -> {H, a(T)}.
+      apply_it(M, F, X) -> {apply(M, F, [X]), X}.
+      call_it(F, X) -> {F(X), X}.
+      local(X) -> {a(X), b(X), X}.
+      local_tail(X) -> b(X).
+      plain(X) -> {a(X), X}.
+      through_fun(X) -> {call_it(fun a/1, X), call_it(fun b/1, X)}.
+      """
+
+      other_binary =
+        compile_erlang("""
+        -module(calls_test_group_other).
+        -export([f/1]).
+        f(X) -> {calls_test_group_outside:a(X), X}.
+        """)
+
+      assert_grouped(compile_erlang(source), ["a/1", "b/1"])
+      list = [1, 2, 3]
+
+      calls = [
+        {:a, [list]},
+        {:apply_it, [:calls_test_group_outside, :a, list]},
+        {:apply_it, [:calls_test_group_other, :f, list]},
+        {:call_it, [Function.capture(:calls_test_group_outside, :a, 1), list]},
+        {:local, [list]},
+        {:local_tail, [list]},
+        {:plain, [list]},
+        {:through_fun, [list]}
+      ]
+
+      # plain/1 isn't pausable, so it calls a/1 the way JS code does.
+      pausable =
+        [{:calls_test_group_other, :f, 1}] ++
+          for {name, arity} <- [
+                a: 1,
+                apply_it: 3,
+                b: 1,
+                call_it: 2,
+                local: 1,
+                local_tail: 1,
+                through_fun: 1
+              ],
+              do: {:calls_test_group_outside, name, arity}
+
+      assert_runs_like_beam(source, calls, tmp_dir,
+        other_modules: [other_binary],
+        pausable: pausable,
+        stacktraces?: false
+      )
+    end
+
+    test "mutual body recursion 100,000 deep", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_deep).
+      -export([a/1]).
+      a(0) -> [];
+      a(N) -> [N | b(N - 1)].
+      b(0) -> [];
+      b(N) -> [N * 2 | a(N - 1)].
+      """
+
+      binary = compile_erlang(source)
+      assert_grouped(binary, ["a/1", "b/1"])
+      calls = [{:a, [100_000]}, {:a, [99_999]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: false) ==
+               run_beam(binary, calls)
+    end
+
+    test "functions reached both by a jump and through the loop return to the right caller", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_group_both_ways).
+      -export([start/2, outside/3]).
+      start(N, F) -> {outside(N, F, first), a(N, F), F(N, F, last), N}.
+      outside(N, F, X) -> {out, X, a(N, F), b(N, F), X}.
+      a(0, _F) -> [];
+      a(N, F) when N rem 3 =:= 0 -> X = F(N - 1, F, N), [N, X | b(N - 1, F)];
+      a(N, F) -> [N | b(N - 1, F)].
+      b(0, _F) -> {};
+      b(N, F) -> X = a(N - 1, F), {b, N, X, a(N - 1, F)}.
+      """
+
+      # The fun comes in as an arg of an exported function, so erlc can't make its call a local one.
+      # It keeps outside/3 out of the group, as a call of a fun is no edge.
+      binary = compile_erlang(source)
+      assert_keys(binary, [:call_fun])
+      assert_grouped(binary, ["a/2", "b/2"])
+      outside = Function.capture(:calls_test_group_both_ways, :outside, 3)
+
+      assert_runs_like_beam(source, [{:start, [7, outside]}], tmp_dir, stacktraces?: false)
+    end
+
+    test "errors under functions that call each other", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_errors).
+      -export([twice/2]).
+      twice(N, X) -> {through(N, X), through(N, ok), N}.
+      through(N, X) -> try a(N, X) catch error:Reason -> {caught, Reason, N} end.
+      a(0, X) -> check(X);
+      a(N, X) -> [N | b(N - 1, X)].
+      b(0, X) -> check(X);
+      b(N, X) -> {N, a(N - 1, X)}.
+      check(ok) -> [];
+      check(X) -> error(X).
+      """
+
+      assert_grouped(compile_erlang(source), ["a/2", "b/2"])
+      calls = [{:twice, [0, :bad]}, {:twice, [5, :bad]}, {:twice, [6, :bad]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces?: false)
+    end
+
+    test "a function that waits deep in mutual body recursion goes on", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_deep_wait).
+      -export([message/1, timeout/1]).
+      message(N) ->
+          Parent = self(),
+          spawn(fun() -> Parent ! {go, N} end),
+          a(N, message).
+      timeout(N) -> a(N, timeout).
+      a(0, Kind) -> wait(Kind);
+      a(N, Kind) -> [N | b(N - 1, Kind)].
+      b(0, Kind) -> wait(Kind);
+      b(N, Kind) -> {N, a(N - 1, Kind)}.
+      wait(message) -> receive {go, N} -> [N] end;
+      wait(timeout) -> receive never -> a(1, message) after 5 -> done end.
+      """
+
+      binary = compile_erlang(source)
+      assert_grouped(binary, ["a/2", "b/2", "wait/1"])
+      calls = [{:message, [3]}, {:message, [4]}, {:timeout, [3]}, {:timeout, [4]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: false) ==
+               run_beam(binary, calls)
+    end
+
+    test "waiting copies of functions that call each other", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_copies).
+      -export([a/1, b/1]).
+      a([]) -> [];
+      a([H | T]) -> [H | b(T)].
+      b([]) -> {};
+      b([H | T]) -> {H, a(T)}.
+      """
+
+      binary = compile_erlang(source)
+      assert_grouped(binary, ["a/1", "b/1"])
+      [result] = run_beam(binary, [{:a, [[1, 2, 3]]}])
+
+      for copied <- [[:a], [:a, :b]] do
+        copy_mfas = MapSet.new(copied, &{:calls_test_group_copies, &1, 1})
+
+        assert run_js(binary, [{:a@async, [[1, 2, 3]]}, {:a, [[1, 2, 3]]}], tmp_dir,
+                 copy_mfas: copy_mfas,
+                 pausable: :all,
+                 stacktraces?: false
+               ) == [result, result]
+      end
     end
 
     test "y registers come back after each call, also after a trim", %{tmp_dir: tmp_dir} do

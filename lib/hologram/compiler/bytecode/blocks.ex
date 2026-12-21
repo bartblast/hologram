@@ -21,32 +21,36 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   end
 
   @doc """
-  Returns the JS of a non-tail call of the current function to itself, given its JS name and the JS
-  that writes the args to `X`. It pushes the frame as a split call does and jumps to the function's
-  entry, with the args already in their registers. With client stacktraces compiled in, it does so
-  only when the function's entry block is the function itself, and otherwise enters it like any
-  split call, through the traced entry block that gives the call a frame of its own.
+  Returns the JS of a non-tail call to a function that shares the current function's JS function, or
+  to the current function itself, given the callee, its entry label and the JS that writes the args
+  to `X`. It pushes the frame as a split call does and jumps to the callee's entry, with the args
+  already in their registers. With client stacktraces compiled in, when a function can only call
+  itself this way, it jumps only when the function's entry block is the function itself, and
+  otherwise enters it like any split call, through the traced entry block that gives the call a
+  frame of its own.
 
   Raises `ArgumentError` when the call is reached with different frame sizes.
   """
-  @spec split_self_call(Context.t(), String.t(), iodata) :: {iodata, Context.t()}
-  def split_self_call(context, function_js, args_js) do
-    callee =
-      "the call of #{Exception.format_mfa(context.module, context.function, context.arity)}"
-
+  @spec split_jump_call(Context.t(), mfa, pos_integer, iodata) :: {iodata, Context.t()}
+  def split_jump_call(context, {module, name, arity} = mfa, entry, args_js) do
+    callee = "the call of #{Exception.format_mfa(module, name, arity)}"
     {push_js, restore_js, split_context} = split(context, callee)
-    {jump_js, new_context} = Context.jump(split_context, context.entry)
+    {jump_js, new_context} = Context.jump(split_context, entry)
 
     call_js =
-      if context.stacktraces?,
-        do: [
+      if context.stacktraces? do
+        function_js = Context.local_function(context, mfa)
+
+        [
           " if (#{function_js}.entry === p) ",
           jump_js,
           " ",
           args_js,
           "return #{function_js}.entry;"
-        ],
-        else: [" ", jump_js]
+        ]
+      else
+        [" ", jump_js]
+      end
 
     {[push_js, call_js, "\n", restore_js], new_context}
   end
@@ -164,8 +168,8 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
 
   # The y registers of the stack frame go on the process's stack, under the function itself (p) and
   # the label it goes on at after the call. That block starts at the case after the return, with the
-  # result already in x0, which every block declares from X[0], or which a return of the function
-  # to itself leaves there when it goes on in place.
+  # result already in x0, which every block declares from X[0], or which a return in the same JS
+  # function leaves there when it goes on in place.
   #
   # In a function with a try or a catch, the innermost active handler goes under them. When the
   # callee raises, the scheduler runs the function at the same label with the error, which is thrown

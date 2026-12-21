@@ -71,11 +71,14 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
         with_jump
         |> local("h")
         |> set_catch("throw error;")
+        |> in_group([@function, @other_function], 8)
         |> for_function(@other_function)
 
       assert next.registers == MapSet.new()
       assert next.locals == MapSet.new()
       assert next.labels == MapSet.new([6])
+      assert next.last_label == 6
+      assert next.group == %{}
       assert next.catch == nil
       assert next.jumps? == false
       assert next.location == nil
@@ -126,6 +129,83 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
     next = for_function(%{context | stacktraces?: false}, @other_function, :waiting)
     assert next.stacktraces? == false
+  end
+
+  describe "in_group/3" do
+    setup %{context: context} do
+      [group_context: in_group(context, [@function, @other_function], 8)]
+    end
+
+    test "sets the group", %{group_context: context} do
+      assert context.group == %{{:"a'b", 2} => 2, {:g, 0} => 6}
+    end
+
+    test "makes the entries of the members labels a jump can target", %{
+      context: context,
+      group_context: group_context
+    } do
+      assert group_context.labels == MapSet.put(context.labels, 6)
+
+      assert {"{label = 6; continue body;}", %{jumps?: true}} = jump(group_context, 6)
+    end
+
+    test "starts new labels above the given one", %{group_context: context} do
+      {first, first_context} = resume_label(context)
+      {second, _second_context} = new_label(first_context)
+
+      assert {first, second} == {9, 10}
+    end
+
+    test "keeps the numbers of the labels", %{context: context} do
+      # The labels of the members start at 1 together, so those of this one start later.
+      member_context =
+        context
+        |> for_function(@other_function, :pausable)
+        |> in_group([@function, @other_function], 8)
+
+      assert label_js(member_context, @other_function.entry) == "6"
+      assert label_js(member_context, @function.entry) == "2"
+    end
+
+    test "tells whether a member calls a member in a non-tail call", %{context: context} do
+      module = :"m\"n"
+
+      # The flag is the same in the context of every member, whichever of them makes the call.
+      for callee <- [{module, :"a'b", 2}, {module, :g, 0}],
+          caller <- [@function, @other_function] do
+        calling = %{caller | body: [{:call, elem(callee, 2), callee} | caller.body]}
+
+        members =
+          Enum.map(
+            [@function, @other_function],
+            &if(&1.name == caller.name, do: calling, else: &1)
+          )
+
+        for member <- members do
+          member_context = for_function(context, member, :pausable)
+          assert in_group(member_context, members, 8).self_calls?
+        end
+      end
+
+      for other_call <- [
+            {:call_only, 2, {module, :"a'b", 2}},
+            {:call_last, 2, {module, :"a'b", 2}, 1},
+            {:call_ext, 2, {:extfunc, module, :"a'b", 2}},
+            {:call, 1, {module, :h, 1}}
+          ] do
+        caller = %{@other_function | body: [other_call | @other_function.body]}
+
+        refute in_group(context, [@function, caller], 8).self_calls?
+      end
+    end
+  end
+
+  test "catches?/1" do
+    for opcode <- [:catch, :try] do
+      assert catches?(%{@function | body: [{opcode, {:y, 0}, {:f, 6}} | @function.body]})
+    end
+
+    refute catches?(@function)
   end
 
   test "put_call/2 records each call once, for the current function only", %{context: context} do

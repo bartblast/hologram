@@ -76,17 +76,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   end
 
   # A function that calls itself pushes its frame and jumps to its own entry, without the bounce
-  # through the scheduler loop (see Blocks.split_self_call/3).
+  # through the scheduler loop (see Blocks.split_jump_call/4).
   def encode(
         {:call, _arity, {module, name, arity} = mfa},
         %Context{self_calls?: true, module: module, function: name, arity: arity} = context
-      ) do
-    {args_js, args_context} = pass_args(context, mfa)
-    function_js = Context.local_function(context, mfa)
-    call_context = Context.put_call(args_context, {:local, {name, arity}})
-    {js, new_context} = Blocks.split_self_call(call_context, function_js, args_js)
-    {[Context.location_js(context), js], new_context}
-  end
+      ),
+      do: jump_call(context, mfa, context.entry)
+
+  # So does a function that calls another one of its group, whose entry is in the same JS function.
+  def encode({:call, _arity, {_module, name, arity} = mfa}, %Context{group: group} = context)
+      when is_map_key(group, {name, arity}),
+      do: jump_call(context, mfa, group[{name, arity}])
 
   def encode({:call, _arity, mfa}, context) do
     if split?(context, mfa),
@@ -109,6 +109,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
         } = context
       ),
       do: Context.jump(context, entry)
+
+  # A function of the same group shares this one's JS function, registers included, so its entry is
+  # a jump away too.
+  def encode({:call_only, _arity, {_module, name, arity}}, %Context{group: group} = context)
+      when is_map_key(group, {name, arity}) do
+    context
+    |> Context.put_call({:local, {name, arity}})
+    |> Context.jump(group[{name, arity}])
+  end
 
   def encode({:call_only, _arity, mfa}, context) do
     if split?(context, mfa),
@@ -289,6 +298,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     callee = "the call of #{Exception.format_mfa(module, name, arity)}"
     {js, new_context} = Blocks.split_call(args_context, entry_js, callee)
     {[Context.location_js(context), args_js, js], new_context}
+  end
+
+  defp jump_call(context, {_module, name, arity} = mfa, entry) do
+    {args_js, args_context} = pass_args(context, mfa)
+    call_context = Context.put_call(args_context, {:local, {name, arity}})
+    {js, new_context} = Blocks.split_jump_call(call_context, mfa, entry, args_js)
+    {[Context.location_js(context), js], new_context}
   end
 
   # The frame goes away before the callee starts, as on the BEAM, so no location is written on it.
