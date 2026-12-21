@@ -3028,6 +3028,74 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert run_js(binary, [{:ag, [4_194_240, 4_194_239]}], tmp_dir) == [{:ok, :no}]
     end
 
+    # The parsing functions are compiled from the BEAM's own erlang module, cut down to them, except
+    # big_binary_to_int/2, which has a hand port. The calls build the texts themselves and return
+    # something small, like the ones for the shifts above.
+    test "parsing integers near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_calls_parse_limit).
+      -export([decimal/2, repeated/6]).
+      decimal(Kind, Last) ->
+        P = 1 bsl (4194240 - id(1)),
+        Max = P - 1 + P,
+        Text = integer_to_binary(Max),
+        Start = binary:part(Text, 0, byte_size(Text) - 1),
+        try parse(Kind, <<Start/binary, Last>>, 10) of
+          R -> R =:= Max
+        catch
+          error:E:Stack -> caught(E, Stack)
+        end.
+      repeated(Kind, Prefix, Char, Count, Suffix, Base) ->
+        Text = <<Prefix/binary, (binary:copy(Char, Count))/binary, Suffix/binary>>,
+        try parse(Kind, Text, Base) of
+          R -> R rem 1000003
+        catch
+          error:E:Stack -> caught(E, Stack)
+        end.
+      caught(Reason, [{Module, Name, Args, _} | _]) -> {Reason, Module, Name, length(Args)}.
+      id(X) -> X.
+      parse(binary, Text, 10) -> binary_to_integer(Text);
+      parse(binary, Text, Base) -> binary_to_integer(Text, Base);
+      parse(list, Text, 10) -> list_to_integer(binary_to_list(Text));
+      parse(list, Text, Base) -> list_to_integer(binary_to_list(Text), Base).
+      """
+
+      # The decimal digits of the biggest integer end with 5
+      calls =
+        for kind <- [:binary, :list],
+            call <- [
+              {:decimal, [kind, ?5]},
+              {:decimal, [kind, ?6]},
+              {:repeated, [kind, "", "F", 1_048_560, "", 16]},
+              {:repeated, [kind, "-", "F", 1_048_560, "", 16]},
+              {:repeated, [kind, "1", "0", 1_048_560, "", 16]},
+              {:repeated, [kind, "-1", "0", 1_048_560, "", 16]},
+              {:repeated, [kind, "1", "0", 1_048_560, "x", 16]},
+              {:repeated, [kind, "", "1", 1_262_610, "x", 10]},
+              {:repeated, [kind, "", "1", 1_262_611, "x", 10]},
+              {:repeated, [kind, "x", "1", 1_262_611, "", 10]}
+            ],
+            do: call
+
+      {:erlang, erlang_binary, _file} = :code.get_object_code(:erlang)
+      erlang_beam_file = BeamFile.read(erlang_binary)
+
+      names = [:badarg_with_info, :binary_to_integer, :error_with_info, :list_to_integer]
+      functions = Enum.filter(erlang_beam_file.functions, &(&1.name in names))
+
+      binary = compile_erlang(source)
+
+      js_results =
+        run_js(binary, calls, tmp_dir,
+          other_modules: [%{erlang_beam_file | functions: functions}],
+          stacktraces: true,
+          timeout: 120_000
+        )
+
+      # The BEAM runs its own erlang module, which it can't load again
+      assert js_results == run_beam(binary, calls)
+    end
+
     test "node/1 in a guard", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_guard_node).

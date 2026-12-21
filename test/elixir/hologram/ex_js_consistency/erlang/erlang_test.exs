@@ -14299,6 +14299,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert List.to_integer(result) <= 29
     end
 
+    test "returns the word size" do
+      assert :erlang.system_info(:wordsize) == 8
+    end
+
     test "raises ArgumentError on non-atom item" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid system info item"),

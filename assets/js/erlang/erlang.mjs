@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
 import Erlang_Zlib from "../erlang/zlib.mjs";
@@ -2256,6 +2257,19 @@ const Erlang = {
   },
   // End band/2
   // Deps: []
+
+  // Private in OTP. The functions that turn a text into an integer call it when erts_internal returns
+  // big. The OTP code combines the digits with a recursion too deep for the JS stack.
+  // Start big_binary_to_int/2
+  "big_binary_to_int/2": (binary, base) => {
+    const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
+
+    return Type.isAtom(result) && Type.atomToString(result) === "big"
+      ? Type.atom("system_limit")
+      : result;
+  },
+  // End big_binary_to_int/2
+  // Deps: [:erts_internal.binary_to_integer/2]
 
   // Start binary_part/3
   "binary_part/3": (subject, start, length) => {
@@ -6631,6 +6645,10 @@ const Erlang = {
         // The newest Erlang/OTP release the client runtime emulates
         case "otp_release":
           return Type.charlist("29");
+
+        // In bytes. The client emulates a 64-bit BEAM.
+        case "wordsize":
+          return Type.integer(8);
       }
 
       throw new HologramInterpreterError(

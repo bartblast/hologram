@@ -33,7 +33,7 @@ const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 const MAX_INTEGER_BITS = 4_194_240;
 
 // 2^MAX_INTEGER_BITS and its negation, the closest integers past the limit. They take 512 KB each,
-// so Type.#isPastIntegerLimit() builds them on the first integer that needs them.
+// so Type.isPastIntegerLimit() builds them on the first integer that needs them.
 let positiveIntegerLimit = null;
 let negativeIntegerLimit = null;
 
@@ -798,6 +798,21 @@ export default class Type {
     return Type.isInteger(term) || Type.isFloat(term);
   }
 
+  // Whether a BigInt is too big for the BEAM. The conversion to a number is cheap and gives an
+  // infinity only from about 2^1024, so smaller values never build the limits.
+  static isPastIntegerLimit(value) {
+    if (Number.isFinite(Number(value))) {
+      return false;
+    }
+
+    if (positiveIntegerLimit === null) {
+      positiveIntegerLimit = 1n << BigInt(MAX_INTEGER_BITS);
+      negativeIntegerLimit = -positiveIntegerLimit;
+    }
+
+    return value >= positiveIntegerLimit || value <= negativeIntegerLimit;
+  }
+
   static isPid(term) {
     return term.type === "pid";
   }
@@ -1520,7 +1535,7 @@ export default class Type {
   // Like Type.#integerFromBigInt(), but returns null when the value is past the BEAM's integer size
   // limit.
   static #integerWithinLimitFromBigInt(value) {
-    return Type.#isPastIntegerLimit(value)
+    return Type.isPastIntegerLimit(value)
       ? null
       : Type.#integerFromBigInt(value);
   }
@@ -1544,21 +1559,6 @@ export default class Type {
 
   static #isInt32(integer) {
     return typeof integer === "number" && (integer | 0) === integer;
-  }
-
-  // Whether a BigInt is too big for the BEAM. The conversion to a number is cheap and gives an
-  // infinity only from about 2^1024, so smaller values never build the limits.
-  static #isPastIntegerLimit(value) {
-    if (Number.isFinite(Number(value))) {
-      return false;
-    }
-
-    if (positiveIntegerLimit === null) {
-      positiveIntegerLimit = 1n << BigInt(MAX_INTEGER_BITS);
-      negativeIntegerLimit = -positiveIntegerLimit;
-    }
-
-    return value >= positiveIntegerLimit || value <= negativeIntegerLimit;
   }
 
   // The given map itself when the persistent map came back unchanged, otherwise a new map term.

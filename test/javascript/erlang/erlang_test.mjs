@@ -5727,6 +5727,41 @@ describe("Erlang", () => {
     });
   });
 
+  // Private in OTP, so it has no Elixir consistency tests.
+  describe("big_binary_to_int/2", () => {
+    const big_binary_to_int = Erlang["big_binary_to_int/2"];
+
+    it("integer within the size limit", () => {
+      const result = big_binary_to_int(
+        Type.bitstring("-123456789012345678901234567890"),
+        Type.integer(10),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.integer(-123456789012345678901234567890n),
+      );
+    });
+
+    it("integer past the size limit", () => {
+      const result = big_binary_to_int(
+        Type.bitstring("1" + "0".repeat(1_048_560)),
+        Type.integer(16),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("system_limit"));
+    });
+
+    it("invalid character", () => {
+      const result = big_binary_to_int(
+        Type.bitstring("123456789012345678901234567890x"),
+        Type.integer(10),
+      );
+
+      assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
   describe("binary_part/3", () => {
     const binary_part = Erlang["binary_part/3"];
 
@@ -26027,6 +26062,12 @@ describe("Erlang", () => {
       const result = system_info(Type.atom("otp_release"));
 
       assert.deepEqual(result, Type.charlist("29"));
+    });
+
+    it("returns the word size", () => {
+      const result = system_info(Type.atom("wordsize"));
+
+      assert.deepEqual(result, Type.integer(8));
     });
 
     it("raises ArgumentError on non-atom item", () => {

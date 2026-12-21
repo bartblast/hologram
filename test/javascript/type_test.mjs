@@ -3054,6 +3054,34 @@ describe("Type", () => {
     });
   });
 
+  describe("isPastIntegerLimit()", () => {
+    const limit = 1n << 4_194_240n;
+
+    it("small integer", () => {
+      assert.isFalse(Type.isPastIntegerLimit(1n));
+    });
+
+    it("integer too big for a float", () => {
+      assert.isFalse(Type.isPastIntegerLimit(1n << 2_000n));
+    });
+
+    it("biggest integer within the limit", () => {
+      assert.isFalse(Type.isPastIntegerLimit(limit - 1n));
+    });
+
+    it("smallest integer past the limit", () => {
+      assert.isTrue(Type.isPastIntegerLimit(limit));
+    });
+
+    it("biggest negative integer within the limit in magnitude", () => {
+      assert.isFalse(Type.isPastIntegerLimit(1n - limit));
+    });
+
+    it("smallest negative integer past the limit in magnitude", () => {
+      assert.isTrue(Type.isPastIntegerLimit(-limit));
+    });
+  });
+
   describe("isPid()", () => {
     it("returns true if the term is a pid", () => {
       const term = Type.pid("my_node@my_host", [0, 11, 222]);
