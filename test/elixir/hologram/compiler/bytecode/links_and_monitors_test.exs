@@ -955,6 +955,51 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
+    test "the options are the new process's flags, and the parent's flags aren't", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:spawn_test_spawn_opt_flags, "f/1, read/1", """
+        flags() ->
+          [{async_dist, false}, {fullsweep_after, 1}, {max_heap_size, 0},
+           {message_queue_data, on_heap}, {min_bin_vheap_size, 1}, {min_heap_size, 1},
+           {priority, normal}, {scheduler, 0}].
+        read(Parent) ->
+          Parent ! {flags, [{F, process_flag(F, V)} || {F, V} <- flags()]}.
+        f(Opts) ->
+          process_flag(async_dist, true),
+          process_flag(fullsweep_after, 3),
+          process_flag(max_heap_size, 9000000),
+          process_flag(message_queue_data, off_heap),
+          process_flag(min_bin_vheap_size, 100000),
+          process_flag(min_heap_size, 5000),
+          process_flag(priority, high),
+          process_flag(scheduler, 1),
+          spawn_opt(spawn_test_spawn_opt_flags, read, [self()], Opts),
+          receive {flags, Flags} -> Flags end.
+        """)
+
+      all_options = [
+        async_dist: true,
+        fullsweep_after: 70_000,
+        max_heap_size: %{size: 2_586, kill: false},
+        message_queue_data: :off_heap,
+        min_bin_vheap_size: 46_423,
+        min_heap_size: 2_000,
+        priority: :max,
+        scheduler: 1
+      ]
+
+      calls = [{:f, [[]]}, {:f, [all_options]}, {:f, [[min_bin_vheap_size: 46_423]]}]
+
+      assert [{:ok, defaults}, {:ok, flags}, {:ok, defaults}] =
+               assert_waits_like_beam(source, calls, tmp_dir)
+
+      assert defaults[:min_heap_size] == 233
+      assert flags[:min_heap_size] == 2_586
+      assert flags[:scheduler] == 1
+    end
+
     test "with a bad option or argument", %{tmp_dir: tmp_dir} do
       source =
         source(:spawn_test_spawn_opt_badarg, "f/1, link/3, opt/3", """
@@ -989,6 +1034,8 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
         [{:max_heap_size, %{size: 5}}],
         [{:min_heap_size, 1000}, {:max_heap_size, 500}],
         [{:max_heap_size, 500}, {:min_heap_size, 1000}],
+        [{:min_heap_size, 2000}, {:max_heap_size, 2000}],
+        [{:save_calls, 1}],
         [{:fullsweep_after, -1}],
         [{:message_queue_data, :x}],
         [{:async_dist, 1}],

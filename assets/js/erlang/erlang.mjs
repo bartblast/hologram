@@ -1704,11 +1704,9 @@ const Erlang = {
   // Spawns a process that applies module:fun to args, for the public function with the given name
   // (a JS string), and returns its PID, or {Pid, Ref} with the monitor option. options is a boxed
   // list of spawn_opt options, or JS null for spawn_link, which links and takes none. The link and
-  // the monitor are made before the new process runs. The client has no heaps and one scheduler, so
-  // the options for those are only checked. So is priority: unlike on the BEAM, processes run in the
-  // order they became runnable, whatever their priority. A heap size is a BEAM small integer (below
-  // 2^59), and the BEAM rounds min_heap_size up to a size of its heap table before it compares it
-  // with max_heap_size, which isn't done here.
+  // the monitor are made before the new process runs. The other options become flags of the new
+  // process, which inherits none from its parent, and like the flags they change nothing else (see
+  // process_flag/2).
   // Start _spawn_with_options/5
   "_spawn_with_options/5": (functionName, module, fun, args, options) => {
     const scheduler = Interpreter.scheduler();
@@ -1734,12 +1732,6 @@ const Erlang = {
 
     const isAtomIn = (term, names) =>
       Type.isAtom(term) && names.includes(Type.atomToString(term));
-
-    // The BEAM's largest small integer is 2^59 - 1.
-    const isSize = (term) =>
-      Type.isInteger(term) &&
-      Type.integerToBigInt(term) >= 0n &&
-      Type.integerToBigInt(term) < 2n ** 59n;
 
     const itemsOf = (list) => {
       if (!Type.isProperList(list)) {
@@ -1767,33 +1759,10 @@ const Erlang = {
       );
     };
 
-    // The max_heap_size option's size, or null when the value isn't valid.
-    const maxHeapSize = (value) => {
-      if (!Type.isMap(value)) {
-        return isSize(value) ? Type.integerToBigInt(value) : null;
-      }
-
-      const size = Type.mapGet(value, Type.atom("size"));
-
-      const hasBadFlag = [
-        "kill",
-        "error_logger",
-        "include_shared_binaries",
-      ].some((flag) => {
-        const flagValue = Type.mapGet(value, Type.atom(flag));
-        return flagValue !== undefined && !Type.isBoolean(flagValue);
-      });
-
-      return size !== undefined && isSize(size) && !hasBadFlag
-        ? Type.integerToBigInt(size)
-        : null;
-    };
-
     let isLink = options === null;
     let isMonitor = false;
     let unportedCase = null;
-    let minHeapSize = 0n;
-    let maxSize = 0n;
+    let flags = null;
 
     if (options !== null) {
       for (const option of itemsOf(options)) {
@@ -1839,37 +1808,21 @@ const Erlang = {
             break;
           }
 
-          case "priority":
-            isValid = isAtomIn(value, ["low", "normal", "high", "max"]);
-            break;
-
-          case "min_heap_size":
-            isValid = isSize(value);
-            minHeapSize = isValid ? Type.integerToBigInt(value) : 0n;
-            break;
-
-          case "min_bin_vheap_size":
-          case "fullsweep_after":
-            isValid = isSize(value);
-            break;
-
-          case "max_heap_size":
-            maxSize = maxHeapSize(value);
-            isValid = maxSize !== null;
-            break;
-
-          case "message_queue_data":
-            isValid = isAtomIn(value, ["off_heap", "on_heap"]);
-            break;
-
           case "async_dist":
-            isValid = Type.isBoolean(value);
+          case "fullsweep_after":
+          case "max_heap_size":
+          case "message_queue_data":
+          case "min_bin_vheap_size":
+          case "min_heap_size":
+          case "priority":
+          case "scheduler": {
+            const name = Type.atomToString(key);
+            const flagValue = Erlang["_process_flag_value/2"](name, value);
+            isValid = flagValue !== null;
+            flags ??= new Map();
+            flags.set(name, flagValue);
             break;
-
-          // The client runs its processes on one scheduler, so it takes 0 and 1, as a BEAM with one does.
-          case "scheduler":
-            isValid = isSize(value) && Type.integerToBigInt(value) <= 1n;
-            break;
+          }
 
           default:
             isValid = false;
@@ -1881,9 +1834,34 @@ const Erlang = {
       }
     }
 
-    // The BEAM's smallest heap is 233 words.
-    if (maxSize !== 0n && (maxSize < 233n || maxSize < minHeapSize)) {
-      raiseBadopt();
+    // The BEAM keeps min_bin_vheap_size only next to one of these options, whatever their values.
+    if (
+      flags?.has("min_bin_vheap_size") &&
+      ![
+        "fullsweep_after",
+        "max_heap_size",
+        "min_heap_size",
+        "priority",
+        "scheduler",
+      ].some((name) => flags.has(name))
+    ) {
+      flags.delete("min_bin_vheap_size");
+    }
+
+    // Compared once all the options are read, so their order doesn't matter. The BEAM's smallest heap,
+    // which is the default, is 233 words.
+    if (flags?.has("max_heap_size")) {
+      const maxSize = Type.integerToBigInt(
+        Type.mapGet(flags.get("max_heap_size"), Type.atom("size")),
+      );
+
+      const minSize = Type.integerToBigInt(
+        flags.get("min_heap_size") ?? Type.integer(233),
+      );
+
+      if (maxSize !== 0n && maxSize < minSize) {
+        raiseBadopt();
+      }
     }
 
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
@@ -1905,6 +1883,8 @@ const Erlang = {
       [],
     );
 
+    process.flags = flags;
+
     if (isLink) {
       scheduler.link(current, process);
     }
@@ -1919,7 +1899,7 @@ const Erlang = {
     return Type.tuple([process.pid, ref]);
   },
   // End _spawn_with_options/5
-  // Deps: []
+  // Deps: [:erlang._process_flag_value/2]
 
   // Sets a timer that sends the message to dest, for the public function with the given name (a JS
   // string), and returns the timer's reference. start_timer sends {timeout, Ref, Message} instead of

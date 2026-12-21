@@ -29693,6 +29693,198 @@ describe("Erlang", () => {
       }
     });
 
+    describe("the new process's flags", () => {
+      const maxHeapSize = (size, options = {}) =>
+        Type.map([
+          [Type.atom("size"), Type.integer(size)],
+          ...Object.entries({
+            error_logger: true,
+            include_shared_binaries: false,
+            kill: true,
+            ...options,
+          }).map(([key, value]) => [Type.atom(key), Type.boolean(value)]),
+        ]);
+
+      const defaults = {
+        async_dist: Type.boolean(false),
+        fullsweep_after: Type.integer(65535),
+        max_heap_size: maxHeapSize(0),
+        message_queue_data: Type.atom("on_heap"),
+        min_bin_vheap_size: Type.integer(46422),
+        min_heap_size: Type.integer(233),
+        priority: Type.atom("normal"),
+        scheduler: integer0,
+      };
+
+      // Spawns a process that sets the flag, and returns the old value it got.
+      const childFlag = (name, options) => {
+        const pid = spawnOpt(
+          erlang,
+          Type.atom("process_flag"),
+          Type.list([Type.atom(name), defaults[name]]),
+          Type.list(options),
+        );
+
+        const process = Scheduler.lookup(pid);
+        Scheduler.run();
+
+        return process.result;
+      };
+
+      it("are the options", () => {
+        const cases = [
+          ["async_dist", Type.boolean(true), Type.boolean(true)],
+          ["fullsweep_after", Type.integer(10), Type.integer(10)],
+          ["fullsweep_after", Type.integer(70000), Type.integer(4464)],
+          ["max_heap_size", Type.integer(5000), maxHeapSize(5000)],
+          [
+            "max_heap_size",
+            Type.map([
+              [Type.atom("size"), Type.integer(233)],
+              [Type.atom("kill"), Type.boolean(false)],
+              [Type.atom("other"), integer1],
+            ]),
+            maxHeapSize(233, {kill: false}),
+          ],
+          ["message_queue_data", Type.atom("off_heap"), Type.atom("off_heap")],
+          ["min_heap_size", Type.integer(1000), Type.integer(1598)],
+          ["priority", Type.atom("max"), Type.atom("max")],
+          ["scheduler", integer1, integer1],
+        ];
+
+        for (const [name, value, expected] of cases) {
+          assert.deepStrictEqual(
+            childFlag(name, [option(name, value)]),
+            expected,
+            name,
+          );
+        }
+      });
+
+      it("keep min_bin_vheap_size only next to some of the other options", () => {
+        const minBinVheapSize = option(
+          "min_bin_vheap_size",
+          Type.integer(46423),
+        );
+
+        for (const others of [
+          [],
+          [link],
+          [option("async_dist", Type.boolean(true))],
+          [option("message_queue_data", Type.atom("off_heap"))],
+        ]) {
+          assert.deepStrictEqual(
+            childFlag("min_bin_vheap_size", [minBinVheapSize, ...others]),
+            Type.integer(46422),
+          );
+        }
+
+        for (const other of [
+          option("fullsweep_after", Type.integer(65535)),
+          option("max_heap_size", integer0),
+          option("min_heap_size", integer0),
+          option("priority", Type.atom("normal")),
+          option("scheduler", integer0),
+        ]) {
+          for (const options of [
+            [minBinVheapSize, other],
+            [other, minBinVheapSize],
+          ]) {
+            assert.deepStrictEqual(
+              childFlag("min_bin_vheap_size", options),
+              Type.integer(75113),
+            );
+          }
+        }
+      });
+
+      it("are the last values of repeated options", () => {
+        const options = [
+          option("max_heap_size", maxHeapSize(5000, {kill: false})),
+          option("priority", Type.atom("low")),
+          option("max_heap_size", Type.integer(6000)),
+          option("priority", Type.atom("high")),
+        ];
+
+        assert.deepStrictEqual(
+          childFlag("max_heap_size", options),
+          maxHeapSize(6000),
+        );
+
+        assert.deepStrictEqual(
+          childFlag("priority", options),
+          Type.atom("high"),
+        );
+      });
+
+      it("have the defaults without options, whatever the parent's flags are", () => {
+        const parentFlags = {
+          async_dist: Type.boolean(true),
+          fullsweep_after: integer3,
+          max_heap_size: Type.integer(9000000),
+          message_queue_data: Type.atom("off_heap"),
+          min_bin_vheap_size: Type.integer(100000),
+          min_heap_size: Type.integer(5000),
+          priority: Type.atom("high"),
+          scheduler: integer1,
+        };
+
+        for (const [name, value] of Object.entries(parentFlags)) {
+          Erlang["process_flag/2"](Type.atom(name), value);
+        }
+
+        for (const [name, value] of Object.entries(defaults)) {
+          assert.deepStrictEqual(childFlag(name, []), value, name);
+        }
+      });
+    });
+
+    it("compares max_heap_size with the last min_heap_size, rounded up to a heap size", () => {
+      const min = (size) => option("min_heap_size", Type.integer(size));
+      const max = (size) => option("max_heap_size", Type.integer(size));
+
+      for (const options of [
+        [min(2000), max(2586)],
+        [max(2586), min(2000)],
+        [min(5000), max(300), min(0)],
+        [min(5000), max(300), max(0)],
+      ]) {
+        assert.isTrue(
+          Type.isPid(spawnOpt(erlang, isAtom, args, Type.list(options))),
+        );
+      }
+
+      for (const options of [
+        [min(2000), max(2000)],
+        [min(2000), max(2585)],
+        [max(2585), min(2000)],
+        [min(234), max(375)],
+      ]) {
+        assertBoxedError(
+          () => spawnOpt(erlang, isAtom, args, Type.list(options)),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid spawn option"),
+        );
+      }
+    });
+
+    // Client-only: the BEAM crashes.
+    it("raises ArgumentError for a min size past the largest heap size", () => {
+      for (const name of ["min_bin_vheap_size", "min_heap_size"]) {
+        assertBoxedError(
+          () =>
+            spawnOpt(
+              erlang,
+              isAtom,
+              args,
+              Type.list([option(name, Type.integer(885767171276248n))]),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid spawn option"),
+        );
+      }
+    });
+
     // Client-only: the BEAM takes them.
     it("throws for {link, Opts} and {monitor, Opts} with options, after checking the other options and the arguments", () => {
       const linkOpts = option("link", Type.list([Type.atom("priority")]));
@@ -29787,6 +29979,12 @@ describe("Erlang", () => {
         [option("fullsweep_after", Type.integer(-1))],
         [option("message_queue_data", atomA)],
         [option("async_dist", integer1)],
+        // Flags that aren't options.
+        [option("error_handler", atomA)],
+        [option("monitor_nodes", Type.boolean(true))],
+        [option("save_calls", integer1)],
+        [option("sensitive", Type.boolean(true))],
+        [option("trap_exit", Type.boolean(true))],
         [option("scheduler", Type.integer(-1))],
         [option("scheduler", atomA)],
       ];

@@ -16466,8 +16466,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "spawn_opt/4" do
+    @spawn_flag_defaults [
+      async_dist: false,
+      fullsweep_after: 65_535,
+      max_heap_size: %{size: 0, kill: true, error_logger: true, include_shared_binaries: false},
+      message_queue_data: :on_heap,
+      min_bin_vheap_size: 46_422,
+      min_heap_size: 233,
+      priority: :normal,
+      scheduler: 0
+    ]
+
+    # Spawns a process that sets the flag, and returns the old value it got.
+    defp child_flag(name, options) do
+      parent = self()
+      ref = make_ref()
+
+      read = fn ->
+        send(parent, {ref, :erlang.process_flag(name, @spawn_flag_defaults[name])})
+      end
+
+      :erlang.spawn_opt(:erlang, :apply, [read, []], options)
+
+      assert_receive {^ref, value}
+      value
+    end
+
     # The client-only tests have no counterpart here:
     # "throws for {link, Opts} and {monitor, Opts} with options, after checking the other options and the arguments"
+    # "raises ArgumentError for a min size past the largest heap size"
     # "raises ArgumentError for a scheduler other than 0 and 1"
     # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
@@ -16549,6 +16576,93 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert Process.info(self(), :monitors) == {:monitors, []}
     end
 
+    test "the new process's flags are the options" do
+      cases = [
+        {:async_dist, true, true},
+        {:fullsweep_after, 10, 10},
+        {:fullsweep_after, 70_000, 4_464},
+        {:max_heap_size, 5_000, max_heap_size(5_000)},
+        {:max_heap_size, %{size: 233, kill: false, other: 1},
+         %{max_heap_size(233) | kill: false}},
+        {:message_queue_data, :off_heap, :off_heap},
+        {:min_heap_size, 1_000, 1_598},
+        {:priority, :max, :max},
+        {:scheduler, 1, 1}
+      ]
+
+      for {name, value, expected} <- cases do
+        assert child_flag(name, [{name, value}]) == expected
+      end
+    end
+
+    test "the new process's flags keep min_bin_vheap_size only next to some of the other options" do
+      min_bin_vheap_size = {:min_bin_vheap_size, 46_423}
+
+      for others <- [[], [:link], [async_dist: true], [message_queue_data: :off_heap]] do
+        assert child_flag(:min_bin_vheap_size, [min_bin_vheap_size | others]) == 46_422
+      end
+
+      for other <- [
+            fullsweep_after: 65_535,
+            max_heap_size: 0,
+            min_heap_size: 0,
+            priority: :normal,
+            scheduler: 0
+          ],
+          options <- [[min_bin_vheap_size, other], [other, min_bin_vheap_size]] do
+        assert child_flag(:min_bin_vheap_size, options) == 75_113
+      end
+    end
+
+    test "the new process's flags are the last values of repeated options" do
+      options = [
+        max_heap_size: %{size: 5_000, kill: false},
+        priority: :low,
+        max_heap_size: 6_000,
+        priority: :high
+      ]
+
+      assert child_flag(:max_heap_size, options) == max_heap_size(6_000)
+      assert child_flag(:priority, options) == :high
+    end
+
+    test "the new process's flags have the defaults without options, whatever the parent's flags are" do
+      Process.flag(:async_dist, true)
+      Process.flag(:fullsweep_after, 3)
+      Process.flag(:max_heap_size, 9_000_000)
+      Process.flag(:message_queue_data, :off_heap)
+      Process.flag(:min_bin_vheap_size, 100_000)
+      Process.flag(:min_heap_size, 5_000)
+      Process.flag(:priority, :high)
+      Process.flag(:scheduler, 1)
+
+      for {name, value} <- @spawn_flag_defaults do
+        assert child_flag(name, []) == value
+      end
+    end
+
+    test "compares max_heap_size with the last min_heap_size, rounded up to a heap size" do
+      for options <- [
+            [min_heap_size: 2_000, max_heap_size: 2_586],
+            [max_heap_size: 2_586, min_heap_size: 2_000],
+            [min_heap_size: 5_000, max_heap_size: 300, min_heap_size: 0],
+            [min_heap_size: 5_000, max_heap_size: 300, max_heap_size: 0]
+          ] do
+        assert is_pid(:erlang.spawn_opt(:erlang, :is_atom, [:a], options))
+      end
+
+      for options <- [
+            [min_heap_size: 2_000, max_heap_size: 2_000],
+            [min_heap_size: 2_000, max_heap_size: 2_585],
+            [max_heap_size: 2_585, min_heap_size: 2_000],
+            [min_heap_size: 234, max_heap_size: 375]
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(4, "invalid spawn option"),
+                     {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], options]}
+      end
+    end
+
     test "raises ArgumentError if an option is invalid" do
       option_lists = [
         [:a],
@@ -16577,6 +16691,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         [fullsweep_after: -1],
         [message_queue_data: :a],
         [async_dist: 1],
+        # Flags that aren't options.
+        [error_handler: :a],
+        [monitor_nodes: true],
+        [save_calls: 1],
+        [sensitive: true],
+        [trap_exit: true],
         [scheduler: -1],
         [scheduler: :a]
       ]
