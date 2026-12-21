@@ -3270,10 +3270,10 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Brings the given Erlang modules of the call graph, the ones `list_changed_erlang_modules/1` found,
-  in line with their BEAM files as they are now, the BEAM-built Elixir modules among them with their
-  definition IR, built into the given IR PLT first when it doesn't hold it (see
-  `CallGraph.patch_erlang_modules/3`).
+  Brings the given Erlang modules of the call graph, the ones `list_changed_erlang_modules/1` found
+  and the added BEAM-built Elixir modules, in line with their BEAM files as they are now, the
+  BEAM-built Elixir modules among them with their definition IR, built into the given IR PLT first
+  when it doesn't hold it (see `CallGraph.patch_erlang_modules/3`).
   """
   @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
   def patch_erlang_modules!(call_graph, ir_plt, modules) do

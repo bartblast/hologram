@@ -1927,16 +1927,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {String.Chars.Hologram.Test.IncrementalBuild.Struct1, struct_impl_source("struct")},
       # The broadcast puts the component in the runtime bundle.
       {IncrementalBuild.BroadcastComponent, broadcast_component_source("broadcast")},
-      {IncrementalBuild.Broadcaster,
-       """
-       defmodule Hologram.Test.IncrementalBuild.Broadcaster do
-         alias Hologram.Test.IncrementalBuild.BroadcastComponent
-
-         def notify do
-           Hologram.Realtime.broadcast_action(:channel, :show, %{component: BroadcastComponent})
-         end
-       end
-       """},
+      {IncrementalBuild.Broadcaster, broadcaster_source()},
       {IncrementalBuild.Layout,
        """
        defmodule Hologram.Test.IncrementalBuild.Layout do
@@ -2063,6 +2054,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       def template do
         ~HOLO"#{markup}"
+      end
+    end
+    """
+  end
+
+  defp broadcaster_source do
+    """
+    defmodule Hologram.Test.IncrementalBuild.Broadcaster do
+      alias Hologram.Test.IncrementalBuild.BroadcastComponent
+
+      def notify do
+        Hologram.Realtime.broadcast_action(:channel, :show, %{component: BroadcastComponent})
       end
     end
     """
@@ -9052,6 +9055,52 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
         assert list_differing_fields(record, expected_record) == []
       end
+    end
+
+    @tag timeout: 600_000
+    test "put what an added broadcast caller compiled from its BEAM file references in the runtime",
+         %{opts: opts} do
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.Broadcaster])
+
+      delete_incremental_beam(IncrementalBuild.Broadcaster)
+      write_incremental_manifest()
+      initial_record = build_from_scratch(opts)
+
+      component_mfa = {IncrementalBuild.BroadcastComponent, :template, 0}
+      refute component_mfa in initial_record.mfas_by_bundle.runtime
+
+      edit_incremental_source(IncrementalBuild.Broadcaster, broadcaster_source())
+      record = build_incrementally(opts)
+
+      assert component_mfa in record.mfas_by_bundle.runtime
+      assert PLT.member?(cache_state().erlang_info_plt, IncrementalBuild.Broadcaster)
+
+      scratch_record = build_from_scratch(opts)
+
+      assert component_mfa in scratch_record.mfas_by_bundle.runtime
+      assert list_changed_bundles(record, scratch_record) == []
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after a module compiled from its BEAM file is restored",
+         %{opts: opts} do
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.SplitHelper])
+      build_from_scratch(opts)
+
+      delete_incremental_beam(IncrementalBuild.SplitHelper)
+      write_incremental_manifest()
+      build_incrementally(opts)
+      assert split_helper_function_kinds() == []
+
+      edit_incremental_source(IncrementalBuild.SplitHelper, split_helper_source())
+      record = build_incrementally(opts)
+      assert split_helper_function_kinds() == ["Erlang"]
+
+      built_bundles = [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}]
+      assert record.built == expected_built(built_bundles)
+
+      differences = list_differences(:running_vm, built_bundles, record, build_from_scratch(opts))
+      assert Enum.reject(differences, fn {_name, items} -> items == [] end) == []
     end
   end
 end

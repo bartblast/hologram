@@ -2084,9 +2084,8 @@ defmodule Hologram.Compiler.CallGraph do
   edges of a protocol to a removed implementation are not kept, since the protocol has none in a
   graph built from scratch.
 
-  The BEAM-built Elixir modules (see start/1) are only removed here: patch_erlang_modules/3 rebuilds
-  the edited ones and the restored ones that still have an Erlang info entry, and the walk of
-  build_reach/3 builds the other added ones it reaches.
+  The BEAM-built Elixir modules (see start/1) are only removed here: the compile task builds the
+  edited and the added ones with patch_erlang_modules/3, before the walk of build_reach/3.
 
   Benchmarks: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/patch_3/README.md
   """
