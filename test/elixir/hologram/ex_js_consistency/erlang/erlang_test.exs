@@ -10378,6 +10378,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       identity_map = Map.new(1..40, &{&1, &1})
       big_map = &Map.put(identity_map, 7, &1)
 
+      big_map_with_key = fn key, value ->
+        value
+        |> big_map.()
+        |> Map.put(key, value)
+      end
+
       rows = [
         {[{{:"$1", :"$2"}}], {1, 2}},
         {[{{:"$1", {{:"$2", {{:"$1"}}}}}}], {1, {2, {1}}}},
@@ -10400,6 +10406,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         {[{{:a, %{b: :"$1"}}}], {:a, %{b: 1}}},
         {[%{{{:"$1"}} => {{:"$2"}}}], %{{1} => {2}}},
         {[big_map.(:"$2")], big_map.(2)},
+        {[big_map_with_key.({{:"$1"}}, :"$2")], big_map_with_key.({1}, 2)},
         {[{:const, {{3}}}], {{3}}},
         {[{:const, :"$1"}], :"$1"},
         {[{:const, {1}}], {1}},
@@ -10435,12 +10442,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "returns the unbound variable errors in the order the parts are compiled" do
+      # The keys from 1 to 40 and one key that is a variable
+      big_map_with_variable_key =
+        1..40
+        |> Map.new(&{&1, &1})
+        |> Map.put(:"$3", :"$4")
+
       rows = [
         {[], [{{:"$1", [:"$2", :"$3"], :"$4"}}], [4, 2, 3, 1]},
         {[], [{{:"$1", [:"$2", :"$3" | :"$4"], :"$5"}}], [5, 2, 3, 4, 1]},
         {[[:"$2"]], [{{:"$3", :"$1"}}], [2, 1, 3]},
         {[], [%{:"$3" => :"$4"}], [4, 3]},
-        {[], [%{{{:"$1"}} => :"$2", [:"$3"] => :"$4"}], [4, 2, 3, 1]}
+        {[], [%{{{:"$1"}} => :"$2", [:"$3"] => :"$4"}], [4, 2, 3, 1]},
+        {[], [big_map_with_variable_key], [3, 4]}
       ]
 
       for {guards, body, numbers} <- rows do

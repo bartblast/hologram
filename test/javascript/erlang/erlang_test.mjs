@@ -20080,6 +20080,10 @@ describe("Erlang", () => {
           ],
           [[bigMap(var2)], bigMap(integer2)],
           [
+            [Type.mapPut(bigMap(var2), tupleExpr(var1), var2)],
+            Type.mapPut(bigMap(integer2), Type.tuple([integer1]), integer2),
+          ],
+          [
             [constExpr(tupleExpr(integer3))],
             Type.tuple([Type.tuple([integer3])]),
           ],
@@ -20143,6 +20147,15 @@ describe("Erlang", () => {
       });
 
       it("returns the unbound variable errors in the order the parts are compiled", () => {
+        // The keys from 1 to 40 and one key that is a variable
+        const bigMapWithVariableKey = Type.map([
+          ...Array.from({length: 40}, (_, i) => [
+            Type.integer(i + 1),
+            Type.integer(i + 1),
+          ]),
+          [var3, var4],
+        ]);
+
         const rows = [
           [[], [tupleExpr(var1, Type.list([var2, var3]), var4)], [4, 2, 3, 1]],
           [
@@ -20162,6 +20175,7 @@ describe("Erlang", () => {
             ],
             [4, 2, 3, 1],
           ],
+          [[], [bigMapWithVariableKey], [3, 4]],
         ];
 
         for (const [guards, body, numbers] of rows) {

@@ -353,6 +353,10 @@ const Erlang_Ets = {
       }
     };
 
+    // The BEAM keeps a map with up to this many keys as a flat map, and a bigger one as a hash trie,
+    // whose parts it compiles in another order.
+    const FLAT_MAP_MAX_SIZE = 32;
+
     // Takes a container's parts off the stack of values and pushes the container.
     const buildContainer = ({op, partCount}, values) => {
       if (op === "cons") {
@@ -363,7 +367,7 @@ const Erlang_Ets = {
         return;
       }
 
-      // The parts were pushed last to first.
+      // The parts were pushed last to first, except those of a big map.
       const parts = [];
 
       for (let i = 0; i < partCount; ++i) {
@@ -375,7 +379,19 @@ const Erlang_Ets = {
         return;
       }
 
-      // A map's parts are its keys and then its values.
+      // A big map's parts were pushed entry by entry, each key before its value.
+      if (op === "bigMap") {
+        const entries = [];
+
+        for (let i = partCount - 1; i > 0; i -= 2) {
+          entries.push([parts[i], parts[i - 1]]);
+        }
+
+        values.push(Type.map(entries));
+        return;
+      }
+
+      // A flat map's parts are its keys and then its values.
       const size = partCount / 2;
 
       values.push(
@@ -491,9 +507,10 @@ const Erlang_Ets = {
         // Compiles an expression into instructions that push values on a stack and build containers
         // from the values on it. The parts are visited in the order dmc_expr() takes them, which is
         // the order the BEAM lists the unbound variables in: a tuple's elements last to first, a
-        // list cell's head and then its tail, a map's values last to first and then its keys last
-        // to first. The BEAM takes a map with more than 32 keys in hash order, which the client
-        // doesn't keep, so it can list the unbound variables of such a map in another order.
+        // list cell's head and then its tail, a flat map's values last to first and then its keys
+        // last to first, a big map's entries first to last, each key before its value. The BEAM
+        // keeps the entries of a big map in hash order, which the client doesn't, so the unbound
+        // variables of different entries can be listed in another order.
         const compileExpression = (root) => {
           const instructions = [];
 
@@ -559,17 +576,24 @@ const Erlang_Ets = {
               }
             } else if (Type.isMap(expression)) {
               const entries = Type.mapEntries(expression);
+              const partCount = entries.length * 2;
 
-              pending.push({
-                instruction: {op: "map", partCount: entries.length * 2},
-              });
+              if (entries.length > FLAT_MAP_MAX_SIZE) {
+                pending.push({instruction: {op: "bigMap", partCount}});
 
-              for (const [key] of entries) {
-                pending.push({expression: key});
-              }
+                for (const [key, value] of entries.reverse()) {
+                  pending.push({expression: value}, {expression: key});
+                }
+              } else {
+                pending.push({instruction: {op: "map", partCount}});
 
-              for (const [, value] of entries) {
-                pending.push({expression: value});
+                for (const [key] of entries) {
+                  pending.push({expression: key});
+                }
+
+                for (const [, value] of entries) {
+                  pending.push({expression: value});
+                }
               }
             } else if (
               Type.isList(expression) &&
