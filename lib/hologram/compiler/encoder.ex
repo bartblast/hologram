@@ -424,21 +424,31 @@ defmodule Hologram.Compiler.Encoder do
     # so closures inside them get no waiting body. A closure whose own body waits already is
     # waiting code, so in waiting code that one body is the waiting body too.
     async? = has_async_call?(clauses, context)
-    fun_context = %{context | fun_arity: arity}
+    free_variables = IR.free_variables(clauses)
+    frame_arity = arity + MapSet.size(free_variables)
+    fun_context = %{context | fun_arity: frame_arity}
     clause_context = %{fun_context | async?: async?, copy?: async? and context.copy?}
     clauses_js = encode_as_array(clauses, clause_context)
-    name_js = encode_anonymous_function_name(context)
+
+    name_js =
+      if context.function, do: encode_as_string(anonymous_function_name(context), true)
 
     # A closure built in waiting code also carries a waiting body, the one waiting code that calls
     # it runs (see Interpreter.asyncCallAnonymousFunction()).
-    if context.copy? and not async? do
-      async_clauses_js = encode_as_array(clauses, %{fun_context | async?: true})
-      name_js = if name_js == "", do: ", null", else: name_js
+    async_clauses_js =
+      if context.copy? and not async? do
+        encode_as_array(clauses, %{fun_context | async?: true})
+      end
 
-      "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js}, #{async_clauses_js})"
-    else
-      "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js})"
-    end
+    # Only the function's stacktrace frame shows the arity that counts the outer variables.
+    frame_arity_js =
+      if context.function && frame_arity != arity && Hologram.client_stacktraces?() do
+        to_string(frame_arity)
+      end
+
+    optional_args_js = encode_optional_args([name_js, async_clauses_js, frame_arity_js])
+
+    "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{optional_args_js})"
   end
 
   def encode_ir(
@@ -1182,12 +1192,6 @@ defmodule Hologram.Compiler.Encoder do
     |> StringUtils.wrap("\"", "\"")
   end
 
-  defp encode_anonymous_function_name(%Context{function: nil}), do: ""
-
-  defp encode_anonymous_function_name(context) do
-    ", " <> encode_as_string(anonymous_function_name(context), true)
-  end
-
   defp encode_bitstring_modifier({:size, size}, context) do
     "size: #{encode_ir(size, context)}"
   end
@@ -1591,6 +1595,16 @@ defmodule Hologram.Compiler.Encoder do
       end
 
     encode_dynamic_named_function_call(module_ir, function_ir, args_ir, context)
+  end
+
+  # The trailing args of a JavaScript call, each with the comma before it. The missing ones, given
+  # as nil, are left out at the end and passed as null in front of a present one.
+  defp encode_optional_args(args) do
+    args
+    |> Enum.reverse()
+    |> Enum.drop_while(&is_nil/1)
+    |> Enum.reverse()
+    |> Enum.map_join(&", #{&1 || "null"}")
   end
 
   defp encode_primitive_type(type, value, as_string)

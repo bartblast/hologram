@@ -1107,6 +1107,71 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
 
+      it("the frame of a waiting body carries the frame arity", async () => {
+        let framesDuringCall;
+
+        const fun = Type.anonymousFunction(
+          1,
+          clausesReturning("plain"),
+          contextFixture({module: "Aaa.Bbb"}),
+          "-my_fun/0-fun-0-",
+          [
+            {
+              params: (_context) => [Type.variablePattern("x")],
+              guards: [],
+              body: async (_context) => {
+                framesDuringCall = CallStack.snapshot();
+                return Type.atom("ok");
+              },
+            },
+          ],
+          3,
+        );
+
+        await Interpreter.asyncCallAnonymousFunction(fun, [Type.integer(1)]);
+
+        assert.strictEqual(framesDuringCall[0].arityOrArgs, 3);
+      });
+
+      it("reports the function's own arity and args when no clause of a waiting body matches", async () => {
+        const fun = Type.anonymousFunction(
+          1,
+          clausesReturning("plain"),
+          contextFixture({module: "Aaa.Bbb"}),
+          "-my_fun/0-fun-0-",
+          [
+            {
+              params: (_context) => [Type.integer(1)],
+              guards: [],
+              body: async (_context) => Type.atom("ok"),
+            },
+          ],
+          3,
+        );
+
+        let error;
+
+        await assertBoxedErrorAsync(
+          async () => {
+            try {
+              await Interpreter.asyncCallAnonymousFunction(fun, [
+                Type.integer(2),
+              ]);
+            } catch (thrownError) {
+              error = thrownError;
+              throw thrownError;
+            }
+          },
+          "FunctionClauseError",
+          "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
+        );
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.arityOrArgs),
+          [Type.list([Type.integer(2)])],
+        );
+      });
+
       it("pushes no frame of its own for a capture", async () => {
         let framesDuringCall;
 
@@ -2870,6 +2935,60 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+
+    it("the frame carries the frame arity", () => {
+      let framesDuringCall;
+
+      const fun = Type.anonymousFunction(
+        1,
+        okClauses(() => (framesDuringCall = CallStack.snapshot())),
+        context,
+        "-my_fun/0-fun-0-",
+        null,
+        3,
+      );
+
+      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.strictEqual(framesDuringCall[0].arityOrArgs, 3);
+    });
+
+    it("reports the function's own arity and args when no clause matches", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.integer(1)],
+            guards: [],
+            body: (_context) => Type.atom("ok"),
+          },
+        ],
+        context,
+        "-my_fun/0-fun-0-",
+        null,
+        3,
+      );
+
+      let error;
+
+      assertBoxedError(
+        () => {
+          try {
+            Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
+          } catch (thrownError) {
+            error = thrownError;
+            throw thrownError;
+          }
+        },
+        "FunctionClauseError",
+        "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
+      );
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.arityOrArgs),
+        [Type.list([Type.integer(2)])],
+      );
     });
 
     it("pops the frame when no clause matches", () => {

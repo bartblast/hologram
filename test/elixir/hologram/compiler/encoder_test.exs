@@ -45,6 +45,32 @@ defmodule Hologram.Compiler.EncoderTest do
 
   defdelegate encode_ir(ir, context \\ %Context{}), to: Hologram.Compiler.Encoder
 
+  # fn x -> {x, y, z} end
+  defp outer_variables_fun_ir do
+    %IR.AnonymousFunctionType{
+      arity: 1,
+      captured_function: nil,
+      captured_module: nil,
+      clauses: [
+        %IR.FunctionClause{
+          params: [%IR.Variable{name: :x, version: 2}],
+          guards: [],
+          body: %IR.Block{
+            expressions: [
+              %IR.TupleType{
+                data: [
+                  %IR.Variable{name: :x, version: 2},
+                  %IR.Variable{name: :y, version: 0},
+                  %IR.Variable{name: :z, version: 1}
+                ]
+              }
+            ]
+          }
+        }
+      ]
+    }
+  end
+
   # :erlang.orelse/2 calls nested to the left over the given operands, the way `or` and `in` nest
   defp orelse_chain_ir([first_ir | rest_irs]) do
     Enum.reduce(rest_irs, first_ir, fn operand_ir, acc ->
@@ -859,6 +885,61 @@ defmodule Hologram.Compiler.EncoderTest do
         """)
 
       assert encode_ir(ir, %Context{async?: true, module: Aaa.Bbb}) == expected
+    end
+
+    test "carries the frame arity, which counts the outer variables" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      context = %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}
+
+      expected =
+        normalize_newlines("""
+        Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], context, "-my_fun/2-fun-0-", null, 3)\
+        """)
+
+      assert encode_ir(outer_variables_fun_ir(), context) == expected
+    end
+
+    test "in waiting code carries the frame arity after the waiting body" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      context = %Context{
+        arity: 2,
+        async?: true,
+        copy?: true,
+        function: :my_fun,
+        module: Aaa.Bbb
+      }
+
+      expected =
+        normalize_newlines("""
+        Type.anonymousFunction(1, [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], context, "-my_fun/2-fun-0-", [{params: (context) => [Type.variablePattern("x_2")], guards: [], body: async (context) => {
+        return Type.tuple([context.vars.x_2, context.vars.y_0, context.vars.z_1]);
+        }}], 3)\
+        """)
+
+      assert encode_ir(outer_variables_fun_ir(), context) == expected
+    end
+
+    test "carries no frame arity when client stacktraces are disabled" do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      context = %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}
+
+      assert encode_ir(outer_variables_fun_ir(), context) =~
+               ~r/}}\], context, "-my_fun\/2-fun-0-"\)$/
+    end
+
+    test "carries no frame arity outside a definition" do
+      assert encode_ir(outer_variables_fun_ir(), %Context{module: Aaa.Bbb}) =~
+               ~r/}}\], context\)$/
     end
   end
 
@@ -5143,6 +5224,33 @@ defmodule Hologram.Compiler.EncoderTest do
 
       assert js =~
                ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+    end
+
+    test "counts the outer variables in an anonymous function's arity", %{context: context} do
+      assert encode_code("fn x -> :erlang.error(x, y) end", context) =~
+               ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
+
+      assert encode_code("fn x -> :erlang.error(x, [y, z, z]) end", context) =~
+               ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 3])'
+    end
+
+    test "counts an outer function's param in a nested function's arity", %{context: context} do
+      js =
+        encode_code(
+          "fn x -> fn a, b -> :erlang.error(a, {b, x}) end; :erlang.error(x) end",
+          context
+        )
+
+      assert js =~
+               ~r/Erlang\["error\/2"\]\(.+?, \["Elixir\.Aaa\.Bbb", "-my_fun\/2-fun-0-", 3\]\)/
+
+      assert js =~
+               ~s'Erlang["error/1"](context.vars.x, ["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 1])'
+    end
+
+    test "counts the outer variables in a capture's arity", %{context: context} do
+      assert encode_code("&:erlang.error(&1, x)", context) =~
+               ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
     end
 
     test "passes the enclosing function inside a comprehension", %{context: context} do

@@ -129,12 +129,15 @@ export default class Type {
   // client runtime rather than by transpiled code carries none.
   // asyncClauses is the waiting body a closure built in waiting code carries, which
   // Interpreter.asyncCallAnonymousFunction() runs, while JavaScript and the ports run clauses.
+  // frameArity is the arity in the function's stacktrace frame, where the BEAM also counts the
+  // outer variables the function uses.
   static anonymousFunction(
     arity,
     clauses,
     context,
     name = null,
     asyncClauses = null,
+    frameArity = arity,
   ) {
     return {
       type: "anonymous_function",
@@ -144,6 +147,7 @@ export default class Type {
       capturedModule: null,
       clauses: clauses,
       context: Interpreter.cloneContext(context),
+      frameArity: frameArity,
       name: name,
       uniq: ERTS.funSequence.next(),
       env: null,
@@ -275,6 +279,8 @@ export default class Type {
       capturedModule: null,
       clauses: null,
       context: {module: module, stacktrace: null, vars: {}},
+      // The lambda pushes its own frame.
+      frameArity: null,
       name: name,
       // Kept so code that doesn't know compiled funs yet keeps working.
       uniq: ERTS.funSequence.next(),
@@ -411,6 +417,8 @@ export default class Type {
       capturedModule: capturedModule,
       clauses: clauses,
       context: Interpreter.buildContext({module: context.module, vars: {}}),
+      // A capture pushes no frame of its own.
+      frameArity: null,
       // A capture is named by what it captures, so it needs no fun name.
       name: null,
       uniq: ERTS.funSequence.next(),

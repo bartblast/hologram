@@ -90,6 +90,7 @@ describe("Type", () => {
         capturedModule: null,
         clauses: clauses,
         context: context,
+        frameArity: arity,
         name: null,
         uniq: 1,
         env: null,
@@ -130,6 +131,7 @@ describe("Type", () => {
         capturedModule: null,
         clauses: clauses,
         context: context,
+        frameArity: arity,
         name: "-my_fun/2-fun-0-",
         uniq: 1,
         env: null,
@@ -141,6 +143,20 @@ describe("Type", () => {
       };
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("with frame arity", () => {
+      const result = Type.anonymousFunction(
+        1,
+        ["clause_dummy"],
+        contextFixture(),
+        "-my_fun/2-fun-0-",
+        null,
+        3,
+      );
+
+      assert.strictEqual(result.arity, 1);
+      assert.strictEqual(result.frameArity, 3);
     });
   });
 
@@ -481,6 +497,7 @@ describe("Type", () => {
         capturedModule: null,
         clauses: null,
         context: {module: module, stacktrace: null, vars: {}},
+        frameArity: null,
         name: "-my_fun/1-fun-0-",
         uniq: 1,
         asyncLambda: null,
@@ -1474,6 +1491,7 @@ describe("Type", () => {
       capturedModule: capturedModule,
       clauses: clauses,
       context: contextFixture({module: "Aaa.Bbb", vars: {}}),
+      frameArity: null,
       name: null,
       uniq: 1,
       env: null,

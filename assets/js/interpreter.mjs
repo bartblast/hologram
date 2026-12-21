@@ -621,7 +621,7 @@ export default class Interpreter {
         module: definingModule,
         moduleIsAtom: false,
         function: fun.name,
-        arityOrArgs: fun.arity,
+        arityOrArgs: fun.frameArity,
         file: ERTS.moduleMetadata[definingModule]?.file ?? null,
         line: null,
         errorInfo: null,
