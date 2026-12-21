@@ -14706,7 +14706,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "links the new process to the caller before it runs" do
       # It sleeps, so the link is still there when it's read.
-      pid = :erlang.spawn_link(:timer, :sleep, [1000])
+      pid = :erlang.spawn_link(:timer, :sleep, [:infinity])
+      on_exit(fn -> Process.exit(pid, :kill) end)
 
       assert {:links, [self_pid]} = Process.info(self(), :links)
       assert self_pid == pid
@@ -14785,7 +14786,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "with link links the new process to the caller before it runs" do
       # It sleeps, so the link is still there when it's read.
-      pid = :erlang.spawn_opt(:timer, :sleep, [1000], [:link])
+      pid = :erlang.spawn_opt(:timer, :sleep, [:infinity], [:link])
+      on_exit(fn -> Process.exit(pid, :kill) end)
 
       assert {:links, [self_pid]} = Process.info(self(), :links)
       assert self_pid == pid
