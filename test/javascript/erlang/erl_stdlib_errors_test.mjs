@@ -2125,6 +2125,45 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets slot: out of range", () => {
+      for (const args of [
+        Type.list([Type.atom("my_table"), Type.integer(-1)]),
+        Type.integer(2),
+      ]) {
+        const result = format_error(
+          Type.atom("badarg"),
+          etsStacktrace("slot", args),
+        );
+
+        assert.deepStrictEqual(
+          result,
+          Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+        );
+      }
+    });
+
+    it("ets slot: id cause", () => {
+      const stacktrace = etsStacktrace(
+        "slot",
+        Type.list([Type.atom("my_table"), Type.integer(-1)]),
+        "id",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "the table identifier does not refer to an existing ETS table",
+            ),
+          ],
+        ]),
+      );
+    });
+
     it("ets whereis: bad table name, whatever the cause and arguments", () => {
       for (const stacktrace of [
         etsStacktrace("whereis", Type.list([Type.integer(1)])),

@@ -33,6 +33,7 @@ describe("Erlang_Ets", () => {
   const ets_lookup = Erlang_Ets["lookup/2"];
   const ets_new = Erlang_Ets["new/2"];
   const ets_rename = Erlang_Ets["rename/2"];
+  const ets_slot = Erlang_Ets["slot/2"];
   const ets_whereis = Erlang_Ets["whereis/1"];
 
   const TABLE_TYPES = ["bag", "duplicate_bag", "ordered_set", "set"];
@@ -1848,6 +1849,137 @@ describe("Erlang_Ets", () => {
       ]) {
         assertBoxedError(
           () => ets_rename(table, newName),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("slot/2", () => {
+    // The lists of objects in all the slots, from 0 to the end of the table.
+    function allSlots(table) {
+      const slots = [];
+      let result = ets_slot(table, integer(0));
+
+      while (!Interpreter.isStrictlyEqual(result, endOfTable)) {
+        slots.push(result);
+        // No table here has more slots, so a walk that never ends fails instead of hanging.
+        assert.isAtMost(slots.length, 1_000);
+
+        result = ets_slot(table, integer(slots.length));
+      }
+
+      return slots;
+    }
+
+    it("the slots until the end of the table have every object once", () => {
+      for (const type of TABLE_TYPES) {
+        for (const count of [1, 100, 1_000]) {
+          const table = newTable([atom(type)]);
+          const objects = Array.from({length: count}, (_item, i) =>
+            tuple([integer(i), a]),
+          );
+          ets_insert(table, Type.list(objects));
+
+          const slots = allSlots(table);
+
+          if (type === "ordered_set") {
+            assert.deepStrictEqual(
+              slots,
+              objects.map((object) => Type.list([object])),
+            );
+          } else {
+            assert.sameDeepMembers(slots.flatMap(Type.listToArray), objects);
+          }
+        }
+      }
+    });
+
+    it("several objects with a key", () => {
+      const objects = [3, 1, 2].map((value) => tuple([a, integer(value)]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list(objects));
+
+        assert.deepStrictEqual(
+          allSlots(table).flatMap(Type.listToArray),
+          objects,
+        );
+      }
+    });
+
+    it("empty table", () => {
+      for (const type of TABLE_TYPES) {
+        const slots = allSlots(newTable([atom(type)]));
+
+        assert.deepStrictEqual(
+          slots,
+          Array(type === "ordered_set" ? 0 : 256).fill(Type.list()),
+        );
+      }
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() =>
+          newTable([atom("ordered_set"), atom(protection)]),
+        );
+
+        assert.deepStrictEqual(ets_slot(table, integer(0)), endOfTable);
+      }
+    });
+
+    it("raises ArgumentError if there's no such slot", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([a]));
+        const end = allSlots(table).length;
+
+        for (const index of [
+          integer(end + 1),
+          integer(-1),
+          integer(2n ** 70n),
+          float(0.0),
+          a,
+        ]) {
+          assertBoxedError(
+            () => ets_slot(table, index),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "out of range"),
+          );
+        }
+      }
+    });
+
+    // The slot is out of range too, but only the table is reported.
+    it("raises ArgumentError if the table can't be read", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_slot(table, integer(-1)),
           "ArgumentError",
           buildArgumentErrorMsg(1, message),
         );

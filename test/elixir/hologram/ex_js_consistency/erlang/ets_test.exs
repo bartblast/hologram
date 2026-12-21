@@ -22,6 +22,14 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   @table_name :hologram_ets_test
   @table_types [:bag, :duplicate_bag, :ordered_set, :set]
 
+  # The lists of objects in all the slots, from 0 to the end of the table.
+  defp all_slots(table) do
+    0
+    |> Stream.iterate(&(&1 + 1))
+    |> Stream.map(&:ets.slot(table, &1))
+    |> Enum.take_while(&(&1 != :"$end_of_table"))
+  end
+
   # The write_concurrency option with a fixed number of locks.
   defp fixed_locks(count) do
     {:write_concurrency, {:debug_hash_fixed_number_of_locks, count}}
@@ -1469,6 +1477,100 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(1, message),
                      {:ets, :rename, [table, @new_name]}
+      end
+    end
+  end
+
+  describe "slot/2" do
+    test "the slots until the end of the table have every object once" do
+      for type <- @table_types, count <- [1, 100, 1_000] do
+        table = new_table([type])
+        objects = Enum.map(0..(count - 1), &{&1, :a})
+        :ets.insert(table, objects)
+
+        slots = all_slots(table)
+
+        if type == :ordered_set do
+          assert slots == Enum.map(objects, &[&1])
+        else
+          sorted_objects =
+            slots
+            |> Enum.concat()
+            |> Enum.sort()
+
+          assert sorted_objects == objects
+        end
+      end
+    end
+
+    test "several objects with a key" do
+      objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table([type])
+        :ets.insert(table, objects)
+
+        slots = all_slots(table)
+
+        assert Enum.concat(slots) == objects
+      end
+    end
+
+    test "empty table" do
+      for type <- @table_types do
+        slots =
+          [type]
+          |> new_table()
+          |> all_slots()
+
+        assert slots == List.duplicate([], if(type == :ordered_set, do: 0, else: 256))
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} = run_in_process(fn -> new_table([:ordered_set, protection]) end)
+
+        assert :ets.slot(table, 0) == :"$end_of_table"
+      end
+    end
+
+    test "raises ArgumentError if there's no such slot" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:a})
+
+        slot_count =
+          table
+          |> all_slots()
+          |> length()
+
+        for index <- [slot_count + 1, -1, 2 ** 70, 0.0, :a] do
+          assert_error ArgumentError,
+                       build_argument_error_msg(2, "out of range"),
+                       {:ets, :slot, [table, index]}
+        end
+      end
+    end
+
+    # The slot is out of range too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :slot, [table, -1]}
       end
     end
   end

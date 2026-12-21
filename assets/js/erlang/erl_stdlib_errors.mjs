@@ -552,6 +552,12 @@ const Erlang_Erl_Stdlib_Errors = {
         : [tableError, nameError];
     }
 
+    if (funName === "slot") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "range"] : [tableError];
+    }
+
     if (funName === "whereis") {
       return ["bad_table_name"];
     }

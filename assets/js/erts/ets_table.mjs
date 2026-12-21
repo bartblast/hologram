@@ -155,6 +155,34 @@ export default class EtsTable {
     );
   }
 
+  // Returns a new JS array of the objects in the slot with the given index, which must be from 0 to
+  // slotCount() - 1. The slots of an ordered_set have one object each, in key order. In the other
+  // types a key's hash alone gives its slot, so an object stays in its slot when others come or go.
+  slot(index) {
+    if (this.type !== "ordered_set") {
+      return HashMap.bucketValues(this.objects, index).flatMap((entry) =>
+        this.#entryObjects(entry),
+      );
+    }
+
+    let chunkIndex = 0;
+
+    while (index >= this.chunks[chunkIndex].length) {
+      index -= this.chunks[chunkIndex].length;
+      ++chunkIndex;
+    }
+
+    return [this.chunks[chunkIndex][index]];
+  }
+
+  // As on the BEAM, an ordered_set has a slot for each object, and the other types start with 256. The
+  // BEAM adds slots to them as they grow, here the number stays.
+  slotCount() {
+    return this.type === "ordered_set"
+      ? this.chunks.reduce((count, chunk) => count + chunk.length, 0)
+      : HashMap.BUCKET_COUNT;
+  }
+
   #deleteOrdered(key) {
     const {chunkIndex, index, isFound} = this.#findOrdered(key);
 

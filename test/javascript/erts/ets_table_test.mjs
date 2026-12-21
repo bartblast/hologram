@@ -372,6 +372,73 @@ describe("EtsTable", () => {
     assert.isFalse(table.hasPlace(endOfTable));
   });
 
+  for (const type of ALL_TYPES) {
+    it(`${type} has every object in one slot`, () => {
+      const table = buildTable(type);
+      const objects = shuffledRange(2_000).map((i) => tuple([integer(i)]));
+      insertAll(table, objects);
+
+      const slots = Array.from({length: table.slotCount()}, (_item, i) =>
+        table.slot(i),
+      );
+
+      assert.sameDeepMembers(slots.flat(), objects);
+
+      if (type === "ordered_set") {
+        assert.isAbove(table.chunks.length, 1);
+
+        assert.deepStrictEqual(
+          slots,
+          objects.map((_object, i) => [tuple([integer(i)])]),
+        );
+      } else {
+        assert.strictEqual(slots.length, 256);
+
+        // A walk that deletes objects as it goes relies on the others staying in their slots.
+        slots
+          .slice(0, 128)
+          .flat()
+          .forEach((object) => {
+            table.delete(table.keyOf(object));
+          });
+
+        slots.forEach((slot, i) => {
+          assert.deepStrictEqual(table.slot(i), i < 128 ? [] : slot);
+        });
+      }
+    });
+
+    it(`${type} without objects has ${type === "ordered_set" ? "no" : "empty"} slots`, () => {
+      const table = buildTable(type);
+
+      if (type === "ordered_set") {
+        assert.strictEqual(table.slotCount(), 0);
+      } else {
+        assert.strictEqual(table.slotCount(), 256);
+        assert.deepStrictEqual(table.slot(0), []);
+        assert.deepStrictEqual(table.slot(255), []);
+      }
+    });
+  }
+
+  for (const type of ["bag", "duplicate_bag"]) {
+    it(`${type} has the objects with a key in one slot, in insertion order`, () => {
+      const table = buildTable(type);
+      const objects = [tuple([a, c]), tuple([a, b]), tuple([a])];
+      insertAll(table, objects);
+
+      const slots = Array.from({length: table.slotCount()}, (_item, i) =>
+        table.slot(i),
+      ).filter((slot) => slot.length > 0);
+
+      assert.deepStrictEqual(slots, [objects]);
+
+      // The slot is a copy.
+      slots[0].pop();
+      assert.deepStrictEqual(table.lookup(a), objects);
+    });
+  }
+
   it("set replaces the object with the same key", () => {
     const table = buildTable("set");
     insertAll(table, [tuple([a, integer(1)]), tuple([a, integer(2), b])]);

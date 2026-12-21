@@ -1269,6 +1269,38 @@ const Erlang_Ets = {
   // End rename/2
   // Deps: []
 
+  // Start slot/2
+  "slot/2": (tableId, index) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "slot",
+        [tableId, index],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    const slotCount = table.slotCount();
+    const slotIndex = Type.isInteger(index) ? Type.integerToNumber(index) : -1;
+
+    if (slotIndex < 0 || slotIndex > slotCount) {
+      raiseBadarg();
+    }
+
+    return slotIndex === slotCount
+      ? Type.atom("$end_of_table")
+      : Type.list(table.slot(slotIndex));
+  },
+  // End slot/2
+  // Deps: []
+
   // Start whereis/1
   "whereis/1": (name) => {
     if (!Type.isAtom(name)) {
