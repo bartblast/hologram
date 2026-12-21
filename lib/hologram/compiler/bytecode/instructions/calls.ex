@@ -449,10 +449,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp operands(context, operands),
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
 
-  # A local function left out of the output (implemented in C or skipped) has no JS name, so it's
-  # called through the module proxy, like an external function. In waiting mode, a function of the
-  # async set is awaited, and so is the waiting copy of a function that has one in the output. Any
-  # other compiled function never returns a promise, so its plain version is called unawaited.
+  # A local function left out of the output (implemented in C, skipped or in another bundle) has no
+  # JS name, so it's called through the module proxy, like an external function. In waiting mode, a
+  # function of the async set is awaited, and so is the waiting copy of a function that has one in
+  # the output. Any other compiled function never returns a promise, so its plain version is called
+  # unawaited.
   defp local_target(context, {module, name, arity} = mfa) do
     if Map.has_key?(context.functions, {name, arity}) do
       {args, args_context} = args(context, arity)

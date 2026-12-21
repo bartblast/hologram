@@ -145,7 +145,10 @@ defmodule Hologram.Compiler.Bytecode do
       define are ignored.
     * `:skip` - functions to leave out, like the hand-ported ones, even when they are in
       `:functions` or compiled code calls them, which it then does through the module proxy
-      (default: none)
+      (default: none). They have no compiled version anywhere, so none can be in the pausable set.
+    * `:external` - functions another bundle has the compiled versions of (default: none). They are
+      left out and called like the ones in `:skip`, but they may be in the pausable set: a pausable
+      function then enters the version the other bundle has through the module proxy.
     * `:async_mfas` - the build's async set, the functions that wait for what they call (default:
       none). A function of the module in it is compiled in waiting mode as its only version: an
       async JS function that awaits the functions of the set it calls, the waiting versions of
@@ -172,6 +175,7 @@ defmodule Hologram.Compiler.Bytecode do
   @spec compile(BeamFile.t(), [module],
           functions: MapSet.t({atom, arity}),
           skip: MapSet.t({atom, arity}),
+          external: MapSet.t({atom, arity}),
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa),
           pausable_mfas: MapSet.t(mfa),
@@ -184,7 +188,8 @@ defmodule Hologram.Compiler.Bytecode do
       beam_file
       |> new_context(opts)
       |> check_pausable_functions!(beam_file, opts[:skip] || MapSet.new())
-      |> skip_functions(opts[:skip])
+      |> drop_functions(opts[:skip])
+      |> drop_functions(opts[:external])
       |> keep_needed_functions(opts[:functions], beam_file, table)
 
     {functions_js, context} =
@@ -280,15 +285,16 @@ defmodule Hologram.Compiler.Bytecode do
     }
   end
 
-  defp skip_functions(module_context, nil), do: module_context
+  defp drop_functions(module_context, nil), do: module_context
 
-  defp skip_functions(module_context, skip) do
-    %{module_context | functions: Map.drop(module_context.functions, MapSet.to_list(skip))}
+  defp drop_functions(module_context, dropped) do
+    %{module_context | functions: Map.drop(module_context.functions, MapSet.to_list(dropped))}
   end
 
   # Callers read the same sets and enter or call a function by them, so compiling one of these in
-  # another mode, or leaving it out, would break its callers. Checked for every function of the
-  # module, BIFs included, since one left out of the output can still have callers.
+  # another mode, or skipping it, would break its callers. Checked for every function of the module,
+  # BIFs included, since one left out of the output can still have callers. An external function is
+  # fine, since the bundle that has it compiles it by the same sets.
   defp check_pausable_functions!(%Context{module: module} = module_context, beam_file, skip) do
     for %{name: name, arity: arity} <- beam_file.functions,
         Context.pausable?(module_context, {module, name, arity}),
