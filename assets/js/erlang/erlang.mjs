@@ -6942,8 +6942,8 @@ const Erlang = {
   // End posixtime_to_universaltime/1
   // Deps: []
 
-  // The monitor_nodes flag isn't ported yet. The flags other than trap_exit are only stored: the client
-  // has no heaps, no tracing and one scheduler, and runs processes in the order they became runnable,
+  // The flags other than trap_exit are only stored: the client has no heaps, no tracing and one
+  // scheduler, never connects to other nodes, and runs processes in the order they became runnable,
   // whatever their priority.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
@@ -6997,6 +6997,51 @@ const Erlang = {
 
     const flagValue = (name) => process.flags?.get(name) ?? defaultValue(name);
 
+    // Returns the name that the counter for the given options of the monitor_nodes flag is kept under,
+    // or null when the options are bad. An empty list is the same as the plain flag, and an empty map
+    // isn't. An option that is false is the same as one that isn't there.
+    const monitorNodesName = (options) => {
+      if (Type.isEmptyList(options)) {
+        return "monitor_nodes";
+      }
+
+      if (!Type.isMap(options)) {
+        return null;
+      }
+
+      const allowedValues = {
+        connection_id: ["false", "true"],
+        node_type: ["all", "hidden", "visible"],
+        nodedown_reason: ["false", "true"],
+      };
+
+      const parts = [];
+
+      for (const key of Type.mapKeys(options)) {
+        const option = Type.mapGet(options, key);
+
+        if (!Type.isAtom(key) || !Type.isAtom(option)) {
+          return null;
+        }
+
+        const optionName = Type.atomToString(key);
+        const optionValue = Type.atomToString(option);
+
+        if (
+          !Object.hasOwn(allowedValues, optionName) ||
+          !allowedValues[optionName].includes(optionValue)
+        ) {
+          return null;
+        }
+
+        if (optionValue !== "false") {
+          parts.push(`${optionName}=${optionValue}`);
+        }
+      }
+
+      return `monitor_nodes/${parts.sort().join("/")}`;
+    };
+
     const name = Type.isAtom(flag) ? Type.atomToString(flag) : null;
 
     if (name === "trap_exit") {
@@ -7017,21 +7062,38 @@ const Erlang = {
         Type.isAtom(Type.tupleGet(flag, 0)) &&
         Type.atomToString(Type.tupleGet(flag, 0)) === "monitor_nodes");
 
+    // This flag counts how many times it was turned on, for each set of options, and turning it off
+    // sets the count back to 0.
     if (isMonitorNodes) {
-      Interpreter.raiseNotYetPortedError(
-        "erlang",
-        "process_flag",
-        2,
-        `the ${Interpreter.inspect(flag)} flag`,
+      const counterName =
+        name === "monitor_nodes"
+          ? name
+          : monitorNodesName(Type.tupleGet(flag, 1));
+
+      if (counterName === null || !Type.isBoolean(value)) {
+        raiseBadarg();
+      }
+
+      const oldCount = process.flags?.get(counterName) ?? Type.integer(0);
+
+      process.flags ??= new Map();
+
+      process.flags.set(
+        counterName,
+        Type.isTrue(value)
+          ? Type.integer(Type.integerToBigInt(oldCount) + 1n)
+          : Type.integer(0),
       );
+
+      return oldCount;
     }
 
-    const oldValue = flagValue(name);
-
-    if (oldValue === null) {
+    // Checked before the flag is read, since an unknown name can be the name of a monitor_nodes counter.
+    if (defaultValue(name) === null) {
       raiseBadarg("badopt");
     }
 
+    const oldValue = flagValue(name);
     const newValue = Erlang["_process_flag_value/2"](name, value);
 
     if (newValue === null) {

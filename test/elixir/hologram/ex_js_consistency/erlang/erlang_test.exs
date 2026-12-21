@@ -14538,7 +14538,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "process_flag/2" do
     # The client-only tests have no counterpart here:
     # "raises ArgumentError if a heap size is past the largest one", since the BEAM crashes there
-    # "throws the error of a function that isn't ported for the monitor_nodes flag"
+    # "raises ArgumentError if the flag is the name of a monitor_nodes counter"
     # "throws when the build doesn't ship the scheduler, also for an invalid flag"
 
     test "sets trap_exit and gives its old value" do
@@ -14657,6 +14657,75 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
         assert :erlang.process_flag(:max_heap_size, 0) == max_heap_size(5_157_867)
       end)
+    end
+
+    test "counts how many times monitor_nodes was turned on" do
+      run_in_new_process(fn ->
+        counts =
+          for value <- [true, true, true, false, false] do
+            :erlang.process_flag(:monitor_nodes, value)
+          end
+
+        assert counts == [0, 1, 2, 3, 0]
+      end)
+    end
+
+    test "counts monitor_nodes separately for each set of options" do
+      # The flags in one group share a counter
+      groups = [
+        [:monitor_nodes, {:monitor_nodes, []}],
+        [
+          {:monitor_nodes, %{}},
+          {:monitor_nodes, %{nodedown_reason: false}},
+          {:monitor_nodes, %{connection_id: false, nodedown_reason: false}}
+        ],
+        [{:monitor_nodes, %{node_type: :all}}],
+        [
+          {:monitor_nodes, %{node_type: :visible}},
+          {:monitor_nodes, %{node_type: :visible, connection_id: false}}
+        ],
+        [{:monitor_nodes, %{node_type: :hidden}}],
+        [{:monitor_nodes, %{nodedown_reason: true}}],
+        [{:monitor_nodes, %{connection_id: true}}],
+        [{:monitor_nodes, %{connection_id: true, nodedown_reason: true}}],
+        [{:monitor_nodes, %{node_type: :all, connection_id: true}}]
+      ]
+
+      run_in_new_process(fn ->
+        for group <- groups, {flag, index} <- Enum.with_index(group) do
+          assert :erlang.process_flag(flag, true) == index
+        end
+
+        for [flag | _rest] = group <- groups do
+          assert :erlang.process_flag(flag, false) == length(group)
+        end
+      end)
+    end
+
+    test "raises ArgumentError if the monitor_nodes options are invalid" do
+      for options <- [
+            :a,
+            1,
+            [:nodedown_reason],
+            %{a: 1},
+            %{1 => true},
+            %{node_type: :a},
+            %{node_type: 1},
+            %{connection_id: 1},
+            %{nodedown_reason: :a}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this process flag"),
+                     {:erlang, :process_flag, [{:monitor_nodes, options}, true]}
+      end
+    end
+
+    test "raises ArgumentError if the monitor_nodes value is not a boolean" do
+      for flag <- [:monitor_nodes, {:monitor_nodes, []}, {:monitor_nodes, %{}}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this process flag"),
+                     {:erlang, :process_flag, [flag, 1]}
+      end
     end
 
     test "raises ArgumentError if the value of another flag is invalid" do

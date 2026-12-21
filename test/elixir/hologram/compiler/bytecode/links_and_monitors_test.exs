@@ -1135,6 +1135,22 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
+    test "monitor_nodes gives the old count for its options", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_flag_monitor_nodes, "f/1", """
+        f(Opts) ->
+          F = {monitor_nodes, Opts},
+          [process_flag(monitor_nodes, true), process_flag(F, true), process_flag(F, true),
+           process_flag(monitor_nodes, false), process_flag(F, false), process_flag(F, false)].
+        """)
+
+      calls =
+        for options <- [[], %{}, %{node_type: :all, connection_id: true, nodedown_reason: false}],
+            do: {:f, [options]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
     test "with a bad flag or value", %{tmp_dir: tmp_dir} do
       source = source(:links_test_process_flag_badarg, "f/2", "f(F, V) -> process_flag(F, V).")
 
@@ -1146,11 +1162,13 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
         {:f, [:priority, :foo]},
         {:f, [:min_heap_size, -1]},
         {:f, [:max_heap_size, 232]},
-        {:f, [:save_calls, 10_001]}
+        {:f, [:save_calls, 10_001]},
+        {:f, [:monitor_nodes, 1]},
+        {:f, [{:monitor_nodes, %{node_type: :foo}}, true]}
       ]
 
       assert run_beam(compile_erlang(source), calls) ==
-               List.duplicate({:error, :error, :badarg}, 8)
+               List.duplicate({:error, :error, :badarg}, 10)
 
       assert_runs_like_beam(source, calls, tmp_dir)
     end

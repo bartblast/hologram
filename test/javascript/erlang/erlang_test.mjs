@@ -26566,6 +26566,116 @@ describe("Erlang", () => {
       );
     });
 
+    it("counts how many times monitor_nodes was turned on", () => {
+      const flag = Type.atom("monitor_nodes");
+
+      const counts = [true, true, true, false, false].map((value) =>
+        process_flag(flag, Type.boolean(value)),
+      );
+
+      assert.deepStrictEqual(
+        counts,
+        [0, 1, 2, 3, 0].map((count) => Type.integer(count)),
+      );
+    });
+
+    it("counts monitor_nodes separately for each set of options", () => {
+      const monitorNodes = Type.atom("monitor_nodes");
+
+      const flagWith = (options) =>
+        Type.tuple([
+          monitorNodes,
+          Type.map(
+            Object.entries(options).map(([key, value]) => [
+              Type.atom(key),
+              Type.atom(String(value)),
+            ]),
+          ),
+        ]);
+
+      // The flags in one group share a counter
+      const groups = [
+        [monitorNodes, Type.tuple([monitorNodes, Type.list()])],
+        [
+          flagWith({}),
+          flagWith({nodedown_reason: false}),
+          flagWith({connection_id: false, nodedown_reason: false}),
+        ],
+        [flagWith({node_type: "all"})],
+        [
+          flagWith({node_type: "visible"}),
+          flagWith({node_type: "visible", connection_id: false}),
+        ],
+        [flagWith({node_type: "hidden"})],
+        [flagWith({nodedown_reason: true})],
+        [flagWith({connection_id: true})],
+        [flagWith({connection_id: true, nodedown_reason: true})],
+        [flagWith({node_type: "all", connection_id: true})],
+      ];
+
+      for (const group of groups) {
+        group.forEach((flag, index) => {
+          assert.deepStrictEqual(
+            process_flag(flag, Type.boolean(true)),
+            Type.integer(index),
+          );
+        });
+      }
+
+      for (const group of groups) {
+        assert.deepStrictEqual(
+          process_flag(group[0], Type.boolean(false)),
+          Type.integer(group.length),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the monitor_nodes options are invalid", () => {
+      const invalidOptions = [
+        atomA,
+        integer1,
+        Type.list([Type.atom("nodedown_reason")]),
+        Type.map([[atomA, integer1]]),
+        Type.map([[integer1, Type.boolean(true)]]),
+        Type.map([[Type.atom("node_type"), atomA]]),
+        Type.map([[Type.atom("node_type"), integer1]]),
+        Type.map([[Type.atom("connection_id"), integer1]]),
+        Type.map([[Type.atom("nodedown_reason"), atomA]]),
+      ];
+
+      for (const options of invalidOptions) {
+        const flag = Type.tuple([Type.atom("monitor_nodes"), options]);
+
+        assertBoxedError(
+          () => process_flag(flag, Type.boolean(true)),
+          "ArgumentError",
+          invalidValueMsg,
+        );
+      }
+
+      assert.isNull(Scheduler.current().flags);
+    });
+
+    it("raises ArgumentError if the monitor_nodes value is not a boolean", () => {
+      const monitorNodes = Type.atom("monitor_nodes");
+
+      const flags = [
+        monitorNodes,
+        Type.tuple([monitorNodes, Type.list()]),
+        Type.tuple([monitorNodes, Type.map()]),
+      ];
+
+      for (const flag of flags) {
+        assertBoxedError(
+          () => process_flag(flag, integer1),
+          "ArgumentError",
+          invalidValueMsg,
+        );
+      }
+
+      assert.isNull(Scheduler.current().flags);
+    });
+
     it("raises ArgumentError if the value of another flag is invalid", () => {
       const pastSmall = Type.integer(2n ** 59n);
       const negative = Type.integer(-1);
@@ -26642,6 +26752,22 @@ describe("Erlang", () => {
       );
     });
 
+    // Client-only
+    it("raises ArgumentError if the flag is the name of a monitor_nodes counter", () => {
+      process_flag(
+        Type.tuple([Type.atom("monitor_nodes"), Type.map()]),
+        Type.boolean(true),
+      );
+
+      const [counterName] = Scheduler.current().flags.keys();
+
+      assertBoxedError(
+        () => process_flag(Type.atom(counterName), Type.boolean(true)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid process flag"),
+      );
+    });
+
     it("raises ArgumentError if the flag is not an atom", () => {
       const flags = [
         integer1,
@@ -26681,22 +26807,6 @@ describe("Erlang", () => {
         catchError(() => process_flag(saveCalls, atomA)).stacktrace,
         [ertsErrorFrame("process_flag", Type.list([saveCalls, atomA]), "none")],
       );
-    });
-
-    // Client-only
-    it("throws the error of a function that isn't ported for the monitor_nodes flag", () => {
-      const flags = [
-        Type.atom("monitor_nodes"),
-        Type.tuple([Type.atom("monitor_nodes"), atomA]),
-      ];
-
-      for (const flag of flags) {
-        assert.throw(
-          () => process_flag(flag, integer1),
-          HologramInterpreterError,
-          `Function :erlang.process_flag/2 is not yet ported for the ${Interpreter.inspect(flag)} flag.\n`,
-        );
-      }
     });
 
     // Client-only
