@@ -19958,7 +19958,7 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(result, okResult(integer2));
     });
 
-    describe("tuples and lists in guards and bodies", () => {
+    describe("terms in guards and bodies", () => {
       const var3 = Type.atom("$3");
       const var4 = Type.atom("$4");
       const var5 = Type.atom("$5");
@@ -19969,6 +19969,20 @@ describe("Erlang", () => {
 
       // A tuple expression, {{...}}
       const tupleExpr = (...elements) => Type.tuple([Type.tuple(elements)]);
+
+      const constExpr = (constant) =>
+        Type.tuple([Type.atom("const"), constant]);
+
+      // A map with the keys from 1 to 40, each its own value but for the key 7
+      const bigMap = (value) => {
+        const pairs = [];
+
+        for (let i = 1; i <= 40; ++i) {
+          pairs.push([Type.integer(i), i === 7 ? value : Type.integer(i)]);
+        }
+
+        return Type.map(pairs);
+      };
 
       const nestTerm = (leaf, wrap, depth) => {
         let nested = leaf;
@@ -20038,6 +20052,47 @@ describe("Erlang", () => {
             ]),
           ],
           [[var1, tupleExpr(var1), Type.list([var2])], Type.list([integer2])],
+          [
+            [
+              Type.map([
+                [atomA, var1],
+                [integer3, var2],
+              ]),
+            ],
+            Type.map([
+              [atomA, integer1],
+              [integer3, integer2],
+            ]),
+          ],
+          [[Type.map([[var1, var2]])], Type.map([[integer1, integer2]])],
+          [[Type.map()], Type.map()],
+          [
+            [Type.map([[atomA, tupleExpr(integer1)]])],
+            Type.map([[atomA, Type.tuple([integer1])]]),
+          ],
+          [
+            [tupleExpr(atomA, Type.map([[atomB, var1]]))],
+            Type.tuple([atomA, Type.map([[atomB, integer1]])]),
+          ],
+          [
+            [Type.map([[tupleExpr(var1), tupleExpr(var2)]])],
+            Type.map([[Type.tuple([integer1]), Type.tuple([integer2])]]),
+          ],
+          [[bigMap(var2)], bigMap(integer2)],
+          [
+            [constExpr(tupleExpr(integer3))],
+            Type.tuple([Type.tuple([integer3])]),
+          ],
+          [[constExpr(var1)], var1],
+          [[constExpr(Type.tuple([integer1]))], Type.tuple([integer1])],
+          [
+            [Type.list([tupleExpr(integer3), constExpr(tupleExpr(atomA))])],
+            Type.list([
+              Type.tuple([integer3]),
+              Type.tuple([Type.tuple([atomA])]),
+            ]),
+          ],
+          [[tupleExpr(var1, constExpr(var2))], Type.tuple([integer1, var2])],
         ];
 
         for (const [body, expected] of rows) {
@@ -20045,15 +20100,46 @@ describe("Erlang", () => {
         }
       });
 
-      it("fails the clause for a guard that is a tuple or a list", () => {
+      it("fails the clause for a guard that builds a term other than true", () => {
         const atomTrue = Type.boolean(true);
 
-        for (const guard of [tupleExpr(atomTrue), Type.list([atomTrue])]) {
+        const guards = [
+          tupleExpr(atomTrue),
+          Type.list([atomTrue]),
+          Type.map([[atomTrue, atomTrue]]),
+          constExpr(atomX),
+        ];
+
+        for (const guard of guards) {
           assertBoxedStrictEqual(
             run([guard], [atomOk]),
             okResult(Type.boolean(false)),
           );
         }
+      });
+
+      it("passes a guard that is the constant true", () => {
+        assertBoxedStrictEqual(
+          run([constExpr(Type.boolean(true))], [atomOk]),
+          okResult(atomOk),
+        );
+      });
+
+      it("renumbers the variables in a constant when a head has $25", () => {
+        const var25 = Type.atom("$25");
+
+        const spec = Type.list([
+          clause(
+            Type.tuple([var25]),
+            Type.list(),
+            Type.list([constExpr(var25)]),
+          ),
+        ]);
+
+        assertBoxedStrictEqual(
+          match_spec_test(Type.tuple([integer1]), spec, atomTable),
+          okResult(Type.atom("$0")),
+        );
       });
 
       it("returns the unbound variable errors in the order the parts are compiled", () => {
@@ -20065,6 +20151,17 @@ describe("Erlang", () => {
             [5, 2, 3, 4, 1],
           ],
           [[Type.list([var2])], [tupleExpr(var3, var1)], [2, 1, 3]],
+          [[], [Type.map([[var3, var4]])], [4, 3]],
+          [
+            [],
+            [
+              Type.map([
+                [tupleExpr(var1), var2],
+                [Type.list([var3]), var4],
+              ]),
+            ],
+            [4, 2, 3, 1],
+          ],
         ];
 
         for (const [guards, body, numbers] of rows) {
@@ -20176,7 +20273,7 @@ describe("Erlang", () => {
         );
       };
 
-      it("throws for a function call, a malformed tuple or a map in a body", () => {
+      it("throws for a function call or a malformed tuple in a body", () => {
         const malformedTuple = Type.tuple([integer1]);
 
         const rows = [
@@ -20195,9 +20292,11 @@ describe("Erlang", () => {
             Type.tuple([Type.tuple([call, malformedTuple])]),
             malformedTuplesMessage,
           ],
+          [Type.map([[atomA, call]]), callsMessage],
+          [Type.tuple([Type.atom("const")]), malformedTuplesMessage],
           [
-            Type.map([[atomA, integer1]]),
-            "maps in match specification guards and bodies are not yet implemented in Hologram",
+            Type.tuple([Type.atom("const"), atomA, atomB]),
+            malformedTuplesMessage,
           ],
         ];
 

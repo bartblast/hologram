@@ -10374,6 +10374,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "builds the terms of a body" do
+      # A map with the keys from 1 to 40, each its own value but for the key 7
+      identity_map = Map.new(1..40, &{&1, &1})
+      big_map = &Map.put(identity_map, 7, &1)
+
       rows = [
         {[{{:"$1", :"$2"}}], {1, 2}},
         {[{{:"$1", {{:"$2", {{:"$1"}}}}}}], {1, {2, {1}}}},
@@ -10388,7 +10392,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         {[{{:a, [1 | 2]}}], {:a, [1 | 2]}},
         {[[:a, {{:b}}]], [:a, {:b}]},
         {[{{:a, :"$1", :b, [:x, :"$2", :y]}}], {:a, 1, :b, [:x, 2, :y]}},
-        {[:"$1", {{:"$1"}}, [:"$2"]], [2]}
+        {[:"$1", {{:"$1"}}, [:"$2"]], [2]},
+        {[%{:a => :"$1", 3 => :"$2"}], %{:a => 1, 3 => 2}},
+        {[%{:"$1" => :"$2"}], %{1 => 2}},
+        {[%{}], %{}},
+        {[%{a: {{1}}}], %{a: {1}}},
+        {[{{:a, %{b: :"$1"}}}], {:a, %{b: 1}}},
+        {[%{{{:"$1"}} => {{:"$2"}}}], %{{1} => {2}}},
+        {[big_map.(:"$2")], big_map.(2)},
+        {[{:const, {{3}}}], {{3}}},
+        {[{:const, :"$1"}], :"$1"},
+        {[{:const, {1}}], {1}},
+        {[[{{3}}, {:const, {{:a}}}]], [{3}, {{:a}}]},
+        {[{{:"$1", {:const, :"$2"}}}], {1, :"$2"}}
       ]
 
       for {body, expected} <- rows do
@@ -10398,19 +10414,33 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
-    test "fails the clause for a guard that is a tuple or a list" do
-      for guard <- [{{true}}, [true]] do
+    test "fails the clause for a guard that builds a term other than true" do
+      for guard <- [{{true}}, [true], %{true => true}, {:const, :x}] do
         spec = [{{:"$1", :"$2"}, [guard], [:ok]}]
 
         assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, false, [], []}
       end
     end
 
+    test "passes a guard that is the constant true" do
+      spec = [{{:"$1", :"$2"}, [{:const, true}], [:ok]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, :ok, [], []}
+    end
+
+    test "renumbers the variables in a constant when a head has $25" do
+      spec = [{{:"$25"}, [], [{:const, :"$25"}]}]
+
+      assert :erlang.match_spec_test({1}, spec, :table) == {:ok, :"$0", [], []}
+    end
+
     test "returns the unbound variable errors in the order the parts are compiled" do
       rows = [
         {[], [{{:"$1", [:"$2", :"$3"], :"$4"}}], [4, 2, 3, 1]},
         {[], [{{:"$1", [:"$2", :"$3" | :"$4"], :"$5"}}], [5, 2, 3, 4, 1]},
-        {[[:"$2"]], [{{:"$3", :"$1"}}], [2, 1, 3]}
+        {[[:"$2"]], [{{:"$3", :"$1"}}], [2, 1, 3]},
+        {[], [%{:"$3" => :"$4"}], [4, 3]},
+        {[], [%{{{:"$1"}} => :"$2", [:"$3"] => :"$4"}], [4, 2, 3, 1]}
       ]
 
       for {guards, body, numbers} <- rows do

@@ -21,8 +21,8 @@ const Erlang_Ets = {
     // compiled once, so running the program only matches against what's compiled here: a head
     // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
     // both run in a loop, so neither compiling nor running recurses. Throws
-    // HologramInterpreterError for a clause with a map, a function call or a malformed tuple in its
-    // guards or body, which Hologram can't compile yet.
+    // HologramInterpreterError for a clause with a function call or a malformed tuple in its guards
+    // or body, which Hologram can't compile yet.
 
     const errors = [];
 
@@ -108,8 +108,8 @@ const Erlang_Ets = {
     // When a head holds a variable numbered 25 or more, the BEAM numbers every variable-shaped atom
     // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
     // (match_compact()). That keeps the order of the variables, so the client binds them by their
-    // own numbers, and only the variable-shaped atoms a head matches as they are, those in map
-    // keys, change. Gives each variable number in the spec its new atom.
+    // own numbers, and only the variable-shaped atoms taken as they are, those in a head's map
+    // keys and in {const, T}, change. Gives each variable number in the spec its new atom.
     const renumberVariables = () => {
       const numbers = new Set();
       const stack = [...clauses];
@@ -363,14 +363,24 @@ const Erlang_Ets = {
         return;
       }
 
-      // The elements were pushed last to first.
-      const elements = [];
+      // The parts were pushed last to first.
+      const parts = [];
 
       for (let i = 0; i < partCount; ++i) {
-        elements.push(values.pop());
+        parts.push(values.pop());
       }
 
-      values.push(Type.tuple(elements));
+      if (op === "tuple") {
+        values.push(Type.tuple(parts));
+        return;
+      }
+
+      // A map's parts are its keys and then its values.
+      const size = partCount / 2;
+
+      values.push(
+        Type.map(parts.slice(0, size).map((key, i) => [key, parts[size + i]])),
+      );
     };
 
     // Adds the instruction that builds a container, or builds the container right away when all of
@@ -481,7 +491,9 @@ const Erlang_Ets = {
         // Compiles an expression into instructions that push values on a stack and build containers
         // from the values on it. The parts are visited in the order dmc_expr() takes them, which is
         // the order the BEAM lists the unbound variables in: a tuple's elements last to first, a
-        // list cell's head and then its tail.
+        // list cell's head and then its tail, a map's values last to first and then its keys last
+        // to first. The BEAM takes a map with more than 32 keys in hash order, which the client
+        // doesn't keep, so it can list the unbound variables of such a map in another order.
         const compileExpression = (root) => {
           const instructions = [];
 
@@ -518,7 +530,23 @@ const Erlang_Ets = {
                 }
               } else if (
                 first !== null &&
+                isAtomNamed(first, "const") &&
+                Type.tupleSize(expression) === 2
+              ) {
+                const constant = Type.tupleGet(expression, 1);
+
+                // The BEAM renumbers the variable-shaped atoms in a constant too.
+                instructions.push({
+                  op: "constant",
+                  constant:
+                    renamed === null
+                      ? constant
+                      : renameVariables(constant, renamed),
+                });
+              } else if (
+                first !== null &&
                 Type.isAtom(first) &&
+                !isAtomNamed(first, "const") &&
                 variableNumber(first) < 0
               ) {
                 addUnsupported(
@@ -530,9 +558,19 @@ const Erlang_Ets = {
                 );
               }
             } else if (Type.isMap(expression)) {
-              addUnsupported(
-                "maps in match specification guards and bodies are not yet implemented in Hologram",
-              );
+              const entries = Type.mapEntries(expression);
+
+              pending.push({
+                instruction: {op: "map", partCount: entries.length * 2},
+              });
+
+              for (const [key] of entries) {
+                pending.push({expression: key});
+              }
+
+              for (const [, value] of entries) {
+                pending.push({expression: value});
+              }
             } else if (
               Type.isList(expression) &&
               !Type.isEmptyList(expression)
