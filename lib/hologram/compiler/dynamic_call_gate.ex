@@ -230,9 +230,9 @@ defmodule Hologram.Compiler.DynamicCallGate do
     end
   end
 
-  # The functions the caller's code is written in, with their clauses. In a module built from its BEAM file that is the
-  # caller, or the function an anonymous function or a comprehension was written in, with every
-  # function inlined into it. In any other module it's the caller alone.
+  # The functions the caller's code is written in, with their clauses. In a module built from its
+  # BEAM file that is the caller, or the function an anonymous function or a comprehension was
+  # written in, with every function inlined into it. In any other module it's the caller alone.
   defp code_functions({module, _name, _arity} = caller, context, state) do
     if MapSet.member?(context.beam_elixir_modules, module) do
       new_state = put_beam_module(state, module, context)

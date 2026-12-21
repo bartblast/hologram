@@ -9082,6 +9082,35 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     @tag timeout: 600_000
+    test "put what a module compiled from its BEAM file references in the runtime once it's edited to broadcast",
+         %{opts: opts} do
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.Broadcaster])
+
+      edit_incremental_source(IncrementalBuild.Broadcaster, """
+      defmodule Hologram.Test.IncrementalBuild.Broadcaster do
+        def notify, do: :ok
+      end
+      """)
+
+      initial_record = build_from_scratch(opts)
+
+      component_mfa = {IncrementalBuild.BroadcastComponent, :template, 0}
+      refute component_mfa in initial_record.mfas_by_bundle.runtime
+      refute PLT.member?(cache_state().erlang_info_plt, IncrementalBuild.Broadcaster)
+
+      edit_incremental_source(IncrementalBuild.Broadcaster, broadcaster_source())
+      record = build_incrementally(opts)
+
+      assert component_mfa in record.mfas_by_bundle.runtime
+      assert PLT.member?(cache_state().erlang_info_plt, IncrementalBuild.Broadcaster)
+
+      scratch_record = build_from_scratch(opts)
+
+      assert component_mfa in scratch_record.mfas_by_bundle.runtime
+      assert list_changed_bundles(record, scratch_record) == []
+    end
+
+    @tag timeout: 600_000
     test "have the bundles of a build from scratch after a module compiled from its BEAM file is restored",
          %{opts: opts} do
       Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.SplitHelper])

@@ -3236,7 +3236,7 @@ defmodule Hologram.Compiler do
       rebuilt. Defaults to none, which only a page that recorded no input matches.
     * `:static_dir` - the dir this compile writes its bundles to; a kept bundle must live there.
     * `:relist_all?` - when the runtime bundle's MFA set, or what its dynamic calls open (see
-      `Hologram.Compiler.CallGraph.runtime_dynamic_calls/2`), changed. A kept page's MFAs can then
+      `Hologram.Compiler.CallGraph.runtime_dynamic_calls/3`), changed. A kept page's MFAs can then
       have moved although nothing it reaches was edited: a function that joined the runtime's set
       leaves the page's bundle, and one that left it enters, and a reflection function the runtime
       opens or closes enters or leaves it. The otherwise kept pages are listed again and those whose
@@ -3276,9 +3276,9 @@ defmodule Hologram.Compiler do
 
   @doc """
   Brings the given Erlang modules of the call graph, the ones `list_changed_erlang_modules/1` found
-  and the added BEAM-built Elixir modules, in line with their BEAM files as they are now, the
-  BEAM-built Elixir modules among them with their definition IR, built into the given IR PLT first
-  when it doesn't hold it (see `CallGraph.patch_erlang_modules/3`).
+  and the edited and added BEAM-built Elixir modules, in line with their BEAM files as they are now,
+  the BEAM-built Elixir modules among them with their definition IR, built into the given IR PLT
+  first when it doesn't hold it (see `CallGraph.patch_erlang_modules/3`).
   """
   @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
   def patch_erlang_modules!(call_graph, ir_plt, modules) do

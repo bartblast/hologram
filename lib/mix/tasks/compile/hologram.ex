@@ -533,12 +533,13 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       Compiler.build_missing_ir!(ir_plt, graph_diff.edited_modules ++ graph_diff.added_modules)
 
-      # The added modules built from their BEAM files (see CallGraph.start/1), which the patch leaves
-      # out. Built before the walk, which reads the edges of an added broadcast caller to know where
-      # to start.
-      added_beam_modules =
+      # The edited and added modules built from their BEAM files (see CallGraph.start/1), which the
+      # patch leaves out. Built before the walk, which reads the edges of a broadcast caller to know
+      # where to start. An edited one can be missing from the changed Erlang modules: the graph holds
+      # nothing of a module that only now became a broadcast caller.
+      patched_beam_modules =
         Enum.filter(
-          graph_diff.added_modules,
+          graph_diff.edited_modules ++ graph_diff.added_modules,
           &MapSet.member?(call_graph.beam_elixir_modules, &1)
         )
 
@@ -546,7 +547,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       |> CallGraph.patch(ir_plt, graph_diff)
       |> Compiler.patch_erlang_modules!(
         ir_plt,
-        Enum.uniq(changed_erlang_modules ++ added_beam_modules)
+        Enum.uniq(changed_erlang_modules ++ patched_beam_modules)
       )
       |> CallGraph.add_non_discoverable_edges()
 
