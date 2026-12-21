@@ -168,6 +168,56 @@ describe("Erlang_Erts_Internal", () => {
         badarg,
       );
     });
+
+    it("value past the integer size limit", () => {
+      assert.deepStrictEqual(
+        call("1" + "0".repeat(1_048_560), 16),
+        Type.atom("big"),
+      );
+    });
+
+    it("negative value past the integer size limit", () => {
+      assert.deepStrictEqual(
+        call("-1" + "0".repeat(1_048_560), 16),
+        Type.atom("big"),
+      );
+    });
+
+    it("too many characters in base 10, with an invalid one", () => {
+      assert.deepStrictEqual(
+        call("-00x" + "1".repeat(1_262_611), 10),
+        Type.atom("big"),
+      );
+    });
+
+    it("too many characters in base 2, with an invalid one", () => {
+      assert.deepStrictEqual(
+        call("x" + "1".repeat(4_194_304), 2),
+        Type.atom("big"),
+      );
+    });
+
+    // The BEAM returns big for the next two cases, so they have no Elixir consistency test.
+
+    it("biggest value within the integer size limit", () => {
+      const result = call("F".repeat(1_048_560), 16);
+
+      assert.isTrue(result === (1n << 4_194_240n) - 1n);
+    });
+
+    it("biggest negative value in magnitude within the integer size limit", () => {
+      const result = call("-" + "F".repeat(1_048_560), 16);
+
+      assert.isTrue(result === 1n - (1n << 4_194_240n));
+    });
+
+    it("the most characters in base 10, with an invalid one", () => {
+      assert.deepStrictEqual(call("x" + "1".repeat(1_262_610), 10), badarg);
+    });
+
+    it("the most characters in base 2, with an invalid one", () => {
+      assert.deepStrictEqual(call("x" + "1".repeat(4_194_303), 2), badarg);
+    });
   });
 
   describe("cmp_term/2", () => {
@@ -448,6 +498,53 @@ describe("Erlang_Erts_Internal", () => {
         listToInteger(Type.charlist("1"), Type.float(2.0)),
         badarg,
       );
+    });
+
+    it("value past the integer size limit", () => {
+      assert.deepStrictEqual(
+        call("1" + "0".repeat(1_048_560), 16),
+        Type.atom("big"),
+      );
+    });
+
+    it("negative value past the integer size limit", () => {
+      assert.deepStrictEqual(
+        call("-1" + "0".repeat(1_048_560), 16),
+        Type.atom("big"),
+      );
+    });
+
+    it("too many characters in base 10, with an invalid one after 18 digits", () => {
+      assert.deepStrictEqual(
+        call("-00" + "1".repeat(18) + "x".repeat(1_262_594), 10),
+        Type.atom("big"),
+      );
+    });
+
+    it("too many characters in base 2, with an invalid one after 60 digits", () => {
+      assert.deepStrictEqual(
+        call("1".repeat(60) + "x".repeat(4_194_245), 2),
+        Type.atom("big"),
+      );
+    });
+
+    it("too many characters, with an invalid one after 17 digits", () => {
+      const [integer, rest] = Type.tupleToArray(
+        call("1".repeat(17) + "x".repeat(1_262_595), 10),
+      );
+
+      assert.deepStrictEqual(integer, Type.integer(11_111_111_111_111_111n));
+      assert.equal(Type.listLength(rest), 1_262_595);
+    });
+
+    // The BEAM returns big for the next case, so it has no Elixir consistency test.
+    it("biggest value within the integer size limit", () => {
+      const [integer, rest] = Type.tupleToArray(
+        call("F".repeat(1_048_560), 16),
+      );
+
+      assert.isTrue(integer === (1n << 4_194_240n) - 1n);
+      assert.deepStrictEqual(rest, Type.list());
     });
   });
 

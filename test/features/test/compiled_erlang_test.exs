@@ -223,4 +223,17 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run parser errors"))
     |> assert_text(css("#result"), expected)
   end
+
+  feature "a shift past the BEAM's integer size limit raises, and fails a guard", %{
+    session: session
+  } do
+    expected = ~s'{{SystemLimitError, "a system limit has been reached"}, :fallback}'
+
+    assert KernelUtils.inspect(CompiledErlangPage.integer_limit_result()) == expected
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run integer limit"))
+    |> assert_text(css("#result"), expected)
+  end
 end

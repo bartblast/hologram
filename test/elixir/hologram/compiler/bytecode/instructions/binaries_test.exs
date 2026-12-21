@@ -355,6 +355,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  "x0 = Bitstring.matchInteger(x1, 8, true, true);\n"
     end
 
+    test "bs_match with an integer wider than the BEAM's integers" do
+      js =
+        compile(
+          [
+            bs_match({:f, 3}, [
+              {:ensure_at_least, 8_388_488, 1},
+              {:integer, 2, {:literal, []}, 4_194_240, 1, {:x, 0}},
+              {:integer, 2, {:literal, [:signed, :little]}, 524_281, 8, {:x, 0}}
+            ])
+          ],
+          2
+        )
+
+      assert js =~
+               "\nx0 = Bitstring.matchInteger(x1, 4194240, false, false);\n" <>
+                 "{const v = Bitstring.matchIntegerChecked(x1, 4194248, true, true); " <>
+                 "if (v === null) {label = 3; continue body;} x0 = v;}\n"
+    end
+
     test "bs_match with =:=" do
       js =
         compile(
@@ -1264,6 +1283,50 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
           ]
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    # A fixed size gives a bs_match, which the BEAM compiles without the check for a value that is too
+    # big: the VM crashes on one. So those calls run only the JS, where the match fails like a
+    # variable-size one.
+    test "fixed-size integers past the BEAM's integer limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(binaries_test_match_integer_limit).
+      -export([a/1, b/1, ls/1, s/1]).
+      a(<<X:4194241, _/bits>>) -> X rem 1000000007;
+      a(<<_/bits>>) -> no.
+      b(B) -> case B of <<A:8, X:524281/unit:8, C:8>> -> {A, X rem 1000000007, C}; _ -> no end.
+      ls(B) -> case B of <<X:4194241/little-signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      s(B) -> case B of <<X:4194241/signed, R/bits>> -> {X rem 1000000007, R}; _ -> no end.
+      """
+
+      size = 4_194_241
+      zeros = <<0::size(size)>>
+      ones = <<-1::size(size)>>
+      one_then_zeros = <<1::1, 0::size(size - 1)>>
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [:bs_match])
+
+      fitting_calls = [
+        {:a, [zeros]},
+        {:a, [<<0::1, -1::size(size - 1)>>]},
+        {:b, [<<7, 0::size(4_194_248), 9>>]},
+        {:b, [<<7, 0::8, -1::size(4_194_240), 9>>]},
+        {:ls, [<<ones::bits, 5::5>>]},
+        {:s, [<<ones::bits, 5::5>>]},
+        {:s, [<<zeros::bits, 5::5>>]}
+      ]
+
+      assert_runs_like_beam(source, fitting_calls, tmp_dir)
+
+      past_limit_calls = [
+        {:a, [ones]},
+        {:b, [<<7, -1::size(4_194_248), 9>>]},
+        {:ls, [<<0::size(size - 1), 1::1>>]},
+        {:s, [one_then_zeros]}
+      ]
+
+      assert run_js(binary, past_limit_calls, tmp_dir) == List.duplicate({:ok, :no}, 4)
     end
 
     # A float of 0 bits gives 0.0, one of 16, 32 or 64 bits matches unless it is an infinity or

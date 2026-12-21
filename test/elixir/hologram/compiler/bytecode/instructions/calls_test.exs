@@ -3143,6 +3143,217 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       )
     end
 
+    # The functions take the shift as an argument, since the compiler would build the integers itself
+    # otherwise. No call returns an integer near the limit, which would be slow to pass around.
+    test "shifts near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_calls_integer_limit).
+      -export([b/1, c/1, g/1, l/2, r/2]).
+      b(S) -> (1 bsl S) bsr S.
+      c(S) -> try 1 bsl S of _ -> ok catch error:R -> R end.
+      g(S) when 1 bsl S > 0 -> yes; g(_) -> no.
+      l(X, S) -> X bsl S.
+      r(X, S) -> X bsr S.
+      """
+
+      huge = Integer.pow(2, 64)
+
+      calls =
+        for(name <- [:c, :g], shift <- [4_194_239, 4_194_240, huge, -huge], do: {name, [shift]}) ++
+          [
+            {:b, [4_194_239]},
+            {:b, [4_194_240]},
+            {:l, [1, 4_194_240]},
+            {:l, [1, huge]},
+            {:l, [1, -huge]},
+            {:l, [-1, huge]},
+            {:l, [-1, -huge]},
+            {:l, [0, huge]},
+            {:r, [1, -4_194_240]},
+            {:r, [1, huge]},
+            {:r, [1, -huge]},
+            {:r, [-1, huge]},
+            {:r, [-1, -huge]},
+            {:r, [0, -huge]}
+          ]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # The functions build the big integers from a shift and return something small, like the ones for
+    # the shifts above. They catch the errors, whose args would be slow to pass around too.
+    test "arithmetic near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_calls_arithmetic_limit).
+      -export([a/2, ag/2, m/2, mg/2, p/2, s/2, sg/2]).
+      a(S, Y) -> M = max(S), try M + Y of R -> R - M catch error:E -> E end.
+      ag(S, Y) -> add_guard(max(S), Y).
+      m(S, Y) -> X = max(S), try X * Y of R -> R div X catch error:E -> E end.
+      mg(S, Y) -> multiply_guard(max(S), Y).
+      p(X, N) -> try pow(X, N) of _ -> ok catch error:E -> E end.
+      s(S, Y) -> M = -max(S), try M - Y of R -> R - M catch error:E -> E end.
+      sg(S, Y) -> subtract_guard(-max(S), Y).
+      add_guard(X, Y) when X + Y > 0 -> yes; add_guard(_, _) -> no.
+      max(S) -> P = 1 bsl (S - 1), P - 1 + P.
+      multiply_guard(X, Y) when X * Y > 0 -> yes; multiply_guard(_, _) -> no.
+      pow(X, 1) -> X;
+      pow(X, N) when N rem 2 =:= 0 -> pow(X * X, N div 2);
+      pow(X, N) -> X * pow(X * X, N div 2).
+      subtract_guard(X, Y) when X - Y < 0 -> yes; subtract_guard(_, _) -> no.
+      """
+
+      # max(S) is 2^S - 1, so with this factor the product fits for 4_194_175 bits, not for one more
+      factor = Integer.pow(2, 64) + 1
+
+      calls =
+        for(name <- [:a, :ag, :s, :sg], other <- [-1, 0, 1], do: {name, [4_194_240, other]}) ++
+          for(
+            name <- [:m, :mg],
+            args <- [[4_194_175, factor], [4_194_176, factor], [4_194_240, 1], [4_194_240, 2]],
+            do: {name, args}
+          ) ++ [{:p, [3, 1000]}, {:p, [3, 3_000_000]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # The functions with a guard are exported, so the Erlang compiler can't tell that they only get
+    # integers, and the guard BIFs keep their fail labels. xk/1 checks the type itself, which drops the
+    # label, so there the error escapes the guard on the BEAM too.
+    @bitwise_limit_source """
+    -module(bytecode_calls_bitwise_limit).
+    -export([a/2, ag/2, and_guard/2, n/2, ng/2, not_guard/1, x/3, xg/3, xk/2, xl/2,
+             xor_guard/2, xor_literal_guard/1]).
+    a(S, Y) -> M = -max(S), try M band Y of R -> R - M catch error:E -> E end.
+    ag(S, T) -> and_guard(-max(S), -(1 bsl T)).
+    n(S, Sign) -> M = Sign * max(S), try bnot M of R -> R + M catch error:E -> E end.
+    ng(S, Sign) -> not_guard(Sign * max(S)).
+    x(S, Sign, Y) -> M = Sign * max(S), try M bxor Y of R -> (R bxor Y) - M catch error:E -> E end.
+    xg(S, Sign, Y) -> xor_guard(Sign * max(S), Y).
+    xk(S, Sign) -> try xor_known_guard(Sign * max(S)) catch error:E -> E end.
+    xl(S, Sign) -> xor_literal_guard(Sign * max(S)).
+    and_guard(X, Y) when X band Y < 0 -> yes; and_guard(_, _) -> no.
+    max(S) -> P = 1 bsl (S - 1), P - 1 + P.
+    not_guard(X) when bnot X =/= 0 -> yes; not_guard(_) -> no.
+    xor_guard(X, Y) when X bxor Y =/= 0 -> yes; xor_guard(_, _) -> no.
+    xor_known_guard(X) when is_integer(X), X bxor -1 =/= 0 -> yes; xor_known_guard(_) -> no.
+    xor_literal_guard(X) when X bxor -1 =/= 0 -> yes; xor_literal_guard(_) -> no.
+    """
+
+    # The functions build the big integers from a shift and return something small, like the ones for
+    # the shifts above.
+    test "bitwise operators near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      bodies =
+        @bitwise_limit_source
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Map.get(:functions)
+        |> Map.new(&{&1.name, &1.body})
+
+      for {name, bif} <- [
+            and_guard: :band,
+            not_guard: :bnot,
+            xor_guard: :bxor,
+            xor_literal_guard: :bxor
+          ] do
+        assert Enum.any?(bodies[name], &guard_bif?(&1, bif)), "no guard #{bif} in #{name}"
+      end
+
+      refute Enum.any?(bodies.xor_known_guard, &guard_bif?(&1, :bxor))
+
+      sizes = [4_194_239, 4_194_240]
+
+      calls =
+        for(
+          name <- [:n, :ng, :xk, :xl],
+          size <- sizes,
+          sign <- [1, -1],
+          do: {name, [size, sign]}
+        ) ++
+          for(
+            name <- [:x, :xg],
+            size <- sizes,
+            sign <- [1, -1],
+            other <- [-1, 0, 1],
+            do: {name, [size, sign, other]}
+          ) ++
+          [{:a, [4_194_240, -1]}, {:ag, [4_194_240, 0]}, {:ag, [4_194_239, 4_194_238]}]
+
+      assert_runs_like_beam(@bitwise_limit_source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # Not compared with the BEAM, where band/2 gives a broken term here instead of raising. The guard
+    # fails there too.
+    test "band/2 past the integer size limit in a guard", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@bitwise_limit_source)
+
+      assert run_js(binary, [{:ag, [4_194_240, 4_194_239]}], tmp_dir) == [{:ok, :no}]
+    end
+
+    # The parsing functions are compiled from the BEAM's own erlang module, cut down to them, except
+    # big_binary_to_int/2, which has a hand port. The calls build the texts themselves and return
+    # something small, like the ones for the shifts above.
+    @tag timeout: 180_000
+    test "parsing integers near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_calls_parse_limit).
+      -export([decimal/2, repeated/6]).
+      decimal(Kind, Last) ->
+        P = 1 bsl (4194240 - id(1)),
+        Max = P - 1 + P,
+        Text = integer_to_binary(Max),
+        Start = binary:part(Text, 0, byte_size(Text) - 1),
+        try parse(Kind, <<Start/binary, Last>>, 10) of
+          R -> R =:= Max
+        catch
+          error:E:Stack -> caught(E, Stack)
+        end.
+      repeated(Kind, Prefix, Char, Count, Suffix, Base) ->
+        Text = <<Prefix/binary, (binary:copy(Char, Count))/binary, Suffix/binary>>,
+        try parse(Kind, Text, Base) of
+          R -> R rem 1000003
+        catch
+          error:E:Stack -> caught(E, Stack)
+        end.
+      caught(Reason, [{Module, Name, Args, _} | _]) -> {Reason, Module, Name, length(Args)}.
+      id(X) -> X.
+      parse(binary, Text, 10) -> binary_to_integer(Text);
+      parse(binary, Text, Base) -> binary_to_integer(Text, Base);
+      parse(list, Text, 10) -> list_to_integer(binary_to_list(Text));
+      parse(list, Text, Base) -> list_to_integer(binary_to_list(Text), Base).
+      """
+
+      # The decimal digits of the biggest integer end with 5
+      calls =
+        for kind <- [:binary, :list],
+            call <- [
+              {:decimal, [kind, ?5]},
+              {:decimal, [kind, ?6]},
+              {:repeated, [kind, "-1", "0", 1_048_560, "", 16]},
+              {:repeated, [kind, "1", "0", 1_048_560, "x", 16]},
+              {:repeated, [kind, "", "1", 1_262_610, "x", 10]},
+              {:repeated, [kind, "", "1", 1_262_611, "x", 10]}
+            ],
+            do: call
+
+      {:erlang, erlang_binary, _file} = :code.get_object_code(:erlang)
+      erlang_beam_file = BeamFile.read(erlang_binary)
+
+      names = [:badarg_with_info, :binary_to_integer, :error_with_info, :list_to_integer]
+      functions = Enum.filter(erlang_beam_file.functions, &(&1.name in names))
+
+      binary = compile_erlang(source)
+
+      js_results =
+        run_js(binary, calls, tmp_dir,
+          other_modules: [%{erlang_beam_file | functions: functions}],
+          stacktraces: true,
+          timeout: 120_000
+        )
+
+      # The BEAM runs its own erlang module, which it can't load again
+      assert js_results == run_beam(binary, calls)
+    end
+
     test "node/1 in a guard", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_guard_node).

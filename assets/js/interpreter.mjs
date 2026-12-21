@@ -4791,6 +4791,11 @@ export default class Interpreter {
         const decodedChunk =
           decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
 
+        // An integer too big for the BEAM fails the match.
+        if (decodedChunk === null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
         // A variable already bound in this pattern fails the match when the
         // chunk gives it a different value.
         const result = Interpreter.matchOperator(
@@ -4806,6 +4811,8 @@ export default class Interpreter {
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
+        // The compiler also gives it to an integer segment whose variable is never read, so an
+        // integer too big for the BEAM matches there, as on the BEAM
       } else if (segmentType === "float") {
         // The BEAM decodes the chunk and compares the float with =:=, so a
         // literal that doesn't fit the segment's size never matches, and -0.0

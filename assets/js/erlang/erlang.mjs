@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
 import Erlang_Ets from "../erlang/ets.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
@@ -1682,7 +1683,14 @@ const Erlang = {
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
-      return Type.integerMultiply(left, right);
+      const result = Type.integerMultiply(left, right);
+
+      // The result is past the BEAM's integer size limit
+      if (result === null) {
+        Interpreter.raiseBifError("system_limit", "erlang", "*", [left, right]);
+      }
+
+      return result;
     }
 
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -1711,7 +1719,14 @@ const Erlang = {
   // Start +/2
   "+/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
-      return Type.integerAdd(left, right);
+      const result = Type.integerAdd(left, right);
+
+      // The result is past the BEAM's integer size limit
+      if (result === null) {
+        Interpreter.raiseBifError("system_limit", "erlang", "+", [left, right]);
+      }
+
+      return result;
     }
 
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -1791,7 +1806,14 @@ const Erlang = {
   // Start -/2
   "-/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
-      return Type.integerSubtract(left, right);
+      const result = Type.integerSubtract(left, right);
+
+      // The result is past the BEAM's integer size limit
+      if (result === null) {
+        Interpreter.raiseBifError("system_limit", "erlang", "-", [left, right]);
+      }
+
+      return result;
     }
 
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -2220,10 +2242,35 @@ const Erlang = {
       ]);
     }
 
-    return Type.integerBand(integer1, integer2);
+    const result = Type.integerBand(integer1, integer2);
+
+    // The result is past the BEAM's integer size limit, which takes two negative integers. The BEAM
+    // doesn't raise here, it returns a broken term that isn't an integer and fails guards. The
+    // client has no such term, so it raises like the other operators.
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "band", [
+        integer1,
+        integer2,
+      ]);
+    }
+
+    return result;
   },
   // End band/2
   // Deps: []
+
+  // Private in OTP. The functions that turn a text into an integer call it when erts_internal returns
+  // big. The OTP code combines the digits with a recursion too deep for the JS stack.
+  // Start big_binary_to_int/2
+  "big_binary_to_int/2": (binary, base) => {
+    const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
+
+    return Type.isAtom(result) && Type.atomToString(result) === "big"
+      ? Type.atom("system_limit")
+      : result;
+  },
+  // End big_binary_to_int/2
+  // Deps: [:erts_internal.binary_to_integer/2]
 
   // Start binary_part/3
   "binary_part/3": (subject, start, length) => {
@@ -2720,12 +2767,18 @@ const Erlang = {
       const n = dataView.getUint32(offset);
       const sign = dataView.getUint8(offset + 4);
 
-      if (offset + 5 + n > bytes.length) raiseInvalid();
+      // The BEAM's integers have at most 524280 bytes. It counts the bytes, not
+      // the value, so zero bytes at the top are refused too.
+      if (n > 524_280 || offset + 5 + n > bytes.length) raiseInvalid();
 
-      let value = 0n;
-      for (let i = n - 1; i >= 0; i--) {
-        value = (value << 8n) | BigInt(bytes[offset + 5 + i]);
-      }
+      // Shifting byte by byte would be quadratic in the byte count.
+      let value = Type.integerToBigInt(
+        Bitstring.toInteger(
+          Bitstring.fromBytes(bytes.subarray(offset + 5, offset + 5 + n)),
+          "unsigned",
+          "little",
+        ),
+      );
 
       if (sign !== 0) {
         value = -value;
@@ -3494,7 +3547,14 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bnot", [integer]);
     }
 
-    return Type.integerBnot(integer);
+    const result = Type.integerBnot(integer);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bnot", [integer]);
+    }
+
+    return result;
   },
   // End bnot/1
   // Deps: []
@@ -3520,7 +3580,17 @@ const Erlang = {
     }
 
     // A negative shift shifts the other way, like bsr/2 with the positive shift
-    return Type.integerBsl(integer, shift);
+    const result = Type.integerBsl(integer, shift);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bsl", [
+        integer,
+        shift,
+      ]);
+    }
+
+    return result;
   },
   // End bsl/2
   // Deps: []
@@ -3532,7 +3602,17 @@ const Erlang = {
     }
 
     // A negative shift shifts the other way, like bsl/2 with the positive shift
-    return Type.integerBsr(integer, shift);
+    const result = Type.integerBsr(integer, shift);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bsr", [
+        integer,
+        shift,
+      ]);
+    }
+
+    return result;
   },
   // End bsr/2
   // Deps: []
@@ -3546,7 +3626,17 @@ const Erlang = {
       ]);
     }
 
-    return Type.integerBxor(integer1, integer2);
+    const result = Type.integerBxor(integer1, integer2);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bxor", [
+        integer1,
+        integer2,
+      ]);
+    }
+
+    return result;
   },
   // End bxor/2
   // Deps: []
@@ -6627,6 +6717,10 @@ const Erlang = {
         // The newest Erlang/OTP release the client runtime emulates
         case "otp_release":
           return Type.charlist("29");
+
+        // In bytes. The client emulates a 64-bit BEAM.
+        case "wordsize":
+          return Type.integer(8);
       }
 
       throw new HologramInterpreterError(

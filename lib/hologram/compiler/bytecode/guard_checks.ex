@@ -32,12 +32,9 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
     {:-, 1} => [:number],
     {:abs, 1} => [:number],
     {:and, 2} => [:boolean, :boolean],
-    {:band, 2} => [:integer, :integer],
     {:binary_part, 3} => [:binary, :integer, :integer],
     {:bit_size, 1} => [:bitstring],
-    {:bnot, 1} => [:integer],
     {:bor, 2} => [:integer, :integer],
-    {:bxor, 2} => [:integer, :integer],
     {:byte_size, 1} => [:bitstring],
     {:ceil, 1} => [:number],
     {:div, 2} => [:integer, :nonzero_integer],
@@ -61,15 +58,18 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   }
 
   # The BIFs that can raise on arguments the predicates pass: +, -, * and / on a float overflow or
-  # an integer too big for a double, float/1 on such an integer. bsl/2 and bsr/2 raise
-  # system_limit on a huge shift on the BEAM, which their ports don't do yet.
+  # an integer too big for a double, float/1 on such an integer, +, -, *, band/2, bnot/1, bsl/2,
+  # bsr/2 and bxor/2 on a result past the BEAM's integer size limit.
   @partial_predicates %{
     {:*, 2} => [:number, :number],
     {:+, 2} => [:number, :number],
     {:-, 2} => [:number, :number],
     {:/, 2} => [:number, :nonzero_number],
+    {:band, 2} => [:integer, :integer],
+    {:bnot, 1} => [:integer],
     {:bsl, 2} => [:integer, :integer],
     {:bsr, 2} => [:integer, :integer],
+    {:bxor, 2} => [:integer, :integer],
     {:float, 1} => [:number]
   }
 

@@ -13681,6 +13681,97 @@ describe("Interpreter", () => {
         );
       });
 
+      describe("integer segment wider than the BEAM's integers", () => {
+        const matchValue = (right, signedness) => {
+          const left = Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("value"), {
+              type: "integer",
+              size: Type.integer(4_194_241),
+              signedness,
+            }),
+          ]);
+
+          return Interpreter.matchOperator(right, left, context, false);
+        };
+
+        // <<value::size(4_194_241)>> = <<0::1, -1::size(4_194_240)>>
+        it("value that fits", () => {
+          const bytes = new Uint8Array(524_281).fill(0xff);
+          bytes[0] = 0x7f;
+
+          const right = Bitstring.fromBytes(bytes, 1);
+
+          assert.isTrue(matchValue(right, "unsigned") === right);
+
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          const matched = Type.integerToBigInt(context.vars.__matched__.value);
+
+          // isTrue keeps the huge integer out of the failure message.
+          assert.isTrue(matched === (1n << 4_194_240n) - 1n);
+        });
+
+        // <<value::size(4_194_241)>> = <<-1::size(4_194_241)>>
+        it("unsigned value past the limit", () => {
+          const right = Bitstring.fromBytes(
+            new Uint8Array(524_281).fill(0xff),
+            1,
+          );
+
+          assert.isTrue(matchValue(right, "unsigned") === false);
+        });
+
+        // <<value::signed-size(4_194_241)>> = <<1::1, 0::size(4_194_240)>>
+        it("signed value past the limit", () => {
+          const bytes = new Uint8Array(524_281);
+          bytes[0] = 0x80;
+
+          const right = Bitstring.fromBytes(bytes, 1);
+
+          assert.isTrue(matchValue(right, "signed") === false);
+        });
+
+        const matchBeforeRest = (value) => {
+          const bytes = new Uint8Array(524_283).fill(0xff);
+          bytes[524_281] = 1;
+          bytes[524_282] = 2;
+
+          const right = Bitstring.fromBytes(bytes);
+
+          const left = Type.bitstringPattern([
+            Type.bitstringSegment(value, {
+              type: "integer",
+              size: Type.integer(4_194_248),
+            }),
+            Type.bitstringSegment(Type.variablePattern("r"), {type: "binary"}),
+          ]);
+
+          const result = Interpreter.matchOperator(right, left, context, false);
+
+          return {right, result};
+        };
+
+        // The compiler gives a variable that's never read, with or without the underscore, a match
+        // placeholder, so a variable pattern stands for one that's read.
+        // <<_h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
+        it("value past the limit, read variable with a leading underscore", () => {
+          const {result} = matchBeforeRest(Type.variablePattern("_h"));
+
+          assert.isTrue(result === false);
+        });
+
+        // <<h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
+        it("value past the limit, unused variable", () => {
+          const {right, result} = matchBeforeRest(Type.matchPlaceholder());
+
+          assert.isTrue(result === right);
+
+          assert.deepStrictEqual(
+            Bitstring.toBytes(context.vars.__matched__.r),
+            new Uint8Array([1, 2]),
+          );
+        });
+      });
+
       // <<_value::float-size(64)>> = <<0x7FF0000000000000::64>>
       it("float segment with infinity bits at 64 bits", () => {
         const right = Type.bitstring([

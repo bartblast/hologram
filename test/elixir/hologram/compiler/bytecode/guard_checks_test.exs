@@ -181,22 +181,14 @@ defmodule Hologram.Compiler.Bytecode.GuardChecksTest do
       end
     end
 
-    test "band/2, bor/2 and bxor/2", %{context: context} do
-      for name <- [:band, :bor, :bxor] do
-        assert {:exact, "Type.isInteger(x0) && Type.isInteger(x1)", _context} =
-                 check(context, name, [{:x, 0}, {:x, 1}])
+    test "bor/2", %{context: context} do
+      assert {:exact, "Type.isInteger(x0) && Type.isInteger(x1)", _context} =
+               check(context, :bor, [{:x, 0}, {:x, 1}])
 
-        assert {:exact, "Type.isInteger(x0)", _context} =
-                 check(context, name, [{:x, 0}, {:integer, 9_007_199_254_740_992}])
+      assert {:exact, "Type.isInteger(x0)", _context} =
+               check(context, :bor, [{:x, 0}, {:integer, 9_007_199_254_740_992}])
 
-        assert {:always_raises, ^context} = check(context, name, [{:float, 1.0}, {:x, 0}])
-      end
-    end
-
-    test "bnot/1", %{context: context} do
-      assert {:exact, "Type.isInteger(x0)", _context} = check(context, :bnot, [{:x, 0}])
-      assert {:never_raises, ^context} = check(context, :bnot, [{:integer, 1}])
-      assert {:always_raises, ^context} = check(context, :bnot, [{:float, 1.0}])
+      assert {:always_raises, ^context} = check(context, :bor, [{:float, 1.0}, {:x, 0}])
     end
 
     test "div/2 and rem/2", %{context: context} do
@@ -277,8 +269,14 @@ defmodule Hologram.Compiler.Bytecode.GuardChecksTest do
       assert {:always_raises, ^context} = check(context, :float, [{:atom, :a}])
     end
 
-    test "bsl/2 and bsr/2", %{context: context} do
-      for name <- [:bsl, :bsr] do
+    test "bnot/1", %{context: context} do
+      assert {:partial, "Type.isInteger(x0)", _context} = check(context, :bnot, [{:x, 0}])
+      assert check(context, :bnot, [{:integer, 1}]) == :none
+      assert {:always_raises, ^context} = check(context, :bnot, [{:float, 1.0}])
+    end
+
+    test "band/2, bsl/2, bsr/2 and bxor/2", %{context: context} do
+      for name <- [:band, :bsl, :bsr, :bxor] do
         assert {:partial, "Type.isInteger(x0) && Type.isInteger(x1)", _context} =
                  check(context, name, [{:x, 0}, {:x, 1}])
 

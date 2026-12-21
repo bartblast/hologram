@@ -403,6 +403,8 @@ export default class Bitstring {
     };
   }
 
+  // Gives null for a float chunk that is an infinity or NaN, and for an integer chunk whose value is
+  // too big for the BEAM: neither matches.
   // TODO: support utf8, utf16, utf32 modifiers
   static decodeSegmentChunk(segment, chunk) {
     let endianness, signedness;
@@ -419,7 +421,12 @@ export default class Bitstring {
       case "integer":
         signedness = segment.signedness || "unsigned";
         endianness = segment.endianness || "big";
-        return $.toInteger(chunk, signedness, endianness);
+        return $.matchIntegerChecked(
+          $.startMatch(chunk),
+          $.calculateBitCount(chunk),
+          signedness === "signed",
+          endianness === "little",
+        );
 
       // The chunk holds exactly the sequence that utf8SegmentBitCount() measured and validated, so
       // the code point is read without validating it again.

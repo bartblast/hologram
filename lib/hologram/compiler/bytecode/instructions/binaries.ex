@@ -10,6 +10,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   alias Hologram.Compiler.Bytecode.Instructions.Calls
   alias Hologram.Compiler.Bytecode.UnsupportedError
 
+  # The BEAM's integers hold magnitudes below 2^4194240.
+  @max_integer_bits 4_194_240
+
   @doc """
   Returns the instruction keys this family encodes.
   """
@@ -283,6 +286,23 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Binaries do
   defp command(context, {:ensure_exactly, bits}, match_context, jump, _instruction)
        when is_integer(bits) do
     {"if (#{match_context}.bitCount - #{match_context}.offset !== #{bits}) #{jump}", context}
+  end
+
+  # Only a read of more bits than the BEAM's integers hold can give a value that is too big, and
+  # then the match fails, like a variable-size get. The BEAM itself crashes on such a value here.
+  defp command(
+         context,
+         {:integer, _live, {:literal, flags} = literal, size, unit, dst},
+         match_context,
+         jump,
+         _instruction
+       )
+       when is_integer(size) and is_integer(unit) and size * unit > @max_integer_bits do
+    {dst, new_context} = Context.operand(context, dst)
+
+    {"{const v = Bitstring.matchIntegerChecked(#{match_context}, #{size * unit}, " <>
+       "#{:signed in flags}, #{little?(literal)}); if (v === null) #{jump} #{dst} = v;}",
+     new_context}
   end
 
   defp command(
