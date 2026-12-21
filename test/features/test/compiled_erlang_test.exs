@@ -198,6 +198,17 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> assert_text(css("#result"), expected)
   end
 
+  # The config is changed after the visit, as in the test above.
+  feature "error messages keep their details with client stacktraces off", %{session: session} do
+    expected = KernelUtils.inspect(CompiledErlangPage.error_details_result())
+
+    session
+    |> visit(CompiledErlangPage)
+    |> execute_script("globalThis.Hologram.config.stacktraces = false;")
+    |> click(button("Run error details"))
+    |> assert_text(css("#result"), expected)
+  end
+
   # Run from a terminal, the server puts color codes in the messages, and the browser has none.
   feature "Elixir's parser raises the server's exceptions with the server's messages", %{
     session: session

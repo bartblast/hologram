@@ -18,14 +18,16 @@ const Erlang_Erl_Stdlib_Errors = {
   // fragment text is colocated here. The formatter clauses and must_be_*
   // helpers return tags, and fragments without an entry (e.g. "not present in
   // map") are literal texts that pass through unchanged, like OTP's
-  // expand_error(Other) -> Other fallback. The not_fun tags form a closed set
-  // at the arities OTP names, and all three are carried even though the ported
-  // clauses currently demand only 2 and 3 - a clause ported later that demands
-  // 1 would otherwise pass the raw tag through the fallback as its message.
+  // expand_error(Other) -> Other fallback. So do boxed binaries, which carry
+  // the texts built from an argument's bytes.
   // Start _expand_error/1
   "_expand_error/1": (fragment) => {
-    // Mirrors OTP's expand_error({bad_regexp, {Reason, Column}}) clause.
-    if (typeof fragment === "object" && "badRegexp" in fragment) {
+    if (typeof fragment === "object") {
+      if (!("badRegexp" in fragment)) {
+        return fragment;
+      }
+
+      // Mirrors OTP's expand_error({bad_regexp, {Reason, Column}}) clause.
       const {message, position} = fragment.badRegexp;
 
       return Type.bitstring(
@@ -36,9 +38,11 @@ const Erlang_Erl_Stdlib_Errors = {
     const texts = {
       bad_binary_list: "not a flat list of binaries",
       bad_binary_pattern: "not a valid pattern",
+      bad_char: "not a valid character",
       bad_char_data: "not valid character data (an iodata term)",
       bad_encoding: "not a valid encoding",
       bad_endianness: "must be 'big' or 'little'",
+      bad_hex_case: "not 'uppercase' or 'lowercase'",
       bad_iterator: "not a valid iterator",
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
@@ -57,6 +61,8 @@ const Erlang_Erl_Stdlib_Errors = {
       not_iodata: "not an iodata term",
       not_list: "not a list",
       not_map: "not a map",
+      not_map_iterator_order:
+        "not 'undefined', 'ordered', 'reversed', or a fun that takes two arguments",
       not_map_or_iterator: "not a map or an iterator",
       not_number: "not a number",
       not_proper_list: "not a proper list",
@@ -74,15 +80,14 @@ const Erlang_Erl_Stdlib_Errors = {
   // Mirrors OTP's private format_binary_error/3. The cause is the boxed
   // atom from the frame's error_info map (:none when absent) - only the
   // replace/4 clause consults it. The matches clauses delegate to the match
-  // clauses, like OTP's do. Clauses for functions with no client port
-  // (bin_to_list, decode_hex, encode_hex, join, unhex) are omitted - like any
-  // unknown function, they fall through to the function clause error, which on
-  // the server only unknown functions reach.
+  // clauses and bin_to_list with a range to the part clauses, like OTP's do.
   // Start _format_binary_error/3
   "_format_binary_error/3": (fun, argsOrArity, cause) => {
     const mustBeBinary = Erlang_Erl_Stdlib_Errors["_must_be_binary/1"];
     const mustBeEndianness = Erlang_Erl_Stdlib_Errors["_must_be_endianness/1"];
+    const mustBeHexCase = Erlang_Erl_Stdlib_Errors["_must_be_hex_case/1"];
     const mustBeInteger = Erlang_Erl_Stdlib_Errors["_must_be_integer/1"];
+    const mustBeList = Erlang_Erl_Stdlib_Errors["_must_be_list/1"];
     const mustBePattern = Erlang_Erl_Stdlib_Errors["_must_be_pattern/1"];
     const mustBePosition = Erlang_Erl_Stdlib_Errors["_must_be_position/1"];
 
@@ -149,6 +154,17 @@ const Erlang_Erl_Stdlib_Errors = {
         }
         break;
 
+      case "bin_to_list":
+        if (args?.length === 1) {
+          return [mustBeBinary(args[0])];
+        }
+
+        return Erlang_Erl_Stdlib_Errors["_format_binary_error/3"](
+          Type.atom("part"),
+          argsOrArity,
+          cause,
+        );
+
       case "compile_pattern":
         if (args?.length === 1) {
           return ["not a valid pattern"];
@@ -165,6 +181,18 @@ const Erlang_Erl_Stdlib_Errors = {
         }
         break;
 
+      case "decode_hex":
+        if (args?.length === 1) {
+          if (!Type.isBinary(args[0])) {
+            return [mustBeBinary(args[0])];
+          }
+
+          return Bitstring.byteCount(args[0]) % 2 === 1
+            ? ["must contain an even number of bytes"]
+            : ["must only contain hex digits 0-9, A-F, and a-f"];
+        }
+        break;
+
       case "decode_unsigned":
         if (args?.length === 1) {
           return [mustBeBinary(args[0])];
@@ -172,6 +200,16 @@ const Erlang_Erl_Stdlib_Errors = {
 
         if (args?.length === 2) {
           return [mustBeBinary(args[0]), mustBeEndianness(args[1])];
+        }
+        break;
+
+      case "encode_hex":
+        if (args?.length === 1) {
+          return [mustBeBinary(args[0])];
+        }
+
+        if (args?.length === 2) {
+          return [mustBeBinary(args[0]), mustBeHexCase(args[1])];
         }
         break;
 
@@ -191,6 +229,20 @@ const Erlang_Erl_Stdlib_Errors = {
           return [
             isEmptyBinary(args[0]) ? "empty_binary" : mustBeBinary(args[0]),
           ];
+        }
+        break;
+
+      case "join":
+        if (args?.length === 2) {
+          const separatorError = mustBeBinary(args[1]);
+
+          if (separatorError !== "") {
+            return ["", separatorError];
+          }
+
+          const listError = mustBeList(args[0]);
+
+          return [listError === "" ? "not a list of binaries" : listError, ""];
         }
         break;
 
@@ -332,6 +384,21 @@ const Erlang_Erl_Stdlib_Errors = {
           return ["", "", "bad_options"];
         }
         break;
+
+      case "unhex":
+        if (args?.length === 1) {
+          // OTP's formatter crashes while it builds the text from a term that
+          // isn't a binary. Elixir rescues that into the bare "argument
+          // error", which no fragments give.
+          if (!Type.isBinary(args[0])) {
+            return [];
+          }
+
+          return [
+            Bitstring.concat([args[0], Type.bitstring(" is not a valid hex")]),
+          ];
+        }
+        break;
     }
 
     Interpreter.raiseFunctionClauseError(
@@ -342,7 +409,7 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End _format_binary_error/3
-  // Deps: [:erl_stdlib_errors._must_be_binary/1, :erl_stdlib_errors._must_be_binary_replacement/1, :erl_stdlib_errors._must_be_endianness/1, :erl_stdlib_errors._must_be_integer/1, :erl_stdlib_errors._must_be_non_neg_integer/1, :erl_stdlib_errors._must_be_pattern/1, :erl_stdlib_errors._must_be_position/1]
+  // Deps: [:erl_stdlib_errors._must_be_binary/1, :erl_stdlib_errors._must_be_binary_replacement/1, :erl_stdlib_errors._must_be_endianness/1, :erl_stdlib_errors._must_be_hex_case/1, :erl_stdlib_errors._must_be_integer/1, :erl_stdlib_errors._must_be_list/1, :erl_stdlib_errors._must_be_non_neg_integer/1, :erl_stdlib_errors._must_be_pattern/1, :erl_stdlib_errors._must_be_position/1]
 
   // Mirrors OTP's private format_error_map/3, which the three OTP error
   // modules define identically - the client keeps the one implementation in
@@ -572,12 +639,10 @@ const Erlang_Erl_Stdlib_Errors = {
   // Mirrors OTP's private format_maps_error/2 as a spec table, one entry
   // per OTP clause. An array spec lists per-argument fragments: a validator
   // function is applied to the argument at its position, a constant is emitted as
-  // given ("" skips the position). A function spec (get, update) carries the
-  // clause's own conditional logic. Specs for maps functions that have no
-  // client port (filter, filtermap, foreach, groups_from_list, iterator/2,
-  // size, update_with, with, without) are omitted - like any unknown
-  // function, they fall through to the function clause error, which on the
-  // server only unknown functions reach.
+  // given ("" skips the position). A function spec carries the clause's own
+  // conditional logic, or picks the fragments by the number of arguments. The
+  // filter, filtermap and foreach clauses delegate to the map clause, like
+  // OTP's do.
   // Start _format_maps_error/2
   "_format_maps_error/2": (fun, argsOrArity) => {
     const raiseFunctionClause = () => {
@@ -596,9 +661,21 @@ const Erlang_Erl_Stdlib_Errors = {
     const mustBeMap = Erlang_Erl_Stdlib_Errors["_must_be_map/1"];
     const mustBeMapOrIter = Erlang_Erl_Stdlib_Errors["_must_be_map_or_iter/1"];
 
+    const mustBeMapIteratorOrder =
+      Erlang_Erl_Stdlib_Errors["_must_be_map_iterator_order/1"];
+
+    const delegateToMap = () =>
+      Erlang_Erl_Stdlib_Errors["_format_maps_error/2"](
+        Type.atom("map"),
+        argsOrArity,
+      );
+
     const specs = {
+      filter: delegateToMap,
+      filtermap: delegateToMap,
       find: ["", "not_map"],
       fold: [mustBeFun(3), "", mustBeMapOrIter],
+      foreach: delegateToMap,
       from_keys: [mustBeList, ""],
       from_list: [mustBeList],
       get: (args) => {
@@ -612,10 +689,35 @@ const Erlang_Erl_Stdlib_Errors = {
 
         raiseFunctionClause();
       },
+      groups_from_list: (args) => {
+        if (args?.length === 2) {
+          return [mustBeFun(1)(args[0]), mustBeList(args[1])];
+        }
+
+        if (args?.length === 3) {
+          return [
+            mustBeFun(1)(args[0]),
+            mustBeFun(1)(args[1]),
+            mustBeList(args[2]),
+          ];
+        }
+
+        raiseFunctionClause();
+      },
       intersect: [mustBeMap, mustBeMap],
       intersect_with: [mustBeFun(3), mustBeMap, mustBeMap],
       is_key: ["", "not_map"],
-      iterator: [mustBeMap],
+      iterator: (args) => {
+        if (args?.length === 1) {
+          return [mustBeMap(args[0])];
+        }
+
+        if (args?.length === 2) {
+          return [mustBeMap(args[0]), mustBeMapIteratorOrder(args[1])];
+        }
+
+        raiseFunctionClause();
+      },
       keys: ["not_map"],
       map: [mustBeFun(2), mustBeMapOrIter],
       merge: [mustBeMap, mustBeMap],
@@ -623,13 +725,27 @@ const Erlang_Erl_Stdlib_Errors = {
       next: ["bad_iterator"],
       put: ["", "", "not_map"],
       remove: ["", "not_map"],
+      size: ["not_map"],
       take: ["", "not_map"],
       to_list: ["not_map_or_iterator"],
       update: (args) =>
         args?.length === 3 && Type.isMap(args[2])
           ? ["not present in map", "", ""]
           : ["", "", "not_map"],
+      update_with: (args) => {
+        if (args?.length === 3) {
+          return ["", mustBeFun(1)(args[1]), mustBeMap(args[2])];
+        }
+
+        if (args?.length === 4) {
+          return ["", mustBeFun(1)(args[1]), "", mustBeMap(args[3])];
+        }
+
+        raiseFunctionClause();
+      },
       values: ["not_map"],
+      with: [mustBeList, mustBeMap],
+      without: [mustBeList, mustBeMap],
     };
 
     const args = Type.isList(argsOrArity)
@@ -662,7 +778,7 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End _format_maps_error/2
-  // Deps: [:erl_stdlib_errors._must_be_fun/2, :erl_stdlib_errors._must_be_list/1, :erl_stdlib_errors._must_be_map/1, :erl_stdlib_errors._must_be_map_or_iter/1]
+  // Deps: [:erl_stdlib_errors._must_be_fun/2, :erl_stdlib_errors._must_be_list/1, :erl_stdlib_errors._must_be_map/1, :erl_stdlib_errors._must_be_map_iterator_order/1, :erl_stdlib_errors._must_be_map_or_iter/1]
 
   // Mirrors OTP's private format_math_error/2 and its maybe_domain_error/1
   // helper. The domain-error set lists the functions whose clauses report a
@@ -739,15 +855,16 @@ const Erlang_Erl_Stdlib_Errors = {
   // Deps: [:erl_stdlib_errors._must_be_number/1]
 
   // Mirrors OTP's private format_re_error/3. The cause is the boxed atom
-  // from the frame's error_info map (:none when absent) - the compile/2 and
-  // run/3 clauses consult it. Clauses for functions with no client port
-  // (replace, split) are omitted - like any unknown function, they fall
-  // through to the function clause error, which on the server only unknown
-  // functions reach.
+  // from the frame's error_info map (:none when absent) - the compile/2,
+  // replace/4, run/3 and split/3 clauses consult it.
   // Start _format_re_error/3
   "_format_re_error/3": (fun, argsOrArity, cause) => {
     const mustBeIodata = Erlang_Erl_Stdlib_Errors["_must_be_iodata/1"];
     const mustBeRegexp = Erlang_Erl_Stdlib_Errors["_must_be_regexp/1"];
+
+    const mustBeReReplacement =
+      Erlang_Erl_Stdlib_Errors["_must_be_re_replacement/1"];
+
     const reCompileError = Erlang_Erl_Stdlib_Errors["_re_compile_error/1"];
 
     const args = Type.isList(argsOrArity)
@@ -798,7 +915,22 @@ const Erlang_Erl_Stdlib_Errors = {
         return [reError];
       }
 
+      case "replace":
+        if (args?.length === 3 || args?.length === 4) {
+          const errors = [
+            mustBeIodata(args[0]),
+            mustBeRegexp(args[1]),
+            mustBeReReplacement(args[2]),
+          ];
+
+          return args.length === 4 && isBadOpt
+            ? [...errors, "bad_options"]
+            : errors;
+        }
+        break;
+
       case "run":
+      case "split":
         if (args?.length === 2) {
           return [mustBeIodata(args[0]), mustBeRegexp(args[1])];
         }
@@ -819,14 +951,10 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End _format_re_error/3
-  // Deps: [:erl_stdlib_errors._must_be_iodata/1, :erl_stdlib_errors._must_be_regexp/1, :erl_stdlib_errors._re_compile_error/1]
+  // Deps: [:erl_stdlib_errors._must_be_iodata/1, :erl_stdlib_errors._must_be_re_replacement/1, :erl_stdlib_errors._must_be_regexp/1, :erl_stdlib_errors._re_compile_error/1]
 
   // Mirrors OTP's private format_unicode_error/2. The characters_to_list
   // clause delegates to the characters_to_binary clauses, like OTP's does.
-  // Clauses for functions with no client port (category, is_whitespace,
-  // is_id_start, is_id_continue) are omitted - like any unknown function,
-  // they fall through to the function clause error, which on the server
-  // only unknown functions reach.
   // Start _format_unicode_error/2
   "_format_unicode_error/2": (fun, argsOrArity) => {
     const unicodeCharData = Erlang_Erl_Stdlib_Errors["_unicode_char_data/1"];
@@ -841,6 +969,13 @@ const Erlang_Erl_Stdlib_Errors = {
       "characters_to_nfkc_list",
       "characters_to_nfkd_binary",
       "characters_to_nfkd_list",
+    ];
+
+    const badCharFuns = [
+      "category",
+      "is_id_continue",
+      "is_id_start",
+      "is_whitespace",
     ];
 
     const args = Type.isList(argsOrArity)
@@ -875,6 +1010,10 @@ const Erlang_Erl_Stdlib_Errors = {
 
     if (badCharDataFuns.includes(funName) && args?.length === 1) {
       return ["bad_char_data"];
+    }
+
+    if (badCharFuns.includes(funName) && args?.length === 1) {
+      return ["bad_char"];
     }
 
     Interpreter.raiseFunctionClauseError(
@@ -981,6 +1120,16 @@ const Erlang_Erl_Stdlib_Errors = {
   // End _must_be_fun/2
   // Deps: []
 
+  // Mirrors OTP's private must_be_hex_case/1.
+  // Start _must_be_hex_case/1
+  "_must_be_hex_case/1": (term) =>
+    Type.isAtom(term) &&
+    ["lowercase", "uppercase"].includes(Type.atomToString(term))
+      ? ""
+      : "bad_hex_case",
+  // End _must_be_hex_case/1
+  // Deps: []
+
   // Mirrors OTP's private must_be_integer/1.
   // Start _must_be_integer/1
   "_must_be_integer/1": (term) => (Type.isInteger(term) ? "" : "not_integer"),
@@ -1010,6 +1159,23 @@ const Erlang_Erl_Stdlib_Errors = {
   // Start _must_be_map/1
   "_must_be_map/1": (term) => (Type.isMap(term) ? "" : "not_map"),
   // End _must_be_map/1
+  // Deps: []
+
+  // Mirrors OTP's private must_be_map_iterator_order/1, which rejects the
+  // reversed order even though maps:iterator/2 accepts it.
+  // Start _must_be_map_iterator_order/1
+  "_must_be_map_iterator_order/1": (term) => {
+    if (Type.isAtom(term)) {
+      return ["ordered", "undefined"].includes(Type.atomToString(term))
+        ? ""
+        : "not_map_iterator_order";
+    }
+
+    return Type.isAnonymousFunction(term) && term.arity === 2
+      ? ""
+      : "not_map_iterator_order";
+  },
+  // End _must_be_map_iterator_order/1
   // Deps: []
 
   // Mirrors OTP's private must_be_map_or_iter/1.
@@ -1062,6 +1228,20 @@ const Erlang_Erl_Stdlib_Errors = {
   },
   // End _must_be_position/1
   // Deps: []
+
+  // Mirrors OTP's private must_be_re_replacement/1.
+  // Start _must_be_re_replacement/1
+  "_must_be_re_replacement/1": (term) => {
+    if (Type.isAnonymousFunction(term) && term.arity === 1) {
+      return "";
+    }
+
+    return Erlang_Erl_Stdlib_Errors["_is_iodata/1"](term)
+      ? ""
+      : "bad_replacement";
+  },
+  // End _must_be_re_replacement/1
+  // Deps: [:erl_stdlib_errors._is_iodata/1]
 
   // Mirrors OTP's private must_be_regexp/1, which first probes the term
   // with re:compile/1 and falls back to a re:run/2 probe that accepts

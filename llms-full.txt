@@ -9617,7 +9617,7 @@ config :hologram, client_stacktraces: true
 
 When enabled, the compiler emits source metadata into the client bundle and the runtime tracks a call stack, so an error raised on the client carries the same stacktrace as one raised on the server: Elixir frames naming the module, function and arity, each pointing at the line its function had reached. `__STACKTRACE__` holds those frames inside a `rescue` or `catch` clause, and `reraise/2,3` preserves them.
 
-When disabled, an error still carries the frame it was raised in - message derivation depends on it - but nothing below that frame.
+When disabled, an error still carries the frame it was raised in - message derivation depends on it - but nothing below that frame. That frame may not name the function, for example after a plain `raise`.
 
 Enabling it outside of `dev` and `test` has trade-offs worth weighing:
 

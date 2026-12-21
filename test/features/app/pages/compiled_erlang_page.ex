@@ -38,6 +38,7 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       <button $click="run_binary"> Run binary </button>
       <button $click="run_erlang"> Run erlang </button>
       <button $click="run_errors_without_args"> Run errors without args </button>
+      <button $click="run_error_details"> Run error details </button>
       <button $click="run_parser_errors"> Run parser errors </button>
     </p>
     <p>
@@ -138,6 +139,10 @@ defmodule HologramFeatureTests.CompiledErlangPage do
     put_state(component, :result, errors_without_args_result())
   end
 
+  def action(:run_error_details, _params, component) do
+    put_state(component, :result, error_details_result())
+  end
+
   def action(:run_parser_errors, _params, component) do
     put_state(component, :result, parser_errors_result())
   end
@@ -180,6 +185,22 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       argument_error_message(fn ->
         :erlang.localtime_to_universaltime({{2024, bad_month, 1}, {0, 0, 0}})
       end)
+    }
+  end
+
+  # The messages depend on the function that raised the error. The bad argument is looked up, so that
+  # the type checker and Dialyzer accept the calls.
+  def error_details_result do
+    bad_arg = Enum.at([:a], 0)
+
+    {
+      argument_error_message(fn -> :maps.intersect_with(bad_arg, %{}, %{}) end),
+      argument_error_message(fn -> :maps.filter(bad_arg, %{}) end),
+      argument_error_message(fn -> :binary.replace(bad_arg, "x", "y") end),
+      argument_error_message(fn -> :re.replace(bad_arg, "x", "y") end),
+      argument_error_message(fn -> :re.split(bad_arg, "x") end),
+      normalized_error_message(fn -> :base64.decode("abc") end),
+      normalized_error_message(&raise_function_clause/0)
     }
   end
 
@@ -445,6 +466,22 @@ defmodule HologramFeatureTests.CompiledErlangPage do
       {key, value, next_iterator} -> [{key, value} | iterator_entries(next_iterator)]
       :none -> []
     end
+  end
+
+  # A rescue drops the details that :base64 gives for its errors, also on the server, so the error is
+  # caught and normalized with its stacktrace.
+  defp normalized_error_message(fun) do
+    fun.()
+  catch
+    :error, reason ->
+      :error
+      |> Exception.normalize(reason, __STACKTRACE__)
+      |> Exception.message()
+      |> String.split("\n  * ")
+  end
+
+  defp raise_function_clause do
+    :erlang.error(:function_clause)
   end
 
   defp parser_error(fun) do

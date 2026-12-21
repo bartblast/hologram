@@ -9,6 +9,9 @@ defmodule Hologram.Compiler.Context do
   # CallGraph.list_async_copy_mfas/2), and copy? marks waiting code being encoded - a waiting
   # copy or a waiting function, or the waiting body of a closure built there - whose closures get
   # a waiting body.
+  # capture? marks the body of a function capture, whose call is made by the code that calls the
+  # capture, not by the function that holds it.
+  # fun_arity is the arity of the innermost anonymous function being encoded, nil outside of one.
   # literal_sets? says the code being encoded has a place where the sets of
   # literals it looks values up in get declared.
   @type t :: %__MODULE__{
@@ -16,7 +19,9 @@ defmodule Hologram.Compiler.Context do
           async?: bool,
           async_copy_mfas: MapSet.t(mfa),
           async_mfas: MapSet.t(mfa),
+          capture?: bool,
           copy?: bool,
+          fun_arity: non_neg_integer | nil,
           function: atom | nil,
           guard?: bool,
           literal_sets?: bool,
@@ -29,7 +34,9 @@ defmodule Hologram.Compiler.Context do
             async?: false,
             async_copy_mfas: MapSet.new(),
             async_mfas: MapSet.new(),
+            capture?: false,
             copy?: false,
+            fun_arity: nil,
             function: nil,
             guard?: false,
             literal_sets?: false,

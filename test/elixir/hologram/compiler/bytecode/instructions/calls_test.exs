@@ -48,6 +48,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     |> Bytecode.compile(@families, pausable_mfas: MapSet.new([{:m, :f, 1} | pausable_mfas]))
   end
 
+  defp guard_bif?({:bif, name, {:f, label}, _args, _dst}, name), do: label > 0
+
+  defp guard_bif?({:gc_bif, name, {:f, label}, _live, _args, _dst}, name), do: label > 0
+
+  defp guard_bif?(_instruction, _name), do: false
+
   defp assert_keys(binary, keys) do
     used = instruction_keys(binary)
     assert Enum.all?(keys, &(&1 in used)), "#{inspect(keys)} not all in #{inspect(used)}"
@@ -275,6 +281,45 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/\nInterpreter.markTailCall("m.erl", 9);\nreturn Interpreter.applySync(/
     end
 
+    test "a call to erlang:error/1,2,3 passes the function that raises" do
+      for {arity, args} <- [{1, "x0"}, {2, "x0, x1"}, {3, "x0, x1, x2"}] do
+        mfa = {:extfunc, :erlang, :error, arity}
+
+        assert compile([{:call_ext, arity, mfa}, :return]) =~
+                 ~s/\nx0 = Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+
+        for instruction <- [{:call_ext_last, arity, mfa, 2}, {:call_ext_only, arity, mfa}] do
+          assert compile([instruction]) =~
+                   ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+        end
+      end
+    end
+
+    test "a call to erlang:error/1 in a lambda passes the lambda's own function" do
+      js =
+        """
+        -module(calls_test_lambda_raiser).
+        -export([f/1]).
+        f(X) -> fun(Y, Z) -> erlang:error({X, Y, Z}) end.
+        """
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Bytecode.compile(Bytecode.families(), [])
+
+      assert js =~ ~s/["calls_test_lambda_raiser", "-f\/1-fun-0-", 3]);/
+    end
+
+    test "a call to erlang:error/1 passes names that need escaping" do
+      js =
+        :"Elixir.My\"Module"
+        |> beam_file([
+          function(:"f\"g", 1, 2, [{:call_ext_only, 1, {:extfunc, :erlang, :error, 1}}])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~S/(x0, ["Elixir.My\"Module", "f\"g", 1]);/
+    end
+
     test "an external call to erlang:apply/3 raises for a promise" do
       assert compile([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
                ~s/\nx0 = Interpreter.applySync(x0, x1, x2);\n/
@@ -345,7 +390,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/(x0) => {\nx0 = Erlang["length\/1"](x0);\nreturn x0;\n});\n/
     end
 
-    test "bif with a fail label jumps there on a boxed error only" do
+    test "bif with a fail label jumps there when its arguments fail the check" do
       body = [
         {:bif, :length, {:f, 3}, [{:x, 0}], {:x, 1}},
         :return,
@@ -355,9 +400,136 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert compile(body, {~c"m.erl", 7}) =~
-               ~s/case 2:\ntry { x1 = Erlang["length\/1"](x0); } catch (error) { / <>
+               ~s/case 2:\nif (!(Type.isProperList(x0))) {label = 3; continue body;}\n/ <>
+                 ~s/x1 = Erlang["length\/1"](x0);\nreturn x0;\ncase 3:\n/
+    end
+
+    test "bif with a fail label and a literal index checks the tuple's size" do
+      body = [
+        {:bif, :element, {:f, 3}, [{:integer, 2}, {:tr, {:x, 0}, :any}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      js = compile(body)
+
+      assert js =~
+               ~s/case 2:\nif (!(Type.isTuple(x0) && Type.tupleSize(x0) >= 2)) / <>
+                 ~s/{label = 3; continue body;}\nx1 = Erlang["element\/2"](c0, x0);\n/
+
+      refute js =~ "try {"
+    end
+
+    test "bif with a fail label and a register index checks the index and the tuple" do
+      body = [
+        {:bif, :element, {:f, 3}, [{:y, 0}, {:x, 0}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               "\nif (!(Type.isInteger(y0) && Type.isTuple(x0) && " <>
+                 "y0 >= 1 && y0 <= Type.tupleSize(x0))) {label = 3; continue body;}\n" <>
+                 ~s/x1 = Erlang["element\/2"](y0, x0);\n/
+    end
+
+    test "bif with a fail label and a literal that fails the check only jumps" do
+      body = [
+        {:bif, :hd, {:f, 3}, [{:atom, :a}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      js = compile(body)
+
+      assert js =~ "case 2:\n{label = 3; continue body;}\nreturn x0;\n"
+      refute js =~ "hd"
+      refute js =~ "const c0"
+    end
+
+    test "bif with a fail label and literals that pass the check has no check" do
+      body = [
+        {:bif, :element, {:f, 3}, [{:integer, 1}, {:literal, {:a}}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      js = compile(body)
+
+      assert js =~ ~s/case 2:\nx1 = Erlang["element\/2"](c0, c1);\nreturn x0;\n/
+      refute js =~ "if (!("
+      refute js =~ "try {"
+    end
+
+    test "bif with a fail label and a check of the types only keeps the try after it" do
+      body = [
+        {:gc_bif, :float, {:f, 3}, 1, [{:x, 0}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               "case 2:\nif (!(Type.isNumber(x0))) {label = 3; continue body;}\n" <>
+                 ~s/try { x1 = Erlang["float\/1"](x0); } catch (error) { / <>
                  "if (!(error instanceof HologramBoxedError)) throw error; " <>
-                 "{label = 3; continue body;} }\nreturn x0;\ncase 3:\n"
+                 "{label = 3; continue body;} }\n"
+    end
+
+    test "bif with a fail label and literals that pass a check of the types only keeps the try" do
+      body = [
+        {:gc_bif, :float, {:f, 3}, 1, [{:integer, 1}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      js = compile(body)
+
+      assert js =~
+               ~s/case 2:\ntry { x1 = Erlang["float\/1"](c0); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+
+      refute js =~ "Type.is"
+    end
+
+    test "bif with a fail label and binary_part/3 checks the range and has no try" do
+      body = [
+        {:bif, :binary_part, {:f, 3}, [{:x, 0}, {:integer, 1}, {:x, 2}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      js = compile(body)
+
+      assert js =~
+               "case 2:\nif (!(Type.isBinary(x0) && Type.isInteger(x2) && " <>
+                 "1 <= Bitstring.byteCount(x0) && x2 >= -1 && " <>
+                 "x2 <= Bitstring.byteCount(x0) - 1)) {label = 3; continue body;}\n" <>
+                 ~s/x1 = Erlang["binary_part\/3"](x0, c0, x2);\nreturn x0;\n/
+
+      refute js =~ "try {"
+    end
+
+    test "bif with a fail label and binary_part/3 out of a literal binary only jumps" do
+      body = [
+        {:bif, :binary_part, {:f, 3}, [{:literal, "abc"}, {:integer, 2}, {:integer, 2}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      js = compile(body)
+
+      assert js =~ "case 2:\n{label = 3; continue body;}\nreturn x0;\n"
+      refute js =~ "binary_part"
+      refute js =~ "const c0"
     end
 
     test "gc_bif in a body writes the location first" do
@@ -378,18 +550,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert compile(body) =~
-               ~s/case 2:\ntry { x0 = Erlang["length\/1"](x0); } catch (error) { / <>
-                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
-                 "{label = 3; continue body;} }\n"
+               ~s/case 2:\nif (!(Type.isProperList(x0))) {label = 3; continue body;}\n/ <>
+                 ~s/x0 = Erlang["length\/1"](x0);\n/
     end
 
     test "bif with a fail label at the func_info label raises function_clause" do
       body = [{:bif, :length, {:f, 1}, [{:x, 0}], {:x, 0}}, :return]
 
       assert compile(body) =~
-               ~s/try { x0 = Erlang["length\/1"](x0); } catch (error) { / <>
-                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); }\n/
+               "\nif (!(Type.isProperList(x0))) " <>
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/ <>
+                 ~s/x0 = Erlang["length\/1"](x0);\n/
     end
 
     test "bif whose name needs escaping" do
@@ -475,7 +646,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
-    test "gc_bif + and - with a fail label keep the try" do
+    test "gc_bif + and - with a fail label check the types and keep the try" do
       for name <- [:+, :-] do
         body = [
           {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
@@ -485,7 +656,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ]
 
         assert compile(body) =~
-                 ~s/\ntry { x1 = typeof x0 === "number" && / <>
+                 "\nif (!(Type.isNumber(x0))) {label = 3; continue body;}\n" <>
+                   ~s/try { x1 = typeof x0 === "number" && / <>
                    "Number.isSafeInteger(x0 #{name} 5) ? x0 #{name} 5 : " <>
                    ~s/Erlang["#{name}\/2"](x0, 5); } catch (error) { / <>
                    "if (!(error instanceof HologramBoxedError)) throw error; " <>
@@ -542,12 +714,58 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
-    test "gc_bif *, div and rem with a fail label keep the try" do
-      for {name, in_place} <- [
-            *: "&& Number.isSafeInteger(x0 * 5) ? x0 * 5 + 0",
-            div: "? (x0 - (x0 % 5)) / 5 + 0",
-            rem: "? (x0 % 5) + 0"
-          ] do
+    test "gc_bif * with a fail label checks the types and keeps the try" do
+      body = [
+        {:gc_bif, :*, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               "\nif (!(Type.isNumber(x0))) {label = 3; continue body;}\n" <>
+                 ~s/try { x1 = typeof x0 === "number" && Number.isSafeInteger(x0 * 5) ? / <>
+                 ~s/x0 * 5 + 0 : Erlang["*\/2"](x0, 5); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+    end
+
+    test "gc_bif / with a fail label checks the divisor too and keeps the try" do
+      body = [
+        {:gc_bif, :/, {:f, 3}, 2, [{:x, 0}, {:x, 1}], {:x, 1}},
+        :return,
+        {:label, 3},
+        :return
+      ]
+
+      assert compile(body) =~
+               "\nif (!(Type.isNumber(x0) && Type.isNumber(x1) && " <>
+                 "(Type.isFloat(x1) ? Type.floatToNumber(x1) !== 0 : x1 !== 0))) " <>
+                 "{label = 3; continue body;}\n" <>
+                 ~s/try { x1 = Erlang["\/\/2"](x0, x1); } catch (error) { / <>
+                 "if (!(error instanceof HologramBoxedError)) throw error; " <>
+                 "{label = 3; continue body;} }\n"
+    end
+
+    test "gc_bif / by a literal zero with a fail label only jumps" do
+      for divisor <- [{:integer, 0}, {:float, 0.0}, {:float, -0.0}] do
+        body = [
+          {:gc_bif, :/, {:f, 3}, 1, [{:x, 0}, divisor], {:x, 1}},
+          :return,
+          {:label, 3},
+          :return
+        ]
+
+        js = compile(body)
+
+        assert js =~ "case 2:\n{label = 3; continue body;}\nreturn x0;\n"
+        refute js =~ "Erlang["
+        refute js =~ "const c0"
+      end
+    end
+
+    test "gc_bif div and rem by a nonzero literal with a fail label check the dividend only" do
+      for {name, in_place} <- [div: "(x0 - (x0 % 5)) / 5 + 0", rem: "(x0 % 5) + 0"] do
         body = [
           {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 5}], {:x, 1}},
           :return,
@@ -555,11 +773,31 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           :return
         ]
 
-        assert compile(body) =~
-                 ~s/\ntry { x1 = typeof x0 === "number" #{in_place} : / <>
-                   ~s/Erlang["#{name}\/2"](x0, 5); } catch (error) { / <>
-                   "if (!(error instanceof HologramBoxedError)) throw error; " <>
-                   "{label = 3; continue body;} }\n"
+        js = compile(body)
+
+        assert js =~
+                 "\nif (!(Type.isInteger(x0))) {label = 3; continue body;}\n" <>
+                   ~s/x1 = typeof x0 === "number" ? #{in_place} : / <>
+                   ~s/Erlang["#{name}\/2"](x0, 5);\nreturn x0;\n/
+
+        refute js =~ "try {"
+      end
+    end
+
+    test "gc_bif div and rem by a literal 0 with a fail label only jump" do
+      for name <- [:div, :rem] do
+        body = [
+          {:gc_bif, name, {:f, 3}, 1, [{:x, 0}, {:integer, 0}], {:x, 1}},
+          :return,
+          {:label, 3},
+          :return
+        ]
+
+        js = compile(body)
+
+        assert js =~ "case 2:\n{label = 3; continue body;}\nreturn x0;\n"
+        refute js =~ "Erlang["
+        refute js =~ "const c0"
       end
     end
 
@@ -714,6 +952,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "calls an :erlang function the plain way" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, :erlang, :atom_to_list, 1}}, :return]) =~
                ~s/\nx0 = Erlang["atom_to_list\/1"](x0);\n/
+    end
+
+    test "a call to erlang:error/1,2,3 passes the function that raises" do
+      for {arity, args} <- [{1, "x0"}, {2, "x0, x1"}, {3, "x0, x1, x2"}] do
+        mfa = {:extfunc, :erlang, :error, arity}
+
+        assert compile_waiting([{:call_ext, arity, mfa}, :return]) =~
+                 ~s/\nx0 = Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+
+        assert compile_waiting([{:call_ext_only, arity, mfa}]) =~
+                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+      end
     end
 
     test "an external tail call marks the frame and awaits the call" do
@@ -2334,36 +2584,302 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert run_js(binary, [{:n, []}], tmp_dir) == [{:ok, :hologram_client}]
     end
 
+    @guard_bif_source """
+    -module(calls_test_guard_bif).
+    -export([a/3, bs/1, bt/1, e/1, f/2, fa/1, g/1, h/1, i/2, mg/2, mk/2, ms/1, n/1, np/0, nr/0,
+             nt/2, o/3, s/1, t/1, x/3]).
+    -export([ab/1, ba/2, bn/1, bo/2, bx/2, ce/1, d7/1, dv/2, dz/1, fl/1, ng/1, ps/1, r7/1, rm/2,
+             ro/1, rz/1, tr/1]).
+    -export([ad/2, bp/3, fd/2, ft/1, ml/2, sb/2, sl/2, sr/2]).
+    a(X, Y, Z) when (X and Y) == Z -> yes; a(_, _, _) -> no.
+    ab(X) when abs(X) > 1 -> big; ab(_) -> small.
+    ad(X, Y) when X + Y > 1 -> big; ad(_, _) -> small.
+    ba(X, Y) when X band Y > 0 -> pos; ba(_, _) -> other.
+    bn(X) when bnot X > 0 -> pos; bn(_) -> other.
+    bo(X, Y) when X bor Y > 0 -> pos; bo(_, _) -> other.
+    bp(B, S, L) when binary_part(B, S, L) =:= <<"b">> -> yes; bp(_, _, _) -> no.
+    bs(X) when byte_size(X) > 1 -> long; bs(_) -> short.
+    bt(X) when bit_size(X) > 8 -> long; bt(_) -> short.
+    bx(X, Y) when X bxor Y > 0 -> pos; bx(_, _) -> other.
+    ce(X) when ceil(X) > 1 -> big; ce(_) -> small.
+    d7(X) when X div 7 > 0 -> pos; d7(_) -> other.
+    dv(X, Y) when X div Y > 0 -> pos; dv(_, _) -> other.
+    dz(X) when X div 0 > 0 -> pos; dz(_) -> other.
+    e(X) when element(1, X) =:= a -> yes; e(_) -> no.
+    f(F, A) when is_function(F, A) -> yes; f(_, _) -> no.
+    fa(A) -> f(fun(X) -> X end, A).
+    fd(X, Y) when X / Y > 1 -> big; fd(_, _) -> small.
+    ft(X) when float(X) > 1 -> big; ft(_) -> small.
+    fl(X) when floor(X) > 1 -> big; fl(_) -> small.
+    g(X) when length(X) > 2 -> long; g(_) -> short.
+    h(X) when hd(X) =:= 1 -> one; h(_) -> other.
+    i(I, T) when element(I, T) =:= a -> yes; i(_, _) -> no.
+    mg(K, M) when map_get(K, M) =:= 1 -> one; mg(_, _) -> other.
+    mk(K, M) when is_map_key(K, M) =:= true -> has; mk(_, _) -> other.
+    ml(X, Y) when X * Y > 1 -> big; ml(_, _) -> small.
+    ms(X) when map_size(X) > 0 -> nonempty; ms(_) -> empty.
+    n(X) when node(X) =:= 'a@host' -> yes; n(_) -> no.
+    ng(X) when -X > 1 -> big; ng(_) -> small.
+    np() -> n(self()).
+    nr() -> n(make_ref()).
+    nt(X, Y) when (not X) == Y -> yes; nt(_, _) -> no.
+    o(X, Y, Z) when (X or Y) == Z -> yes; o(_, _, _) -> no.
+    ps(X) when +X > 1 -> big; ps(_) -> small.
+    r7(X) when X rem 7 > 0 -> pos; r7(_) -> other.
+    rm(X, Y) when X rem Y > 0 -> pos; rm(_, _) -> other.
+    ro(X) when round(X) > 1 -> big; ro(_) -> small.
+    rz(X) when X rem 0 > 0 -> pos; rz(_) -> other.
+    s(X) when tuple_size(X) > 2 -> big; s(_) -> small.
+    sb(X, Y) when X - Y > 1 -> big; sb(_, _) -> small.
+    sl(X, Y) when X bsl Y > 1 -> big; sl(_, _) -> small.
+    sr(X, Y) when X bsr Y > 1 -> big; sr(_, _) -> small.
+    t(X) when tl(X) =:= [] -> single; t(_) -> other.
+    tr(X) when trunc(X) > 1 -> big; tr(_) -> small.
+    x(X, Y, Z) when (X xor Y) == Z -> yes; x(_, _, _) -> no.
+    """
+
+    # The calls of @guard_bif_source whose guard BIF gets arguments it raises for.
+    @failing_guard_bif_calls [
+      {:a, [true, :b, true]},
+      {:a, [:b, true, false]},
+      {:bs, [%{}]},
+      {:bt, [%{}]},
+      {:e, [{}]},
+      {:e, [:a]},
+      {:g, [[1, 2, 3 | :t]]},
+      {:g, [:a]},
+      {:h, [[]]},
+      {:h, [:a]},
+      {:i, [0, {:a}]},
+      {:i, [2, {:a}]},
+      {:i, [3, {:b, :a}]},
+      {:i, [Integer.pow(2, 60), {:a}]},
+      {:i, [1.0, {:a}]},
+      {:i, [1, :a]},
+      {:f, [:a, -1]},
+      {:f, [:a, :b]},
+      {:mg, [:k, %{}]},
+      {:mg, [:k, :a]},
+      {:mk, [:k, :a]},
+      {:ms, [:a]},
+      {:n, [:a]},
+      {:nt, [:a, true]},
+      {:o, [false, :b, false]},
+      {:o, [:b, false, false]},
+      {:s, [:a]},
+      {:t, [[]]},
+      {:t, [:a]},
+      {:x, [true, :b, true]},
+      {:x, [:b, true, false]}
+    ]
+
+    # More calls of @guard_bif_source whose guard BIF raises, each name with each argument list.
+    @failing_guard_bif_call_groups [
+      {[:ab, :bn, :ce, :fl, :ft, :ng, :ps, :ro, :tr], [[:a], [{}]]},
+      {[:ad, :fd, :ml, :sb, :sl, :sr], [[:a, 1], [1, :a], [{}, 1.0]]},
+      {[:sl, :sr], [[1.0, 1], [1, 1.0]]},
+      {[:bp], [[:a, 0, 1], [<<1::3>>, 0, 0], ["abc", 0.0, 1], ["abc", 0, :a], ["abc", 0, 1.0]]},
+      {[:bp],
+       [
+         ["abc", -1, 0],
+         ["abc", -1, 1],
+         ["abc", 4, 0],
+         ["abc", 0, 4],
+         ["abc", 1, 3],
+         ["abc", 3, -4],
+         ["abc", 1, -2],
+         ["abc", Integer.pow(2, 60), 1],
+         ["abc", -Integer.pow(2, 60), 1],
+         ["abc", 1, Integer.pow(2, 60)],
+         ["abc", 1, -Integer.pow(2, 60)]
+       ]},
+      {[:fd], [[1, 0], [1, 0.0], [1, -0.0], [1.0, 0], [Integer.pow(2, 60), 0], [:a, 0]]},
+      {[:ba, :bo, :bx, :dv, :rm], [[:a, 1], [1, :a], [1.0, 1], [1, 1.0]]},
+      {[:dv, :rm], [[1, 0], [Integer.pow(2, 60), 0]]},
+      {[:bn, :d7, :dz, :r7, :rz], [[1.0], [:a]]},
+      {[:dz, :rz], [[7], [Integer.pow(2, 60)]]}
+    ]
+
+    @failing_guard_bif_calls @failing_guard_bif_calls ++
+                               for(
+                                 {names, args_list} <- @failing_guard_bif_call_groups,
+                                 name <- names,
+                                 args <- args_list,
+                                 do: {name, args}
+                               )
+
     test "guard bifs with fail labels", %{tmp_dir: tmp_dir} do
-      source = """
-      -module(calls_test_guard_bif).
-      -export([g/1, e/1]).
-      g(X) when length(X) > 2 -> long; g(_) -> short.
-      e(X) when element(1, X) =:= a -> yes; e(_) -> no.
-      """
+      bodies =
+        @guard_bif_source
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Map.get(:functions)
+        |> Map.new(&{&1.name, &1.body})
 
-      binary = compile_erlang(source)
-      bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
-
-      assert Enum.any?(
-               bodies.g,
-               &match?({:gc_bif, :length, {:f, label}, _, _, _} when label > 0, &1)
-             )
-
-      assert Enum.any?(bodies.e, &match?({:bif, :element, {:f, label}, _, _} when label > 0, &1))
+      for {name, bif} <- [
+            a: :and,
+            ab: :abs,
+            ad: :+,
+            bp: :binary_part,
+            fd: :/,
+            ft: :float,
+            ml: :*,
+            sb: :-,
+            sl: :bsl,
+            sr: :bsr,
+            ba: :band,
+            bn: :bnot,
+            bo: :bor,
+            bx: :bxor,
+            ce: :ceil,
+            d7: :div,
+            dv: :div,
+            dz: :div,
+            fl: :floor,
+            ng: :-,
+            ps: :+,
+            r7: :rem,
+            rm: :rem,
+            ro: :round,
+            rz: :rem,
+            tr: :trunc,
+            bs: :byte_size,
+            bt: :bit_size,
+            e: :element,
+            f: :is_function,
+            g: :length,
+            h: :hd,
+            i: :element,
+            mg: :map_get,
+            mk: :is_map_key,
+            ms: :map_size,
+            n: :node,
+            nt: :not,
+            o: :or,
+            s: :tuple_size,
+            t: :tl,
+            x: :xor
+          ] do
+        assert Enum.any?(bodies[name], &guard_bif?(&1, bif)), "no guard #{bif} in #{name}"
+      end
 
       calls = [
-        {:g, [[1, 2, 3]]},
-        {:g, [[1]]},
-        {:g, [[1, 2, 3 | :t]]},
-        {:g, [:a]},
+        {:a, [true, true, true]},
+        {:a, [true, false, true]},
+        {:bs, ["ab"]},
+        {:bs, [<<1::9>>]},
+        {:bs, ["a"]},
+        {:bt, ["ab"]},
+        {:bt, [<<1::3>>]},
         {:e, [{:a, 1}]},
         {:e, [{:b, 1}]},
-        {:e, [{}]},
-        {:e, [:a]}
+        {:f, [:a, 0]},
+        {:fa, [0]},
+        {:fa, [1]},
+        {:fa, [Integer.pow(2, 60)]},
+        {:g, [[1, 2, 3]]},
+        {:g, [[1]]},
+        {:h, [[1]]},
+        {:h, [[1 | :t]]},
+        {:h, [[2]]},
+        {:i, [1, {:a}]},
+        {:i, [2, {:b, :a}]},
+        {:mg, [:a, %{a: 1}]},
+        {:mg, [:a, %{a: 2}]},
+        {:mk, [:a, %{a: 1}]},
+        {:mk, [:b, %{a: 1}]},
+        {:ms, [%{a: 1}]},
+        {:ms, [%{}]},
+        {:np, []},
+        {:nr, []},
+        {:nt, [true, false]},
+        {:nt, [false, false]},
+        {:o, [false, false, false]},
+        {:o, [true, false, false]},
+        {:s, [{1, 2, 3}]},
+        {:s, [{1}]},
+        {:t, [[1]]},
+        {:t, [[1, 2]]},
+        {:t, [[1 | :t]]},
+        {:x, [true, true, false]},
+        {:x, [true, false, false]}
       ]
 
-      assert_runs_like_beam(source, calls, tmp_dir)
+      big = Integer.pow(2, 60)
+
+      number_calls =
+        for name <- [:ab, :ce, :fl, :ng, :ps, :ro, :tr],
+            arg <- [-3, 0, 2, big, -big, -2.5, 0.5, 1.5, 2.5, 1.0e20],
+            do: {name, [arg]}
+
+      integer_calls =
+        for(arg <- [-3, -1, 0, 2, big, -big], do: {:bn, [arg]}) ++
+          for(
+            name <- [:ba, :bo, :bx, :dv, :rm],
+            args <- [[6, 3], [6, -3], [-7, 2], [big, 3], [3, big], [big, -big], [0, 5]],
+            do: {name, args}
+          ) ++
+          for(name <- [:d7, :r7], arg <- [-15, 0, 15, big, -big], do: {name, [arg]})
+
+      # Calls whose BIF can still raise after its arguments pass the check, on a float overflow or
+      # an integer too big for a double, and calls of binary_part/3 that hold.
+      huge = Integer.pow(2, 1100)
+
+      partial_calls =
+        for(
+          name <- [:ad, :sb, :ml, :fd],
+          args <- [
+            [1, 2],
+            [3, 1],
+            [big, 3],
+            [-big, big],
+            [1.5, 2],
+            [2, 1.5],
+            [1.0e308, 1.0e308],
+            [-1.0e308, 1.0e308],
+            [1.0e308, 10.0],
+            [huge, 1.0],
+            [1.0, huge]
+          ],
+          do: {name, args}
+        ) ++
+          for(args <- [[1.0e308, 0.1], [huge, 2], [1, -0.5], [0, 2]], do: {:fd, args}) ++
+          for(arg <- [-3, 0, 2, 2.5, big, huge, -huge], do: {:ft, [arg]}) ++
+          for(
+            name <- [:sl, :sr],
+            args <- [[1, 2], [5, 1], [big, 3], [-5, 1], [3, -1], [1, 70], [-big, -2]],
+            do: {name, args}
+          ) ++
+          for(
+            args <- [
+              ["abc", 1, 1],
+              ["abc", 0, 0],
+              ["abc", 0, 3],
+              ["abc", 3, 0],
+              ["abc", 3, -3],
+              ["abc", 1, 2],
+              ["abc", 1, -1],
+              ["abc", 2, -1],
+              ["abc", 2, -2],
+              ["", 0, 0]
+            ],
+            do: {:bp, args}
+          )
+
+      assert_runs_like_beam(
+        @guard_bif_source,
+        calls ++ number_calls ++ integer_calls ++ partial_calls ++ @failing_guard_bif_calls,
+        tmp_dir
+      )
+    end
+
+    # Any error built in a guard would escape it, so the calls only return when none is built.
+    test "a guard whose check fails builds no error", %{tmp_dir: tmp_dir} do
+      setup_js = ~s/Interpreter.raiseBifError = () => { throw new Error("built an error"); };/
+
+      assert_runs_like_beam(@guard_bif_source, @failing_guard_bif_calls, tmp_dir,
+        setup_js: setup_js
+      )
     end
 
     test "node/1 in a guard", %{tmp_dir: tmp_dir} do
@@ -2445,16 +2961,20 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       source = """
       -module(calls_test_guard_escape).
       -export([p/1]).
-      p(X) when node(X) =:= a -> yes; p(_) -> no.
+      p(X) when float(X) > 1 -> big; p(_) -> small.
       """
 
       binary = compile_erlang(source)
       bodies = Map.new(BeamFile.read(binary).functions, &{&1.name, &1.body})
-      assert Enum.any?(bodies.p, &match?({:bif, :node, {:f, label}, [_], _} when label > 0, &1))
 
-      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "node", 1);/
+      assert Enum.any?(
+               bodies.p,
+               &match?({:gc_bif, :float, {:f, label}, _, [_], _} when label > 0, &1)
+             )
 
-      assert [{:crash, message}] = run_js(binary, [{:p, [:a]}], tmp_dir, setup_js: setup_js)
+      setup_js = ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "float", 1);/
+
+      assert [{:crash, message}] = run_js(binary, [{:p, [2]}], tmp_dir, setup_js: setup_js)
       assert message =~ "is not yet ported"
     end
 

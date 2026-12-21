@@ -208,22 +208,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
                  ~s/x0 = Bitstring.build([["integer", 1, 1, false, x0, c0]]);\n/
     end
 
-    test "bs_create_bin with a fail label jumps on a boxed error" do
+    test "bs_create_bin with a fail label jumps when the build fails, building no error" do
       body = [create_bin({:f, 3}, [[{:atom, :integer}, 1, 1, nil, {:x, 0}, {:integer, 8}]])]
+      js = compile(body, 1, {~c"m.erl", 7})
 
-      assert compile(body, 1, {~c"m.erl", 7}) =~
-               ~s/case 2:\ntry { x0 = Bitstring.build([["integer", 1, 1, false, x0, c0]]); } / <>
-                 "catch (error) { if (!(error instanceof HologramBoxedError)) throw error; " <>
-                 "{label = 3; continue body;} }\n"
+      assert js =~
+               ~s/case 2:\n{const b = Bitstring.buildInGuard([["integer", 1, 1, false, x0, c0]]); / <>
+                 "if (b === null) {label = 3; continue body;} x0 = b;}\n"
+
+      refute js =~ "try {"
+      refute js =~ "setFrameLocation"
     end
 
     test "bs_create_bin with a fail label at the func_info label raises function_clause" do
       body = [create_bin({:f, 1}, [[{:atom, :integer}, 1, 1, nil, {:x, 0}, {:integer, 8}]])]
 
       assert compile(body) =~
-               ~s/try { x0 = Bitstring.build([["integer", 1, 1, false, x0, c0]]); } / <>
-                 "catch (error) { if (!(error instanceof HologramBoxedError)) throw error; " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); }\n/
+               ~s/{const b = Bitstring.buildInGuard([["integer", 1, 1, false, x0, c0]]); / <>
+                 ~s/if (b === null) return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); / <>
+                 "x0 = b;}\n"
     end
 
     test "bs_start_match3 with a local fail label" do
@@ -688,9 +691,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
         assert js =~
                  "\nif (Bitstring.isMatchContext(x0)) { x1 = Bitstring.#{method}(x0); } else { " <>
-                   ~s/try { x1 = Erlang["#{name}\/1"](x0); } / <>
-                   "catch (error) { if (!(error instanceof HologramBoxedError)) throw error; " <>
-                   "{label = 3; continue body;} } }\n"
+                   "if (!(Type.isBitstring(x0))) {label = 3; continue body;}\n" <>
+                   ~s/x1 = Erlang["#{name}\/1"](x0); }\n/
       end
     end
   end
@@ -931,6 +933,49 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       )
     end
 
+    # Guards that build binaries, one segment type each. The integer segment's size is an argument,
+    # so its size can fail too.
+    @guard_build_source """
+    -module(binaries_test_guard_build).
+    -export([a/1, b/2, f/1, i/2, s/1, u/1]).
+    a(X) when <<X/binary, 1>> =/= <<1>> -> yes; a(_) -> no.
+    b(X, N) when <<X:N/binary>> =:= <<"a">> -> yes; b(_, _) -> no.
+    f(X) when <<X/float>> =/= <<>> -> yes; f(_) -> no.
+    i(X, N) when <<X:N>> =:= <<1>> -> yes; i(_, _) -> no.
+    s(X) when <<X:3/float>> =/= <<>> -> yes; s(_) -> no.
+    u(X) when <<X/utf8>> =:= <<"a">> -> yes; u(_) -> no.
+    """
+
+    @holding_guard_build_calls [
+      {:a, ["a"]},
+      {:b, ["ab", 1]},
+      {:f, [1.5]},
+      {:i, [1, 8]},
+      {:i, [2, 8]},
+      {:u, [?a]}
+    ]
+
+    # The calls of @guard_build_source whose construction raises.
+    @failing_guard_build_calls [
+      {:a, [:a]},
+      {:a, [<<1::3>>]},
+      {:b, [:a, 1]},
+      {:b, ["a", 2]},
+      {:f, [:a]},
+      {:f, [1 <<< 1100]},
+      {:i, [:a, 8]},
+      {:i, [1.0, 8]},
+      {:i, [1, :a]},
+      {:i, [1, -1]},
+      {:i, [1, 1 <<< 59]},
+      {:i, [1, (1 <<< 35) + 1]},
+      {:s, [1.0]},
+      {:u, [:a]},
+      {:u, [-1]},
+      {:u, [0xD800]},
+      {:u, [0x110000]}
+    ]
+
     test "a failed construction in a guard jumps", %{tmp_dir: tmp_dir} do
       source = """
       -module(binaries_test_guard).
@@ -939,6 +984,38 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       """
 
       assert_runs_like_beam(source, [{:f, [1]}, {:f, [2]}, {:f, [:a]}], tmp_dir)
+    end
+
+    test "guards that build binaries", %{tmp_dir: tmp_dir} do
+      bodies =
+        @guard_build_source
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Map.get(:functions)
+        |> Map.new(&{&1.name, &1.body})
+
+      for name <- [:a, :b, :f, :i, :s, :u] do
+        assert Enum.any?(
+                 bodies[name],
+                 &match?({:bs_create_bin, {:f, l}, _, _, _, _, _} when l > 0, &1)
+               ),
+               "no guard construction in #{name}"
+      end
+
+      assert_runs_like_beam(
+        @guard_build_source,
+        @holding_guard_build_calls ++ @failing_guard_build_calls,
+        tmp_dir
+      )
+    end
+
+    test "a guard whose construction fails builds no error", %{tmp_dir: tmp_dir} do
+      setup_js =
+        ~s/Interpreter.raiseBitstringConstructionError = () => { throw new Error("built an error"); };/
+
+      assert_runs_like_beam(@guard_build_source, @failing_guard_build_calls, tmp_dir,
+        setup_js: setup_js
+      )
     end
 
     test "a bitstring pattern taking the whole argument", %{tmp_dir: tmp_dir} do
