@@ -37,7 +37,7 @@ import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
-import UncaughtErrorOverlay from "./uncaught_error_overlay.mjs";
+import UncaughtErrors from "./uncaught_errors.mjs";
 import Utils from "./utils.mjs";
 import Vdom from "./vdom.mjs";
 
@@ -436,7 +436,7 @@ export default class Hologram {
 
     // getComponentModule() answers with plain null for a cid the registry does not hold, and null
     // reaching callNamedFunction faults on reading a module name off it - a raw TypeError naming
-    // neither the cid nor the action, which handleUncaughtError drops because it isn't boxed.
+    // neither the cid nor the action, which UncaughtErrors.handle drops because it isn't boxed.
     // An action reaches here only through #runActions, which runs it when its epoch is the
     // current one and the two epochs agree - so it was created while the registry answered for
     // the page it answers for now. A target that does not resolve is therefore a cid that page
@@ -509,7 +509,8 @@ export default class Hologram {
       );
     } catch (error) {
       // Nothing half-done: an action that raises leaves no rows behind, and dropping the batch is
-      // the whole of putting them back. The error goes on to handleUncaughtError as it always did.
+      // the whole of putting them back. The error goes on to UncaughtErrors.handle as it always
+      // did.
       Hologram.dataLayer?.discardBatch(batch);
       ActionLock.end(lock);
 
@@ -875,31 +876,6 @@ export default class Hologram {
 
       $.clickHold.dispatches.push(() => runDispatch(dispatch));
     };
-  }
-
-  // Records an uncaught boxed error and puts it in the page.
-  //
-  // Nothing is written to the console here: the error carries the whole report
-  // as its message, so the entry the browser writes for an error nobody caught
-  // holds the Elixir frames and the JavaScript stack below them - one entry,
-  // and its stack stays the structured one the devtools resolve through the
-  // bundle's source maps.
-  static handleUncaughtError(error) {
-    if (!(error instanceof HologramBoxedError)) {
-      return;
-    }
-
-    // Read by the feature test helpers, which assert against the error the
-    // page last raised. Both parts are taken as the error derived them, so an
-    // error that failed to derive is still reported, with the fault named.
-    GlobalRegistry.set("lastBoxedError", {
-      module: error.type,
-      message: error.text,
-    });
-
-    if (globalThis.Hologram.config.errorOverlay) {
-      UncaughtErrorOverlay.show(error);
-    }
   }
 
   // Holds the dispatches of a click until the click is over. Called when the click runs a
@@ -2166,13 +2142,13 @@ export default class Hologram {
     $.readBootData();
 
     window.addEventListener("error", (event) => {
-      $.handleUncaughtError(event.error);
+      UncaughtErrors.handle(event.error);
     });
 
     // Async action errors surface as rejected Promises (from the .then() path
     // in executeAction) and fire "unhandledrejection" instead of "error".
     window.addEventListener("unhandledrejection", (event) => {
-      $.handleUncaughtError(event.reason);
+      UncaughtErrors.handle(event.reason);
     });
 
     window.addEventListener("beforeunload", Hologram.handleBeforeunloadEvent);
