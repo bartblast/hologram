@@ -12361,7 +12361,11 @@ describe("Interpreter", () => {
 
     describe("PID", () => {
       it("client node", () => {
-        const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
+        const term = Type.pid(NodeTable.CLIENT_NODE, [
+          11,
+          222,
+          NodeTable.clientCreation,
+        ]);
         const result = Interpreter.inspect(term);
 
         assert.equal(result, "#PID<0.11.222>");
@@ -12379,7 +12383,10 @@ describe("Interpreter", () => {
 
     describe("port", () => {
       it("client node", () => {
-        const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
+        const term = Type.port(NodeTable.CLIENT_NODE, [
+          11,
+          NodeTable.clientCreation,
+        ]);
         const result = Interpreter.inspect(term);
 
         assert.equal(result, "#Port<0.11>");
@@ -12441,7 +12448,11 @@ describe("Interpreter", () => {
 
     describe("reference", () => {
       it("client node", () => {
-        const term = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+        const term = Type.reference(
+          NodeTable.CLIENT_NODE,
+          NodeTable.clientCreation,
+          [3, 2, 1],
+        );
         const result = Interpreter.inspect(term);
 
         assert.equal(result, "#Reference<0.1.2.3>");

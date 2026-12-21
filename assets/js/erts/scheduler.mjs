@@ -135,7 +135,9 @@ import Type from "../type.mjs";
 // from JS, so it's empty outside them. Scheduler.current() is the running process, or the root
 // process outside the loop, also during a call from JS, when state.process stays null. reset()
 // starts the counter and the table over, makes a new root process, frees the registered names and
-// drops the ETS tables.
+// drops the ETS tables. The counter also starts over in each page load, but each has its own
+// creation (see NodeTable.clientCreation), so the PIDs of another page load or tab match no process
+// here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -420,10 +422,16 @@ function enqueue(process) {
   }
 }
 
-// Prints a PID of a spawned process the way Interpreter.inspect prints it.
+// Prints a PID the way Interpreter.inspect prints it.
 function inspectPid(pid) {
-  const [id, serial] = pid.segments;
-  return `#PID<0.${id}.${serial}>`;
+  const [id, serial, creation] = pid.segments;
+
+  const localIncarnationId = NodeTable.getLocalIncarnationId(
+    pid.node,
+    creation,
+  );
+
+  return `#PID<${localIncarnationId}.${id}.${serial}>`;
 }
 
 function getRootProcess() {
@@ -1114,9 +1122,9 @@ export default class Scheduler {
       : next();
   }
 
-  // Whether the PID is of this client, so of a process that lives, ended or never existed here.
+  // Whether the PID is of this page load, so of a process that lives, ended or never existed here.
   static isLocalPid(pid) {
-    return pid.node === NodeTable.CLIENT_NODE && pid.segments[2] === 0;
+    return NodeTable.isLocal(pid.node, pid.segments[2]);
   }
 
   // Links two live processes. Does nothing when they are linked already, or for a process and itself,
@@ -1209,7 +1217,11 @@ export default class Scheduler {
     const id = number % PID_ID_LIMIT;
     const serial = Math.floor(number / PID_ID_LIMIT);
 
-    return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
+    return Type.pid(NodeTable.CLIENT_NODE, [
+      id,
+      serial,
+      NodeTable.clientCreation,
+    ]);
   }
 
   // The whole milliseconds the message timer with the given reference has left, or null when the

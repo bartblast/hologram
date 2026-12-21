@@ -859,9 +859,7 @@ const Erlang_Ets = {
       );
 
     const isLocalPid = (term) =>
-      Type.isPid(term) &&
-      term.node === ERTS.nodeTable.CLIENT_NODE &&
-      term.segments[2] === 0;
+      Type.isPid(term) && ERTS.nodeTable.isLocal(term.node, term.segments[2]);
 
     if (!Type.isAtom(name) || !Type.isProperList(options)) {
       raiseBadarg();

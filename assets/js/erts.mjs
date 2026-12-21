@@ -19,12 +19,16 @@ import Utils from "./utils.mjs";
 export default class ERTS {
   // The PID of the init process (#PID<0.0.0>), which is the first process started
   // by the Erlang runtime.
-  // Lazy getter to avoid circular dependency with Type.
+  // Lazy getter to avoid circular dependency with Type. The PID is made again when the page load's
+  // creation was assigned after it was made (see NodeTable.clientCreation).
   static #initPid = null;
   static get INIT_PID() {
-    if (!$.#initPid) {
-      $.#initPid = Type.pid(NodeTable.CLIENT_NODE, [0, 0, 0]);
+    const creation = NodeTable.clientCreation;
+
+    if ($.#initPid?.segments[2] !== creation) {
+      $.#initPid = Type.pid(NodeTable.CLIENT_NODE, [0, 0, creation]);
     }
+
     return $.#initPid;
   }
 
@@ -224,7 +228,7 @@ export default class ERTS {
 
   static uniqueReference() {
     const node = $.nodeTable.CLIENT_NODE;
-    const creation = 0;
+    const creation = $.nodeTable.clientCreation;
 
     // TODO: implement ID words similarly to how it's done in Erlang
     const idWords = [

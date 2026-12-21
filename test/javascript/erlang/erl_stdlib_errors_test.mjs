@@ -1326,7 +1326,13 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("ets delete/1: id cause", () => {
       const stacktrace = etsStacktrace(
         "delete",
-        Type.list([Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3])]),
+        Type.list([
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
+        ]),
         "id",
       );
 
@@ -1348,7 +1354,13 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("ets delete/1: type cause with a reference", () => {
       const stacktrace = etsStacktrace(
         "delete",
-        Type.list([Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3])]),
+        Type.list([
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
+        ]),
         "type",
       );
 
@@ -1408,7 +1420,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "delete",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.atom("a"),
         ]),
         "id",
@@ -1433,7 +1449,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "delete",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.atom("a"),
         ]),
         "type",
@@ -1643,7 +1663,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "insert",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.tuple([Type.integer(1)]),
         ]),
         "type",
@@ -1801,7 +1825,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "lookup",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.atom("a"),
         ]),
         "type",

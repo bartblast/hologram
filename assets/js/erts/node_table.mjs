@@ -2,17 +2,25 @@
 
 "use strict";
 
+import Utils from "../utils.mjs";
+
 export default class NodeTable {
   static CLIENT_NODE = "hologram_client";
+
+  // The creation of every PID, port and reference this page load makes. Each page load is a new
+  // incarnation of the client node, as each start of a BEAM node is, so its identifiers differ from
+  // those of an earlier page load or another tab. 0 to 3 are left out, as on the BEAM: they are the
+  // creations the old external formats can hold.
+  //
+  // It can be assigned: a worker takes the page's value, before it makes its first identifier.
+  static clientCreation = Math.max(4, Utils.randomUint32());
 
   // Made public to make tests easier
   static data = new Map();
 
-  // Reverse lookup: localIncarnationId -> {node, creation}
+  // Reverse lookup: localIncarnationId -> {node, creation}, without ID 0, which is this page load's
   // Made public to make tests easier
-  static reverseData = new Map([
-    [0, {node: NodeTable.CLIENT_NODE, creation: 0}],
-  ]);
+  static reverseData = new Map();
 
   // The names of the other nodes seen in a PID, port or reference, first seen first.
   // Made public to make tests easier
@@ -21,11 +29,11 @@ export default class NodeTable {
   // Made public to make tests easier
   static sequence = 0;
 
-  // Returns 0 for the client node with creation 0, which every identifier the browser makes has,
-  // and an auto-incremented ID for any other node and creation, so a decoded identifier of the
-  // client node with another creation doesn't print as the browser's own.
+  // Returns 0 for the client node with this page load's creation, which every identifier the page
+  // load makes has, and an auto-incremented ID for any other node and creation, so an identifier of
+  // another page load doesn't print as one of this page load's own.
   static getLocalIncarnationId(node, creation) {
-    if (node === $.CLIENT_NODE && creation === 0) {
+    if ($.isLocal(node, creation)) {
       return 0;
     }
 
@@ -46,7 +54,16 @@ export default class NodeTable {
   }
 
   static getNodeAndCreation(localIncarnationId) {
+    if (localIncarnationId === 0) {
+      return {node: $.CLIENT_NODE, creation: $.clientCreation};
+    }
+
     return $.reverseData.get(localIncarnationId) || null;
+  }
+
+  // Whether an identifier with the given node and creation is of this page load.
+  static isLocal(node, creation) {
+    return node === $.CLIENT_NODE && creation === $.clientCreation;
   }
 
   // Remembers the node of a PID, port or reference, unless it's the client's own. A node is never
@@ -57,10 +74,11 @@ export default class NodeTable {
     }
   }
 
+  // Leaves clientCreation alone, since the page load stays the same.
   static reset() {
     $.data = new Map();
     $.knownNodes = new Set();
-    $.reverseData = new Map([[0, {node: $.CLIENT_NODE, creation: 0}]]);
+    $.reverseData = new Map();
     $.sequence = 0;
   }
 }

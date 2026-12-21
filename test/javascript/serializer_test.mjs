@@ -596,7 +596,11 @@ describe("Serializer", () => {
 
         describe("of the client node", () => {
           describe("top-level", () => {
-            const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
+            const term = Type.pid(NodeTable.CLIENT_NODE, [
+              11,
+              222,
+              NodeTable.clientCreation,
+            ]);
 
             it("server destination", () => {
               assert.throw(
@@ -607,7 +611,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,"phologram_client${DELIMITER}11,222,0"]`;
+              const expected = `[4,"phologram_client${DELIMITER}11,222,${NodeTable.clientCreation}"]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -615,7 +619,11 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]),
+              a: Type.pid(NodeTable.CLIENT_NODE, [
+                11,
+                222,
+                NodeTable.clientCreation,
+              ]),
             };
 
             it("server destination", () => {
@@ -627,7 +635,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,{"a":"phologram_client${DELIMITER}11,222,0"}]`;
+              const expected = `[4,{"a":"phologram_client${DELIMITER}11,222,${NodeTable.clientCreation}"}]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -669,7 +677,10 @@ describe("Serializer", () => {
 
         describe("of the client node", () => {
           describe("top-level", () => {
-            const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
+            const term = Type.port(NodeTable.CLIENT_NODE, [
+              11,
+              NodeTable.clientCreation,
+            ]);
 
             it("server destination", () => {
               assert.throw(
@@ -680,7 +691,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,"ohologram_client${DELIMITER}11,0"]`;
+              const expected = `[4,"ohologram_client${DELIMITER}11,${NodeTable.clientCreation}"]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -688,7 +699,10 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.port(NodeTable.CLIENT_NODE, [11, 0]),
+              a: Type.port(NodeTable.CLIENT_NODE, [
+                11,
+                NodeTable.clientCreation,
+              ]),
             };
 
             it("server destination", () => {
@@ -700,7 +714,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,{"a":"ohologram_client${DELIMITER}11,0"}]`;
+              const expected = `[4,{"a":"ohologram_client${DELIMITER}11,${NodeTable.clientCreation}"}]`;
 
               assert.equal(serialize(term, "client"), expected);
             });

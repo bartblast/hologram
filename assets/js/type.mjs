@@ -1174,7 +1174,8 @@ export default class Type {
   }
 
   // The fields the external term format writes for a PID (NEW_PID_EXT): the node name and
-  // segments [id, serial, creation]. A PID of the browser's own has node NodeTable.CLIENT_NODE.
+  // segments [id, serial, creation]. A PID of this page load has node NodeTable.CLIENT_NODE and
+  // creation NodeTable.clientCreation.
   static pid(node, segments) {
     ERTS.nodeTable.registerNode(node);
 
@@ -1182,7 +1183,8 @@ export default class Type {
   }
 
   // The fields the external term format writes for a port (V4_PORT_EXT): the node name and
-  // segments [id, creation]. A port of the browser's own has node NodeTable.CLIENT_NODE.
+  // segments [id, creation]. A port of this page load has node NodeTable.CLIENT_NODE and creation
+  // NodeTable.clientCreation.
   static port(node, segments) {
     ERTS.nodeTable.registerNode(node);
 
