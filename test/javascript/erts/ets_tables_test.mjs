@@ -614,7 +614,11 @@ describe("EtsTables", () => {
     });
 
     it("only the root process can be an heir", () => {
-      const rootPidCopy = Type.pid(NodeTable.CLIENT_NODE, [0, 0, 0]);
+      const rootPidCopy = Type.pid(NodeTable.CLIENT_NODE, [
+        0,
+        0,
+        NodeTable.clientCreation,
+      ]);
       const rootHeir = {pid: rootPidCopy, data: null};
       const otherHeir = {pid: Scheduler.pidFor(1), data: null};
 

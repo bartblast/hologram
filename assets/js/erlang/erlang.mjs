@@ -395,7 +395,7 @@ const Erlang = {
 
     const encodeNode = (node, creation) => {
       // The local form leaves out the name of the browser's own node.
-      if (local && node === ERTS.nodeTable.CLIENT_NODE && creation === 0) {
+      if (local && ERTS.nodeTable.isLocal(node, creation)) {
         writeUint8(NIL_EXT);
       } else {
         encodeAtom(Type.atom(node));
@@ -3321,11 +3321,9 @@ const Erlang = {
       return creation;
     };
 
-    // OTP ignores the creation when the node's name is left out.
-    const nodeCreation = (node, creation) => (node.isOmitted ? 0 : creation);
-
-    const isOwnNode = (name, creation) =>
-      name === ERTS.nodeTable.CLIENT_NODE && creation === 0;
+    // OTP ignores the creation when the node's name is left out, and takes the node's own.
+    const nodeCreation = (node, creation) =>
+      node.isOmitted ? ERTS.nodeTable.clientCreation : creation;
 
     const decodeReferenceWithOptions = (dataView, bytes, offset, options) => {
       let currentOffset = offset;
@@ -3389,7 +3387,9 @@ const Erlang = {
           Type.reference(
             nodeResult.name,
             creation,
-            isOwnNode(nodeResult.name, creation) ? ownIdWords : idWords,
+            ERTS.nodeTable.isLocal(nodeResult.name, creation)
+              ? ownIdWords
+              : idWords,
           ),
         ),
         newOffset: currentOffset,
@@ -3427,11 +3427,11 @@ const Erlang = {
 
     // OTP limits the ID of the node's own PIDs to 28 bits
     const isValidPidId = (node, id, creation) =>
-      !isOwnNode(node, creation) || id <= 0xfffffff;
+      !ERTS.nodeTable.isLocal(node, creation) || id <= 0xfffffff;
 
     // OTP limits the ID of the node's own ports to 60 bits
     const isValidPortId = (node, id, creation) =>
-      !isOwnNode(node, creation) || id <= 0xfffffffffffffffn;
+      !ERTS.nodeTable.isLocal(node, creation) || id <= 0xfffffffffffffffn;
 
     const decodePid = (dataView, bytes, offset) => {
       let currentOffset = offset;
@@ -5656,8 +5656,7 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const isOwn =
-      refInfo.node === ERTS.nodeTable.CLIENT_NODE && refInfo.creation === 0;
+    const isOwn = localIncarnationId === 0;
 
     // The BEAM's own references have 3 ID words. It also reads 5, for aliases, and keeps the
     // first 3 of them when there's no such alias. The browser has no aliases.

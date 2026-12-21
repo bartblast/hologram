@@ -18,8 +18,15 @@ defineRuntimeGlobals();
 
 const errorInfo = buildErrorInfo();
 
-const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
-const localPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+  0,
+  1,
+  ERTS.nodeTable.clientCreation,
+]);
+const localPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+  99999,
+  ERTS.nodeTable.clientCreation,
+]);
 const remotePid = Type.pid("a@host", [5, 0, 7]);
 const remotePort = Type.port("a@host", [5, 7]);
 

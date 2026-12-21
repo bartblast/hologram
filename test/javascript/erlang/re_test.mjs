@@ -1453,7 +1453,11 @@ describe("Erlang_Re", () => {
 
   // The engine's script sets it, so a page whose script isn't in has none.
   describe("with no regex engine loaded", () => {
-    const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+    const ref = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [3, 2, 1],
+    );
 
     // A pattern from the server, built on first use
     const unbuiltPattern = Type.tuple([

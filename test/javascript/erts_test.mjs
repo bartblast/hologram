@@ -10,6 +10,35 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("ERTS", () => {
+  describe("INIT_PID", () => {
+    const clientCreation = ERTS.nodeTable.clientCreation;
+
+    afterEach(() => {
+      ERTS.nodeTable.clientCreation = clientCreation;
+    });
+
+    it("is the PID of the client node's process 0, with this page load's creation", () => {
+      assert.deepStrictEqual(
+        ERTS.INIT_PID,
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 0, clientCreation]),
+      );
+    });
+
+    it("is the same object on each read", () => {
+      assert.strictEqual(ERTS.INIT_PID, ERTS.INIT_PID);
+    });
+
+    it("is made again after the creation changes", () => {
+      const oldPid = ERTS.INIT_PID;
+      ERTS.nodeTable.clientCreation = (clientCreation ^ 1) >>> 0;
+      const newPid = ERTS.INIT_PID;
+
+      assert.strictEqual(oldPid.segments[2], clientCreation);
+      assert.strictEqual(newPid.segments[2], ERTS.nodeTable.clientCreation);
+      assert.strictEqual(ERTS.INIT_PID, newPid);
+    });
+  });
+
   describe("formatErrorMap()", () => {
     const expandError = (fragment) => Type.bitstring(`expanded ${fragment}`);
 
@@ -311,6 +340,12 @@ describe("ERTS", () => {
       const result = ERTS.uniqueReference();
 
       assert.strictEqual(result.node, ERTS.nodeTable.CLIENT_NODE);
+    });
+
+    it("uses this page load's creation", () => {
+      const result = ERTS.uniqueReference();
+
+      assert.strictEqual(result.creation, ERTS.nodeTable.clientCreation);
     });
 
     it("consecutive calls return unique references", () => {

@@ -1075,7 +1075,8 @@ describe("Type", () => {
       ERTS.nodeTable.reset();
 
       const node = ERTS.nodeTable.CLIENT_NODE;
-      const ref = Type.reference(node, 0, [3, 2, 1]);
+      const creation = ERTS.nodeTable.clientCreation;
+      const ref = Type.reference(node, creation, [3, 2, 1]);
       const result = Type.encodeMapKey(ref);
 
       assert.equal(result, "r0.1.2.3");
@@ -3213,7 +3214,11 @@ describe("Type", () => {
 
   describe("isReference()", () => {
     it("returns true if the term is a reference", () => {
-      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      const term = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [1, 2, 3],
+      );
       assert.isTrue(Type.isReference(term));
     });
 
@@ -4550,12 +4555,16 @@ describe("Type", () => {
     });
 
     it("returns a boxed reference", () => {
-      const result = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      const result = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [1, 2, 3],
+      );
 
       const expected = {
         type: "reference",
         node: ERTS.nodeTable.CLIENT_NODE,
-        creation: 0,
+        creation: ERTS.nodeTable.clientCreation,
         idWords: [1, 2, 3],
       };
 
@@ -4569,7 +4578,11 @@ describe("Type", () => {
     });
 
     it("doesn't register the client node", () => {
-      Type.reference(NodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      Type.reference(
+        NodeTable.CLIENT_NODE,
+        NodeTable.clientCreation,
+        [1, 2, 3],
+      );
 
       assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
     });
@@ -4665,8 +4678,16 @@ describe("Type", () => {
       Type.integer(1),
     ]);
 
-    const owner = Type.pid(NodeTable.CLIENT_NODE, [1, 0, 0]);
-    const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+    const owner = Type.pid(NodeTable.CLIENT_NODE, [
+      1,
+      0,
+      NodeTable.clientCreation,
+    ]);
+    const ref = Type.reference(
+      NodeTable.CLIENT_NODE,
+      NodeTable.clientCreation,
+      [3, 2, 1],
+    );
 
     it("without pid (defaults to nil)", () => {
       const result = Type.taskStruct(mfa, owner, ref);
@@ -4821,7 +4842,11 @@ describe("Type", () => {
     });
 
     it("reference", () => {
-      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      const term = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [1, 2, 3],
+      );
       assert.equal(Type.typeOf(term), "reference");
     });
 
