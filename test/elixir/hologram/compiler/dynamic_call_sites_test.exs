@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
   alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1
   alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module2
   alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3
+  alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4
 
   @target {Module3, :target, 2}
 
@@ -25,6 +26,12 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       %IR.FunctionDefinition{name: ^function, clause: clause} -> clause
       _expression -> nil
     end)
+  end
+
+  defp indirect_calls(function) do
+    function
+    |> clause(Module4)
+    |> list_indirect_calls()
   end
 
   describe "call_args/3" do
@@ -181,6 +188,137 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "__struct__/1 call" do
       assert list(clause(:struct_call_with_fields)) == []
+    end
+  end
+
+  describe "list_indirect_calls/1" do
+    test "apply/3 on a literal module with an argument list written out" do
+      assert indirect_calls(:apply_on_literal_module) == []
+    end
+
+    test "apply/3 on a literal module with a variable argument list" do
+      assert indirect_calls(:apply_on_literal_module_with_variable_args) == [
+               {{Module2, :build, nil}, nil}
+             ]
+    end
+
+    test "apply/3 on a variable with an argument list written out" do
+      assert indirect_calls(:apply_on_variable) == [{{nil, :build, 1}, [{:param, 1}]}]
+    end
+
+    test "apply/3 on a variable with an empty argument list" do
+      assert indirect_calls(:apply_on_variable_with_no_args) == []
+    end
+
+    test "apply/3 on a variable with a variable argument list" do
+      assert indirect_calls(:apply_on_variable_with_variable_args) == [{{nil, :build, nil}, nil}]
+    end
+
+    test "apply/3 with a variable function name" do
+      assert indirect_calls(:apply_with_variable_function_name) == []
+    end
+
+    test "call in an anonymous function" do
+      assert indirect_calls(:call_in_anonymous_function) == [{{nil, :build, 1}, [{:param, 1}]}]
+    end
+
+    test "call in a nested expression" do
+      assert indirect_calls(:call_in_nested_expression) == [{{nil, :build, 1}, [{:param, 1}]}]
+    end
+
+    test "call on a literal module" do
+      assert indirect_calls(:call_on_literal_module) == []
+    end
+
+    test "call on a param" do
+      assert indirect_calls(:call_on_param) == [{{nil, :build, 1}, [{:param, 1}]}]
+    end
+
+    test "call on a state value" do
+      assert indirect_calls(:call_on_state_value) == [{{nil, :build, 1}, [{:param, 1}]}]
+    end
+
+    test "call with a literal" do
+      assert indirect_calls(:call_with_literal) == []
+    end
+
+    test "call with a literal and a param" do
+      assert indirect_calls(:call_with_literal_and_param) == [
+               {{nil, :build, 2}, [:literal, {:param, 1}]}
+             ]
+    end
+
+    test "call with no arguments" do
+      assert indirect_calls(:call_with_no_args) == []
+    end
+
+    test "call with a rebound param" do
+      assert indirect_calls(:call_with_rebound_param) == [{{nil, :build, 1}, [:other]}]
+    end
+
+    test "call with a state value" do
+      assert indirect_calls(:call_with_state_value) == [{{nil, :build, 1}, [:other]}]
+    end
+
+    test "calls nested, sorted" do
+      assert indirect_calls(:calls_nested) == [
+               {{nil, :inner, 1}, [{:param, 1}]},
+               {{nil, :outer, 1}, [:other]}
+             ]
+    end
+
+    test "calls repeated" do
+      assert indirect_calls(:calls_repeated) == [{{nil, :build, 1}, [{:param, 1}]}]
+    end
+
+    test "capture on a variable" do
+      assert indirect_calls(:capture_on_variable) == [{{nil, :build, 1}, [:other]}]
+    end
+
+    test "local call" do
+      assert indirect_calls(:local_call) == []
+    end
+
+    test "make_fun/3 on a literal module" do
+      assert indirect_calls(:make_fun_on_literal_module) == [{{Module2, :build, 1}, nil}]
+    end
+
+    test "make_fun/3 on a variable" do
+      assert indirect_calls(:make_fun_on_variable) == [{{nil, :build, 1}, nil}]
+    end
+
+    test "make_fun/3 with a variable arity" do
+      assert indirect_calls(:make_fun_with_variable_arity) == [{{nil, :build, nil}, nil}]
+    end
+
+    test "make_fun/3 with a variable function name" do
+      assert indirect_calls(:make_fun_with_variable_function_name) == []
+    end
+
+    test "make_fun/3 with a zero arity" do
+      assert indirect_calls(:make_fun_with_zero_arity) == []
+    end
+
+    test "no calls" do
+      assert indirect_calls(:no_calls) == []
+    end
+
+    test "spawn/3 on a literal module with an argument list written out" do
+      assert indirect_calls(:spawn_on_literal_module) == []
+    end
+
+    test "spawn/3 on a literal module with a variable argument list" do
+      assert indirect_calls(:spawn_on_literal_module_with_variable_args) == [
+               {{Module2, :build, nil}, nil}
+             ]
+    end
+
+    test "spawn/3 on a variable with an argument list written out" do
+      assert indirect_calls(:spawn_on_variable) == [{{nil, :build, 1}, [{:param, 1}]}]
+    end
+
+    test "spawn/3 on a variable with a variable argument list" do
+      assert indirect_calls(:spawn_on_variable_with_variable_args) == [{{nil, :build, nil}, nil}]
     end
   end
 end

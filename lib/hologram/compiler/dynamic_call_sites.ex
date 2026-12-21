@@ -11,6 +11,10 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # whose function name is known only at runtime (`apply(mod, fun, args)` with a variable `fun`,
   # `:erlang.make_fun/3`) is not, since the call graph adds no edge for such calls and no function
   # reached only that way is bundled, reflection functions included.
+  #
+  # It also finds the indirect calls: calls that name their function but give the call graph no edge
+  # to it, such as `mod.build(x)` (see list_indirect_calls/1). Such a call can pass a value to a
+  # function whose callers the graph knows only in part.
 
   alias Hologram.Compiler.IR
 
@@ -25,6 +29,14 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # What an argument of a call is: an atom written in the code, the calling clause's parameter at
   # the given index, or anything else.
   @type arg_kind :: :literal | {:param, non_neg_integer} | :other
+
+  # The function an indirect call names: a nil module is one the code does not name, and a nil arity
+  # one the code does not show, because the argument list is not written out.
+  @type indirect_target :: {module | nil, atom, arity | nil}
+
+  # An indirect call: the function it names and the kind of each argument, or nil when the arguments
+  # are not known.
+  @type indirect_call :: {indirect_target, [arg_kind] | nil}
 
   # The module a site calls the function on: the function's parameter at the given index, or
   # anything else.
@@ -69,6 +81,33 @@ defmodule Hologram.Compiler.DynamicCallSites do
     |> collect_sites(params, [])
     |> Enum.uniq()
     |> Enum.sort()
+  end
+
+  @doc """
+  Lists the indirect calls in the given function clause, each once, sorted: the calls that name
+  their function but give the call graph no edge to it. They are a remote call on a module the code
+  does not name, an apply/3 or spawn/3 that names the function but not the module or that has no
+  argument list written out, and an `:erlang.make_fun/3` that names the function. The kinds of the
+  arguments are those of call_args/3, and nil when the argument list is not written out or the call
+  only makes a function. A call with no arguments and a call whose arguments are all `:literal` are
+  not listed, since neither can pass a function a module the code does not name.
+  """
+  @spec list_indirect_calls(IR.FunctionClause.t()) :: [indirect_call]
+  def list_indirect_calls(%IR.FunctionClause{params: params, guards: guards, body: body}) do
+    [guards, body]
+    |> collect_indirect_calls(params, [])
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
+  defp add_indirect_call(calls, module, function, args, params) do
+    arg_kinds = Enum.map(args, &arg_kind(&1, params))
+
+    if Enum.all?(arg_kinds, &(&1 == :literal)) do
+      calls
+    else
+      [{{module, function, length(args)}, arg_kinds} | calls]
+    end
   end
 
   defp add_site(sites, function, arity, module, params) do
@@ -166,6 +205,94 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp collect_calls(_ir, _clause_module, _callee, calls), do: calls
 
+  defp collect_indirect_calls(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: :erlang},
+           function: caller,
+           args: [module, %IR.AtomType{value: function}, args]
+         },
+         params,
+         calls
+       )
+       when caller in [:apply, :spawn] do
+    new_calls =
+      case {module, args} do
+        # The call graph has an edge to the function.
+        {%IR.AtomType{}, %IR.ListType{}} ->
+          calls
+
+        {_module, %IR.ListType{data: data}} ->
+          add_indirect_call(calls, nil, function, data, params)
+
+        {_module, _args} ->
+          [{{named_module(module), function, nil}, nil} | calls]
+      end
+
+    collect_indirect_calls([module, args], params, new_calls)
+  end
+
+  defp collect_indirect_calls(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: :erlang},
+           function: :make_fun,
+           args: [module, %IR.AtomType{value: function}, arity]
+         },
+         params,
+         calls
+       ) do
+    new_calls =
+      case arity do
+        %IR.IntegerType{value: 0} ->
+          calls
+
+        %IR.IntegerType{value: value} ->
+          [{{named_module(module), function, value}, nil} | calls]
+
+        _arity ->
+          [{{named_module(module), function, nil}, nil} | calls]
+      end
+
+    collect_indirect_calls([module, arity], params, new_calls)
+  end
+
+  defp collect_indirect_calls(
+         %IR.RemoteFunctionCall{module: module, function: function, args: args},
+         params,
+         calls
+       ) do
+    new_calls =
+      if match?(%IR.AtomType{}, module),
+        do: calls,
+        else: add_indirect_call(calls, nil, function, args, params)
+
+    collect_indirect_calls([module, args], params, new_calls)
+  end
+
+  defp collect_indirect_calls(%_struct{} = ir, params, calls) do
+    ir
+    |> Map.from_struct()
+    |> Map.values()
+    |> collect_indirect_calls(params, calls)
+  end
+
+  defp collect_indirect_calls(list, params, calls) when is_list(list) do
+    Enum.reduce(list, calls, &collect_indirect_calls(&1, params, &2))
+  end
+
+  defp collect_indirect_calls(map, params, calls) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> collect_indirect_calls(params, calls)
+  end
+
+  defp collect_indirect_calls(tuple, params, calls) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> collect_indirect_calls(params, calls)
+  end
+
+  defp collect_indirect_calls(_ir, _params, calls), do: calls
+
   defp collect_sites(
          %IR.DotOperator{left: left, right: %IR.AtomType{value: function}},
          params,
@@ -245,6 +372,10 @@ defmodule Hologram.Compiler.DynamicCallSites do
       index -> {:param, index}
     end
   end
+
+  # The module the given expression names, or nil.
+  defp named_module(%IR.AtomType{value: module}), do: module
+  defp named_module(_expr), do: nil
 
   # The index of the parameter the given expression is, or nil. IR read from a BEAM gives each
   # binding of a variable its own version, so a variable with a parameter's name and version is that
