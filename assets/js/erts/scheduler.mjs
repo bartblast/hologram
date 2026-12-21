@@ -22,7 +22,9 @@ import Type from "../type.mjs";
 //    run. Or it returns a label, a JS number: the next block is then the function on top of the
 //    stack, which the loop pops and calls with the stack and the label. All the blocks of a compiled
 //    function are one JS function, which starts at the label it's given, or at its first one when
-//    given none, so it's the function's entry block too.
+//    given none, so it's the function's entry block too. The blocks of functions of one module that
+//    call each other in a cycle can be one JS function together. The entry block of each of them is
+//    then a function of its own, which starts the shared one at the function's first label.
 // 2. Scheduler.state is {process, stack, x}: the running process, its stack and the register file.
 //    The loop sets process and stack when it switches a process in, and callEntry() sets stack for
 //    the time of a call. The object and the x array are never replaced, so compiled code may keep
@@ -30,7 +32,7 @@ import Type from "../type.mjs";
 // 3. A call pushes what the caller needs after the call (saved values, then its continuation) on the
 //    stack and returns the callee's entry block. The continuation is a block, or a function and then
 //    the label to call it with. A return puts the result in x[0] and returns stack.pop(), which is
-//    the caller's continuation block or its label. A function whose own block is the continuation,
+//    the caller's continuation block or its label. A function whose JS function is the continuation,
 //    under its label, may instead pop both and go on at that label in place, as the loop would run
 //    it, but only when the code at that label reads nothing but x[0] and what it pops, and not its
 //    thrown parameter, since the jump keeps the JS locals and parameters of the invocation that

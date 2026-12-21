@@ -71,11 +71,14 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
         with_jump
         |> local("h")
         |> set_catch("throw error;")
+        |> in_group(%{{:"a'b", 2} => 2, {:g, 0} => 6}, 8)
         |> for_function(@other_function)
 
       assert next.registers == MapSet.new()
       assert next.locals == MapSet.new()
       assert next.labels == MapSet.new([6])
+      assert next.last_label == 6
+      assert next.group == %{}
       assert next.catch == nil
       assert next.jumps? == false
       assert next.location == nil
@@ -126,6 +129,40 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
     next = for_function(%{context | stacktraces?: false}, @other_function, :waiting)
     assert next.stacktraces? == false
+  end
+
+  describe "in_group/3" do
+    setup %{context: context} do
+      [group_context: in_group(context, %{{:"a'b", 2} => 2, {:g, 0} => 6}, 8)]
+    end
+
+    test "sets the group", %{group_context: context} do
+      assert context.group == %{{:"a'b", 2} => 2, {:g, 0} => 6}
+    end
+
+    test "makes the entries of the members labels a jump can target", %{
+      context: context,
+      group_context: group_context
+    } do
+      assert group_context.labels == MapSet.put(context.labels, 6)
+
+      assert {"{label = 6; continue body;}", %{jumps?: true}} = jump(group_context, 6)
+    end
+
+    test "starts new labels above the given one", %{group_context: context} do
+      {first, first_context} = resume_label(context)
+      {second, _second_context} = new_label(first_context)
+
+      assert {first, second} == {9, 10}
+    end
+  end
+
+  test "catches?/1" do
+    for opcode <- [:catch, :try] do
+      assert catches?(%{@function | body: [{opcode, {:y, 0}, {:f, 6}} | @function.body]})
+    end
+
+    refute catches?(@function)
   end
 
   test "put_call/2 records each call once, for the current function only", %{context: context} do

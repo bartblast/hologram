@@ -764,6 +764,141 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
   end
 
+  describe "compile/3 with pausable functions that call each other" do
+    @source """
+    -module(group_test).
+    -export([a/1, b/2, c/1]).
+    a([]) -> done;
+    a([H | T]) -> b(T, H).
+    c(X) -> X.
+    b(T, _H) -> a(T).
+    """
+
+    # Every function of the module is in the pausable set, unless the options say otherwise.
+    # module_info/0,1, which erlc adds, are left out.
+    defp compile_groups(source, opts \\ []) do
+      beam_file =
+        source
+        |> read_source()
+        |> Map.update!(:functions, fn functions ->
+          Enum.reject(functions, &(&1.name == :module_info))
+        end)
+
+      pausable_mfas =
+        MapSet.new(beam_file.functions, &{beam_file.module, &1.name, &1.arity})
+
+      compile(
+        beam_file,
+        families(),
+        Keyword.merge([pausable_mfas: pausable_mfas, stacktraces?: false], opts)
+      )
+    end
+
+    # The JS names of the functions the JS defines, in order.
+    defp function_names(js) do
+      ~r/^const ([fw]\d+g?) = /m
+      |> Regex.scan(js, capture: :all_but_first)
+      |> List.flatten()
+    end
+
+    test "puts the code of the functions in one JS function" do
+      assert compile_groups(@source) ==
+               normalize_newlines("""
+               (() => {
+               const $ = Interpreter.scheduler(), X = $.state.x;
+               const c0 = Type.atom("done");
+               const f0g = function p(S, label) {
+               let x0 = X[0], x1 = X[1];
+               body: for (;;) {
+               switch (label) {
+               case 2:
+               if (!(Type.isList(x0) && !Type.isEmptyList(x0))) {label = 3; continue body;}
+               {const l = x0; x1 = Type.listHead(l); x0 = Type.listTail(l);}
+               X[0] = x0; X[1] = x1; $.dropFrame(); return f2.entry;
+               case 3:
+               if (!(Type.isEmptyList(x0))) return Interpreter.raiseFunctionClause("group_test", "a", [x0], null, null);
+               x0 = c0;
+               X[0] = x0; return S.pop();
+               case 7:
+               X[0] = x0; $.dropFrame(); return f0.entry;
+               }
+               }
+               };
+               const f0 = Interpreter.definePausableFunction("group_test", "a", 1, (S) => f0g(S, 2));
+               const f2 = Interpreter.definePausableFunction("group_test", "b", 2, (S) => f0g(S, 7));
+               const f1 = Interpreter.definePausableFunction("group_test", "c", 1, function p(S) {
+               let x0 = X[0];
+               X[0] = x0; return S.pop();
+               });
+               })();
+               """)
+    end
+
+    test "declares the args of the highest arity and the registers of all functions" do
+      js =
+        compile_groups("""
+        -module(group_test).
+        -export([a/1, b/3, id/1]).
+        a([]) -> [];
+        a([H | T]) -> X = id(H), [X | b(T, H, X)].
+        b(X, Y, Z) -> A = id(X), B = id(Y), {A, B, Y, Z, a(X)}.
+        id(X) -> X.
+        """)
+
+      assert js =~
+               ~r/const f0g = function p\(S, label\) {\nlet x0 = X\[0\], x1 = X\[1\], x2 = X\[2\], y0, y1, y2, y3;\n/
+    end
+
+    test "leaves them apart with client stacktraces on" do
+      js = compile_groups(@source, stacktraces?: true)
+
+      assert function_names(js) == ["f0", "f1", "f2"]
+      assert js =~ ~s/"a", 1, function p(S, label = 2) {/
+      assert js =~ ~s/"b", 2, function p(S) {/
+    end
+
+    test "leaves out a function with a try" do
+      source = """
+      -module(group_test).
+      -export([a/1, b/1, c/1]).
+      a(X) -> b(X).
+      b([X]) -> a(X);
+      b(X) -> c(X).
+      c(X) -> try a(X) catch _:_ -> X end.
+      """
+
+      js = compile_groups(source)
+      assert function_names(js) == ["f0g", "f0", "f1", "f2"]
+      assert js =~ ~r/"c", 1, function p\(S, label = \d+, thrown\) {/
+
+      # Without the direct calls between a/1 and b/1 the only cycle goes through c/1.
+      no_cycle_js =
+        source
+        |> String.replace("b([X]) -> a(X);\n", "")
+        |> compile_groups()
+
+      assert function_names(no_cycle_js) == ["f0", "f1", "f2"]
+    end
+
+    test "leaves them apart when one isn't in the pausable set" do
+      js =
+        compile_groups(@source,
+          pausable_mfas: MapSet.new([{:group_test, :a, 1}, {:group_test, :c, 1}])
+        )
+
+      assert function_names(js) == ["f0", "f1", "f2"]
+    end
+
+    test "puts the waiting copy of a function after them" do
+      js =
+        compile_groups(@source,
+          copy_mfas: MapSet.new([{:group_test, :a, 1}, {:group_test, :c, 1}])
+        )
+
+      assert function_names(js) == ["f0g", "f0", "f2", "w0", "f1", "w1"]
+    end
+  end
+
   describe "compile/3 with :stacktraces?" do
     # The -file attribute gives the functions the path of a source file, as in an Erlang dep.
     @source ~S"""

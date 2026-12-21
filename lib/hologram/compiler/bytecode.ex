@@ -30,6 +30,13 @@ defmodule Hologram.Compiler.Bytecode do
   arguments and results between blocks. JS code, like a hand-written function, calls such a function
   like a plain one: the call runs its blocks to the end and returns the result, so it can't wait.
 
+  With client stacktraces off, functions without a `try` or a `catch` that call each other in a cycle
+  through local calls form a group (see `Hologram.Compiler.Bytecode.CallGroups`), and all their
+  blocks are one JS function, `p(S, label)`, named after the first member, like `f3g`. Its switch has
+  the cases of every member, and it declares the registers and locals of all of them. Each member is
+  registered with an entry block of its own, which starts that JS function at the member's first
+  label.
+
   A call to a function of the set, other than a tail call, is a split call: it ends the block, and
   the function goes on in another block after it. The block writes the args to `X`, pushes the y
   registers of the stack frame, then `p` and the label to go on at after the call, and returns the
@@ -116,11 +123,12 @@ defmodule Hologram.Compiler.Bytecode do
        by its alias atom,
     8. return a result with `Context.return_js/2`, as a function in pausable mode returns by
        writing it to `X[0]` and returning `S.pop()`, or, when it calls itself, by going on in place
-       when the caller is the function itself. `return` alone stands only before a call that
+       when the caller is in the same JS function. `return` alone stands only before a call that
        always raises.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.Bytecode.CallGroups
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.ErrorInfoFormatters
@@ -204,13 +212,8 @@ defmodule Hologram.Compiler.Bytecode do
     {functions_js, context} =
       beam_file
       |> compiled_functions(module_context)
-      |> Enum.map_reduce(module_context, fn function, context ->
-        {js, plain_context} =
-          compile_function(function, context, beam_file.exports, table, mode(context, function))
-
-        {copy_js, new_context} = compile_copy(function, plain_context, beam_file.exports, table)
-        {[js, copy_js], new_context}
-      end)
+      |> units(module_context)
+      |> Enum.map_reduce(module_context, &compile_unit(&1, &2, beam_file.exports, table))
 
     IO.iodata_to_binary([
       "(() => {\n",
@@ -444,6 +447,123 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
+  # The functions in the order they are compiled, as lists: the members of a group, at the place of
+  # its first member, or one function that's in no group.
+  defp units(functions, context) do
+    infos = Map.new(functions, &{{&1.name, &1.arity}, &1})
+    groups = for group <- groups(functions, context), key <- group, into: %{}, do: {key, group}
+
+    Enum.flat_map(functions, fn function ->
+      key = {function.name, function.arity}
+
+      case groups do
+        %{^key => [^key | _rest] = group} -> [Enum.map(group, &Map.fetch!(infos, &1))]
+        %{^key => _group} -> []
+        _no_group -> [[function]]
+      end
+    end)
+  end
+
+  # The groups of functions compiled into one JS function each. With client stacktraces compiled in
+  # there are none, since each call then enters the callee through its traced entry block, which gives
+  # the call a frame of its own. A function with a try or a catch needs a JS try around its code and
+  # the thrown parameter, so it stays on its own.
+  defp groups(_functions, %Context{stacktraces?: true}), do: []
+
+  defp groups(functions, context) do
+    functions
+    |> Enum.filter(&(mode(context, &1) == :pausable and not Context.catches?(&1)))
+    |> CallGroups.list(context.module)
+  end
+
+  defp compile_unit(functions, module_context, exports, table) do
+    {js, context} =
+      case functions do
+        [function] ->
+          mode = mode(module_context, function)
+          compile_function(function, module_context, exports, table, mode)
+
+        members ->
+          compile_group(members, module_context, exports, table)
+      end
+
+    {copies_js, new_context} =
+      Enum.map_reduce(functions, context, &compile_copy(&1, &2, exports, table))
+
+    {[js, copies_js], new_context}
+  end
+
+  # The BEAM's labels are unique in a module, so the members' cases go into one switch as they are.
+  # The labels the compiler adds start above all of them and count on from member to member.
+  defp compile_group(members, module_context, exports, table) do
+    entries = Map.new(members, &{{&1.name, &1.arity}, &1.entry})
+
+    last_label =
+      members
+      |> Enum.map(&Context.for_function(module_context, &1, :pausable).last_label)
+      |> Enum.max()
+
+    start_context = %{module_context | last_label: last_label}
+
+    {compiled, context} =
+      Enum.map_reduce(members, start_context, fn member, %{last_label: last_label} = context ->
+        member_context =
+          context
+          |> Context.for_function(member, :pausable)
+          |> Context.in_group(entries, last_label)
+
+        {code_js, new_context} = compile_instructions(member, member_context, table)
+
+        {{["case #{member.entry}:\n", code_js], new_context.registers, new_context.locals},
+         new_context}
+      end)
+
+    {cases_js, registers, locals} = merge_members(compiled)
+
+    max_arity =
+      members
+      |> Enum.map(& &1.arity)
+      |> Enum.max()
+
+    [first | _rest] = members
+    group_name = "#{Map.fetch!(context.functions, {first.name, first.arity})}g"
+
+    js = [
+      "const #{group_name} = function p(S, label) {\n",
+      pausable_declarations_js(max_arity, registers, locals),
+      "body: for (;;) {\nswitch (label) {\n",
+      cases_js,
+      "}\n}\n};\n",
+      Enum.map(members, &member_js(&1, context, group_name, exports))
+    ]
+
+    {js, context}
+  end
+
+  # The code of the group's members together, and the registers and locals any of them uses.
+  defp merge_members(compiled) do
+    Enum.reduce(compiled, {[], MapSet.new(), MapSet.new()}, fn {js, registers, locals},
+                                                               {all_js, all_registers, all_locals} ->
+      {[all_js, js], MapSet.union(all_registers, registers), MapSet.union(all_locals, locals)}
+    end)
+  end
+
+  # The entry block of a group's member starts the group's JS function at the member's first label.
+  defp member_js(member, context, group_name, exports) do
+    key = {member.name, member.arity}
+
+    [
+      "const ",
+      Map.fetch!(context.functions, key),
+      " = Interpreter.definePausableFunction(",
+      encode_atom(context.module),
+      ", ",
+      encode_atom(member.name),
+      ", #{member.arity}, (S) => #{group_name}(S, #{member.entry})",
+      if(MapSet.member?(exports, key), do: ");\n", else: ", false);\n")
+    ]
+  end
+
   # The copy is compiled in waiting mode, after the plain function, whose constants it shares.
   defp compile_copy(function, context, exports, table) do
     case Context.copy_function(context, {function.name, function.arity}) do
@@ -542,18 +662,19 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   defp compile_body(function, function_context, table) do
-    body = fold_fun_tail_calls(function.body)
-
-    {body_js, context} =
-      body
-      |> with_frame_sizes(function_context)
-      |> Enum.map_reduce(function_context, fn {instruction, frame_size}, context ->
-        compile_instruction(instruction, %{context | frame_size: frame_size}, table)
-      end)
-
+    {body_js, context} = compile_instructions(function, function_context, table)
     code_js = if loop?(function, context), do: loop_js(context, body_js), else: body_js
 
     {[declarations_js(context), code_js], context}
+  end
+
+  defp compile_instructions(function, function_context, table) do
+    function.body
+    |> fold_fun_tail_calls()
+    |> with_frame_sizes(function_context)
+    |> Enum.map_reduce(function_context, fn {instruction, frame_size}, context ->
+      compile_instruction(instruction, %{context | frame_size: frame_size}, table)
+    end)
   end
 
   # Whether the function's code is in the loop and switch over labels.
@@ -736,19 +857,8 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp default_js({:default, term}), do: Constant.encode(term)
 
-  # The blocks of a pausable function read the args, or the result of a call in x0, from the register
-  # file. All the args are read, as the raise of a function_clause names them without recording them.
-  defp declarations_js(%Context{mode: :pausable} = context) do
-    read = for n <- 0..(max(context.arity, 1) - 1), do: "x#{n} = X[#{n}]"
-
-    others =
-      context.registers
-      |> Enum.reject(fn {kind, n} -> kind == :x and n < max(context.arity, 1) end)
-      |> register_names()
-
-    names = Enum.join(read ++ others ++ Enum.sort(context.locals), ", ")
-    "let #{names};\n"
-  end
+  defp declarations_js(%Context{mode: :pausable} = context),
+    do: pausable_declarations_js(context.arity, context.registers, context.locals)
 
   # Params aren't declared, x0 always is: a call writes it even in a function of arity 0.
   defp declarations_js(context) do
@@ -762,6 +872,22 @@ defmodule Hologram.Compiler.Bytecode do
       [] -> []
       names -> ["let ", Enum.join(names, ", "), ";\n"]
     end
+  end
+
+  # The blocks of a pausable function read the args, or the result of a call in x0, from the register
+  # file. All the args are read, as the raise of a function_clause names them without recording them.
+  # The blocks of a group read as many as the member with the highest arity has.
+  defp pausable_declarations_js(arity, registers, locals) do
+    read_count = max(arity, 1)
+    read = for n <- 0..(read_count - 1), do: "x#{n} = X[#{n}]"
+
+    others =
+      registers
+      |> Enum.reject(fn {kind, n} -> kind == :x and n < read_count end)
+      |> register_names()
+
+    names = Enum.join(read ++ others ++ Enum.sort(locals), ", ")
+    "let #{names};\n"
   end
 
   defp register_names(registers) do
