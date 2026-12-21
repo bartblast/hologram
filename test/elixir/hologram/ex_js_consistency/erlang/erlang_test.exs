@@ -8413,6 +8413,62 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "fun_info_mfa/1" do
+    test "external function, Elixir module" do
+      assert :erlang.fun_info_mfa(&Module1.fun_1/1) == {Module1, :fun_1, 1}
+    end
+
+    test "external function, Erlang module" do
+      assert :erlang.fun_info_mfa(&:erlang.abs/1) == {:erlang, :abs, 1}
+    end
+
+    test "local function" do
+      fun = fn x, y -> x + y end
+      {:name, name} = :erlang.fun_info(fun, :name)
+
+      assert :erlang.fun_info_mfa(fun) == {__MODULE__, name, 2}
+    end
+
+    test "compiled fun, its environment isn't counted in the arity" do
+      var = wrap_term(1)
+      fun = fn x -> {x, var} end
+
+      assert {__MODULE__, _name, 1} = :erlang.fun_info_mfa(fun)
+    end
+
+    test "compiled fun whose code the page doesn't hold" do
+      <<131, pid::binary>> = :erlang.term_to_binary(self())
+
+      # NEW_FUN_EXT of a fun of a module that isn't loaded
+      binary =
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, 119, 25, "fun_info_mfa_test_no_code", 97, 0,
+          97, 123, pid::binary>>
+
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_info_mfa(fun) == {:fun_info_mfa_test_no_code, [], 1}
+    end
+
+    test "raises ArgumentError if the arg is not a fun" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a fun"),
+                   {:erlang, :fun_info_mfa, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.fun_info_mfa(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :fun_info_mfa, [:abc], @erts_info}
+    end
+  end
+
   describe "function_exported/3" do
     # Erlang module
 

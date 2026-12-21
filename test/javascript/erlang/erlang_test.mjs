@@ -15671,6 +15671,123 @@ describe("Erlang", () => {
     });
   });
 
+  describe("fun_info_mfa/1", () => {
+    const fun_info_mfa = Erlang["fun_info_mfa/1"];
+
+    const mfa = (module, name, arity) =>
+      Type.tuple([module, Type.atom(name), Type.integer(arity)]);
+
+    it("external function, Elixir module", () => {
+      const fun = Type.functionCapture(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        "fun_1",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+      );
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), mfa(module, "fun_1", 1));
+    });
+
+    it("external function, Erlang module", () => {
+      const fun = Type.functionCapture(
+        ":erlang",
+        "abs",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedStrictEqual(
+        fun_info_mfa(fun),
+        mfa(Type.atom("erlang"), "abs", 1),
+      );
+    });
+
+    it("local function", () => {
+      const name = "-test fun_info_mfa/1 local function/1-fun-0-";
+
+      const fun = Type.anonymousFunction(
+        2,
+        [],
+        contextFixture({
+          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        }),
+        name,
+      );
+
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+      );
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), mfa(module, name, 2));
+    });
+
+    it("compiled fun, its environment isn't counted in the arity", () => {
+      // fun(X) -> {X, A, B} end in a(A, B) of the Erlang module u
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1), Type.atom("b")],
+        (...args) => Type.tuple(args),
+      );
+
+      assertBoxedStrictEqual(
+        fun_info_mfa(fun),
+        mfa(Type.atom("u"), "-a/2-fun-0-", 1),
+      );
+    });
+
+    it("compiled fun whose code the page doesn't hold", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_mfa_test_no_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      const expected = Type.tuple([
+        Type.atom("fun_info_mfa_test_no_code"),
+        Type.list(),
+        Type.integer(1),
+      ]);
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), expected);
+    });
+
+    it("raises ArgumentError if the arg is not a fun", () => {
+      assertBoxedError(
+        () => fun_info_mfa(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        fun_info_mfa(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("fun_info_mfa", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("function_exported/3", () => {
     const function_exported = Erlang["function_exported/3"];
 

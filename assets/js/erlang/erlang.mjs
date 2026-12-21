@@ -4720,6 +4720,21 @@ const Erlang = {
   // End fun_info/2
   // Deps: [:erlang._fun_identity/1]
 
+  // Start fun_info_mfa/1
+  "fun_info_mfa/1": (fun) => {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBifError("badarg", "erlang", "fun_info_mfa", [fun]);
+    }
+
+    return Type.tuple(
+      ["module", "name", "arity"].map((item) =>
+        Type.tupleGet(Erlang["fun_info/2"](fun, Type.atom(item)), 1),
+      ),
+    );
+  },
+  // End fun_info_mfa/1
+  // Deps: [:erlang.fun_info/2]
+
   // Start function_exported/3
   "function_exported/3": (module, functionName, arity) => {
     const raiseBadarg = () => {
