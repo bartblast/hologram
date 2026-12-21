@@ -113,7 +113,8 @@ const Erlang_Ets = {
     // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
     // (match_compact()). That keeps the order of the variables, so the client binds them by their
     // own numbers, and only the variable-shaped atoms taken as they are, those in a head's map
-    // keys and in {const, T}, change. Gives each variable number in the spec its new atom.
+    // keys, in {const, T} and in the terms the errors print, change. Gives each variable number in
+    // the spec its new atom.
     const renumberVariables = () => {
       const numbers = new Set();
       const stack = [...clauses];
@@ -138,10 +139,12 @@ const Erlang_Ets = {
       );
     };
 
+    // Gives a term that holds no others, renamed when it's a variable-shaped atom.
+    const renameLeaf = (term, renamed) =>
+      renamed.get(variableNumber(term)) ?? term;
+
     // Rebuilds the term with its variable-shaped atoms renamed.
     const renameVariables = (root, renamed) => {
-      const renameLeaf = (term) => renamed.get(variableNumber(term)) ?? term;
-
       const build = (term, items) => {
         if (Type.isTuple(term)) {
           return Type.tuple(items);
@@ -165,7 +168,7 @@ const Erlang_Ets = {
       const rootChildren = childrenOf(root);
 
       if (rootChildren === null) {
-        return renameLeaf(root);
+        return renameLeaf(root, renamed);
       }
 
       const stack = [{term: root, children: rootChildren, index: 0, items: []}];
@@ -189,7 +192,7 @@ const Erlang_Ets = {
         const children = childrenOf(child);
 
         if (children === null) {
-          frame.items.push(renameLeaf(child));
+          frame.items.push(renameLeaf(child, renamed));
         } else {
           stack.push({term: child, children, index: 0, items: []});
         }
@@ -459,11 +462,14 @@ const Erlang_Ets = {
     const compileClauses = (renamed) => {
       const compiledClauses = [];
 
-      // Adds an error whose text has a term in it, printed with its variables renumbered.
+      // Adds an error whose text has a term in it, printed with its variables renumbered. They're
+      // renamed while printing, since the BEAM renames them in place, so a map keeps the order of
+      // its keys, and the keys that became equal.
       const addTermError = (prefix, term, suffix) => {
-        const printedTerm = Erlang_Ets["_ms_print_term/2"](
-          renamed === null ? term : renameVariables(term, renamed),
+        const printedTerm = Erlang_Ets["_ms_print_term/3"](
+          term,
           MAX_ERROR_BYTE_COUNT,
+          (atom) => (renamed === null ? atom : renameLeaf(atom, renamed)),
         );
 
         const bytes = [
@@ -750,13 +756,14 @@ const Erlang_Ets = {
     return {program: {run}};
   },
   // End _ms_compile/1
-  // Deps: [:ets._ms_print_term/2]
+  // Deps: [:ets._ms_print_term/3]
 
-  // Start _ms_print_term/2
-  "_ms_print_term/2": (term, maxByteCount) => {
+  // Start _ms_print_term/3
+  "_ms_print_term/3": (term, maxByteCount, renameAtom) => {
     // Prints a term the way %T does in the BEAM's error texts, as print_term() in
     // erl_printf_term.c, and returns the text's first maxByteCount bytes as an array. The term is
-    // walked with a stack, so its depth doesn't matter.
+    // walked with a stack, so its depth doesn't matter. Every atom prints as the one renameAtom
+    // gives for it.
 
     const ESCAPES = {
       "'": "\\'",
@@ -789,29 +796,130 @@ const Erlang_Ets = {
       return `'${escaped}'`;
     };
 
+    // Mirrors is_printable_string(). A list prints as a string when all its items, the ones past
+    // the cut included, are tabs, newlines, carriage returns or printable Latin-1 characters.
+    const isPrintableString = (list) => {
+      if (!Type.isProperList(list) || Type.listLength(list) === 0) {
+        return false;
+      }
+
+      for (const item of Type.listItems(list)) {
+        const isPrintable =
+          typeof item === "number" &&
+          ((item >= 32 && item <= 126) ||
+            (item >= 160 && item <= 255) ||
+            item === 9 ||
+            item === 10 ||
+            item === 13);
+
+        if (!isPrintable) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
     const bytes = [];
 
     // What's left to print, the next one last: a term, or a string that is printed as it is.
     const pending = [term];
 
+    // Every part of a container prints at least one byte, so the parts after the first
+    // maxByteCount are never reached, and the functions below leave them out.
+
+    const pushParts = (parts) => {
+      for (let i = parts.length - 1; i >= 0; --i) {
+        pending.push(parts[i]);
+      }
+    };
+
+    const pushList = (list) => {
+      const parts = ["["];
+      let rest = list;
+
+      while (
+        Type.isList(rest) &&
+        Type.listLength(rest) > 0 &&
+        parts.length < maxByteCount
+      ) {
+        if (rest !== list) {
+          parts.push(",");
+        }
+
+        parts.push(Type.listHead(rest));
+        rest = Type.listTail(rest);
+      }
+
+      if (!Type.isList(rest)) {
+        parts.push("|", rest);
+      }
+
+      parts.push("]");
+      pushParts(parts);
+    };
+
+    const pushMap = (map) => {
+      const parts = Type.mapEntries(map)
+        .slice(0, maxByteCount)
+        .flatMap(([key, value], index) =>
+          index === 0 ? [key, "=>", value] : [",", key, "=>", value],
+        );
+
+      pushParts(["#{", ...parts, "}"]);
+    };
+
+    const pushTuple = (tuple) => {
+      const parts = Type.tupleToArray(tuple)
+        .slice(0, maxByteCount)
+        .flatMap((element, index) =>
+          index === 0 ? [element] : [",", element],
+        );
+
+      pushParts(["{", ...parts, "}"]);
+    };
+
+    // A string prints one byte per character, not UTF-8, and escapes only quotes and newlines.
+    const printString = (list) => {
+      bytes.push(34);
+
+      for (const char of Type.listItems(list)) {
+        if (bytes.length >= maxByteCount) {
+          break;
+        }
+
+        if (char === 34) {
+          bytes.push(92, 34);
+        } else if (char === 10) {
+          bytes.push(92, 110);
+        } else {
+          bytes.push(char);
+        }
+      }
+
+      bytes.push(34);
+    };
+
     while (pending.length > 0 && bytes.length < maxByteCount) {
       const item = pending.pop();
 
       if (Type.isTuple(item)) {
-        // Every element prints at least one byte, so the elements after these are never reached.
-        const elements = Type.tupleToArray(item).slice(0, maxByteCount);
+        pushTuple(item);
+        continue;
+      }
 
-        pending.push("}");
+      if (Type.isMap(item)) {
+        pushMap(item);
+        continue;
+      }
 
-        for (let i = elements.length - 1; i >= 0; --i) {
-          pending.push(elements[i]);
-
-          if (i > 0) {
-            pending.push(",");
-          }
+      if (Type.isList(item)) {
+        if (isPrintableString(item)) {
+          printString(item);
+        } else {
+          pushList(item);
         }
 
-        pending.push("{");
         continue;
       }
 
@@ -820,7 +928,7 @@ const Erlang_Ets = {
       if (typeof item === "string") {
         text = item;
       } else if (Type.isAtom(item)) {
-        text = printAtom(Type.atomToString(item));
+        text = printAtom(Type.atomToString(renameAtom(item)));
       } else if (Type.isInteger(item)) {
         text = item.toString();
       } else {
@@ -834,9 +942,9 @@ const Erlang_Ets = {
       );
     }
 
-    return bytes;
+    return bytes.slice(0, maxByteCount);
   },
-  // End _ms_print_term/2
+  // End _ms_print_term/3
   // Deps: []
 
   // Start delete/1

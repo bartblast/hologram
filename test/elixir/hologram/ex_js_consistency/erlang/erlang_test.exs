@@ -10713,6 +10713,56 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "prints lists and maps in errors" do
+      rows = [
+        {[], "[]"},
+        {%{}, "\#{}"},
+        {~c"it's a~", "\"it's a~\""},
+        {[34, 10, 9, 13, 92, 160, 255], <<34, 92, 34, 92, 110, 9, 13, 92, 160, 255, 34>>},
+        {[31], "[31]"},
+        {[127], "[127]"},
+        {[97, 159], "[97,159]"},
+        {[97, 256], "[97,256]"},
+        {[97, :b], "[97,b]"},
+        {[1 | 2], "[1|2]"},
+        {[97 | 98], "[97|98]"},
+        {[1, 2 | :a], "[1,2|a]"},
+        {[1, 97, 98], "[1,97,98]"},
+        {[:a, ~c"bc", []], "[a,\"bc\",[]]"},
+        {%{:a => [1], 1 => 2, {1} => ~c"ab"}, "\#{1=>2,a=>[1],{1}=>\"ab\"}"},
+        {%{%{} => %{[] => {}}}, "\#{\#{}=>\#{[]=>{}}}"},
+        # Cut at 99 bytes. The whole list is checked for being a string, also past the cut.
+        {List.duplicate(?a, 200), "\"" <> String.duplicate("a", 200)},
+        {List.duplicate(255, 200), "\"" <> String.duplicate(<<255>>, 200)},
+        {List.duplicate(?a, 94) ++ ~c"\"a", "\"" <> String.duplicate("a", 94) <> "\\\"a"},
+        {List.duplicate(?a, 200) ++ [1, 1], "[" <> String.duplicate("97,", 200)},
+        {List.duplicate(?a, 200) ++ :b, "[" <> String.duplicate("97,", 200)},
+        {List.duplicate(1, 200), "[" <> String.duplicate("1,", 200)},
+        {nest_deeply(1, &[&1], 200), String.duplicate("[", 200)},
+        {nest_deeply(1, &%{1 => &1}, 200), String.duplicate("\#{1=>", 200)}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "renumbers the variables in a printed map when a head has $25" do
+      rows = [
+        {%{:"$25" => :"$30"}, "\#{'$0'=>'$2'}"},
+        # The keys keep the order they had before.
+        {%{{:"$25"} => 1, {:"$3"} => 2}, "\#{{'$1'}=>1,{'$0'}=>2}"},
+        # Both keys are variable 1, whose number wraps in the second one.
+        {%{{:"$1"} => 1, {:"$4294967297"} => 2}, "\#{{'$0'}=>1,{'$0'}=>2}"}
+      ]
+
+      for {map, text} <- rows do
+        assert :erlang.match_spec_test(:a, [{{:"$25"}, [], [:"$26", {1, map}]}], :table) ==
+                 term_error_result(["Variable $26 is unbound.", neither_error("{1,#{text}}")])
+      end
+    end
+
     test "builds nested tuples and lists" do
       rows = [
         {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},

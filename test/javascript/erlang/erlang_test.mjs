@@ -19460,13 +19460,17 @@ describe("Erlang", () => {
         ),
       ]);
 
-    // The texts are UTF-8 bytes, cut at 99 even in the middle of a character.
+    // A text is a string, taken as UTF-8, or an array of bytes. It's cut at 99 bytes, even in the
+    // middle of a character.
     const termErrorResult = (...texts) =>
       Type.tuple([
         Type.atom("error"),
         Type.list(
           texts.map((text) => {
-            const bytes = Array.from(new TextEncoder().encode(text));
+            const bytes =
+              typeof text === "string"
+                ? Array.from(new TextEncoder().encode(text))
+                : text;
 
             return Type.tuple([
               Type.atom("error"),
@@ -20521,6 +20525,121 @@ describe("Erlang", () => {
           assertBoxedStrictEqual(
             run([], [Type.tuple([integer1, printed])]),
             termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
+      it("prints lists and maps in errors", () => {
+        const integers = (...numbers) =>
+          Type.list(numbers.map((number) => Type.integer(number)));
+
+        const repeat = (number, count) => new Array(count).fill(number);
+        const wrapList = (nested) => Type.list([nested]);
+        const wrapMap = (nested) => Type.map([[integer1, nested]]);
+
+        const rows = [
+          [Type.list(), "[]"],
+          [Type.map(), "#{}"],
+          [Type.charlist("it's a~"), `"it's a~"`],
+          [
+            integers(34, 10, 9, 13, 92, 160, 255),
+            [34, 92, 34, 92, 110, 9, 13, 92, 160, 255, 34],
+          ],
+          [integers(31), "[31]"],
+          [integers(127), "[127]"],
+          [integers(97, 159), "[97,159]"],
+          [integers(97, 256), "[97,256]"],
+          [Type.list([Type.integer(97), atomB]), "[97,b]"],
+          [Type.improperList([integer1, integer2]), "[1|2]"],
+          [Type.improperList([Type.integer(97), Type.integer(98)]), "[97|98]"],
+          [Type.improperList([integer1, integer2, atomA]), "[1,2|a]"],
+          [integers(1, 97, 98), "[1,97,98]"],
+          [Type.list([atomA, Type.charlist("bc"), Type.list()]), '[a,"bc",[]]'],
+          [
+            Type.map([
+              [atomA, integers(1)],
+              [integer1, integer2],
+              [Type.tuple([integer1]), Type.charlist("ab")],
+            ]),
+            '#{1=>2,a=>[1],{1}=>"ab"}',
+          ],
+          [
+            Type.map([[Type.map(), Type.map([[Type.list(), Type.tuple()]])]]),
+            "#{#{}=>#{[]=>{}}}",
+          ],
+          // Cut at 99 bytes. The whole list is checked for being a string, also past the cut.
+          [integers(...repeat(97, 200)), '"' + "a".repeat(200)],
+          [integers(...repeat(255, 200)), [34, ...repeat(255, 200)]],
+          [integers(...repeat(97, 94), 34, 97), '"' + "a".repeat(94) + '\\"a'],
+          [integers(...repeat(97, 200), 1, 1), "[" + "97,".repeat(200)],
+          [
+            Type.improperList([...repeat(97, 200), atomB]),
+            "[" + "97,".repeat(200),
+          ],
+          [integers(...repeat(1, 200)), "[" + "1,".repeat(200)],
+          [nestTerm(integer1, wrapList, 200), "[".repeat(200)],
+          [nestTerm(integer1, wrapMap, 200), "#{1=>".repeat(200)],
+        ];
+
+        const encode = (text) => Array.from(new TextEncoder().encode(text));
+
+        for (const [printed, text] of rows) {
+          const printedBytes = typeof text === "string" ? encode(text) : text;
+          const [prefix, suffix] = neitherError("{1,|}").split("|");
+
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult([
+              ...encode(prefix),
+              ...printedBytes,
+              ...encode(suffix),
+            ]),
+          );
+        }
+      });
+
+      it("renumbers the variables in a printed map when a head has $25", () => {
+        const [var25, var26, var30, var4294967297] = [
+          "$25",
+          "$26",
+          "$30",
+          "$4294967297",
+        ].map((name) => Type.atom(name));
+
+        const rows = [
+          [[[var25, var30]], "#{'$0'=>'$2'}"],
+          // The keys keep the order they had before.
+          [
+            [
+              [Type.tuple([var25]), integer1],
+              [Type.tuple([var3]), integer2],
+            ],
+            "#{{'$1'}=>1,{'$0'}=>2}",
+          ],
+          // Both keys are variable 1, whose number wraps in the second one.
+          [
+            [
+              [Type.tuple([var1]), integer1],
+              [Type.tuple([var4294967297]), integer2],
+            ],
+            "#{{'$0'}=>1,{'$0'}=>2}",
+          ],
+        ];
+
+        for (const [entries, text] of rows) {
+          const printed = Type.tuple([integer1, Type.map(entries)]);
+          const body = Type.list([var26, printed]);
+
+          const spec = Type.list([
+            clause(Type.tuple([var25]), Type.list(), body),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, spec, atomTable),
+            termErrorResult(
+              "Variable $26 is unbound.",
+              neitherError(`{1,${text}}`),
+            ),
           );
         }
       });

@@ -362,7 +362,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime, 0}, {:os, :system_time, 0}},
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
-    {{:ets, :_ms_compile, 1}, {:ets, :_ms_print_term, 2}},
+    {{:ets, :_ms_compile, 1}, {:ets, :_ms_print_term, 3}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
     {{:lists, :filter, 2}, {:erlang, :error, 1}},
