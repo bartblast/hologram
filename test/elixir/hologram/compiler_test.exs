@@ -5432,10 +5432,10 @@ defmodule Hologram.CompilerTest do
     end
 
     # The definitions a page script leaves for the runtime, to run in a script that has the runtime's
-    # classes in its scope.
+    # classes in its scope. The script's wrapper has CRLF line endings on a Windows checkout.
     defp page_defs_js(page_js) do
       [_before, rest] = String.split(page_js, "} = deps;", parts: 2)
-      [defs_js, _after] = String.split(rest, "\n  }),\n});", parts: 2)
+      [defs_js, _after] = String.split(rest, ~r/\r?\n  \}\),\r?\n\}\);/, parts: 2)
 
       defs_js
     end
