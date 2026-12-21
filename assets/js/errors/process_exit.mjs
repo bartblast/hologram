@@ -19,6 +19,16 @@ export default class ProcessExit extends Error {
     });
   }
 
+  // Whether a thrown value is a ProcessExit. JS code can throw anything, and checking the class of
+  // some values throws, like for a revoked proxy, which would replace the thrown value.
+  static is(value) {
+    try {
+      return value instanceof ProcessExit;
+    } catch {
+      return false;
+    }
+  }
+
   // Inspecting runs transpiled Elixir, which can raise on a term that resists it. The process has to
   // end all the same.
   static #message(reason) {

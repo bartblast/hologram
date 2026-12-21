@@ -26,6 +26,25 @@ describe("ProcessExit", () => {
     assert.strictEqual(error.reason, reason);
   });
 
+  describe("is()", () => {
+    it("is true for a ProcessExit", () => {
+      assert.isTrue(ProcessExit.is(new ProcessExit(reason)));
+    });
+
+    it("is false for another error and a value that isn't an error", () => {
+      for (const value of [new Error("boom"), Type.atom("a"), null]) {
+        assert.isFalse(ProcessExit.is(value));
+      }
+    });
+
+    it("is false for a value whose class can't be checked", () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      assert.isFalse(ProcessExit.is(proxy));
+    });
+  });
+
   it("keeps the reason out of its enumerable properties", () => {
     assert.notInclude(Object.keys(new ProcessExit(reason)), "reason");
   });

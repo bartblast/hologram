@@ -2366,6 +2366,41 @@ describe("Interpreter", () => {
       sinon.assert.notCalled(afterBlock);
     });
 
+    it("carries out a thrown value whose class can't be checked and runs the after block", async () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      const elseClauses = [
+        {
+          match: Type.atom("ok"),
+          guards: [],
+          body: async (_context) => {
+            throw proxy;
+          },
+        },
+      ];
+
+      const afterBlock = sinon.spy();
+
+      let thrown;
+
+      try {
+        await Interpreter.asyncTry(
+          async (_context) => Type.atom("ok"),
+          [],
+          [],
+          elseClauses,
+          afterBlock,
+          contextFixture(),
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.strictEqual(thrown, proxy);
+      sinon.assert.calledOnce(afterBlock);
+    });
+
     it("matches the do block result against the else clauses", async () => {
       const body = async (_context) => Type.integer(2);
 
@@ -21742,6 +21777,41 @@ describe("Interpreter", () => {
           [{match: Type.atom("ok"), guards: [], body: exit}],
         );
       });
+    });
+
+    it("carries out a thrown value whose class can't be checked and runs the after block", () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      const elseClauses = [
+        {
+          match: Type.atom("ok"),
+          guards: [],
+          body: (_context) => {
+            throw proxy;
+          },
+        },
+      ];
+
+      const afterBlock = sinon.spy();
+
+      let thrown;
+
+      try {
+        Interpreter.try(
+          (_context) => Type.atom("ok"),
+          [],
+          [],
+          elseClauses,
+          afterBlock,
+          context,
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.strictEqual(thrown, proxy);
+      sinon.assert.calledOnce(afterBlock);
     });
 
     it("re-propagates a non-HologramBoxedError and still runs the after block", () => {

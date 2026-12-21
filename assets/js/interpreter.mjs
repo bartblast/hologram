@@ -2516,7 +2516,7 @@ export default class Interpreter {
         Interpreter.raiseTryClauseError,
       );
     } catch (error) {
-      isProcessEnding = error instanceof ProcessExit;
+      isProcessEnding = ProcessExit.is(error);
       throw error;
     } finally {
       // The after block always runs (on success, handled failure, or
@@ -2589,7 +2589,7 @@ export default class Interpreter {
         Interpreter.raiseTryClauseError,
       );
     } catch (error) {
-      isProcessEnding = error instanceof ProcessExit;
+      isProcessEnding = ProcessExit.is(error);
       throw error;
     } finally {
       // The after block always runs (on success, handled failure, or

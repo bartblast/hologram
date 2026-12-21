@@ -427,7 +427,7 @@ function exitBlock() {
 // Marks the process failed with the thrown value, or exited when an exit signal ended it. The loop
 // then ends it.
 function failProcess(process, error) {
-  if (isInstanceOf(error, ProcessExit)) {
+  if (ProcessExit.is(error)) {
     process.status = "exited";
     process.exitReason = error.reason;
   } else {

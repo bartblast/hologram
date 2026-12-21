@@ -131,7 +131,7 @@ export default class HologramBoxedError extends Error {
       // caller the error they raised: they keep it in its raw form, with the fault named alongside
       // so it doesn't pass unnoticed. An exit signal that ended the process in the middle of the
       // derivation is carried out too, since nothing may go on after it.
-      if (error instanceof HologramBoxedError || error instanceof ProcessExit) {
+      if (error instanceof HologramBoxedError || ProcessExit.is(error)) {
         throw error;
       }
 
@@ -178,7 +178,7 @@ export default class HologramBoxedError extends Error {
       return `\n\n${Interpreter.formatBoxedError(error)}\nJavaScript stacktrace:`;
     } catch (renderingError) {
       // An exit signal ended the process in the middle of the rendering, so nothing may go on.
-      if (renderingError instanceof ProcessExit) {
+      if (ProcessExit.is(renderingError)) {
         throw renderingError;
       }
 
