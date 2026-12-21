@@ -172,7 +172,7 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
     bytecode_reach: bytecode_reach,
     ir_reach: ir_reach
   } do
-    assert MapSet.size(indirect_calls(ir_reach)) > 0
+    refute indirect_calls(ir_reach) == MapSet.new()
 
     missing_indirect_calls =
       ir_reach
