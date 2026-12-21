@@ -35,6 +35,7 @@ import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import RegexCompiler from "../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../../assets/js/erts/regex/regex_engine.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
@@ -656,6 +657,8 @@ export function defineRuntimeGlobals() {
   // The regex engine's script does this in a browser.
   RegexEngine.provideDeps({Bitstring, ERTS, Type});
   ERTS.regex = RegexEngine;
+  RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+  ERTS.regexCompiler = RegexCompiler;
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);

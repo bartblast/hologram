@@ -3,6 +3,7 @@
 import Bitstring from "./bitstring.mjs";
 import Calendar from "./calendar.mjs";
 import Deserializer from "./deserializer.mjs";
+import ERTS from "./erts.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Interpreter from "./interpreter.mjs";
 import Serializer from "./serializer.mjs";
@@ -1077,23 +1078,30 @@ export default class Model {
   }
 
   // A compiled pattern exists only inside the runtime that compiled it, so the build bakes what
-  // compiles into one - the source and the options it was written with - and this is the runtime
-  // that compiles it. The struct is the one a violation carries, so it holds the same three
+  // compiles into one - the parsed form and the options it was written with - and this is the
+  // runtime that compiles it. The struct is the one a violation carries, so it holds the same three
   // fields Elixir's does.
-  static #compileFormat({opts, source}) {
-    const boxedSource = Type.bitstring(source);
+  //
+  // The options arrive boxed, as the term the declaration held: not every one of them is a name,
+  // since ~r/x/s reads back as [:dotall, {:newline, :anycrlf}].
+  static #compileFormat({opts, parsed, source}) {
+    // The build leaves the parsed form out for a pattern its parser doesn't handle
+    const regex =
+      parsed === undefined ? null : ERTS.regex.entryFromParsed(opts, parsed);
 
-    // The options arrive boxed, as the term the declaration held: not every one of them is a
-    // name, since ~r/x/s reads back as [:dotall, {:newline, :anycrlf}].
-    const compiled = Interpreter.moduleProxy("re")["compile/2"](
-      boxedSource,
-      opts,
-    );
+    if (regex === null) {
+      throw new HologramRuntimeError(
+        `the client doesn't support the regex of a declared format: ${source}`,
+      );
+    }
+
+    const ref = Interpreter.moduleProxy("erlang")["make_ref/0"]();
+    ERTS.regexPatternRegistry.put(ref, regex);
 
     return Type.struct("Regex", [
       [Type.atom("opts"), opts],
-      [Type.atom("re_pattern"), Type.tupleGet(compiled, 1)],
-      [Type.atom("source"), boxedSource],
+      [Type.atom("re_pattern"), ERTS.regex.patternTuple(regex, ref)],
+      [Type.atom("source"), Type.bitstring(source)],
     ]);
   }
 

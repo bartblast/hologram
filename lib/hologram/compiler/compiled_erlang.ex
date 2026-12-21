@@ -36,6 +36,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.UnicodeRuns
   alias Hologram.NativeRecord
   alias Hologram.Reflection
+  alias Hologram.Regex, as: HologramRegex
 
   @compiler_modules [
     __MODULE__,
@@ -65,6 +66,9 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.UnicodeTables,
     Bytecode.UnsupportedError,
     NativeRecord,
+    HologramRegex,
+    HologramRegex.AstFormat,
+    HologramRegex.Parser,
     StringUnicode,
     UnicodeDifferences,
     UnicodeRuns

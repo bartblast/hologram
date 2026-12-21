@@ -11,6 +11,8 @@ import {
 } from "./support/helpers.mjs";
 
 import Deserializer from "../../assets/js/deserializer.mjs";
+import Erlang_Maps from "../../assets/js/erlang/maps.mjs";
+import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -466,6 +468,103 @@ describe("Serializer", () => {
             '[4,{"a":{"t":"m","d":[["ax","i1"],["sy","f1.23"]]}}]';
 
           assert.equal(serialize(term), expected);
+        });
+      });
+
+      describe("Regex struct", () => {
+        const buildRegex = (rePattern) =>
+          Type.struct("Regex", [
+            [Type.atom("opts"), Type.list()],
+            [Type.atom("re_pattern"), rePattern],
+            [Type.atom("source"), Type.bitstring("a.")],
+          ]);
+
+        const compile = (opts = []) =>
+          Type.tupleGet(
+            Erlang_Re["compile/2"](Type.bitstring("a."), Type.list(opts)),
+            1,
+          );
+
+        const buildRePattern = (ref) =>
+          Type.tuple([
+            Type.atom("re_pattern"),
+            Type.integer(0),
+            Type.integer(0),
+            Type.integer(0),
+            ref,
+          ]);
+
+        const parsedPart = (term, destination) =>
+          JSON.parse(serialize(term, destination))[1].p;
+
+        it("compiled from a string, to the client", () => {
+          assert.deepStrictEqual(parsedPart(buildRegex(compile()), "client"), [
+            0,
+            ["a", [9]],
+          ]);
+        });
+
+        it("to the server", () => {
+          assert.isUndefined(parsedPart(buildRegex(compile()), "server"));
+        });
+
+        it("not built yet, with no regex engine or compiler loaded", () => {
+          const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [201, 2, 3]);
+          const originalEngine = ERTS.regex;
+          const originalCompiler = ERTS.regexCompiler;
+
+          ERTS.regexPatternRegistry.putUnbuilt(ref, () => {
+            throw new Error("built");
+          }, [0, ["a", [9]]]);
+
+          ERTS.regex = null;
+          ERTS.regexCompiler = null;
+
+          try {
+            const term = buildRegex(buildRePattern(ref));
+
+            assert.deepStrictEqual(parsedPart(term, "client"), [0, ["a", [9]]]);
+          } finally {
+            ERTS.regex = originalEngine;
+            ERTS.regexCompiler = originalCompiler;
+          }
+        });
+
+        it("not built yet, that came without its parsed pattern", () => {
+          const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [203, 2, 3]);
+
+          ERTS.regexPatternRegistry.putUnbuilt(ref, () => {
+            throw new Error("built");
+          });
+
+          assert.isUndefined(
+            parsedPart(buildRegex(buildRePattern(ref)), "client"),
+          );
+        });
+
+        for (const field of ["opts", "re_pattern", "source"]) {
+          it(`without the ${field} field`, () => {
+            const term = Erlang_Maps["remove/2"](
+              Type.atom(field),
+              buildRegex(compile()),
+            );
+
+            assert.isUndefined(parsedPart(term, "client"));
+          });
+        }
+
+        it("whose pattern the page doesn't know", () => {
+          const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [202, 2, 3]);
+
+          assert.isUndefined(
+            parsedPart(buildRegex(buildRePattern(ref)), "client"),
+          );
+        });
+
+        it("with an exported pattern", () => {
+          const term = buildRegex(compile([Type.atom("export")]));
+
+          assert.isUndefined(parsedPart(term, "client"));
         });
       });
 

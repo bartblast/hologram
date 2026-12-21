@@ -26,6 +26,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     assert {:re_pattern, ^capture_count, ^unicode_flag, ^use_crlf, _code} = re_pattern
   end
 
+  defp assert_exported_result(result, source, options) do
+    assert {:ok, {:re_exported_pattern, header, ^source, ^options, code}} = result
+
+    assert <<"re-PCRE2", _rest::binary-size(6)>> = header
+    assert <<"S2RP", _rest::binary>> = code
+  end
+
   describe "compile/1" do
     test "compiles a pattern with default options" do
       assert_ok_result(:re.compile("(a)b"), 1, 0, 0)
@@ -163,6 +170,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                {:error, {~c"numbers out of order in {} quantifier", 5}}
     end
 
+    test "returns an exported pattern with the export option" do
+      options = [:caseless, :export]
+
+      assert_exported_result(:re.compile("(a)b", options), "(a)b", options)
+    end
+
+    test "exports an iodata pattern as a binary" do
+      result = :re.compile([~c"a(", "b)" | "c"], [:export])
+
+      assert_exported_result(result, "a(b)c", [:export])
+    end
+
+    test "exports unicode char data as a UTF-8 binary" do
+      options = [:export, :unicode]
+
+      assert_exported_result(:re.compile([256, "é"], options), "Āé", options)
+    end
+
+    test "returns a compile error tuple on invalid pattern with the export option" do
+      assert :re.compile("a{2,1}", [:export]) ==
+               {:error, {~c"numbers out of order in {} quantifier", 5}}
+    end
+
     test "returns a compile error tuple on too big VERSION condition number" do
       assert :re.compile("(?(VERSION>=1001)a|b)", []) ==
                {:error, {~c"syntax error or number too big in (?(VERSION condition", 16}}
@@ -285,6 +315,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                    fn -> :re.compile(:abc, []) end
     end
 
+    test "raises ArgumentError on exported pattern" do
+      {:ok, exported} = :re.compile("ab", [:export])
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an iodata term"),
+                   fn -> :re.compile(exported, []) end
+    end
+
     test "raises ArgumentError on non-binary bitstring pattern" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an iodata term"),
@@ -343,6 +381,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "invalid options"),
                    fn -> :re.compile("ab", [:bad]) end
+    end
+
+    test "raises ArgumentError on invalid option beside the export option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options"),
+                   fn -> :re.compile("ab", [:export, :bad]) end
     end
 
     test "raises ArgumentError on run-only option" do
@@ -445,6 +489,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     end
   end
 
+  # The form of a node whose serialization version isn't this one's, so the code isn't read.
+  defp build_exported(source, opts) do
+    code = "S2RP"
+    header = <<"re-PCRE2", :erlang.crc32(code)::32, 0, 0>>
+
+    {:re_exported_pattern, header, source, opts, code}
+  end
+
   describe "import/1" do
     test "imports an exported pattern" do
       {:ok, exported} = :re.compile("(a)b", [:export, :caseless])
@@ -491,6 +543,64 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
       assert :re.run("AB", :re.import(caseless)) == {:match, [{0, 2}]}
       assert :re.run("AB", :re.import(case_sensitive)) == :nomatch
+    end
+
+    test "imports what compile/2 exports" do
+      {:ok, exported} = :re.compile("(a)é", [:export, :caseless, :unicode, {:newline, :crlf}])
+      re_pattern = :re.import(exported)
+
+      assert_re_pattern(re_pattern, 1, 1, 1)
+      assert :re.run("xAÉ", re_pattern, []) == {:match, [{1, 3}, {1, 1}]}
+    end
+
+    test "imports an exported pattern with a UTF pattern verb" do
+      {:ok, exported} = :re.compile("(*UTF)^.$", [:export])
+      re_pattern = :re.import(exported)
+
+      assert_re_pattern(re_pattern, 0, 0, 0)
+      assert :re.run("é", re_pattern, []) == {:match, [{0, 2}]}
+    end
+
+    test "imports the code of an exported pattern, not its source" do
+      {:ok, exported} = :re.compile("(a)b", [:export])
+      tampered = :erlang.setelement(3, exported, "x")
+      re_pattern = :re.import(tampered)
+
+      assert_re_pattern(re_pattern, 1, 0, 0)
+      assert :re.run("xab", re_pattern, []) == {:match, [{1, 2}, {1, 1}]}
+    end
+
+    test "imports another node's pattern without the export option" do
+      exported = build_exported("(a)b", [:caseless])
+      re_pattern = :re.import(exported)
+
+      assert_re_pattern(re_pattern, 1, 0, 0)
+      assert :re.run("xAB", re_pattern, []) == {:match, [{1, 2}, {1, 1}]}
+    end
+
+    test "imports another node's pattern with a UTF pattern verb" do
+      exported = build_exported("(*UTF)^.$", [:export])
+      re_pattern = :re.import(exported)
+
+      assert_re_pattern(re_pattern, 0, 0, 0)
+      assert :re.run("é", re_pattern, []) == {:match, [{0, 2}]}
+    end
+
+    test "raises ArgumentError on another node's pattern that doesn't compile" do
+      tampered_patterns = [
+        build_exported("(", [:export]),
+        build_exported("ab", [:bad]),
+        build_exported("ab", [:global]),
+        build_exported("ab", [:unicode, :never_utf]),
+        build_exported(~c"ab", [:export]),
+        build_exported("ab", :bad)
+      ]
+
+      for tampered <- tampered_patterns do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an exported regular expression"),
+                     fn -> :re.import(tampered) end
+      end
     end
 
     test "raises ArgumentError on non-tuple term" do
@@ -587,6 +697,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not a compiled regular expression"),
                    fn -> :re.inspect(:foo, :namelist) end
+    end
+
+    test "raises ArgumentError on exported pattern" do
+      {:ok, exported} = :re.compile("ab", [:export])
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a compiled regular expression"),
+                   fn -> :re.inspect(exported, :namelist) end
     end
 
     test "raises ArgumentError on unknown pattern reference" do
@@ -1485,6 +1603,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                      "neither an iodata term nor a compiled regular expression"
                    ),
                    fn -> :re.run("x", :foo, []) end
+    end
+
+    test "raises ArgumentError on exported pattern" do
+      {:ok, exported} = :re.compile("ab", [:export])
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     2,
+                     "neither an iodata term nor a compiled regular expression"
+                   ),
+                   fn -> :re.run("ab", exported, []) end
     end
 
     test "raises ArgumentError on non-binary bitstring pattern" do
