@@ -637,6 +637,8 @@ defmodule Hologram.Test.BytecodeRunner do
   `{127, 0, 0, 1}`: each 1-arity function with each of these terms and with terms that differ from
   them slightly, like a float in place of the integer or one element more.
   """
+  # One of the terms is an improper list on purpose.
+  @dialyzer {:no_improper_lists, exact_constant_calls: 1}
   @spec exact_constant_calls([atom]) :: [call]
   def exact_constant_calls(names) do
     second_elements = [
