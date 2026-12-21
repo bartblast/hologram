@@ -12134,6 +12134,7 @@ defmodule Hologram.CompilerTest do
 
       opts = [
         gate: %{
+          beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
         }
@@ -12266,6 +12267,7 @@ defmodule Hologram.CompilerTest do
     } do
       opts = [
         gate: %{
+          beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
         }
@@ -13081,6 +13083,7 @@ defmodule Hologram.CompilerTest do
       static_dir: static_dir
     } do
       gate = %{
+        beam_elixir_modules: MapSet.new(),
         ir_plt: PLT.start(),
         runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
       }

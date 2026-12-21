@@ -113,7 +113,12 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   defp remove_runtime_mfas(call_graph, ir_plt) do
     runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
     runtime_dynamic_calls = CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
-    gate = %{ir_plt: ir_plt, runtime: runtime_dynamic_calls}
+
+    gate = %{
+      beam_elixir_modules: call_graph.beam_elixir_modules,
+      ir_plt: ir_plt,
+      runtime: runtime_dynamic_calls
+    }
 
     {CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas), gate}
   end

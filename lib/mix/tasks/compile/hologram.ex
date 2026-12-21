@@ -779,7 +779,11 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # Which reflection functions each page can call (see Hologram.Compiler.DynamicCallGate): given
       # to every listing of pages, the kept pages' relisting included.
-      gate = %{ir_plt: ir_plt, runtime: runtime_dynamic_calls}
+      gate = %{
+        beam_elixir_modules: call_graph.beam_elixir_modules,
+        ir_plt: ir_plt,
+        runtime: runtime_dynamic_calls
+      }
 
       # Derived before the graph is split into runtime and page parts, so that the
       # applications reached from pages are named as well. Kept whenever the runtime's MFAs are:
