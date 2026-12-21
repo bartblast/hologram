@@ -229,7 +229,9 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
         source(:links_test_unlink_not_linked, "f/0, dead/0", """
         f() ->
           Pid = waiting(fun() -> ok end),
-          {unlink(Pid), unlink(closed_port()), unlink(remote_pid())}.
+          Result = {unlink(Pid), unlink(closed_port()), unlink(remote_pid())},
+          Pid ! go,
+          Result.
         dead() -> unlink(dead_pid()).
         """)
 
@@ -778,6 +780,7 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
           self() ! {z, Ref, 1, 2, 3},
           Result = demonitor(Ref, [flush, info]),
           Left = receive M -> M =:= {z, Ref, 1, 2, 3} after 0 -> none end,
+          Pid ! go,
           {Result, Left, messages()}.
         messages() ->
           receive M -> [element(1, M) | messages()] after 0 -> [] end.
