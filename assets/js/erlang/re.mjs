@@ -36,28 +36,7 @@ const Erlang_Re = {
         Type.tuple([Type.charlist(message), Type.integer(position)]),
       ]);
 
-    // Returns null when the options are not a proper list of valid
-    // compile options.
-    const parseOptions = () => {
-      if (!Type.isProperList(options)) return null;
-
-      const acc = {
-        anchored: false,
-        engineOpts: {},
-        firstline: false,
-        unicodeOption: false,
-      };
-
-      for (const option of Type.listItems(options)) {
-        if (ERTS.regex.parseCompileOption(option, acc) === "invalid") {
-          return null;
-        }
-      }
-
-      return acc;
-    };
-
-    const parsedOptions = parseOptions();
+    const parsedOptions = ERTS.regex.parseCompileOptions(options);
 
     if (parsedOptions === null) {
       Interpreter.raiseBifError(
@@ -108,9 +87,9 @@ const Erlang_Re = {
       }
 
       if (patternText === null) {
-        result = ERTS.regex.compileBinary(pattern, engineOpts);
+        result = ERTS.regexCompiler.compileBinary(pattern, engineOpts);
       } else {
-        result = ERTS.regex.compileText(patternText, engineOpts);
+        result = ERTS.regexCompiler.compileText(patternText, engineOpts);
       }
     } else {
       let binary;
@@ -130,35 +109,19 @@ const Erlang_Re = {
         throw error;
       }
 
-      result = ERTS.regex.compileBinary(binary, engineOpts);
+      result = ERTS.regexCompiler.compileBinary(binary, engineOpts);
     }
 
     if (result.error) {
       return buildErrorTuple(result.error.message, result.error.position);
     }
 
-    const captureCount = result.groupMap.count;
-    const useCrlf = ERTS.regex.usesCrlf(result.newlineType) ? 1 : 0;
+    const entry = ERTS.regex.buildEntry(parsedOptions, result);
     const ref = Erlang["make_ref/0"]();
 
-    ERTS.regexPatternRegistry.put(ref, {
-      anchored: parsedOptions.anchored,
-      captureCount: captureCount,
-      compiled: result,
-      firstline: parsedOptions.firstline,
-      unicode: result.opts.unicode === true,
-    });
+    ERTS.regexPatternRegistry.put(ref, entry);
 
-    return Type.tuple([
-      Type.atom("ok"),
-      Type.tuple([
-        Type.atom("re_pattern"),
-        Type.integer(captureCount),
-        Type.integer(parsedOptions.unicodeOption ? 1 : 0),
-        Type.integer(useCrlf),
-        ref,
-      ]),
-    ]);
+    return Type.tuple([Type.atom("ok"), ERTS.regex.patternTuple(entry, ref)]);
   },
   // End compile/2
   // Deps: [:erlang.iolist_to_binary/1, :erlang.make_ref/0]
@@ -225,10 +188,7 @@ const Erlang_Re = {
 
       ERTS.regexPatternRegistry.put(ref, imported.entry);
 
-      return Type.tuple([
-        ...Type.tupleToArray(imported.pattern).slice(0, 4),
-        ref,
-      ]);
+      return ERTS.regex.patternTuple(imported.entry, ref);
     }
 
     let result;
@@ -253,7 +213,6 @@ const Erlang_Re = {
     ERTS.regexPatternRegistry.putImport(key, {
       entry: ERTS.regexPatternRegistry.lookupByTerm(pattern),
       options: compileOptions,
-      pattern: pattern,
       source: source,
     });
 
@@ -344,13 +303,6 @@ const Erlang_Re = {
       notempty: "notempty",
       notempty_atstart: "notemptyAtStart",
     };
-
-    const buildPatternEntry = (compiled) => ({
-      anchored: acc.anchored,
-      compiled: compiled,
-      firstline: acc.firstline,
-      unicode: compiled.opts.unicode === true,
-    });
 
     const isBoundedInteger = (term) => {
       if (!Type.isInteger(term)) return false;
@@ -860,7 +812,10 @@ const Erlang_Re = {
       }
 
       if (patternBinary !== null) {
-        const result = ERTS.regex.compileBinary(patternBinary, acc.engineOpts);
+        const result = ERTS.regexCompiler.compileBinary(
+          patternBinary,
+          acc.engineOpts,
+        );
 
         if (result.error) {
           if (
@@ -871,7 +826,7 @@ const Erlang_Re = {
             patternInvalid = true;
           }
         } else {
-          entry = buildPatternEntry(result);
+          entry = ERTS.regex.buildEntry(acc, result);
         }
       }
     }
@@ -939,7 +894,10 @@ const Erlang_Re = {
       // The option clash raises instead of returning a compile error tuple
       if (acc.engineOpts.never_utf) raiseArgumentError();
 
-      const result = ERTS.regex.compileText(patternText, acc.engineOpts);
+      const result = ERTS.regexCompiler.compileText(
+        patternText,
+        acc.engineOpts,
+      );
 
       // The formatter recomputes the parse-error bullet by compiling the
       // pattern with default options, like the server's must_be_regexp
@@ -952,7 +910,7 @@ const Erlang_Re = {
         ]);
       }
 
-      entry = buildPatternEntry(result);
+      entry = ERTS.regex.buildEntry(acc, result);
     }
 
     // --- Capture spec (validation phase) ---

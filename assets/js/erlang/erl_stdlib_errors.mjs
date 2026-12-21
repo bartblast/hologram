@@ -1265,23 +1265,23 @@ const Erlang_Erl_Stdlib_Errors = {
   // must_be_regexp/1: compiles the pattern in default byte mode and returns
   // the empty fragment on success, the badRegexp composite on a parse
   // error, and the not_iodata tag when the pattern is not an iodata term.
-  // The non-raising engine compile is used instead of the raising port -
+  // The non-raising RegexCompiler is used instead of the raising port -
   // this runs inside message derivation, so a raise here would derive its
   // own message and recurse. For the same reason a pattern that can't be
-  // compiled because the regex engine isn't loaded gives no fragment.
+  // compiled because the regex compiler isn't loaded gives no fragment.
   // Start _re_compile_error/1
   "_re_compile_error/1": (pattern) => {
     if (!Erlang_Erl_Stdlib_Errors["_is_iodata/1"](pattern)) {
       return "not_iodata";
     }
 
-    if (!ERTS.isRegexEngineLoaded()) {
+    if (!ERTS.isRegexCompilerLoaded()) {
       return "";
     }
 
     const binary = Erlang["iolist_to_binary/1"](pattern);
 
-    const result = ERTS.regex.compileBinary(binary, {});
+    const result = ERTS.regexCompiler.compileBinary(binary, {});
 
     return result.error ? {badRegexp: result.error} : "";
   },

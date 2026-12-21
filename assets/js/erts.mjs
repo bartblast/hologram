@@ -91,6 +91,22 @@ export default class ERTS {
     $.#regex = engine;
   }
 
+  // The regex compiler, which compiles patterns given as source strings. Set by the same script as
+  // the engine.
+  static #regexCompiler = null;
+
+  static get regexCompiler() {
+    if ($.#regexCompiler === null) {
+      throw new HologramRuntimeError("The regex compiler is not loaded");
+    }
+
+    return $.#regexCompiler;
+  }
+
+  static set regexCompiler(compiler) {
+    $.#regexCompiler = compiler;
+  }
+
   static regexPatternRegistry = RegexPatternRegistry;
 
   // Sequence for anonymous function `uniq` field.
@@ -184,9 +200,9 @@ export default class ERTS {
     return result;
   }
 
-  // Whether regex can be read, for code that has an answer without the engine.
-  static isRegexEngineLoaded() {
-    return $.#regex !== null;
+  // Whether regexCompiler can be read, for code that has an answer without the compiler.
+  static isRegexCompilerLoaded() {
+    return $.#regexCompiler !== null;
   }
 
   // Takes in the modules of one bundle. Each bundle registers its own, so the

@@ -1231,6 +1231,68 @@ describe("Erlang_Re", () => {
     });
   });
 
+  describe("without the regex compiler loaded", () => {
+    let originalCompiler;
+
+    const assertMissingCompiler = (fun) =>
+      assert.throws(
+        fun,
+        HologramRuntimeError,
+        "The regex compiler is not loaded",
+      );
+
+    beforeEach(() => {
+      originalCompiler = ERTS.regexCompiler;
+    });
+
+    afterEach(() => {
+      ERTS.regexCompiler = originalCompiler;
+    });
+
+    it("compile/2 raises the missing compiler's error on a binary pattern", () => {
+      ERTS.regexCompiler = null;
+
+      assertMissingCompiler(() =>
+        Erlang_Re["compile/2"](Type.bitstring("a"), Type.list()),
+      );
+    });
+
+    it("compile/2 raises the missing compiler's error on a char data pattern", () => {
+      ERTS.regexCompiler = null;
+
+      assertMissingCompiler(() =>
+        Erlang_Re["compile/2"](
+          Type.charlist("a"),
+          Type.list([Type.atom("unicode")]),
+        ),
+      );
+    });
+
+    it("run/3 raises the missing compiler's error on a pattern given as text", () => {
+      ERTS.regexCompiler = null;
+
+      for (const options of [Type.list(), Type.list([Type.atom("unicode")])]) {
+        assertMissingCompiler(() =>
+          Erlang_Re["run/3"](Type.bitstring("a"), Type.bitstring("a"), options),
+        );
+      }
+    });
+
+    it("run/3 matches a compiled pattern", () => {
+      const compiled = Erlang_Re["compile/2"](Type.bitstring("a"), Type.list());
+      ERTS.regexCompiler = null;
+
+      assertMatchResult(
+        Erlang_Re["run/3"](
+          Type.bitstring("a"),
+          Type.tupleGet(compiled, 1),
+          Type.list(),
+        ),
+        [[0, 1]],
+      );
+    });
+  });
+
   describe("inspect/2", () => {
     const inspect = Erlang_Re["inspect/2"];
 

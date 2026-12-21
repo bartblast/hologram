@@ -6809,11 +6809,16 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_regex_engine_js/1" do
-    test "hands the engine the runtime's classes and the runtime the engine" do
+    test "hands the engine and the compiler the runtime's classes, and the runtime both of them" do
       result =
         @js_dir
         |> build_regex_engine_js()
         |> normalize_newlines()
+
+      assert String.contains?(
+               result,
+               ~s'import RegexCompiler from "#{@js_dir}/erts/regex/regex_compiler.mjs";'
+             )
 
       assert String.contains?(
                result,
@@ -6823,6 +6828,11 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(
                result,
                "RegexEngine.provideDeps({Bitstring, ERTS, Type});\nERTS.regex = RegexEngine;"
+             )
+
+      assert String.contains?(
+               result,
+               "RegexCompiler.provideDeps({Bitstring, ERTS, Type});\nERTS.regexCompiler = RegexCompiler;"
              )
     end
 

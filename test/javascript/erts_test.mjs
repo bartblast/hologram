@@ -98,27 +98,27 @@ describe("ERTS", () => {
     });
   });
 
-  describe("isRegexEngineLoaded()", () => {
-    let originalEngine;
+  describe("isRegexCompilerLoaded()", () => {
+    let originalCompiler;
 
     beforeEach(() => {
-      originalEngine = ERTS.regex;
+      originalCompiler = ERTS.regexCompiler;
     });
 
     afterEach(() => {
-      ERTS.regex = originalEngine;
+      ERTS.regexCompiler = originalCompiler;
     });
 
-    it("is true when an engine was set", () => {
-      ERTS.regex = {};
+    it("is true when a compiler was set", () => {
+      ERTS.regexCompiler = {};
 
-      assert.isTrue(ERTS.isRegexEngineLoaded());
+      assert.isTrue(ERTS.isRegexCompilerLoaded());
     });
 
-    it("is false when no engine was set", () => {
-      ERTS.regex = null;
+    it("is false when no compiler was set", () => {
+      ERTS.regexCompiler = null;
 
-      assert.isFalse(ERTS.isRegexEngineLoaded());
+      assert.isFalse(ERTS.isRegexCompilerLoaded());
     });
   });
 
@@ -147,6 +147,35 @@ describe("ERTS", () => {
         () => ERTS.regex,
         HologramRuntimeError,
         "The regex engine is not loaded",
+      );
+    });
+  });
+
+  describe("regexCompiler", () => {
+    let originalCompiler;
+
+    beforeEach(() => {
+      originalCompiler = ERTS.regexCompiler;
+    });
+
+    afterEach(() => {
+      ERTS.regexCompiler = originalCompiler;
+    });
+
+    it("gives the compiler that was set", () => {
+      const compiler = {};
+      ERTS.regexCompiler = compiler;
+
+      assert.strictEqual(ERTS.regexCompiler, compiler);
+    });
+
+    it("raises when no compiler was set", () => {
+      ERTS.regexCompiler = null;
+
+      assert.throws(
+        () => ERTS.regexCompiler,
+        HologramRuntimeError,
+        "The regex compiler is not loaded",
       );
     });
   });

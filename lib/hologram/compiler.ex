@@ -1356,8 +1356,9 @@ defmodule Hologram.Compiler do
   @doc """
   Builds the JavaScript source of the regex engine's script, a chunk of its own (see
   `put_regex_engine_chunk/1`). Like `build_chunk_js/5`, it leaves its code for the runtime to
-  define. The engine gets the runtime's classes then, since a script that imported them would carry
-  a second copy of the runtime's state.
+  define. The script also holds the regex compiler, which compiles patterns given as strings. Both get
+  the runtime's classes then, since a script that imported them would carry a second copy of the
+  runtime's state.
   """
   @spec build_regex_engine_js(T.file_path()) :: String.t()
   def build_regex_engine_js(js_dir) do
@@ -1365,11 +1366,14 @@ defmodule Hologram.Compiler do
       render_block("""
       RegexEngine.provideDeps({Bitstring, ERTS, Type});
       ERTS.regex = RegexEngine;
+      RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+      ERTS.regexCompiler = RegexCompiler;
       """)
 
     """
     "use strict";
 
+    import RegexCompiler from "#{js_dir}/erts/regex/regex_compiler.mjs";
     import RegexEngine from "#{js_dir}/erts/regex/regex_engine.mjs";
 
     #{render_script_announcement(defs)}\

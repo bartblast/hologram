@@ -3319,9 +3319,9 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     // Raising here would hide the error the message is for.
-    it("re compile/2: says nothing of the pattern with no regex engine loaded", () => {
-      const originalEngine = ERTS.regex;
-      ERTS.regex = null;
+    it("re compile/2: says nothing of the pattern with no regex compiler loaded", () => {
+      const originalCompiler = ERTS.regexCompiler;
+      ERTS.regexCompiler = null;
 
       try {
         const stacktrace = reStacktrace(
@@ -3335,7 +3335,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           Type.map([[Type.integer(2), Type.bitstring("invalid options")]]),
         );
       } finally {
-        ERTS.regex = originalEngine;
+        ERTS.regexCompiler = originalCompiler;
       }
     });
 

@@ -1,5 +1,3 @@
-/* eslint-disable hologram/no-term-field-access -- regex AST nodes, not terms */
-
 "use strict";
 
 // Field kinds: a node or null, a list of nodes, a boolean written 0 or 1,
@@ -207,21 +205,17 @@ const NODE_SPECS = [
   ],
 ];
 
-const TAGS = {type: {}, kind: {}};
-
-NODE_SPECS.forEach(([key, name], tag) => (TAGS[key][name] = tag));
-
-// Writes parsed regexes (RegexParser's AST) as compact JSON text and reads
-// them back. A node is [tag, ...fields] with trailing nulls dropped, and
-// literals are strings that merge with their neighbours. Hologram.Regex.AstFormat
-// writes the same text from the Elixir parser's AST, byte for byte.
+// Reads parsed regexes (RegexParser's AST) from the compact JSON text that
+// RegexAstEncoder writes. A node is [tag, ...fields] with trailing nulls
+// dropped, and literals are strings that merge with their neighbours.
+// Hologram.Regex.AstFormat writes the same text from the Elixir parser's AST,
+// byte for byte.
 export default class RegexAstFormat {
+  static FIELD_KINDS = {BOOL, LIST, NODE, VALUE};
+  static NODE_SPECS = NODE_SPECS;
+
   static decode(text) {
     return RegexAstFormat.#decodeNode(JSON.parse(text));
-  }
-
-  static encode(ast) {
-    return JSON.stringify(RegexAstFormat.#encodeNode(ast));
   }
 
   static #decodeFields(encoded) {
@@ -278,94 +272,6 @@ export default class RegexAstFormat {
 
       default:
         return fieldKind[value];
-    }
-  }
-
-  static #encodeFields(node) {
-    const tag =
-      node.type !== undefined ? TAGS.type[node.type] : TAGS.kind[node.kind];
-
-    const encoded = [tag];
-
-    for (const [fieldName, fieldKind] of NODE_SPECS[tag][2]) {
-      encoded.push(RegexAstFormat.#encodeValue(node[fieldName], fieldKind));
-    }
-
-    while (encoded.length > 1 && encoded[encoded.length - 1] === null) {
-      encoded.pop();
-    }
-
-    return encoded;
-  }
-
-  // Encodes a list, merging neighbouring literals into one string.
-  static #encodeList(nodes) {
-    const encoded = [];
-
-    for (const node of nodes) {
-      if (node.type === "literal") {
-        const char = String.fromCodePoint(node.codePoint);
-        const last = encoded.length - 1;
-
-        if (typeof encoded[last] === "string") {
-          encoded[last] += char;
-        } else {
-          encoded.push(char);
-        }
-      } else {
-        encoded.push(RegexAstFormat.#encodeFields(node));
-      }
-    }
-
-    return encoded;
-  }
-
-  // Encodes a + place: a literal as its one-code-point string, and a
-  // concatenation of only literals, other than one of exactly one literal,
-  // as their string.
-  static #encodeNode(node) {
-    if (node === null) return null;
-
-    if (node.type === "literal") return String.fromCodePoint(node.codePoint);
-
-    if (
-      node.type === "concatenation" &&
-      node.items.length !== 1 &&
-      node.items.every((item) => item.type === "literal")
-    ) {
-      return node.items
-        .map((item) => String.fromCodePoint(item.codePoint))
-        .join("");
-    }
-
-    return RegexAstFormat.#encodeFields(node);
-  }
-
-  static #encodeValue(value, fieldKind) {
-    if (value === null) return null;
-
-    switch (fieldKind) {
-      case NODE:
-        return RegexAstFormat.#encodeNode(value);
-
-      case LIST:
-        return RegexAstFormat.#encodeList(value);
-
-      case BOOL:
-        return value ? 1 : 0;
-
-      case VALUE:
-        return value;
-
-      default: {
-        const index = fieldKind.indexOf(value);
-
-        if (index === -1) {
-          throw new Error(`unknown regex AST value: ${value}`);
-        }
-
-        return index;
-      }
     }
   }
 
