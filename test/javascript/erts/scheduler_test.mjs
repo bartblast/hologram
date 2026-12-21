@@ -544,6 +544,174 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("registered names", () => {
+    const message = Type.atom("my_message");
+    const name = Type.atom("my_name");
+    const otherName = Type.atom("other_name");
+
+    // A block that throws a JS error.
+    const thrower = buildThrower(new Error("my error"));
+
+    it("registers a spawned process", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.register(name, process);
+
+      assert.strictEqual(process.registeredName, name);
+      assert.strictEqual(Scheduler.lookupName(name), process);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [name]);
+    });
+
+    it("registers the root process", () => {
+      const root = Scheduler.current();
+
+      Scheduler.register(name, root);
+
+      assert.strictEqual(root.registeredName, name);
+      assert.strictEqual(Scheduler.lookupName(name), root);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [name]);
+    });
+
+    it("keeps several names at once", () => {
+      const process = Scheduler.spawn(pauser, []);
+      const otherProcess = Scheduler.spawn(pauser, []);
+
+      Scheduler.register(name, process);
+      Scheduler.register(otherName, otherProcess);
+
+      assert.strictEqual(Scheduler.lookupName(name), process);
+      assert.strictEqual(Scheduler.lookupName(otherName), otherProcess);
+      assert.sameMembers(Scheduler.registeredNames(), [name, otherName]);
+    });
+
+    it("lookupName() gives null and registeredNames() an empty array when nobody has a name", () => {
+      assert.isNull(Scheduler.lookupName(name));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+    });
+
+    it("unregister() frees the name", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+
+      assert.isTrue(Scheduler.unregister(name));
+
+      assert.isNull(process.registeredName);
+      assert.isNull(Scheduler.lookupName(name));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+    });
+
+    it("unregister() gives false for a name nobody has", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+
+      assert.isFalse(Scheduler.unregister(otherName));
+      assert.strictEqual(Scheduler.lookupName(name), process);
+
+      Scheduler.unregister(name);
+
+      assert.isFalse(Scheduler.unregister(name));
+    });
+
+    it("registers a process under a new name after unregister()", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      Scheduler.register(name, process);
+      Scheduler.unregister(name);
+      Scheduler.register(otherName, process);
+
+      assert.strictEqual(process.registeredName, otherName);
+      assert.isNull(Scheduler.lookupName(name));
+      assert.strictEqual(Scheduler.lookupName(otherName), process);
+    });
+
+    it("sendToName() sends the message to the process with the name", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+
+      assert.isTrue(Scheduler.sendToName(name, message));
+
+      assert.deepStrictEqual(liveMessages(process), [message]);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    it("sendToName() wakes a process that waits for a message", () => {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+
+      Scheduler.register(name, process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      assert.isTrue(Scheduler.sendToName(name, message));
+      assert.strictEqual(process.status, "runnable");
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, message);
+    });
+
+    it("sendToName() gives false for a name nobody has", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+
+      assert.isFalse(Scheduler.sendToName(otherName, message));
+
+      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    for (const [status, entry] of [
+      ["done", identity],
+      ["failed", thrower],
+    ]) {
+      it(`frees the name of a process that is ${status}`, () => {
+        const process = Scheduler.spawn(entry, []);
+        Scheduler.register(name, process);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, status);
+        assert.isNull(process.registeredName);
+        assert.isNull(Scheduler.lookupName(name));
+        assert.deepStrictEqual(Scheduler.registeredNames(), []);
+
+        const nextProcess = Scheduler.spawn(pauser, []);
+        Scheduler.register(name, nextProcess);
+
+        assert.strictEqual(Scheduler.lookupName(name), nextProcess);
+      });
+    }
+
+    it("keeps the names of the others when a process without a name ends", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.register(name, process);
+      const unnamedProcess = Scheduler.spawn(identity, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(unnamedProcess.status, "done");
+      assert.strictEqual(Scheduler.lookupName(name), process);
+      assert.strictEqual(process.registeredName, name);
+    });
+
+    it("keeps a name another process took over when its earlier owner ends", () => {
+      const process = Scheduler.spawn(identity, []);
+      const nextProcess = Scheduler.spawn(pauser, []);
+
+      Scheduler.register(name, process);
+      Scheduler.unregister(name);
+      Scheduler.register(name, nextProcess);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(Scheduler.lookupName(name), nextProcess);
+    });
+  });
+
   describe("labels", () => {
     it("runs the function on top of the stack with the stack and the returned label", () => {
       const fun = sinon.spy(identity);
@@ -1797,14 +1965,74 @@ describe("Scheduler", () => {
       assert.strictEqual(clock.countTimers(), 0);
     });
 
-    it("sends nothing when a timer for a name expires", () => {
-      const sendSpy = sinon.spy(Scheduler, "send");
-      Scheduler.startTimer(ref, name, a, 100);
+    it("sends nothing when a timer for a name nobody has expires", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+      Scheduler.register(Type.atom("other_name"), process);
 
+      Scheduler.startTimer(ref, name, a, 100);
       clock.tick(101);
 
-      sinon.assert.notCalled(sendSpy);
+      assert.deepStrictEqual(liveMessages(process), []);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
       assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("sends the message to a name registered before the timer is set", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+      Scheduler.register(name, process);
+
+      Scheduler.startTimer(ref, name, a, 100);
+
+      clock.tick(99);
+      assert.deepStrictEqual(liveMessages(process), []);
+
+      clock.tick(2);
+      assert.deepStrictEqual(liveMessages(process), [a]);
+      assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("sends the message to a name registered after the timer is set", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      Scheduler.startTimer(ref, name, a, 100);
+      clock.tick(50);
+      Scheduler.register(name, process);
+
+      clock.tick(51);
+      assert.deepStrictEqual(liveMessages(process), [a]);
+    });
+
+    it("sends nothing to a name unregistered before the timer expires", () => {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+      Scheduler.register(name, process);
+
+      Scheduler.startTimer(ref, name, a, 100);
+      Scheduler.unregister(name);
+
+      clock.tick(101);
+      assert.deepStrictEqual(liveMessages(process), []);
+      assert.isNull(Scheduler.readTimer(ref));
+    });
+
+    it("sends the message to the process that took over the name of one that ended", () => {
+      const process = spawnReceiver();
+      Scheduler.register(name, process);
+      Scheduler.startTimer(ref, name, a, 100);
+
+      Scheduler.send(process.pid, b);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      const nextProcess = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+      Scheduler.register(name, nextProcess);
+
+      clock.tick(101);
+      assert.deepStrictEqual(liveMessages(nextProcess), [a]);
     });
 
     it("readTimer() gives the milliseconds left and keeps the timer running", () => {
@@ -4460,6 +4688,21 @@ describe("Scheduler", () => {
       Scheduler.reset();
 
       assert.isNull(Scheduler.lookup(process.pid));
+    });
+
+    it("frees the registered names", () => {
+      const name = Type.atom("my_name");
+      const rootName = Type.atom("my_root_name");
+
+      Scheduler.register(name, Scheduler.spawn(pauser, []));
+      Scheduler.register(rootName, Scheduler.current());
+
+      Scheduler.reset();
+
+      assert.isNull(Scheduler.lookupName(name));
+      assert.isNull(Scheduler.lookupName(rootName));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.isNull(Scheduler.current().registeredName);
     });
 
     it("makes a new root process", () => {
