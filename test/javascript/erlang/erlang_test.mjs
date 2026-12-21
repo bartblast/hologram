@@ -22393,27 +22393,154 @@ describe("Erlang", () => {
         }
       });
 
-      // The server refuses bodies this deep, so these can't be mirrored by the consistency tests.
-      it("builds terms of any depth without overflowing the stack", () => {
-        const wrapTuple = (nested) => Type.tuple([nested]);
+      describe("excessive nesting", () => {
         const depth = 100_000;
+        const wrapList = (nested) => Type.list([nested]);
+        const wrapMap = (nested) => Type.map([[Type.atom("k"), nested]]);
+        const wrapTuple = (nested) => Type.tuple([nested]);
 
-        const rows = [
-          [
-            nestTerm(var1, tupleExpr, depth),
-            nestTerm(integer1, wrapTuple, depth),
-          ],
-          [
-            Type.list(new Array(depth).fill(var1)),
-            Type.list(new Array(depth).fill(integer1)),
-          ],
-        ];
+        const deepMap = nestTerm(var1, wrapMap, depth);
+        const deepTuple = nestTerm(var1, tupleExpr, depth);
 
-        for (const [body, expected] of rows) {
-          assert.isTrue(
-            Interpreter.isStrictlyEqual(run([], [body]), okResult(expected)),
+        const flatList = (item, count) =>
+          Type.list(new Array(count).fill(item));
+
+        const nestingError = (printedTerm) =>
+          `Excessive nesting; system limit reached near: ${printedTerm}`;
+
+        const listError = nestingError("[".repeat(99));
+        const mapError = nestingError("#{k=>".repeat(99));
+        const tupleError = nestingError("{".repeat(99));
+
+        // Chai's deep equality recurses, so it can't compare deep terms.
+        const assertDeepEqual = (result, expected) =>
+          assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+
+        it("returns the errors for a guard or a body nested too deep, and for what follows it", () => {
+          const flatError = nestingError("[" + "a,".repeat(99));
+
+          const rows = [
+            [deepTuple, [tupleError]],
+            [nestTerm(var1, wrapList, depth), [listError, nestingError("[]")]],
+            [deepMap, [mapError, nestingError("k")]],
+            [flatList(atomA, depth), [nestingError("a"), flatError]],
+            [
+              Type.improperList([...new Array(depth).fill(atomA), atomB]),
+              [nestingError("a"), flatError],
+            ],
+          ];
+
+          for (const [expression, errors] of rows) {
+            const expected = termErrorResult(...errors, neitherError("{1}"));
+            const expressions = [expression, malformed(1)];
+
+            assertBoxedStrictEqual(run(expressions, [atomOk]), expected);
+            assertBoxedStrictEqual(run([], expressions), expected);
+          }
+        });
+
+        it("returns the errors for the other parts of an expression nested too deep", () => {
+          assertBoxedStrictEqual(
+            run([], [tupleExpr(deepMap, malformed(2), deepTuple)]),
+            termErrorResult(
+              tupleError,
+              neitherError("{2}"),
+              mapError,
+              nestingError("k"),
+            ),
           );
-        }
+        });
+
+        it("returns the error for a body nested too deep in an improper list of expressions", () => {
+          const body = Type.improperList([deepTuple, deepTuple]);
+          const spec = Type.list([clause(head, Type.list(), body)]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(term, spec, atomTable),
+            termErrorResult(
+              tupleError,
+              "Match expression is not a proper list.",
+            ),
+          );
+        });
+
+        it("renumbers the variables in the error for excessive nesting when a head has $25", () => {
+          const var25 = Type.atom("$25");
+
+          const spec = Type.list([
+            clause(
+              Type.tuple([var25]),
+              Type.list(),
+              Type.list([flatList(var25, depth)]),
+            ),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, spec, atomTable),
+            termErrorResult(
+              nestingError("'$0'"),
+              nestingError("[" + "'$0',".repeat(99)),
+            ),
+          );
+        });
+
+        it("doesn't compile a function call nested too deep", () => {
+          const call = Type.tuple([Type.atom("+"), var1, integer1]);
+
+          assertBoxedStrictEqual(
+            run([], [nestTerm(call, tupleExpr, depth)]),
+            termErrorResult(tupleError),
+          );
+        });
+
+        it("doesn't limit how deep a constant is", () => {
+          for (const wrap of [wrapTuple, wrapList]) {
+            const constant = nestTerm(var1, wrap, depth);
+
+            assertDeepEqual(run([], [constExpr(constant)]), okResult(constant));
+          }
+        });
+
+        // The limit is the client's own, since the server's depends on its C stack, so these can't be
+        // mirrored by the consistency tests.
+        it("builds terms up to 4,000 levels deep", () => {
+          const maxDepth = 4000;
+
+          const rows = [
+            [
+              nestTerm(var1, tupleExpr, maxDepth),
+              nestTerm(integer1, wrapTuple, maxDepth),
+            ],
+            [
+              nestTerm(var1, wrapMap, maxDepth),
+              nestTerm(integer1, wrapMap, maxDepth),
+            ],
+            [flatList(var1, maxDepth), flatList(integer1, maxDepth)],
+          ];
+
+          for (const [body, expected] of rows) {
+            assertDeepEqual(run([], [body]), okResult(expected));
+          }
+        });
+
+        // The limit is the client's own here too.
+        it("returns an error for a term 4,001 levels deep", () => {
+          const tooDeep = 4001;
+
+          const rows = [
+            [nestTerm(var1, tupleExpr, tooDeep), ["'$1'"]],
+            [nestTerm(var1, wrapMap, tooDeep), ["'$1'", "k"]],
+            // The tail of the last cell is one level deeper than the cell.
+            [flatList(var1, tooDeep), ["'$1'", "[]"]],
+          ];
+
+          for (const [body, printedTerms] of rows) {
+            assertBoxedStrictEqual(
+              run([], [body]),
+              termErrorResult(...printedTerms.map(nestingError)),
+            );
+          }
+        });
       });
     });
 

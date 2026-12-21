@@ -94,6 +94,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     "#{printed_term} is neither a function call, nor a tuple (tuples are written {{ ... }})."
   end
 
+  # The error of a match spec for a term nested too deep, with the term as the BEAM prints it.
+  defp nesting_error(printed_term) do
+    "Excessive nesting; system limit reached near: #{printed_term}"
+  end
+
   # An external PID, in the external term format: there is no other way to make one without a second
   # node.
   defp remote_pid(node \\ :my_node@my_host, creation \\ 1) do
@@ -11927,6 +11932,83 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         spec = [{{:"$1", :"$2"}, [], [body]}]
 
         assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "returns the errors for a guard or a body nested too deep, and for what follows it" do
+      flat_error = nesting_error("[" <> String.duplicate("a,", 99))
+      list_error = nesting_error(String.duplicate("[", 99))
+      map_error = nesting_error(String.duplicate("\#{k=>", 99))
+      tuple_error = nesting_error(String.duplicate("{", 99))
+
+      flat_list = List.duplicate(:a, 100_000)
+
+      rows = [
+        {nest_deeply(:"$1", &{{&1}}, 100_000), [tuple_error]},
+        {nest_deeply(:"$1", &[&1], 100_000), [list_error, nesting_error("[]")]},
+        {nest_deeply(:"$1", &%{k: &1}, 100_000), [map_error, nesting_error("k")]},
+        {flat_list, [nesting_error("a"), flat_error]},
+        {flat_list ++ :b, [nesting_error("a"), flat_error]}
+      ]
+
+      for {expression, errors} <- rows do
+        expected = term_error_result(Enum.concat(errors, [neither_error("{1}")]))
+        expressions = [expression, {1}]
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, expressions, [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], expressions}], :table) == expected
+      end
+    end
+
+    test "returns the errors for the other parts of an expression nested too deep" do
+      deep_map = nest_deeply(:"$1", &%{k: &1}, 100_000)
+      deep_tuple = nest_deeply(:"$1", &{{&1}}, 100_000)
+      spec = [{{:"$1", :"$2"}, [], [{{deep_map, {2}, deep_tuple}}]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+               term_error_result([
+                 nesting_error(String.duplicate("{", 99)),
+                 neither_error("{2}"),
+                 nesting_error(String.duplicate("\#{k=>", 99)),
+                 nesting_error("k")
+               ])
+    end
+
+    test "returns the error for a body nested too deep in an improper list of expressions" do
+      deep_tuple = nest_deeply(:"$1", &{{&1}}, 100_000)
+      spec = [{{:"$1", :"$2"}, [], [deep_tuple | deep_tuple]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+               term_error_result([
+                 nesting_error(String.duplicate("{", 99)),
+                 "Match expression is not a proper list."
+               ])
+    end
+
+    test "renumbers the variables in the error for excessive nesting when a head has $25" do
+      spec = [{{:"$25"}, [], [List.duplicate(:"$25", 100_000)]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               term_error_result([
+                 nesting_error("'$0'"),
+                 nesting_error("[" <> String.duplicate("'$0',", 99))
+               ])
+    end
+
+    test "doesn't compile a function call nested too deep" do
+      body = nest_deeply({:+, :"$1", 1}, &{{&1}}, 100_000)
+
+      assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [body]}], :table) ==
+               term_error_result([nesting_error(String.duplicate("{", 99))])
+    end
+
+    test "doesn't limit how deep a constant is" do
+      for wrapper <- [&{&1}, &[&1]] do
+        constant = nest_deeply(:"$1", wrapper, 100_000)
+        spec = [{{:"$1", :"$2"}, [], [{:const, constant}]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, constant, [], []}
       end
     end
 

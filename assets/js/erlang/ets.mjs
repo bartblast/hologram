@@ -24,10 +24,22 @@ const Erlang_Ets = {
     // both run in a loop, so neither compiling nor running recurses. Throws
     // HologramInterpreterError for a clause with a function call in its guards or body, which
     // Hologram can't compile yet.
+    // On the BEAM, ets:select/2 and the other functions that compile a spec raise by its first error:
+    // system_limit when it's the one for excessive nesting, badarg when it's any other. The errors
+    // given here don't tell the two apart yet.
 
     // The BEAM formats an error with a term in it into a buffer of 100 bytes (DMC_ERR_STR_LEN), the
     // last one a NUL, and cuts what doesn't fit, even in the middle of a UTF-8 sequence.
     const MAX_ERROR_BYTE_COUNT = 99;
+
+    // How deep a part of a guard or body expression can be. The BEAM's limit is in bytes of the C
+    // stack, so it depends on the platform, the OTP version, the shape of the term and the +sss flag.
+    // By default, the deepest that pass on macOS are 1,297 {{}} tuples, 1,869 list cells and 1,513
+    // maps on OTP 29, and 1,324, 1,869 and 1,513 on OTP 27. The limit here is about twice the
+    // highest, since refusing a spec that works on the BEAM is worse than building one the BEAM
+    // refuses, which is what happens between the two limits. A long flat list gives an error on both,
+    // but the text can name another element.
+    const MAX_NESTING_DEPTH = 4000;
 
     const errors = [];
 
@@ -585,9 +597,10 @@ const Erlang_Ets = {
         const compileExpression = (root) => {
           const instructions = [];
 
-          // What's left to do, the next one last: an expression to visit, or the instruction that
-          // builds a container once its parts are visited.
-          const pending = [{expression: root}];
+          // What's left to do, the next one last: an expression to visit, with its depth, or the
+          // instruction that builds a container once its parts are visited. A part is one level
+          // deeper than its container, and so is a list's tail, as in dmc_expr().
+          const pending = [{expression: root, depth: 0}];
 
           // The placeholder stands for a part that can't be compiled, so a container still finds one
           // instruction for it, and isn't a constant, so the container isn't built from it. It never
@@ -595,10 +608,19 @@ const Erlang_Ets = {
           const addPlaceholder = () => instructions.push({op: "placeholder"});
 
           while (pending.length > 0) {
-            const {expression, instruction} = pending.pop();
+            const {expression, depth, instruction} = pending.pop();
+            const partDepth = depth + 1;
 
             if (instruction !== undefined) {
               addBuildInstruction(instructions, instruction);
+            } else if (depth > MAX_NESTING_DEPTH) {
+              addTermError(
+                "Excessive nesting; system limit reached near: ",
+                expression,
+                "",
+              );
+
+              addPlaceholder();
             } else if (Type.isTuple(expression)) {
               const first =
                 Type.tupleSize(expression) > 0
@@ -611,7 +633,7 @@ const Erlang_Ets = {
                 });
 
                 for (const element of Type.tupleToArray(first)) {
-                  pending.push({expression: element});
+                  pending.push({expression: element, depth: partDepth});
                 }
               } else if (
                 first !== null &&
@@ -660,17 +682,20 @@ const Erlang_Ets = {
                 pending.push({instruction: {op: "bigMap", partCount}});
 
                 for (const [key, value] of entries.reverse()) {
-                  pending.push({expression: value}, {expression: key});
+                  pending.push(
+                    {expression: value, depth: partDepth},
+                    {expression: key, depth: partDepth},
+                  );
                 }
               } else {
                 pending.push({instruction: {op: "map", partCount}});
 
                 for (const [key] of entries) {
-                  pending.push({expression: key});
+                  pending.push({expression: key, depth: partDepth});
                 }
 
                 for (const [, value] of entries) {
-                  pending.push({expression: value});
+                  pending.push({expression: value, depth: partDepth});
                 }
               }
             } else if (
@@ -679,8 +704,8 @@ const Erlang_Ets = {
             ) {
               pending.push(
                 {instruction: {op: "cons", partCount: 2}},
-                {expression: Type.listTail(expression)},
-                {expression: Type.listHead(expression)},
+                {expression: Type.listTail(expression), depth: partDepth},
+                {expression: Type.listHead(expression), depth: partDepth},
               );
             } else {
               instructions.push(compileLeaf(expression));
