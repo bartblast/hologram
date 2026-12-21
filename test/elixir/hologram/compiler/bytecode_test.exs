@@ -849,6 +849,41 @@ defmodule Hologram.Compiler.BytecodeTest do
                ~r/const f0g = function p\(S, label\) {\nlet x0 = X\[0\], x1 = X\[1\], x2 = X\[2\], y0, y1, y2, y3;\n/
     end
 
+    test "makes a non-tail call between the functions a jump and each return go on in place" do
+      js =
+        compile_groups("""
+        -module(group_test).
+        -export([a/1, b/2]).
+        a([]) -> done;
+        a([H | T]) -> [H | b(T, H)].
+        b([], H) -> H;
+        b(T, _H) -> a(T).
+        """)
+
+      assert function_names(js) == ["f0g", "f0", "f1"]
+      assert [_match, entry] = Regex.run(~r/"b", 2, \(S\) => f0g\(S, (\d+)\)/, js)
+
+      assert js =~
+               ~r/^S\.push\(y0, p, (\d+)\); {label = #{entry}; continue body;}\ncase \1:\ny0 = S\.pop\(\);$/m
+
+      # b/2 makes no non-tail call, but a/1 can be its caller. No return is a plain one.
+      in_place =
+        "{ const l = S.pop(); if (S[S.length - 1] === p) { S.pop(); label = l; continue body; } " <>
+          "X[0] = x0; return l; }"
+
+      assert length(String.split(js, in_place)) - 1 == 3
+      refute js =~ "return S.pop();"
+      refute js =~ ".entry"
+    end
+
+    test "keeps the plain return with only tail calls between the functions" do
+      js = compile_groups(@source)
+
+      assert function_names(js) == ["f0g", "f0", "f2", "f1"]
+      assert js =~ "return S.pop();"
+      refute js =~ "=== p"
+    end
+
     test "leaves them apart with client stacktraces on" do
       js = compile_groups(@source, stacktraces?: true)
 

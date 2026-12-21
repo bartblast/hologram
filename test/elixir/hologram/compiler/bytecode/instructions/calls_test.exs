@@ -1912,6 +1912,94 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       )
     end
 
+    test "mutual body recursion 100,000 deep", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_deep).
+      -export([a/1]).
+      a(0) -> [];
+      a(N) -> [N | b(N - 1)].
+      b(0) -> [];
+      b(N) -> [N * 2 | a(N - 1)].
+      """
+
+      binary = compile_erlang(source)
+      assert_grouped(binary, ["a/1", "b/1"])
+      calls = [{:a, [100_000]}, {:a, [99_999]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: false) ==
+               run_beam(binary, calls)
+    end
+
+    test "functions reached both by a jump and through the loop return to the right caller", %{
+      tmp_dir: tmp_dir
+    } do
+      source = """
+      -module(calls_test_group_both_ways).
+      -export([start/2, outside/3]).
+      start(N, F) -> {outside(N, F, first), a(N, F), F(N, F, last), N}.
+      outside(N, F, X) -> {out, X, a(N, F), b(N, F), X}.
+      a(0, _F) -> [];
+      a(N, F) when N rem 3 =:= 0 -> X = F(N - 1, F, N), [N, X | b(N - 1, F)];
+      a(N, F) -> [N | b(N - 1, F)].
+      b(0, _F) -> {};
+      b(N, F) -> X = a(N - 1, F), {b, N, X, a(N - 1, F)}.
+      """
+
+      # The fun comes in as an arg of an exported function, so erlc can't make its call a local one.
+      # It keeps outside/3 out of the group, as a call of a fun is no edge.
+      binary = compile_erlang(source)
+      assert_keys(binary, [:call_fun])
+      assert_grouped(binary, ["a/2", "b/2"])
+      outside = Function.capture(:calls_test_group_both_ways, :outside, 3)
+
+      assert_runs_like_beam(source, [{:start, [7, outside]}], tmp_dir, stacktraces?: false)
+    end
+
+    test "errors under functions that call each other", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_errors).
+      -export([twice/2]).
+      twice(N, X) -> {through(N, X), through(N, ok), N}.
+      through(N, X) -> try a(N, X) catch error:Reason -> {caught, Reason, N} end.
+      a(0, X) -> check(X);
+      a(N, X) -> [N | b(N - 1, X)].
+      b(0, X) -> check(X);
+      b(N, X) -> {N, a(N - 1, X)}.
+      check(ok) -> [];
+      check(X) -> error(X).
+      """
+
+      assert_grouped(compile_erlang(source), ["a/2", "b/2"])
+      calls = [{:twice, [0, :bad]}, {:twice, [5, :bad]}, {:twice, [6, :bad]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces?: false)
+    end
+
+    test "a function that waits deep in mutual body recursion goes on", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_deep_wait).
+      -export([message/1, timeout/1]).
+      message(N) ->
+          Parent = self(),
+          spawn(fun() -> Parent ! {go, N} end),
+          a(N, message).
+      timeout(N) -> a(N, timeout).
+      a(0, Kind) -> wait(Kind);
+      a(N, Kind) -> [N | b(N - 1, Kind)].
+      b(0, Kind) -> wait(Kind);
+      b(N, Kind) -> {N, a(N - 1, Kind)}.
+      wait(message) -> receive {go, N} -> [N] end;
+      wait(timeout) -> receive never -> a(1, message) after 5 -> done end.
+      """
+
+      binary = compile_erlang(source)
+      assert_grouped(binary, ["a/2", "b/2", "wait/1"])
+      calls = [{:message, [3]}, {:message, [4]}, {:timeout, [3]}, {:timeout, [4]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: false) ==
+               run_beam(binary, calls)
+    end
+
     test "waiting copies of functions that call each other", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_group_copies).

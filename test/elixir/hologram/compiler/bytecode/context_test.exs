@@ -71,7 +71,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
         with_jump
         |> local("h")
         |> set_catch("throw error;")
-        |> in_group(%{{:"a'b", 2} => 2, {:g, 0} => 6}, 8)
+        |> in_group([@function, @other_function], 8)
         |> for_function(@other_function)
 
       assert next.registers == MapSet.new()
@@ -133,7 +133,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
   describe "in_group/3" do
     setup %{context: context} do
-      [group_context: in_group(context, %{{:"a'b", 2} => 2, {:g, 0} => 6}, 8)]
+      [group_context: in_group(context, [@function, @other_function], 8)]
     end
 
     test "sets the group", %{group_context: context} do
@@ -154,6 +154,38 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
       {second, _second_context} = new_label(first_context)
 
       assert {first, second} == {9, 10}
+    end
+
+    test "tells whether a member calls a member in a non-tail call", %{context: context} do
+      module = :"m\"n"
+
+      # The flag is the same in the context of every member, whichever of them makes the call.
+      for callee <- [{module, :"a'b", 2}, {module, :g, 0}],
+          caller <- [@function, @other_function] do
+        calling = %{caller | body: [{:call, elem(callee, 2), callee} | caller.body]}
+
+        members =
+          Enum.map(
+            [@function, @other_function],
+            &if(&1.name == caller.name, do: calling, else: &1)
+          )
+
+        for member <- members do
+          member_context = for_function(context, member, :pausable)
+          assert in_group(member_context, members, 8).self_calls?
+        end
+      end
+
+      for other_call <- [
+            {:call_only, 2, {module, :"a'b", 2}},
+            {:call_last, 2, {module, :"a'b", 2}, 1},
+            {:call_ext, 2, {:extfunc, module, :"a'b", 2}},
+            {:call, 1, {module, :h, 1}}
+          ] do
+        caller = %{@other_function | body: [other_call | @other_function.body]}
+
+        refute in_group(context, [@function, caller], 8).self_calls?
+      end
     end
   end
 

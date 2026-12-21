@@ -41,18 +41,19 @@ defmodule Hologram.Compiler.Bytecode do
   the function goes on in another block after it. The block writes the args to `X`, pushes the y
   registers of the stack frame, then `p` and the label to go on at after the call, and returns the
   callee's entry block. The number of y registers comes from
-  `Hologram.Compiler.Bytecode.FrameSizes`. A function without a `try` or a `catch` that calls itself
-  pushes the same, then jumps to its own entry label instead, with the args already in their
-  registers. With client stacktraces compiled in, it jumps only when its entry block is `p`, since
-  the traced entry block gives the call a frame of its own. The case after the split call, its
-  resume label, has a number above the labels of the bytecode, and pops the y registers. A return
-  writes the result to `X[0]` and returns what it pops from the stack, the caller's label, which
-  makes the scheduler pop the caller's `p` and run it at that label. In a function that calls
-  itself, a return first checks whether the caller under the label is its own `p`, and then pops it
-  and goes on at the label in place, with the result in `x0`. A tail call to a function of the set
-  returns the callee's entry and pushes nothing. A tail call of a function to itself, or to another
-  function of its group, is a jump to the callee's entry label, with the args already in their
-  registers.
+  `Hologram.Compiler.Bytecode.FrameSizes`. A function without a `try` or a `catch` that calls
+  itself, or another function of its group, pushes the same, then jumps to the callee's entry label
+  instead, with the args already in their registers. With client stacktraces compiled in, a function
+  that calls itself jumps only when its entry block is `p`, since the traced entry block gives the
+  call a frame of its own. The case after the split call, its resume label, has a number above the
+  labels of the bytecode, and pops the y registers. A return writes the result to `X[0]` and returns
+  what it pops from the stack, the caller's label, which makes the scheduler pop the caller's `p`
+  and run it at that label. In a function that calls itself, and in every function of a group with a
+  non-tail call between its functions, a return first checks whether the caller under the label is
+  its own `p`, and then pops it and goes on at the label in place, with the result in `x0`. A tail
+  call to a function of the set returns the callee's entry and pushes nothing. A tail call of a
+  function to itself, or to another function of its group, is a jump to the callee's entry label,
+  with the args already in their registers.
 
   A call to `erlang:yield/0` or `erlang:hibernate/3`, which the BEAM implements in C and which can
   pause the process, is a split call too, with the scheduler's own block `$.yield` or `$.hibernate`
@@ -123,9 +124,9 @@ defmodule Hologram.Compiler.Bytecode do
        `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
        by its alias atom,
     8. return a result with `Context.return_js/2`, as a function in pausable mode returns by
-       writing it to `X[0]` and returning `S.pop()`, or, when it calls itself, by going on in place
-       when the caller is in the same JS function. `return` alone stands only before a call that
-       always raises.
+       writing it to `X[0]` and returning `S.pop()`, or, when its JS function calls itself, by
+       going on in place when the caller is in the same JS function. `return` alone stands only
+       before a call that always raises.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -497,8 +498,6 @@ defmodule Hologram.Compiler.Bytecode do
   # The BEAM's labels are unique in a module, so the members' cases go into one switch as they are.
   # The labels the compiler adds start above all of them and count on from member to member.
   defp compile_group(members, module_context, exports, table) do
-    entries = Map.new(members, &{{&1.name, &1.arity}, &1.entry})
-
     last_label =
       members
       |> Enum.map(&Context.for_function(module_context, &1, :pausable).last_label)
@@ -511,7 +510,7 @@ defmodule Hologram.Compiler.Bytecode do
         member_context =
           context
           |> Context.for_function(member, :pausable)
-          |> Context.in_group(entries, last_label)
+          |> Context.in_group(members, last_label)
 
         {code_js, new_context} = compile_instructions(member, member_context, table)
 

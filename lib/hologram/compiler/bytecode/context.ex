@@ -15,28 +15,29 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # md5, async_mfas, copy_mfas, pausable_mfas, stacktraces?, the constants and lambdas are
   # module-wide; the other fields belong to the current function. md5 is the module's MD5 (see
   # BeamFile.read/1), or nil. async_mfas holds the functions of the build that wait for what they
-  # call (the async set), which are compiled as async JS functions. copy_mfas holds the functions
-  # of the build that get a waiting copy besides their plain version (the copy set). pausable_mfas
+  # call (the async set), which are compiled as async JS functions. copy_mfas holds the functions of
+  # the build that get a waiting copy besides their plain version (the copy set). pausable_mfas
   # holds the functions of the build that run as blocks of the scheduler loop (the pausable set).
-  # mode is :waiting for the code of a function of the async set or of a waiting copy, which
-  # awaits what may wait, :pausable for the code of a function of the pausable set, and :plain
-  # otherwise. In pausable mode, frame_size is the number of y registers the stack frame has at
-  # the current instruction (see Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds
-  # the labels the function goes on at after its split calls, newest first. catches? says whether
-  # the function has a try or a catch anywhere, which its split calls and waits have to know
-  # before the code reaches it. self_calls? says whether a function compiled in pausable mode
-  # without a try or a catch calls itself in a non-tail call, which then pushes its frame and jumps
-  # to its entry, and whose returns go on in place when the caller on the stack is in the
-  # same JS function. group maps the functions that share the current function's JS function (see
-  # Hologram.Compiler.Bytecode.CallGroups), itself included, to their entry labels, and is empty
-  # when the function has a JS function of its own. functions maps each compiled function to its
-  # JS name. constants maps each interned term to its JS name and encoding, and constant_order
-  # lists the terms newest first. lambdas maps each lambda the compiled functions make a fun of to
-  # its JS. location is the {file, line} of the last line instruction, or nil, and head_location
-  # the line of the function head (its func_info), or nil. registers holds the registers the
-  # function uses, locals the other function-local JS variables, labels the labels a jump can
-  # target, last_label the highest label the function has, or in a group the highest one its
-  # members have so far, jumps? whether the function jumps to one of its labels, catch the JS of
+  # mode is :waiting for the code of a function of the async set or of a waiting copy, which awaits
+  # what may wait, :pausable for the code of a function of the pausable set, and :plain otherwise.
+  # In pausable mode, frame_size is the number of y registers the stack frame has at the current
+  # instruction (see Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds the labels the
+  # function goes on at after its split calls, newest first. catches? says whether the function has
+  # a try or a catch anywhere, which its split calls and waits have to know before the code reaches
+  # it. self_calls? says whether the JS function that holds the function's code calls itself in a
+  # non-tail call: for a function compiled in pausable mode without a try or a catch, whether it
+  # calls itself, and in a group, whether any member calls a member. Such a call pushes the frame
+  # and jumps to the callee's entry, and the returns in that JS function go on in place when the
+  # caller on the stack is in it too. group maps the functions that share the current function's JS
+  # function (see Hologram.Compiler.Bytecode.CallGroups), itself included, to their entry labels,
+  # and is empty when the function has a JS function of its own. functions maps each compiled
+  # function to its JS name. constants maps each interned term to its JS name and encoding, and
+  # constant_order lists the terms newest first. lambdas maps each lambda the compiled functions
+  # make a fun of to its JS. location is the {file, line} of the last line instruction, or nil, and
+  # head_location the line of the function head (its func_info), or nil. registers holds the
+  # registers the function uses, locals the other function-local JS variables, labels the labels a
+  # jump can target, last_label the highest label the function has, or in a group the highest one
+  # its members have so far, jumps? whether the function jumps to one of its labels, catch the JS of
   # the function's catch block, or nil, calls what the function's code calls or refers to, and
   # error_info_formatters the formatters its literals name in an error_info option, which it calls
   # when it raises through erlang:error/3 (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds
@@ -200,23 +201,25 @@ defmodule Hologram.Compiler.Bytecode.Context do
         mode: mode,
         registers: MapSet.new(),
         resume_labels: [],
-        self_calls?: mode == :pausable and not catches? and self_calls?(context.module, function)
+        self_calls?:
+          mode == :pausable and not catches? and self_calls?(context.module, [function])
     }
   end
 
   @doc """
   Makes the current function a member of a group of functions that share one JS function, given the
-  entry labels of the members, itself included, and the highest label the group has so far. Code can
-  then jump to the entry of each member, and new labels start above the given one.
+  members, itself included, and the highest label the group has so far. Code can then jump to the
+  entry of each member, and new labels start above the given one.
   """
-  @spec in_group(t, %{{atom, arity} => pos_integer}, pos_integer) :: t
-  def in_group(%Context{labels: labels} = context, group, last_label) do
-    group_labels =
-      group
-      |> Map.values()
-      |> Enum.into(labels)
-
-    %{context | group: group, labels: group_labels, last_label: last_label}
+  @spec in_group(t, [BeamFile.function_info()], pos_integer) :: t
+  def in_group(%Context{labels: labels, module: module} = context, members, last_label) do
+    %{
+      context
+      | group: Map.new(members, &{{&1.name, &1.arity}, &1.entry}),
+        labels: Enum.into(members, labels, & &1.entry),
+        last_label: last_label,
+        self_calls?: self_calls?(module, members)
+    }
   end
 
   @doc """
@@ -462,10 +465,11 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the statements that return the given result from the current function. A pausable function
-  returns by leaving its result in X[0] and going on with the label its caller put on the stack. One
-  that calls itself (see `self_calls?`) first checks whether the JS function under that label is its
-  own, and then goes on at the label in place, with the result in x0. The result is computed before
-  anything is popped, so a call in it that raises leaves the caller's label on the stack.
+  returns by leaving its result in X[0] and going on with the label its caller put on the stack.
+  When its JS function calls itself (see `self_calls?`), it first checks whether the JS function
+  under that label is its own, and then goes on at the label in place, with the result in x0. The
+  result is computed before anything is popped, so a call in it that raises leaves the caller's
+  label on the stack.
   """
   @spec return_js(t, iodata) :: iodata
   def return_js(%Context{mode: :pausable, self_calls?: true}, result) do
@@ -519,10 +523,18 @@ defmodule Hologram.Compiler.Bytecode.Context do
   @spec set_catch(t, String.t()) :: t
   def set_catch(context, js), do: %{context | catch: js}
 
-  # Only non-tail local calls count: a tail call to itself already jumps, and an external call to
-  # the module's own function stays a remote call, as on the BEAM.
-  defp self_calls?(module, %{name: name, arity: arity, body: body}),
-    do: Enum.any?(body, &match?({:call, _arity, {^module, ^name, ^arity}}, &1))
+  # Whether one of the functions, which share a JS function, calls one of them. Only non-tail local
+  # calls count: a tail call between them already jumps, and an external call to the module's own
+  # function stays a remote call, as on the BEAM.
+  defp self_calls?(module, functions) do
+    mfas = MapSet.new(functions, &{module, &1.name, &1.arity})
+
+    functions
+    |> Enum.flat_map(& &1.body)
+    |> Enum.any?(fn instruction ->
+      match?({:call, _arity, _mfa}, instruction) and MapSet.member?(mfas, elem(instruction, 2))
+    end)
+  end
 
   # A module compiled without a source file has the file [], which the BEAM names
   # "<module>.erl" in its stacktraces.
