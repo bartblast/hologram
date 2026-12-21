@@ -193,37 +193,46 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # ports run in the next test.
   test ":rand", %{tmp_dir: tmp_dir} do
     exports = :rand.module_info(:exports) -- [module_info: 0, module_info: 1]
+    otp_29? = String.to_integer(System.otp_release()) >= 29
+
+    # OTP 28's generated states make normal_s/1 and normal_s/3 shift past the BEAM's integer size
+    # limit, which crashes on the client (#2694). The next test covers them.
+    left_out = if otp_29?, do: [], else: [normal_s: 1, normal_s: 3]
+
+    # each draws from a default seed, which comes from the time and the pid
+    default_seeded =
+      [
+        bytes: 1,
+        jump: 0,
+        mwc59_seed: 0,
+        normal: 0,
+        normal: 2,
+        uniform: 0,
+        uniform: 1,
+        uniform_real: 0
+      ] ++ if(otp_29?, do: [shuffle: 1], else: [seed: 1, seed_s: 1])
 
     assert_runs_like_beam_in_both_modes(:rand, tmp_dir,
-      # prints through io:format/2
-      only: exports -- [format_jumpconst58: 1],
-      # each draws from a fresh process's default seed, which comes from the time and the pid
-      known: %{
-        {:bytes, 1} => "by design",
-        {:jump, 0} => "by design",
-        {:mwc59_seed, 0} => "by design",
-        {:normal, 0} => "by design",
-        {:normal, 2} => "by design",
-        {:shuffle, 1} => "by design",
-        {:uniform, 0} => "by design",
-        {:uniform, 1} => "by design",
-        {:uniform_real, 0} => "by design"
-      },
+      # format_jumpconst58/1 prints through io:format/2
+      only: exports -- [{:format_jumpconst58, 1} | left_out],
+      known: Map.new(default_seeded, &{&1, "by design"}),
       other_modules: [:io_lib, :io_lib_format, :lists, :maps],
-      # the generator can't make args for these, which take a state: the next test covers them
-      skipped: [
-        bytes_s: 2,
-        export_seed_s: 1,
-        jump: 1,
-        normal_s: 1,
-        normal_s: 3,
-        seed: 1,
-        seed_s: 1,
-        shuffle_s: 2,
-        uniform_real_s: 1,
-        uniform_s: 1,
-        uniform_s: 2
-      ]
+      # the generator can't make args for these from OTP 29's types, which take a state: the next
+      # test covers them
+      skipped:
+        otp_29_only(
+          bytes_s: 2,
+          export_seed_s: 1,
+          jump: 1,
+          normal_s: 1,
+          normal_s: 3,
+          seed: 1,
+          seed_s: 1,
+          shuffle_s: 2,
+          uniform_real_s: 1,
+          uniform_s: 1,
+          uniform_s: 2
+        )
     )
   end
 
