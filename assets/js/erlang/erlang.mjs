@@ -1567,9 +1567,10 @@ const Erlang = {
   // (a JS string), and returns its PID, or {Pid, Ref} with the monitor option. options is a boxed
   // list of spawn_opt options, or JS null for spawn_link, which links and takes none. The link and
   // the monitor are made before the new process runs. The client has no heaps and one scheduler, so
-  // the options for those are only checked. A heap size is a BEAM small integer (below 2^59), and
-  // the BEAM rounds min_heap_size up to a size of its heap table before it compares it with
-  // max_heap_size, which isn't done here.
+  // the options for those are only checked. So is priority: unlike on the BEAM, processes run in the
+  // order they became runnable, whatever their priority. A heap size is a BEAM small integer (below
+  // 2^59), and the BEAM rounds min_heap_size up to a size of its heap table before it compares it
+  // with max_heap_size, which isn't done here.
   // Start _spawn_with_options/5
   "_spawn_with_options/5": (functionName, module, fun, args, options) => {
     const scheduler = Interpreter.scheduler();
