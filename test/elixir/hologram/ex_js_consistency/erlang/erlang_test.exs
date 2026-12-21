@@ -16000,8 +16000,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "leaves an EXIT message that is already in the mailbox" do
       Process.flag(:trap_exit, true)
-      pid = spawn_link(fn -> exit(:boom) end)
-      monitor = Process.monitor(pid)
+      # Linked and monitored at once, since the process can end before a later monitor is set.
+      {pid, monitor} = :erlang.spawn_opt(fn -> exit(:boom) end, [:link, :monitor])
 
       # The ended process sends its link signals before its monitor ones, and signals from one sender
       # keep their order, so the EXIT message is in the mailbox once the DOWN one is.
