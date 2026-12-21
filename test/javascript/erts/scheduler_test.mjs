@@ -737,6 +737,35 @@ describe("Scheduler", () => {
         assert.strictEqual(process2.status, "done");
       });
 
+      it("is js_error for a ProcessExit whose reason can't be read, and the loop goes on", () => {
+        const error = new Proxy(new ProcessExit(Type.atom("boom")), {
+          get(target, key) {
+            if (key === "reason") {
+              throw new Error("boom");
+            }
+
+            return key === "message" ? "my message" : target[key];
+          },
+        });
+
+        const process1 = Scheduler.spawn(buildThrower(error), []);
+        const process2 = Scheduler.spawn(identity, [2]);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          process1.exitReason,
+          Type.tuple([
+            Type.tuple([Type.atom("js_error"), Type.bitstring("my message")]),
+            Type.list(),
+          ]),
+        );
+
+        assert.strictEqual(process1.status, "failed");
+        assertNothingLeft(process1);
+        assert.strictEqual(process2.status, "done");
+      });
+
       it("has an empty stacktrace for an already boxed one with client stacktraces off", () => {
         globalThis.Hologram.config.stacktraces = false;
 

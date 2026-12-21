@@ -425,15 +425,22 @@ function exitBlock() {
 }
 
 // Marks the process failed with the thrown value, or exited when an exit signal ended it. The loop
-// then ends it.
+// then ends it. A ProcessExit whose reason can't be read, like one behind a proxy that throws, fails
+// the process too. Never throws, since that would stop the loop before the process is ended.
 function failProcess(process, error) {
   if (ProcessExit.is(error)) {
-    process.status = "exited";
-    process.exitReason = error.reason;
-  } else {
-    process.status = "failed";
-    process.error = error;
+    try {
+      process.exitReason = error.reason;
+      process.status = "exited";
+
+      return;
+    } catch {
+      // It's handled like any other thrown value.
+    }
   }
+
+  process.status = "failed";
+  process.error = error;
 }
 
 // The exit reason of a process that failed with a boxed error, as on the BEAM.
