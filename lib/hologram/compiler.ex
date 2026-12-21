@@ -1286,7 +1286,7 @@ defmodule Hologram.Compiler do
   Builds JavaScript code for the given Hologram page.
 
   The page's reachable MFAs are given (see `CallGraph.list_page_mfas/5`), so that a caller building
-  many pages can encode their functions first with `encode_reachable_functions/5` and render every
+  many pages can encode their functions first with `encode_reachable_functions/6` and render every
   page from the encode PLT.
 
   The script announces itself the way a chunk does (see `build_chunk_js/5`): it leaves its
@@ -1295,11 +1295,12 @@ defmodule Hologram.Compiler do
 
   ## Options
 
-    * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
-      shared by its bundles, which all have the same MFA sets (default: none, which compiles
-      them for each bundle).
-    * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
-      which functions are compiled from a BEAM file; without it none is (default: none).
+    * `:compiled_erlang_plt` - a PLT that keeps the JS of the modules compiled from their BEAM files
+      for one build, shared by its bundles, which all have the same MFA sets (default: none, which
+      compiles them for each bundle).
+    * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/3`), which say
+      which functions are compiled from a BEAM file; without it none is (default: none). An Elixir
+      module with an entry in it is compiled from its BEAM file too, instead of from its IR.
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the page script imports
       from (required).
     * `:module_info_plt` - the module info PLT the bundled modules are classified from; without it
@@ -1344,7 +1345,7 @@ defmodule Hologram.Compiler do
   holds, so each has a beam to build IR from.
 
   With an Erlang info PLT on the call graph, the walk asks for Erlang modules too. Each one's info
-  (see `CompiledErlang.info/2`) is put into that PLT, and the edges of its compiled functions into the
+  (see `CompiledErlang.info/3`) is put into that PLT, and the edges of its compiled functions into the
   call graph.
   """
   @spec build_reach!(CallGraph.t(), PLT.t(), map) :: [module]
@@ -1387,11 +1388,12 @@ defmodule Hologram.Compiler do
 
   ## Options
 
-    * `:compiled_erlang_plt` - a PLT that keeps the JS of the Erlang modules compiled for one build,
-      shared by its bundles, which all have the same MFA sets (default: none, which compiles
-      them for each bundle).
-    * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/2`), which say
-      which functions are compiled from a BEAM file; without it none is (default: none).
+    * `:compiled_erlang_plt` - a PLT that keeps the JS of the modules compiled from their BEAM files
+      for one build, shared by its bundles, which all have the same MFA sets (default: none, which
+      compiles them for each bundle).
+    * `:erlang_info_plt` - the infos of the Erlang modules (see `CompiledErlang.info/3`), which say
+      which functions are compiled from a BEAM file; without it none is (default: none). An Elixir
+      module with an entry in it is compiled from its BEAM file too, instead of from its IR.
     * `:js_dir` - the directory of Hologram's JavaScript sources, which the runtime script imports
       from (required).
     * `:module_info_plt` - the module info PLT the bundled modules are classified from; without it
@@ -1767,7 +1769,7 @@ defmodule Hologram.Compiler do
   `fold_chunks/5`), and returns each signature with its digest (see `chunk_signature_digest/1`) and
   its entry file's path, sorted by digest. The regex engine's chunk, which has no functions, is
   rendered by `build_regex_engine_js/1`. The functions of all the chunks are encoded into the
-  encode PLT first, with one IR read per module (`encode_reachable_functions/5`), and then each
+  encode PLT first, with one IR read per module (`encode_reachable_functions/6`), and then each
   chunk is rendered from that cache. Takes the options `create_page_entry_files/6` takes, with the
   modules whose JS bindings the runtime script registers as the `runtime_js_binding_modules:` opt.
   """
@@ -1783,7 +1785,13 @@ defmodule Hologram.Compiler do
 
     mfas_by_signature
     |> Enum.flat_map(fn {_signature, mfas} -> mfas end)
-    |> encode_reachable_functions(ir_plt, encode_plt, mfa_sets, opts[:module_info_plt])
+    |> encode_reachable_functions(
+      ir_plt,
+      encode_plt,
+      mfa_sets,
+      opts[:module_info_plt],
+      opts[:erlang_info_plt]
+    )
 
     mfas_by_signature
     |> Enum.map(fn {signature, mfas} -> {signature, chunk_signature_digest(signature), mfas} end)
@@ -1805,7 +1813,7 @@ defmodule Hologram.Compiler do
   @doc """
   Creates the page bundle entry files, given each page's reachable MFAs (see `list_mfas_by_page/5`).
   The functions of all the given pages are encoded into the encode PLT first, with one IR read per
-  module (`encode_reachable_functions/5`), and then each page is rendered from that cache, so a
+  module (`encode_reachable_functions/6`), and then each page is rendered from that cache, so a
   module's IR is read once for all the pages of one call. The compile task calls it once per batch;
   a function already in the encode PLT, encoded for an earlier batch or an earlier compile, is not
   encoded again. The module info PLT is taken from the `module_info_plt:` opt, and each page's
@@ -1837,7 +1845,13 @@ defmodule Hologram.Compiler do
 
     mfas_by_page
     |> Enum.flat_map(fn {_page_module, mfas} -> mfas end)
-    |> encode_reachable_functions(ir_plt, encode_plt, mfa_sets, module_info_plt)
+    |> encode_reachable_functions(
+      ir_plt,
+      encode_plt,
+      mfa_sets,
+      module_info_plt,
+      opts[:erlang_info_plt]
+    )
 
     TaskUtils.map_concurrently(mfas_by_page, fn {page_module, mfas} ->
       entry_name = Reflection.module_name(page_module)
@@ -2031,18 +2045,35 @@ defmodule Hologram.Compiler do
   Encodes into the encode PLT every function of the given MFAs that is not there yet, reading each
   module's IR once however many entry files reach it. Erlang modules are skipped, and so are
   protocol modules, whose dispatcher functions depend on the entry file and are encoded per entry
-  file; the module info PLT says which modules are protocols without touching their code paths.
+  file; the module info PLT says which modules are protocols without touching their code paths. The
+  Elixir modules the given Erlang info PLT has an entry for are skipped as well, since they are
+  rendered from their BEAM files (default: none).
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/encode_reachable_functions_5/README.md
   """
-  @spec encode_reachable_functions([mfa], PLT.t(), PLT.t(), mfa_sets, PLT.t() | nil) :: :ok
-  def encode_reachable_functions(mfas, ir_plt, encode_plt, mfa_sets, module_info_plt) do
+  @spec encode_reachable_functions(
+          [mfa],
+          PLT.t(),
+          PLT.t(),
+          mfa_sets,
+          PLT.t() | nil,
+          PLT.t() | nil
+        ) :: :ok
+  def encode_reachable_functions(
+        mfas,
+        ir_plt,
+        encode_plt,
+        mfa_sets,
+        module_info_plt,
+        erlang_info_plt \\ nil
+      ) do
     mfas
     |> Enum.uniq()
     |> group_mfas_by_module()
     # Checked once per module, not per MFA: the lists of many pages repeat the same MFAs.
     |> Enum.filter(fn {module, _module_mfas} ->
       Reflection.elixir_module?(module, ir_plt) and
+        not rendered_from_beam?(module, erlang_info_plt) and
         not Reflection.protocol?(module, module_info_plt)
     end)
     |> TaskUtils.map_concurrently(fn {module, module_mfas} ->
@@ -2097,7 +2128,7 @@ defmodule Hologram.Compiler do
   A size given under the `:sizes` opt, keyed the same way, is taken as it is: the kept size of a
   chunk whose functions are the ones it was sized with, and whose modules were not edited since.
   The other chunks are sized: the IR their functions need is built into the IR PLT, the functions
-  are encoded into the encode PLT (`encode_reachable_functions/5`) and each chunk is rendered
+  are encoded into the encode PLT (`encode_reachable_functions/6`) and each chunk is rendered
   once. Takes the options `create_chunk_entry_files/5` takes, plus `:sizes`, and `:held_types` and
   `:pattern_makers`, which `fold_small_chunks/4` takes.
   """
@@ -2117,7 +2148,14 @@ defmodule Hologram.Compiler do
     |> list_ir_modules(module_info_plt)
     |> then(&build_missing_ir!(ir_plt, &1))
 
-    encode_reachable_functions(mfas_to_size, ir_plt, encode_plt, mfa_sets, module_info_plt)
+    encode_reachable_functions(
+      mfas_to_size,
+      ir_plt,
+      encode_plt,
+      mfa_sets,
+      module_info_plt,
+      opts[:erlang_info_plt]
+    )
 
     sizes =
       chunks_to_size
@@ -2447,7 +2485,7 @@ defmodule Hologram.Compiler do
 
   @doc """
   Lists the Erlang modules of the call graph's Erlang info PLT whose digest isn't the one in their
-  entry any more (see `CompiledErlang.digest/2`), sorted: the edited ones, the ones whose BEAM file
+  entry any more (see `CompiledErlang.digest/3`), sorted: the edited ones, the ones whose BEAM file
   is gone, and the ones that have one now and had none.
   """
   @spec list_changed_erlang_modules(CallGraph.t()) :: [module]
@@ -3229,9 +3267,13 @@ defmodule Hologram.Compiler do
   """
   @spec patch_erlang_modules!(CallGraph.t(), PLT.t(), [module]) :: CallGraph.t()
   def patch_erlang_modules!(call_graph, ir_plt, modules) do
+    consolidated_beams = CompiledErlang.consolidated_beams(modules)
+
     infos =
       modules
-      |> TaskUtils.map_concurrently(&{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir)})
+      |> TaskUtils.map_concurrently(
+        &{&1, CompiledErlang.info(&1, call_graph.erlang_js_dir, consolidated_beams)}
+      )
       |> Map.new()
 
     # The compile builds the IR of the edited modules the graph holds, but not of a BEAM-built module
@@ -4142,8 +4184,8 @@ defmodule Hologram.Compiler do
   # Builds a module into the call graph from its info, with its definition IR from the IR PLT when
   # it's a BEAM-built Elixir module, then puts the info into the graph's Erlang info PLT, in that
   # order since the walk never asks again for a module with an entry.
-  defp build_erlang_graph_module!(call_graph, ir_plt, module) do
-    info = CompiledErlang.info(module, call_graph.erlang_js_dir)
+  defp build_erlang_graph_module!(call_graph, ir_plt, module, consolidated_beams) do
+    info = CompiledErlang.info(module, call_graph.erlang_js_dir, consolidated_beams)
     module_def = CallGraph.beam_module_def(call_graph, ir_plt, module)
 
     CallGraph.build_beam_module(call_graph, module, info, module_def)
@@ -4160,9 +4202,11 @@ defmodule Hologram.Compiler do
 
     TaskUtils.map_concurrently(ir_modules, &CallGraph.build_for_module(call_graph, ir_plt, &1))
 
+    consolidated_beams = CompiledErlang.consolidated_beams(beam_modules)
+
     TaskUtils.map_concurrently(
       beam_modules,
-      &build_erlang_graph_module!(call_graph, ir_plt, &1)
+      &build_erlang_graph_module!(call_graph, ir_plt, &1, consolidated_beams)
     )
   end
 
@@ -4478,17 +4522,6 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # The implementations to prune from the dispatcher of a module compiled from its BEAM file: none
-  # when it isn't a protocol. A module with an Erlang name has none either: Elixir consolidates no
-  # protocol with such a name, so its dispatcher names no implementation.
-  defp dropped_impls_to_prune(module, reachable_modules, module_info_plt) do
-    if Reflection.alias?(module) and Reflection.protocol?(module, module_info_plt) do
-      dropped_protocol_impls(module, reachable_modules, module_info_plt)
-    else
-      MapSet.new()
-    end
-  end
-
   # The encodings are made with the app-wide copy set, the given context's, and the bundle's copy
   # set, the given one, picks the version with the copy for the functions it holds.
   defp encode_module_function_defs(fun_arities, module, ir_plt, encode_plt, context, copy_mfas) do
@@ -4706,11 +4739,40 @@ defmodule Hologram.Compiler do
     end)
   end
 
-  # The MFAs of the Erlang modules, which are rendered from their BEAM files. Only the name counts, as
-  # in built_from_beam?/2: a module defined in Elixir under a name without the Elixir prefix
-  # (defmodule :foo) has no IR in the IR PLT, so it's an Erlang one here.
-  defp filter_erlang_mfas(mfas) do
-    Enum.filter(mfas, fn {module, _function, _arity} -> not Reflection.alias?(module) end)
+  # The MFAs of the modules rendered from their BEAM files (see rendered_from_beam?/2).
+  defp filter_erlang_mfas(mfas, erlang_info_plt) do
+    Enum.filter(mfas, fn {module, _function, _arity} ->
+      rendered_from_beam?(module, erlang_info_plt)
+    end)
+  end
+
+  # The functions among the given ones to render as a hand port or a stub: those that aren't compiled,
+  # given the compiled ones. An Elixir module gets a stub only for a function it defines that the
+  # bytecode compiler can't compile. A manually ported one is already defined in the runtime, where a
+  # stub would overwrite it, and one the module doesn't define renders nothing, as with a module
+  # rendered from its IR, so a call to it raises undef.
+  defp filter_not_compiled_mfas(erlang_mfas, compiled_mfas, erlang_info_plt) do
+    {elixir_mfas, other_mfas} =
+      erlang_mfas
+      |> Enum.reject(&(CallGraph.records_vertex?(&1) or MapSet.member?(compiled_mfas, &1)))
+      |> Enum.split_with(fn {module, _function, _arity} -> Reflection.alias?(module) end)
+
+    manually_ported_mfas = MapSet.new(CallGraph.manually_ported_elixir_mfas())
+
+    stubbed_elixir_mfas =
+      elixir_mfas
+      |> Enum.reject(&MapSet.member?(manually_ported_mfas, &1))
+      |> group_mfas_by_module()
+      |> Enum.sort()
+      |> Enum.flat_map(fn {module, module_mfas} ->
+        %{skipped: skipped} = PLT.get!(erlang_info_plt, module)
+
+        Enum.filter(module_mfas, fn {_module, function, arity} ->
+          MapSet.member?(skipped, {function, arity})
+        end)
+      end)
+
+    other_mfas ++ stubbed_elixir_mfas
   end
 
   defp fingerprint_js_input(path, started_at) do
@@ -5171,9 +5233,10 @@ defmodule Hologram.Compiler do
     |> fingerprint_js_inputs(started_at)
   end
 
-  # The Erlang modules among the given MFAs that a bundle holds compiled code of, sorted, each with
-  # the part of its info that compiling needs and the functions to compile. A module has none when the
-  # bundle needs only its native records, which a records vertex stands for.
+  # The modules of the given MFAs, which are all rendered from BEAM files (see filter_erlang_mfas/2),
+  # that a bundle holds compiled code of, sorted, each with the part of its info that compiling needs
+  # and the functions to compile. A module has none when the bundle needs only its native records,
+  # which a records vertex stands for.
   defp list_compiled_erlang_modules(_erlang_mfas, nil), do: []
 
   defp list_compiled_erlang_modules(erlang_mfas, erlang_info_plt) do
@@ -5191,10 +5254,14 @@ defmodule Hologram.Compiler do
     end)
   end
 
+  # A manually ported function of an Elixir module is listed as compiled and as skipped (see
+  # CompiledErlang.info/3), and its compiled code isn't used.
   defp list_compiled_functions(module_mfas, info) do
-    for {_module, function, arity} <- module_mfas,
-        CompiledErlang.compiled?(info, {function, arity}),
-        do: {function, arity}
+    for {_module, name, arity} <- module_mfas,
+        function = {name, arity},
+        CompiledErlang.compiled?(info, function),
+        not MapSet.member?(info.skipped, function),
+        do: function
   end
 
   # See hidden_values/2. The grant type is left out for the reason hide_server_only_defaults/2 gives.
@@ -5319,9 +5386,9 @@ defmodule Hologram.Compiler do
   end
 
   # The Elixir modules whose code a bundle with the given MFAs ships, rendered from their IR or
-  # compiled from their BEAM files, which none is until filter_erlang_mfas/1 lets Elixir modules
-  # through. The Erlang modules are left out, since none of them is a protocol implementation, and
-  # asking whether one is reads its BEAM file.
+  # compiled from their BEAM files. The given compiled modules are added because one of them can be
+  # neither in the IR PLT nor on the code path. The Erlang modules are left out, since none of them
+  # is a protocol implementation, and asking whether one is reads its BEAM file.
   defp list_shipped_elixir_modules(mfas, compiled_modules, ir_plt) do
     compiled_elixir_modules =
       for {module, _source, _functions} <- compiled_modules,
@@ -7232,6 +7299,31 @@ defmodule Hologram.Compiler do
     list_page_copy_mfas(mfas, mfa_sets, waiting_graph)
   end
 
+  # The given compiled module with the implementations to prune from its dispatcher, none when it
+  # isn't a protocol. A module with an Erlang name has none either: Elixir consolidates no protocol
+  # with such a name, so its dispatcher names no implementation.
+  #
+  # The exported dispatch functions of a protocol that the bundle doesn't list are in another bundle,
+  # with the implementations that one ships. They are skipped, so that they're called through the
+  # module proxy, as code rendered from IR calls them, and don't replace the other bundle's. Without
+  # impl_for/1 nothing is pruned: the Erlang compiler works out what a pruned dispatcher can return
+  # and hard-codes it in the functions that call it.
+  defp prepare_dispatch({module, source, functions}, reachable_modules, module_info_plt) do
+    if Reflection.alias?(module) and Reflection.protocol?(module, module_info_plt) do
+      unlisted = [impl_for: 1, impl_for!: 1] -- functions
+
+      dropped_impls =
+        if {:impl_for, 1} in functions,
+          do: dropped_protocol_impls(module, reachable_modules, module_info_plt),
+          else: MapSet.new()
+
+      skipped = MapSet.union(source.skipped, MapSet.new(unlisted))
+      {module, %{source | skipped: skipped}, functions, dropped_impls}
+    else
+      {module, source, functions, MapSet.new()}
+    end
+  end
+
   # A page module defines no props, so it never reads anything from the context through one. What
   # this decides also puts the user type among the synced types (see `build_sync_constants/3`).
   defp reads_session_user?(module) do
@@ -7282,7 +7374,8 @@ defmodule Hologram.Compiler do
   # path and from the sort in render_module_function_defs/7 on the cached one.
   #
   # The given copy MFAs are the bundle's: the functions whose waiting copy it holds (see
-  # list_page_copy_mfas/3).
+  # list_page_copy_mfas/3). The modules rendered from their BEAM files are left out (see
+  # render_erlang_function_defs/5).
   defp render_elixir_function_defs(
          mfas,
          reachable_modules,
@@ -7290,11 +7383,17 @@ defmodule Hologram.Compiler do
          encode_plt,
          mfa_sets,
          copy_mfas,
-         module_info_plt
+         opts
        ) do
+    # Read here, so that the tasks below don't each copy all the options.
+    module_info_plt = opts[:module_info_plt]
+
     mfas
     |> filter_elixir_mfas(ir_plt)
     |> group_mfas_by_module()
+    |> Enum.reject(fn {module, _module_mfas} ->
+      rendered_from_beam?(module, opts[:erlang_info_plt])
+    end)
     |> Enum.sort()
     |> TaskUtils.map_concurrently(fn {module, module_mfas} ->
       render_module_function_defs(
@@ -7535,20 +7634,12 @@ defmodule Hologram.Compiler do
 
     other_defs =
       erlang_mfas
-      |> Enum.reject(&(CallGraph.records_vertex?(&1) or MapSet.member?(compiled_mfas, &1)))
+      |> filter_not_compiled_mfas(compiled_mfas, opts[:erlang_info_plt])
       |> render_not_compiled_erlang_functions(erlang_js_dir)
 
-    # TODO(#2297): No test reaches the pruning of a protocol here until Elixir modules are compiled
-    # from bytecode. Add a test with a protocol compiled from bytecode into two bundles that ship
-    # different implementations of it and share a compiled Erlang PLT, then remove this TODO.
     compiled_defs =
       compiled_modules
-      |> Enum.map(fn {module, source, functions} ->
-        dropped_impls =
-          dropped_impls_to_prune(module, reachable_modules, opts[:module_info_plt])
-
-        {module, source, functions, dropped_impls}
-      end)
+      |> Enum.map(&prepare_dispatch(&1, reachable_modules, opts[:module_info_plt]))
       |> TaskUtils.map_concurrently(
         &render_compiled_erlang_module(&1, mfa_sets, compiled_erlang_plt)
       )
@@ -7556,12 +7647,12 @@ defmodule Hologram.Compiler do
     Enum.join(other_defs ++ compiled_defs, "\n\n")
   end
 
-  # The definitions of the Erlang functions among the given MFAs, then of the Elixir ones, each a
-  # block of its own. Both compilers prune protocol dispatchers by the same reachable modules, so
-  # they keep the same implementations. Without an Erlang info PLT nothing is compiled from a BEAM
-  # file.
+  # The definitions of the functions among the given MFAs: the ones of the modules rendered from their
+  # BEAM files (see rendered_from_beam?/2), then the ones rendered from IR, each a block of its own.
+  # Both compilers prune protocol dispatchers by the same reachable modules, so a dispatcher keeps the
+  # same implementations with both. Without an Erlang info PLT nothing is compiled from a BEAM file.
   defp render_function_defs(mfas, ir_plt, encode_plt, mfa_sets, copy_mfas, opts) do
-    erlang_mfas = filter_erlang_mfas(mfas)
+    erlang_mfas = filter_erlang_mfas(mfas, opts[:erlang_info_plt])
     compiled_modules = list_compiled_erlang_modules(erlang_mfas, opts[:erlang_info_plt])
     reachable_modules = list_shipped_elixir_modules(mfas, compiled_modules, ir_plt)
 
@@ -7578,11 +7669,20 @@ defmodule Hologram.Compiler do
         encode_plt,
         mfa_sets,
         copy_mfas,
-        opts[:module_info_plt]
+        opts
       )
       |> render_block()
 
     erlang_function_defs <> elixir_function_defs
+  end
+
+  # Whether the module's functions are rendered from its BEAM file rather than from its IR: true for
+  # every Erlang module, and for an Elixir module with an entry in the Erlang info PLT, which only the
+  # call graph's BEAM-built Elixir modules have. Without the PLT no Elixir module is. Only the name
+  # says which kind a module is, as in built_from_beam?/2.
+  defp rendered_from_beam?(module, erlang_info_plt) do
+    not Reflection.alias?(module) or
+      (erlang_info_plt != nil and PLT.member?(erlang_info_plt, module))
   end
 
   defp render_js_bindings_registration_call(bindings) when bindings == %{}, do: ""

@@ -23,7 +23,7 @@ defmodule Hologram.Compiler.PausableFunctions do
 
   @doc """
   Returns the compiled functions that can pause, by the given Erlang info PLT (see
-  `Hologram.Compiler.CompiledErlang.info/2`).
+  `Hologram.Compiler.CompiledErlang.info/3`).
 
   The functions of the given async set are left out: each has one version, which waits for what it
   calls. They still count as functions that can pause for their callers.
