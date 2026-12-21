@@ -593,7 +593,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "exact comparison bifs with an empty list or a small tuple compare in place" do
       tuple_check =
-        "Type.isTuple(x0) && Type.tupleSize(x0) === 2 && " <>
+        "Type.isTupleOfSize(x0, 2) && " <>
           "Type.tupleGet(x0, 0) === c0 && Type.tupleGet(x0, 1) === 0"
 
       for {name, constant, condition} <- [
@@ -607,23 +607,34 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
-    test "ordering bifs compare small integers in place" do
-      for {name, key} <- [<: ~S(\u{3C}/2), >=: ~S(>=/2)],
-          {args, check, left, right} <- [
-            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
-             "y1"},
-            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
-            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
-            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+    test "ordering bifs call the comparison helpers" do
+      for {name, helper} <- [<: "isLess", >=: "isAtLeast"],
+          {args, args_js} <- [
+            {[{:x, 0}, {:y, 1}], "x0, y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], "x0, 5"},
+            {[{:integer, 5}, {:x, 0}], "5, x0"},
+            {[{:x, 0}, {:integer, -5}], "x0, -5"}
           ] do
         js = compile([{:bif, name, {:f, 0}, args, {:x, 0}}, :return], {~c"m.erl", 9})
 
         assert js =~
                  ~s/\nInterpreter.setFrameLocation("m.erl", 9);\n/ <>
-                   "x0 = #{check} ? Type.boolean(#{left} #{name} #{right}) : " <>
-                   ~s/Erlang["#{key}"](#{left}, #{right});\nreturn x0;\n/
+                   "x0 = Type.boolean(Interpreter.#{helper}(#{args_js}));\nreturn x0;\n"
 
         refute js =~ "const c0"
+      end
+    end
+
+    test "ordering bifs still count as calls of their functions" do
+      for name <- [:<, :>=], operand <- [{:x, 0}, {:integer, 5}, {:float, 1.5}] do
+        body = [{:bif, name, {:f, 0}, [{:x, 0}, operand], {:x, 0}}, :return]
+
+        calls =
+          :m
+          |> beam_file([function(:f, 1, 2, body)])
+          |> Bytecode.list_calls(@families)
+
+        assert calls == %{{:f, 1} => MapSet.new([{:erlang, name, 2}])}
       end
     end
 
@@ -636,17 +647,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       ]
 
       assert compile(body) =~
-               ~s/\ntry { x1 = typeof x0 === "number" ? Type.boolean(x0 < 5) : / <>
-                 ~s/Erlang["\\u{3C}\/2"](x0, 5); } catch (error) { / <>
+               "\ntry { x1 = Type.boolean(Interpreter.isLess(x0, 5)); } catch (error) { " <>
                  "if (!(error instanceof HologramBoxedError)) throw error; " <>
                  "{label = 3; continue body;} }\n"
     end
 
-    test "ordering bifs with a literal that isn't a small integer keep the call" do
-      for {name, key} <- [<: ~S(\u{3C}/2), >=: ~S(>=/2)],
+    test "ordering bifs with a literal that isn't a small integer take a constant" do
+      for {name, helper} <- [<: "isLess", >=: "isAtLeast"],
           literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
         assert compile([{:bif, name, {:f, 0}, [{:x, 0}, literal], {:x, 0}}, :return]) =~
-                 ~s/\nreturn Erlang["#{key}"](x0, c0);\n/
+                 "\nreturn Type.boolean(Interpreter.#{helper}(x0, c0));\n"
       end
     end
 

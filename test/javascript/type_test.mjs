@@ -166,6 +166,29 @@ describe("Type", () => {
     });
   });
 
+  describe("atomText()", () => {
+    it("atom", () => {
+      assert.equal(Type.atomText(Type.atom("abc")), "abc");
+    });
+
+    it("atom with empty text", () => {
+      assert.equal(Type.atomText(Type.atom("")), "");
+    });
+
+    it("not an atom", () => {
+      for (const term of [
+        Type.integer(1),
+        Type.integer(9007199254740992n),
+        Type.float(1.0),
+        Type.bitstring("abc"),
+        Type.list(),
+        Type.tuple([Type.atom("abc")]),
+      ]) {
+        assert.isNull(Type.atomText(term));
+      }
+    });
+  });
+
   describe("atomToString()", () => {
     it("plain atom", () => {
       assert.equal(Type.atomToString(Type.atom("abc")), "abc");
@@ -3102,6 +3125,33 @@ describe("Type", () => {
     });
   });
 
+  describe("isNonemptyList()", () => {
+    it("empty list", () => {
+      assert.isFalse(Type.isNonemptyList(Type.list()));
+    });
+
+    it("non-empty proper list", () => {
+      assert.isTrue(Type.isNonemptyList(Type.list([Type.integer(1)])));
+    });
+
+    it("improper list", () => {
+      const term = Type.improperList([Type.integer(1), Type.integer(2)]);
+      assert.isTrue(Type.isNonemptyList(term));
+    });
+
+    it("not a list", () => {
+      for (const term of [
+        Type.atom("abc"),
+        Type.integer(1),
+        Type.integer(9007199254740992n),
+        Type.float(1.0),
+        Type.tuple([Type.integer(1)]),
+      ]) {
+        assert.isFalse(Type.isNonemptyList(term));
+      }
+    });
+  });
+
   describe("isNumber()", () => {
     it("returns true for boxed floats", () => {
       const arg = Type.float(1.23);
@@ -3391,6 +3441,38 @@ describe("Type", () => {
     it("returns false if the term is a map", () => {
       const term = Type.map([[Type.atom("a"), Type.integer(1)]]);
       assert.isFalse(Type.isTuple(term));
+    });
+  });
+
+  describe("isTupleOfSize()", () => {
+    it("tuple of the size", () => {
+      const term = Type.tuple([Type.integer(1), Type.integer(2)]);
+      assert.isTrue(Type.isTupleOfSize(term, 2));
+    });
+
+    it("empty tuple", () => {
+      assert.isTrue(Type.isTupleOfSize(Type.tuple(), 0));
+      assert.isFalse(Type.isTupleOfSize(Type.tuple(), 1));
+    });
+
+    it("tuple of another size", () => {
+      const term = Type.tuple([Type.integer(1), Type.integer(2)]);
+
+      assert.isFalse(Type.isTupleOfSize(term, 1));
+      assert.isFalse(Type.isTupleOfSize(term, 3));
+    });
+
+    it("not a tuple", () => {
+      for (const term of [
+        Type.atom("ab"),
+        Type.integer(2),
+        Type.integer(9007199254740992n),
+        Type.float(2.0),
+        Type.bitstring("ab"),
+        Type.list([Type.integer(1), Type.integer(2)]),
+      ]) {
+        assert.isFalse(Type.isTupleOfSize(term, 2));
+      }
     });
   });
 

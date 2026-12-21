@@ -30,9 +30,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   # the scheduler's blocks for them, which pausable code enters instead of calling the ports.
   @scheduler_blocks %{{:erlang, :hibernate, 3} => "hibernate", {:erlang, :yield, 0} => "yield"}
 
-  # The BIFs computed in place when both operands are small integers. erlc swaps the operands of >
-  # and =<, so it emits only these two comparisons.
-  @in_place_bifs [:*, :+, :-, :<, :>=]
+  # The BIFs computed in place when both operands are small integers.
+  @in_place_bifs [:*, :+, :-]
+
+  # erlc swaps the operands of > and =<, so it emits only these two ordering comparisons.
+  @ordering_bifs [:<, :>=]
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -398,6 +400,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp bif_target(context, name, [_left, _right] = args) when name in @in_place_bifs,
     do: in_place_bif_target(context, name, args)
 
+  # The runtime's own comparison gives what the port gives, but the port still counts as called.
+  defp bif_target(context, name, [_left, _right] = args) when name in @ordering_bifs do
+    {js, new_context} = SmallIntegers.ordering(context, name, args)
+    {"Type.boolean(#{js})", Context.put_call(new_context, {:erlang, name, 2})}
+  end
+
   # Only a literal divisor is known not to be 0, which has to raise.
   defp bif_target(context, name, [_dividend, {:integer, divisor}] = args)
        when name in [:div, :rem] and divisor != 0,
@@ -448,9 +456,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     do: "#{check} ? (#{left} - (#{left} % #{right})) / #{right} + 0"
 
   defp in_place_js(:rem, check, left, right), do: "#{check} ? (#{left} % #{right}) + 0"
-
-  defp in_place_js(name, check, left, right),
-    do: "#{check} ? Type.boolean(#{left} #{name} #{right})"
 
   defp operands(context, operands),
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))

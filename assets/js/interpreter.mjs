@@ -1667,6 +1667,14 @@ export default class Interpreter {
     );
   }
 
+  // Returns whether the left term is greater than or equal to the right one in term order. A small
+  // integer is a JS number and every other term isn't.
+  static isAtLeast(left, right) {
+    return typeof left === "number" && typeof right === "number"
+      ? left >= right
+      : Interpreter.compareTerms(left, right) !== -1;
+  }
+
   static isEqual(left, right) {
     if (Type.isNumber(left)) {
       return (
@@ -1676,6 +1684,14 @@ export default class Interpreter {
     }
 
     return left === right || areEqual(left, right, $._isEqualStep);
+  }
+
+  // Returns whether the left term is less than the right one in term order. A small integer is a JS
+  // number and every other term isn't.
+  static isLess(left, right) {
+    return typeof left === "number" && typeof right === "number"
+      ? left < right
+      : Interpreter.compareTerms(left, right) === -1;
   }
 
   static isMatched(left, right, context) {

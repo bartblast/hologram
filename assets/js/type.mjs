@@ -175,6 +175,11 @@ export default class Type {
     return atom;
   }
 
+  // Returns the atom's text, or null for any other term.
+  static atomText(term) {
+    return Type.isAtom(term) ? Type.atomToString(term) : null;
+  }
+
   // Returns the atom's text, e.g. "Elixir.MyModule" for an alias.
   static atomToString(atom) {
     return atom.value;
@@ -812,6 +817,11 @@ export default class Type {
     return term === NIL_ATOM;
   }
 
+  // Improper lists are lists too, so it's any list but [].
+  static isNonemptyList(term) {
+    return Type.isList(term) && term.itemCount !== 0;
+  }
+
   static isNumber(term) {
     return Type.isInteger(term) || Type.isFloat(term);
   }
@@ -889,6 +899,10 @@ export default class Type {
 
   static isTuple(term) {
     return Array.isArray(term);
+  }
+
+  static isTupleOfSize(term, size) {
+    return Type.isTuple(term) && Type.tupleSize(term) === size;
   }
 
   static isVariablePattern(term) {

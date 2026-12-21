@@ -82,12 +82,14 @@ defmodule Hologram.Compiler.Bytecode do
 
   The layout handles labels and line instructions itself, and first turns each tail fun call
   (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
-  call_fun_last or call_fun2_last, as the BEAM loader does. `erlang:hibernate/0`, whose body only
-  stands for an instruction of the BEAM, is compiled from a body that waits for a message instead.
-  The layout sends every other instruction to the instruction family that claims its key: the
-  opcode, or `{opcode, name}` for instructions like `{:test, :is_list, ...}` or
-  `{:bif, :raise, ...}`, which is looked up first. A family module has `instructions/0`, returning
-  the keys it claims, and `encode(instruction, context) :: {iodata, context}`, using the helpers of
+  call_fun_last or call_fun2_last, as the BEAM loader does, and each is_tuple test followed by a
+  test_arity test of the same term with the same fail label into the test is_tuple_of_size.
+  `erlang:hibernate/0`, whose body only stands for an instruction of the BEAM, is compiled from a
+  body that waits for a message instead. The layout sends every other instruction to the
+  instruction family that claims its key: the opcode, or `{opcode, name}` for instructions like
+  `{:test, :is_list, ...}` or `{:bif, :raise, ...}`, which is looked up first. A family module has
+  `instructions/0`, returning the keys it claims, and
+  `encode(instruction, context) :: {iodata, context}`, using the helpers of
   `Hologram.Compiler.Bytecode.Context`. The statements it returns must:
 
     1. use only declared names: registers and locals recorded through the context helpers,
@@ -541,7 +543,7 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   defp compile_body(function, function_context, table) do
-    body = fold_fun_tail_calls(function.body)
+    body = fold_instructions(function.body)
 
     {reversed_body_js, context} =
       body
@@ -603,15 +605,31 @@ defmodule Hologram.Compiler.Bytecode do
   # (i_call_fun_last), which drops the caller's frame, so they become the pseudo-instruction
   # call_fun_last or call_fun2_last here. erlc emits the three adjacent, so a label between them
   # leaves them as they are.
-  defp fold_fun_tail_calls([{:call_fun, arity}, {:deallocate, _n}, :return | rest]),
-    do: [{:call_fun_last, arity} | fold_fun_tail_calls(rest)]
+  defp fold_instructions([{:call_fun, arity}, {:deallocate, _n}, :return | rest]),
+    do: [{:call_fun_last, arity} | fold_instructions(rest)]
 
-  defp fold_fun_tail_calls([{:call_fun2, tag, arity, fun}, {:deallocate, _n}, :return | rest]),
-    do: [{:call_fun2_last, tag, arity, fun} | fold_fun_tail_calls(rest)]
+  defp fold_instructions([{:call_fun2, tag, arity, fun}, {:deallocate, _n}, :return | rest]),
+    do: [{:call_fun2_last, tag, arity, fun} | fold_instructions(rest)]
 
-  defp fold_fun_tail_calls([instruction | rest]), do: [instruction | fold_fun_tail_calls(rest)]
+  # erlc tests the size of a tuple right after testing that the term is one. With one operand and one
+  # fail label, the two become the pseudo-instruction is_tuple_of_size. An operand can have a type
+  # in one test and not in the other.
+  defp fold_instructions([
+         {:test, :is_tuple, fail, [term]} = is_tuple,
+         {:test, :test_arity, other_fail, [tuple, size]} = test_arity | rest
+       ]) do
+    if fail == other_fail and untyped(term) == untyped(tuple),
+      do: [{:test, :is_tuple_of_size, fail, [term, size]} | fold_instructions(rest)],
+      else: [is_tuple, test_arity | fold_instructions(rest)]
+  end
 
-  defp fold_fun_tail_calls([]), do: []
+  defp fold_instructions([instruction | rest]), do: [instruction | fold_instructions(rest)]
+
+  defp fold_instructions([]), do: []
+
+  defp untyped({:tr, register, _type}), do: register
+
+  defp untyped(operand), do: operand
 
   # In the BEAM file erlang:hibernate/0 only calls itself. The BEAM loader turns each call of it into
   # an instruction that puts the process to sleep until its mailbox has a message. So it's compiled

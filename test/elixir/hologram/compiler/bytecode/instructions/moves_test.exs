@@ -103,7 +103,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
             is_list: "Type.isList(x0)",
             is_map: "Type.isMap(x0)",
             is_nil: "Type.isEmptyList(x0)",
-            is_nonempty_list: "Type.isList(x0) && !Type.isEmptyList(x0)",
+            is_nonempty_list: "Type.isNonemptyList(x0)",
             is_number: "Type.isNumber(x0)",
             is_pid: "Type.isPid(x0)",
             is_port: "Type.isPort(x0)",
@@ -137,6 +137,43 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                "\nif (!(Type.tupleSize(x0) === 2)) {label = 3; continue body;}\n"
     end
 
+    test "is_tuple followed by test_arity becomes one test" do
+      for {term, tuple} <- [
+            {{:x, 0}, {:x, 0}},
+            {{:x, 0}, {:tr, {:x, 0}, {:t_tuple, 2, true, %{}}}},
+            {{:tr, {:x, 0}, :any}, {:x, 0}}
+          ] do
+        js =
+          compile([
+            {:test, :is_tuple, {:f, 3}, [term]},
+            {:test, :test_arity, {:f, 3}, [tuple, 2]}
+          ])
+
+        assert js =~
+                 "case 2:\nif (!(Type.isTupleOfSize(x0, 2))) {label = 3; continue body;}\ncase 3:"
+      end
+    end
+
+    test "is_tuple and test_arity stay two tests unless they are adjacent, of one operand and label" do
+      is_tuple = {:test, :is_tuple, {:f, 3}, [{:x, 0}]}
+
+      for tests <- [
+            [is_tuple, {:test, :test_arity, {:f, 3}, [{:x, 1}, 2]}],
+            [is_tuple, {:test, :test_arity, {:f, 4}, [{:x, 0}, 2]}],
+            [is_tuple, {:label, 5}, {:test, :test_arity, {:f, 3}, [{:x, 0}, 2]}],
+            [is_tuple, {:move, {:x, 1}, {:x, 0}}, {:test, :test_arity, {:f, 3}, [{:x, 0}, 2]}]
+          ] do
+        js = compile(Enum.concat(tests, [{:label, 4}]), 2)
+
+        assert js =~ "if (!(Type.isTuple(x0))) {label = 3; continue body;}\n"
+
+        assert js =~
+                 ~r/if \(!\(Type\.tupleSize\(x[01]\) === 2\)\) \{label = [34]; continue body;\}\n/
+
+        refute js =~ "isTupleOfSize"
+      end
+    end
+
     test "is_tagged_tuple" do
       assert compile([{:test, :is_tagged_tuple, {:f, 3}, [{:x, 0}, 3, {:atom, :"it's \"ok\""}]}]) =~
                ~s/\nif (!(Type.isRecordTuple(x0, "it's \\"ok\\"", 3))) {label = 3; continue body;}\n/
@@ -146,8 +183,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       for {name, condition} <- [
             is_eq: "Interpreter.isEqual(x0, c0)",
             is_eq_exact: "Interpreter.isStrictlyEqual(x0, c0)",
-            is_ge: "Interpreter.compareTerms(x0, c0) !== -1",
-            is_lt: "Interpreter.compareTerms(x0, c0) === -1",
+            is_ge: "Interpreter.isAtLeast(x0, c0)",
+            is_lt: "Interpreter.isLess(x0, c0)",
             is_ne: "!Interpreter.isEqual(x0, c0)",
             is_ne_exact: "!Interpreter.isStrictlyEqual(x0, c0)"
           ] do
@@ -165,7 +202,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
     test "exact comparisons with a small tuple compare in place" do
       check =
-        "Type.isTuple(x0) && Type.tupleSize(x0) === 2 && " <>
+        "Type.isTupleOfSize(x0, 2) && " <>
           "Type.tupleGet(x0, 0) === c0 && Type.tupleGet(x0, 1) === 0"
 
       for {name, condition} <- [is_eq_exact: check, is_ne_exact: "!(#{check})"] do
@@ -189,32 +226,28 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       end
     end
 
-    test "ordering comparisons compare small integers in place" do
-      for {name, op, general_op} <- [{:is_ge, ">=", "!=="}, {:is_lt, "<", "==="}],
-          {args, check, left, right} <- [
-            {[{:x, 0}, {:y, 1}], ~s/typeof x0 === "number" && typeof y1 === "number"/, "x0",
-             "y1"},
-            {[{:tr, {:x, 0}, :any}, {:integer, 5}], ~s/typeof x0 === "number"/, "x0", "5"},
-            {[{:integer, 5}, {:x, 0}], ~s/typeof x0 === "number"/, "5", "x0"},
-            {[{:x, 0}, {:integer, -5}], ~s/typeof x0 === "number"/, "x0", "-5"}
+    test "ordering comparisons take small integer literals in place" do
+      for {name, helper} <- [is_ge: "isAtLeast", is_lt: "isLess"],
+          {args, args_js} <- [
+            {[{:x, 0}, {:y, 1}], "x0, y1"},
+            {[{:tr, {:x, 0}, :any}, {:integer, 5}], "x0, 5"},
+            {[{:integer, 5}, {:x, 0}], "5, x0"},
+            {[{:x, 0}, {:integer, -5}], "x0, -5"}
           ] do
         js = compile([{:test, name, {:f, 3}, args}])
 
         assert js =~
-                 "\nif (!(#{check} ? #{left} #{op} #{right} : " <>
-                   "Interpreter.compareTerms(#{left}, #{right}) #{general_op} -1)) " <>
-                   "{label = 3; continue body;}\n"
+                 "\nif (!(Interpreter.#{helper}(#{args_js}))) {label = 3; continue body;}\n"
 
         refute js =~ "const c0"
       end
     end
 
-    test "ordering comparisons with a literal that isn't a small integer are general" do
-      for {name, general_op} <- [is_ge: "!==", is_lt: "==="],
+    test "ordering comparisons with a literal that isn't a small integer take a constant" do
+      for {name, helper} <- [is_ge: "isAtLeast", is_lt: "isLess"],
           literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
         assert compile([{:test, name, {:f, 3}, [{:x, 0}, literal]}]) =~
-                 "\nif (!(Interpreter.compareTerms(x0, c0) #{general_op} -1)) " <>
-                   "{label = 3; continue body;}\n"
+                 "\nif (!(Interpreter.#{helper}(x0, c0))) {label = 3; continue body;}\n"
       end
     end
 
@@ -222,7 +255,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       list = [{:atom, :a}, {:f, 3}, {:atom, :"b\"c"}, {:f, 4}]
 
       assert compile([{:select_val, {:x, 0}, {:f, 1}, {:list, list}}, {:label, 4}]) =~
-               ~s/\nswitch (Type.isAtom(x0) ? Type.atomToString(x0) : null) {\n/ <>
+               ~s/\nswitch (Type.atomText(x0)) {\n/ <>
                  ~s/case "a": label = 3; continue body;\n/ <>
                  ~s/case "b\\"c": label = 4; continue body;\n/ <>
                  ~s/default: return Interpreter.raiseFunctionClause(m, "f", [x0]);\n}\n/
