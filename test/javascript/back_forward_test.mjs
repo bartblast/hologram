@@ -20,6 +20,7 @@ import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
+import EtsStorage from "../../assets/js/ets_storage.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -3509,12 +3510,12 @@ describe("BackForward", () => {
 
       // No page has mounted in a document that is still starting.
       it("leaves the stored ETS tables alone until they have been read", async () => {
-        const saveEtsStub = sinon.stub(Hologram, "saveEts");
-        Hologram.isEtsRestored = false;
+        const saveStub = sinon.stub(EtsStorage, "save");
+        EtsStorage.isRestored = false;
 
         try {
           Hologram.handleBeforeunloadEvent();
-          sinon.assert.notCalled(saveEtsStub);
+          sinon.assert.notCalled(saveStub);
 
           // The read is held open, so an unload during it would write over the stored tables.
           let failRead;
@@ -3527,20 +3528,20 @@ describe("BackForward", () => {
             },
           });
 
-          const restoring = Hologram.restoreEts();
+          const restoring = EtsStorage.restore();
           await waitForEventLoop();
 
           Hologram.handleBeforeunloadEvent();
-          sinon.assert.notCalled(saveEtsStub);
+          sinon.assert.notCalled(saveStub);
 
           failRead(new Error("no OPFS"));
           await restoring;
 
           Hologram.handleBeforeunloadEvent();
-          sinon.assert.calledOnce(saveEtsStub);
+          sinon.assert.calledOnce(saveStub);
         } finally {
-          Hologram.isEtsRestored = false;
-          saveEtsStub.restore();
+          EtsStorage.isRestored = false;
+          saveStub.restore();
         }
       });
 

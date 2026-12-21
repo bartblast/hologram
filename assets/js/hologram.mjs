@@ -14,6 +14,7 @@ import Deserializer from "./deserializer.mjs";
 import Dispatch from "./dispatch.mjs";
 import ERTS from "./erts.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
+import EtsStorage from "./ets_storage.mjs";
 import EventListenerRegistry from "./event_listener_registry.mjs";
 import EventListeners from "./event_listeners.mjs";
 import GlobalRegistry from "./global_registry.mjs";
@@ -32,7 +33,6 @@ import PerformanceTimer from "./performance_timer.mjs";
 import PortedFunctions from "./ported_functions.mjs";
 import Renderer from "./renderer.mjs";
 import ScriptRegistry from "./script_registry.mjs";
-import Serializer from "./serializer.mjs";
 import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 import Throttler from "./throttler.mjs";
@@ -61,8 +61,6 @@ import TransitionEvent from "./events/transition_event.mjs";
 
 // TODO: test
 export default class Hologram {
-  static #ETS_STORAGE_KEY = "hologram_ets";
-
   // A redirect can point at a page that redirects again, so a cycle would fetch forever without a
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
@@ -251,11 +249,6 @@ export default class Hologram {
   // Made public to make tests easier
   static pendingJsInteropActions = [];
 
-  // Made public to make tests easier
-  //
-  // Whether the stored ETS tables have been read. Tables saved before that would be the empty ones,
-  // written over the stored ones.
-  static isEtsRestored = false;
   static #registeredPageModules = new Set();
 
   // The page that was asked for when the page this tab shows is an error page rendered in its
@@ -1351,16 +1344,6 @@ export default class Hologram {
     return Hologram.#requestedPage?.pageModule ?? null;
   }
 
-  // Made public to make tests easier
-  //
-  // Takes in the client ETS tables a document stored on leaving, when they were stored for the
-  // identity this document was rendered for (see #adoptStoredEts).
-  static async restoreEts() {
-    await $.#readStoredEts();
-
-    $.isEtsRestored = true;
-  }
-
   static run() {
     Hologram.#onReady(async () => {
       try {
@@ -1399,45 +1382,6 @@ export default class Hologram {
     $.#documentSnapshot = null;
 
     await BackForward.restoreStartSnapshot(pageSnapshot);
-  }
-
-  // Made public to make tests easier
-  //
-  // Stores the client ETS tables for the next document. They live for the whole document and can
-  // hold what any identity it was in put in them, so they are stamped with the document's
-  // identity only while its first period lasts (see IdentityTracker.tagFor).
-  static async saveEts() {
-    const storageKey = $.#ETS_STORAGE_KEY;
-
-    const serializedEts = Serializer.serialize(
-      {
-        identityTag: IdentityTracker.tagFor(IdentityTracker.documentPeriod),
-        tables: ERTS.ets,
-      },
-      "client",
-    );
-
-    // Save to session storage first (guaranteed to complete synchronously)
-    try {
-      sessionStorage.setItem(storageKey, serializedEts);
-    } catch (error) {
-      console.error("Failed to save ETS to session storage:", error);
-    }
-
-    // Then try OPFS (async, may not complete before page unload on beforeunload)
-    try {
-      const root = await navigator.storage.getDirectory();
-      const fileHandle = await root.getFileHandle(storageKey, {create: true});
-      const writable = await fileHandle.createWritable();
-      await writable.write(serializedEts);
-      await writable.close();
-
-      // Successfully saved to OPFS, clear session storage
-      sessionStorage.removeItem(storageKey);
-    } catch (opfsError) {
-      console.error("Failed to save ETS to OPFS:", opfsError);
-      // Session storage still has the data as fallback
-    }
   }
 
   // Runs the action once its delay has elapsed. The timer's callback is a new task, so the browser
@@ -1628,16 +1572,6 @@ export default class Hologram {
     delete globalThis.Hologram._loadedScripts;
     delete globalThis.Hologram._recordFailedScript;
     delete globalThis.Hologram._recordLoadedScript;
-  }
-
-  // Takes in the tables a document stored, when they were stored for the identity this document
-  // was rendered for. Tables stored for another identity can hold another user's data, and ones
-  // stored with no tag - before stored tables were tagged, or after the identity changed under
-  // them - can hold anyone's: the tables are left as they are then, which at boot is empty.
-  static #adoptStoredEts(storedEts) {
-    if (IdentityTracker.isCurrentTag(storedEts?.identityTag)) {
-      ERTS.ets = storedEts.tables;
-    }
   }
 
   // Takes the next number for a navigation the visitor began (see navigationCount).
@@ -2017,8 +1951,8 @@ export default class Hologram {
     } finally {
       BackForward.savePageSnapshot(true);
 
-      if ($.isEtsRestored) {
-        $.saveEts();
+      if (EtsStorage.isRestored) {
+        EtsStorage.save();
       }
     }
   }
@@ -2203,7 +2137,7 @@ export default class Hologram {
 
     $.#documentSnapshot = await BackForward.findDocumentSnapshot(documentEntry);
 
-    await $.restoreEts();
+    await EtsStorage.restore();
 
     // The data layer's replica identity, durable store and tab group, before the mount: the restore
     // that follows the mount runs synchronously, and the group is joined before the stream opens.
@@ -3231,36 +3165,6 @@ export default class Hologram {
 
   static #registerPageModule(pageModule) {
     $.#registeredPageModules.add(pageModule.value);
-  }
-
-  static async #readStoredEts() {
-    const storageKey = $.#ETS_STORAGE_KEY;
-
-    // Try OPFS first
-    try {
-      const root = await navigator.storage.getDirectory();
-      const fileHandle = await root.getFileHandle(storageKey, {create: false});
-      const file = await fileHandle.getFile();
-      const serialized = await file.text();
-      $.#adoptStoredEts(Deserializer.deserialize(serialized));
-      return;
-    } catch {
-      // Fall through to session storage
-    }
-
-    // Fallback to session storage if OPFS fails
-    const serialized = sessionStorage.getItem(storageKey);
-
-    if (serialized) {
-      try {
-        $.#adoptStoredEts(Deserializer.deserialize(serialized));
-      } catch (error) {
-        console.error("Failed to restore ETS from session storage:", error);
-        ERTS.ets = {}; // Reset to empty on deserialization failure
-      }
-    } else {
-      // No stored state found, keep current (likely empty) state
-    }
   }
 
   // Takes out of the page the nodes Hologram.UI.Runtime renders for the first load only, which the

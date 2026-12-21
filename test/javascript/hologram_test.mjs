@@ -33,6 +33,7 @@ import Debouncer from "../../assets/js/debouncer.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
+import EtsStorage from "../../assets/js/ets_storage.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
@@ -9174,7 +9175,7 @@ describe("Hologram", () => {
   });
 
   describe("handleBeforeunloadEvent()", () => {
-    let executeActionStub, saveEtsStub, savePageSnapshotStub;
+    let executeActionStub, saveStub, savePageSnapshotStub;
 
     const actionSpecDom = Type.keywordList([
       [Type.atom("text"), Type.bitstring("my_action")],
@@ -9182,10 +9183,10 @@ describe("Hologram", () => {
 
     beforeEach(() => {
       ActionQueue.entries = [];
-      Hologram.isEtsRestored = true;
+      EtsStorage.isRestored = true;
 
       executeActionStub = sinon.stub(Hologram, "executeAction");
-      saveEtsStub = sinon.stub(Hologram, "saveEts");
+      saveStub = sinon.stub(EtsStorage, "save");
       savePageSnapshotStub = sinon.stub(BackForward, "savePageSnapshot");
 
       const event = new window.MouseEvent("click");
@@ -9196,7 +9197,7 @@ describe("Hologram", () => {
     afterEach(() => {
       Hologram.releaseClickHold();
       ActionQueue.entries = [];
-      Hologram.isEtsRestored = false;
+      EtsStorage.isRestored = false;
       sinon.restore();
     });
 
@@ -9207,13 +9208,9 @@ describe("Hologram", () => {
 
       sinon.assert.calledOnce(executeActionStub);
       sinon.assert.calledOnceWithExactly(savePageSnapshotStub, true);
-      sinon.assert.calledOnce(saveEtsStub);
+      sinon.assert.calledOnce(saveStub);
 
-      sinon.assert.callOrder(
-        executeActionStub,
-        savePageSnapshotStub,
-        saveEtsStub,
-      );
+      sinon.assert.callOrder(executeActionStub, savePageSnapshotStub, saveStub);
     });
 
     it("saves the page and the ETS tables when a held action raises", () => {
@@ -9226,7 +9223,7 @@ describe("Hologram", () => {
       );
 
       sinon.assert.calledOnceWithExactly(savePageSnapshotStub, true);
-      sinon.assert.calledOnce(saveEtsStub);
+      sinon.assert.calledOnce(saveStub);
     });
   });
 
@@ -11609,63 +11606,6 @@ describe("Hologram", () => {
     });
   });
 
-  // jsdom has no OPFS, so the tables go through session storage.
-  describe("restoreEts()", () => {
-    const tables = {my_table: Type.atom("my_value")};
-
-    const store = (record) =>
-      sessionStorage.setItem(
-        "hologram_ets",
-        Serializer.serialize(record, "client"),
-      );
-
-    beforeEach(() => {
-      IdentityTracker.init("1.tag-1");
-      ERTS.ets = {};
-    });
-
-    afterEach(() => {
-      clearIdentityTracker();
-      ERTS.ets = {};
-      sessionStorage.clear();
-    });
-
-    it("takes in tables stored for the identity the document was rendered for", async () => {
-      store({identityTag: "1.tag-1", tables: tables});
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, tables);
-    });
-
-    // They can hold another user's data.
-    it("leaves the tables empty when they were stored for another identity", async () => {
-      store({identityTag: "2.tag-2", tables: tables});
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, {});
-    });
-
-    // Stored after the identity changed under them, so they can hold what two identities put in
-    // them.
-    it("leaves the tables empty when they were stored with no identity tag", async () => {
-      store({identityTag: null, tables: tables});
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, {});
-    });
-
-    it("leaves the tables empty when they were stored before stored tables were tagged", async () => {
-      store(tables);
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, {});
-    });
-  });
-
   describe("run()", () => {
     const errorPageModule = Type.atom(
       "Elixir.Hologram.Test.Fixtures.DocumentErrorPage",
@@ -11943,47 +11883,6 @@ describe("Hologram", () => {
 
       assert.equal(Hologram.bootState, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
-    });
-  });
-
-  // jsdom has no OPFS, so the tables go through session storage.
-  describe("saveEts()", () => {
-    const tables = {my_table: Type.atom("my_value")};
-
-    const storedRecord = () =>
-      Deserializer.deserialize(sessionStorage.getItem("hologram_ets"));
-
-    let consoleErrorStub;
-
-    beforeEach(() => {
-      IdentityTracker.init("1.tag-1");
-      ERTS.ets = tables;
-      consoleErrorStub = sinon.stub(console, "error");
-    });
-
-    afterEach(() => {
-      consoleErrorStub.restore();
-      clearIdentityTracker();
-      ERTS.ets = {};
-      sessionStorage.clear();
-    });
-
-    it("stamps the tables with the identity the document was rendered for", async () => {
-      await Hologram.saveEts();
-
-      const record = storedRecord();
-
-      assert.equal(record.identityTag, "1.tag-1");
-      assert.deepStrictEqual(record.tables, tables);
-    });
-
-    // The tables live for the whole document, so they can hold what both identities put in them.
-    it("stamps the tables with no identity tag when the identity changed since the document was loaded", async () => {
-      IdentityTracker.observe("2.tag-2");
-
-      await Hologram.saveEts();
-
-      assert.isNull(storedRecord().identityTag);
     });
   });
 
