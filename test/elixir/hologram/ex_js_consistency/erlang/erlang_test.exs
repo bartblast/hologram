@@ -2697,6 +2697,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                -1_006_518_773_863_120_376
     end
 
+    # Subtracted from the operand, so a failure doesn't print a million-digit integer. A result at
+    # the limit has only a JS test, since the BEAM gives a broken term for it instead of raising.
+    test "result just below the integer size limit" do
+      integer = 2 - max_integer()
+
+      result = :erlang.band(integer, -2)
+
+      assert integer - result == 1
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.band(5.0, 3)",
@@ -5090,6 +5100,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.bnot(-9_007_199_254_740_992) == 9_007_199_254_740_991
     end
 
+    # Added to the operand, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      integer = max_integer() - 1
+
+      result = :erlang.bnot(integer)
+
+      assert result + integer == -1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      max = max_integer()
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bnot, [max]}
+    end
+
     test "raises ArithmeticError if the argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bnot(2.0)",
@@ -5107,6 +5134,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :bnot, [2.0], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer.
+    test "error frame carries args and error_info if the result is too large" do
+      max = max_integer()
+
+      {module, function, args, info} =
+        try do
+          :erlang.bnot(max)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :bnot, @erts_info}
+
+      same_args? = args == [max]
+      assert same_args?
     end
   end
 
@@ -5477,6 +5521,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                969_918_091_177_188_725
     end
 
+    # Added to the operand, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      integer = max_integer() - 1
+
+      result = :erlang.bxor(integer, -1)
+
+      assert result + integer == -1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      max = max_integer()
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bxor, [max, -1]}
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bxor(5.0, 3)",
@@ -5500,6 +5561,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :bxor, [5.0, 3], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer. The operand is
+    # wrapped, since the compiler drops the try around bxor/2 when it knows both operands are integers.
+    test "error frame carries args and error_info if the result is too large" do
+      max = wrap_term(max_integer())
+
+      {module, function, args, info} =
+        try do
+          :erlang.bxor(max, -1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :bxor, @erts_info}
+
+      same_args? = args == [max, -1]
+      assert same_args?
     end
   end
 

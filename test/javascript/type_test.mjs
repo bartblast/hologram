@@ -1760,6 +1760,29 @@ describe("Type", () => {
     it("negative number and BigInt", () => {
       assert.strictEqual(Type.integerBand(-1, 2n ** 60n), 2n ** 60n);
     });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest integer below the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBand(max, -1) === max);
+      assert.isTrue(Type.integerBand(-max, -1) === -max);
+    });
+
+    it("negative BigInts with a result at the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBand(-max, -(2n ** 4_194_239n)) === null);
+      assert.isTrue(Type.integerBand(-max, -max + 1n) === null);
+    });
+
+    it("negative number and BigInt with a result at the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBand(-2, -max) === null);
+    });
   });
 
   describe("integerBnot()", () => {
@@ -1789,6 +1812,20 @@ describe("Type", () => {
 
     it("BigInt staying past 2^53", () => {
       assert.strictEqual(Type.integerBnot(2n ** 60n), -(2n ** 60n) - 1n);
+    });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest integer below the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBnot(max - 1n) === -max);
+      assert.isTrue(Type.integerBnot(-max) === max - 1n);
+    });
+
+    it("result at the integer size limit", () => {
+      assert.isTrue(Type.integerBnot(2n ** 4_194_240n - 1n) === null);
     });
   });
 
@@ -2116,6 +2153,24 @@ describe("Type", () => {
 
     it("number and BigInt", () => {
       assert.strictEqual(Type.integerBxor(5, 2n ** 60n), 2n ** 60n + 5n);
+    });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest integer below the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBxor(max - 1n, 1) === max);
+      assert.isTrue(Type.integerBxor(max - 1n, -1) === -max);
+    });
+
+    it("result at the integer size limit", () => {
+      const max = 2n ** 4_194_240n - 1n;
+
+      assert.isTrue(Type.integerBxor(max, -1) === null);
+      assert.isTrue(Type.integerBxor(-1, max) === null);
+      assert.isTrue(Type.integerBxor(-max, 1) === null);
     });
   });
 

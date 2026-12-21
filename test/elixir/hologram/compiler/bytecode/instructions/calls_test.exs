@@ -2955,6 +2955,79 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
     end
 
+    # The functions with a guard are exported, so the Erlang compiler can't tell that they only get
+    # integers, and the guard BIFs keep their fail labels. xk/1 checks the type itself, which drops the
+    # label, so there the error escapes the guard on the BEAM too.
+    @bitwise_limit_source """
+    -module(bytecode_calls_bitwise_limit).
+    -export([a/2, ag/2, and_guard/2, n/2, ng/2, not_guard/1, x/3, xg/3, xk/2, xl/2,
+             xor_guard/2, xor_literal_guard/1]).
+    a(S, Y) -> M = -max(S), try M band Y of R -> R - M catch error:E -> E end.
+    ag(S, T) -> and_guard(-max(S), -(1 bsl T)).
+    n(S, Sign) -> M = Sign * max(S), try bnot M of R -> R + M catch error:E -> E end.
+    ng(S, Sign) -> not_guard(Sign * max(S)).
+    x(S, Sign, Y) -> M = Sign * max(S), try M bxor Y of R -> (R bxor Y) - M catch error:E -> E end.
+    xg(S, Sign, Y) -> xor_guard(Sign * max(S), Y).
+    xk(S, Sign) -> try xor_known_guard(Sign * max(S)) catch error:E -> E end.
+    xl(S, Sign) -> xor_literal_guard(Sign * max(S)).
+    and_guard(X, Y) when X band Y < 0 -> yes; and_guard(_, _) -> no.
+    max(S) -> P = 1 bsl (S - 1), P - 1 + P.
+    not_guard(X) when bnot X =/= 0 -> yes; not_guard(_) -> no.
+    xor_guard(X, Y) when X bxor Y =/= 0 -> yes; xor_guard(_, _) -> no.
+    xor_known_guard(X) when is_integer(X), X bxor -1 =/= 0 -> yes; xor_known_guard(_) -> no.
+    xor_literal_guard(X) when X bxor -1 =/= 0 -> yes; xor_literal_guard(_) -> no.
+    """
+
+    # The functions build the big integers from a shift and return something small, like the ones for
+    # the shifts above.
+    test "bitwise operators near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      bodies =
+        @bitwise_limit_source
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Map.get(:functions)
+        |> Map.new(&{&1.name, &1.body})
+
+      for {name, bif} <- [
+            and_guard: :band,
+            not_guard: :bnot,
+            xor_guard: :bxor,
+            xor_literal_guard: :bxor
+          ] do
+        assert Enum.any?(bodies[name], &guard_bif?(&1, bif)), "no guard #{bif} in #{name}"
+      end
+
+      refute Enum.any?(bodies.xor_known_guard, &guard_bif?(&1, :bxor))
+
+      sizes = [4_194_239, 4_194_240]
+
+      calls =
+        for(
+          name <- [:n, :ng, :xk, :xl],
+          size <- sizes,
+          sign <- [1, -1],
+          do: {name, [size, sign]}
+        ) ++
+          for(
+            name <- [:x, :xg],
+            size <- sizes,
+            sign <- [1, -1],
+            other <- [-1, 0, 1],
+            do: {name, [size, sign, other]}
+          ) ++
+          [{:a, [4_194_240, -1]}, {:ag, [4_194_240, 0]}, {:ag, [4_194_239, 4_194_238]}]
+
+      assert_runs_like_beam(@bitwise_limit_source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # Not compared with the BEAM, where band/2 gives a broken term here instead of raising. The guard
+    # fails there too.
+    test "band/2 past the integer size limit in a guard", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@bitwise_limit_source)
+
+      assert run_js(binary, [{:ag, [4_194_240, 4_194_239]}], tmp_dir) == [{:ok, :no}]
+    end
+
     test "node/1 in a guard", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_guard_node).

@@ -466,8 +466,9 @@ export default class Type {
   // and return an integer term. Two numbers stay on number arithmetic while the result is a safe
   // integer: if the true result is safe, the number operation computes it exactly, and if it isn't,
   // the rounded result is at least 2^53 in magnitude and fails the check, so BigInt redoes it.
-  // integerAdd, integerBsl, integerBsr, integerMultiply and integerSubtract return null when the
-  // result is past the BEAM's integer size limit, and the caller raises system_limit.
+  // integerAdd, integerBand, integerBnot, integerBsl, integerBsr, integerBxor, integerMultiply and
+  // integerSubtract return null when the result is past the BEAM's integer size limit, and the
+  // caller raises system_limit.
 
   static integerAbs(integer) {
     if (typeof integer === "number") {
@@ -496,7 +497,7 @@ export default class Type {
       return left & right;
     }
 
-    return Type.#integerFromBigInt(BigInt(left) & BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) & BigInt(right));
   }
 
   static integerBnot(integer) {
@@ -509,7 +510,7 @@ export default class Type {
       }
     }
 
-    return Type.#integerFromBigInt(~BigInt(integer));
+    return Type.#integerWithinLimitFromBigInt(~BigInt(integer));
   }
 
   static integerBor(left, right) {
@@ -566,7 +567,7 @@ export default class Type {
       return left ^ right;
     }
 
-    return Type.#integerFromBigInt(BigInt(left) ^ BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) ^ BigInt(right));
   }
 
   // Truncates toward zero, like Erlang's div. The divisor must not be zero (callers check).

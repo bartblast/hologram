@@ -2240,7 +2240,19 @@ const Erlang = {
       ]);
     }
 
-    return Type.integerBand(integer1, integer2);
+    const result = Type.integerBand(integer1, integer2);
+
+    // The result is past the BEAM's integer size limit, which takes two negative integers. The BEAM
+    // doesn't raise here, it returns a broken term that isn't an integer and fails guards. The
+    // client has no such term, so it raises like the other operators.
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "band", [
+        integer1,
+        integer2,
+      ]);
+    }
+
+    return result;
   },
   // End band/2
   // Deps: []
@@ -3514,7 +3526,14 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bnot", [integer]);
     }
 
-    return Type.integerBnot(integer);
+    const result = Type.integerBnot(integer);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bnot", [integer]);
+    }
+
+    return result;
   },
   // End bnot/1
   // Deps: []
@@ -3586,7 +3605,17 @@ const Erlang = {
       ]);
     }
 
-    return Type.integerBxor(integer1, integer2);
+    const result = Type.integerBxor(integer1, integer2);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bxor", [
+        integer1,
+        integer2,
+      ]);
+    }
+
+    return result;
   },
   // End bxor/2
   // Deps: []
