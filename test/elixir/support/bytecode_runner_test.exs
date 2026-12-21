@@ -356,6 +356,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  test "the :main_js option runs the given JS in place of the compiled module", %{
+    tmp_dir: tmp_dir
+  } do
+    main_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x) => Type.tuple([x]));
+    """
+
+    binary = compile_erlang(@identity_source)
+
+    assert run_js(binary, [{:id, [:a]}], tmp_dir) == [{:ok, :a}]
+    assert run_js(binary, [{:id, [:a]}], tmp_dir, main_js: main_js) == [{:ok, {:a}}]
+  end
+
   test "a timeout that isn't 1 to 4294967295 milliseconds raises before node starts", %{
     tmp_dir: tmp_dir
   } do

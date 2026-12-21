@@ -10425,6 +10425,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :make_tuple, [2.0, :a]}
     end
 
+    test "raises ArgumentError when arity is one past the max tuple size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :make_tuple, [16_777_216, :a]}
+    end
+
+    test "raises ArgumentError when arity is past the max JavaScript array length" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :make_tuple, [10_000_000_000_000, :a]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:a)
 

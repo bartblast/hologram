@@ -19819,6 +19819,22 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError when arity is one past the max tuple size", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(16_777_216), atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when arity is past the max JavaScript array length", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(10_000_000_000_000n), atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 

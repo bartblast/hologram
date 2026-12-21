@@ -5545,8 +5545,15 @@ const Erlang = {
 
   // Start make_tuple/2
   "make_tuple/2": (arity, value) => {
+    // The max tuple size on the BEAM
+    const MAX_ARITY = 16_777_215n;
+
     // The Erlang implementation says that the index is out of range even when it is not an integer
-    if (!Type.isInteger(arity) || Type.integerToBigInt(arity) < 0n) {
+    if (
+      !Type.isInteger(arity) ||
+      Type.integerToBigInt(arity) < 0n ||
+      Type.integerToBigInt(arity) > MAX_ARITY
+    ) {
       Interpreter.raiseBifError("badarg", "erlang", "make_tuple", [
         arity,
         value,
