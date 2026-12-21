@@ -16,16 +16,19 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # (the runtime calls a component's functions), and a caller whose code shows no call of the
   # function (a capture, a protocol dispatch, a call the graph was given by hand).
   #
-  # A call that names its function but gives the graph no edge to it, such as `mod.build(x)`, is an
-  # indirect call (see Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). When the callers
-  # the graph has keep a call closed, the reached indirect calls that can land on the function are
-  # followed too: those with its name and arity, or with an argument list the code does not write
-  # out, on its module or on one the code does not name. Such a call may never run the function, so
-  # following it can open more than the page needs. Some callers stay unseen: a call whose function
-  # name is known only at runtime, a call an Erlang module makes on a module it does not name
-  # (`Mod:build(X)`), and a call in code that ships only in a struct type's chunk, which is outside
-  # the page's reach. A function only they call opens, as one no reached function calls, but when it
-  # has another caller too, that one alone decides.
+  # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
+  # `spawn_link(mod, :build, [x])`, is an indirect call (see
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). So is every :erlang.hibernate/3 that
+  # names its function: a bytecode-built module runs that function when the process wakes up, but
+  # the graph of a module built from its IR has no edge to it. When the callers the graph has keep a
+  # call closed, the reached indirect calls that can land on the function are followed too: those
+  # with its name and arity, or with an argument list the code does not write out, on its module or
+  # on one the code does not name. Such a call may never run the function, so following it can open
+  # more than the page needs. Some callers stay unseen: a call whose function name is known only at
+  # runtime, a call an Erlang module makes on a module it does not name (`Mod:build(X)`), and a call
+  # in code that ships only in a struct type's chunk, which is outside the page's reach. A function
+  # only they call opens, as one no reached function calls, but when it has another caller too, that
+  # one alone decides.
   #
   # The graph of a module built from its BEAM file (see beam_elixir_modules in
   # Hologram.Compiler.CallGraph) holds what erlc made of the code, while the arguments are read from

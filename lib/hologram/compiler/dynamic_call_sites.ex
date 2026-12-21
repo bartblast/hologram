@@ -13,7 +13,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # reached only that way is bundled, reflection functions included.
   #
   # It also finds the indirect calls: calls that name their function but give the call graph no edge
-  # to it, such as `mod.build(x)` (see list_indirect_calls/1). Such a call can pass a value to a
+  # to it, such as `mod.build(x)`, and those of :erlang.hibernate/3, which give it one only in a
+  # module built from its BEAM file (see list_indirect_calls/1). Such a call can pass a value to a
   # function whose callers the graph knows only in part.
 
   import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
@@ -51,11 +52,11 @@ defmodule Hologram.Compiler.DynamicCallSites do
   Lists the calls of the given function in the given clause of a function of the given module, one
   list per call, holding each argument's kind and IR. A call is a remote call with the callee's
   module written in the code, a local call when the callee is a function of the clause's module, or
-  an apply/3 or a spawn (see `Hologram.Compiler.SpawnFunctions`) with the module, the function and
-  the argument list written out. An argument is `:literal` when it is an atom written in the code,
-  `{:param, index}` when it is the clause's parameter at that index, and `:other` otherwise. A call
-  in an anonymous function keeps its arguments' kinds, since a closure sees the value its enclosing
-  function was given.
+  an apply/3, an `:erlang.hibernate/3` or a spawn (see `Hologram.Compiler.SpawnFunctions`) with the
+  module, the function and the argument list written out. An argument is `:literal` when it is an
+  atom written in the code, `{:param, index}` when it is the clause's parameter at that index, and
+  `:other` otherwise. A call in an anonymous function keeps its arguments' kinds, since a closure
+  sees the value its enclosing function was given.
   """
   @spec call_args(IR.FunctionClause.t(), module, mfa) :: [[{arg_kind, IR.t()}]]
   def call_args(%IR.FunctionClause{params: params, guards: guards, body: body}, module, callee) do
@@ -89,12 +90,15 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   @doc """
   Lists the indirect calls in the given function clause, each once, sorted: the calls that name
-  their function but give the call graph no edge to it. They are a remote call on a module the code
-  does not name, an apply/3 or spawn/3 that names the function but not the module or that has no
-  argument list written out, and an `:erlang.make_fun/3` that names the function. The kinds of the
-  arguments are those of call_args/3, and nil when the argument list is not written out or the call
-  only makes a function. A call with no arguments and a call whose arguments are all `:literal` are
-  not listed, since neither can pass a function a module the code does not name.
+  their function but may give the call graph no edge to it. They are a remote call on a module the
+  code does not name, an apply/3 or a spawn (see `Hologram.Compiler.SpawnFunctions`) that names the
+  function but not the module or that has no argument list written out, and an `:erlang.hibernate/3`
+  or an `:erlang.make_fun/3` that names the function. A hibernate/3 counts with the module and the
+  argument list written out too, since only the graph of a module built from its BEAM file has an
+  edge for it. The kinds of the arguments are those of call_args/3, and nil when the argument list
+  is not written out or the call only makes a function. A call with no arguments and a call whose
+  arguments are all `:literal` are not listed, since neither can pass a function a module the code
+  does not name.
   """
   @spec list_indirect_calls(IR.FunctionClause.t()) :: [indirect_call]
   def list_indirect_calls(%IR.FunctionClause{params: params, guards: guards, body: body}) do
@@ -104,14 +108,27 @@ defmodule Hologram.Compiler.DynamicCallSites do
     |> Enum.sort()
   end
 
-  defp add_indirect_call(calls, module, function, args, params) do
+  # The call graph has an edge to the function an apply or a spawn with everything written out names.
+  # In a module built from its BEAM file, a spawn's comes from a scan that can miss it (see the TODO
+  # in Hologram.Compiler.Bytecode.NamedTargets).
+  defp add_indirect_apply(calls, %IR.AtomType{}, _function, %IR.ListType{}, _params), do: calls
+
+  defp add_indirect_apply(calls, module, function, args, params) do
+    add_indirect_call(calls, module, function, args, params)
+  end
+
+  defp add_indirect_call(calls, module, function, %IR.ListType{data: args}, params) do
     arg_kinds = Enum.map(args, &arg_kind(&1, params))
 
     if Enum.all?(arg_kinds, &(&1 == :literal)) do
       calls
     else
-      [{{module, function, length(args)}, arg_kinds} | calls]
+      [{{named_module(module), function, length(args)}, arg_kinds} | calls]
     end
+  end
+
+  defp add_indirect_call(calls, module, function, _args, _params) do
+    [{{named_module(module), function, nil}, nil} | calls]
   end
 
   defp add_site(sites, function, arity, module, params) do
@@ -167,7 +184,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
          {module, function, arity} = callee,
          calls
        )
-       when caller == :apply and length(args) == arity do
+       when caller in [:apply, :hibernate] and length(args) == arity do
     collect_calls(Map.from_struct(ir), clause_module, callee, [args | calls])
   end
 
@@ -248,25 +265,27 @@ defmodule Hologram.Compiler.DynamicCallSites do
   defp collect_indirect_calls(
          %IR.RemoteFunctionCall{
            module: %IR.AtomType{value: :erlang},
-           function: caller,
+           function: :apply,
            args: [module, %IR.AtomType{value: function}, args]
          },
          params,
          calls
-       )
-       when caller in [:apply, :spawn] do
-    new_calls =
-      case {module, args} do
-        # The call graph has an edge to the function.
-        {%IR.AtomType{}, %IR.ListType{}} ->
-          calls
+       ) do
+    new_calls = add_indirect_apply(calls, module, function, args, params)
 
-        {_module, %IR.ListType{data: data}} ->
-          add_indirect_call(calls, nil, function, data, params)
+    collect_indirect_calls([module, args], params, new_calls)
+  end
 
-        {_module, _args} ->
-          [{{named_module(module), function, nil}, nil} | calls]
-      end
+  defp collect_indirect_calls(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: :erlang},
+           function: :hibernate,
+           args: [module, %IR.AtomType{value: function}, args]
+         },
+         params,
+         calls
+       ) do
+    new_calls = add_indirect_call(calls, module, function, args, params)
 
     collect_indirect_calls([module, args], params, new_calls)
   end
@@ -296,6 +315,28 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   defp collect_indirect_calls(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: :erlang},
+           function: caller,
+           args: caller_args
+         },
+         params,
+         calls
+       )
+       when is_spawn(caller, length(caller_args)) do
+    new_calls =
+      case SpawnFunctions.split(caller, caller_args, &atom_ir?/1) do
+        {module, %IR.AtomType{value: function}, args, _other_args} ->
+          add_indirect_apply(calls, module, function, args, params)
+
+        _no_call ->
+          calls
+      end
+
+    collect_indirect_calls(caller_args, params, new_calls)
+  end
+
+  defp collect_indirect_calls(
          %IR.RemoteFunctionCall{module: module, function: function, args: args},
          params,
          calls
@@ -303,7 +344,7 @@ defmodule Hologram.Compiler.DynamicCallSites do
     new_calls =
       if match?(%IR.AtomType{}, module),
         do: calls,
-        else: add_indirect_call(calls, nil, function, args, params)
+        else: add_indirect_call(calls, module, function, %IR.ListType{data: args}, params)
 
     collect_indirect_calls([module, args], params, new_calls)
   end

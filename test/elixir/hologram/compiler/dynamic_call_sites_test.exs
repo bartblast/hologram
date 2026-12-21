@@ -59,6 +59,10 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:calls_repeated) == [[{:param, 0}, :other], [:literal, :other]]
     end
 
+    test "hibernate/3 with the module, the function and the argument list written out" do
+      assert call_arg_kinds(:hibernate_call) == [[{:param, 0}, :other]]
+    end
+
     test "local call" do
       assert call_arg_kinds(:local_call) == [[{:param, 0}, :other]]
     end
@@ -287,6 +291,36 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert indirect_calls(:capture_on_variable) == [{{nil, :build, 1}, [:other]}]
     end
 
+    test "hibernate/3 on a literal module with an argument list written out" do
+      assert indirect_calls(:hibernate_on_literal_module) == [
+               {{Module2, :build, 1}, [{:param, 0}]}
+             ]
+    end
+
+    test "hibernate/3 on a literal module with a variable argument list" do
+      assert indirect_calls(:hibernate_on_literal_module_with_variable_args) == [
+               {{Module2, :build, nil}, nil}
+             ]
+    end
+
+    test "hibernate/3 on a variable with an argument list written out" do
+      assert indirect_calls(:hibernate_on_variable) == [{{nil, :build, 1}, [{:param, 1}]}]
+    end
+
+    test "hibernate/3 on a variable with a variable argument list" do
+      assert indirect_calls(:hibernate_on_variable_with_variable_args) == [
+               {{nil, :build, nil}, nil}
+             ]
+    end
+
+    test "hibernate/3 with a literal" do
+      assert indirect_calls(:hibernate_with_literal) == []
+    end
+
+    test "hibernate/3 with a variable function name" do
+      assert indirect_calls(:hibernate_with_variable_function_name) == []
+    end
+
     test "local call" do
       assert indirect_calls(:local_call) == []
     end
@@ -315,6 +349,32 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert indirect_calls(:no_calls) == []
     end
 
+    test "spawn functions on a literal module with an argument list written out" do
+      assert indirect_calls(:spawn_functions_on_literal_module) == []
+    end
+
+    test "spawn functions on a literal module with a variable argument list" do
+      assert indirect_calls(:spawn_functions_on_literal_module_with_variable_args) == [
+               {{Module2, :spawn_link_3, nil}, nil},
+               {{Module2, :spawn_link_4, nil}, nil},
+               {{Module2, :spawn_monitor_3, nil}, nil},
+               {{Module2, :spawn_opt_4, nil}, nil},
+               {{Module2, :spawn_request_4, nil}, nil},
+               {{Module2, :spawn_request_4_node, nil}, nil}
+             ]
+    end
+
+    test "spawn functions on a variable with an argument list written out" do
+      assert indirect_calls(:spawn_functions_on_variable) == [
+               {{nil, :spawn_link_3, 1}, [{:param, 1}]},
+               {{nil, :spawn_link_4, 1}, [{:param, 1}]},
+               {{nil, :spawn_monitor_3, 1}, [{:param, 1}]},
+               {{nil, :spawn_opt_4, 1}, [{:param, 1}]},
+               {{nil, :spawn_request_4, 1}, [{:param, 1}]},
+               {{nil, :spawn_request_4_node, 1}, [{:param, 1}]}
+             ]
+    end
+
     test "spawn/3 on a literal module with an argument list written out" do
       assert indirect_calls(:spawn_on_literal_module) == []
     end
@@ -331,6 +391,13 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "spawn/3 on a variable with a variable argument list" do
       assert indirect_calls(:spawn_on_variable_with_variable_args) == [{{nil, :build, nil}, nil}]
+    end
+
+    test "spawn_opt/4 on a variable with a call in its options" do
+      assert indirect_calls(:spawn_opt_with_call_in_options) == [
+               {{nil, :build, 1}, [{:param, 1}]},
+               {{nil, :options, 1}, [{:param, 1}]}
+             ]
     end
   end
 end

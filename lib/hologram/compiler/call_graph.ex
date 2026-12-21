@@ -53,10 +53,11 @@ defmodule Hologram.Compiler.CallGraph do
   # that a walk reaching the function reaches the call.
   @type dynamic_call :: {:dynamic_call, mfa, atom, arity, DynamicCallSites.kind()}
 
-  # A call that names its function but gives the graph no edge to it, found in a function's
-  # definition (see Hologram.Compiler.DynamicCallSites.list_indirect_calls/1): the function it was
-  # found in, the function it names and the kinds of its arguments. A vertex the function has an edge
-  # to, like a dynamic call.
+  # A call that names its function but gives the graph no edge to it, or an :erlang.hibernate/3, which
+  # gives it one only in a module built from its BEAM file, found in a function's definition (see
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1): the function it was found in, the
+  # function it names and the kinds of its arguments. A vertex the function has an edge to, like a
+  # dynamic call.
   @type indirect_call ::
           {:indirect_call, mfa, DynamicCallSites.indirect_target(),
            [DynamicCallSites.arg_kind()] | nil}
@@ -4193,9 +4194,9 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  # The vertices of the calls that give the graph no edge to the function they call: the function's
-  # dynamic calls and its indirect calls. A protocol's function gets no indirect calls: it dispatches
-  # with a remote call on the implementation module, and has edges to the implementations already.
+  # The vertices of the calls whose function the graph may have no edge to: the function's dynamic
+  # calls and its indirect calls. A protocol's function gets no indirect calls: it dispatches with a
+  # remote call on the implementation module, and has edges to the implementations already.
   defp tracked_call_vertices(mfa, clause, protocol?) do
     dynamic_calls =
       for {name, arity, kind} <- DynamicCallSites.list(clause) do

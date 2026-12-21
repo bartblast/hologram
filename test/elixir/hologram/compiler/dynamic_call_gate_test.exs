@@ -401,6 +401,22 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
+    test "a spawn on a module the code doesn't name is followed like any indirect call" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:spawning_indirectly_with_state_value, 2) == [opened, opened]
+
+      assert open_from_ir_and_beam(:spawning_indirectly_with_literal, 1) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
+    test "a hibernate/3 on a named module is followed, with or without an edge to its function" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:hibernating_with_state_value, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:hibernating_with_literal, 0) == [MapSet.new(), MapSet.new()]
+    end
+
     test "a caller that isn't reached, nor inlined into a reached function, opens nothing" do
       assert open_from_ir_and_beam(:without_inlined_caller, 0) == [MapSet.new(), MapSet.new()]
     end

@@ -18,6 +18,8 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
 
   def calls_repeated(module), do: {target(module, []), target(Module2, [])}
 
+  def hibernate_call(module), do: :erlang.hibernate(__MODULE__, :target, [module, []])
+
   def local_call(module), do: target(module, [])
 
   def other(module), do: module
