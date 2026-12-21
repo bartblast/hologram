@@ -5,6 +5,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SerializationUtils
+  alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
@@ -3524,6 +3525,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     assert {:vertex_4, :vertex_5} in result
   end
 
+  describe "enclosing_function/1" do
+    test "gives the function an anonymous function was written in" do
+      assert enclosing_function({Module1, :"-my_fun/3-fun-0-", 4}) == {Module1, :my_fun, 3}
+    end
+
+    test "gives the function a comprehension was written in" do
+      assert enclosing_function({Module1, :"-my_fun/1-lc$^0/1-0-", 2}) == {Module1, :my_fun, 1}
+    end
+
+    test "gives a function that is neither as it is" do
+      assert enclosing_function({Module1, :my_fun, 1}) == {Module1, :my_fun, 1}
+      assert enclosing_function({Module1, :-, 2}) == {Module1, :-, 2}
+    end
+  end
+
   describe "erlang_mfa_edges/0" do
     test "returns the calls between manually ported Erlang functions" do
       result = erlang_mfa_edges()
@@ -5729,6 +5745,52 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert list_pattern_makers(call_graph) == %{regex_compiler: mfas, regex_engine: mfas}
     end
 
+    # In the BEAM file maybe_import_pattern/1 is inlined into names/1, and since Elixir 1.20.5 the call
+    # of :re.run/3 is in an anonymous function of do_run/3. The edges are added by hand here too.
+    test "excludes what erlc makes of the functions that only run a pattern", %{
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_edge({Regex, :"-do_run/3-fun-0-", 4}, {:re, :import, 1})
+      |> add_edge({Regex, :"-do_run/3-fun-0-", 4}, {:re, :run, 3})
+      |> add_edge({Regex, :names, 1}, {:re, :import, 1})
+
+      assert list_pattern_makers(call_graph) == %{
+               regex_compiler: MapSet.new(),
+               regex_engine: MapSet.new()
+             }
+    end
+
+    test "excludes the functions that only run a pattern in Regex built from its BEAM file" do
+      call_graph = start(erlang_info_plt: PLT.start(), beam_elixir_modules: MapSet.new([Regex]))
+      build_beam_module(call_graph, Regex, CompiledErlang.info(Regex, @erlang_js_dir), nil)
+
+      %{regex_compiler: compiler_mfas, regex_engine: engine_mfas} =
+        list_pattern_makers(call_graph)
+
+      assert {Regex, :do_compile, 2} in compiler_mfas
+
+      running_functions = [do_run: 3, maybe_import_pattern: 1, names: 1, safe_run: 3]
+
+      for mfas <- [compiler_mfas, engine_mfas], mfa <- mfas do
+        {Regex, function, arity} = enclosing_function(mfa)
+        refute {function, arity} in running_functions
+      end
+    end
+
+    test "gives an anonymous function of a function that makes a pattern both" do
+      call_graph =
+        start(erlang_info_plt: PLT.start(), beam_elixir_modules: MapSet.new([Module48]))
+
+      build_beam_module(call_graph, Module48, CompiledErlang.info(Module48, @erlang_js_dir), nil)
+
+      %{regex_compiler: compiler_mfas, regex_engine: engine_mfas} =
+        list_pattern_makers(call_graph)
+
+      assert {Module48, :"-run_in_lambda/1-fun-0-", 1} in compiler_mfas
+      assert {Module48, :"-run_in_lambda/1-fun-0-", 1} in engine_mfas
+    end
+
     test "excludes the functions of :re", %{
       compiler_mfas: compiler_mfas,
       engine_mfas: engine_mfas,
@@ -5742,6 +5804,54 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "includes none of the runtime's functions in an app with no pages", %{ir_plt: ir_plt} do
       call_graph = Compiler.build_bundle_call_graph!(ir_plt)
+      pattern_makers = list_pattern_makers(call_graph)
+
+      runtime_mfas =
+        call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+        |> list_runtime_mfas()
+
+      # Without it, the runtime would run no regex and the check below would prove nothing.
+      assert {Regex, :safe_run, 3} in runtime_mfas
+
+      assert Compiler.list_regex_scripts(runtime_mfas, pattern_makers) == []
+    end
+
+    # The graph is built here rather than with Compiler.build_bundle_call_graph!/2, which reads the
+    # BEAM-built modules from the application env, shared with the tests that run at the same time.
+    test "includes none of the runtime's functions with Regex and String built from BEAM files",
+         %{
+           ir_plt: ir_plt,
+           module_info_plt: module_info_plt
+         } do
+      beam_elixir_modules = MapSet.new([Regex, String])
+
+      call_graph =
+        start(
+          beam_elixir_modules: beam_elixir_modules,
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      ir_plt
+      |> PLT.keys()
+      |> Enum.reject(&(&1 in beam_elixir_modules))
+      |> TaskUtils.map_concurrently(&build_for_module(call_graph, ir_plt, &1))
+
+      add_non_discoverable_edges(call_graph)
+
+      built_modules =
+        Compiler.build_reach!(call_graph, ir_plt, %{
+          added_modules: [],
+          edited_modules: [],
+          removed_modules: []
+        })
+
+      assert Regex in built_modules
+      assert String in built_modules
+
       pattern_makers = list_pattern_makers(call_graph)
 
       runtime_mfas =

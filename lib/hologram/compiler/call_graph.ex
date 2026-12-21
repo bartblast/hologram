@@ -719,6 +719,10 @@ defmodule Hologram.Compiler.CallGraph do
   # when it has one of them: otherwise building it would add no edge to that vertex.
   @module_vertex_edge_flags [:component?, :ecto_schema?, :exception?, :page?, :struct?]
 
+  # The name erlc gives an anonymous function or a comprehension: the name and arity of the function
+  # it was written in, then what it is, like -my_fun/1-fun-0- or -my_fun/1-lc$^0/1-0-.
+  @nested_function_regex ~r"^-(.+?)/(\d+)-.+-$"s
+
   # The functions of :re that compile a pattern given as a string. :re.import/1 makes a pattern too,
   # but from one that is parsed already.
   @pattern_compiling_mfas [
@@ -734,10 +738,12 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The functions that call :re only with a pattern that exists: the regex they're given was made by
   # another function. Which of them call :re depends on the Elixir version:
-  # Regex.safe_run/3 does before 1.20.5, and Regex.do_run/3 does since then.
+  # Regex.safe_run/3 does before 1.20.5, and Regex.do_run/3 does since then. In the BEAM file
+  # Regex.maybe_import_pattern/1 is inlined into its callers, so Regex.names/1 calls :re.import/1 too.
   @pattern_running_mfas [
     {Regex, :do_run, 3},
     {Regex, :maybe_import_pattern, 1},
+    {Regex, :names, 1},
     {Regex, :safe_run, 3}
   ]
 
@@ -1274,6 +1280,24 @@ defmodule Hologram.Compiler.CallGraph do
   @spec edges(t) :: [edge]
   def edges(%{pid: pid}) do
     read_graph(pid, &Digraph.edges/1)
+  end
+
+  @doc """
+  Returns the function that an anonymous function or a comprehension of a BEAM file was written in
+  (erlc makes each of them a function of its own), or the given function when it's neither.
+  """
+  @spec enclosing_function(mfa) :: mfa
+  # sobelow_skip ["DOS.StringToAtom"]
+  def enclosing_function({module, name, _arity} = function) do
+    case Regex.run(@nested_function_regex, Atom.to_string(name)) do
+      [_name, enclosing_name, enclosing_arity] ->
+        # The name comes from the module's own code, so this makes no more atoms than the code has.
+        # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+        {module, String.to_atom(enclosing_name), String.to_integer(enclosing_arity)}
+
+      nil ->
+        function
+    end
   end
 
   @doc """
@@ -3598,12 +3622,13 @@ defmodule Hologram.Compiler.CallGraph do
     |> MapSet.union(target_modules)
   end
 
-  # The functions that call one of the given functions of :re with a pattern of their own.
+  # The functions that call one of the given functions of :re with a pattern of their own. An anonymous
+  # function erlc made of a function that only runs a pattern is not among them either.
   defp list_pattern_makers(call_graph, re_mfas) do
     call_graph
     |> list_callers(re_mfas)
     |> MapSet.reject(fn {module, _function, _arity} = caller ->
-      module == :re or caller in @pattern_running_mfas
+      module == :re or enclosing_function(caller) in @pattern_running_mfas
     end)
   end
 
