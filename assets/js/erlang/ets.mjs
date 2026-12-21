@@ -775,6 +775,50 @@ const Erlang_Ets = {
   // End delete/2
   // Deps: []
 
+  // Start first/1
+  "first/1": (tableId) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "first",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    return table.first()?.key ?? Type.atom("$end_of_table");
+  },
+  // End first/1
+  // Deps: []
+
+  // Start first_lookup/1
+  "first_lookup/1": (tableId) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "first_lookup",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    const step = table.first();
+
+    return step
+      ? Type.tuple([step.key, Type.list(step.objects)])
+      : Type.atom("$end_of_table");
+  },
+  // End first_lookup/1
+  // Deps: []
+
   // Start insert/2
   "insert/2": (tableId, objectOrObjects) => {
     const raiseBadarg = (cause) =>
@@ -828,6 +872,50 @@ const Erlang_Ets = {
     return Type.boolean(true);
   },
   // End insert/2
+  // Deps: []
+
+  // Start last/1
+  "last/1": (tableId) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "last",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    return table.last()?.key ?? Type.atom("$end_of_table");
+  },
+  // End last/1
+  // Deps: []
+
+  // Start last_lookup/1
+  "last_lookup/1": (tableId) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "last_lookup",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    const step = table.last();
+
+    return step
+      ? Type.tuple([step.key, Type.list(step.objects)])
+      : Type.atom("$end_of_table");
+  },
+  // End last_lookup/1
   // Deps: []
 
   // Start lookup/2
