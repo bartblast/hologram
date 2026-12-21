@@ -577,6 +577,15 @@ defmodule Hologram.CompilerTest do
     |> List.flatten()
   end
 
+  # The compiled code of the given module in the script, from its module name constant to the end of
+  # its IIFE, or an empty string when the script doesn't hold the module.
+  defp compiled_module_js(js, module) do
+    ~r/^const m = "#{Regex.escape("#{module}")}";$.*?^\}\)\(\);$/ms
+    |> Regex.run(js)
+    |> List.wrap()
+    |> Enum.join()
+  end
+
   # The plain functions of the given Erlang module that the script defines, sorted.
   defp defined_erlang_functions(js, module),
     do: functions_defined_with(js, "defineErlangFunction", module)
@@ -586,8 +595,8 @@ defmodule Hologram.CompilerTest do
     do: functions_defined_with(js, "definePausableFunction", module)
 
   defp functions_defined_with(js, define, module) do
-    ~r/Interpreter\.#{define}\("#{module}", "([^"]+)", (\d+),/
-    |> Regex.scan(js, capture: :all_but_first)
+    ~r/Interpreter\.#{define}\(m, "([^"]+)", (\d+),/
+    |> Regex.scan(compiled_module_js(js, module), capture: :all_but_first)
     |> Enum.map(&Enum.join(&1, "/"))
     |> Enum.sort()
   end
@@ -4800,12 +4809,15 @@ defmodule Hologram.CompilerTest do
       assert [module_js, queue_js] = erlang_iifes(result)
 
       for function <- ["run", "other", "helper"] do
-        assert module_js =~
-                 ~s/Interpreter.defineErlangFunction("compiler_test_erlang_render", "#{function}", 1,/
+        assert compiled_module_js(module_js, module) =~
+                 ~s/Interpreter.defineErlangFunction(m, "#{function}", 1,/
       end
 
       refute module_js =~ ~s/"unused"/
-      assert queue_js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+
+      assert compiled_module_js(queue_js, :queue) =~
+               ~s/Interpreter.defineErlangFunction(m, "peek", 1,/
+
       refute result =~ "defineNotImplementedErlangFunction"
     end
 
@@ -4866,9 +4878,12 @@ defmodule Hologram.CompilerTest do
       result = render.([{:lists, :umerge, 2}, {:lists, :reverse, 2}], [:lists], ir_plt)
 
       assert [module_js] = erlang_iifes(result)
-      assert module_js =~ ~s/Interpreter.defineErlangFunction("lists", "umerge", 2,/
+
+      assert compiled_module_js(module_js, :lists) =~
+               ~s/Interpreter.defineErlangFunction(m, "umerge", 2,/
+
       assert module_js =~ ~s/Erlang_Lists["reverse\/2"](/
-      refute module_js =~ ~s/defineErlangFunction("lists", "reverse"/
+      refute compiled_module_js(module_js, :lists) =~ ~s/defineErlangFunction(m, "reverse"/
     end
 
     test "renders the compiled functions after the ports and the not implemented functions", %{
@@ -4908,7 +4923,7 @@ defmodule Hologram.CompilerTest do
 
       assert [module_js] = erlang_iifes(result)
       assert module_js =~ ~s/Erlang_Compiler_Test_Erlang_Render_Proxy["wait\/0"]()/
-      refute module_js =~ ~s/defineErlangFunction("#{module}", "wait"/
+      refute compiled_module_js(module_js, module) =~ ~s/defineErlangFunction(m, "wait"/
 
       assert result =~
                ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
@@ -4937,7 +4952,10 @@ defmodule Hologram.CompilerTest do
         result = render.([CallGraph.records_vertex(module)], [module], ir_plt)
 
         assert [module_js] = erlang_iifes(result)
-        assert module_js =~ ~s/Interpreter.defineNativeRecord("#{module}", "point"/
+
+        assert compiled_module_js(module_js, module) =~
+                 ~s/Interpreter.defineNativeRecord(m, "point"/
+
         refute result =~ "defineErlangFunction"
         refute result =~ "defineNotImplementedErlangFunction"
       end
@@ -4964,7 +4982,9 @@ defmodule Hologram.CompilerTest do
       expected = render.(erlang_info_plt: erlang_info_plt)
       opts = [compiled_erlang_plt: compiled_erlang_plt, erlang_info_plt: erlang_info_plt]
 
-      assert expected =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+      assert compiled_module_js(expected, :queue) =~
+               ~s/Interpreter.defineErlangFunction(m, "peek", 1,/
+
       assert render.(opts) == expected
 
       # With no BEAM to read any more, from the disk or the PLT, the compiled code can only come from
@@ -5005,7 +5025,10 @@ defmodule Hologram.CompilerTest do
           )
 
         assert [module_js] = erlang_iifes(js)
-        assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
+
+        assert compiled_module_js(module_js, module) =~
+                 ~s/Interpreter.defineErlangFunction(m, "run", 1,/
+
         module_js
       end
 
@@ -5060,8 +5083,13 @@ defmodule Hologram.CompilerTest do
     # instruction that can't be compiled yet.
     defp assert_unprefixed_module_rendered(js, module) do
       assert [module_js] = erlang_iifes(js)
-      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
-      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1,/
+
+      assert compiled_module_js(module_js, module) =~
+               ~s/Interpreter.defineErlangFunction(m, "run", 1,/
+
+      assert compiled_module_js(module_js, module) =~
+               ~s/Interpreter.defineErlangFunction(m, "helper", 1,/
+
       refute module_js =~ ~s/"wait"/
 
       assert js =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
@@ -5096,8 +5124,11 @@ defmodule Hologram.CompilerTest do
     # Asserts that the script holds run/1, which is in the async set, as an async function, and
     # helper/1, which isn't, as a plain one.
     defp assert_unprefixed_module_async(js, module) do
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1, async (x0) => {/
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1, (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/Interpreter.defineErlangFunction(m, "run", 1, async (x0) => {/
+
+      assert compiled_module_js(js, module) =~
+               ~s/Interpreter.defineErlangFunction(m, "helper", 1, (x0) => {/
     end
 
     @tag :tmp_dir
@@ -5139,8 +5170,11 @@ defmodule Hologram.CompilerTest do
 
       js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
 
-      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
-      refute js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1,/
+      assert compiled_module_js(js, module) =~
+               ~s/Interpreter.defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
+
+      refute compiled_module_js(js, module) =~
+               ~s/Interpreter.defineErlangFunctionCopy(m, "helper", 1,/
     end
 
     # The page's copy set leaves helper/1 out, as it does when another bundle owns helper/1, but the
@@ -5164,10 +5198,11 @@ defmodule Hologram.CompilerTest do
 
       js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
 
-      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/Interpreter.defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
 
-      assert js =~
-               ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1, async (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/Interpreter.defineErlangFunctionCopy(m, "helper", 1, async (x0) => {/
     end
 
     @tag :tmp_dir
@@ -5181,15 +5216,20 @@ defmodule Hologram.CompilerTest do
 
       js = build_runtime_js(mfas, ir_plt, PLT.start(), mfa_sets, [], opts)
 
-      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/Interpreter.defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
     end
 
     # Asserts that the script holds run/1, which is in the pausable set, as a pausable function, and
     # helper/1, which isn't, as a plain one.
     defp assert_unprefixed_module_pausable(js, module) do
-      assert js =~ ~s/Interpreter.definePausableFunction("#{module}", "run", 1,/
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1, (x0) => {/
-      refute js =~ ~s/Interpreter.definePausableFunction("#{module}", "helper", 1,/
+      assert compiled_module_js(js, module) =~ ~s/Interpreter.definePausableFunction(m, "run", 1,/
+
+      assert compiled_module_js(js, module) =~
+               ~s/Interpreter.defineErlangFunction(m, "helper", 1, (x0) => {/
+
+      refute compiled_module_js(js, module) =~
+               ~s/Interpreter.definePausableFunction(m, "helper", 1,/
     end
 
     @tag :tmp_dir
@@ -5279,8 +5319,8 @@ defmodule Hologram.CompilerTest do
           js_dir: @js_dir
         )
 
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
-      assert js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+      assert compiled_module_js(js, module) =~ ~s/Interpreter.defineErlangFunction(m, "run", 1,/
+      assert compiled_module_js(js, :queue) =~ ~s/Interpreter.defineErlangFunction(m, "peek", 1,/
     end
 
     # Writes a module that builds a struct of an entity type with a server-only default, and returns
@@ -5303,7 +5343,7 @@ defmodule Hologram.CompilerTest do
 
     # Asserts that the script holds the module's code with the placeholder in place of the default.
     defp assert_entity_default_hidden(js, module) do
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "build", 1,/
+      assert compiled_module_js(js, module) =~ ~s/Interpreter.defineErlangFunction(m, "build", 1,/
       assert js =~ ~s/"Elixir.Hologram.Entity.ServerOnly"/
       refute js =~ "token-default"
     end

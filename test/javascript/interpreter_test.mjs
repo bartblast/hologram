@@ -5406,11 +5406,13 @@ describe("Interpreter", () => {
       const entry = Interpreter.compiledLambda("compiled_lambda_test", 3, 123);
 
       assert.deepStrictEqual(entry, {
+        module: Type.atom("compiled_lambda_test"),
         name: "-f/1-fun-0-",
         totalArity: 2,
+        index: 3,
+        oldUniq: 123,
         lambda: lambda,
         newUniq: null,
-        oldUniq: 123,
       });
     });
 
@@ -8125,6 +8127,34 @@ describe("Interpreter", () => {
       assert.strictEqual(registered(1, 1), lambda1);
       assert.strictEqual(registered(2, 1), lambda2);
       assert.strictEqual(registered(1, 2), lambda3);
+    });
+
+    it("returns the entry it registers", () => {
+      const lambda = () => Type.atom("a");
+
+      const entry = Interpreter.defineCompiledLambda(
+        "define_compiled_lambda_test",
+        "-f/1-fun-0-",
+        3,
+        6,
+        1,
+        lambda,
+      );
+
+      assert.deepStrictEqual(entry, {
+        module: Type.atom("define_compiled_lambda_test"),
+        name: "-f/1-fun-0-",
+        totalArity: 3,
+        index: 6,
+        oldUniq: 1,
+        lambda: lambda,
+        newUniq: null,
+      });
+
+      assert.strictEqual(
+        entry,
+        Interpreter.compiledLambda("define_compiled_lambda_test", 6, 1),
+      );
     });
 
     it("stores the new uniq", () => {

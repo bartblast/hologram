@@ -296,6 +296,24 @@ export default class Type {
     };
   }
 
+  // A fun made of a lambda Interpreter.defineCompiledLambda() registered, given as the entry it
+  // returned. The lambda takes the fun's args followed by env, so the env values make up the rest of
+  // its arity. See compiledFunction() for env and asyncLambda.
+  static compiledFunctionOf(definition, env, asyncLambda = null) {
+    return Type.compiledFunction(
+      definition.module,
+      definition.name,
+      definition.totalArity - env.length,
+      definition.index,
+      definition.oldUniq,
+      env,
+      definition.lambda,
+      definition.newUniq,
+      null,
+      asyncLambda,
+    );
+  }
+
   static componentMetadataStruct(data = {}) {
     let {unready} = data;
 

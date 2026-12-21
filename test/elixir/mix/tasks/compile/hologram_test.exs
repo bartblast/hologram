@@ -1,6 +1,6 @@
 defmodule Mix.Tasks.Compile.HologramTest do
   use Hologram.Test.BasicCase, async: false
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, defined_in_minified?: 5]
   import Mix.Tasks.Compile.Hologram
 
   alias Hologram.Auth.RoleGrant
@@ -686,9 +686,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # Whether the given module's run/1 is a pausable function in Module1's bundle.
   defp pausable?(module) do
     js = page_bundle_js(Module1)
-    assert js =~ ~r/"#{module}",\s*"run",\s*1,/
+    pausable? = defined_in_minified?(js, "definePausableFunction", module, "run", 1)
+    assert pausable? or defined_in_minified?(js, "defineErlangFunction", module, "run", 1)
 
-    js =~ ~r/definePausableFunction\(\s*"#{module}",\s*"run",\s*1,/
+    pausable?
   end
 
   # Writes the BEAM file of the given module with the given definition of run/1.
@@ -8079,11 +8080,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert length(reaching_pages) < @num_pages
 
       for function <- ["run", "helper"] do
-        regex = ~r/defineErlangFunction\("#{@erlang_module}",\s*"#{function}",\s*1,/
-
         defining_pages =
           for {page_module, _page_state} <- pages,
-              page_bundle_js(page_module) =~ regex,
+              js = page_bundle_js(page_module),
+              defined_in_minified?(js, "defineErlangFunction", @erlang_module, function, 1),
               do: page_module
 
         assert Enum.sort(defining_pages) == Enum.sort(reaching_pages)

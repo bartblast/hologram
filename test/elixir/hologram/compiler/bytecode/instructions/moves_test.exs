@@ -59,8 +59,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
              ]) ==
                normalize_newlines("""
                (() => {
+               const m = "m";
                const c0 = Type.atom("a"), c1 = Type.list([]);
-               const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {
+               const f0 = Interpreter.defineErlangFunction(m, "f", 1, (x0) => {
                let x1, x2, y0;
                let label = 2;
                body: for (;;) {
@@ -87,7 +88,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
       js = compile([{:jump, {:f, 3}}, {:jump, {:f, 1}}], 2)
 
       assert js =~ "\n{label = 3; continue body;}\n"
-      assert js =~ ~s/\nreturn Interpreter.raiseFunctionClause("m", "f", [x0, x1]);\n/
+      assert js =~ ~s/\nreturn Interpreter.raiseFunctionClause(m, "f", [x0, x1]);\n/
     end
 
     test "one-operand type tests" do
@@ -116,7 +117,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
 
     test "a failing test jumps to the fail label" do
       assert compile([{:test, :is_atom, {:f, 1}, [{:x, 0}]}]) =~
-               ~s/\nif (!(Type.isAtom(x0))) return Interpreter.raiseFunctionClause("m", "f", [x0]);\n/
+               ~s/\nif (!(Type.isAtom(x0))) return Interpreter.raiseFunctionClause(m, "f", [x0]);\n/
     end
 
     test "is_function2 with a literal arity" do
@@ -224,7 +225,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                ~s/\nswitch (Type.isAtom(x0) ? Type.atomToString(x0) : null) {\n/ <>
                  ~s/case "a": label = 3; continue body;\n/ <>
                  ~s/case "b\\"c": label = 4; continue body;\n/ <>
-                 ~s/default: return Interpreter.raiseFunctionClause("m", "f", [x0]);\n}\n/
+                 ~s/default: return Interpreter.raiseFunctionClause(m, "f", [x0]);\n}\n/
     end
 
     test "select_val on integers" do
@@ -251,7 +252,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                  "case -9007199254740991: label = 3; continue body;\n" <>
                  "case -9007199254740992n: label = 3; continue body;\n" <>
                  "case 100000000000000000000n: " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0]);\n/ <>
+                 ~s/return Interpreter.raiseFunctionClause(m, "f", [x0]);\n/ <>
                  "default: label = 3; continue body;\n}\n"
     end
 
@@ -265,7 +266,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                  "{label = 4; continue body;}\n" <>
                  "if (Type.isFloat(x0) && Object.is(Type.floatToNumber(x0), 1.0e20)) " <>
                  "{label = 4; continue body;}\n" <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0]);\n/
+                 ~s/return Interpreter.raiseFunctionClause(m, "f", [x0]);\n/
     end
 
     test "select_val on mixed values raises" do
@@ -283,7 +284,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
                "\nswitch (Type.tupleSize(x0)) {\n" <>
                  "case 1: label = 3; continue body;\n" <>
                  "case 2: label = 4; continue body;\n" <>
-                 ~s/default: return Interpreter.raiseFunctionClause("m", "f", [x0]);\n}\n/
+                 ~s/default: return Interpreter.raiseFunctionClause(m, "f", [x0]);\n}\n/
     end
   end
 

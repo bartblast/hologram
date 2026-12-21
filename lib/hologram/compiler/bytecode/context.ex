@@ -29,17 +29,19 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # to its entry, and whose returns go on in place when the caller on the stack is the function
   # itself. functions maps each compiled function to its JS name. constants maps each interned term
   # to its JS name and encoding, and constant_order lists the terms newest first. lambdas maps each
-  # lambda the compiled functions make a fun of to its JS. location is the {file, line} of the last
-  # line instruction, or nil, and head_location the line of the function head (its func_info), or
-  # nil. registers holds the registers the function uses, locals the other function-local JS
-  # variables, labels the labels a jump can target, last_label the highest label the function has,
-  # jumps? whether the function jumps to one of its labels, catch the JS of the function's catch
-  # block, or nil, calls what the function's code calls or refers to, and error_info_formatters the
-  # formatters its literals name in an error_info option, which it calls when it raises through
-  # erlang:error/3. names_modules? says whether the module is Elixir-named, which makes the alias
-  # atoms it names calls. stacktraces? says whether the code writes source locations, for client
-  # stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are compiled to
-  # calls on the client's StringUnicode class (see Hologram.Compiler.Bytecode.UnicodeTables).
+  # lambda the compiled functions make a fun of to the JS name of its definition and the JS that
+  # gives its function. location is the {file, line} of the last line instruction, or nil, and
+  # head_location the line of the function head (its func_info), or nil. registers holds the
+  # registers the function uses, locals the other function-local JS variables, labels the labels
+  # a jump can target, last_label the highest label the function has, jumps? whether the
+  # function jumps to one of its labels, catch the JS of the function's catch block, or nil,
+  # calls what the function's code calls or refers to, and error_info_formatters the formatters
+  # its literals name in an error_info option, which it calls when it raises through
+  # erlang:error/3. names_modules? says whether the module is Elixir-named, which makes the
+  # alias atoms it names calls. stacktraces? says whether the code writes source locations, for
+  # client stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are
+  # compiled to calls on the client's StringUnicode class (see
+  # Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           async_mfas: MapSet.t(mfa),
@@ -58,7 +60,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           head_location: BeamFile.location() | nil,
           jumps?: boolean,
           labels: MapSet.t(pos_integer),
-          lambdas: %{lambda => String.t()},
+          lambdas: %{lambda => {String.t(), String.t()}},
           last_label: non_neg_integer,
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
@@ -340,11 +342,20 @@ defmodule Hologram.Compiler.Bytecode.Context do
   def put_alias(context, _atom), do: context
 
   @doc """
-  Records a lambda the compiled functions make a fun of, with the JS that gives it.
+  Returns the JS name of the definition of a lambda the compiled functions make a fun of, recording
+  the lambda, with the JS that gives its function, on its first use. The names are l0, l1, ... in the
+  order of first use.
   """
-  @spec put_lambda(t, lambda, String.t()) :: t
+  @spec put_lambda(t, lambda, String.t()) :: {String.t(), t}
   def put_lambda(%Context{lambdas: lambdas} = context, lambda, js) do
-    %{context | lambdas: Map.put(lambdas, lambda, js)}
+    case lambdas do
+      %{^lambda => {name, _js}} ->
+        {name, context}
+
+      _no_lambda ->
+        name = "l#{map_size(lambdas)}"
+        {name, %{context | lambdas: Map.put(lambdas, lambda, {name, js})}}
+    end
   end
 
   @doc """
@@ -394,7 +405,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
     js =
       "return Interpreter.raiseFunctionClause(" <>
-        "#{encode_name(context.module)}, #{encode_name(context.function)}, " <>
+        "m, #{encode_name(context.function)}, " <>
         "[#{args}]#{location_js});"
 
     {js, context}
@@ -427,12 +438,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the JS of the raiser, the extra argument a call to erlang:error/1,2,3 passes: an array with
-  the atom texts of the current function's module and name, and its arity. It names the raising frame
-  when client stacktraces are off, as messages depend on it.
+  the atom texts of the current function's module (the output's m) and name, and its arity. It names
+  the raising frame when client stacktraces are off, as messages depend on it.
   """
   @spec raiser_js(t) :: String.t()
-  def raiser_js(%Context{arity: arity, function: function, module: module}) do
-    "[#{encode_name(module)}, #{encode_name(function)}, #{arity}]"
+  def raiser_js(%Context{arity: arity, function: function}) do
+    "[m, #{encode_name(function)}, #{arity}]"
   end
 
   @doc """

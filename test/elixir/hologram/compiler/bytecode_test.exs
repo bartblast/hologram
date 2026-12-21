@@ -187,8 +187,9 @@ defmodule Hologram.Compiler.BytecodeTest do
     assert compile(@beam_file, @families) ==
              normalize_newlines("""
              (() => {
+             const m = "m";
              const c0 = 3, c1 = 1, c2 = 10, c3 = Type.atom("caught");
-             const f0 = Interpreter.defineErlangFunction("m", "count", 1, (x0) => {
+             const f0 = Interpreter.defineErlangFunction(m, "count", 1, (x0) => {
              let x1;
              let label = 2;
              body: for (;;) {
@@ -204,7 +205,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
              }
              });
-             const f1 = Interpreter.defineErlangFunction("m", "safe", 1, (x0) => {
+             const f1 = Interpreter.defineErlangFunction(m, "safe", 1, (x0) => {
              let h;
              let label = 2;
              body: for (;;) try {
@@ -219,11 +220,11 @@ defmodule Hologram.Compiler.BytecodeTest do
              {label = 3; continue body;}
              }
              });
-             const f2 = Interpreter.defineErlangFunction("m", "f", 0, () => {
+             const f2 = Interpreter.defineErlangFunction(m, "f", 0, () => {
              let x0;
              return f3();
              });
-             const f3 = Interpreter.defineErlangFunction("m", "g", 0, () => {
+             const f3 = Interpreter.defineErlangFunction(m, "g", 0, () => {
              let x0;
              return c3;
              }, false);
@@ -352,6 +353,20 @@ defmodule Hologram.Compiler.BytecodeTest do
     end
   end
 
+  describe "the module name constant" do
+    test "gives the full atom text of the module, escaped" do
+      for {module, text} <- [{Module1, inspect("#{Module1}")}, {:"m\"n", ~S'"m\"n"'}] do
+        js = compile(%{@beam_file | functions: [@g], module: module}, @families)
+
+        assert String.starts_with?(js, "(() => {\nconst m = #{text};\n")
+      end
+    end
+
+    test "is left out of a module with no functions and no records" do
+      assert compile(%{@beam_file | functions: []}, @families) == "(() => {\n})();\n"
+    end
+  end
+
   test "skips BIF stubs" do
     beam_file = %BeamFile{
       module: :erlang,
@@ -362,7 +377,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     js = compile(beam_file, @families)
 
     refute js =~ ~s'"abs"'
-    assert js =~ ~s'const f0 = Interpreter.defineErlangFunction("erlang", "g", 0,'
+    assert js =~ ~s'const f0 = Interpreter.defineErlangFunction(m, "g", 0,'
   end
 
   describe "an instruction no family claims" do
@@ -390,7 +405,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     beam_file = %{@beam_file | functions: [function(body)]}
 
     assert compile(beam_file, [AnyTest, Basic]) =~
-             "if (!(x0 < x1)) return Interpreter.raiseFunctionClause(\"m\", \"g\", []);\n// any test\n"
+             "if (!(x0 < x1)) return Interpreter.raiseFunctionClause(m, \"g\", []);\n// any test\n"
   end
 
   describe "compile/3 with :functions, :skip and :external" do
@@ -437,9 +452,9 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       js = compile_source(source, functions: MapSet.new(b: 0))
 
-      assert Regex.scan(~r/defineCompiledLambda\("compile_test", "([^"]+)"/, js,
-               capture: :all_but_first
-             ) == [["-b/0-fun-0-"]]
+      assert Regex.scan(~r/defineCompiledLambda\(m, "([^"]+)"/, js, capture: :all_but_first) == [
+               ["-b/0-fun-0-"]
+             ]
     end
 
     test "gives the same output as without options for all functions" do
@@ -530,7 +545,8 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert compile(beam_file, @families, functions: MapSet.new()) ==
                normalize_newlines("""
                (() => {
-               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x")], [0]);
+               const m = "m";
+               Interpreter.defineNativeRecord(m, "point", true, [Type.atom("x")], [0]);
                })();
                """)
     end
@@ -586,7 +602,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
     # The functions the JS defines, sorted.
     defp defined(js) do
-      ~r/defineErlangFunction\("[^"]+", "([^"]+)", (\d+)/
+      ~r/defineErlangFunction\(m, "([^"]+)", (\d+)/
       |> Regex.scan(js, capture: :all_but_first)
       |> Enum.map(&Enum.join(&1, "/"))
       |> Enum.sort()
@@ -617,7 +633,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              ]
 
       assert js =~
-               ~s/const w0 = Interpreter.defineErlangFunctionCopy("copy_test", "a", 1, async (x0) => {\n/ <>
+               ~s/const w0 = Interpreter.defineErlangFunctionCopy(m, "a", 1, async (x0) => {\n/ <>
                  ~s/Interpreter.markTailCall("copy_test.erl", 3);\nreturn f2(x0);\n});\n/
     end
 
@@ -635,7 +651,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              ]
 
       assert js =~
-               ~s/const w2 = Interpreter.defineErlangFunctionCopy("copy_test", "c", 1, async (x0) => {\n/ <>
+               ~s/const w2 = Interpreter.defineErlangFunctionCopy(m, "c", 1, async (x0) => {\n/ <>
                  ~s/return x0;\n}, false);\n/
     end
 
@@ -655,7 +671,7 @@ defmodule Hologram.Compiler.BytecodeTest do
                {"f2", "defineErlangFunction", "c/1"}
              ]
 
-      assert js =~ ~s/Interpreter.defineErlangFunction("copy_test", "b", 1, async (x0) => {/
+      assert js =~ ~s/Interpreter.defineErlangFunction(m, "b", 1, async (x0) => {/
     end
 
     @tag :tmp_dir
@@ -670,7 +686,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     # The JS name, the defining function and the function/arity of each function the JS defines,
     # in order.
     defp definitions(js) do
-      ~r/^const (\w+) = Interpreter\.(defineErlangFunction(?:Copy)?)\("[^"]+", "([^"]+)", (\d+)/m
+      ~r/^const (\w+) = Interpreter\.(defineErlangFunction(?:Copy)?)\(m, "([^"]+)", (\d+)/m
       |> Regex.scan(js, capture: :all_but_first)
       |> Enum.map(fn [name, define, function, arity] ->
         {name, define, "#{function}/#{arity}"}
@@ -701,9 +717,10 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert js ==
                normalize_newlines("""
                (() => {
+               const m = "pausable_test";
                const $ = Interpreter.scheduler(), X = $.state.x;
                const c0 = Type.atom("a_constant");
-               const f0 = Interpreter.definePausableFunction("pausable_test", "a", 1, function p(S, label = 2) {
+               const f0 = Interpreter.definePausableFunction(m, "a", 1, function p(S, label = 2) {
                let x0 = X[0];
                body: for (;;) {
                switch (label) {
@@ -716,10 +733,10 @@ defmodule Hologram.Compiler.BytecodeTest do
                }
                }
                });
-               const f1 = Interpreter.defineErlangFunction("pausable_test", "b", 1, (x0) => {
+               const f1 = Interpreter.defineErlangFunction(m, "b", 1, (x0) => {
                return x0;
                });
-               const f2 = Interpreter.definePausableFunction("pausable_test", "c", 1, function p(S) {
+               const f2 = Interpreter.definePausableFunction(m, "c", 1, function p(S) {
                let x0 = X[0];
                Interpreter.markTailCall("pausable_test.erl", 5);
                X[0] = f1(x0); return S.pop();
@@ -805,10 +822,10 @@ defmodule Hologram.Compiler.BytecodeTest do
           pausable_mfas: mfas
         )
 
-      assert js =~ ~s/const f1 = Interpreter.definePausableFunction("pausable_test", "b", 1, /
+      assert js =~ ~s/const f1 = Interpreter.definePausableFunction(m, "b", 1, /
 
       assert js =~
-               ~s/const w1 = Interpreter.defineErlangFunctionCopy("pausable_test", "b", 1, async/
+               ~s/const w1 = Interpreter.defineErlangFunctionCopy(m, "b", 1, async/
     end
 
     test "raises for a function in the async set too" do
@@ -1015,7 +1032,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       js = compile_locations(stacktraces?: false)
 
       assert js =~
-               ~s/Interpreter.raiseFunctionClause("location_test", "local", [x0]);/
+               ~s/Interpreter.raiseFunctionClause(m, "local", [x0]);/
 
       assert location_marks(js) == []
     end
@@ -1023,7 +1040,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     test "off leaves out the locations in waiting code" do
       js = compile_locations(async_mfas: location_mfas(), stacktraces?: false)
 
-      assert js =~ ~s/Interpreter.defineErlangFunction("location_test", "run", 2, async (/
+      assert js =~ ~s/Interpreter.defineErlangFunction(m, "run", 2, async (/
       assert location_marks(js) == []
     end
 
@@ -1038,7 +1055,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       js = compile_locations([{:stacktraces?, false} | opts])
 
-      assert js =~ ~s/Interpreter.definePausableFunction("location_test", "run", 2, /
+      assert js =~ ~s/Interpreter.definePausableFunction(m, "run", 2, /
       assert location_marks(js) == []
     end
 
@@ -1505,6 +1522,14 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert named_modules[{:own_module, 0}] == [Module3]
     end
 
+    # The module's name is no constant of the function, but the fun still names the module.
+    test "the module of a fun an Elixir module makes" do
+      body = [{:make_fun3, {Module3, :g, 0}, 0, 7, {:x, 0}, {:list, []}}, :return]
+      calls = list_calls(%{@beam_file | module: Module3, functions: [%{@f | body: body}, @g]})
+
+      assert calls[{:f, 0}] == MapSet.new([{:local, {:g, 0}}, {:module, Module3}])
+    end
+
     test "no modules an Erlang module names by their alias atoms" do
       calls = stdlib_calls(:elixir_erl_pass)
 
@@ -1626,9 +1651,10 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert compile(beam_file, @families) ==
                normalize_newlines("""
                (() => {
+               const m = "m";
                const c0 = Type.atom("caught");
-               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x"), Type.atom("y")], [0, undefined]);
-               const f0 = Interpreter.defineErlangFunction("m", "g", 0, () => {
+               Interpreter.defineNativeRecord(m, "point", true, [Type.atom("x"), Type.atom("y")], [0, undefined]);
+               const f0 = Interpreter.defineErlangFunction(m, "g", 0, () => {
                let x0;
                return c0;
                }, false);
@@ -1643,7 +1669,8 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert compile(beam_file, @families) ==
                normalize_newlines("""
                (() => {
-               Interpreter.defineNativeRecord("m", "point", false, [Type.atom("x")], [Type.atom("none")]);
+               const m = "m";
+               Interpreter.defineNativeRecord(m, "point", false, [Type.atom("x")], [Type.atom("none")]);
                })();
                """)
     end
@@ -1655,7 +1682,8 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert compile(beam_file, @families) ==
                normalize_newlines("""
                (() => {
-               Interpreter.defineNativeRecord("m", "empty", true, [], []);
+               const m = "m";
+               Interpreter.defineNativeRecord(m, "empty", true, [], []);
                })();
                """)
     end
@@ -1667,15 +1695,16 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert compile(beam_file, @families) ==
                normalize_newlines("""
                (() => {
-               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x"), Type.atom("y")], [0, undefined]);
-               Interpreter.defineNativeRecord("m", "a b", true, [Type.atom("the \\"f\\"")], [Type.tuple([1, Type.bitstring("s")])]);
+               const m = "m";
+               Interpreter.defineNativeRecord(m, "point", true, [Type.atom("x"), Type.atom("y")], [0, undefined]);
+               Interpreter.defineNativeRecord(m, "a b", true, [Type.atom("the \\"f\\"")], [Type.tuple([1, Type.bitstring("s")])]);
                })();
                """)
     end
   end
 
   describe "lambdas" do
-    test "registers each lambda after the functions, sorted by index" do
+    test "registers each lambda after the functions, sorted by index, named by first use" do
       make_fun = fn index -> {:make_fun3, {:m, :g, 0}, index, 7, {:x, 0}, {:list, []}} end
       f = %{@f | body: [make_fun.(10), make_fun.(2), make_fun.(1), :return]}
 
@@ -1684,13 +1713,13 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert String.ends_with?(
                js,
                normalize_newlines("""
-               const f1 = Interpreter.defineErlangFunction("m", "g", 0, () => {
+               const f1 = Interpreter.defineErlangFunction(m, "g", 0, () => {
                let x0;
                return x0;
                }, false);
-               Interpreter.defineCompiledLambda("m", "g", 0, 1, 7, f1);
-               Interpreter.defineCompiledLambda("m", "g", 0, 2, 7, f1);
-               Interpreter.defineCompiledLambda("m", "g", 0, 10, 7, f1);
+               const l2 = Interpreter.defineCompiledLambda(m, "g", 0, 1, 7, f1);
+               const l1 = Interpreter.defineCompiledLambda(m, "g", 0, 2, 7, f1);
+               const l0 = Interpreter.defineCompiledLambda(m, "g", 0, 10, 7, f1);
                })();
                """)
              )
@@ -1710,8 +1739,8 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert String.ends_with?(
                js,
                normalize_newlines("""
-               Interpreter.defineCompiledLambda("m", "g", 0, 0, 7, f1, c1);
-               Interpreter.defineCompiledLambda("m", "g", 0, 1, 7, f1, c1);
+               const l1 = Interpreter.defineCompiledLambda(m, "g", 0, 0, 7, f1, c0);
+               const l0 = Interpreter.defineCompiledLambda(m, "g", 0, 1, 7, f1, c0);
                })();
                """)
              )

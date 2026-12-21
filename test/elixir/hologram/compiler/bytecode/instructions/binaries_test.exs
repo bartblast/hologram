@@ -225,7 +225,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body) =~
                ~s/{const b = Bitstring.buildInGuard([["integer", 1, 1, false, x0, c0]]); / <>
-                 ~s/if (b === null) return Interpreter.raiseFunctionClause("m", "f", [x0]); / <>
+                 ~s/if (b === null) return Interpreter.raiseFunctionClause(m, "f", [x0]); / <>
                  "x0 = b;}\n"
     end
 
@@ -238,7 +238,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
     test "bs_start_match3 failing to the func_info label writes Dst only on success" do
       assert compile([{:test, :bs_start_match3, {:f, 1}, 1, [x: 0], {:x, 0}}]) =~
                "\n{const c = Bitstring.startMatch(x0); " <>
-                 ~s/if (c === null) return Interpreter.raiseFunctionClause("m", "f", [x0]); / <>
+                 ~s/if (c === null) return Interpreter.raiseFunctionClause(m, "f", [x0]); / <>
                  "x0 = c;}\n"
     end
 
@@ -388,7 +388,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
     test "bs_match failing to the func_info label raises FunctionClauseError" do
       js = compile([bs_match({:f, 1}, [{:ensure_exactly, 8}, {:"=:=", nil, 8, 1}])], 2)
 
-      raise_js = ~s/return Interpreter.raiseFunctionClause("m", "f", [x0, x1]);/
+      raise_js = ~s/return Interpreter.raiseFunctionClause(m, "f", [x0, x1]);/
 
       assert js =~
                "\nif (x1.bitCount - x1.offset !== 8) #{raise_js}\n" <>
@@ -454,7 +454,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       assert compile(body, 2) =~
                "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
                  "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, false, false); " <>
-                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1]); / <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x0 = v;}\n"
     end
 
@@ -489,7 +489,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       assert compile(body, 2) =~
                "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
                  "const v = n < 0 ? null : Bitstring.matchFloat(x1, n, false); " <>
-                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1]); / <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x0 = v;}\n"
     end
 
@@ -521,7 +521,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body, 2) =~
                "\n{const n = Bitstring.matchSize(x1, x0, 8); " <>
-                 ~s/if (n < 0) return Interpreter.raiseFunctionClause("m", "f", [x0, x1]); / <>
+                 ~s/if (n < 0) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x0 = Bitstring.matchBitstring(x1, n);}\n"
     end
 
@@ -562,7 +562,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body, 2) =~
                "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
-                 ~s/if (n < 0) return Interpreter.raiseFunctionClause("m", "f", [x0, x1]); / <>
+                 ~s/if (n < 0) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x1.offset += n;}\n"
     end
 
@@ -608,7 +608,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body, 2) =~
                "\nif (!Bitstring.matchString(x1, 16, c0)) " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0, x1]);\n/
+                 ~s/return Interpreter.raiseFunctionClause(m, "f", [x0, x1]);\n/
     end
 
     test "bs_match_string without a fail label raises UnsupportedError" do
@@ -667,7 +667,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body, 2) =~
                "\n{const v = Bitstring.matchUtf8(x1); " <>
-                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1]); / <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x1 = v;}\n"
     end
 

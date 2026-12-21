@@ -149,7 +149,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       assert compile([{:try, {:y, 0}, {:f, 3}}]) ==
                normalize_newlines("""
                (() => {
-               const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {
+               const m = "m";
+               const f0 = Interpreter.defineErlangFunction(m, "f", 1, (x0) => {
                let y0, caught, handler;
                let label = 2;
                body: for (;;) try {
@@ -263,7 +264,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
 
       assert js =~
                normalize_newlines("""
-               const f0 = Interpreter.definePausableFunction("m", "f", 1, function p(S, label = 2, thrown) {
+               const f0 = Interpreter.definePausableFunction(m, "f", 1, function p(S, label = 2, thrown) {
                let x0 = X[0], x1, x2, y0, y1, caught, handler;
                body: for (;;) try {
                switch (label) {

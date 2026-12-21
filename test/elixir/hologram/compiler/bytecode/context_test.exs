@@ -161,16 +161,23 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
-  test "put_lambda/3 records each lambda once, for the whole module", %{context: context} do
-    lambdas =
-      context
-      |> put_lambda({:"-f/1-fun-0-", 2, 0, 7}, "f1")
-      |> put_lambda({:"-f/1-fun-0-", 2, 0, 7}, "f1")
-      |> for_function(@other_function)
-      |> put_lambda({:g, 0, 1, 7}, "f2")
-      |> Map.fetch!(:lambdas)
+  test "put_lambda/3 names each lambda once, for the whole module, in the order of first use", %{
+    context: context
+  } do
+    lambda1 = {:"-f/1-fun-0-", 2, 1, 7}
+    lambda2 = {:g, 0, 0, 7}
 
-    assert lambdas == %{{:"-f/1-fun-0-", 2, 0, 7} => "f1", {:g, 0, 1, 7} => "f2"}
+    assert {"l0", context} = put_lambda(context, lambda1, "f1")
+    assert {"l0", context} = put_lambda(context, lambda1, "f1")
+
+    assert {"l1", context} =
+             context
+             |> for_function(@other_function)
+             |> put_lambda(lambda2, "f2")
+
+    assert {"l0", context} = put_lambda(context, lambda1, "f1")
+
+    assert context.lambdas == %{lambda1 => {"l0", "f1"}, lambda2 => {"l1", "f2"}}
   end
 
   describe "operand/2" do
@@ -278,30 +285,24 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   describe "jump/2" do
     test "to the fail label raises function_clause with the arguments and the head line",
          %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1], "m.erl", 3);/,
+      assert {~s/return Interpreter.raiseFunctionClause(m, "a'b", [x0, x1], "m.erl", 3);/,
               %{jumps?: false}} = jump(%{context | location: {~c"m.erl", 9}}, 1)
     end
 
     test "to the fail label of a function with arity 0 and no head location",
          %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "g", []);/, _context} =
+      assert {~s/return Interpreter.raiseFunctionClause(m, "g", []);/, _context} =
                jump(for_function(context, @other_function), 5)
     end
 
-    test "to the fail label of an Elixir module names it by its full atom text",
-         %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("Elixir.A.B", "a'b", [x0, x1], "m.erl", 3);/,
-              _context} = jump(%{context | module: A.B}, 1)
-    end
-
     test "to the fail label of a module without a source file", %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1], "m\\"n.erl", 3);/,
+      assert {~s/return Interpreter.raiseFunctionClause(m, "a'b", [x0, x1], "m\\"n.erl", 3);/,
               _context} = jump(%{context | head_location: {[], 3}}, 1)
     end
 
     test "to the fail label with client stacktraces off gives no file or line",
          %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1]);/, _context} =
+      assert {~s/return Interpreter.raiseFunctionClause(m, "a'b", [x0, x1]);/, _context} =
                jump(%{context | stacktraces?: false}, 1)
     end
 

@@ -1448,6 +1448,30 @@ defmodule Hologram.Test.BytecodeRunnerTest do
              run_beam_with_stacktrace(binary, [{:id, [:a]}, {:id, []}])
   end
 
+  describe "defined_in_minified?/5" do
+    @minified_js ~s/(()=>{let e="a",n=I.defineErlangFunction(e,"f",1,t=>t);I.definePausableFunction(e,"g",2,n)})();/ <>
+                   ~s/(()=>{let e="b",n=I.defineErlangFunction(e,"h",1,t=>t);I.defineErlangFunction(e,"i",1,n)})();/ <>
+                   ~s/(()=>{I.defineErlangFunction("c","f",1,t=>t)})();/
+
+    test "a module whose name is in a variable" do
+      assert defined_in_minified?(@minified_js, "defineErlangFunction", :a, :f, 1)
+      assert defined_in_minified?(@minified_js, "definePausableFunction", :a, "g", 2)
+      assert defined_in_minified?(@minified_js, "defineErlangFunction", :b, :i, 1)
+    end
+
+    test "a module whose name is written in place" do
+      assert defined_in_minified?(@minified_js, "defineErlangFunction", :c, :f, 1)
+    end
+
+    test "another defining function, function name, arity or module" do
+      refute defined_in_minified?(@minified_js, "definePausableFunction", :a, :f, 1)
+      refute defined_in_minified?(@minified_js, "defineErlangFunction", :a, :h, 1)
+      refute defined_in_minified?(@minified_js, "defineErlangFunction", :a, :f, 2)
+      refute defined_in_minified?(@minified_js, "defineErlangFunction", :b, :f, 1)
+      refute defined_in_minified?(@minified_js, "defineErlangFunction", :d, :f, 1)
+    end
+  end
+
   test "compile_erlang/2 passes compile options" do
     source = """
     -module(bytecode_runner_test_spec).

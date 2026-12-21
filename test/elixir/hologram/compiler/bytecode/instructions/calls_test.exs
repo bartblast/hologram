@@ -77,10 +77,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert compile([:return]) ==
                normalize_newlines("""
                (() => {
-               const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {
+               const m = "m";
+               const f0 = Interpreter.defineErlangFunction(m, "f", 1, (x0) => {
                return x0;
                });
-               const f1 = Interpreter.defineErlangFunction("m", "g", 1, (x0) => {
+               const f1 = Interpreter.defineErlangFunction(m, "g", 1, (x0) => {
                return x0;
                });
                })();
@@ -286,11 +287,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         mfa = {:extfunc, :erlang, :error, arity}
 
         assert compile([{:call_ext, arity, mfa}, :return]) =~
-                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, [m, "f", 1]);\n/
 
         for instruction <- [{:call_ext_last, arity, mfa, 2}, {:call_ext_only, arity, mfa}] do
           assert compile([instruction]) =~
-                   ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+                   ~s/\nreturn Erlang["error\/#{arity}"](#{args}, [m, "f", 1]);\n/
         end
       end
     end
@@ -306,7 +307,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         |> BeamFile.read()
         |> Bytecode.compile(Bytecode.families(), [])
 
-      assert js =~ ~s/["calls_test_lambda_raiser", "-f\/1-fun-0-", 3]);/
+      assert js =~ ~s/[m, "-f\/1-fun-0-", 3]);/
     end
 
     test "a call to erlang:error/1 passes names that need escaping" do
@@ -317,7 +318,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families)
 
-      assert js =~ ~S/(x0, ["Elixir.My\"Module", "f\"g", 1]);/
+      assert js =~ ~S/(x0, [m, "f\"g", 1]);/
     end
 
     test "an external call to erlang:apply/3 raises for a promise" do
@@ -559,7 +560,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert compile(body) =~
                "\nif (!(Type.isProperList(x0))) " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0]);\n/ <>
+                 ~s/return Interpreter.raiseFunctionClause(m, "f", [x0]);\n/ <>
                  ~s/x0 = Erlang["length\/1"](x0);\n/
     end
 
@@ -877,7 +878,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert compile(body, {~c"m.erl", 9}) =~
                ~s/const c0 = Type.atom("badarith");\n/ <>
-                 ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
+                 ~s/const f0 = Interpreter.defineErlangFunction(m, "f", 1, (x0) => {\n/ <>
                  ~s/let fr0;\n/ <>
                  ~s/fr0 = Type.isFloat(x0) ? Type.floatToNumber(x0) : / <>
                  ~s/Type.isInteger(x0) ? Type.integerToNumber(x0) / <>
@@ -918,8 +919,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "a function in the async set is an async function, the others stay plain" do
       js = compile_waiting([:return])
 
-      assert js =~ ~s/Interpreter.defineErlangFunction("m", "f", 1, async (x0) => {\n/
-      assert js =~ ~s/Interpreter.defineErlangFunction("m", "g", 1, (x0) => {\n/
+      assert js =~ ~s/Interpreter.defineErlangFunction(m, "f", 1, async (x0) => {\n/
+      assert js =~ ~s/Interpreter.defineErlangFunction(m, "g", 1, (x0) => {\n/
     end
 
     test "awaits a local function in the async set" do
@@ -982,10 +983,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         mfa = {:extfunc, :erlang, :error, arity}
 
         assert compile_waiting([{:call_ext, arity, mfa}, :return]) =~
-                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, [m, "f", 1]);\n/
 
         assert compile_waiting([{:call_ext_only, arity, mfa}]) =~
-                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, [m, "f", 1]);\n/
       end
     end
 
@@ -1038,7 +1039,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                  "Interpreter.markTailCall();\nreturn (await w1(x0));\n});\n"
 
       assert js =~
-               ~s/const w1 = Interpreter.defineErlangFunctionCopy("m", "g", 1, async (x0) => {\n/ <>
+               ~s/const w1 = Interpreter.defineErlangFunctionCopy(m, "g", 1, async (x0) => {\n/ <>
                  ~s/return x0;\n});\n/
     end
 
@@ -1051,7 +1052,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families, copy_mfas: MapSet.new([{:m, :g, 1}]))
 
-      assert js =~ ~s/Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\nreturn f1(x0);\n/
+      assert js =~ ~s/Interpreter.defineErlangFunction(m, "f", 1, (x0) => {\nreturn f1(x0);\n/
     end
 
     test "a copy calls a local copy, a local async function and a plain local the right way" do
@@ -1076,12 +1077,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         )
 
       assert js =~
-               ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
+               ~s/const f0 = Interpreter.defineErlangFunction(m, "f", 1, (x0) => {\n/ <>
                  ~s/let label = 2;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n/ <>
                  ~s/x0 = f1(x0);\nx0 = f2(x0);\nx0 = f3(x0);\n{label = 2; continue body;}\n/
 
       assert js =~
-               ~s/const w0 = Interpreter.defineErlangFunctionCopy("m", "f", 1, async (x0) => {\n/ <>
+               ~s/const w0 = Interpreter.defineErlangFunctionCopy(m, "f", 1, async (x0) => {\n/ <>
                  ~s/let label = 2;\nbody: for (;;) {\nswitch (label) {\ncase 2:\n/ <>
                  ~s/x0 = (await w1(x0));\nx0 = (await f2(x0));\nx0 = f3(x0);\n/ <>
                  ~s/{label = 2; continue body;}\n/
@@ -1149,7 +1150,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert js =~
                normalize_newlines("""
-               const f0 = Interpreter.definePausableFunction("m", "f", 1, function p(S, label = 2) {
+               const f0 = Interpreter.definePausableFunction(m, "f", 1, function p(S, label = 2) {
                let x0 = X[0], y0, y1;
                body: for (;;) {
                switch (label) {
@@ -1581,7 +1582,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "plain functions of the module stay plain" do
       assert compile_pausable([:return]) =~
-               ~s/const f1 = Interpreter.defineErlangFunction("m", "g", 1, (x0) => {\nreturn x0;\n/
+               ~s/const f1 = Interpreter.defineErlangFunction(m, "g", 1, (x0) => {\nreturn x0;\n/
     end
 
     test "every call instruction records the same calls as in plain mode" do

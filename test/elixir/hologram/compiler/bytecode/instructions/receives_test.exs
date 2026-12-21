@@ -157,7 +157,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
       assert js =~
                normalize_newlines("""
-               const f0 = Interpreter.definePausableFunction("m", "f", 1, function p(S, label = 2) {
+               const f0 = Interpreter.definePausableFunction(m, "f", 1, function p(S, label = 2) {
                let x0 = X[0], y0, y1;
                body: for (;;) {
                switch (label) {
@@ -701,9 +701,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       assert js ==
                normalize_newlines("""
                (() => {
+               const m = "erlang";
                const $ = Interpreter.scheduler(), X = $.state.x;
                const c0 = Type.atom("ok");
-               const f0 = Interpreter.definePausableFunction("erlang", "hibernate", 0, function p(S, label = 2) {
+               const f0 = Interpreter.definePausableFunction(m, "hibernate", 0, function p(S, label = 2) {
                let x0 = X[0];
                body: for (;;) {
                switch (label) {

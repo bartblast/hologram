@@ -93,6 +93,27 @@ defmodule Hologram.Test.BytecodeRunner do
   def families, do: @families
 
   @doc """
+  Whether the given script, minified by esbuild, defines the given function from its bytecode with the
+  given function of the interpreter, like `"defineErlangFunction"`.
+
+  The code of a module keeps the module's name in a variable, which esbuild renames, or writes in its
+  place when it's used only once.
+  """
+  @spec defined_in_minified?(String.t(), String.t(), module, atom | String.t(), arity) :: boolean
+  def defined_in_minified?(js, define, module, function, arity) do
+    args = ~s'"#{function}",#{arity},'
+
+    # The module's code ends with its IIFE, as another module can use the same variable name.
+    code_by_name =
+      Regex.scan(~r/\blet ([\w$]+)="#{Regex.escape("#{module}")}"[,;](.*?)\}\)\(\);/s, js,
+        capture: :all_but_first
+      )
+
+    js =~ ~s'#{define}("#{module}",#{args}' or
+      Enum.any?(code_by_name, fn [name, code] -> code =~ "#{define}(#{name},#{args}" end)
+  end
+
+  @doc """
   Compiles Erlang module source, with its own -module and -export, to a BEAM binary, with extra
   `:compile` options like `:debug_info`.
   """

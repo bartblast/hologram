@@ -2,23 +2,26 @@ defmodule Hologram.Compiler.Bytecode do
   @moduledoc """
   Compiles a module's BEAM bytecode to JavaScript.
 
-  The output is an IIFE that declares the module's constants once, registers the module's native
-  record definitions with `Interpreter.defineNativeRecord`, then registers every compiled function
-  with `Interpreter.defineErlangFunction`, local functions with `isExported` false, which leaves
-  them off the module proxy, as compiled code calls them by their JS names. A function of the copy
-  set gets a waiting copy after it, registered with `Interpreter.defineErlangFunctionCopy`. Last, it
-  registers each lambda the compiled functions make a fun of with
-  `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its code. Each
-  function takes its arguments as the registers `x0`, `x1`, ... and declares every other register
-  and local it uses at its top. Registers hold terms, and also binary match contexts and match
-  positions, which aren't terms and never reach user code. A function without labels, jumps or a
-  catch block is straight code. Any other function runs a labeled loop around a switch on `label`,
-  one case per label, consecutive cases falling through like BEAM code, wrapped in `try` when it has
-  a catch block. BEAM labels run through the whole module, but the output numbers each function's
-  labels as if it were the module's first, from its entry label 2 on, so similar functions give the
-  same text, which compresses better. The table lookups of `:unicode_util` aren't compiled from their
-  code: each one is a call on the module's instance of the `StringUnicode` class, `unicode`, declared
-  after the constants (see `Hologram.Compiler.Bytecode.UnicodeTables`).
+  The output is an IIFE that declares the module's name as `m` and the module's constants once,
+  registers the module's native record definitions with `Interpreter.defineNativeRecord`, then
+  registers every compiled function with `Interpreter.defineErlangFunction`, local functions with
+  `isExported` false, which leaves them off the module proxy, as compiled code calls them by their JS
+  names. A function of the copy set gets a waiting copy after it, registered with
+  `Interpreter.defineErlangFunctionCopy`. Last, it registers each lambda the compiled functions make
+  a fun of with `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its
+  code, and keeps the definition it returns as `l0`, `l1`, ..., which the functions make their funs
+  from with `Type.compiledFunctionOf`. The functions read the definitions only when they are called,
+  and nothing calls them while the IIFE runs. Each function takes its arguments as the registers
+  `x0`, `x1`, ... and declares every other register and local it uses at its top. Registers hold
+  terms, and also binary match contexts and match positions, which aren't terms and never reach user
+  code. A function without labels, jumps or a catch block is straight code. Any other function runs
+  a labeled loop around a switch on `label`, one case per label, consecutive cases falling through
+  like BEAM code, wrapped in `try` when it has a catch block. BEAM labels run through the whole
+  module, but the output numbers each function's labels as if it were the module's first, from its
+  entry label 2 on, so similar functions give the same text, which compresses better. The table
+  lookups of `:unicode_util` aren't compiled from their code: each one is a call on the module's
+  instance of the `StringUnicode` class, `unicode`, declared after the constants (see
+  `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   ## Pausable functions
 
@@ -217,10 +220,11 @@ defmodule Hologram.Compiler.Bytecode do
 
     IO.iodata_to_binary([
       "(() => {\n",
+      module_name_js(context, beam_file.records),
       scheduler_js(context),
       constants_js(context),
       unicode_js(context),
-      Enum.map(beam_file.records, &record_js(&1, beam_file.module)),
+      Enum.map(beam_file.records, &record_js/1),
       functions_js,
       lambdas_js(context),
       "})();\n"
@@ -486,9 +490,7 @@ defmodule Hologram.Compiler.Bytecode do
       js_name,
       " = Interpreter.defineErlang",
       define,
-      "(",
-      encode_atom(context.module),
-      ", ",
+      "(m, ",
       encode_atom(context.function),
       ", ",
       Integer.to_string(context.arity),
@@ -524,9 +526,7 @@ defmodule Hologram.Compiler.Bytecode do
     [
       "const ",
       js_name,
-      " = Interpreter.definePausableFunction(",
-      encode_atom(context.module),
-      ", ",
+      " = Interpreter.definePausableFunction(m, ",
       encode_atom(context.function),
       ", ",
       Integer.to_string(context.arity),
@@ -682,6 +682,12 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp key_name(opcode), do: Atom.to_string(opcode)
 
+  # The module's atom text, which every function and record definition takes, and which the code of
+  # the functions names too. A module with neither has no use for it.
+  defp module_name_js(%Context{functions: functions}, []) when functions == %{}, do: []
+
+  defp module_name_js(context, _records), do: ["const m = ", encode_atom(context.module), ";\n"]
+
   # The scheduler never replaces the register file, so it's read once.
   defp scheduler_js(context) do
     if pausable_functions(context) == [],
@@ -712,16 +718,14 @@ defmodule Hologram.Compiler.Bytecode do
     |> UnicodeTables.instance_js(Map.has_key?(context.functions, {:lookup, 1}))
   end
 
-  defp record_js(record, module) do
+  defp record_js(record) do
     field_names =
       Enum.map_join(record.fields, ", ", fn {name, _default} -> Constant.encode(name) end)
 
     defaults = Enum.map_join(record.fields, ", ", fn {_name, default} -> default_js(default) end)
 
     [
-      "Interpreter.defineNativeRecord(",
-      encode_atom(module),
-      ", ",
+      "Interpreter.defineNativeRecord(m, ",
       encode_atom(record.name),
       ", ",
       to_string(record.exported?),
@@ -748,12 +752,12 @@ defmodule Hologram.Compiler.Bytecode do
       end
 
     context.lambdas
-    |> Enum.sort_by(fn {{name, _arity, index, _old_uniq}, _js} -> {index, name} end)
-    |> Enum.map(fn {{name, arity, index, old_uniq}, js} ->
+    |> Enum.sort_by(fn {{name, _arity, index, _old_uniq}, _lambda} -> {index, name} end)
+    |> Enum.map(fn {{name, arity, index, old_uniq}, {js_name, js}} ->
       [
-        "Interpreter.defineCompiledLambda(",
-        encode_atom(context.module),
-        ", ",
+        "const ",
+        js_name,
+        " = Interpreter.defineCompiledLambda(m, ",
         encode_atom(name),
         ", #{arity}, #{index}, #{old_uniq}, ",
         js,

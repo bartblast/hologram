@@ -1,6 +1,7 @@
 defmodule Hologram.Test.StdlibPageTest do
   use Hologram.Test.BasicCase, async: false
 
+  import Hologram.Test.BytecodeRunner, only: [defined_in_minified?: 5]
   import Hologram.Test.StdlibPage
 
   alias Hologram.Test.BytecodeRunner
@@ -23,7 +24,7 @@ defmodule Hologram.Test.StdlibPageTest do
       {functions_js, _runner_js} = build_and_read_scripts(suite, tmp_dir)
 
       for {module, name, arity} <- [{:fixture_SUITE, :helper, 0} | case_mfas(suite)] do
-        assert functions_js =~ bytecode_definition(module, name, arity)
+        assert defined_in_minified?(functions_js, "defineErlangFunction", module, name, arity)
       end
     end
 
@@ -38,7 +39,7 @@ defmodule Hologram.Test.StdlibPageTest do
       {functions_js, runner_js} = build_and_read_scripts(suite, tmp_dir)
 
       for {module, name, arity} <- [{Helper, :value, 0}, {Required, :value, 0} | case_mfas(suite)] do
-        assert runner_js =~ bytecode_definition(module, name, arity)
+        assert defined_in_minified?(runner_js, "defineErlangFunction", module, name, arity)
       end
 
       # The suite's own modules come from bytecode only, the others from the page script.
@@ -111,11 +112,6 @@ defmodule Hologram.Test.StdlibPageTest do
       end
 
     {functions_js, runner_js}
-  end
-
-  # How a function compiled from bytecode is defined in a minified script.
-  defp bytecode_definition(module, name, arity) do
-    ~s'defineErlangFunction("#{module}","#{name}",#{arity},'
   end
 
   defp case_mfas(suite), do: for({module, name} <- suite.cases, do: {module, name, 1})
