@@ -1,5 +1,13 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Regex.Module1 do
+  # These functions pass :re an exported pattern it doesn't take, so they always raise.
+  @dialyzer {:nowarn_function,
+             compile_exported: 0,
+             inspect_exported: 0,
+             replace_exported: 1,
+             run_bare: 1,
+             split_exported: 1}
+
   @exported_regex ~r/(a)b/iE
 
   def exported_from_attribute, do: @exported_regex.re_pattern
