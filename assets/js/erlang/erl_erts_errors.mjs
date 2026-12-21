@@ -176,6 +176,15 @@ const Erlang_Erl_Erts_Errors = {
       return isLocal(term) ? "" : "not_local_pid";
     };
 
+    // Mirrors OTP's must_be_local_pid/1, which compares only the node names.
+    const mustBePidOfOwnNode = (term) => {
+      if (!Type.isPid(term)) {
+        return "not_pid";
+      }
+
+      return term.node === ERTS.nodeTable.CLIENT_NODE ? "" : "not_local_pid";
+    };
+
     const mustBeLocalPort = (term) => {
       if (Type.isPort(term)) {
         return isLocal(term) ? "" : "not_local_port";
@@ -951,6 +960,18 @@ const Erlang_Erl_Erts_Errors = {
         return isCause("badopt")
           ? ["invalid process flag"]
           : ["", "invalid value for this process flag"];
+      }
+
+      case "process_info": {
+        if (args?.length !== 1 && args?.length !== 2) {
+          return [];
+        }
+
+        const pidError = mustBePidOfOwnNode(args[0]);
+
+        return args.length === 2 && pidError === ""
+          ? ["", "invalid item or item list"]
+          : [pidError];
       }
 
       case "ref_to_list":

@@ -4983,7 +4983,7 @@ defmodule Hologram.CompilerTest do
 
       mfas = [
         # implemented in C
-        {:erlang, :process_info, 2},
+        {:erlang, :group_leader, 0},
         # implemented in C, in a module with no port file
         {:ets, :info, 1},
         # uses an instruction that can't be compiled yet
@@ -5022,11 +5022,11 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       render: render
     } do
-      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :process_info, 2}]
+      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :group_leader, 0}]
       result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
 
       port_js = Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
-      stub_js = Encoder.encode_erlang_function(:erlang, :process_info, 2, @erlang_js_dir)
+      stub_js = Encoder.encode_erlang_function(:erlang, :group_leader, 0, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
       assert result =~ Enum.join([port_js, stub_js, compiled_js], "\n\n")
@@ -7362,7 +7362,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "process_info", 2/
+               ~s/Interpreter.defineNotImplementedErlangFunction("beam_lib", "chunks", 2/
              )
     end
 

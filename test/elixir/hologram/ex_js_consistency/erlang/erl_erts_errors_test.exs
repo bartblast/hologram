@@ -1695,6 +1695,61 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang process_info/1: not a PID" do
+      stacktrace = [{:erlang, :process_info, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang process_info/1: PID of another node" do
+      stacktrace = [{:erlang, :process_info, [remote_pid()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a local pid"}
+    end
+
+    test "erlang process_info/2: arity instead of args" do
+      stacktrace = [{:erlang, :process_info, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang process_info/2: invalid item" do
+      stacktrace = [{:erlang, :process_info, [self(), :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid item or item list"
+             }
+    end
+
+    test "erlang process_info/2: invalid item, another creation of the local node" do
+      stacktrace = [
+        {:erlang, :process_info, [remote_pid(node(), :erlang.system_info(:creation) + 1), :a],
+         @error_info}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid item or item list"
+             }
+    end
+
+    test "erlang process_info/2: not a PID" do
+      stacktrace = [{:erlang, :process_info, [:a, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang process_info/2: PID of another node" do
+      stacktrace = [{:erlang, :process_info, [remote_pid(), :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a local pid"}
+    end
+
+    test "erlang process_info: wrong arg count" do
+      stacktrace = [{:erlang, :process_info, [:a, :a, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
     test "erlang read_timer/1: not a reference" do
       stacktrace = [{:erlang, :read_timer, [:a], @error_info}]
 

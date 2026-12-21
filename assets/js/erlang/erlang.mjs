@@ -6869,6 +6869,139 @@ const Erlang = {
   // End process_flag/2
   // Deps: []
 
+  // TODO: in #2312, port the other items.
+  // The links come in the order they were made, while the BEAM gives them in the order of its own
+  // link table.
+  // Start process_info/2
+  "process_info/2": (pid, itemOrItems) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "process_info", [
+        pid,
+        itemOrItems,
+      ]);
+
+    // Valid on the BEAM, but not ported.
+    const otherItems = [
+      "async_dist",
+      "backtrace",
+      "binary",
+      "catchlevel",
+      "current_function",
+      "current_location",
+      "current_stacktrace",
+      "dictionary",
+      "error_handler",
+      "fullsweep_after",
+      "garbage_collection",
+      "garbage_collection_info",
+      "group_leader",
+      "heap_size",
+      "initial_call",
+      "label",
+      "last_calls",
+      "magic_ref",
+      "max_heap_size",
+      "memory",
+      "message_queue_data",
+      "min_bin_vheap_size",
+      "min_heap_size",
+      "monitored_by",
+      "monitors",
+      "parent",
+      "priority",
+      "priority_messages",
+      "reductions",
+      "sequential_trace_token",
+      "stack_size",
+      "suspending",
+      "total_heap_size",
+      "trace",
+    ];
+
+    const getters = {
+      links: (process) => Type.list([...(process.links?.values() ?? [])]),
+      message_queue_len: (process) =>
+        Type.integer(process.mailbox.length - process.mailboxHead),
+      messages: (process) =>
+        Type.list(process.mailbox.slice(process.mailboxHead)),
+      registered_name: (process) => process.registeredName ?? Type.list(),
+      // The root process always has the running status, but it has nothing to run while another
+      // process runs.
+      status: (process) => {
+        if (process === scheduler.current()) {
+          return Type.atom("running");
+        }
+
+        return Type.atom(
+          process.status === "running" ? "waiting" : process.status,
+        );
+      },
+      trap_exit: (process) => Type.boolean(process.trapExit),
+    };
+
+    const isPortedItem = (item) =>
+      Type.isAtom(item) && Object.hasOwn(getters, Type.atomToString(item));
+
+    const isValidItem = (item) =>
+      isPortedItem(item) ||
+      (Type.isAtom(item) && otherItems.includes(Type.atomToString(item))) ||
+      (Type.isTuple(item) &&
+        Type.tupleSize(item) === 2 &&
+        Type.isAtom(Type.tupleGet(item, 0)) &&
+        Type.atomToString(Type.tupleGet(item, 0)) === "dictionary");
+
+    if (!Type.isPid(pid) || pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+      raiseBadarg();
+    }
+
+    const isList = Type.isList(itemOrItems);
+
+    if (isList && !Type.isProperList(itemOrItems)) {
+      raiseBadarg();
+    }
+
+    const items = isList ? Type.listToArray(itemOrItems) : [itemOrItems];
+
+    // The BEAM checks the items first, also for a process that has ended.
+    if (!items.every(isValidItem)) {
+      raiseBadarg();
+    }
+
+    // A PID of the client's node from another creation has no process, as on the BEAM.
+    const process = scheduler.lookup(pid);
+
+    if (process === null) {
+      return Type.atom("undefined");
+    }
+
+    const infos = items.map((item) => {
+      if (!isPortedItem(item)) {
+        Interpreter.raiseNotYetPortedError(
+          "erlang",
+          "process_info",
+          2,
+          `the ${Interpreter.inspect(item)} item`,
+        );
+      }
+
+      return Type.tuple([item, getters[Type.atomToString(item)](process)]);
+    });
+
+    if (isList) {
+      return Type.list(infos);
+    }
+
+    // Only without a list, a process with no name gives [] instead of {registered_name, []}.
+    return Type.atomToString(itemOrItems) === "registered_name" &&
+      process.registeredName === null
+      ? Type.list()
+      : infos[0];
+  },
+  // End process_info/2
+  // Deps: []
+
   // Start put/2
   "put/2": (key, value) => {
     return ERTS.processDictionary.put(key, value) ?? Type.atom("undefined");
