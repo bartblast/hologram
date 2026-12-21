@@ -19958,6 +19958,171 @@ describe("Erlang", () => {
       assertBoxedStrictEqual(result, okResult(integer2));
     });
 
+    describe("tuples and lists in guards and bodies", () => {
+      const var3 = Type.atom("$3");
+      const var4 = Type.atom("$4");
+      const var5 = Type.atom("$5");
+      const wholeTerm = Type.atom("$_");
+
+      const term = Type.tuple([integer1, integer2]);
+      const head = Type.tuple([var1, var2]);
+
+      // A tuple expression, {{...}}
+      const tupleExpr = (...elements) => Type.tuple([Type.tuple(elements)]);
+
+      const nestTerm = (leaf, wrap, depth) => {
+        let nested = leaf;
+
+        for (let i = 0; i < depth; ++i) {
+          nested = wrap(nested);
+        }
+
+        return nested;
+      };
+
+      const run = (guards, body) =>
+        match_spec_test(
+          term,
+          Type.list([clause(head, Type.list(guards), Type.list(body))]),
+          atomTable,
+        );
+
+      it("builds the terms of a body", () => {
+        const rows = [
+          [[tupleExpr(var1, var2)], term],
+          [
+            [tupleExpr(var1, tupleExpr(var2, tupleExpr(var1)))],
+            Type.tuple([
+              integer1,
+              Type.tuple([integer2, Type.tuple([integer1])]),
+            ]),
+          ],
+          [[tupleExpr()], Type.tuple()],
+          [[Type.list([var1, var2])], Type.list([integer1, integer2])],
+          [
+            [Type.improperList([var1, var2])],
+            Type.improperList([integer1, integer2]),
+          ],
+          // The tail's value is a list, so the built list is a proper one.
+          [
+            [Type.improperList([var1, allVars])],
+            Type.list([integer1, integer1, integer2]),
+          ],
+          [
+            [Type.list(new Array(500).fill(var1))],
+            Type.list(new Array(500).fill(integer1)),
+          ],
+          [
+            [tupleExpr(wholeTerm, allVars)],
+            Type.tuple([term, Type.list([integer1, integer2])]),
+          ],
+          [
+            [Type.list([wholeTerm, allVars])],
+            Type.list([term, Type.list([integer1, integer2])]),
+          ],
+          [
+            [tupleExpr(atomA, Type.improperList([integer1, integer2]))],
+            Type.tuple([atomA, Type.improperList([integer1, integer2])]),
+          ],
+          [
+            [Type.list([atomA, tupleExpr(atomB)])],
+            Type.list([atomA, Type.tuple([atomB])]),
+          ],
+          [
+            [tupleExpr(atomA, var1, atomB, Type.list([atomX, var2, atomY]))],
+            Type.tuple([
+              atomA,
+              integer1,
+              atomB,
+              Type.list([atomX, integer2, atomY]),
+            ]),
+          ],
+          [[var1, tupleExpr(var1), Type.list([var2])], Type.list([integer2])],
+        ];
+
+        for (const [body, expected] of rows) {
+          assertBoxedStrictEqual(run([], body), okResult(expected));
+        }
+      });
+
+      it("fails the clause for a guard that is a tuple or a list", () => {
+        const atomTrue = Type.boolean(true);
+
+        for (const guard of [tupleExpr(atomTrue), Type.list([atomTrue])]) {
+          assertBoxedStrictEqual(
+            run([guard], [atomOk]),
+            okResult(Type.boolean(false)),
+          );
+        }
+      });
+
+      it("returns the unbound variable errors in the order the parts are compiled", () => {
+        const rows = [
+          [[], [tupleExpr(var1, Type.list([var2, var3]), var4)], [4, 2, 3, 1]],
+          [
+            [],
+            [tupleExpr(var1, Type.improperList([var2, var3, var4]), var5)],
+            [5, 2, 3, 4, 1],
+          ],
+          [[Type.list([var2])], [tupleExpr(var3, var1)], [2, 1, 3]],
+        ];
+
+        for (const [guards, body, numbers] of rows) {
+          const spec = Type.list([
+            clause(atomA, Type.list(guards), Type.list(body)),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, spec, atomTable),
+            errorResult(
+              ...numbers.map((number) => `Variable $${number} is unbound.`),
+            ),
+          );
+        }
+      });
+
+      it("builds nested tuples and lists", () => {
+        const wrapList = (nested) => Type.list([nested]);
+        const wrapTuple = (nested) => Type.tuple([nested]);
+        const depth = 500;
+
+        const rows = [
+          [nestTerm(var1, tupleExpr, depth), wrapTuple],
+          [nestTerm(var1, wrapList, depth), wrapList],
+        ];
+
+        for (const [body, wrap] of rows) {
+          assertBoxedStrictEqual(
+            run([], [body]),
+            okResult(nestTerm(integer1, wrap, depth)),
+          );
+        }
+      });
+
+      // The server refuses bodies this deep, so these can't be mirrored by the consistency tests.
+      it("builds terms of any depth without overflowing the stack", () => {
+        const wrapTuple = (nested) => Type.tuple([nested]);
+        const depth = 100_000;
+
+        const rows = [
+          [
+            nestTerm(var1, tupleExpr, depth),
+            nestTerm(integer1, wrapTuple, depth),
+          ],
+          [
+            Type.list(new Array(depth).fill(var1)),
+            Type.list(new Array(depth).fill(integer1)),
+          ],
+        ];
+
+        for (const [body, expected] of rows) {
+          assert.isTrue(
+            Interpreter.isStrictlyEqual(run([], [body]), okResult(expected)),
+          );
+        }
+      });
+    });
+
     it("raises ArgumentError if the third argument is not a valid type", () => {
       const spec = Type.list([clause(atomA, Type.list(), Type.list([atomOk]))]);
 
@@ -19978,8 +20143,8 @@ describe("Erlang", () => {
       );
     });
 
-    // The server answers these, so they can't be mirrored by the consistency tests. A tuple
-    // expression is {{...}}: a bare {f} is a call of f/0.
+    // The server answers these, so they can't be mirrored by the consistency tests. A bare tuple
+    // like {is_atom, a} is a function call, and one like {1} is malformed.
     describe("what Hologram doesn't implement yet", () => {
       it("throws for the trace dialect", () => {
         const spec = Type.list([
@@ -19993,30 +20158,60 @@ describe("Erlang", () => {
         );
       });
 
-      it("throws for a tuple in a body", () => {
-        const body = Type.list([Type.tuple([Type.tuple([atomOk])])]);
-        const spec = Type.list([clause(atomA, Type.list(), body)]);
+      const call = Type.tuple([Type.atom("is_atom"), atomA]);
+
+      const callsMessage =
+        "function calls in match specification guards and bodies are not yet implemented in Hologram";
+
+      const malformedTuplesMessage =
+        "errors for malformed tuples in match specification guards and bodies are not yet implemented in Hologram";
+
+      const assertThrows = (guards, body, message) => {
+        const spec = Type.list([clause(atomA, guards, body)]);
 
         assert.throw(
           () => match_spec_test(atomA, spec, atomTable),
           HologramInterpreterError,
-          "tuples, lists and maps in match specification guards and bodies are not yet implemented in Hologram",
+          message,
         );
+      };
+
+      it("throws for a function call, a malformed tuple or a map in a body", () => {
+        const malformedTuple = Type.tuple([integer1]);
+
+        const rows = [
+          [call, callsMessage],
+          [Type.list([atomA, call]), callsMessage],
+          [Type.improperList([atomA, call]), callsMessage],
+          [malformedTuple, malformedTuplesMessage],
+          [Type.tuple(), malformedTuplesMessage],
+          [Type.tuple([var1, atomX]), malformedTuplesMessage],
+          [
+            Type.tuple([Type.tuple([integer1]), integer2]),
+            malformedTuplesMessage,
+          ],
+          // The last element is compiled first.
+          [
+            Type.tuple([Type.tuple([call, malformedTuple])]),
+            malformedTuplesMessage,
+          ],
+          [
+            Type.map([[atomA, integer1]]),
+            "maps in match specification guards and bodies are not yet implemented in Hologram",
+          ],
+        ];
+
+        for (const [expression, message] of rows) {
+          assertThrows(Type.list(), Type.list([expression]), message);
+        }
       });
 
-      it("throws for a clause that has both an error and a tuple", () => {
-        const guards = Type.list([Type.tuple([Type.tuple([atomOk])])]);
-        const spec = Type.list([clause(atomA, guards, atomX)]);
-
-        assert.throw(
-          () => match_spec_test(atomA, spec, atomTable),
-          HologramInterpreterError,
-          "tuples, lists and maps in match specification guards and bodies are not yet implemented in Hologram",
-        );
+      it("throws for a clause that has both an error and a function call", () => {
+        assertThrows(Type.list([call]), atomX, callsMessage);
       });
 
-      it("returns the error of a clause before the clause with a tuple", () => {
-        const body = Type.list([Type.tuple([Type.tuple([atomOk])])]);
+      it("returns the error of a clause before the clause with a function call", () => {
+        const body = Type.list([call]);
 
         const spec = Type.list([
           clause(atomA, Type.list(), Type.list()),

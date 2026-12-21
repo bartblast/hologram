@@ -10373,6 +10373,66 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.match_spec_test(term, spec, :table) == {:ok, 2, [], []}
     end
 
+    test "builds the terms of a body" do
+      rows = [
+        {[{{:"$1", :"$2"}}], {1, 2}},
+        {[{{:"$1", {{:"$2", {{:"$1"}}}}}}], {1, {2, {1}}}},
+        {[{{}}], {}},
+        {[[:"$1", :"$2"]], [1, 2]},
+        {[[:"$1" | :"$2"]], [1 | 2]},
+        # The tail's value is a list, so the built list is a proper one.
+        {[[:"$1" | :"$$"]], [1, 1, 2]},
+        {[List.duplicate(:"$1", 500)], List.duplicate(1, 500)},
+        {[{{:"$_", :"$$"}}], {{1, 2}, [1, 2]}},
+        {[[:"$_", :"$$"]], [{1, 2}, [1, 2]]},
+        {[{{:a, [1 | 2]}}], {:a, [1 | 2]}},
+        {[[:a, {{:b}}]], [:a, {:b}]},
+        {[{{:a, :"$1", :b, [:x, :"$2", :y]}}], {:a, 1, :b, [:x, 2, :y]}},
+        {[:"$1", {{:"$1"}}, [:"$2"]], [2]}
+      ]
+
+      for {body, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], body}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "fails the clause for a guard that is a tuple or a list" do
+      for guard <- [{{true}}, [true]] do
+        spec = [{{:"$1", :"$2"}, [guard], [:ok]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, false, [], []}
+      end
+    end
+
+    test "returns the unbound variable errors in the order the parts are compiled" do
+      rows = [
+        {[], [{{:"$1", [:"$2", :"$3"], :"$4"}}], [4, 2, 3, 1]},
+        {[], [{{:"$1", [:"$2", :"$3" | :"$4"], :"$5"}}], [5, 2, 3, 4, 1]},
+        {[[:"$2"]], [{{:"$3", :"$1"}}], [2, 1, 3]}
+      ]
+
+      for {guards, body, numbers} <- rows do
+        errors = Enum.map(numbers, &{:error, ~c"Variable $#{&1} is unbound."})
+
+        assert :erlang.match_spec_test(:a, [{:a, guards, body}], :table) == {:error, errors}
+      end
+    end
+
+    test "builds nested tuples and lists" do
+      rows = [
+        {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
+        {nest_deeply(:"$1", &[&1], 500), nest_deeply(1, &[&1], 500)}
+      ]
+
+      for {body, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [body]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
     test "raises ArgumentError if the third argument is not a valid type" do
       assert_error ArgumentError,
                    build_argument_error_msg(3, "invalid type for match spec"),
