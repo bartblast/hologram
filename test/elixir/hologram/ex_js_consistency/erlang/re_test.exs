@@ -26,6 +26,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
     assert {:re_pattern, ^capture_count, ^unicode_flag, ^use_crlf, _code} = re_pattern
   end
 
+  defp assert_exported_result(result, source, options) do
+    assert {:ok, {:re_exported_pattern, header, ^source, ^options, code}} = result
+
+    assert <<"re-PCRE2", _rest::binary-size(6)>> = header
+    assert <<"S2RP", _rest::binary>> = code
+  end
+
   describe "compile/1" do
     test "compiles a pattern with default options" do
       assert_ok_result(:re.compile("(a)b"), 1, 0, 0)
@@ -160,6 +167,29 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
     test "returns a compile error tuple on invalid pattern" do
       assert :re.compile("a{2,1}", []) ==
+               {:error, {~c"numbers out of order in {} quantifier", 5}}
+    end
+
+    test "returns an exported pattern with the export option" do
+      options = [:caseless, :export]
+
+      assert_exported_result(:re.compile("(a)b", options), "(a)b", options)
+    end
+
+    test "exports an iodata pattern as a binary" do
+      result = :re.compile([~c"a(", "b)" | "c"], [:export])
+
+      assert_exported_result(result, "a(b)c", [:export])
+    end
+
+    test "exports unicode char data as a UTF-8 binary" do
+      options = [:export, :unicode]
+
+      assert_exported_result(:re.compile([256, "é"], options), "Āé", options)
+    end
+
+    test "returns a compile error tuple on invalid pattern with the export option" do
+      assert :re.compile("a{2,1}", [:export]) ==
                {:error, {~c"numbers out of order in {} quantifier", 5}}
     end
 
@@ -345,6 +375,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
                    fn -> :re.compile("ab", [:bad]) end
     end
 
+    test "raises ArgumentError on invalid option beside the export option" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid options"),
+                   fn -> :re.compile("ab", [:export, :bad]) end
+    end
+
     test "raises ArgumentError on run-only option" do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "invalid options"),
@@ -491,6 +527,31 @@ defmodule Hologram.ExJsConsistency.Erlang.ReTest do
 
       assert :re.run("AB", :re.import(caseless)) == {:match, [{0, 2}]}
       assert :re.run("AB", :re.import(case_sensitive)) == :nomatch
+    end
+
+    test "imports what compile/2 exports" do
+      {:ok, exported} = :re.compile("(a)é", [:export, :caseless, :unicode, {:newline, :crlf}])
+      re_pattern = :re.import(exported)
+
+      assert_re_pattern(re_pattern, 1, 1, 1)
+      assert :re.run("xAÉ", re_pattern, []) == {:match, [{1, 3}, {1, 1}]}
+    end
+
+    test "imports an exported pattern with a UTF pattern verb" do
+      {:ok, exported} = :re.compile("(*UTF)^.$", [:export])
+      re_pattern = :re.import(exported)
+
+      assert_re_pattern(re_pattern, 0, 0, 0)
+      assert :re.run("é", re_pattern, []) == {:match, [{0, 2}]}
+    end
+
+    test "imports the code of an exported pattern, not its source" do
+      {:ok, exported} = :re.compile("(a)b", [:export])
+      tampered = :erlang.setelement(3, exported, "x")
+      re_pattern = :re.import(tampered)
+
+      assert_re_pattern(re_pattern, 1, 0, 0)
+      assert :re.run("xab", re_pattern, []) == {:match, [{1, 2}, {1, 1}]}
     end
 
     test "raises ArgumentError on non-tuple term" do

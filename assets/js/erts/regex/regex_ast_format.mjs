@@ -214,6 +214,8 @@ export default class RegexAstFormat {
   static FIELD_KINDS = {BOOL, LIST, NODE, VALUE};
   static NODE_SPECS = NODE_SPECS;
 
+  // Throws when the text is not a parsed regex. Field values written as is
+  // aren't checked.
   static decode(text) {
     return RegexAstFormat.#decodeNode(JSON.parse(text));
   }
@@ -224,6 +226,12 @@ export default class RegexAstFormat {
 
     fields.forEach(([fieldName, fieldKind], index) => {
       const value = index + 1 < encoded.length ? encoded[index + 1] : null;
+
+      // The only node that can be missing is a conditional's no branch
+      if (value === null && fieldKind !== VALUE && fieldName !== "no") {
+        throw new Error(`no ${fieldName} in regex AST node: ${typeName}`);
+      }
+
       node[fieldName] = RegexAstFormat.#decodeValue(value, fieldKind);
     });
 
@@ -241,8 +249,6 @@ export default class RegexAstFormat {
   // Decodes a + place: a string of one code point is a literal, any other
   // string a concatenation of literals.
   static #decodeNode(encoded) {
-    if (encoded === null) return null;
-
     if (typeof encoded !== "string") {
       return RegexAstFormat.#decodeFields(encoded);
     }
@@ -271,6 +277,10 @@ export default class RegexAstFormat {
         return value;
 
       default:
+        if (fieldKind[value] === undefined) {
+          throw new Error(`unknown regex AST value: ${value}`);
+        }
+
         return fieldKind[value];
     }
   }

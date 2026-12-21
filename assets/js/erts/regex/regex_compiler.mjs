@@ -1,7 +1,7 @@
 "use strict";
 
 import RegexAstEncoder from "./regex_ast_encoder.mjs";
-import {Bitstring, ERTS, provideDeps} from "./regex_deps.mjs";
+import {Bitstring, ERTS, provideDeps, Type} from "./regex_deps.mjs";
 import RegexParseError from "./regex_parse_error.mjs";
 import RegexParser, {scanStartOptions} from "./regex_parser.mjs";
 
@@ -92,6 +92,22 @@ export default class RegexCompiler {
   // Writes a parsed pattern as the text RegexAstFormat reads.
   static encodeAst(ast) {
     return RegexAstEncoder.encode(ast);
+  }
+
+  // Builds the boxed {:re_exported_pattern, _, _, _, _} tuple of a compiled
+  // pattern, with its parsed form as the code.
+  //
+  // WARNING: must build the same tuple as Hologram.Regex.to_client_pattern/1.
+  static exportedPatternTuple(source, options, ast) {
+    const code = Bitstring.fromText(`S2RP${$.encodeAst(ast)}`);
+
+    return Type.tuple([
+      Type.atom("re_exported_pattern"),
+      ERTS.regex.clientHeader(code),
+      source,
+      options,
+      code,
+    ]);
   }
 
   // Reports whether the pattern source enables UTF mode with a (*UTF) or

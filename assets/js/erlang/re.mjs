@@ -52,6 +52,9 @@ const Erlang_Re = {
     const engineOpts = parsedOptions.engineOpts;
     let result;
 
+    // The pattern as a binary, which is what an exported pattern holds
+    let source;
+
     if (parsedOptions.unicodeOption) {
       engineOpts.unicode = true;
 
@@ -87,15 +90,15 @@ const Erlang_Re = {
       }
 
       if (patternText === null) {
-        result = ERTS.regexCompiler.compileBinary(pattern, engineOpts);
+        source = pattern;
+        result = ERTS.regexCompiler.compileBinary(source, engineOpts);
       } else {
+        source = Type.bitstring(patternText);
         result = ERTS.regexCompiler.compileText(patternText, engineOpts);
       }
     } else {
-      let binary;
-
       try {
-        binary = Erlang["iolist_to_binary/1"](pattern);
+        source = Erlang["iolist_to_binary/1"](pattern);
       } catch (error) {
         if (error.struct) {
           // Re-raise with this function's own identity - the BEAM reports
@@ -109,11 +112,18 @@ const Erlang_Re = {
         throw error;
       }
 
-      result = ERTS.regexCompiler.compileBinary(binary, engineOpts);
+      result = ERTS.regexCompiler.compileBinary(source, engineOpts);
     }
 
     if (result.error) {
       return buildErrorTuple(result.error.message, result.error.position);
+    }
+
+    if (parsedOptions.export) {
+      return Type.tuple([
+        Type.atom("ok"),
+        ERTS.regexCompiler.exportedPatternTuple(source, options, result.ast),
+      ]);
     }
 
     const entry = ERTS.regex.buildEntry(parsedOptions, result);
@@ -151,10 +161,8 @@ const Erlang_Re = {
     const [_tag, header, source, options, code] =
       Type.tupleToArray(exportedPattern);
 
-    // The header and code blobs carry PCRE2-native serialization the client
-    // can't execute - the pattern is recompiled from source and options
-    // instead, so blob validation is limited to the serialization magic
-    // bytes ("re-PCRE2" and "S2RP") and the header size.
+    // Both forms of an exported pattern have the serialization magic bytes
+    // ("re-PCRE2" and "S2RP") and a header of this size.
     if (
       !hasMagicPrefix(header, "re-PCRE2") ||
       Bitstring.byteCount(header) < 14 ||
@@ -165,31 +173,63 @@ const Erlang_Re = {
 
     if (!Type.isProperList(options)) raiseNotExported();
 
+    // Registers the entry under a fresh ref, since the server imports a new
+    // pattern on each call too.
+    const registerEntry = (entry) => {
+      const ref = Erlang["make_ref/0"]();
+
+      ERTS.regexPatternRegistry.put(ref, entry);
+
+      return ERTS.regex.patternTuple(entry, ref);
+    };
+
+    // An earlier import of the same pattern is reused. The key leaves out the
+    // header and the code, and different terms can share a map key, so the
+    // whole pattern is compared as well.
+    const key = ERTS.regexPatternRegistry.importKey(source, options);
+    const imported = ERTS.regexPatternRegistry.getImport(key);
+
+    if (
+      imported !== null &&
+      Interpreter.isStrictlyEqual(imported.exportedPattern, exportedPattern)
+    ) {
+      return registerEntry(imported.entry);
+    }
+
+    const headerBytes = Bitstring.toBytes(header);
+
+    // The client's own form, where the code is the parsed pattern. These bytes
+    // are the version, which is never zero on a server.
+    if (headerBytes[12] === 0 && headerBytes[13] === 0) {
+      // The header holds a checksum of the code, as the server's own does
+      if (!Interpreter.isStrictlyEqual(header, ERTS.regex.clientHeader(code))) {
+        raiseNotExported();
+      }
+
+      const codeText = Bitstring.wellFormedText(code);
+
+      if (codeText === null) raiseNotExported();
+
+      const entry = ERTS.regex.entryFromParsed(
+        options,
+        codeText.slice("S2RP".length),
+      );
+
+      if (entry === null) raiseNotExported();
+
+      ERTS.regexPatternRegistry.putImport(key, {entry, exportedPattern});
+
+      return registerEntry(entry);
+    }
+
+    // A server's form, whose code only PCRE2 can read, so the pattern is
+    // compiled from its source.
     const compileOptions = Type.list(
       Array.from(Type.listItems(options)).filter(
         (option) =>
           !(Type.isAtom(option) && Type.atomToString(option) === "export"),
       ),
     );
-
-    // The pattern compiled by an earlier import of the same source and
-    // options is registered under a fresh ref, since the server imports a
-    // new pattern on each call too. Different terms can share a map key, so
-    // the stored source and options are compared as well.
-    const key = ERTS.regexPatternRegistry.importKey(source, compileOptions);
-    const imported = ERTS.regexPatternRegistry.getImport(key);
-
-    if (
-      imported !== null &&
-      Interpreter.isStrictlyEqual(imported.source, source) &&
-      Interpreter.isStrictlyEqual(imported.options, compileOptions)
-    ) {
-      const ref = Erlang["make_ref/0"]();
-
-      ERTS.regexPatternRegistry.put(ref, imported.entry);
-
-      return ERTS.regex.patternTuple(imported.entry, ref);
-    }
 
     let result;
 
@@ -212,8 +252,7 @@ const Erlang_Re = {
 
     ERTS.regexPatternRegistry.putImport(key, {
       entry: ERTS.regexPatternRegistry.lookupByTerm(pattern),
-      options: compileOptions,
-      source: source,
+      exportedPattern: exportedPattern,
     });
 
     return pattern;

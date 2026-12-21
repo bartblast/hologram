@@ -476,6 +476,26 @@ describe("RegexAstFormat", () => {
     });
   });
 
+  describe("decoding a text that is not a parsed regex", () => {
+    const texts = {
+      "a text that is not JSON": "[",
+      null: "null",
+      "a number": "5",
+      "an unknown tag": "[99]",
+      "a missing node": "[2,1,null,0]",
+      "a missing list": "[1]",
+      "a missing boolean": '[5,"d"]',
+      "an unknown enumerated value": '[2,1,null,9,"a"]',
+      "a list that is not an array": '[1,"ab"]',
+    };
+
+    for (const [name, text] of Object.entries(texts)) {
+      it(`throws on ${name}`, () => {
+        assert.throws(() => RegexAstFormat.decode(text));
+      });
+    }
+  });
+
   it("decodes the encoded tree of each parity test pattern back to the tree", () => {
     let parsedCount = 0;
 

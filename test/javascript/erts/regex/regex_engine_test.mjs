@@ -2,10 +2,12 @@
 
 import {
   assert,
+  assertBoxedStrictEqual,
   countDecodeCalls,
   DEEP_NESTING,
   deepIolistFixture,
   defineRuntimeGlobals,
+  sinon,
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
@@ -131,6 +133,31 @@ describe("RegexEngine", () => {
 
     it("returns null on a term that is not char data", () => {
       assert.isNull(RegexEngine.charDataToText(Type.atom("abc")));
+    });
+  });
+
+  describe("clientHeader()", () => {
+    const headerOf = (...rest) =>
+      Bitstring.fromBytes([
+        ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
+        ...rest,
+      ]);
+
+    it("puts the big-endian CRC32 of the code before a zero version", () => {
+      // CRC32's published check value, 0xCBF43926
+      assertBoxedStrictEqual(
+        RegexEngine.clientHeader(Type.bitstring("123456789")),
+        headerOf(0xcb, 0xf4, 0x39, 0x26, 0, 0),
+      );
+    });
+
+    it("computes the CRC32 of the UTF-8 bytes of a non-ASCII code", () => {
+      assertBoxedStrictEqual(
+        RegexEngine.clientHeader(
+          Type.bitstring('S2RP[0,[[26,1,null,"é"],[5,"d",0]]]'),
+        ),
+        headerOf(58, 221, 220, 124, 0, 0),
+      );
     });
   });
 
@@ -279,6 +306,25 @@ describe("RegexEngine", () => {
           parsedOf("a"),
         ),
       );
+    });
+
+    it("returns null on a text that is not a parsed pattern", () => {
+      assert.isNull(RegexEngine.entryFromParsed(Type.list(), "[99]"));
+    });
+
+    it("doesn't hide a failure to compile a parsed pattern", () => {
+      const stub = sinon
+        .stub(RegexEngine, "compileAst")
+        .throws(new SyntaxError("Invalid regular expression"));
+
+      try {
+        assert.throws(
+          () => RegexEngine.entryFromParsed(Type.list(), parsedOf("a")),
+          SyntaxError,
+        );
+      } finally {
+        stub.restore();
+      }
     });
 
     it("returns null on options that are not a proper list", () => {
@@ -907,8 +953,21 @@ describe("RegexEngine", () => {
       assert.deepEqual(RegexEngine.parseCompileOptions(options), {
         anchored: true,
         engineOpts: {caseless: true},
+        export: false,
         firstline: true,
         unicodeOption: true,
+      });
+    });
+
+    it("tells whether the export option is given", () => {
+      const options = Type.list([Type.atom("export"), Type.atom("caseless")]);
+
+      assert.deepEqual(RegexEngine.parseCompileOptions(options), {
+        anchored: false,
+        engineOpts: {caseless: true},
+        export: true,
+        firstline: false,
+        unicodeOption: false,
       });
     });
 
@@ -916,6 +975,7 @@ describe("RegexEngine", () => {
       assert.deepEqual(RegexEngine.parseCompileOptions(Type.list()), {
         anchored: false,
         engineOpts: {},
+        export: false,
         firstline: false,
         unicodeOption: false,
       });

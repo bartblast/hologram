@@ -2,6 +2,7 @@
 
 import {
   assert,
+  assertBoxedStrictEqual,
   countDecodeCalls,
   defineRuntimeGlobals,
 } from "../../support/helpers.mjs";
@@ -357,6 +358,60 @@ describe("RegexCompiler", () => {
       const {ast} = RegexCompiler.compile("ab(c)");
 
       assert.equal(RegexCompiler.encodeAst(ast), '[0,["ab",[26,1,null,"c"]]]');
+    });
+  });
+
+  describe("exportedPatternTuple()", () => {
+    it("builds an exported pattern with the parsed form as its code", () => {
+      const {ast} = RegexCompiler.compile("(é)\\d");
+      const source = Type.bitstring("(é)\\d");
+      const options = Type.list([Type.atom("export"), Type.atom("unicode")]);
+
+      // The same tuple as in test/elixir/hologram/regex_test.exs
+      assertBoxedStrictEqual(
+        RegexCompiler.exportedPatternTuple(source, options, ast),
+        Type.tuple([
+          Type.atom("re_exported_pattern"),
+          Bitstring.fromBytes([
+            ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
+            58,
+            221,
+            220,
+            124,
+            0,
+            0,
+          ]),
+          source,
+          options,
+          Type.bitstring('S2RP[0,[[26,1,null,"é"],[5,"d",0]]]'),
+        ]),
+      );
+    });
+
+    it("builds an exported pattern of a non-ASCII pattern without the unicode option", () => {
+      const source = Type.bitstring("é+");
+      const options = Type.list([Type.atom("export")]);
+      const {ast} = RegexCompiler.compileBinary(source, {});
+
+      // The same tuple as in test/elixir/hologram/regex_test.exs
+      assertBoxedStrictEqual(
+        RegexCompiler.exportedPatternTuple(source, options, ast),
+        Type.tuple([
+          Type.atom("re_exported_pattern"),
+          Bitstring.fromBytes([
+            ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
+            74,
+            172,
+            228,
+            231,
+            0,
+            0,
+          ]),
+          source,
+          options,
+          Type.bitstring('S2RP[0,["Ã",[2,1,null,0,"\u00A9"]]]'),
+        ]),
+      );
     });
   });
 

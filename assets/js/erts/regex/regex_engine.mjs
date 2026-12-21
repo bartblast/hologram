@@ -101,6 +101,27 @@ export default class RegexEngine {
     return bytes1.length - bytes2.length;
   }
 
+  // Builds the boxed header of the client's form of an exported pattern from
+  // its boxed code, laid out like Erlang's: the magic bytes, the CRC32 of the
+  // code and the version. The version is zero, which no server uses, so
+  // a server compiles the source instead of reading the code.
+  //
+  // WARNING: must build the same header as
+  // Hologram.Regex.to_client_pattern/1.
+  static clientHeader(code) {
+    const checksum = $.#crc32(Bitstring.toBytes(code));
+
+    return Bitstring.fromBytes([
+      ...Array.from("re-PCRE2", (char) => char.charCodeAt(0)),
+      checksum >>> 24,
+      (checksum >>> 16) & 0xff,
+      (checksum >>> 8) & 0xff,
+      checksum & 0xff,
+      0,
+      0,
+    ]);
+  }
+
   // Compiles a parsed PCRE2 pattern into a matchable entry, routed to the
   // native JS RegExp engine when every construct translates with identical
   // semantics, and to the interpreter otherwise. In UTF mode opts.unicode has
@@ -138,20 +159,22 @@ export default class RegexEngine {
   // Builds the pattern registry entry of a parsed pattern, given as the text
   // RegexAstFormat reads, and its boxed :re compile options, where :export is
   // ignored. Returns null when the options are not a proper list of valid
-  // compile options.
+  // compile options, or when the text is not a parsed pattern.
   static entryFromParsed(options, parsed) {
-    if (!Type.isProperList(options)) return null;
-
-    const compileOptions = Array.from(Type.listItems(options)).filter(
-      (option) =>
-        !(Type.isAtom(option) && Type.atomToString(option) === "export"),
-    );
-
-    const parsedOptions = $.parseCompileOptions(Type.list(compileOptions));
+    const parsedOptions = $.parseCompileOptions(options);
 
     if (parsedOptions === null) return null;
 
-    const ast = RegexAstFormat.decode(parsed);
+    let ast;
+
+    // Only around the decoding, so that a failure to compile a parsed pattern
+    // isn't taken for a bad text
+    try {
+      ast = RegexAstFormat.decode(parsed);
+    } catch {
+      return null;
+    }
+
     const opts = parsedOptions.engineOpts;
 
     if (
@@ -398,19 +421,27 @@ export default class RegexEngine {
   }
 
   // Parses a boxed list of :re compile options into the accumulator that
-  // parseCompileOption() fills. Returns null when it's not a proper list of
-  // valid compile options.
+  // parseCompileOption() fills, with export telling whether :export is one of
+  // them. Returns null when it's not a proper list of valid compile options.
   static parseCompileOptions(options) {
     if (!Type.isProperList(options)) return null;
 
     const acc = {
       anchored: false,
       engineOpts: {},
+      export: false,
       firstline: false,
       unicodeOption: false,
     };
 
     for (const option of Type.listItems(options)) {
+      // Not in parseCompileOption(), since :re.run/3 takes the other compile
+      // options but not this one
+      if (Type.isAtom(option) && Type.atomToString(option) === "export") {
+        acc.export = true;
+        continue;
+      }
+
       if ($.parseCompileOption(option, acc) === "invalid") return null;
     }
 
@@ -507,6 +538,22 @@ export default class RegexEngine {
     }
 
     return bytes.length;
+  }
+
+  // The CRC32 of :erlang.crc32/1, computed bit by bit, since a lookup table
+  // would only make the bundle bigger.
+  static #crc32(bytes) {
+    let crc = -1;
+
+    for (const byte of bytes) {
+      crc ^= byte;
+
+      for (let bit = 0; bit < 8; bit++) {
+        crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+      }
+    }
+
+    return ~crc;
   }
 
   // Returns the position where the first newline sequence at or after the
