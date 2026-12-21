@@ -7,7 +7,11 @@ defmodule Hologram.Compiler.Bytecode.CallGroups do
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
-  # V8 doesn't optimize very big JS functions, so a bigger cycle stays separate functions.
+  # A cycle with more instructions than this stays separate functions. V8's optimizing compiler skips
+  # a function with more than about 60 KB of bytecode, and a cycle merged into a function that big ran
+  # slower than its separate functions. In a measurement, a merged cycle of about 1,500 instructions
+  # was still under that and one of about 1,950 was over. The limit is lower, to leave room for
+  # instructions that compile to a lot of JS.
   @max_instructions 500
 
   @doc """

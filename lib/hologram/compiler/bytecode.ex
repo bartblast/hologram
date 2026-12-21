@@ -49,12 +49,12 @@ defmodule Hologram.Compiler.Bytecode do
   call a frame of its own. The case after the split call, its resume label, has a number above the
   other labels of the function, or of its group, and pops the y registers. A return writes the
   result to `X[0]` and returns what it pops from the stack, the caller's label, which makes the
-  scheduler pop the caller's `p` and run it at that label. In a function that calls itself, and in every function of a group with a
-  non-tail call between its functions, a return first checks whether the caller under the label is
-  its own `p`, and then pops it and goes on at the label in place, with the result in `x0`. A tail
-  call to a function of the set returns the callee's entry and pushes nothing. A tail call of a
-  function to itself, or to another function of its group, is a jump to the callee's entry label,
-  with the args already in their registers.
+  scheduler pop the caller's `p` and run it at that label. In a function that calls itself, and in
+  every function of a group with a non-tail call between its functions, a return first checks
+  whether the caller under the label is its own `p`, and then pops it and goes on at the label in
+  place, with the result in `x0`. A tail call to a function of the set returns the callee's entry
+  and pushes nothing. A tail call of a function to itself, or to another function of its group, is
+  a jump to the callee's entry label, with the args already in their registers.
 
   A call to `erlang:yield/0` or `erlang:hibernate/3`, which the BEAM implements in C and which can
   pause the process, is a split call too, with the scheduler's own block `$.yield` or `$.hibernate`
@@ -468,9 +468,9 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   # The groups of functions compiled into one JS function each. With client stacktraces compiled in
-  # there are none, since each call then enters the callee through its traced entry block, which gives
-  # the call a frame of its own. A function with a try or a catch needs a JS try around its code and
-  # the thrown parameter, so it stays on its own.
+  # there are none, since each call then enters the callee through its traced entry block, which
+  # gives the call a frame of its own. A function with a try or a catch needs a JS try around its
+  # code and the thrown parameter, so it stays on its own.
   defp groups(_functions, %Context{stacktraces?: true}), do: []
 
   defp groups(functions, context) do
