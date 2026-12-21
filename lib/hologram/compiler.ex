@@ -11,6 +11,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
@@ -7343,7 +7344,7 @@ defmodule Hologram.Compiler do
   # differ from bundle to bundle, so they are a part of the keys. The external functions follow from
   # the listed ones (see prepare_dispatch/3), which are in the JS's key. The MFA sets and the client
   # stacktraces option aren't part of the JS's key, because they're fixed for one build, the PLT's
-  # lifetime.
+  # lifetime. Returns the JS with the names it needs declared before it (see SharedNames.extract/1).
   defp render_compiled_erlang_module(
          {module, source, functions, external, dropped_impls},
          mfa_sets,
@@ -7368,6 +7369,7 @@ defmodule Hologram.Compiler do
         stacktraces?: Hologram.client_stacktraces?()
       )
       |> String.trim_trailing()
+      |> SharedNames.extract()
     end)
   end
 
@@ -7612,7 +7614,7 @@ defmodule Hologram.Compiler do
   # The given compiled modules are the ones list_compiled_erlang_modules/2 lists for the given MFAs.
   # Their functions are rendered after the others, by module, the ones in the async set as async
   # functions, the ones in the pausable set as pausable functions and the ones in the copy set with
-  # their waiting copies.
+  # their waiting copies. One block before the compiled modules declares the names they share.
   defp render_erlang_function_defs(
          erlang_mfas,
          compiled_modules,
@@ -7639,14 +7641,22 @@ defmodule Hologram.Compiler do
       |> filter_not_compiled_mfas(compiled_mfas, opts[:erlang_info_plt])
       |> render_not_compiled_erlang_functions(erlang_js_dir)
 
-    compiled_defs =
+    {compiled_defs, names} =
       compiled_modules
       |> Enum.map(&prepare_dispatch(&1, reachable_modules, opts[:module_info_plt]))
       |> TaskUtils.map_concurrently(
         &render_compiled_erlang_module(&1, mfa_sets, compiled_erlang_plt)
       )
+      |> Enum.unzip()
 
-    Enum.join(other_defs ++ compiled_defs, "\n\n")
+    declarations =
+      names
+      |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+      |> SharedNames.declarations_js()
+
+    declaration_defs = if declarations == "", do: [], else: [declarations]
+
+    Enum.join(other_defs ++ declaration_defs ++ compiled_defs, "\n\n")
   end
 
   # The definitions of the functions among the given MFAs: the ones of the modules rendered from their

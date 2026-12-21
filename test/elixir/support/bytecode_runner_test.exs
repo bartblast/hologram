@@ -1453,6 +1453,16 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                    ~s/(()=>{let e="b",n=I.defineErlangFunction(e,"h",1,t=>t);I.defineErlangFunction(e,"i",1,n)})();/ <>
                    ~s/(()=>{I.defineErlangFunction("c","f",1,t=>t)})();/
 
+    # The same with the short names a bundle declares, one of which starts with a dollar sign.
+    @minified_short_js ~s/const{defineErlangFunction:$,definePausableFunction:r}=I,{atom:o}=T;/ <>
+                         ~s/(()=>{let e="a",n=$(e,"f",1,t=>t);r(e,"g",2,n)})();/ <>
+                         ~s/(()=>{let e="b",n=$(e,"h",1,t=>t);$(e,"i",1,n);x$(e,"j",1,n);x.r(e,"k",1)})();/ <>
+                         ~s/(()=>{$("c","f",1,t=>t)})();/
+
+    # As esbuild joins modules next to each other.
+    @minified_joined_js ~s/const{defineErlangFunction:n}=I;/ <>
+                          ~s/(()=>{let e="a";n(e,"f",1,t=>t)})(),(()=>{let e="b";n(e,"g",1,t=>t)})();/
+
     test "a module whose name is in a variable" do
       assert defined_in_minified?(@minified_js, "defineErlangFunction", :a, :f, 1)
       assert defined_in_minified?(@minified_js, "definePausableFunction", :a, "g", 2)
@@ -1461,6 +1471,25 @@ defmodule Hologram.Test.BytecodeRunnerTest do
 
     test "a module whose name is written in place" do
       assert defined_in_minified?(@minified_js, "defineErlangFunction", :c, :f, 1)
+    end
+
+    test "a defining function called by a short name" do
+      assert defined_in_minified?(@minified_short_js, "defineErlangFunction", :a, :f, 1)
+      assert defined_in_minified?(@minified_short_js, "definePausableFunction", :a, "g", 2)
+      assert defined_in_minified?(@minified_short_js, "defineErlangFunction", :b, :i, 1)
+      assert defined_in_minified?(@minified_short_js, "defineErlangFunction", :c, :f, 1)
+
+      refute defined_in_minified?(@minified_short_js, "definePausableFunction", :a, :f, 1)
+      refute defined_in_minified?(@minified_short_js, "defineErlangFunction", :a, :h, 1)
+      refute defined_in_minified?(@minified_short_js, "defineErlangFunction", :b, :f, 1)
+      refute defined_in_minified?(@minified_short_js, "defineErlangFunction", :b, :j, 1)
+      refute defined_in_minified?(@minified_short_js, "definePausableFunction", :b, :k, 1)
+    end
+
+    test "modules joined with commas" do
+      assert defined_in_minified?(@minified_joined_js, "defineErlangFunction", :a, :f, 1)
+      assert defined_in_minified?(@minified_joined_js, "defineErlangFunction", :b, :g, 1)
+      refute defined_in_minified?(@minified_joined_js, "defineErlangFunction", :a, :g, 1)
     end
 
     test "another defining function, function name, arity or module" do

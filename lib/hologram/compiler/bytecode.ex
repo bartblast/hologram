@@ -23,6 +23,11 @@ defmodule Hologram.Compiler.Bytecode do
   instance of the `StringUnicode` class, `unicode`, declared after the constants (see
   `Hologram.Compiler.Bytecode.UnicodeTables`).
 
+  The output spells out what it uses from the runtime, like `Type.tupleGet(`, so it runs on its own. A
+  build replaces those with short names that a bundle declares once, by a pass over the output's text.
+  The pass needs strings to be only in double quotes, and no comments, template literals or regex
+  literals (see `Hologram.Compiler.Bytecode.SharedNames`).
+
   ## Pausable functions
 
   A function of the pausable set runs as blocks of the scheduler loop (see
