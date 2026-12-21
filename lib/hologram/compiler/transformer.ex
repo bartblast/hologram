@@ -16,6 +16,7 @@ defmodule Hologram.Compiler.Transformer do
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Helpers
   alias Hologram.Compiler.IR
+  alias Hologram.Regex, as: HologramRegex
 
   @doc """
   Transforms Elixir AST to Hologram IR.
@@ -199,7 +200,8 @@ defmodule Hologram.Compiler.Transformer do
       collectable: %IR.ListType{data: []},
       unique: %IR.AtomType{value: false},
       mapper: nil,
-      reducer: nil
+      reducer: nil,
+      unused?: true
     }
 
     %{
@@ -207,7 +209,8 @@ defmodule Hologram.Compiler.Transformer do
       collectable: collectable,
       unique: unique,
       mapper: mapper,
-      reducer: reducer
+      reducer: reducer,
+      unused?: unused?
     } =
       Enum.reduce(
         parts,
@@ -221,7 +224,8 @@ defmodule Hologram.Compiler.Transformer do
       unique: unique,
       mapper: mapper,
       reducer: reducer,
-      line: meta[:line]
+      line: meta[:line],
+      unused?: unused?
     }
   end
 
@@ -434,6 +438,19 @@ defmodule Hologram.Compiler.Transformer do
       body: transform(do_part, context),
       line: meta[:line]
     }
+  end
+
+  # A regex literal is expanded to an exported regex. Its parts are the regex's own values here,
+  # since binaries, atoms, lists and pairs stand for themselves in an AST.
+  def transform(
+        {:{}, _meta, [:re_exported_pattern, _header, _source, _opts, _code] = data},
+        context
+      ) do
+    data
+    |> List.to_tuple()
+    |> HologramRegex.to_client_pattern()
+    |> Tuple.to_list()
+    |> build_tuple_type_ir(context)
   end
 
   def transform({:{}, _meta, data}, context) do
@@ -816,8 +833,10 @@ defmodule Hologram.Compiler.Transformer do
     %{acc | mapper: transform(block, context)}
   end
 
+  # Elixir adds "into: []" to a comprehension whose result is used, unless it has an :into or a
+  # :reduce already, so one with neither has an unused result.
   defp transform_comprehension_opt({:into, collectable}, acc, context) do
-    %{acc | collectable: transform(collectable, context)}
+    %{acc | collectable: transform(collectable, context), unused?: false}
   end
 
   defp transform_comprehension_opt({:reduce, initial_value}, acc, context) do
@@ -826,7 +845,7 @@ defmodule Hologram.Compiler.Transformer do
       clauses: []
     }
 
-    %{acc | reducer: reducer}
+    %{acc | reducer: reducer, unused?: false}
   end
 
   defp transform_comprehension_opt({:uniq, unique}, acc, context) do

@@ -36,13 +36,14 @@ defmodule HologramFeatureTests.EntityTest do
     |> assert_text(css("#result"), "changes_1_5")
   end
 
-  # The pattern travels as its source and is compiled in the browser, so a violation carries back
-  # a regex struct rather than the text the declaration held.
+  # The pattern travels parsed and is built in the browser, so a violation carries back a
+  # regex struct rather than the text the declaration held.
   feature "judges changes against a declared pattern", %{session: session} do
     session
     |> visit(EntityPage)
     |> click(button("Check a pattern"))
     |> assert_text(css("#result"), "format_@")
+    |> refute_regex_compiler()
   end
 
   feature "accepts changes that satisfy every declaration", %{session: session} do
@@ -50,6 +51,7 @@ defmodule HologramFeatureTests.EntityTest do
     |> visit(EntityPage)
     |> click(button("Accept good changes"))
     |> assert_text(css("#result"), "valid_:ok")
+    |> refute_regex_compiler()
   end
 
   feature "refuses a relationship assigned at construction, in the server's words", %{

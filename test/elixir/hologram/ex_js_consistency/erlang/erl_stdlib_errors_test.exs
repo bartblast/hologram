@@ -603,6 +603,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "ets delete_object: the table's cause and a bad object" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {args, cause, expected} <- [
+            {[:my_table, {1}], :none, %{}},
+            {[:my_table, {}], :none, %{2 => "is an empty tuple"}},
+            {[:my_table, [{1}]], :none, %{2 => "not a tuple"}},
+            {[:my_table, {1}], :id, %{1 => id_message}},
+            {[:my_table, :a], :id, %{1 => id_message, 2 => "not a tuple"}},
+            {[:my_table, :a | :b], :none, %{2 => "not a tuple"}}
+          ] do
+        stacktrace = [{:ets, :delete_object, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets insert: access cause" do
       stacktrace = [{:ets, :insert, [:my_table, {1}], ets_error_info(:access)}]
 
@@ -701,6 +718,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "ets insert_new: formatted as insert" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {objects, cause, expected} <- [
+            {{1}, :none, %{}},
+            {{}, :none, %{2 => "is an empty tuple"}},
+            {[{1}, :a], :none, %{2 => "not a non-empty tuple or a list of non-empty tuples"}},
+            {[{1}], :id, %{1 => id_message}},
+            {:a, :id, %{1 => id_message, 2 => "not a tuple"}}
+          ] do
+        stacktrace = [{:ets, :insert_new, [:my_table, objects], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets lookup: access cause" do
       stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:access)}]
 
@@ -748,6 +781,40 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
                1 => "not an atom or a table identifier"
              }
+    end
+
+    test "ets lookup_element: the table's cause, a missing key and a bad position" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      key_message = "not a key that exists in the table"
+      size_message = "position is greater than the size of the object"
+
+      for {position, cause, expected} <- [
+            {1, :none, %{3 => size_message}},
+            {0, :none, %{3 => "out of range"}},
+            {:b, :none, %{3 => "not an integer"}},
+            {1, :badkey, %{2 => key_message}},
+            {0, :badkey, %{2 => key_message, 3 => "out of range"}},
+            {1, :id, %{1 => id_message}},
+            {:b, :id, %{1 => id_message, 3 => "not an integer"}}
+          ],
+          rest <- [[], [:my_default]] do
+        args = [:my_table, :a, position | rest]
+        stacktrace = [{:ets, :lookup_element, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets lookup_element: other arguments are formatted by the cause alone" do
+      for args <- [3, [:my_table, :a], [:my_table, :a | 0], [:my_table, :a, 0, 1, 2]],
+          {cause, expected} <- [
+            none: %{},
+            id: %{1 => "the table identifier does not refer to an existing ETS table"}
+          ] do
+        stacktrace = [{:ets, :lookup_element, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
     end
 
     test "ets new: name already exists" do
@@ -807,6 +874,180 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       stacktrace = [{:ets, :new, [1 | :abc], @error_info}]
 
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "ets next, next_lookup, prev and prev_lookup: bad key" do
+      for fun <- [:next, :next_lookup, :prev, :prev_lookup], args <- [[:my_table, :a], 2] do
+        stacktrace = [{:ets, fun, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 2 => "not a key that exists in the table"
+               }
+      end
+    end
+
+    test "ets next, next_lookup, prev and prev_lookup: id cause" do
+      for fun <- [:next, :next_lookup, :prev, :prev_lookup] do
+        stacktrace = [{:ets, fun, [:my_table, :a], ets_error_info(:id)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "the table identifier does not refer to an existing ETS table"
+               }
+      end
+    end
+
+    test "ets rename: name already exists" do
+      stacktrace = [{:ets, :rename, [:my_table, :a], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "table name already exists"
+             }
+    end
+
+    test "ets rename: bad table name" do
+      stacktrace = [{:ets, :rename, [:my_table, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid table name (must be an atom)"
+             }
+    end
+
+    test "ets rename: id cause" do
+      stacktrace = [{:ets, :rename, [:my_table, :a], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table"
+             }
+    end
+
+    test "ets rename: bad table name with a cause" do
+      stacktrace = [{:ets, :rename, [:my_table, 1], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table",
+               2 => "invalid table name (must be an atom)"
+             }
+    end
+
+    test "ets rename: an arity or improper arguments without a cause give no fragments" do
+      for args <- [2, [:my_table | 1]] do
+        stacktrace = [{:ets, :rename, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "ets safe_fixtable and slot: a bad second argument, or only the table for a table cause" do
+      args = [:my_table, -1]
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {fun, message} <- [safe_fixtable: "not a boolean value", slot: "out of range"],
+          {args_or_arity, error_info, expected} <- [
+            {args, @error_info, %{2 => message}},
+            {2, @error_info, %{2 => message}},
+            {args, ets_error_info(:id), %{1 => id_message}}
+          ] do
+        stacktrace = [{:ets, fun, args_or_arity, error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets update_counter: the table's cause, a bad operation and a bad default" do
+      counter_message = "the value in the given position, in the object, is not an integer"
+      id_message = "the table identifier does not refer to an existing ETS table"
+      key_message = "not a key that exists in the table"
+      keypos_message = "the position is the same as the key position"
+      op_message = "not a valid update operation"
+      position_message = "the position in the update operation is out of range"
+      size_message = "default tuple too small"
+
+      for {args, cause, expected} <- [
+            {[1], :none, %{3 => counter_message}},
+            {[{1, 1}], :none, %{3 => counter_message}},
+            {[{1, 1, 1, 1}], :none, %{3 => counter_message}},
+            {[[{1, 1}, {1, 1, 1, 1}, 1]], :none, %{3 => counter_message}},
+            {[:b], :none, %{3 => op_message}},
+            {[{1, 1, 1}], :none, %{3 => op_message}},
+            {[{1, 1, 1, :b}], :none, %{3 => op_message}},
+            {[[{1, 1}, :b]], :none, %{3 => op_message}},
+            {[[:b | 1]], :none, %{3 => op_message}},
+            {[{1, 1}], :badkey, %{2 => key_message}},
+            {[:b], :badkey, %{2 => key_message, 3 => op_message}},
+            {[:b], :keypos, %{3 => keypos_message}},
+            {[:b], :position, %{3 => position_message}},
+            {[{1, 1}], :default, %{}},
+            {[{1, 1}], :id, %{1 => id_message}},
+            {[:b], :id, %{1 => id_message, 3 => op_message}},
+            {[{1, 1}, {:c}], :none, %{3 => counter_message}},
+            {[:b, {:c}], :none, %{3 => op_message}},
+            {[{1, 1}, {}], :none, %{4 => "is an empty tuple"}},
+            {[:b, :c], :none, %{3 => op_message, 4 => "not a tuple"}},
+            {[:b, :c], :badkey, %{2 => key_message, 3 => op_message, 4 => "not a tuple"}},
+            {[:b, :c], :keypos, %{3 => keypos_message, 4 => "not a tuple"}},
+            {[:b, :c], :position, %{3 => position_message}},
+            {[{1, 1}, {:c}], :default, %{4 => size_message}},
+            {[:b, :c], :id, %{1 => id_message}},
+            {[[{1, 1} | 1], :c], :id, %{1 => id_message}}
+          ] do
+        stacktrace = [{:ets, :update_counter, [:my_table, :a | args], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets update_element: the table's cause, a bad spec and a bad default" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      keypos_message = "the position is the same as the key position"
+      position_message = "the position in the update operation is out of range"
+      size_message = "default tuple too small"
+      spec_message = "is not a valid element specification"
+
+      for {args, cause, expected} <- [
+            {[{2, 1}], :none, %{3 => "out of range"}},
+            {[[]], :none, %{3 => "out of range"}},
+            {[{0, 1}], :none, %{3 => spec_message}},
+            {[[{2, 1}, :b]], :none, %{3 => spec_message}},
+            {[[:b | 0]], :none, %{3 => spec_message}},
+            {[:b], :keypos, %{3 => keypos_message}},
+            {[:b], :position, %{3 => position_message}},
+            {[{2, 1}], :id, %{1 => id_message}},
+            {[:b], :id, %{1 => id_message, 3 => spec_message}},
+            {[{2, 1}, {:c}], :none, %{3 => "out of range"}},
+            {[:b, {:c}], :none, %{3 => spec_message}},
+            {[:b, {}], :none, %{4 => "is an empty tuple"}},
+            {[:b, :c], :keypos, %{3 => keypos_message}},
+            {[:b, :c], :position, %{3 => position_message}},
+            {[:b, {}], :default, %{4 => size_message}},
+            {[{2, 1}, :c], :default, %{4 => "not a tuple"}},
+            {[{2, 1}, {:c}], :id, %{1 => id_message, 3 => "out of range"}},
+            {[:b, :c], :id, %{1 => id_message, 4 => "not a tuple"}}
+          ] do
+        stacktrace = [{:ets, :update_element, [:my_table, :a | args], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets update_counter and update_element: other arguments are formatted by the cause alone" do
+      for args <- [3, [:my_table, :a], [:my_table, :a | 0], [:my_table, :a, 0, 1, 2]],
+          fun <- [:update_counter, :update_element] do
+        stacktrace = [{:ets, fun, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "ets whereis: bad table name, whatever the cause and arguments" do
+      for stacktrace <- [
+            [{:ets, :whereis, [1], @error_info}],
+            [{:ets, :whereis, [1], ets_error_info(:id)}],
+            [{:ets, :whereis, 1, @error_info}]
+          ] do
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "invalid table name (must be an atom)"
+               }
+      end
     end
 
     test "ets unknown functions are formatted by their cause" do
@@ -1882,6 +2123,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end
 
+    test "raises FunctionClauseError when the ets delete_object frame has no second argument" do
+      for args <- [2, [:my_table], [:my_table | :a]] do
+        stacktrace = [{:ets, :delete_object, args, ets_error_info(:id)}]
+
+        assert_error FunctionClauseError,
+                     build_function_clause_error_msg(":erl_stdlib_errors.format_object/2", [
+                       args,
+                       :id
+                     ]),
+                     {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+      end
+    end
+
     test "raises FunctionClauseError when the ets insert frame carries an arity" do
       stacktrace = [{:ets, :insert, 2, @error_info}]
 
@@ -1913,6 +2167,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                      :id
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets insert_new frame carries an arity" do
+      stacktrace = [{:ets, :insert_new, 2, @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_objects/2", [
+                     2,
+                     :none
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets update_counter operation or update_element spec is an improper list of valid ones" do
+      for {fun, cause, rest} <- [
+            {:update_counter, :badkey, []},
+            {:update_counter, :id, []},
+            {:update_counter, :none, [{:c}]},
+            {:update_counter, :none, [:c]},
+            {:update_element, :id, []},
+            {:update_element, :id, [{:c}]},
+            {:update_element, :id, [:c]}
+          ] do
+        args = [:my_table, :a, [{2, 1} | 0] | rest]
+        stacktrace = [{:ets, fun, args, ets_error_info(cause)}]
+
+        assert_error FunctionClauseError,
+                     ~r"^no function clause matching in :lists\.all_1/2",
+                     {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+      end
     end
 
     test "raises FunctionClauseError for an unknown lists function" do

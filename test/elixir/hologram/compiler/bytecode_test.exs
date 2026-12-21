@@ -1289,6 +1289,45 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    test "each spawn function with the module, the function and the args list written out" do
+      calls =
+        calls("""
+        -export([spawn_link_3/1, spawn_monitor_3/1, spawn_opt_4/1, spawn_request_3/1]).
+        -export([spawn_request_4_options/1, spawn_request_4_node/1, spawn_4/1, spawn_link_4/1]).
+        -export([spawn_monitor_4/1, spawn_opt_5/1, spawn_request_5/1]).
+        spawn_link_3(X) -> spawn_link(m, w, [X]).
+        spawn_monitor_3(X) -> spawn_monitor(m, w, [X]).
+        spawn_opt_4(X) -> spawn_opt(m, w, [X], [link]).
+        spawn_request_3(X) -> spawn_request(m, w, [X]).
+        spawn_request_4_options(X) -> spawn_request(m, w, [X], [link]).
+        spawn_request_4_node(X) -> spawn_request(node(), m, w, [X]).
+        spawn_4(X) -> spawn(node(), m, w, [X]).
+        spawn_link_4(X) -> spawn_link(node(), m, w, [X]).
+        spawn_monitor_4(X) -> spawn_monitor(node(), m, w, [X]).
+        spawn_opt_5(X) -> spawn_opt(node(), m, w, [X], [link]).
+        spawn_request_5(X) -> spawn_request(node(), m, w, [X], [link]).
+        """)
+
+      spawned =
+        Map.new(calls, fn {{name, _arity}, function_calls} ->
+          {name, for({:m, :w, arity} <- function_calls, do: arity)}
+        end)
+
+      assert spawned == %{
+               spawn_link_3: [1],
+               spawn_monitor_3: [1],
+               spawn_opt_4: [1],
+               spawn_request_3: [1],
+               spawn_request_4_options: [1],
+               spawn_request_4_node: [1],
+               spawn_4: [1],
+               spawn_link_4: [1],
+               spawn_monitor_4: [1],
+               spawn_opt_5: [1],
+               spawn_request_5: [1]
+             }
+    end
+
     test "args lists of a spelled-out spawn/3" do
       calls =
         calls("""
@@ -1480,9 +1519,64 @@ defmodule Hologram.Compiler.BytecodeTest do
                {:named, 1} => [{:erlang, :error, 3}, {:m, :fmt, 2}],
                {:default, 1} => [{:calls_test, :format_error, 2}, {:erlang, :error, 3}],
                {:non_atom, 1} => [{:erlang, :error, 3}],
-               {:runtime_map, 1} => [{:erlang, :error, 3}],
+               {:runtime_map, 1} => [{:calls_test, :format_error, 2}, {:erlang, :error, 3}],
                {:no_error_call, 0} => []
              }
+    end
+
+    test "error_info formatter named by a map built at runtime" do
+      assert calls("""
+             -export([named/1, runtime_module/2, no_error_call/1]).
+             named(X) ->
+               ErrorInfo = \#{cause => X, module => m, function => fmt},
+               erlang:error(badarg, [X], [{error_info, ErrorInfo}]).
+             runtime_module(X, M) -> erlang:error(badarg, [X], [{error_info, \#{module => M}}]).
+             no_error_call(X) -> [{error_info, \#{cause => X}}].
+             """) == %{
+               {:named, 1} => [{:erlang, :error, 3}, {:m, :fmt, 2}],
+               {:runtime_module, 2} => [{:erlang, :error, 3}],
+               {:no_error_call, 1} => []
+             }
+    end
+
+    test "error_info formatter named by a literal with a runtime option after it" do
+      assert calls("""
+             -export([f/2]).
+             f(X, Y) ->
+               erlang:error(badarg, [X], [{error_info, \#{module => m, cause => fun lists:last/1}}, {other, Y}]).
+             """) == %{
+               {:f, 2} => [{:erlang, :error, 3}, {:lists, :last, 1}, {:m, :format_error, 2}]
+             }
+    end
+
+    test "error_info formatter named by an update of an unknown map" do
+      calls =
+        calls("""
+        -export([both/2, module/2]).
+        both(X, Info) ->
+          erlang:error(badarg, [X], [{error_info, Info\#{module => m, function => fmt}}]).
+        module(X, Info) -> erlang:error(badarg, [X], [{error_info, Info\#{module => m}}]).
+        """)
+
+      # An update of a term that isn't a map raises with erlang:error/1.
+      assert calls == %{
+               {:both, 2} => [{:erlang, :error, 1}, {:erlang, :error, 3}, {:m, :fmt, 2}],
+               {:module, 2} => [{:erlang, :error, 1}, {:erlang, :error, 3}]
+             }
+    end
+
+    test "error_info formatter named by a runtime map with a binary or a fun after it" do
+      calls =
+        calls("""
+        -export([binary/2, function/2]).
+        binary(X, Y) ->
+          erlang:error(badarg, [X], [{error_info, \#{cause => X, module => m}}, {other, <<Y/binary>>}]).
+        function(X, Y) ->
+          erlang:error(badarg, [X], [{error_info, \#{cause => X, module => m}}, {other, fun() -> Y end}]).
+        """)
+
+      assert {:m, :format_error, 2} in calls[{:binary, 2}]
+      assert {:m, :format_error, 2} in calls[{:function, 2}]
     end
 
     test "error_info formatter of an Erlang module, by default the module's own" do
@@ -1503,6 +1597,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       assert MapSet.member?(calls[{:named_formatter, 1}], {:my_formatter_module, :fmt, 2})
       assert MapSet.member?(calls[{:default_formatter, 1}], {Module1, :format_error, 2})
+      assert MapSet.member?(calls[{:runtime_map_formatter, 1}], {:my_formatter_module, :fmt, 2})
     end
 
     test "Elixir modules an Elixir module names by their alias atoms" do

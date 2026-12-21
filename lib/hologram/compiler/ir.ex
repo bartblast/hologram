@@ -8,6 +8,7 @@ defmodule Hologram.Compiler.IR do
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.Transformer
+  alias Hologram.Regex, as: HologramRegex
 
   # `%Context{}` literals carry the struct's `MapSet.new()` default, which newer Dialyzer
   # reads as a concrete MapSet and won't unify with the opaque `MapSet.t()` in the specs of
@@ -58,6 +59,21 @@ defmodule Hologram.Compiler.IR do
           | IR.With.t()
           | IR.WithBareClause.t()
           | IR.WithMatchClause.t()
+
+  # The fields that hold patterns, by the IR struct they are in. A variable in a pattern is bound
+  # there, everywhere else it is used.
+  @pattern_fields %{
+    IR.Clause => [:match],
+    IR.ComprehensionBitstringGenerator => [:match],
+    IR.FunctionClause => [:params],
+    IR.MatchOperator => [:left],
+    IR.TryCatchClause => [:kind, :value],
+    IR.TryRescueClause => [:variable],
+    IR.WithMatchClause => [:match]
+  }
+
+  # Stands for __STACKTRACE__ among the variables free_variables/1 returns.
+  @stacktrace_variable {:__STACKTRACE__, nil}
 
   defmodule AnonymousFunctionCall do
     @moduledoc false
@@ -147,8 +163,9 @@ defmodule Hologram.Compiler.IR do
   defmodule Comprehension do
     @moduledoc false
 
-    # See IR.AnonymousFunctionCall about line.
-    defstruct [:qualifiers, :collectable, :unique, :mapper, :reducer, :line]
+    # unused? says nothing uses the result, which Elixir compiles to another function than a used
+    # one. See IR.AnonymousFunctionCall about line.
+    defstruct [:qualifiers, :collectable, :unique, :mapper, :reducer, :line, unused?: false]
 
     @type t :: %__MODULE__{
             qualifiers:
@@ -166,7 +183,8 @@ defmodule Hologram.Compiler.IR do
                 clauses: list(IR.Clause.t())
               }
               | nil,
-            line: integer | nil
+            line: integer | nil,
+            unused?: boolean
           }
   end
 
@@ -652,7 +670,7 @@ defmodule Hologram.Compiler.IR do
   end
 
   # sobelow_skip ["DOS.Regex"]
-  def for_term!(%Regex{} = term) do
+  def for_term!(%Regex{re_pattern: {:re_pattern, _captures, _unicode, _crlf, _ref}} = term) do
     # A compiled pattern exists only inside the runtime that compiled it, so
     # the client rebuilds it through the same pathway as regex literals: an
     # exported pattern imported with :re.import/1, which registers the
@@ -688,18 +706,45 @@ defmodule Hologram.Compiler.IR do
     %IR.MapType{data: data}
   end
 
-  def for_term!(term) when is_tuple(term) do
-    data =
-      term
-      |> Tuple.to_list()
-      |> Enum.map(&for_term!/1)
-
-    %IR.TupleType{data: data}
+  # What a regex with the E modifier holds as its pattern
+  def for_term!({:re_exported_pattern, _header, _source, _opts, _code} = term) do
+    term
+    |> HologramRegex.to_client_pattern()
+    |> for_tuple!()
   end
+
+  def for_term!(term) when is_tuple(term), do: for_tuple!(term)
 
   # atom, float, integer, pid, port, reference
   def for_term!(term) do
     Transformer.transform(term, %Context{})
+  end
+
+  @doc """
+  Returns the variables the given piece of IR uses but doesn't bind, as a set of
+  `{name, version}` tuples.
+
+  Elixir gives every binding in a function definition its own version, so a variable bound
+  anywhere in the given IR is never an outer one. The params of a capture (`&1`) have no version,
+  so what an anonymous function binds isn't taken as bound in the code around it.
+
+  The stacktrace of a rescue or catch clause around the given IR counts as a variable too, as on
+  the BEAM. It is returned as `{:__STACKTRACE__, nil}`.
+
+  ## Examples
+
+      iex> ir = %IR.MatchOperator{
+      ...>   left: %IR.Variable{name: :x, version: 1},
+      ...>   right: %IR.Variable{name: :y, version: 0}
+      ...> }
+      iex> free_variables(ir)
+      MapSet.new([{:y, 0}])
+  """
+  @spec free_variables(any) :: MapSet.t({atom, integer | nil})
+  def free_variables(ir) do
+    {used, bound} = collect_variables(ir, false, {MapSet.new(), MapSet.new()})
+
+    MapSet.difference(used, bound)
   end
 
   @doc """
@@ -746,6 +791,76 @@ defmodule Hologram.Compiler.IR do
 
   def has_call_to?(_term, _module, _mfas), do: false
 
+  defp collect_struct_variables(%struct{} = ir, pattern?, acc) do
+    pattern_fields = Map.get(@pattern_fields, struct, [])
+
+    ir
+    |> Map.from_struct()
+    |> Enum.reduce(acc, fn {field, value}, field_acc ->
+      collect_variables(value, pattern? or field in pattern_fields, field_acc)
+    end)
+  end
+
+  # Adds the variables in the given IR to the ones used and the ones bound so far.
+  defp collect_variables(ir, pattern?, acc)
+
+  defp collect_variables(%IR.Variable{name: name, version: version}, true, {used, bound}) do
+    {used, MapSet.put(bound, {name, version})}
+  end
+
+  defp collect_variables(%IR.Variable{name: name, version: version}, false, {used, bound}) do
+    {MapSet.put(used, {name, version}), bound}
+  end
+
+  defp collect_variables(%IR.AnonymousFunctionType{clauses: clauses}, _pattern?, {used, bound}) do
+    {MapSet.union(used, free_variables(clauses)), bound}
+  end
+
+  defp collect_variables(%IR.Stacktrace{}, _pattern?, {used, bound}) do
+    {MapSet.put(used, @stacktrace_variable), bound}
+  end
+
+  # The clause has a stacktrace of its own, so the one it uses isn't an outer one.
+  defp collect_variables(%struct{} = clause, pattern?, {used, bound})
+       when struct in [IR.TryCatchClause, IR.TryRescueClause] do
+    {clause_used, new_bound} = collect_struct_variables(clause, pattern?, {MapSet.new(), bound})
+    outer_used = MapSet.delete(clause_used, @stacktrace_variable)
+
+    {MapSet.union(used, outer_used), new_bound}
+  end
+
+  defp collect_variables(%IR.PinOperator{variable: variable}, _pattern?, acc) do
+    collect_variables(variable, false, acc)
+  end
+
+  # A segment's size is used, also in a pattern.
+  defp collect_variables(%IR.BitstringSegment{} = segment, pattern?, acc) do
+    value_acc = collect_variables(segment.value, pattern?, acc)
+    collect_variables(segment.modifiers, false, value_acc)
+  end
+
+  defp collect_variables(%_struct{} = ir, pattern?, acc) do
+    collect_struct_variables(ir, pattern?, acc)
+  end
+
+  defp collect_variables(term, pattern?, acc) when is_list(term) do
+    Enum.reduce(term, acc, &collect_variables(&1, pattern?, &2))
+  end
+
+  defp collect_variables(term, pattern?, acc) when is_map(term) do
+    term
+    |> Map.values()
+    |> collect_variables(pattern?, acc)
+  end
+
+  defp collect_variables(term, pattern?, acc) when is_tuple(term) do
+    term
+    |> Tuple.to_list()
+    |> collect_variables(pattern?, acc)
+  end
+
+  defp collect_variables(_term, _pattern?, acc), do: acc
+
   # Walks the list cell by cell rather than through Enum, which raises on an improper list: one
   # whose last tail is not an empty list. Returns the elements' IR and the improper tail's IR,
   # or nil for a proper list.
@@ -754,6 +869,15 @@ defmodule Hologram.Compiler.IR do
   defp for_list_cells!([], acc), do: {Enum.reverse(acc), nil}
 
   defp for_list_cells!(tail, acc), do: {Enum.reverse(acc), for_term!(tail)}
+
+  defp for_tuple!(tuple) do
+    data =
+      tuple
+      |> Tuple.to_list()
+      |> Enum.map(&for_term!/1)
+
+    %IR.TupleType{data: data}
+  end
 
   defp build_function_capture_ir(function_capture, module, function) do
     function_capture

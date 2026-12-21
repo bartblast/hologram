@@ -28,5 +28,22 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
     {target(Module2, []), spawn(__MODULE__, :target, [module, []])}
   end
 
+  def spawn_functions(module) do
+    {
+      spawn(__MODULE__, :target, [module, []]),
+      spawn_link(__MODULE__, :target, [module, []]),
+      spawn_monitor(__MODULE__, :target, [module, []]),
+      :erlang.spawn_opt(__MODULE__, :target, [module, []], []),
+      :erlang.spawn_request(__MODULE__, :target, [module, []]),
+      :erlang.spawn_request(__MODULE__, :target, [module, []], []),
+      :erlang.spawn(node(), __MODULE__, :target, [module, []]),
+      :erlang.spawn_link(node(), __MODULE__, :target, [module, []]),
+      :erlang.spawn_monitor(node(), __MODULE__, :target, [module, []]),
+      :erlang.spawn_opt(node(), __MODULE__, :target, [module, []], []),
+      :erlang.spawn_request(node(), __MODULE__, :target, [module, []]),
+      :erlang.spawn_request(node(), __MODULE__, :target, [module, []], [])
+    }
+  end
+
   def target(module, fields), do: {module, fields}
 end

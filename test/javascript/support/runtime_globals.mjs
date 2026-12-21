@@ -35,11 +35,14 @@ import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import RegexCompiler from "../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../../assets/js/erts/regex/regex_engine.mjs";
 import Renderer from "../../../assets/js/renderer.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
+
+const DEFAULT_ERROR_INFO_REASON = "errors were found at the given arguments";
 
 // Keep this message in sync with build_bad_arity_error_msg in Hologram.Commons.TestUtils.
 export function buildBadArityErrorMsg(fun, args) {
@@ -69,7 +72,7 @@ export function buildMultiArgumentErrorMsg(entries) {
     )
     .join("");
 
-  return `errors were found at the given arguments:\n\n${bullets}`;
+  return `${DEFAULT_ERROR_INFO_REASON}:\n\n${bullets}`;
 }
 
 // Compiles code into a function the way ScriptEvaluator.compile does, in the tests' own realm.
@@ -283,7 +286,11 @@ function defineElixirExceptionModule() {
       }
 
       if (Type.isAtom(reason) && Type.atomToString(reason) === "system_limit") {
-        const message = deriveErrorInfoMessage(reason, stacktrace);
+        const message = deriveErrorInfoMessage(
+          reason,
+          stacktrace,
+          "a system limit has been reached due to errors at the given arguments",
+        );
 
         return Type.errorStruct(
           "SystemLimitError",
@@ -656,6 +663,8 @@ export function defineRuntimeGlobals() {
   // The regex engine's script does this in a browser.
   RegexEngine.provideDeps({Bitstring, ERTS, Type});
   ERTS.regex = RegexEngine;
+  RegexCompiler.provideDeps({Bitstring, ERTS, Type});
+  ERTS.regexCompiler = RegexCompiler;
 
   defineGlobalModule("Erlang", Erlang);
   defineGlobalModule("Erlang_Application", Erlang_Application);
@@ -958,7 +967,11 @@ function deriveApplyErrorMessage(stacktrace) {
 // the positional ones into the multi-argument listing, a general one into the
 // reason-prefixed one-liner. Returns null when no message can be derived (no
 // error_info, no format module, a formatter that raises, or no fragments).
-function deriveErrorInfoMessage(reason, stacktrace) {
+function deriveErrorInfoMessage(
+  reason,
+  stacktrace,
+  defaultReason = DEFAULT_ERROR_INFO_REASON,
+) {
   if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
     return null;
   }
@@ -1031,7 +1044,10 @@ function deriveErrorInfoMessage(reason, stacktrace) {
     .toSorted(([n1, _msg1], [n2, _msg2]) => n1 - n2);
 
   if (entries.length > 0) {
-    return buildMultiArgumentErrorMsg(entries);
+    return buildMultiArgumentErrorMsg(entries).replace(
+      DEFAULT_ERROR_INFO_REASON,
+      defaultReason,
+    );
   }
 
   const general = Type.mapGet(fragments, Type.atom("general"));
@@ -1044,7 +1060,7 @@ function deriveErrorInfoMessage(reason, stacktrace) {
 
   const reasonText = reasonFragment
     ? flattenChardata(reasonFragment)
-    : "errors were found at the given arguments";
+    : defaultReason;
 
   return `${reasonText}: ${flattenChardata(general)}`;
 }

@@ -37,7 +37,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # function jumps to one of its labels, catch the JS of the function's catch block, or nil,
   # calls what the function's code calls or refers to, and error_info_formatters the formatters
   # its literals name in an error_info option, which it calls when it raises through
-  # erlang:error/3. names_modules? says whether the module is Elixir-named, which makes the
+  # erlang:error/3 (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds those named in the maps
+  # it builds at runtime). names_modules? says whether the module is Elixir-named, which makes the
   # alias atoms it names calls. stacktraces? says whether the code writes source locations, for
   # client stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are
   # compiled to calls on the client's StringUnicode class (see
@@ -561,14 +562,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   # An error_info option of erlang:error/3, like the IR rule of Hologram.Compiler.CallGraph.
-  defp put_term_calls([{:error_info, %{} = error_info} = head | tail], context) do
+  # erlc makes the tuple a literal of its own when an option after it holds a runtime value.
+  defp put_term_calls({:error_info, %{} = error_info} = term, context) do
     new_context =
       case error_info_formatter(error_info, context.module) do
         nil -> context
         mfa -> %{context | error_info_formatters: MapSet.put(context.error_info_formatters, mfa)}
       end
 
-    put_term_calls(tail, put_term_calls(head, new_context))
+    term
+    |> Tuple.to_list()
+    |> put_term_calls(new_context)
   end
 
   # A list may be improper.

@@ -356,6 +356,19 @@ defmodule Hologram.Test.BytecodeRunnerTest do
     end
   end
 
+  test "the :main_js option runs the given JS in place of the compiled module", %{
+    tmp_dir: tmp_dir
+  } do
+    main_js = """
+    Interpreter.defineErlangFunction("bytecode_runner_test_identity", "id", 1, (x) => Type.tuple([x]));
+    """
+
+    binary = compile_erlang(@identity_source)
+
+    assert run_js(binary, [{:id, [:a]}], tmp_dir) == [{:ok, :a}]
+    assert run_js(binary, [{:id, [:a]}], tmp_dir, main_js: main_js) == [{:ok, {:a}}]
+  end
+
   test "a timeout that isn't 1 to 4294967295 milliseconds raises before node starts", %{
     tmp_dir: tmp_dir
   } do
@@ -657,6 +670,30 @@ defmodule Hologram.Test.BytecodeRunnerTest do
                {:crash, "Error: broke"},
                {:missing, {:calendar, :local_time, 0}}
              ]
+    end
+
+    test "an exit signal that ends the call's process gives an exit, like on the BEAM, with or without pausable code",
+         %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_runner_test_exit_signal).
+      -export([f/0, g/0]).
+      f() -> {bytecode_runner_test_js:exit_self()}.
+      g() -> ok.
+      """
+
+      setup_js = """
+      Interpreter.defineErlangFunction("bytecode_runner_test_js", "exit_self", 0, () => {
+        const process = Scheduler.current();
+        Scheduler.exitSignal(process.pid, process, Type.atom("my_reason"), "exit");
+      });
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:f, []}, {:g, []}]
+      expected = [{:error, :exit, :my_reason}, {:ok, :ok}]
+
+      assert run_js(binary, calls, tmp_dir, setup_js: setup_js) == expected
+      assert run_js(binary, calls, tmp_dir, setup_js: setup_js, pausable: :all) == expected
     end
 
     test "a process that a timer wakes ends its call", %{tmp_dir: tmp_dir} do

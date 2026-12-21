@@ -205,7 +205,7 @@ export default class Deserializer {
 
       case "m": {
         const map = Type.map(read(obj.d));
-        $.#maybeRegisterRegexPattern(map);
+        $.#maybeRegisterRegexPattern(map, obj.p);
 
         return map;
       }
@@ -307,26 +307,51 @@ export default class Deserializer {
     return serialized;
   }
 
-  // A Regex struct carries its pattern source and compile options, so the
-  // compiled pattern registered on the sender side is rebuilt here under
-  // the same ref, when the pattern is first used. Registration is skipped
-  // when the ref is already known, which makes round-tripped client structs
-  // a no-op.
-  static #maybeRegisterRegexPattern(map) {
+  // The compiled pattern of a Regex struct is rebuilt here under the ref it has
+  // on the sender side, when the pattern is first used. It's built from the
+  // parsed pattern the struct is sent with. A struct without it, like one the
+  // server saved before it sent any, is compiled from its source, which raises
+  // on a page without the regex compiler. Registration is skipped when the ref
+  // is already known, which makes round-tripped client structs a no-op, unless
+  // only this struct has the parsed pattern and the known one isn't built.
+  static #maybeRegisterRegexPattern(map, parsed) {
     if (!Type.isStruct(map, "Regex")) return;
 
-    const ref = Type.tupleGet($.#regexStructField(map, "re_pattern"), 4);
-
-    if (ERTS.regexPatternRegistry.has(ref)) return;
-
-    const source = $.#regexStructField(map, "source");
     const opts = $.#regexStructField(map, "opts");
+    const rePattern = $.#regexStructField(map, "re_pattern");
+    const source = $.#regexStructField(map, "source");
 
-    ERTS.regexPatternRegistry.put(ref, () => {
-      const result = Interpreter.moduleProxy("re")["compile/2"](source, opts);
+    // An exported pattern has no ref, and a struct changed by hand can lack a
+    // field
+    if (
+      opts === undefined ||
+      source === undefined ||
+      !Type.isRecordTuple(rePattern, "re_pattern", 5)
+    ) {
+      return;
+    }
 
-      return ERTS.regexPatternRegistry.lookupByTerm(Type.tupleGet(result, 1));
-    });
+    const ref = Type.tupleGet(rePattern, 4);
+
+    if (ERTS.regexPatternRegistry.has(ref)) {
+      const known = ERTS.regexPatternRegistry.peek(ref);
+
+      // The parsed pattern replaces an entry that has only the source to
+      // compile, or that couldn't be built
+      const isReplaced =
+        parsed !== undefined &&
+        (known === null ||
+          (known.build !== undefined && known.parsed === undefined));
+
+      if (!isReplaced) return;
+    }
+
+    const build = () =>
+      parsed === undefined
+        ? ERTS.regex.entryFromSource(opts, source)
+        : ERTS.regex.entryFromParsed(opts, parsed);
+
+    ERTS.regexPatternRegistry.putUnbuilt(ref, build, parsed);
   }
 
   // See deserialize() for why a restored fun gets a new uniq.

@@ -91,7 +91,7 @@ function formatLocation(location) {
 
 // What was running in a frame. An anonymous function is named after the one it
 // was defined in, since that is the name whoever reads the frame knows it by -
-// and the arity it reports is its own, not that function's.
+// and the arity in front of that name is the frame's, not that function's.
 function formatMfa(moduleTerm, functionTerm, arityOrArgs) {
   const moduleText = Interpreter.inspect(moduleTerm);
   const parent = extractAnonymousFunParent(Type.atomToString(functionTerm));

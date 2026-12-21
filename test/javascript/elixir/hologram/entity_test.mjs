@@ -13,6 +13,7 @@ import Elixir_Hologram_Entity, {
   defineStructFunctions,
   typeValid,
 } from "../../../../assets/js/elixir/hologram/entity.mjs";
+import ERTS from "../../../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../../../assets/js/errors/runtime_error.mjs";
 import Model from "../../../../assets/js/model.mjs";
 import Type from "../../../../assets/js/type.mjs";
@@ -233,11 +234,22 @@ describe("Elixir_Hologram_Entity", () => {
             count: {max: Type.integer(10), min: Type.integer(1)},
             country_code: {length: 2, optional: true},
             email: {
-              format: {opts: Type.list([]), source: "@"},
+              format: {opts: Type.list([]), parsed: "@", source: "@"},
               optional: true,
             },
             handle: {
-              format: {opts: Type.list([]), source: "^[a-z_]+$"},
+              format: {
+                opts: Type.list([]),
+                parsed: [
+                  0,
+                  [
+                    [8, 0],
+                    [2, 1, null, 0, [3, 0, [[4, 97, 122], "_"]]],
+                    [8, 1],
+                  ],
+                ],
+                source: "^[a-z_]+$",
+              },
               min_length: 3,
               optional: true,
             },
@@ -2232,6 +2244,24 @@ describe("Elixir_Hologram_Entity", () => {
         structField(Type.tupleGet(reason, 1), "source"),
         Type.bitstring("@"),
       );
+    });
+
+    it("checks the declared pattern with no regex compiler loaded", () => {
+      const originalCompiler = ERTS.regexCompiler;
+      ERTS.regexCompiler = null;
+
+      // The type's entry is boxed again, so its pattern is built without the compiler
+      Model.reset();
+
+      try {
+        assert.deepEqual(item({email: Type.bitstring("a@b")}), Type.atom("ok"));
+        assert.notDeepEqual(
+          item({email: Type.bitstring("nope")}),
+          Type.atom("ok"),
+        );
+      } finally {
+        ERTS.regexCompiler = originalCompiler;
+      }
     });
 
     it("accepts a unique string holding exactly the most bytes its index carries", () => {

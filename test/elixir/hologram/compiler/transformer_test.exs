@@ -105,7 +105,9 @@ defmodule Hologram.Compiler.TransformerTest do
   alias Hologram.Test.Fixtures.Compiler.Transformer.Module186
   alias Hologram.Test.Fixtures.Compiler.Transformer.Module187
   alias Hologram.Test.Fixtures.Compiler.Transformer.Module188
+  alias Hologram.Test.Fixtures.Compiler.Transformer.Module189
   alias Hologram.Test.Fixtures.Compiler.Transformer.Module19
+  alias Hologram.Test.Fixtures.Compiler.Transformer.Module190
   alias Hologram.Test.Fixtures.Compiler.Transformer.Module2
   alias Hologram.Test.Fixtures.Compiler.Transformer.Module20
   alias Hologram.Test.Fixtures.Compiler.Transformer.Module21
@@ -3460,6 +3462,25 @@ defmodule Hologram.Compiler.TransformerTest do
     test "custom unique (AST from BEAM file)" do
       assert %IR.Comprehension{unique: %IR.AtomType{value: true}} =
                transform_module_and_fetch_expr(Module49)
+    end
+
+    test "used result (AST from BEAM file)" do
+      assert %IR.Comprehension{unused?: false} = @result_from_beam_file
+    end
+
+    test "unused result (AST from BEAM file)" do
+      assert %IR.Comprehension{collectable: %IR.ListType{data: []}, unused?: true} =
+               transform_module_and_fetch_expr(Module189)
+    end
+
+    test "unused result with a custom collectable (AST from BEAM file)" do
+      assert %IR.Comprehension{collectable: %IR.MapType{data: []}, unused?: false} =
+               transform_module_and_fetch_expr(Module190)
+    end
+
+    test "result of a reduce (AST from BEAM file)" do
+      assert %IR.Comprehension{reducer: %{}, unused?: false} =
+               transform_module_and_fetch_expr(Module56)
     end
 
     test "mapper with single expression body (AST from source code)" do
@@ -7322,6 +7343,36 @@ defmodule Hologram.Compiler.TransformerTest do
                  %IR.IntegerType{value: 3}
                ]
              }
+    end
+
+    test "exported regex" do
+      {:ok, exported} = :re.compile("(a)b", [:export, {:newline, :crlf}])
+
+      assert %IR.TupleType{
+               data: [
+                 %IR.AtomType{value: :re_exported_pattern},
+                 _header,
+                 %IR.StringType{value: "(a)b"},
+                 _opts,
+                 %IR.StringType{value: ~s'S2RP[0,[[26,1,null,"a"],"b"]]'}
+               ]
+             } = result = transform(Macro.escape(exported), %Context{})
+
+      assert result == IR.for_term!(exported)
+    end
+
+    test "tuple of an exported regex's shape, with variables" do
+      ast = ast("{:re_exported_pattern, header, source, opts, code}")
+
+      assert %IR.TupleType{
+               data: [
+                 %IR.AtomType{value: :re_exported_pattern},
+                 %IR.Variable{name: :header},
+                 %IR.Variable{name: :source},
+                 %IR.Variable{name: :opts},
+                 %IR.Variable{name: :code}
+               ]
+             } = transform(ast, %Context{})
     end
   end
 

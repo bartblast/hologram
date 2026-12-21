@@ -11,6 +11,8 @@ import {
 } from "./support/helpers.mjs";
 
 import Deserializer from "../../assets/js/deserializer.mjs";
+import Erlang_Maps from "../../assets/js/erlang/maps.mjs";
+import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -148,7 +150,7 @@ describe("Serializer", () => {
               );
 
               const expected =
-                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}]';
+                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"frameArity":null,"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -186,7 +188,7 @@ describe("Serializer", () => {
               };
 
               const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}}]';
+                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":"jdate_to_string","capturedModule":"jCalendar.ISO","clauses":{"t":"t","d":["u(param) => Type.integer(param)","u(param) => Type.bitstring(param)"]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{}},"frameArity":null,"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -332,7 +334,7 @@ describe("Serializer", () => {
               );
 
               const expected =
-                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}]';
+                '[4,{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"frameArity":"i4","name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -374,7 +376,7 @@ describe("Serializer", () => {
               };
 
               const expected =
-                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}}]';
+                '[4,{"a":{"type":"janonymous_function","arity":"i4","asyncClauses":null,"capturedFunction":null,"capturedModule":null,"clauses":{"t":"t","d":[{"params":"u(_context) => [Type.variablePattern(\\"x\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_a\\"); }"},{"params":"u(_context) => [Type.variablePattern(\\"y\\")]","guards":{"t":"t","d":[]},"body":"u(_context) => { return Type.atom(\\"expr_b\\"); }"}]},"context":{"module":"aElixir.MyModule","stacktrace":null,"vars":{"x":"i10","y":"i20"}},"frameArity":"i4","name":null,"uniq":"i1","env":null,"index":null,"lambda":null,"newUniq":null,"oldIndex":null,"oldUniq":null}}]';
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -466,6 +468,103 @@ describe("Serializer", () => {
             '[4,{"a":{"t":"m","d":[["ax","i1"],["sy","f1.23"]]}}]';
 
           assert.equal(serialize(term), expected);
+        });
+      });
+
+      describe("Regex struct", () => {
+        const buildRegex = (rePattern) =>
+          Type.struct("Regex", [
+            [Type.atom("opts"), Type.list()],
+            [Type.atom("re_pattern"), rePattern],
+            [Type.atom("source"), Type.bitstring("a.")],
+          ]);
+
+        const compile = (opts = []) =>
+          Type.tupleGet(
+            Erlang_Re["compile/2"](Type.bitstring("a."), Type.list(opts)),
+            1,
+          );
+
+        const buildRePattern = (ref) =>
+          Type.tuple([
+            Type.atom("re_pattern"),
+            Type.integer(0),
+            Type.integer(0),
+            Type.integer(0),
+            ref,
+          ]);
+
+        const parsedPart = (term, destination) =>
+          JSON.parse(serialize(term, destination))[1].p;
+
+        it("compiled from a string, to the client", () => {
+          assert.deepStrictEqual(parsedPart(buildRegex(compile()), "client"), [
+            0,
+            ["a", [9]],
+          ]);
+        });
+
+        it("to the server", () => {
+          assert.isUndefined(parsedPart(buildRegex(compile()), "server"));
+        });
+
+        it("not built yet, with no regex engine or compiler loaded", () => {
+          const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [201, 2, 3]);
+          const originalEngine = ERTS.regex;
+          const originalCompiler = ERTS.regexCompiler;
+
+          ERTS.regexPatternRegistry.putUnbuilt(ref, () => {
+            throw new Error("built");
+          }, [0, ["a", [9]]]);
+
+          ERTS.regex = null;
+          ERTS.regexCompiler = null;
+
+          try {
+            const term = buildRegex(buildRePattern(ref));
+
+            assert.deepStrictEqual(parsedPart(term, "client"), [0, ["a", [9]]]);
+          } finally {
+            ERTS.regex = originalEngine;
+            ERTS.regexCompiler = originalCompiler;
+          }
+        });
+
+        it("not built yet, that came without its parsed pattern", () => {
+          const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [203, 2, 3]);
+
+          ERTS.regexPatternRegistry.putUnbuilt(ref, () => {
+            throw new Error("built");
+          });
+
+          assert.isUndefined(
+            parsedPart(buildRegex(buildRePattern(ref)), "client"),
+          );
+        });
+
+        for (const field of ["opts", "re_pattern", "source"]) {
+          it(`without the ${field} field`, () => {
+            const term = Erlang_Maps["remove/2"](
+              Type.atom(field),
+              buildRegex(compile()),
+            );
+
+            assert.isUndefined(parsedPart(term, "client"));
+          });
+        }
+
+        it("whose pattern the page doesn't know", () => {
+          const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [202, 2, 3]);
+
+          assert.isUndefined(
+            parsedPart(buildRegex(buildRePattern(ref)), "client"),
+          );
+        });
+
+        it("with an exported pattern", () => {
+          const term = buildRegex(compile([Type.atom("export")]));
+
+          assert.isUndefined(parsedPart(term, "client"));
         });
       });
 

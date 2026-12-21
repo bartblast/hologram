@@ -1,6 +1,8 @@
 defmodule Hologram.Compiler.CallGraph do
   @moduledoc false
 
+  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
+
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SerializationUtils
@@ -12,6 +14,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Compiler.DynamicCallGate
   alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.SpawnFunctions
   alias Hologram.Reflection
 
   # The agent holds the graph, the modules whose definitions were built into it (see modules/1), and
@@ -50,6 +53,9 @@ defmodule Hologram.Compiler.CallGraph do
   # that a walk reaching the function reaches the call.
   @type dynamic_call :: {:dynamic_call, mfa, atom, arity, DynamicCallSites.kind()}
 
+  # The functions that make regex patterns, by the script they need (see list_pattern_makers/1).
+  @type pattern_makers :: %{optional(regex_script) => MapSet.t(mfa)}
+
   # What the walk of build_reach/3 reached: the state expand_reachable_state/4 works on, and the
   # templatables whose client entries and server callbacks it walked.
   @type reach :: %{
@@ -58,6 +64,10 @@ defmodule Hologram.Compiler.CallGraph do
           templatables: MapSet.t(module),
           types: MapSet.t(module)
         }
+
+  # The scripts that run regexes on the client, and the names their chunks have in place of struct
+  # types (see Hologram.Compiler.put_regex_chunks/1).
+  @type regex_script :: :regex_compiler | :regex_engine
 
   # What the runtime's own dynamic calls open for every page, and what page code can still open
   # through the runtime's functions (see runtime_dynamic_calls/3).
@@ -294,6 +304,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :cancel_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :cancel_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :date, 0}, {:erlang, :localtime, 0}},
+    {{:erlang, :demonitor, 1}, {:erlang, :_demonitor, 2}},
+    {{:erlang, :demonitor, 2}, {:erlang, :_demonitor, 2}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
     {{:erlang, :error, 2}, {:erlang, :error, 3}},
     {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},
@@ -344,6 +356,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :send_after, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :set_cookie, 2}, {:erlang, :error, 1}},
     {{:erlang, :split_binary, 2}, {:erlang, :byte_size, 1}},
+    {{:erlang, :spawn_link, 3}, {:erlang, :_spawn_with_options, 5}},
+    {{:erlang, :spawn_opt, 4}, {:erlang, :_spawn_with_options, 5}},
     {{:erlang, :start_timer, 3}, {:erlang, :_start_timer, 5}},
     {{:erlang, :start_timer, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :system_time, 0}, {:os, :system_time, 0}},
@@ -363,6 +377,13 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime, 0}, {:os, :system_time, 0}},
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
+    {{:ets, :_ms_compile, 1}, {:ets, :_ms_print_term, 3}},
+    {{:ets, :lookup_element, 3}, {:ets, :_lookup_element, 1}},
+    {{:ets, :lookup_element, 4}, {:ets, :_lookup_element, 1}},
+    {{:ets, :update_counter, 3}, {:ets, :_update_counter, 1}},
+    {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
+    {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
+    {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
     {{:lists, :filter, 2}, {:erlang, :error, 1}},
@@ -389,7 +410,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:re, :compile, 2}, {:erlang, :iolist_to_binary, 1}},
     {{:re, :compile, 2}, {:erlang, :make_ref, 0}},
     {{:re, :import, 1}, {:erlang, :make_ref, 0}},
-    {{:re, :import, 1}, {:re, :compile, 2}},
     {{:re, :run, 2}, {:re, :run, 3}},
     {{:re, :run, 3}, {:erlang, :iolist_to_binary, 1}},
     {{:sets, :filter, 2}, {:erlang, :error, 1}},
@@ -657,12 +677,11 @@ defmodule Hologram.Compiler.CallGraph do
     manually_ported_router_helpers_module: [
       {Hologram.AssetNotFoundError, :message, 1}
     ],
-    # A declared format is baked as its source and its options, and the model compiles it into a
-    # pattern on the format's first check - reached through a module proxy like the port's own
-    # call. It rides in through the encoded-regex edge as well, which is a coupling rather
-    # than a guarantee: the model is a reader in its own right.
+    # A declared format is baked in its parsed form, and the model builds a pattern from it on the
+    # format's first check, under a new reference - made through a module proxy like the port's own
+    # call.
     model_class: [
-      {:re, :compile, 2}
+      {:erlang, :make_ref, 0}
     ],
     operation_class: [
       {:maps, :from_list, 1},
@@ -706,11 +725,11 @@ defmodule Hologram.Compiler.CallGraph do
   # when it has one of them: otherwise building it would add no edge to that vertex.
   @module_vertex_edge_flags [:component?, :ecto_schema?, :exception?, :page?, :struct?]
 
-  # The functions of :re that make a pattern, or compile the one they're given when it's a string.
-  @pattern_making_mfas [
+  # The functions of :re that compile a pattern given as a string. :re.import/1 makes a pattern too,
+  # but from one that is parsed already.
+  @pattern_compiling_mfas [
     {:re, :compile, 1},
     {:re, :compile, 2},
-    {:re, :import, 1},
     {:re, :replace, 3},
     {:re, :replace, 4},
     {:re, :run, 2},
@@ -719,8 +738,8 @@ defmodule Hologram.Compiler.CallGraph do
     {:re, :split, 3}
   ]
 
-  # The functions that call one of @pattern_making_mfas only with a pattern that exists: the regex
-  # they're given was made by another function. Which of them call :re depends on the Elixir version:
+  # The functions that call :re only with a pattern that exists: the regex they're given was made by
+  # another function. Which of them call :re depends on the Elixir version:
   # Regex.safe_run/3 does before 1.20.5, and Regex.do_run/3 does since then.
   @pattern_running_mfas [
     {Regex, :do_run, 3},
@@ -953,27 +972,31 @@ defmodule Hologram.Compiler.CallGraph do
     |> build(args, from_vertex)
   end
 
-  # The function a spelled-out :erlang.spawn/3 names runs in the new process. The edge to the port
-  # stays, unlike with :erlang.apply/3, because the encoder calls it as a normal function.
+  # The function a spawn with the module, the function and the args list written out names runs in
+  # the new process (see Hologram.Compiler.SpawnFunctions). The edge to the port stays, unlike with
+  # :erlang.apply/3, because the encoder calls it as a normal function.
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
           module: %IR.AtomType{value: :erlang},
-          function: :spawn,
-          args: [
-            %IR.AtomType{value: module},
-            %IR.AtomType{value: function},
-            %IR.ListType{data: args}
-          ]
+          function: function,
+          args: args
         },
         from_vertex
-      ) do
-    to_vertex = {module, function, Enum.count(args)}
+      )
+      when is_spawn(function, length(args)) do
+    add_edge(call_graph, from_vertex, {:erlang, function, length(args)})
 
-    call_graph
-    |> add_edge(from_vertex, {:erlang, :spawn, 3})
-    |> add_edge(from_vertex, to_vertex)
-    |> build(args, from_vertex)
+    case SpawnFunctions.split(function, args, &match?(%IR.AtomType{}, &1)) do
+      {%IR.AtomType{value: module}, %IR.AtomType{value: spawned_function},
+       %IR.ListType{data: spawned_args}, other_args} ->
+        call_graph
+        |> add_edge(from_vertex, {module, spawned_function, length(spawned_args)})
+        |> build([other_args, spawned_args], from_vertex)
+
+      _not_written_out ->
+        build(call_graph, args, from_vertex)
+    end
   end
 
   # An :erlang.error/3 raise site with an error_info option makes the runtime
@@ -1290,6 +1313,21 @@ defmodule Hologram.Compiler.CallGraph do
     read_graph(pid, &Digraph.has_vertex?(&1, vertex))
   end
 
+  # The IR functions of the module that call each IR function with a local call, by name and arity.
+  @doc false
+  @spec ir_local_callers([IR.FunctionDefinition.t()]) :: %{{atom, arity} => [{atom, arity}]}
+  def ir_local_callers(function_defs) do
+    Enum.reduce(function_defs, %{}, fn function_def, acc ->
+      caller = {function_def.name, function_def.arity}
+
+      function_def.clause
+      |> ir_local_callees(MapSet.new())
+      |> Enum.reduce(acc, fn callee, acc ->
+        Map.update(acc, callee, [caller], &[caller | &1])
+      end)
+    end)
+  end
+
   @doc """
   Returns the MFAs that get a waiting copy: the Elixir functions and the Erlang functions compiled
   from a BEAM file (by the call graph's Erlang info PLT, see `CompiledErlang.compiled?/2`) the given
@@ -1568,22 +1606,30 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Returns the functions that can make a regex pattern: those that compile or import one, or give
-  `:re` a pattern that can be a string. A function that only runs a pattern made elsewhere, like
-  `Regex.safe_run/3`, is not among them, and neither are the functions of `:re` itself.
+  Returns the functions that can make a regex pattern, by the script they need:
+
+    * `:regex_engine` - those that compile or import one, or give `:re` a pattern that can be a
+      string.
+
+    * `:regex_compiler` - the ones of those that can give `:re` a string to compile. A function
+      with only regex literals is not among them, since a literal is imported already parsed. That
+      holds even for a literal `Hologram.Regex.Parser` doesn't know: the client compiles it from its
+      source, which raises on a page without the regex compiler.
+
+  A function that only runs a pattern made elsewhere, like `Regex.safe_run/3`, is in neither, and
+  neither are the functions of `:re` itself.
 
   Must be called on the original call graph, which holds the edges to `:re`: the pages' graph loses
   them along with the runtime's MFAs (see `remove_runtime_mfas!/2`).
 
   A call on `:re` through a module known only at runtime is not detected.
   """
-  @spec list_pattern_makers(t) :: MapSet.t(mfa)
+  @spec list_pattern_makers(t) :: pattern_makers
   def list_pattern_makers(call_graph) do
-    call_graph
-    |> list_callers(@pattern_making_mfas)
-    |> MapSet.reject(fn {module, _function, _arity} = caller ->
-      module == :re or caller in @pattern_running_mfas
-    end)
+    %{
+      regex_compiler: list_pattern_makers(call_graph, @pattern_compiling_mfas),
+      regex_engine: list_pattern_makers(call_graph, [{:re, :import, 1} | @pattern_compiling_mfas])
+    }
   end
 
   @doc """
@@ -2072,9 +2118,8 @@ defmodule Hologram.Compiler.CallGraph do
   edges of a protocol to a removed implementation are not kept, since the protocol has none in a
   graph built from scratch.
 
-  The BEAM-built Elixir modules (see start/1) are only removed here: patch_erlang_modules/3 rebuilds
-  the edited ones and the restored ones that still have an Erlang info entry, and the walk of
-  build_reach/3 builds the other added ones it reaches.
+  The BEAM-built Elixir modules (see start/1) are only removed here: the compile task builds the
+  edited and the added ones with patch_erlang_modules/3, before the walk of build_reach/3.
 
   Benchmarks: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/patch_3/README.md
   """
@@ -2370,7 +2415,7 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Returns what the runtime's own dynamic calls open for every page, with what page code can still
   open through the runtime's functions (see
-  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/3`, which reads the callers' code from
+  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
   Called on the graph that still holds the runtime's MFAs: the pages graph has them and their
@@ -2382,7 +2427,12 @@ defmodule Hologram.Compiler.CallGraph do
   def runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt) do
     read_graph(
       call_graph.pid,
-      &DynamicCallGate.runtime_dynamic_calls(&1, runtime_mfas, ir_plt)
+      &DynamicCallGate.runtime_dynamic_calls(
+        &1,
+        runtime_mfas,
+        ir_plt,
+        call_graph.beam_elixir_modules
+      )
     )
   end
 
@@ -3343,19 +3393,6 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp ir_local_callees(_ir, acc), do: acc
 
-  # The IR functions of the module that call each IR function with a local call, by name and arity.
-  defp ir_local_callers(function_defs) do
-    Enum.reduce(function_defs, %{}, fn function_def, acc ->
-      caller = {function_def.name, function_def.arity}
-
-      function_def.clause
-      |> ir_local_callees(MapSet.new())
-      |> Enum.reduce(acc, fn callee, acc ->
-        Map.update(acc, callee, [caller], &[caller | &1])
-      end)
-    end)
-  end
-
   # Like implemented_protocol/2 and implementation_for/2, a fact the traversal used to get by calling
   # the module, with that call as the fallback for a PLT that has no answer. A nil fact means the
   # value could not be read from the beam (no PLT, no entry, an old dump, a function whose value is
@@ -3565,6 +3602,15 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.reject(protocol_function_mfa?)
     |> MapSet.new(&vertex_module/1)
     |> MapSet.union(target_modules)
+  end
+
+  # The functions that call one of the given functions of :re with a pattern of their own.
+  defp list_pattern_makers(call_graph, re_mfas) do
+    call_graph
+    |> list_callers(re_mfas)
+    |> MapSet.reject(fn {module, _function, _arity} = caller ->
+      module == :re or caller in @pattern_running_mfas
+    end)
   end
 
   defp maybe_add_ecto_schema_call_graph_edges(call_graph, module) do

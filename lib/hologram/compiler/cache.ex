@@ -18,10 +18,11 @@ defmodule Hologram.Compiler.Cache do
   # entries of the modules it changed. So is what the data layer was derived from, so that a compile
   # derives again only the pages' part an edit reaches. The inputs every bundle depends on besides
   # its modules (Hologram's own code and JavaScript, the esbuild version, the PCRE2 version, the
-  # client stack traces setting) are kept with the bundles, so that a compile whose inputs differ
-  # forgets them. Started on first use and not linked to the caller, so it outlives the compile that
-  # started it. A compile that finds the module infos untrusted here (no editable modules kept)
-  # starts from the build dir, so nothing depends on the cache for correctness.
+  # settings that change what is built) are kept with the bundles, so that a compile whose inputs
+  # differ forgets them. Started on first use and not linked to the caller, so it outlives the
+  # compile that started it. A compile that finds the module infos untrusted here (no editable
+  # modules kept), or the call graph built with another setting of the compiler per module, starts
+  # from the build dir, so nothing depends on the cache for correctness.
   # The cache also registers Hologram.Compiler.Tracer when it starts, and owns its table: the
   # modules the tracer records are only of use to a compile that has the kept state to apply them
   # to, so the two live and die together.
@@ -48,8 +49,9 @@ defmodule Hologram.Compiler.Cache do
   # of all the chunks' MFAs, the size each chunk was folded by, keyed by its MFAs, the struct types
   # with an implementation of a client protocol, and the ones of those whose chunks were merged into
   # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). A chunk with MFAs and
-  # no bundle info is one still to build. The regex engine's chunk is one of them, with the
-  # signature :regex_engine and no MFAs (see Hologram.Compiler.put_regex_engine_chunk/1).
+  # no bundle info is one still to build. The regex engine's chunk and the regex
+  # compiler's are among them, with the signatures :regex_engine and :regex_compiler and no MFAs
+  # (see Hologram.Compiler.put_regex_chunks/1).
   @type chunks_state :: %{
           bundle_infos: %{MapSet.t(module) => map},
           held_types: MapSet.t(module),
@@ -97,7 +99,7 @@ defmodule Hologram.Compiler.Cache do
         }
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
-  # code makes regex patterns.
+  # code makes regex patterns, and :regex_compiler when it compiles one from a string.
   @type page_state :: %{bundle_info: map, chunk_types: [module], modules: MapSet.t(module)}
 
   @type runtime_state :: %{
@@ -663,10 +665,17 @@ defmodule Hologram.Compiler.Cache do
   defp initial_state do
     erlang_info_plt = PLT.start()
 
+    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
+    beam_elixir_modules = MapSet.new(Hologram.bytecode_elixir_modules())
+
     %{
       app_versions: nil,
       bundle_inputs: nil,
-      call_graph: CallGraph.start(erlang_info_plt: erlang_info_plt),
+      call_graph:
+        CallGraph.start(
+          beam_elixir_modules: beam_elixir_modules,
+          erlang_info_plt: erlang_info_plt
+        ),
       chunks: nil,
       compile_started?: false,
       compile_state_changed?: false,

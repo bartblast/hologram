@@ -2,6 +2,7 @@
 
 import CallStack from "../erts/call_stack.mjs";
 import Interpreter from "../interpreter.mjs";
+import ProcessExit from "./process_exit.mjs";
 import Type from "../type.mjs";
 
 export default class HologramBoxedError extends Error {
@@ -128,8 +129,9 @@ export default class HologramBoxedError extends Error {
       // wrong better than this error could - it is carried out, having already taken its raw form
       // above. Anything else is the derivation machinery itself faulting, which must not cost the
       // caller the error they raised: they keep it in its raw form, with the fault named alongside
-      // so it doesn't pass unnoticed.
-      if (error instanceof HologramBoxedError) {
+      // so it doesn't pass unnoticed. An exit signal that ended the process in the middle of the
+      // derivation is carried out too, since nothing may go on after it.
+      if (error instanceof HologramBoxedError || ProcessExit.is(error)) {
         throw error;
       }
 
@@ -174,7 +176,12 @@ export default class HologramBoxedError extends Error {
   static #report(error) {
     try {
       return `\n\n${Interpreter.formatBoxedError(error)}\nJavaScript stacktrace:`;
-    } catch {
+    } catch (renderingError) {
+      // An exit signal ended the process in the middle of the rendering, so nothing may go on.
+      if (ProcessExit.is(renderingError)) {
+        throw renderingError;
+      }
+
       // Rendering runs the ported Exception and inspects each frame's terms,
       // either of which can fault on a term that resists it. Naming what was
       // raised is worth more than saying nothing at all.

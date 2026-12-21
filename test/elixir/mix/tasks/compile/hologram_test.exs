@@ -31,6 +31,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Query
   alias Hologram.Reflection
   alias Hologram.Sync.Lens
+  alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3, as: DynamicCallGateModule3
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity12, as: ImplEntity12
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity3, as: ImplEntity3
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity4, as: ImplEntity4
@@ -66,6 +67,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module15
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module16
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module17
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module19
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module2
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module4
@@ -1926,16 +1929,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {String.Chars.Hologram.Test.IncrementalBuild.Struct1, struct_impl_source("struct")},
       # The broadcast puts the component in the runtime bundle.
       {IncrementalBuild.BroadcastComponent, broadcast_component_source("broadcast")},
-      {IncrementalBuild.Broadcaster,
-       """
-       defmodule Hologram.Test.IncrementalBuild.Broadcaster do
-         alias Hologram.Test.IncrementalBuild.BroadcastComponent
-
-         def notify do
-           Hologram.Realtime.broadcast_action(:channel, :show, %{component: BroadcastComponent})
-         end
-       end
-       """},
+      {IncrementalBuild.Broadcaster, broadcaster_source()},
       {IncrementalBuild.Layout,
        """
        defmodule Hologram.Test.IncrementalBuild.Layout do
@@ -2067,6 +2061,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     """
   end
 
+  defp broadcaster_source do
+    """
+    defmodule Hologram.Test.IncrementalBuild.Broadcaster do
+      alias Hologram.Test.IncrementalBuild.BroadcastComponent
+
+      def notify do
+        Hologram.Realtime.broadcast_action(:channel, :show, %{component: BroadcastComponent})
+      end
+    end
+    """
+  end
+
   defp page_source(name, markup) do
     """
     defmodule Hologram.Test.IncrementalBuild.#{name} do
@@ -2099,10 +2105,10 @@ defmodule Mix.Tasks.Compile.HologramTest do
     """
   end
 
-  defp split_helper_source do
+  defp split_helper_source(text_1 \\ "split 1") do
     """
     defmodule Hologram.Test.IncrementalBuild.SplitHelper do
-      def text_1, do: "split 1"
+      def text_1, do: "#{text_1}"
 
       def text_2, do: "split 2"
     end
@@ -2163,6 +2169,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end)
   end
 
+  # What defines the split helper's text_1/0 in Page1's bundle: "Erlang" when its JavaScript is made
+  # from its BEAM file, "Elixir" when it's made from its IR.
+  defp split_helper_function_kinds do
+    ~r/define(\w+)Function\("[\w.]*IncrementalBuild\.SplitHelper",\s*"text_1",\s*0,/
+    |> Regex.scan(page_bundle_js(IncrementalBuild.Page1), capture: :all_but_first)
+    |> List.flatten()
+  end
+
   # The bundles only one of the two builds has, or whose digests differ.
   defp list_changed_bundles(record_1, record_2) do
     record_1.bundles
@@ -2170,6 +2184,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
     |> Map.keys()
     |> Enum.filter(&(record_1.bundles[&1] != record_2.bundles[&1]))
     |> Enum.sort()
+  end
+
+  # The names of the fields two builds' records differ in: the records are too big to show.
+  defp list_differing_fields(record_1, record_2) do
+    for {field, value} <- record_1, value != record_2[field], do: field
   end
 
   # What a build that builds only the given bundles records as built: how many they are, and what the
@@ -7001,7 +7020,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
       %{chunk_types: other_chunk_types} = PLT.get!(cache_state().pages_plt, Module1)
 
       assert :regex_engine in chunk_types
+      refute :regex_compiler in chunk_types
       refute :regex_engine in other_chunk_types
+    end
+
+    test "a page whose code compiles a string needs the regex compiler too", %{opts: opts} do
+      run(opts)
+
+      %{chunk_types: chunk_types} = PLT.get!(cache_state().pages_plt, Module19)
+
+      assert :regex_compiler in chunk_types
+      assert :regex_engine in chunk_types
     end
 
     # LazyHTML's Inspect implementation makes a regex pattern. Entity types of the test app have a
@@ -7018,6 +7047,21 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert engine_digest in items[{:page, Module1}]
     end
 
+    test "the chunk registry names the regex compiler's chunk only for who compiles a string", %{
+      opts: opts
+    } do
+      run(opts)
+
+      items = load_chunk_registry_items(opts)
+
+      assert [compiler_digest] = items[{:type, :regex_compiler}]
+      refute compiler_digest in items[{:type, LazyHTML}]
+      refute compiler_digest in items[{:type, Regex}]
+      refute compiler_digest in items[{:page, Module1}]
+      refute compiler_digest in items[{:page, Module17}]
+      assert compiler_digest in items[{:page, Module19}]
+    end
+
     # Every page preloads the chunks of the types the runtime's code names, so one of them needing the
     # engine through its chunk would bring the engine to every page.
     test "no type the runtime's code names needs the regex engine through its chunk", %{
@@ -7031,11 +7075,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
       pattern_making_types =
         chunks.mfas_by_signature
         |> Compiler.list_pattern_making_types(pattern_makers)
-        |> MapSet.new()
+        |> MapSet.new(fn {type, _scripts} -> type end)
 
       assert LazyHTML in pattern_making_types
       assert MapSet.disjoint?(pattern_making_types, runtime.types)
-      refute Compiler.makes_patterns?(runtime.mfas, pattern_makers)
+      assert Compiler.list_regex_scripts(runtime.mfas, pattern_makers) == []
     end
 
     test "a page kept by a new VM still needs the regex engine", %{opts: opts} do
@@ -7085,6 +7129,35 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {[{path, mtime, size}], other_js_sources} =
         Enum.split_with(bundle_inputs.js_sources, fn {path, _mtime, _size} ->
           Path.basename(path) == "regex_interpreter.mjs"
+        end)
+
+      js_sources = Enum.sort([{path, mtime, size + 1} | other_js_sources])
+      Cache.put_bundle_inputs(%{bundle_inputs | js_sources: js_sources})
+
+      run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
+
+      assert cache_state().chunks.bundle_infos[signature].digest == bundle_info.digest
+      refute File.exists?(old_bundle_path)
+    end
+
+    test "rebuilds the regex compiler's bundle when one of its files was edited", %{opts: opts} do
+      run(opts)
+
+      %{bundle_inputs: bundle_inputs, chunks: chunks} = cache_state()
+      signature = MapSet.new([:regex_compiler])
+      bundle_info = chunks.bundle_infos[signature]
+
+      # The edit is faked in the kept state: the compiler's bundle is under another digest, and the
+      # inputs it was built with hold another size of the file.
+      old_bundle_path = Path.join(opts[:static_dir], "chunk-OLDCHUNK.js")
+      old_bundle_info = move_bundle_files(bundle_info, "OLDCHUNK", old_bundle_path)
+
+      bundle_infos = Map.put(chunks.bundle_infos, signature, old_bundle_info)
+      Cache.put_chunks(%{chunks | bundle_infos: bundle_infos})
+
+      {[{path, mtime, size}], other_js_sources} =
+        Enum.split_with(bundle_inputs.js_sources, fn {path, _mtime, _size} ->
+          Path.basename(path) == "regex_parser.mjs"
         end)
 
       js_sources = Enum.sort([{path, mtime, size + 1} | other_js_sources])
@@ -8520,6 +8593,37 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert {@reflection_schema, :__changeset__, 0} in mfas
     end
 
+    # The page's action passes a module it reads from state to a function that erlc inlined the
+    # function with the dynamic call into, so the module's graph has no edge between the two.
+    test "a page gets the reflection function a module compiled from its BEAM file calls", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
+      Application.put_env(:hologram, :bytecode_elixir_modules, [DynamicCallGateModule3])
+
+      start_cold(opts)
+      run(opts)
+
+      assert PLT.member?(cache_state().erlang_info_plt, DynamicCallGateModule3)
+
+      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, Module18)
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+    end
+
+    # Only the function erlc inlined into the one the page's action calls spells the atom.
+    test "a page's data layer reads what erlc inlined in a module compiled from its BEAM file", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
+      Application.put_env(:hologram, :bytecode_elixir_modules, [DynamicCallGateModule3])
+
+      start_cold(opts)
+      run(opts)
+
+      assert :other in cache_state().data_layer.pages[Module18].atoms
+    end
+
     test "keeps what the runtime's dynamic calls open with the runtime state", %{opts: opts} do
       run(opts)
 
@@ -8830,6 +8934,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
         Code.put_compiler_option(:debug_info, debug_info)
         Code.put_compiler_option(:ignore_already_consolidated, ignore_already_consolidated)
 
+        Application.delete_env(:hologram, :bytecode_elixir_modules)
         Application.delete_env(:hologram, ReflectionModule7)
 
         :code.del_path(ebin_dir_charlist)
@@ -8957,6 +9062,142 @@ defmodule Mix.Tasks.Compile.HologramTest do
         end
 
       assert differences == []
+    end
+
+    @tag timeout: 600_000
+    test "rebuild once the pages reaching an edited module compiled from its BEAM file", %{
+      opts: opts
+    } do
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.SplitHelper])
+      build_from_scratch(opts)
+
+      assert split_helper_function_kinds() == ["Erlang"]
+      refute page_bundle_js(IncrementalBuild.Page1) =~ "edited split"
+
+      assert build_incrementally(opts).built == expected_built([])
+
+      edit_incremental_source(IncrementalBuild.SplitHelper, split_helper_source("edited split"))
+      record = build_incrementally(opts)
+
+      assert record.built ==
+               expected_built([{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}])
+
+      assert split_helper_function_kinds() == ["Erlang"]
+      assert page_bundle_js(IncrementalBuild.Page1) =~ "edited split"
+
+      # A new VM with nothing changed.
+      Cache.reset()
+      assert run(opts) == :noop
+
+      assert record.bundles == build_from_scratch(opts).bundles
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after the compiler of a module changed", %{
+      opts: opts
+    } do
+      ir_record = build_from_scratch(opts)
+      assert split_helper_function_kinds() == ["Elixir"]
+
+      # Picked in the running VM.
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.SplitHelper])
+      picked_record = build_incrementally(opts)
+      assert split_helper_function_kinds() == ["Erlang"]
+
+      # No longer picked in a new VM, which finds the dumps made with the module picked.
+      Application.put_env(:hologram, :bytecode_elixir_modules, [])
+      Cache.reset()
+      unpicked_record = build_incrementally(opts)
+      assert split_helper_function_kinds() == ["Elixir"]
+
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.SplitHelper])
+      beam_record = build_from_scratch(opts)
+
+      assert ir_record.bundles != beam_record.bundles
+
+      # Everything is built again, except the data model bundle, whose file a build from scratch
+      # finds gone.
+      for {record, scratch_record} <- [{picked_record, beam_record}, {unpicked_record, ir_record}] do
+        {built_count, built_entries} = scratch_record.built
+        expected_record = %{scratch_record | built: {built_count, built_entries -- [:data_model]}}
+
+        assert list_differing_fields(record, expected_record) == []
+      end
+    end
+
+    @tag timeout: 600_000
+    test "put what an added broadcast caller compiled from its BEAM file references in the runtime",
+         %{opts: opts} do
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.Broadcaster])
+
+      delete_incremental_beam(IncrementalBuild.Broadcaster)
+      write_incremental_manifest()
+      initial_record = build_from_scratch(opts)
+
+      component_mfa = {IncrementalBuild.BroadcastComponent, :template, 0}
+      refute component_mfa in initial_record.mfas_by_bundle.runtime
+
+      edit_incremental_source(IncrementalBuild.Broadcaster, broadcaster_source())
+      record = build_incrementally(opts)
+
+      assert component_mfa in record.mfas_by_bundle.runtime
+      assert PLT.member?(cache_state().erlang_info_plt, IncrementalBuild.Broadcaster)
+
+      scratch_record = build_from_scratch(opts)
+
+      assert component_mfa in scratch_record.mfas_by_bundle.runtime
+      assert list_changed_bundles(record, scratch_record) == []
+    end
+
+    @tag timeout: 600_000
+    test "put what a module compiled from its BEAM file references in the runtime once it's edited to broadcast",
+         %{opts: opts} do
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.Broadcaster])
+
+      edit_incremental_source(IncrementalBuild.Broadcaster, """
+      defmodule Hologram.Test.IncrementalBuild.Broadcaster do
+        def notify, do: :ok
+      end
+      """)
+
+      initial_record = build_from_scratch(opts)
+
+      component_mfa = {IncrementalBuild.BroadcastComponent, :template, 0}
+      refute component_mfa in initial_record.mfas_by_bundle.runtime
+      refute PLT.member?(cache_state().erlang_info_plt, IncrementalBuild.Broadcaster)
+
+      edit_incremental_source(IncrementalBuild.Broadcaster, broadcaster_source())
+      record = build_incrementally(opts)
+
+      assert component_mfa in record.mfas_by_bundle.runtime
+      assert PLT.member?(cache_state().erlang_info_plt, IncrementalBuild.Broadcaster)
+
+      scratch_record = build_from_scratch(opts)
+
+      assert component_mfa in scratch_record.mfas_by_bundle.runtime
+      assert list_changed_bundles(record, scratch_record) == []
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after a module compiled from its BEAM file is restored",
+         %{opts: opts} do
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.SplitHelper])
+      build_from_scratch(opts)
+
+      delete_incremental_beam(IncrementalBuild.SplitHelper)
+      write_incremental_manifest()
+      build_incrementally(opts)
+      assert split_helper_function_kinds() == []
+
+      edit_incremental_source(IncrementalBuild.SplitHelper, split_helper_source())
+      record = build_incrementally(opts)
+      assert split_helper_function_kinds() == ["Erlang"]
+
+      built_bundles = [{:page, IncrementalBuild.Page1}, {:page, IncrementalBuild.Page2}]
+      assert record.built == expected_built(built_bundles)
+
+      differences = list_differences(:running_vm, built_bundles, record, build_from_scratch(opts))
+      assert Enum.reject(differences, fn {_name, items} -> items == [] end) == []
     end
   end
 end

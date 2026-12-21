@@ -36,28 +36,7 @@ const Erlang_Re = {
         Type.tuple([Type.charlist(message), Type.integer(position)]),
       ]);
 
-    // Returns null when the options are not a proper list of valid
-    // compile options.
-    const parseOptions = () => {
-      if (!Type.isProperList(options)) return null;
-
-      const acc = {
-        anchored: false,
-        engineOpts: {},
-        firstline: false,
-        unicodeOption: false,
-      };
-
-      for (const option of Type.listItems(options)) {
-        if (ERTS.regex.parseCompileOption(option, acc) === "invalid") {
-          return null;
-        }
-      }
-
-      return acc;
-    };
-
-    const parsedOptions = parseOptions();
+    const parsedOptions = ERTS.regex.parseCompileOptions(options);
 
     if (parsedOptions === null) {
       Interpreter.raiseBifError(
@@ -72,6 +51,9 @@ const Erlang_Re = {
 
     const engineOpts = parsedOptions.engineOpts;
     let result;
+
+    // The pattern as a binary, which is what an exported pattern holds
+    let source;
 
     if (parsedOptions.unicodeOption) {
       engineOpts.unicode = true;
@@ -108,15 +90,15 @@ const Erlang_Re = {
       }
 
       if (patternText === null) {
-        result = ERTS.regex.compileBinary(pattern, engineOpts);
+        source = pattern;
+        result = ERTS.regexCompiler.compileBinary(source, engineOpts);
       } else {
-        result = ERTS.regex.compileText(patternText, engineOpts);
+        source = Type.bitstring(patternText);
+        result = ERTS.regexCompiler.compileText(patternText, engineOpts);
       }
     } else {
-      let binary;
-
       try {
-        binary = Erlang["iolist_to_binary/1"](pattern);
+        source = Erlang["iolist_to_binary/1"](pattern);
       } catch (error) {
         if (error.struct) {
           // Re-raise with this function's own identity - the BEAM reports
@@ -130,35 +112,26 @@ const Erlang_Re = {
         throw error;
       }
 
-      result = ERTS.regex.compileBinary(binary, engineOpts);
+      result = ERTS.regexCompiler.compileBinary(source, engineOpts);
     }
 
     if (result.error) {
       return buildErrorTuple(result.error.message, result.error.position);
     }
 
-    const captureCount = result.groupMap.count;
-    const useCrlf = ERTS.regex.usesCrlf(result.newlineType) ? 1 : 0;
+    if (parsedOptions.export) {
+      return Type.tuple([
+        Type.atom("ok"),
+        ERTS.regexCompiler.exportedPatternTuple(source, options, result.ast),
+      ]);
+    }
+
+    const entry = ERTS.regex.buildEntry(parsedOptions, result);
     const ref = Erlang["make_ref/0"]();
 
-    ERTS.regexPatternRegistry.put(ref, {
-      anchored: parsedOptions.anchored,
-      captureCount: captureCount,
-      compiled: result,
-      firstline: parsedOptions.firstline,
-      unicode: result.opts.unicode === true,
-    });
+    ERTS.regexPatternRegistry.put(ref, entry);
 
-    return Type.tuple([
-      Type.atom("ok"),
-      Type.tuple([
-        Type.atom("re_pattern"),
-        Type.integer(captureCount),
-        Type.integer(parsedOptions.unicodeOption ? 1 : 0),
-        Type.integer(useCrlf),
-        ref,
-      ]),
-    ]);
+    return Type.tuple([Type.atom("ok"), ERTS.regex.patternTuple(entry, ref)]);
   },
   // End compile/2
   // Deps: [:erlang.iolist_to_binary/1, :erlang.make_ref/0]
@@ -188,10 +161,8 @@ const Erlang_Re = {
     const [_tag, header, source, options, code] =
       Type.tupleToArray(exportedPattern);
 
-    // The header and code blobs carry PCRE2-native serialization the client
-    // can't execute - the pattern is recompiled from source and options
-    // instead, so blob validation is limited to the serialization magic
-    // bytes ("re-PCRE2" and "S2RP") and the header size.
+    // Both forms of an exported pattern have the serialization magic bytes
+    // ("re-PCRE2" and "S2RP") and a header of this size.
     if (
       !hasMagicPrefix(header, "re-PCRE2") ||
       Bitstring.byteCount(header) < 14 ||
@@ -202,65 +173,75 @@ const Erlang_Re = {
 
     if (!Type.isProperList(options)) raiseNotExported();
 
-    const compileOptions = Type.list(
-      Array.from(Type.listItems(options)).filter(
-        (option) =>
-          !(Type.isAtom(option) && Type.atomToString(option) === "export"),
-      ),
-    );
+    // Registers the entry under a fresh ref, since the server imports a new
+    // pattern on each call too.
+    const registerEntry = (entry) => {
+      const ref = Erlang["make_ref/0"]();
 
-    // The pattern compiled by an earlier import of the same source and
-    // options is registered under a fresh ref, since the server imports a
-    // new pattern on each call too. Different terms can share a map key, so
-    // the stored source and options are compared as well.
-    const key = ERTS.regexPatternRegistry.importKey(source, compileOptions);
+      ERTS.regexPatternRegistry.put(ref, entry);
+
+      return ERTS.regex.patternTuple(entry, ref);
+    };
+
+    // An earlier import of the same pattern is reused. The key leaves out the
+    // header and the code, and different terms can share a map key, so the
+    // whole pattern is compared as well.
+    const key = ERTS.regexPatternRegistry.importKey(source, options);
     const imported = ERTS.regexPatternRegistry.getImport(key);
 
     if (
       imported !== null &&
-      Interpreter.isStrictlyEqual(imported.source, source) &&
-      Interpreter.isStrictlyEqual(imported.options, compileOptions)
+      Interpreter.isStrictlyEqual(imported.exportedPattern, exportedPattern)
     ) {
-      const ref = Erlang["make_ref/0"]();
-
-      ERTS.regexPatternRegistry.put(ref, imported.entry);
-
-      return Type.tuple([
-        ...Type.tupleToArray(imported.pattern).slice(0, 4),
-        ref,
-      ]);
+      return registerEntry(imported.entry);
     }
 
-    let result;
+    const headerBytes = Bitstring.toBytes(header);
 
-    try {
-      result = Erlang_Re["compile/2"](source, compileOptions);
-    } catch (error) {
-      if (error.struct) raiseNotExported();
-      throw error;
+    // The client's own form, where the code is the parsed pattern. These bytes
+    // are the version, which is never zero on a server.
+    if (headerBytes[12] === 0 && headerBytes[13] === 0) {
+      // The header holds a checksum of the code, as the server's own does
+      if (!Interpreter.isStrictlyEqual(header, ERTS.regex.clientHeader(code))) {
+        raiseNotExported();
+      }
+
+      const codeText = Bitstring.wellFormedText(code);
+
+      if (codeText === null) raiseNotExported();
+
+      let parsed;
+
+      try {
+        parsed = JSON.parse(codeText.slice("S2RP".length));
+      } catch {
+        raiseNotExported();
+      }
+
+      const entry = ERTS.regex.entryFromParsed(options, parsed);
+
+      if (entry === null) raiseNotExported();
+
+      ERTS.regexPatternRegistry.putImport(key, {entry, exportedPattern});
+
+      return registerEntry(entry);
     }
 
-    // A compile error tuple can only come from a tampered source, since the
-    // exported source has already compiled successfully
-    if (
-      !Interpreter.isStrictlyEqual(Type.tupleGet(result, 0), Type.atom("ok"))
-    ) {
-      raiseNotExported();
-    }
+    // A server's form, whose code only PCRE2 can read, so the pattern is
+    // compiled from its source. This calls the compiler itself, not
+    // compile/2, so that importing a static regex doesn't make a page load it.
+    const entry = ERTS.regex.entryFromSource(options, source);
 
-    const pattern = Type.tupleGet(result, 1);
+    // Only a tampered source fails to compile, since the exported one has
+    // already compiled
+    if (entry === null) raiseNotExported();
 
-    ERTS.regexPatternRegistry.putImport(key, {
-      entry: ERTS.regexPatternRegistry.lookupByTerm(pattern),
-      options: compileOptions,
-      pattern: pattern,
-      source: source,
-    });
+    ERTS.regexPatternRegistry.putImport(key, {entry, exportedPattern});
 
-    return pattern;
+    return registerEntry(entry);
   },
   // End import/1
-  // Deps: [:erlang.make_ref/0, :re.compile/2]
+  // Deps: [:erlang.make_ref/0]
 
   // Start inspect/2
   "inspect/2": (compiledPattern, item) => {
@@ -344,13 +325,6 @@ const Erlang_Re = {
       notempty: "notempty",
       notempty_atstart: "notemptyAtStart",
     };
-
-    const buildPatternEntry = (compiled) => ({
-      anchored: acc.anchored,
-      compiled: compiled,
-      firstline: acc.firstline,
-      unicode: compiled.opts.unicode === true,
-    });
 
     const isBoundedInteger = (term) => {
       if (!Type.isInteger(term)) return false;
@@ -860,7 +834,10 @@ const Erlang_Re = {
       }
 
       if (patternBinary !== null) {
-        const result = ERTS.regex.compileBinary(patternBinary, acc.engineOpts);
+        const result = ERTS.regexCompiler.compileBinary(
+          patternBinary,
+          acc.engineOpts,
+        );
 
         if (result.error) {
           if (
@@ -871,7 +848,7 @@ const Erlang_Re = {
             patternInvalid = true;
           }
         } else {
-          entry = buildPatternEntry(result);
+          entry = ERTS.regex.buildEntry(acc, result);
         }
       }
     }
@@ -939,7 +916,10 @@ const Erlang_Re = {
       // The option clash raises instead of returning a compile error tuple
       if (acc.engineOpts.never_utf) raiseArgumentError();
 
-      const result = ERTS.regex.compileText(patternText, acc.engineOpts);
+      const result = ERTS.regexCompiler.compileText(
+        patternText,
+        acc.engineOpts,
+      );
 
       // The formatter recomputes the parse-error bullet by compiling the
       // pattern with default options, like the server's must_be_regexp
@@ -952,7 +932,7 @@ const Erlang_Re = {
         ]);
       }
 
-      entry = buildPatternEntry(result);
+      entry = ERTS.regex.buildEntry(acc, result);
     }
 
     // --- Capture spec (validation phase) ---
