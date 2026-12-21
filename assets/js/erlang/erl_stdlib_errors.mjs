@@ -1269,7 +1269,8 @@ const Erlang_Erl_Stdlib_Errors = {
   // The non-raising RegexCompiler is used instead of the raising port -
   // this runs inside message derivation, so a raise here would derive its
   // own message and recurse. For the same reason a pattern that can't be
-  // compiled because the regex compiler isn't loaded gives no fragment.
+  // compiled because the regex compiler or the engine isn't loaded gives no
+  // fragment.
   // Start _re_compile_error/1
   "_re_compile_error/1": (pattern) => {
     if (!Erlang_Erl_Stdlib_Errors["_is_iodata/1"](pattern)) {

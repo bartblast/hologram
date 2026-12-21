@@ -5512,30 +5512,42 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   describe "list_pattern_makers/1" do
     setup %{full_call_graph: call_graph} do
-      [pattern_makers: list_pattern_makers(call_graph)]
+      %{regex_compiler: compiler_mfas, regex_engine: engine_mfas} =
+        list_pattern_makers(call_graph)
+
+      [compiler_mfas: compiler_mfas, engine_mfas: engine_mfas]
     end
 
-    test "includes a function with a regex literal", %{pattern_makers: result} do
-      assert {Module48, :plain_regex, 0} in result
-    end
-
-    test "includes a function with a regex literal with the E modifier", %{
-      pattern_makers: result
+    test "gives a function with a regex literal the engine only", %{
+      compiler_mfas: compiler_mfas,
+      engine_mfas: engine_mfas
     } do
-      assert {Module48, :exported_regex_inline, 0} in result
+      assert {Module48, :plain_regex, 0} in engine_mfas
+      refute {Module48, :plain_regex, 0} in compiler_mfas
     end
 
-    test "includes a function that reads such a regex from a module attribute", %{
-      pattern_makers: result
+    test "gives a function with a regex literal with the E modifier the engine only", %{
+      compiler_mfas: compiler_mfas,
+      engine_mfas: engine_mfas
     } do
-      assert {Module48, :exported_regex_from_attribute, 0} in result
+      assert {Module48, :exported_regex_inline, 0} in engine_mfas
+      refute {Module48, :exported_regex_inline, 0} in compiler_mfas
+    end
+
+    test "gives a function that reads such a regex from a module attribute the engine only", %{
+      compiler_mfas: compiler_mfas,
+      engine_mfas: engine_mfas
+    } do
+      assert {Module48, :exported_regex_from_attribute, 0} in engine_mfas
+      refute {Module48, :exported_regex_from_attribute, 0} in compiler_mfas
     end
 
     # The function that compiles the string is the one in Regex, so a page that calls
     # Regex.compile!/1 or interpolates into ~r holds a maker through it.
-    test "includes the function Regex.compile!/1 and an interpolated regex compile with", %{
-      full_call_graph: call_graph,
-      pattern_makers: result
+    test "gives the function Regex.compile!/1 and an interpolated regex compile with both", %{
+      compiler_mfas: compiler_mfas,
+      engine_mfas: engine_mfas,
+      full_call_graph: call_graph
     } do
       assert has_edge?(call_graph, {Module48, :compile_dynamic, 1}, {Regex, :compile!, 1})
       assert has_edge?(call_graph, {Module48, :interpolated_regex, 1}, {Regex, :compile!, 2})
@@ -5544,27 +5556,53 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Regex, :compile!, 2}, {Regex, :compile, 2})
       assert has_edge?(call_graph, {Regex, :compile, 2}, {Regex, :do_compile, 2})
 
-      assert {Regex, :do_compile, 2} in result
+      assert {Regex, :do_compile, 2} in compiler_mfas
+      assert {Regex, :do_compile, 2} in engine_mfas
     end
 
-    test "includes a function that captures :re.compile/2", %{pattern_makers: result} do
-      assert {Module48, :capture_compile, 0} in result
+    test "gives a function that captures :re.compile/2 both", %{
+      compiler_mfas: compiler_mfas,
+      engine_mfas: engine_mfas
+    } do
+      assert {Module48, :capture_compile, 0} in compiler_mfas
+      assert {Module48, :capture_compile, 0} in engine_mfas
     end
 
-    test "includes a function that gives :re a pattern as a string", %{pattern_makers: result} do
-      assert {Module48, :replace_3, 1} in result
-      assert {Module48, :replace_4, 1} in result
-      assert {Module48, :run_2, 1} in result
-      assert {Module48, :run_3, 1} in result
-      assert {Module48, :split_2, 1} in result
-      assert {Module48, :split_3, 1} in result
+    test "gives a function that gives :re a pattern as a string both", %{
+      compiler_mfas: compiler_mfas,
+      engine_mfas: engine_mfas
+    } do
+      mfas =
+        MapSet.new([
+          {Module48, :replace_3, 1},
+          {Module48, :replace_4, 1},
+          {Module48, :run_2, 1},
+          {Module48, :run_3, 1},
+          {Module48, :split_2, 1},
+          {Module48, :split_3, 1}
+        ])
+
+      assert MapSet.subset?(mfas, compiler_mfas)
+      assert MapSet.subset?(mfas, engine_mfas)
     end
 
-    test "excludes the functions that only run a pattern", %{pattern_makers: result} do
-      refute {Module48, :run_regex, 2} in result
-      refute {Regex, :do_run, 3} in result
-      refute {Regex, :maybe_import_pattern, 1} in result
-      refute {Regex, :safe_run, 3} in result
+    test "gives every function that needs the compiler the engine too", %{
+      compiler_mfas: compiler_mfas,
+      engine_mfas: engine_mfas
+    } do
+      assert MapSet.subset?(compiler_mfas, engine_mfas)
+    end
+
+    test "excludes the functions that only run a pattern", %{
+      compiler_mfas: compiler_mfas,
+      engine_mfas: engine_mfas
+    } do
+      for mfas <- [compiler_mfas, engine_mfas] do
+        refute {Module48, :run_regex, 2} in mfas
+        refute {Regex, :do_run, 3} in mfas
+        refute {Regex, :maybe_import_pattern, 1} in mfas
+        refute {Regex, :safe_run, 3} in mfas
+      end
     end
 
     # Before Elixir 1.20.5 Regex.safe_run/3 calls :re.run/3 itself, and since then it does so through
@@ -5577,13 +5615,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> add_edge({Regex, :do_run, 3}, {:re, :run, 3})
       |> add_edge({Module48, :run_3, 1}, {:re, :run, 3})
 
-      assert list_pattern_makers(call_graph) == MapSet.new([{Module48, :run_3, 1}])
+      mfas = MapSet.new([{Module48, :run_3, 1}])
+
+      assert list_pattern_makers(call_graph) == %{regex_compiler: mfas, regex_engine: mfas}
     end
 
-    test "excludes the functions of :re", %{full_call_graph: call_graph, pattern_makers: result} do
+    test "excludes the functions of :re", %{
+      compiler_mfas: compiler_mfas,
+      engine_mfas: engine_mfas,
+      full_call_graph: call_graph
+    } do
       assert has_edge?(call_graph, {:re, :compile, 1}, {:re, :compile, 2})
 
-      refute Enum.any?(result, &match?({:re, _function, _arity}, &1))
+      refute Enum.any?(compiler_mfas, &match?({:re, _function, _arity}, &1))
+      refute Enum.any?(engine_mfas, &match?({:re, _function, _arity}, &1))
     end
 
     test "includes none of the runtime's functions in an app with no pages", %{ir_plt: ir_plt} do
@@ -5599,7 +5644,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       # Without it, the runtime would run no regex and the check below would prove nothing.
       assert {Regex, :safe_run, 3} in runtime_mfas
 
-      assert Enum.filter(runtime_mfas, &(&1 in pattern_makers)) == []
+      assert Compiler.list_regex_scripts(runtime_mfas, pattern_makers) == []
     end
   end
 

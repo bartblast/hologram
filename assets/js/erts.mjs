@@ -91,8 +91,9 @@ export default class ERTS {
     $.#regex = engine;
   }
 
-  // The regex compiler, which compiles patterns given as source strings. Set by the same script as
-  // the engine.
+  // The regex compiler, which compiles patterns given as source strings. Set by the
+  // compiler's own script (see Hologram.Compiler.build_regex_compiler_js/1), which only the pages
+  // whose code can compile such a pattern load.
   static #regexCompiler = null;
 
   static get regexCompiler() {
@@ -200,9 +201,10 @@ export default class ERTS {
     return result;
   }
 
-  // Whether regexCompiler can be read, for code that has an answer without the compiler.
+  // Whether regexCompiler can compile, for code that has an answer without the compiler. It takes the
+  // engine too, whose script can come after the compiler's.
   static isRegexCompilerLoaded() {
-    return $.#regexCompiler !== null;
+    return $.#regexCompiler !== null && $.#regex !== null;
   }
 
   // Takes in the modules of one bundle. Each bundle registers its own, so the

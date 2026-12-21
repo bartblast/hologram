@@ -708,7 +708,7 @@ defmodule Hologram.Compiler do
 
   Takes the options `build_page_js/5` takes.
 
-  The regex engine's chunk is built by `build_regex_engine_js/1` instead.
+  The regex chunks are built by `build_regex_engine_js/1` and `build_regex_compiler_js/1` instead.
   """
   @spec build_chunk_js([mfa], PLT.t(), PLT.t(), mfa_sets, T.opts()) :: String.t()
   def build_chunk_js(mfas, ir_plt, encode_plt, mfa_sets, opts) do
@@ -748,14 +748,15 @@ defmodule Hologram.Compiler do
   its dump in the `:build_dir` opt:
 
     * `{:type, type}` - the digests of the chunks a struct type needs, sorted: every chunk whose
-      signature holds the type, and the regex engine's when one of those makes regex patterns. A
-      type no chunk's signature holds has no entry. `Regex` needs the engine's too, since the
-      client runs the regexes the server sends it.
+      signature holds the type, and the regex chunks those need. A type no chunk's signature holds
+      has no entry. `Regex` needs the regex engine's too, since the client runs the regexes the
+      server sends it. They come parsed, so it doesn't need the regex compiler's.
 
     * `{:page, page}` - the digests of the chunks a page preloads, sorted: the ones its own types
       need and the ones the given shared types need. A page that preloads none has an empty list.
       `Regex` among those types doesn't bring the engine: a page's code can name it, to match on
-      it say, and never hold a regex. The page's types hold `:regex_engine` when its code makes one.
+      it say, and never hold a regex. The page's types hold `:regex_engine` when its code makes one,
+      and `:regex_compiler` when its code compiles one from a string.
 
     * `:chunks_digest` - a digest of the build's chunks: the first 16 bytes of the SHA-256 of
       their digests, sorted and joined with commas, as lowercase hex. It changes when any chunk's
@@ -767,9 +768,10 @@ defmodule Hologram.Compiler do
   Takes the chunks' bundle infos by signature (see `bundle/4`), each page's types (see
   `CallGraph.list_page_chunk_types/4`) and the types every page needs: the struct types the
   runtime's code names (see `CallGraph.runtime_analysis/1`), the ones whose implementations run
-  on synced rows (see `merge_held_chunks/2`) and `:regex_engine` when every page needs the engine
-  (see `regex_engine_shared?/3`). The types whose chunks make regex patterns are the
-  `:pattern_making_types` opt (see `list_pattern_making_types/2`).
+  on synced rows (see `merge_held_chunks/2`) and the regex scripts every page needs (see
+  `list_shared_regex_scripts/3`). The types whose chunks make regex patterns are the
+  `:pattern_making_types` opt, each with the regex scripts it needs (see
+  `list_pattern_making_types/2`).
   """
   @spec build_chunk_registry_plt(
           %{MapSet.t(module) => map},
@@ -790,7 +792,7 @@ defmodule Hologram.Compiler do
       end)
       |> Enum.sort()
       |> Enum.group_by(fn {type, _digest} -> type end, fn {_type, digest} -> digest end)
-      |> put_regex_engine_digests(opts[:pattern_making_types] || [])
+      |> put_regex_script_digests(opts[:pattern_making_types] || %{})
 
     page_items =
       Enum.map(chunk_types_by_page, fn {page, types} ->
@@ -1355,18 +1357,15 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Builds the JavaScript source of the regex engine's script, a chunk of its own (see
-  `put_regex_engine_chunk/1`). Like `build_chunk_js/5`, it leaves its code for the runtime to
-  define. The script also holds the regex compiler, which compiles patterns given as strings. Both get
-  the runtime's classes then, since a script that imported them would carry a second copy of the
-  runtime's state.
+  Builds the JavaScript source of the regex compiler's script, which compiles patterns given as
+  strings. It's a chunk of its own, built like the regex engine's (see `build_regex_engine_js/1`).
+  The compiler reaches the engine through the runtime when it compiles, so the two scripts can be
+  defined in any order.
   """
-  @spec build_regex_engine_js(T.file_path()) :: String.t()
-  def build_regex_engine_js(js_dir) do
+  @spec build_regex_compiler_js(T.file_path()) :: String.t()
+  def build_regex_compiler_js(js_dir) do
     defs =
       render_block("""
-      RegexEngine.provideDeps({Bitstring, ERTS, Type});
-      ERTS.regex = RegexEngine;
       RegexCompiler.provideDeps({Bitstring, ERTS, Type});
       ERTS.regexCompiler = RegexCompiler;
       """)
@@ -1375,6 +1374,28 @@ defmodule Hologram.Compiler do
     "use strict";
 
     import RegexCompiler from "#{js_dir}/erts/regex/regex_compiler.mjs";
+
+    #{render_script_announcement(defs)}\
+    """
+  end
+
+  @doc """
+  Builds the JavaScript source of the regex engine's script, a chunk of its own (see
+  `put_regex_chunks/1`). Like `build_chunk_js/5`, it leaves its code for the runtime to define. The
+  engine gets the runtime's classes then, since a script that imported them would carry a second
+  copy of the runtime's state.
+  """
+  @spec build_regex_engine_js(T.file_path()) :: String.t()
+  def build_regex_engine_js(js_dir) do
+    defs =
+      render_block("""
+      RegexEngine.provideDeps({Bitstring, ERTS, Type});
+      ERTS.regex = RegexEngine;
+      """)
+
+    """
+    "use strict";
+
     import RegexEngine from "#{js_dir}/erts/regex/regex_engine.mjs";
 
     #{render_script_announcement(defs)}\
@@ -1772,11 +1793,12 @@ defmodule Hologram.Compiler do
   @doc """
   Creates the chunk bundle entry files, one per signature of the given folded chunks (see
   `fold_chunks/5`), and returns each signature with its digest (see `chunk_signature_digest/1`) and
-  its entry file's path, sorted by digest. The regex engine's chunk, which has no functions, is
-  rendered by `build_regex_engine_js/1`. The functions of all the chunks are encoded into the
-  encode PLT first, with one IR read per module (`encode_reachable_functions/6`), and then each
-  chunk is rendered from that cache. Takes the options `create_page_entry_files/6` takes, with the
-  modules whose JS bindings the runtime script registers as the `runtime_js_binding_modules:` opt.
+  its entry file's path, sorted by digest. The regex chunks, which have no functions, are rendered
+  by `build_regex_engine_js/1` and `build_regex_compiler_js/1`. The functions of all the chunks are
+  encoded into the encode PLT first, with one IR read per module (`encode_reachable_functions/6`),
+  and then each chunk is rendered from that cache. Takes the options `create_page_entry_files/6`
+  takes, with the modules whose JS bindings the runtime script registers as the
+  `runtime_js_binding_modules:` opt.
   """
   @spec create_chunk_entry_files(
           %{MapSet.t(module) => [mfa]},
@@ -1803,10 +1825,10 @@ defmodule Hologram.Compiler do
     |> Enum.sort_by(fn {_signature, signature_digest, _mfas} -> signature_digest end)
     |> TaskUtils.map_concurrently(fn {signature, signature_digest, mfas} ->
       js =
-        if signature == regex_engine_signature() do
-          build_regex_engine_js(opts[:js_dir])
-        else
-          build_chunk_js(mfas, ir_plt, encode_plt, mfa_sets, script_opts)
+        case MapSet.to_list(signature) do
+          [:regex_compiler] -> build_regex_compiler_js(opts[:js_dir])
+          [:regex_engine] -> build_regex_engine_js(opts[:js_dir])
+          _types -> build_chunk_js(mfas, ir_plt, encode_plt, mfa_sets, script_opts)
         end
 
       entry_file_path = create_entry_file(js, "chunk-" <> signature_digest, opts[:tmp_dir])
@@ -2175,7 +2197,7 @@ defmodule Hologram.Compiler do
       Map.new(mfas_by_signature, fn {signature, mfas} -> {signature, sizes[mfas]} end)
 
     held_types = opts[:held_types] || MapSet.new()
-    pattern_makers = opts[:pattern_makers] || MapSet.new()
+    pattern_makers = opts[:pattern_makers] || %{}
 
     chunks = fold_small_chunks(mfas_by_signature, size_by_signature, held_types, pattern_makers)
 
@@ -2198,10 +2220,10 @@ defmodule Hologram.Compiler do
   load on every page. It's never folded away either, since a signature holding all of its types
   would hold a held type, and so be that chunk.
 
-  A chunk that holds one of the given pattern makers (see `CallGraph.list_pattern_makers/1`) is
-  folded only into a chunk that holds one too: each type of a chunk with a pattern maker loads the
-  regex engine, which is far bigger than what a folded chunk saves. A chunk that holds none is folded
-  into either, since its types load the superset, and the engine with it, anyway.
+  A chunk is folded only into a chunk that needs every regex script it needs itself (see
+  `list_regex_scripts/2`, which the pattern makers are for): each type of a chunk loads the regex
+  scripts the chunk needs, which are far bigger than what a folded chunk saves. A chunk that needs
+  none is folded into any, since its types load the superset, and its regex scripts, anyway.
 
   ## Examples
 
@@ -2223,13 +2245,13 @@ defmodule Hologram.Compiler do
           %{MapSet.t(module) => [mfa]},
           %{MapSet.t(module) => non_neg_integer},
           MapSet.t(module),
-          MapSet.t(mfa)
+          CallGraph.pattern_makers()
         ) :: %{MapSet.t(module) => [mfa]}
   def fold_small_chunks(
         mfas_by_signature,
         size_by_signature,
         held_types \\ MapSet.new(),
-        pattern_makers \\ MapSet.new()
+        pattern_makers \\ %{}
       ) do
     {folded_mfas_by_signature, _sizes} =
       size_by_signature
@@ -2322,15 +2344,6 @@ defmodule Hologram.Compiler do
     |> Enum.group_by(fn {mfa, _type} -> mfa end, fn {_mfa, type} -> type end)
     |> Enum.group_by(fn {_mfa, types} -> MapSet.new(types) end, fn {mfa, _types} -> mfa end)
     |> Map.new(fn {signature, mfas} -> {signature, Enum.sort(mfas)} end)
-  end
-
-  @doc """
-  Returns whether one of the given MFAs is among the given pattern makers (see
-  `CallGraph.list_pattern_makers/1`).
-  """
-  @spec makes_patterns?([mfa], MapSet.t(mfa)) :: boolean
-  def makes_patterns?(mfas, pattern_makers) do
-    Enum.any?(mfas, &MapSet.member?(pattern_makers, &1))
   end
 
   @doc """
@@ -2739,18 +2752,25 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Lists the types whose chunks hold a function that makes regex patterns: every type of each
-  signature with one among its MFAs, since a type loads the whole chunk. Takes the chunks as
-  bundled, folded (see `fold_chunks/5`), and the pattern makers
-  `CallGraph.list_pattern_makers/1` returns.
+  Returns the types whose chunks hold a function that makes regex patterns, each with the sorted
+  list of the regex scripts it needs (see `list_regex_scripts/2`): the ones each chunk whose
+  signature holds the type needs, since a type loads the whole chunk. Takes the chunks as bundled,
+  folded (see `fold_chunks/5`), and the pattern makers `CallGraph.list_pattern_makers/1` returns.
   """
-  @spec list_pattern_making_types(%{MapSet.t(module) => [mfa]}, MapSet.t(mfa)) :: [module]
+  @spec list_pattern_making_types(%{MapSet.t(module) => [mfa]}, CallGraph.pattern_makers()) ::
+          %{module => [CallGraph.regex_script()]}
   def list_pattern_making_types(mfas_by_signature, pattern_makers) do
-    mfas_by_signature
-    |> Enum.filter(fn {_signature, mfas} -> makes_patterns?(mfas, pattern_makers) end)
-    |> Enum.flat_map(fn {signature, _mfas} -> signature end)
-    |> Enum.uniq()
+    type_scripts =
+      for {signature, mfas} <- mfas_by_signature,
+          script <- list_regex_scripts(mfas, pattern_makers),
+          type <- signature,
+          uniq: true do
+        {type, script}
+      end
+
+    type_scripts
     |> Enum.sort()
+    |> Enum.group_by(fn {type, _script} -> type end, fn {_type, script} -> script end)
   end
 
   @doc """
@@ -2787,6 +2807,38 @@ defmodule Hologram.Compiler do
         shapes != [],
         into: %{},
         do: {module, shapes}
+  end
+
+  @doc """
+  Returns the sorted list of the regex scripts the given MFAs need: `:regex_engine` when one of them
+  makes regex patterns, and `:regex_compiler` when one compiles them from strings, given the pattern
+  makers `CallGraph.list_pattern_makers/1` returns. The compiler is never listed without the
+  engine, since each function that needs the compiler needs the engine too.
+  """
+  @spec list_regex_scripts([mfa], CallGraph.pattern_makers()) :: [CallGraph.regex_script()]
+  def list_regex_scripts(mfas, pattern_makers) do
+    pattern_makers
+    |> Enum.filter(fn {_script, makers} -> needs_regex_script?(mfas, makers) end)
+    |> Enum.map(fn {script, _makers} -> script end)
+    |> Enum.sort()
+  end
+
+  @doc """
+  Returns the sorted list of the regex scripts every page needs: the ones the runtime's code needs
+  (see `list_regex_scripts/2`), and the regex engine when the client's data model holds a `format:`,
+  which every write of the attribute is checked by. A `format:` comes parsed, so it doesn't need the
+  regex compiler. A server-only attribute's `format:` is not in the client's model.
+  """
+  @spec list_shared_regex_scripts([mfa], CallGraph.pattern_makers(), [module]) ::
+          [CallGraph.regex_script()]
+  def list_shared_regex_scripts(runtime_mfas, pattern_makers, entity_types) do
+    runtime_scripts = list_regex_scripts(runtime_mfas, pattern_makers)
+
+    if :regex_engine not in runtime_scripts and Enum.any?(entity_types, &client_format?/1) do
+      [:regex_engine | runtime_scripts]
+    else
+      runtime_scripts
+    end
   end
 
   @doc """
@@ -3399,23 +3451,17 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
-  Puts the regex engine's chunk among the given folded chunks (see `fold_chunks/5`). Its signature
-  holds `:regex_engine` in place of struct types, and it has no MFAs: its code is JavaScript (see
-  `build_regex_engine_js/1`). It is put in after the folding, so it is never folded with another.
+  Puts the regex engine's chunk and the regex compiler's among the given folded chunks (see
+  `fold_chunks/5`). Their signatures hold `:regex_engine` and `:regex_compiler` in place of struct
+  types, and they have no MFAs: their code is JavaScript (see `build_regex_engine_js/1` and
+  `build_regex_compiler_js/1`). They are put in after the folding, so they are never folded with
+  another.
   """
-  @spec put_regex_engine_chunk(%{MapSet.t(module) => [mfa]}) :: %{MapSet.t(module) => [mfa]}
-  def put_regex_engine_chunk(mfas_by_signature) do
-    Map.put_new(mfas_by_signature, regex_engine_signature(), [])
-  end
-
-  @doc """
-  Returns whether every page needs the regex engine: whether the runtime's code makes regex
-  patterns, or the client's data model holds a `format:`, which every write of the attribute is
-  checked by. A server-only attribute's `format:` is not in the client's model.
-  """
-  @spec regex_engine_shared?([mfa], MapSet.t(mfa), [module]) :: boolean
-  def regex_engine_shared?(runtime_mfas, pattern_makers, entity_types) do
-    makes_patterns?(runtime_mfas, pattern_makers) or Enum.any?(entity_types, &client_format?/1)
+  @spec put_regex_chunks(%{MapSet.t(module) => [mfa]}) :: %{MapSet.t(module) => [mfa]}
+  def put_regex_chunks(mfas_by_signature) do
+    mfas_by_signature
+    |> Map.put_new(MapSet.new([:regex_compiler]), [])
+    |> Map.put_new(MapSet.new([:regex_engine]), [])
   end
 
   @doc """
@@ -4823,16 +4869,16 @@ defmodule Hologram.Compiler do
   end
 
   # The signature a small chunk is folded into: its strict superset with the fewest types, the
-  # first by its sorted types among several, leaving out the chunk every page preloads and,
-  # for a chunk that makes regex patterns, the chunks that make none. Nil when no signature is left.
+  # first by its sorted types among several, leaving out the chunk every page preloads and the chunks
+  # that don't need every regex script the small one needs. Nil when no signature is left.
   defp fold_target(signature, mfas_by_signature, held_types, pattern_makers) do
-    makes_patterns? = makes_patterns?(mfas_by_signature[signature], pattern_makers)
+    regex_scripts = list_regex_scripts(mfas_by_signature[signature], pattern_makers)
 
     mfas_by_signature
     |> Enum.filter(fn {candidate, mfas} ->
       candidate != signature and MapSet.subset?(signature, candidate) and
         MapSet.disjoint?(candidate, held_types) and
-        (not makes_patterns? or makes_patterns?(mfas, pattern_makers))
+        Enum.all?(regex_scripts, &needs_regex_script?(mfas, pattern_makers[&1]))
     end)
     |> Enum.map(fn {candidate, _mfas} -> candidate end)
     |> Enum.min_by(&{MapSet.size(&1), Enum.sort(&1)}, fn -> nil end)
@@ -5613,6 +5659,8 @@ defmodule Hologram.Compiler do
   # The file holding the token of the module info dump at the given path (see
   # dump_module_info_plt/2).
   defp module_info_dump_token_path(dump_path), do: dump_path <> ".token"
+
+  defp needs_regex_script?(mfas, makers), do: Enum.any?(mfas, &MapSet.member?(makers, &1))
 
   defp needs_records?(module_mfas, info) do
     info.records? and Enum.any?(module_mfas, &CallGraph.records_vertex?/1)
@@ -7523,18 +7571,14 @@ defmodule Hologram.Compiler do
   end
 
   # Only for the types with a chunk: one whose chunk is not built yet has no entry.
-  defp put_regex_engine_digests(digests_by_type, pattern_making_types) do
-    engine_digests = Map.get(digests_by_type, :regex_engine, [])
-
+  defp put_regex_script_digests(digests_by_type, pattern_making_types) do
     pattern_making_types
-    |> Enum.filter(&Map.has_key?(digests_by_type, &1))
-    |> Enum.reduce(digests_by_type, fn type, acc ->
-      Map.update!(acc, type, &merge_digests(&1, engine_digests))
+    |> Enum.filter(fn {type, _scripts} -> Map.has_key?(digests_by_type, type) end)
+    |> Enum.reduce(digests_by_type, fn {type, scripts}, acc ->
+      script_digests = Enum.flat_map(scripts, &Map.get(digests_by_type, &1, []))
+      Map.update!(acc, type, &merge_digests(&1, script_digests))
     end)
   end
-
-  # The signature the regex engine's chunk has in place of struct types.
-  defp regex_engine_signature, do: MapSet.new([:regex_engine])
 
   # The part of a page or chunk script that leaves the script's definitions for the runtime to
   # define, with the script's digest, and announces the script (see assets/js/script_registry.mjs).

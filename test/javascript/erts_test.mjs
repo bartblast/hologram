@@ -99,24 +99,34 @@ describe("ERTS", () => {
   });
 
   describe("isRegexCompilerLoaded()", () => {
-    let originalCompiler;
+    let originalCompiler, originalEngine;
 
     beforeEach(() => {
       originalCompiler = ERTS.regexCompiler;
+      originalEngine = ERTS.regex;
     });
 
     afterEach(() => {
       ERTS.regexCompiler = originalCompiler;
+      ERTS.regex = originalEngine;
     });
 
-    it("is true when a compiler was set", () => {
+    it("is true when a compiler and an engine were set", () => {
       ERTS.regexCompiler = {};
+      ERTS.regex = {};
 
       assert.isTrue(ERTS.isRegexCompilerLoaded());
     });
 
     it("is false when no compiler was set", () => {
       ERTS.regexCompiler = null;
+
+      assert.isFalse(ERTS.isRegexCompilerLoaded());
+    });
+
+    // The compiler's script can come before the engine's.
+    it("is false when a compiler was set and no engine", () => {
+      ERTS.regex = null;
 
       assert.isFalse(ERTS.isRegexCompilerLoaded());
     });

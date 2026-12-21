@@ -3339,6 +3339,27 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    // The compiler's script can come before the engine's, which the compiler needs.
+    it("re compile/2: says nothing of the pattern with no regex engine loaded", () => {
+      const originalEngine = ERTS.regex;
+      ERTS.regex = null;
+
+      try {
+        const stacktrace = reStacktrace(
+          "compile",
+          Type.list([Type.bitstring("a("), Type.list([Type.atom("bad")])]),
+          badoptErrorInfo,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(2), Type.bitstring("invalid options")]]),
+        );
+      } finally {
+        ERTS.regex = originalEngine;
+      }
+    });
+
     describe("with a compiled pattern that can't be built", () => {
       const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [301, 2, 3]);
 
