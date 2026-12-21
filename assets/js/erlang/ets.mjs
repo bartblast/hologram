@@ -113,11 +113,16 @@ const Erlang_Ets = {
     // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
     // (match_compact()). That keeps the order of the variables, so the client binds them by their
     // own numbers, and only the variable-shaped atoms taken as they are, those in a head's map
-    // keys, in {const, T} and in the terms the errors print, change. Gives each variable number in
-    // the spec its new atom.
+    // keys, in {const, T} and in the terms the errors print, change. An atom that is the whole
+    // guards or body of a clause isn't counted, since dmc_one_term() never puts it in the buffer
+    // that match_compact() scans. Gives each variable number in the spec its new atom.
     const renumberVariables = () => {
       const numbers = new Set();
-      const stack = [...clauses];
+
+      const stack = clauses.flatMap((clause) => {
+        const [head, guards, body] = Type.tupleToArray(clause);
+        return [head, ...[guards, body].filter((term) => !Type.isAtom(term))];
+      });
 
       while (stack.length > 0) {
         const term = stack.pop();
@@ -534,9 +539,9 @@ const Erlang_Ets = {
         // from the values on it. The parts are visited in the order dmc_expr() takes them, which is
         // the order the BEAM lists the errors in: a tuple's elements last to first, a list cell's
         // head and then its tail, a flat map's values last to first and then its keys last to
-        // first, a big map's entries first to last, each key before its value. The BEAM keeps the
-        // entries of a big map in hash order, which the client doesn't, so the errors of different
-        // entries can be listed in another order.
+        // first, a big map's entries first to last, each key before its value. The client can keep
+        // the entries of a map with more than 32 keys, or with several atom keys, in another order
+        // than the BEAM, so the errors of different entries can be listed in another order.
         const compileExpression = (root) => {
           const instructions = [];
 
@@ -763,7 +768,8 @@ const Erlang_Ets = {
     // Prints a term the way %T does in the BEAM's error texts, as print_term() in
     // erl_printf_term.c, and returns the text's first maxByteCount bytes as an array. The term is
     // walked with a stack, so its depth doesn't matter. Every atom prints as the one renameAtom
-    // gives for it.
+    // gives for it. Floats, bitstrings, PIDs, ports, references, funs and native records don't
+    // print as on the server yet, they print as Interpreter.inspect() gives them.
 
     const ESCAPES = {
       "'": "\\'",
@@ -859,6 +865,8 @@ const Erlang_Ets = {
       pushParts(parts);
     };
 
+    // The entries of a map with more than 32 keys, or with several atom keys, can print in another
+    // order than on the server.
     const pushMap = (map) => {
       const parts = Type.mapEntries(map)
         .slice(0, maxByteCount)

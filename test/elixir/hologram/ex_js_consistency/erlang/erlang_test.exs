@@ -10658,6 +10658,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                ])
     end
 
+    test "doesn't count a variable that is a clause's whole guards or body when renumbering" do
+      expressions = [{:const, :"$25", :x}]
+      error = const_error("{const,'$0',x}")
+
+      rows = [
+        {[{{:"$25"}, expressions, :"$3"}], [error, "Body clause does not return anything."]},
+        {[{{:"$25"}, :"$3", expressions}], ["Match expression is not a list.", error]},
+        {[{{:"$25"}, [], expressions}, {:a, [], :"$3"}], [error]}
+      ]
+
+      for {spec, errors} <- rows do
+        assert :erlang.match_spec_test(:a, spec, :table) == term_error_result(errors)
+      end
+    end
+
     test "cuts an error with a printed term at 99 bytes" do
       long_tuple = Tuple.duplicate(1, 200)
 

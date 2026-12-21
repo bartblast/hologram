@@ -20445,6 +20445,39 @@ describe("Erlang", () => {
         );
       });
 
+      it("doesn't count a variable that is a clause's whole guards or body when renumbering", () => {
+        const var25 = Type.atom("$25");
+        const head = Type.tuple([var25]);
+
+        const expressions = Type.list([Type.tuple([constName, var25, atomX])]);
+        const error = constError("{const,'$0',x}");
+
+        const rows = [
+          [
+            [clause(head, expressions, var3)],
+            [error, "Body clause does not return anything."],
+          ],
+          [
+            [clause(head, var3, expressions)],
+            ["Match expression is not a list.", error],
+          ],
+          [
+            [
+              clause(head, Type.list(), expressions),
+              clause(atomA, Type.list(), var3),
+            ],
+            [error],
+          ],
+        ];
+
+        for (const [clauses, errors] of rows) {
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, Type.list(clauses), atomTable),
+            termErrorResult(...errors),
+          );
+        }
+      });
+
       it("cuts an error with a printed term at 99 bytes", () => {
         const wrapTuple = (nested) => Type.tuple([nested]);
 
