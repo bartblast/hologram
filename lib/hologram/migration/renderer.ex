@@ -3,6 +3,7 @@ defmodule Hologram.Migration.Renderer do
 
   alias Hologram.Auth.RoleGrant
   alias Hologram.DB.Codec
+  alias Hologram.DB.EnumRebuild
   alias Hologram.DB.Mapper
   alias Hologram.DB.Preflight
   alias Hologram.DB.QueryCompiler
@@ -106,6 +107,10 @@ defmodule Hologram.Migration.Renderer do
   one keeps the statements minimal: an entity arriving with its attributes is one CREATE
   TABLE, not a table followed by a column at a time.
 
+  An enum value added to a standing type can't be used until the transaction commits, so right before
+  an op using one the file added, a :rebuild_enum_type op creates the type anew with the values it
+  has by then (see `Hologram.DB.EnumRebuild.insert/4`).
+
   The ops are folded whole first, with the given options (see `Hologram.Entity.Model.fold/3`):
   `validate_filled_adds: false` for ops that are the rest of a file folded whole already.
   """
@@ -135,7 +140,7 @@ defmodule Hologram.Migration.Renderer do
     # it ends.
     _mapping = Mapper.derive_from_model!(post_model)
 
-    Check.validate_enum_uses!(physical_ops, cut?(chunks))
+    Check.validate_added_fills!(physical_ops)
 
     physical_ops
     |> walk_ops(term(pre_model))
@@ -295,6 +300,14 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp fills_apart?(op), do: computed?(op)
+
+  # The enum values an op may write or names in its expression, as pairs of a type and a value.
+  # A tightening's fill of a column of another type gives a pair no enum type has.
+  defp enum_uses(%{op: :alter_column, fill: value} = op), do: [{op.after.type, value}]
+
+  defp enum_uses(%{op: kind} = op) when kind in [:create_rows, :fill_column], do: op.enum_uses
+
+  defp enum_uses(_op), do: []
 
   # The type a to-one's id must exist in, nil for an attribute.
   defp fill_target(%{op: kind} = op, next_model)
@@ -836,16 +849,26 @@ defmodule Hologram.Migration.Renderer do
   defp render_chunks(chunks, pre_model) do
     validate_cuts!(chunks, pre_model)
 
-    {physical_ops, post_model, _grants_deleted?} =
-      Enum.reduce(chunks, {[], pre_model, false}, fn {_cut, chunk},
-                                                     {acc, model, grants_deleted?} ->
-        {ops, next_model} = render_chunk(chunk, model, grants_deleted?)
+    initial = %{added: MapSet.new(), grants_deleted?: false, model: pre_model, ops: []}
 
-        {acc ++ mark_tightenings(ops, chunk, model, next_model), next_model,
-         grants_deleted? or deletes_grants?(chunk)}
+    rendered =
+      Enum.reduce(chunks, initial, fn {_cut, chunk}, acc ->
+        {chunk_ops, next_model} = render_chunk(chunk, acc.model, acc.grants_deleted?)
+
+        {ops, added} =
+          chunk_ops
+          |> mark_tightenings(chunk, acc.model, next_model)
+          |> EnumRebuild.insert(acc.added, fn -> term(next_model) end, &enum_uses/1)
+
+        %{
+          added: added,
+          grants_deleted?: acc.grants_deleted? or deletes_grants?(chunk),
+          model: next_model,
+          ops: acc.ops ++ ops
+        }
       end)
 
-    {physical_ops, post_model}
+    {rendered.ops, rendered.model}
   end
 
   # Each grant delete renders first in its chunk, so a later chunk's user entity type change
