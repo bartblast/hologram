@@ -576,6 +576,65 @@ defmodule Hologram.Runtime.DeserializerTest do
       assert Regex.match?(result, "AB")
     end
 
+    test "Regex struct with the E modifier" do
+      regex = ~r/a(b)/iE
+
+      result =
+        regex
+        |> Serializer.serialize!()
+        |> deserialize()
+
+      assert result == regex
+      assert Regex.run(result, "xAB") == ["AB", "B"]
+    end
+
+    test "exported regex" do
+      {:ok, exported} = :re.compile("(é)$", [:export, :unicode, {:newline, :crlf}])
+
+      result =
+        exported
+        |> Serializer.serialize!()
+        |> deserialize()
+
+      assert result == exported
+      assert :re.run("aé\r\n", :re.import(result)) == {:match, [{1, 2}, {1, 2}]}
+    end
+
+    test "exported regex without the export option" do
+      {:ok, exported} = :re.compile("ab", [:export, :caseless])
+      without_option = put_elem(exported, 3, [:caseless])
+
+      result =
+        without_option
+        |> Serializer.serialize!()
+        |> deserialize()
+
+      assert result == without_option
+      assert :re.run("xAB", :re.import(result)) == {:match, [{1, 2}]}
+    end
+
+    test "exported regex with a code made up by the client" do
+      {:ok, exported} = :re.compile("ab", [:export])
+      code = "S2RP" <> <<0::800>>
+      header = <<"re-PCRE2", :erlang.crc32(code)::32, 1, 0>>
+
+      data = %{
+        "t" => "t",
+        "d" => [
+          "are_exported_pattern",
+          "b0" <> Base.encode16(header, case: :lower),
+          "sab",
+          %{"t" => "l", "d" => ["aexport"]},
+          "b0" <> Base.encode16(code, case: :lower)
+        ]
+      }
+
+      assert deserialize(4, data) == exported
+
+      invalid_data = put_in(data, ["d", Access.at(2)], "s(")
+      assert_raise MatchError, fn -> deserialize(4, invalid_data) end
+    end
+
     test "string" do
       assert deserialize(4, "sHologram") == "Hologram"
     end
@@ -1126,6 +1185,23 @@ defmodule Hologram.Runtime.DeserializerTest do
       }
 
       assert deserialize(1, data) == {1, 2.34}
+    end
+
+    test "exported regex" do
+      {:ok, exported} = :re.compile("ab", [:export])
+
+      data = %{
+        "type" => "tuple",
+        "data" => [
+          "__atom__:re_exported_pattern",
+          "__binary__:header",
+          "__binary__:ab",
+          %{"type" => "list", "data" => ["__atom__:export"]},
+          "__binary__:code"
+        ]
+      }
+
+      assert deserialize(1, data) == exported
     end
   end
 end

@@ -1,8 +1,10 @@
 defmodule HologramCowboyTests.RegexEngineTest do
   use HologramCowboyTests.TestCase, async: false
 
+  alias HologramCowboyTests.InterpolatedRegexPage
   alias HologramCowboyTests.PlainPage
   alias HologramCowboyTests.PushedRegexPage
+  alias HologramCowboyTests.RegexFromStringPage
   alias HologramCowboyTests.RegexInStatePage
   alias HologramCowboyTests.RegexPage
 
@@ -12,12 +14,34 @@ defmodule HologramCowboyTests.RegexEngineTest do
     session
     |> visit(PlainPage)
     |> refute_regex_engine()
+    |> refute_regex_compiler()
   end
 
   feature "a page whose client code makes a regex loads the engine", %{session: session} do
     session
     |> visit(RegexPage)
     |> assert_regex_engine()
+    |> click(css("#run"))
+    |> assert_text(css("#result"), "found 42")
+    |> refute_regex_compiler()
+  end
+
+  feature "a page whose client code compiles a string loads the compiler too", %{session: session} do
+    session
+    |> visit(RegexFromStringPage)
+    |> assert_regex_engine()
+    |> assert_regex_compiler()
+    |> click(css("#run"))
+    |> assert_text(css("#result"), "found 42")
+  end
+
+  feature "a page whose client code interpolates a regex loads the compiler too", %{
+    session: session
+  } do
+    session
+    |> visit(InterpolatedRegexPage)
+    |> assert_regex_engine()
+    |> assert_regex_compiler()
     |> click(css("#run"))
     |> assert_text(css("#result"), "found 42")
   end
@@ -28,6 +52,7 @@ defmodule HologramCowboyTests.RegexEngineTest do
     |> assert_regex_engine()
     |> click(css("#run"))
     |> assert_text(css("#result"), "found 42")
+    |> refute_regex_compiler()
   end
 
   feature "a regex from a command runs on a page that makes none", %{session: session} do
@@ -37,6 +62,7 @@ defmodule HologramCowboyTests.RegexEngineTest do
     |> click(css("#send"))
     |> assert_text(css("#result"), "found 42")
     |> assert_regex_engine()
+    |> refute_regex_compiler()
   end
 
   @sessions 2
@@ -59,6 +85,7 @@ defmodule HologramCowboyTests.RegexEngineTest do
       session
       |> assert_text(css("#result"), "found 42")
       |> assert_regex_engine()
+      |> refute_regex_compiler()
     end
   end
 end

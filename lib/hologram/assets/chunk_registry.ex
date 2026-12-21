@@ -66,9 +66,9 @@ defmodule Hologram.Assets.ChunkRegistry do
   @doc """
   Returns the digests of the chunks the given page module preloads, sorted: the ones the types its
   client code and the runtime's name need, the one with the implementations of the types synced
-  rows can hold (see `Hologram.Compiler.merge_held_chunks/2`), and the regex engine's when the page
-  needs it (see `Hologram.Compiler.build_chunk_registry_plt/4`). A chunk's digest names its file
-  (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
+  rows can hold (see `Hologram.Compiler.merge_held_chunks/2`), and the regex engine's and the regex
+  compiler's when the page needs them (see `Hologram.Compiler.build_chunk_registry_plt/4`). A
+  chunk's digest names its file (see `Hologram.Router.Helpers.chunk_bundle_path/1`).
   """
   @spec lookup_page(module) :: [String.t()]
   def lookup_page(page_module) do

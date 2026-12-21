@@ -18,8 +18,15 @@ defineRuntimeGlobals();
 
 const errorInfo = buildErrorInfo();
 
-const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
-const localPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+  0,
+  1,
+  ERTS.nodeTable.clientCreation,
+]);
+const localPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+  99999,
+  ERTS.nodeTable.clientCreation,
+]);
 const remotePid = Type.pid("a@host", [5, 0, 7]);
 const remotePort = Type.port("a@host", [5, 7]);
 
@@ -1035,6 +1042,51 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang link/1: pid", () => {
+      const stacktrace = erlangStacktrace("link", Type.list([remotePid]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("the pid does not refer to an existing process"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang link/1: port", () => {
+      const stacktrace = erlangStacktrace("link", Type.list([remotePort]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "the port identifier does not refer to an existing port",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang link/1: not a pid or a port", () => {
+      const stacktrace = erlangStacktrace("link", Type.list([Type.atom("a")]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid or a port")]]),
+      );
+    });
+
     it("erlang list_to_atom: not a list", () => {
       const stacktrace = erlangStacktrace(
         "list_to_atom",
@@ -1483,6 +1535,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang exit/2: invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "exit",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid destination")]]),
+      );
+    });
+
     it("erlang is_function/2: non-integer arity", () => {
       const stacktrace = erlangStacktrace(
         "is_function",
@@ -1819,6 +1885,90 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang demonitor: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("demonitor", Type.integer(1));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map([]));
+    });
+
+    it("erlang demonitor/1: not a reference", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a reference")]]),
+      );
+    });
+
+    it("erlang demonitor/2: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([
+          ERTS.uniqueReference(),
+          Type.improperList([Type.atom("info"), Type.atom("flush")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang demonitor/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([ERTS.uniqueReference(), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang demonitor/2: not a reference and options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([Type.atom("a"), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a reference")],
+          [Type.integer(2), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang demonitor/2: bad option not blamed next to a bad reference", () => {
+      const stacktrace = erlangStacktrace(
+        "demonitor",
+        Type.list([Type.atom("a"), Type.list([Type.atom("bad")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a reference")]]),
+      );
+    });
+
     it("erlang float: not a number", () => {
       const stacktrace = erlangStacktrace("float", Type.list([Type.atom("a")]));
 
@@ -2103,6 +2253,109 @@ describe("Erlang_Erl_Erts_Errors", () => {
       const stacktrace = erlangStacktrace(
         "md5_update",
         Type.list([Erlang["md5_init/0"](), Type.bitstring("data")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang monitor: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("monitor", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang monitor/2: badtype cause", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("a"), localPid]),
+        "badtype",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid monitor type")]]),
+      );
+    });
+
+    it("erlang monitor/2: process type and not a pid", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("process"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang monitor/2: process type and a pid", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("process"), localPid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang monitor/2: port type and not a port", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([
+          Type.atom("port"),
+          Type.tuple([Type.atom("a"), Type.atom("b")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a port")]]),
+      );
+    });
+
+    it("erlang monitor/2: port type and a server node port", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("port"), remotePort]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a local port")]]),
+      );
+    });
+
+    it("erlang monitor/2: port type and a name", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("port"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // Client-only: OTP's formatter has no clause for this type and crashes, which leaves the error
+    // without a text too.
+    it("erlang monitor/2: time_offset type", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("time_offset"), Type.atom("a")]),
       );
 
       const result = format_error(Type.atom("badarg"), stacktrace);
@@ -3547,6 +3800,40 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang process_flag/2: invalid flag", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([Type.atom("a"), Type.boolean(true)]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid process flag")]]),
+      );
+    });
+
+    it("erlang process_flag/2: invalid value", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([Type.atom("trap_exit"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("invalid value for this process flag"),
+          ],
+        ]),
+      );
+    });
+
     it("erlang read_timer/1: not a reference", () => {
       const stacktrace = erlangStacktrace(
         "read_timer",
@@ -4175,6 +4462,356 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang spawn/2: bad node and not a fun", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn",
+        Type.list([Type.integer(1), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not a fun")],
+        ]),
+      );
+    });
+
+    it("erlang spawn/4: bad node, module, function and args", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn",
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.integer(3),
+          Type.atom("bad"),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not an atom")],
+          [Type.integer(4), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_link/1: not a fun", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_link",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a fun")]]),
+      );
+    });
+
+    it("erlang spawn_link/2: bad node and not a fun", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_link",
+        Type.list([Type.integer(1), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not a fun")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_link/2: a fun", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_link",
+        Type.list([Type.integer(1), Type.anonymousFunction(0, [], {})]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang spawn_link/3: bad module, function and args", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_link",
+        Type.list([Type.integer(1), Type.integer(2), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_link/4: bad node, module, function and args", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_link",
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.integer(3),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not an atom")],
+          [Type.integer(4), Type.bitstring("not a proper list")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_monitor/1: not a fun", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_monitor",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a fun")]]),
+      );
+    });
+
+    it("erlang spawn_monitor/2: bad node and not a fun", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_monitor",
+        Type.list([Type.integer(1), Type.integer(2)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not a fun")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_monitor/3: bad module, function and args", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_monitor",
+        Type.list([Type.integer(1), Type.integer(2), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_monitor/4: bad node, module, function and args", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_monitor",
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.integer(3),
+          Type.atom("bad"),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not an atom")],
+          [Type.integer(4), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_opt/2: not a fun", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_opt",
+        Type.list([Type.integer(1), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a fun")]]),
+      );
+    });
+
+    it("erlang spawn_opt/2: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_opt",
+        Type.list([
+          Type.anonymousFunction(0, [], {}),
+          Type.list([Type.atom("bad")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid spawn option")]]),
+      );
+    });
+
+    it("erlang spawn_opt/3: bad node, not a fun and options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_opt",
+        Type.list([Type.integer(1), Type.integer(2), Type.atom("bad")]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not a fun")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_opt/4: bad module, function and args", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_opt",
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.atom("bad"),
+          Type.list([Type.atom("bad")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_opt/4: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_opt",
+        Type.list([
+          Type.atom("m"),
+          Type.atom("f"),
+          Type.list(),
+          Type.list([Type.atom("bad")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(4), Type.bitstring("invalid spawn option")]]),
+      );
+    });
+
+    it("erlang spawn_opt/4: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_opt",
+        Type.list([
+          Type.atom("m"),
+          Type.atom("f"),
+          Type.list(),
+          Type.improperList([Type.atom("link"), Type.atom("bad")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(4), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang spawn_opt/5: all args bad", () => {
+      const stacktrace = erlangStacktrace(
+        "spawn_opt",
+        Type.list([
+          Type.integer(1),
+          Type.integer(2),
+          Type.integer(3),
+          Type.atom("bad"),
+          Type.atom("bad"),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not an atom")],
+          [Type.integer(4), Type.bitstring("not a list")],
+          [Type.integer(5), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang spawn_opt: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("spawn_opt", Type.integer(4));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang split_binary: bad args", () => {
       const stacktrace = erlangStacktrace(
         "split_binary",
@@ -4451,6 +5088,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
         Type.map([
           [Type.integer(1), Type.bitstring("not a valid universal time")],
         ]),
+      );
+    });
+
+    it("erlang unlink: not a pid", () => {
+      const stacktrace = erlangStacktrace(
+        "unlink",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
       );
     });
 

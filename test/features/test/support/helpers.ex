@@ -2,6 +2,7 @@ defmodule HologramFeatureTests.Helpers do
   import ExUnit.Assertions, only: [assert: 2, assert_raise: 3, flunk: 1]
   import Hologram.Commons.Guards, only: [is_regex: 1]
 
+  alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.PageDigestRegistry
   alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.PLT
@@ -1758,6 +1759,24 @@ defmodule HologramFeatureTests.Helpers do
     """
 
     Browser.execute_script(session, script)
+  end
+
+  @doc """
+  Asserts that the browser didn't fetch the regex compiler's script for this document, then returns
+  the `session`.
+  """
+  @spec refute_regex_compiler(Wallaby.Session.t()) :: Wallaby.Session.t()
+  def refute_regex_compiler(session) do
+    # Fails for a build without the script, instead of having every page pass.
+    [digest] = ChunkRegistry.lookup_type(:regex_compiler)
+
+    script = """
+    return performance
+      .getEntriesByType("resource")
+      .some((entry) => new URL(entry.name).pathname === "#{RouterHelpers.chunk_bundle_path(digest)}");
+    """
+
+    assert_script_result(session, script, false)
   end
 
   def reload(session) do

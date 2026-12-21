@@ -49,8 +49,9 @@ defmodule Hologram.Compiler.Cache do
   # of all the chunks' MFAs, the size each chunk was folded by, keyed by its MFAs, the struct types
   # with an implementation of a client protocol, and the ones of those whose chunks were merged into
   # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). A chunk with MFAs and
-  # no bundle info is one still to build. The regex engine's chunk is one of them, with the
-  # signature :regex_engine and no MFAs (see Hologram.Compiler.put_regex_engine_chunk/1).
+  # no bundle info is one still to build. The regex engine's chunk and the regex
+  # compiler's are among them, with the signatures :regex_engine and :regex_compiler and no MFAs
+  # (see Hologram.Compiler.put_regex_chunks/1).
   @type chunks_state :: %{
           bundle_infos: %{MapSet.t(module) => map},
           held_types: MapSet.t(module),
@@ -98,10 +99,11 @@ defmodule Hologram.Compiler.Cache do
         }
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
-  # code makes regex patterns. The waiting MFAs are the page's async MFAs, and the reached copies the
-  # copy MFAs of the page's modules that they reached in the waiting graph the page was built with
-  # (see Hologram.Compiler.list_reached_copy_mfas/4). They're kept here because the page's MFA list
-  # isn't dumped: the first edit in a new VM checks them too.
+  # code makes regex patterns, and :regex_compiler when it compiles one from a string. The waiting
+  # MFAs are the page's async MFAs, and the reached copies the copy MFAs of the page's modules that
+  # they reached in the waiting graph the page was built with (see
+  # Hologram.Compiler.list_reached_copy_mfas/4). They're kept here because the page's MFA list isn't
+  # dumped: the first edit in a new VM checks them too.
   @type page_state :: %{
           bundle_info: map,
           chunk_types: [module],

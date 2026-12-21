@@ -141,8 +141,6 @@ defmodule Hologram.FrameworkTest do
       # Without the override it would be done, as :erlang.hibernate/3 is ported.
       assert %{status: :todo, progress: 0} = status.elixir_funs_info[{Process, :hibernate, 3}]
       assert status.erlang_funs_info[{:erlang, :hibernate, 3}].status == :done
-
-      assert status.erlang_funs_info[{:erlang, :exit, 2}].status == :in_progress
     end
 
     test "has the method of each Erlang function", %{client_runtime_status: {status, _warnings}} do
@@ -1558,7 +1556,7 @@ defmodule Hologram.FrameworkTest do
       assert [in_progress_erlang_funs: in_progress_erlang_funs, overrides: overrides] =
                stdlib_status_opts()
 
-      assert {:erlang, :exit, 2} in in_progress_erlang_funs
+      assert in_progress_erlang_funs == []
       assert overrides[{Process, :sleep, 1}] == {:todo, 0}
     end
 

@@ -9,12 +9,45 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
   @moduletag :consistency
 
+  @new_name :hologram_ets_test_renamed
+
+  # The functions that step from a key, with the ones that start their walks.
+  @step_functions [
+    next: :first,
+    next_lookup: :first_lookup,
+    prev: :last,
+    prev_lookup: :last_lookup
+  ]
+
   @table_name :hologram_ets_test
   @table_types [:bag, :duplicate_bag, :ordered_set, :set]
+
+  # Checks that a walk can't go on from the key :a.
+  defp assert_no_place(table) do
+    assert_error ArgumentError,
+                 build_argument_error_msg(2, "not a key that exists in the table"),
+                 {:ets, :next, [table, :a]}
+  end
+
+  # The lists of objects in all the slots, from 0 to the end of the table.
+  defp all_slots(table) do
+    0
+    |> Stream.iterate(&(&1 + 1))
+    |> Stream.map(&:ets.slot(table, &1))
+    |> Enum.take_while(&(&1 != :"$end_of_table"))
+  end
 
   # The write_concurrency option with a fixed number of locks.
   defp fixed_locks(count) do
     {:write_concurrency, {:debug_hash_fixed_number_of_locks, count}}
+  end
+
+  # A public table with the object {:a}.
+  defp new_filled_table(type) do
+    table = new_table([type, :public])
+    :ets.insert(table, {:a})
+
+    table
   end
 
   defp new_table(options \\ []) do
@@ -47,6 +80,72 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     options
     |> new_table()
     |> :ets.info(item)
+  end
+
+  # The keys of a walk from the given one that deletes each key before it goes on.
+  defp walk_and_delete(_table, :"$end_of_table"), do: []
+
+  defp walk_and_delete(table, key) do
+    :ets.delete(table, key)
+
+    assert :ets.lookup(table, key) == []
+    assert :ets.first(table) == :ets.next(table, key)
+
+    [key | walk_and_delete(table, :ets.next(table, key))]
+  end
+
+  # What a step function returns for a step to the given key.
+  defp step_result(fun, key, objects) when fun in [:next_lookup, :prev_lookup], do: {key, objects}
+  defp step_result(_fun, key, _objects), do: key
+
+  # The results of a whole walk, the one of the starting function included.
+  defp walk(table, fun, start_fun) do
+    first_result = apply(:ets, start_fun, [table])
+
+    first_result
+    |> Stream.iterate(fn
+      {key, _objects} -> apply(:ets, fun, [table, key])
+      key -> apply(:ets, fun, [table, key])
+    end)
+    |> Enum.take_while(&(&1 != :"$end_of_table"))
+  end
+
+  # The JavaScript tests compare the whole list, here the VM has other tables too.
+  describe "all/0" do
+    test "has the name of a named table and the reference of an unnamed one" do
+      unnamed_table = new_table()
+      new_table([:named_table])
+      result = :ets.all()
+
+      assert unnamed_table in result
+      assert @table_name in result
+      refute :ets.whereis(@table_name) in result
+    end
+
+    test "has the private tables of other processes" do
+      {_pid, table} = run_in_process(fn -> new_table([:private]) end)
+
+      assert table in :ets.all()
+    end
+
+    test "doesn't have a deleted table" do
+      table_1 = new_table()
+      table_2 = new_table()
+      :ets.delete(table_1)
+      result = :ets.all()
+
+      refute table_1 in result
+      assert table_2 in result
+    end
+
+    test "has the new name of a renamed table" do
+      new_table([:named_table])
+      :ets.rename(@table_name, @new_name)
+      result = :ets.all()
+
+      assert @new_name in result
+      refute @table_name in result
+    end
   end
 
   describe "delete/1" do
@@ -269,6 +368,309 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "delete_object/2" do
+    test "deletes the object and no others" do
+      for {type, expected} <- [
+            {:bag, [{:a, 1}, {:a, 3}]},
+            {:duplicate_bag, [{:a, 1}, {:a, 3}]},
+            {:ordered_set, []},
+            {:set, []}
+          ] do
+        table = new_table([type])
+        :ets.insert(table, [{:b, 1}, {:a, 2}, {:a, 1}, {:a, 2}, {:a, 3}, {:a, 2}])
+
+        # The bag keeps the first copy's place, so {:a, 1} comes first once {:a, 2} is gone.
+        assert :ets.delete_object(table, {:a, 2}) == true
+        assert :ets.lookup(table, :a) == expected
+        assert :ets.lookup(table, :b) == [{:b, 1}]
+      end
+    end
+
+    test "an object that isn't strictly equal to a stored one deletes nothing" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.delete_object(table, {1, 2}) == true
+
+        :ets.insert(table, {1, 2})
+
+        for other <- [{1, :a}, {1, 2.0}, {1.0, 2}, {1}, {:a, 2}] do
+          assert :ets.delete_object(table, other) == true
+          assert :ets.lookup(table, 1) === [{1, 2}]
+        end
+      end
+    end
+
+    test "an object inserted again comes last" do
+      for type <- [:bag, :duplicate_bag], fixed? <- [false, true] do
+        table = new_table([type])
+        :ets.safe_fixtable(table, fixed?)
+        :ets.insert(table, [{:a, 1}, {:a, 2}])
+        :ets.delete_object(table, {:a, 1})
+        :ets.insert(table, {:a, 1})
+
+        assert :ets.lookup(table, :a) == [{:a, 2}, {:a, 1}]
+      end
+    end
+
+    test "a walk of a fixed table goes on from a key whose last object was deleted" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}])
+        :ets.safe_fixtable(table, true)
+
+        key_1 = :ets.first(table)
+        key_2 = :ets.next(table, key_1)
+
+        assert :ets.delete_object(table, {key_1}) == true
+        assert :ets.member(table, key_1) == false
+        assert :ets.next(table, key_1) == key_2
+      end
+    end
+
+    test "keypos other than 1" do
+      table = new_table(keypos: 2)
+      :ets.insert(table, {:a, :b})
+
+      assert :ets.delete_object(table, {:b, :b}) == true
+      assert :ets.member(table, :b) == true
+
+      assert :ets.delete_object(table, {:a, :b}) == true
+      assert :ets.member(table, :b) == false
+    end
+
+    test "public table of another process" do
+      {_pid, table} = run_in_process(fn -> new_table([:public]) end)
+      :ets.insert(table, {:a})
+
+      assert :ets.delete_object(table, {:a}) == true
+      assert :ets.member(table, :a) == false
+    end
+
+    test "raises ArgumentError if the second argument can't be an object of the table" do
+      for type <- @table_types do
+        table = new_table([type, {:keypos, 2}])
+
+        for {object, message} <- [
+              {{:a}, "argument error"},
+              {{}, build_argument_error_msg(2, "is an empty tuple")},
+              {:a, build_argument_error_msg(2, "not a tuple")},
+              {[{:a, :b}], build_argument_error_msg(2, "not a tuple")}
+            ] do
+          assert_error ArgumentError, message, {:ets, :delete_object, [table, object]}
+        end
+      end
+    end
+
+    test "raises ArgumentError if the table can't be written" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private, :protected] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :delete_object, [table, {:a}]}
+
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([{1, message}, {2, "not a tuple"}]),
+                     {:ets, :delete_object, [table, :a]}
+      end
+    end
+  end
+
+  describe "first/1" do
+    test "empty table" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.first(table) == :"$end_of_table"
+
+        :ets.insert(table, {:a})
+        :ets.delete(table, :a)
+        assert :ets.first(table) == :"$end_of_table"
+      end
+    end
+
+    test "one key" do
+      for type <- @table_types do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {:a, :b})
+
+        assert :ets.first(table) == :b
+      end
+    end
+
+    test "several objects with the key" do
+      objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table([type])
+        :ets.insert(table, objects)
+
+        assert :ets.first(table) == :a
+      end
+    end
+
+    test "several keys in an ordered set" do
+      table = new_table([:ordered_set])
+      :ets.insert(table, [{:b}, {2}, {"c"}, {1.0}, {:a}])
+
+      assert :ets.first(table) === 1.0
+    end
+
+    test "several keys in a table that isn't an ordered set" do
+      for type <- [:bag, :duplicate_bag, :set] do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}, {1}])
+
+        assert :ets.first(table) in [:a, :b, 1]
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} =
+          run_in_process(fn ->
+            new_table_id = new_table([protection])
+            :ets.insert(new_table_id, {:a})
+
+            new_table_id
+          end)
+
+        assert :ets.first(table) == :a
+      end
+    end
+
+    test "raises ArgumentError if the table of another process is private" do
+      {_pid, table} = run_in_process(fn -> new_table([:private]) end)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the table identifier refers to an ETS table with insufficient access rights"
+                   ),
+                   {:ets, :first, [table]}
+    end
+
+    test "raises ArgumentError if there's no such table" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for {table, message} <- [
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :first, [table]}
+      end
+    end
+  end
+
+  describe "first_lookup/1" do
+    test "empty table" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.first_lookup(table) == :"$end_of_table"
+
+        :ets.insert(table, {:a})
+        :ets.delete(table, :a)
+        assert :ets.first_lookup(table) == :"$end_of_table"
+      end
+    end
+
+    test "one key" do
+      for type <- @table_types do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {:a, :b})
+
+        assert :ets.first_lookup(table) == {:b, [{:a, :b}]}
+      end
+    end
+
+    test "several objects with the key" do
+      objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table([type])
+        :ets.insert(table, objects)
+
+        assert :ets.first_lookup(table) == {:a, objects}
+      end
+    end
+
+    test "several keys in an ordered set" do
+      table = new_table([:ordered_set])
+      :ets.insert(table, [{:b}, {2}, {"c"}, {1.0}, {:a}])
+
+      assert :ets.first_lookup(table) === {1.0, [{1.0}]}
+    end
+
+    test "several keys in a table that isn't an ordered set" do
+      for type <- [:bag, :duplicate_bag, :set] do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}, {1}])
+
+        assert :ets.first_lookup(table) in [{:a, [{:a}]}, {:b, [{:b}]}, {1, [{1}]}]
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} =
+          run_in_process(fn ->
+            new_table_id = new_table([protection])
+            :ets.insert(new_table_id, {:a})
+
+            new_table_id
+          end)
+
+        assert :ets.first_lookup(table) == {:a, [{:a}]}
+      end
+    end
+
+    test "raises ArgumentError if the table of another process is private" do
+      {_pid, table} = run_in_process(fn -> new_table([:private]) end)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the table identifier refers to an ETS table with insufficient access rights"
+                   ),
+                   {:ets, :first_lookup, [table]}
+    end
+
+    test "raises ArgumentError if there's no such table" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for {table, message} <- [
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :first_lookup, [table]}
+      end
+    end
+  end
+
   describe "insert/2" do
     test "one object" do
       for type <- @table_types do
@@ -454,6 +856,349 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "insert_new/2" do
+    test "one object" do
+      for type <- @table_types do
+        table = new_table([type])
+
+        assert :ets.insert_new(table, {:a, 1}) == true
+        assert :ets.insert_new(table, {:a, 1}) == false
+        assert :ets.insert_new(table, {:a, 2}) == false
+        assert :ets.lookup(table, :a) == [{:a, 1}]
+      end
+    end
+
+    test "list of objects" do
+      for type <- @table_types do
+        table = new_table([type])
+
+        assert :ets.insert_new(table, [{:a, 1}, {:b}]) == true
+        assert :ets.lookup(table, :a) == [{:a, 1}]
+        assert :ets.lookup(table, :b) == [{:b}]
+      end
+    end
+
+    test "list with a taken key inserts nothing" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1})
+
+        for objects <- [[{:a, 2}], [{:a, 2}, {:b}], [{:b}, {:a, 2}]] do
+          assert :ets.insert_new(table, objects) == false
+          assert :ets.lookup(table, :a) == [{:a, 1}]
+          assert :ets.lookup(table, :b) == []
+        end
+      end
+    end
+
+    test "list with a repeated key" do
+      for {type, expected} <- [
+            {:bag, [{:a, 1}, {:a, 2}]},
+            {:duplicate_bag, [{:a, 1}, {:a, 2}, {:a, 1}]},
+            {:ordered_set, [{:a, 1}]},
+            {:set, [{:a, 1}]}
+          ] do
+        table = new_table([type])
+
+        assert :ets.insert_new(table, [{:a, 1}, {:a, 2}, {:a, 1}]) == true
+        assert :ets.lookup(table, :a) == expected
+      end
+    end
+
+    test "empty list" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.insert_new(table, []) == true
+      end
+    end
+
+    test "keys that are equal but not strictly equal" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {1})
+
+        assert :ets.insert_new(table, {1.0}) == (type != :ordered_set)
+        assert :ets.lookup(table, 1) === [{1}]
+      end
+    end
+
+    test "key deleted from a fixed table" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1})
+        :ets.safe_fixtable(table, true)
+        :ets.delete(table, :a)
+
+        assert :ets.insert_new(table, {:a, 2}) == true
+        assert :ets.lookup(table, :a) == [{:a, 2}]
+      end
+    end
+
+    test "keypos other than 1" do
+      table = new_table(keypos: 2)
+
+      assert :ets.insert_new(table, {:a, :b}) == true
+      assert :ets.insert_new(table, {:a, :a}) == true
+      assert :ets.insert_new(table, {:b, :b}) == false
+    end
+
+    test "public table of another process" do
+      {_pid, table} = run_in_process(fn -> new_table([:public]) end)
+
+      assert :ets.insert_new(table, {:a}) == true
+      assert :ets.lookup(table, :a) == [{:a}]
+    end
+
+    test "raises ArgumentError if the second argument is invalid, also with a taken key, and inserts nothing" do
+      not_tuples = "not a non-empty tuple or a list of non-empty tuples"
+
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:a})
+
+        for {objects, message} <- [
+              {{}, "is an empty tuple"},
+              {:a, "not a tuple"},
+              {[{:b}, {}], not_tuples},
+              {[{:a}, :a], not_tuples},
+              {[{:b} | :a], not_tuples},
+              {[{:a} | {:b}], not_tuples}
+            ] do
+          assert_error ArgumentError,
+                       build_argument_error_msg(2, message),
+                       {:ets, :insert_new, [table, objects]}
+
+          assert :ets.lookup(table, :b) == []
+        end
+      end
+    end
+
+    test "raises ArgumentError if a tuple is smaller than keypos, and inserts nothing" do
+      for type <- @table_types do
+        table = new_table([type, {:keypos, 2}])
+
+        for objects <- [{:a}, [{:a, :b}, {:a}]] do
+          assert_error ArgumentError, "argument error", {:ets, :insert_new, [table, objects]}
+
+          assert :ets.lookup(table, :b) == []
+        end
+      end
+    end
+
+    test "raises ArgumentError if the table can't be written, also with an empty list" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private, :protected] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        for objects <- [{:a}, []] do
+          assert_error ArgumentError,
+                       build_argument_error_msg(1, message),
+                       {:ets, :insert_new, [table, objects]}
+        end
+
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([{1, message}, {2, "not a tuple"}]),
+                     {:ets, :insert_new, [table, :a]}
+      end
+    end
+  end
+
+  describe "last/1" do
+    test "empty table" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.last(table) == :"$end_of_table"
+
+        :ets.insert(table, {:a})
+        :ets.delete(table, :a)
+        assert :ets.last(table) == :"$end_of_table"
+      end
+    end
+
+    test "one key" do
+      for type <- @table_types do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {:a, :b})
+
+        assert :ets.last(table) == :b
+      end
+    end
+
+    test "several objects with the key" do
+      objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table([type])
+        :ets.insert(table, objects)
+
+        assert :ets.last(table) == :a
+      end
+    end
+
+    test "several keys in an ordered set" do
+      table = new_table([:ordered_set])
+      :ets.insert(table, [{:b}, {2}, {"c"}, {1.0}, {:a}])
+
+      assert :ets.last(table) === "c"
+    end
+
+    test "several keys in a table that isn't an ordered set" do
+      for type <- [:bag, :duplicate_bag, :set] do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}, {1}])
+
+        # Only an ordered set has a last key of its own.
+        assert :ets.last(table) == :ets.first(table)
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} =
+          run_in_process(fn ->
+            new_table_id = new_table([protection])
+            :ets.insert(new_table_id, {:a})
+
+            new_table_id
+          end)
+
+        assert :ets.last(table) == :a
+      end
+    end
+
+    test "raises ArgumentError if the table of another process is private" do
+      {_pid, table} = run_in_process(fn -> new_table([:private]) end)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the table identifier refers to an ETS table with insufficient access rights"
+                   ),
+                   {:ets, :last, [table]}
+    end
+
+    test "raises ArgumentError if there's no such table" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for {table, message} <- [
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :last, [table]}
+      end
+    end
+  end
+
+  describe "last_lookup/1" do
+    test "empty table" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.last_lookup(table) == :"$end_of_table"
+
+        :ets.insert(table, {:a})
+        :ets.delete(table, :a)
+        assert :ets.last_lookup(table) == :"$end_of_table"
+      end
+    end
+
+    test "one key" do
+      for type <- @table_types do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {:a, :b})
+
+        assert :ets.last_lookup(table) == {:b, [{:a, :b}]}
+      end
+    end
+
+    test "several objects with the key" do
+      objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table([type])
+        :ets.insert(table, objects)
+
+        assert :ets.last_lookup(table) == {:a, objects}
+      end
+    end
+
+    test "several keys in an ordered set" do
+      table = new_table([:ordered_set])
+      :ets.insert(table, [{:b}, {2}, {"c"}, {1.0}, {:a}])
+
+      assert :ets.last_lookup(table) === {"c", [{"c"}]}
+    end
+
+    test "several keys in a table that isn't an ordered set" do
+      for type <- [:bag, :duplicate_bag, :set] do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}, {1}])
+
+        # Only an ordered set has a last key of its own.
+        assert :ets.last_lookup(table) == :ets.first_lookup(table)
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} =
+          run_in_process(fn ->
+            new_table_id = new_table([protection])
+            :ets.insert(new_table_id, {:a})
+
+            new_table_id
+          end)
+
+        assert :ets.last_lookup(table) == {:a, [{:a}]}
+      end
+    end
+
+    test "raises ArgumentError if the table of another process is private" do
+      {_pid, table} = run_in_process(fn -> new_table([:private]) end)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the table identifier refers to an ETS table with insufficient access rights"
+                   ),
+                   {:ets, :last_lookup, [table]}
+    end
+
+    test "raises ArgumentError if there's no such table" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for {table, message} <- [
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :last_lookup, [table]}
+      end
+    end
+  end
+
   describe "lookup/2" do
     test "missing key" do
       for type <- @table_types do
@@ -547,6 +1292,198 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom or a table identifier"),
                    {:ets, :lookup, [1, :a]}
+    end
+  end
+
+  # Each case runs with 3 and with 4 args, since the functions differ only for a missing key.
+  describe "lookup_element/3 and lookup_element/4" do
+    test "gives the element, or a list of them in a bag" do
+      for {type, objects, expected} <- [
+            {:bag, [{:a, 2}, {:a, 1, 3}, {:a, 2}], [2, 1]},
+            {:duplicate_bag, [{:a, 2}, {:a, 1, 3}, {:a, 2}], [2, 1, 2]},
+            {:ordered_set, [{:a, 2}], 2},
+            {:set, [{:a, 2}], 2}
+          ],
+          rest <- [[], [:my_default]] do
+        table = new_table([type])
+        :ets.insert(table, [{:b, 4} | objects])
+
+        assert apply(:ets, :lookup_element, [table, :a, 2 | rest]) == expected
+
+        # The BEAM cuts the position to 32 bits.
+        assert apply(:ets, :lookup_element, [table, :a, 2 ** 32 + 2 | rest]) == expected
+      end
+    end
+
+    test "the key's own position" do
+      for {type, expected} <- [bag: [1], duplicate_bag: [1], ordered_set: 1, set: 1] do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {:a, 1})
+
+        assert :ets.lookup_element(table, 1, 2) === expected
+        assert :ets.lookup_element(table, 1, 2, :my_default) === expected
+      end
+    end
+
+    test "missing key" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:b, 1})
+
+        # The default comes back even when no object could have the position.
+        for position <- [1, 3, 2 ** 31, 2 ** 59 - 1] do
+          assert :ets.lookup_element(table, :a, position, :my_default) == :my_default
+
+          assert_error ArgumentError,
+                       build_argument_error_msg(2, "not a key that exists in the table"),
+                       {:ets, :lookup_element, [table, :a, position]}
+        end
+      end
+    end
+
+    test "raises ArgumentError if the position is bad, whether the key is there or not" do
+      for type <- @table_types,
+          {position, message} <- [
+            {0, "out of range"},
+            {-1, "out of range"},
+            {-(2 ** 70), "out of range"},
+            {2.0, "not an integer"},
+            {:b, "not an integer"},
+            {2 ** 59, "position is greater than the size of the object"},
+            {2 ** 70, "position is greater than the size of the object"}
+          ],
+          key <- [:a, :b],
+          rest <- [[], [:my_default]] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:ets, :lookup_element, [table, key, position | rest]}
+      end
+    end
+
+    # A position of 2 ** 32 is cut to 0, which crashes the VM, so only the JavaScript test has it.
+    test "raises ArgumentError if an object with the key doesn't have the position" do
+      for {type, objects} <- [
+            {:bag, [{:a, 1, 2}, {:a, 1}]},
+            {:duplicate_bag, [{:a, 1, 2}, {:a, 1}]},
+            {:ordered_set, [{:a, 1}]},
+            {:set, [{:a, 1}]}
+          ],
+          position <- [3, 2 ** 31, 2 ** 32 + 3, 2 ** 59 - 1],
+          rest <- [[], [:my_default]] do
+        table = new_table([type])
+        :ets.insert(table, objects)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       3,
+                       "position is greater than the size of the object"
+                     ),
+                     {:ets, :lookup_element, [table, :a, position | rest]}
+      end
+    end
+
+    test "raises ArgumentError if the table can't be read" do
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          rest <- [[], [:my_default]] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :lookup_element, [table, :a, 1 | rest]}
+
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([{1, message}, {3, "out of range"}]),
+                     {:ets, :lookup_element, [table, :a, 0 | rest]}
+      end
+    end
+  end
+
+  describe "member/2" do
+    test "tells whether the table has an object with the key" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.member(table, :a) == false
+
+        :ets.insert(table, [{:a, 1}, {:a, 2}])
+        assert :ets.member(table, :a) == true
+        assert :ets.member(table, :b) == false
+
+        :ets.delete(table, :a)
+        assert :ets.member(table, :a) == false
+      end
+    end
+
+    test "keys that are equal but not strictly equal" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {1})
+
+        assert :ets.member(table, 1) == true
+        assert :ets.member(table, 1.0) == (type == :ordered_set)
+      end
+    end
+
+    test "key deleted from a fixed table" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:a})
+        :ets.safe_fixtable(table, true)
+        :ets.delete(table, :a)
+
+        assert :ets.member(table, :a) == false
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} =
+          run_in_process(fn ->
+            new_table_id = new_table([protection])
+            :ets.insert(new_table_id, {:a})
+
+            new_table_id
+          end)
+
+        assert :ets.member(table, :a) == true
+      end
+    end
+
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :member, [table, :a]}
+      end
     end
   end
 
@@ -789,6 +1726,1042 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid options"),
                      {:ets, :new, [@table_name, [option]]}
+      end
+    end
+  end
+
+  describe "next/2, next_lookup/2, prev/2 and prev_lookup/2" do
+    test "a whole walk gives every key once" do
+      for type <- @table_types, {fun, start_fun} <- @step_functions do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, Enum.map(0..99, &{:a, &1}))
+
+        results = walk(table, fun, start_fun)
+        expected = Enum.map(0..99, &step_result(fun, &1, [{:a, &1}]))
+
+        cond do
+          type != :ordered_set -> assert Enum.sort(results) == expected
+          start_fun in [:last, :last_lookup] -> assert results == Enum.reverse(expected)
+          true -> assert results == expected
+        end
+      end
+    end
+
+    test "several objects with a key" do
+      objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+
+      for type <- [:bag, :duplicate_bag], {fun, start_fun} <- @step_functions do
+        table = new_table([type])
+        :ets.insert(table, [{:b} | objects])
+
+        results = walk(table, fun, start_fun)
+
+        assert Enum.sort(results) == [
+                 step_result(fun, :a, objects),
+                 step_result(fun, :b, [{:b}])
+               ]
+      end
+    end
+
+    test "missing key in an ordered set" do
+      table = new_table([:ordered_set])
+      empty_table = new_table([:ordered_set])
+      :ets.insert(table, [{1}, {3}])
+
+      for {fun, _start_fun} <- @step_functions do
+        next? = fun in [:next, :next_lookup]
+        one = step_result(fun, 1, [{1}])
+        three = step_result(fun, 3, [{3}])
+
+        for {key, expected} <- [
+              {0, if(next?, do: one, else: :"$end_of_table")},
+              {2, if(next?, do: three, else: one)},
+              {:a, if(next?, do: :"$end_of_table", else: three)}
+            ] do
+          assert apply(:ets, fun, [table, key]) == expected
+          assert apply(:ets, fun, [empty_table, key]) == :"$end_of_table"
+        end
+      end
+    end
+
+    test "1.0 as the key in an ordered set with 1" do
+      table = new_table([:ordered_set])
+      :ets.insert(table, [{0}, {1}, {2}])
+
+      for {fun, _start_fun} <- @step_functions do
+        key = if fun in [:next, :next_lookup], do: 2, else: 0
+
+        assert apply(:ets, fun, [table, 1.0]) === step_result(fun, key, [{key}])
+      end
+    end
+
+    test ":$end_of_table as a stored key in a table that isn't an ordered set" do
+      for type <- [:bag, :duplicate_bag, :set], {fun, _start_fun} <- @step_functions do
+        table = new_table([type])
+        :ets.insert(table, {:"$end_of_table"})
+
+        assert apply(:ets, fun, [table, :"$end_of_table"]) == :"$end_of_table"
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} =
+          run_in_process(fn ->
+            new_table_id = new_table([protection])
+            :ets.insert(new_table_id, {:a})
+
+            new_table_id
+          end)
+
+        for {fun, _start_fun} <- @step_functions do
+          assert apply(:ets, fun, [table, :a]) == :"$end_of_table"
+        end
+      end
+    end
+
+    test "raises ArgumentError if the table doesn't take the key" do
+      hash_cases =
+        for type <- [:bag, :duplicate_bag, :set], key <- [:a, 1.0, :"$end_of_table"] do
+          {type, key}
+        end
+
+      for {type, key} <- [{:ordered_set, :"$end_of_table"} | hash_cases],
+          {fun, _start_fun} <- @step_functions do
+        table = new_table([type])
+        :ets.insert(table, {1})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a key that exists in the table"),
+                     {:ets, fun, [table, key]}
+      end
+    end
+
+    # The key is missing too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          {fun, _start_fun} <- @step_functions do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, fun, [table, :a]}
+      end
+    end
+  end
+
+  describe "rename/2" do
+    test "named table" do
+      new_table([:named_table])
+      :ets.insert(@table_name, {:a, 1})
+      reference = :ets.whereis(@table_name)
+
+      assert :ets.rename(@table_name, @new_name) == @new_name
+
+      assert :ets.lookup(@new_name, :a) == [{:a, 1}]
+      assert :ets.whereis(@new_name) == reference
+
+      # The old name is free again.
+      assert :ets.whereis(@table_name) == :undefined
+      assert new_table([:named_table]) == @table_name
+    end
+
+    test "named table by its reference" do
+      new_table([:named_table])
+      reference = :ets.whereis(@table_name)
+
+      assert :ets.rename(reference, @new_name) == @new_name
+      assert :ets.whereis(@new_name) == reference
+    end
+
+    test "named table back to its old name" do
+      new_table([:named_table])
+      :ets.rename(@table_name, @new_name)
+
+      assert :ets.rename(@new_name, @table_name) == @table_name
+      assert :ets.whereis(@new_name) == :undefined
+    end
+
+    test "the new name is free after the table is deleted" do
+      new_table([:named_table])
+      :ets.rename(@table_name, @new_name)
+      :ets.delete(@new_name)
+
+      assert :ets.whereis(@new_name) == :undefined
+    end
+
+    test "unnamed table, also to its own name and to a taken one" do
+      table = new_table()
+      :ets.insert(table, {:a, 1})
+
+      assert :ets.rename(table, @new_name) == table
+      assert :ets.whereis(@new_name) == :undefined
+      assert :ets.rename(table, @new_name) == table
+
+      new_table([:named_table])
+      reference = :ets.whereis(@table_name)
+
+      assert :ets.rename(table, @table_name) == table
+      assert :ets.whereis(@table_name) == reference
+      assert :ets.lookup(table, :a) == [{:a, 1}]
+    end
+
+    test "public table of another process" do
+      run_in_process(fn -> new_table([:named_table, :public]) end)
+
+      assert :ets.rename(@table_name, @new_name) == @new_name
+    end
+
+    test "raises ArgumentError if the name is taken, also by the table itself" do
+      new_table([:named_table])
+      :ets.new(@new_name, [:named_table])
+
+      for name <- [@new_name, @table_name] do
+        reference = :ets.whereis(name)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "table name already exists"),
+                     {:ets, :rename, [@table_name, name]}
+
+        assert :ets.whereis(name) == reference
+      end
+    end
+
+    test "raises ArgumentError if the name isn't an atom" do
+      for table <- [new_table(), new_table([:named_table])] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid table name (must be an atom)"),
+                     {:ets, :rename, [table, 1]}
+      end
+    end
+
+    test "raises ArgumentError if both arguments are invalid" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([
+                     {1, "the table identifier does not refer to an existing ETS table"},
+                     {2, "invalid table name (must be an atom)"}
+                   ]),
+                   {:ets, :rename, [@table_name, 1]}
+    end
+
+    test "raises ArgumentError if the table of another process isn't public" do
+      for protection <- [:protected, :private] do
+        {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       1,
+                       "the table identifier refers to an ETS table with insufficient access rights"
+                     ),
+                     {:ets, :rename, [table, @new_name]}
+      end
+    end
+
+    test "raises ArgumentError if there's no such table" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for {table, message} <- [
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :rename, [table, @new_name]}
+      end
+    end
+  end
+
+  describe "safe_fixtable/2" do
+    test "a walk goes on from each key it deletes" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, Enum.flat_map(0..99, &[{&1, :a}, {&1, :b}]))
+
+        assert :ets.safe_fixtable(table, true) == true
+
+        keys = walk_and_delete(table, :ets.first(table))
+
+        assert Enum.sort(keys) == Enum.to_list(0..99)
+        assert :ets.safe_fixtable(table, false) == true
+      end
+    end
+
+    test "a deleted key put back" do
+      for type <- @table_types do
+        table = new_filled_table(type)
+        :ets.safe_fixtable(table, true)
+        :ets.delete(table, :a)
+        :ets.insert(table, {:a, :b})
+
+        assert :ets.first(table) == :a
+        assert :ets.next(table, :a) == :"$end_of_table"
+        assert :ets.lookup(table, :a) == [{:a, :b}]
+      end
+    end
+
+    test "only a key deleted while the table is fixed keeps its place" do
+      for type <- [:bag, :duplicate_bag, :set] do
+        table = new_filled_table(type)
+        :ets.delete(table, :a)
+        :ets.safe_fixtable(table, true)
+        :ets.safe_fixtable(table, true)
+        :ets.delete(table, :a)
+        assert_no_place(table)
+
+        :ets.insert(table, {:a})
+        :ets.delete(table, :a)
+
+        :ets.safe_fixtable(table, false)
+
+        for {fun, _start_fun} <- @step_functions do
+          assert apply(:ets, fun, [table, :a]) == :"$end_of_table"
+        end
+
+        :ets.safe_fixtable(table, false)
+        assert_no_place(table)
+      end
+    end
+
+    test "unfixing by a process that has no fixation does nothing" do
+      table = new_filled_table(:set)
+      assert :ets.safe_fixtable(table, false) == true
+
+      :ets.safe_fixtable(table, true)
+      :ets.delete(table, :a)
+
+      {_pid, result} = run_in_process(fn -> :ets.safe_fixtable(table, false) end)
+
+      assert result == true
+      assert :ets.next(table, :a) == :"$end_of_table"
+    end
+
+    test "a process that ends lets go of the table" do
+      table = new_filled_table(:set)
+
+      {pid, _result} =
+        run_in_process(fn ->
+          :ets.safe_fixtable(table, true)
+          :ets.safe_fixtable(table, true)
+        end)
+
+      :ets.delete(table, :a)
+      assert :ets.next(table, :a) == :"$end_of_table"
+
+      Process.unlink(pid)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+      assert_no_place(table)
+    end
+
+    test "raises ArgumentError if the second argument isn't a boolean" do
+      for arg <- [:a, 1, nil] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a boolean value"),
+                     {:ets, :safe_fixtable, [new_table(), arg]}
+      end
+    end
+
+    # The second argument is wrong too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :safe_fixtable, [table, 1]}
+      end
+    end
+  end
+
+  describe "slot/2" do
+    test "the slots until the end of the table have every object once" do
+      for type <- @table_types, count <- [1, 100, 1_000] do
+        table = new_table([type])
+        objects = Enum.map(0..(count - 1), &{&1, :a})
+        :ets.insert(table, objects)
+
+        slots = all_slots(table)
+
+        if type == :ordered_set do
+          assert slots == Enum.map(objects, &[&1])
+        else
+          sorted_objects =
+            slots
+            |> Enum.concat()
+            |> Enum.sort()
+
+          assert sorted_objects == objects
+        end
+      end
+    end
+
+    test "several objects with a key" do
+      objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+
+      for type <- [:bag, :duplicate_bag] do
+        table = new_table([type])
+        :ets.insert(table, objects)
+
+        slots = all_slots(table)
+
+        assert Enum.concat(slots) == objects
+      end
+    end
+
+    test "empty table" do
+      for type <- @table_types do
+        slots =
+          [type]
+          |> new_table()
+          |> all_slots()
+
+        assert slots == List.duplicate([], if(type == :ordered_set, do: 0, else: 256))
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} = run_in_process(fn -> new_table([:ordered_set, protection]) end)
+
+        assert :ets.slot(table, 0) == :"$end_of_table"
+      end
+    end
+
+    test "raises ArgumentError if there's no such slot" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:a})
+
+        slot_count =
+          table
+          |> all_slots()
+          |> length()
+
+        for index <- [slot_count + 1, -1, 2 ** 70, 0.0, :a] do
+          assert_error ArgumentError,
+                       build_argument_error_msg(2, "out of range"),
+                       {:ets, :slot, [table, index]}
+        end
+      end
+    end
+
+    # The slot is out of range too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :slot, [table, -1]}
+      end
+    end
+  end
+
+  describe "take/2" do
+    test "returns the objects with the key and deletes them and no others" do
+      for type <- @table_types do
+        table = new_table([type])
+        objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+        :ets.insert(table, [{:b, 1} | objects])
+
+        expected = if type in [:bag, :duplicate_bag], do: objects, else: [{:a, 2}]
+
+        assert :ets.take(table, :a) == expected
+        assert :ets.lookup(table, :a) == []
+        assert :ets.lookup(table, :b) == [{:b, 1}]
+      end
+    end
+
+    test "missing key" do
+      for type <- @table_types do
+        table = new_table([type])
+        assert :ets.take(table, :a) == []
+
+        :ets.insert(table, {:b})
+        assert :ets.take(table, :a) == []
+        assert :ets.lookup(table, :b) == [{:b}]
+      end
+    end
+
+    test "keys that are equal but not strictly equal" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {1, :a})
+
+        {taken, left} = if type == :ordered_set, do: {[{1, :a}], []}, else: {[], [{1, :a}]}
+
+        assert :ets.take(table, 1.0) === taken
+        assert :ets.lookup(table, 1) === left
+      end
+    end
+
+    test "a walk of a fixed table goes on from a taken key" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}])
+        :ets.safe_fixtable(table, true)
+
+        key_1 = :ets.first(table)
+        key_2 = :ets.next(table, key_1)
+
+        assert :ets.take(table, key_1) == [{key_1}]
+        assert :ets.next(table, key_1) == key_2
+      end
+    end
+
+    test "public table of another process" do
+      {_pid, table} =
+        run_in_process(fn ->
+          new_table_id = new_table([:public])
+          :ets.insert(new_table_id, {:a})
+
+          new_table_id
+        end)
+
+      assert :ets.take(table, :a) == [{:a}]
+      assert :ets.lookup(table, :a) == []
+    end
+
+    test "raises ArgumentError if the table can't be written" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      inaccessible_cases =
+        for protection <- [:private, :protected] do
+          {_pid, table} = run_in_process(fn -> new_table([protection]) end)
+
+          {table, "the table identifier refers to an ETS table with insufficient access rights"}
+        end
+
+      other_cases = [
+        {@table_name, "the table identifier does not refer to an existing ETS table"},
+        {deleted_table, "the table identifier does not refer to an existing ETS table"},
+        {make_ref(), "not a valid table identifier"},
+        {1, "not an atom or a table identifier"}
+      ]
+
+      for {table, message} <- inaccessible_cases ++ other_cases do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :take, [table, :a]}
+      end
+    end
+  end
+
+  # Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
+  # the default.
+  describe "update_counter/3 and update_counter/4" do
+    @counter_message "the value in the given position, in the object, is not an integer"
+    @invalid_op_message "not a valid update operation"
+
+    test "updates the object with the key and no others" do
+      for type <- [:ordered_set, :set],
+          {update_op, result, second, third} <- [
+            {3, 13, 13, 5},
+            {-30, -20, -20, 5},
+            {{3, 2}, 7, 10, 7},
+            {{2, 0}, 10, 10, 5},
+            {{2, 10, 5, 0}, 0, 0, 5},
+            {{2, 10, 20, 0}, 20, 20, 5},
+            {{2, 11, 20, 0}, 0, 0, 5},
+            {{2, -10, 0, 7}, 0, 0, 5},
+            {{3, -10, 0, 7}, 7, 10, 7},
+            {{2, 0, -1, 7}, 7, 7, 5},
+            {{2, 0, 10, 7}, 10, 10, 5},
+            {{2, 0, 11, 7}, 10, 10, 5},
+            {{2, 1, 0, 2 ** 70}, 2 ** 70, 2 ** 70, 5},
+            {{2, 1, 2 ** 70, 0}, 11, 11, 5},
+            {{2, 2 ** 53}, 2 ** 53 + 10, 2 ** 53 + 10, 5},
+            {{2, -(2 ** 64)}, 10 - 2 ** 64, 10 - 2 ** 64, 5},
+            {[], [], 10, 5},
+            {[{3, 1}], [6], 10, 6},
+            {[{3, 1}, {2, 1, 5, 0}], [6, 0], 0, 6},
+            {[{2, 2 ** 64}, {2, 1}, {2, -(2 ** 64)}], [2 ** 64 + 10, 2 ** 64 + 11, 11], 11, 5}
+          ],
+          rest <- [[], [{:c, 0}]] do
+        table = new_table([type])
+        :ets.insert(table, [{:a, 10, 5, :x}, {:b, 10, 5, :x}])
+
+        assert apply(:ets, :update_counter, [table, :a, update_op | rest]) == result
+        assert :ets.lookup(table, :a) == [{:a, second, third, :x}]
+        assert :ets.lookup(table, :b) == [{:b, 10, 5, :x}]
+      end
+    end
+
+    test "missing key with a default, and a keypos other than 1" do
+      for type <- [:ordered_set, :set],
+          {update_op, result, expected} <- [
+            {1, 4, {1, :a, 4}},
+            {{1, 1}, 2, {2, :a, 3}},
+            {[{1, 1}, {3, 1}, {1, 1}], [2, 4, 3], {3, :a, 4}},
+            {[], [], {1, :a, 3}}
+          ] do
+        table = new_table([type, {:keypos, 2}])
+
+        assert :ets.update_counter(table, :a, update_op, {1, :x, 3}) == result
+        assert :ets.tab2list(table) == [expected]
+      end
+    end
+
+    test "keys that are equal but not strictly equal" do
+      for {type, result, expected} <- [{:ordered_set, 6, {1, 6}}, {:set, 1, {1.0, 1}}] do
+        table = new_table([type])
+        :ets.insert(table, {1, 5})
+
+        assert :ets.update_counter(table, 1.0, 1, {:c, 0}) == result
+        assert :ets.lookup(table, 1.0) === [expected]
+      end
+    end
+
+    test "raises ArgumentError if the key is missing and there's no default" do
+      for type <- [:ordered_set, :set],
+          {update_op, other_errors} <- [
+            {1, []},
+            {{1, 1}, []},
+            {:x, [{3, @invalid_op_message}]}
+          ] do
+        errors = [{2, "not a key that exists in the table"} | other_errors]
+
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg(errors),
+                     {:ets, :update_counter, [new_table([type]), :a, update_op]}
+      end
+    end
+
+    test "raises ArgumentError and changes nothing if the update operation is bad" do
+      keypos_message = "the position is the same as the key position"
+      position_message = "the position in the update operation is out of range"
+
+      for type <- [:ordered_set, :set],
+          {update_op, message} <- [
+            {:x, @invalid_op_message},
+            {1.0, @invalid_op_message},
+            {{}, @invalid_op_message},
+            {{2}, @invalid_op_message},
+            {{2, 1, 1}, @invalid_op_message},
+            {{2, :x}, @invalid_op_message},
+            {{2.0, 1}, @invalid_op_message},
+            {{1, :x}, @invalid_op_message},
+            {{1, 1, :x, 1}, @invalid_op_message},
+            {{1, 1, 1, :x}, @invalid_op_message},
+            {{1, 1}, keypos_message},
+            {{0, 1}, position_message},
+            {{-(2 ** 59), 1}, position_message},
+            {{4, 1}, position_message},
+            {{2 ** 32 + 2, 1}, position_message},
+            {{2 ** 59 - 1, 1}, position_message},
+            {{2 ** 59, 1}, @counter_message},
+            {{-(2 ** 59) - 1, 1}, @counter_message},
+            {{3, 1}, @counter_message},
+            {[1], @counter_message},
+            {[{2, 1}, :x], @invalid_op_message},
+            {[{2, 1}, {3, 1}, {1, 1}], @counter_message},
+            {[{2, 1}, {1, 1}, {4, 1}], keypos_message},
+            {[{2, 1}, {4, 1}, {1, 1}], position_message},
+            {[{1, 1} | 0], keypos_message}
+          ],
+          [key | rest] <- [[:a], [:a, {:c, 1, :x}], [:b, {:c, 1, :x}]] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1, :x})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:ets, :update_counter, [table, key, update_op | rest]}
+
+        assert :ets.tab2list(table) == [{:a, 1, :x}]
+      end
+    end
+
+    test "raises ArgumentError without details if the update operation is an improper list of valid ones" do
+      table = new_table()
+      :ets.insert(table, {:a, 1})
+
+      for args <- [
+            [table, :a, [{2, 1} | 0]],
+            [table, :b, [{2, 1} | 0]],
+            [table, :a, [{2, 1} | {2, 1}], {:c, 1}],
+            [table, :b, [{2, 1} | 0], {:c, 1}],
+            [table, :a, [{2, 1} | 0], :c],
+            [@table_name, :a, [{2, 1} | 0]]
+          ] do
+        assert_error ArgumentError, "argument error", {:ets, :update_counter, args}
+        assert :ets.tab2list(table) == [{:a, 1}]
+      end
+    end
+
+    test "raises ArgumentError if the default is bad, whether the key is there or not" do
+      for type <- @table_types,
+          {default, message} <- [
+            {:c, "not a tuple"},
+            {{}, "default tuple too small"},
+            {{:c}, "default tuple too small"}
+          ],
+          key <- [:a, :b],
+          {update_op, other_errors} <- [
+            {{1, 1}, []},
+            {{2, 1}, []},
+            {:x, [{3, @invalid_op_message}]}
+          ] do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {1, :a})
+        errors = Enum.concat(other_errors, [{4, message}])
+
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg(errors),
+                     {:ets, :update_counter, [table, key, update_op, default]}
+      end
+    end
+
+    # Compares with assert on a boolean, so a failure doesn't print a million-digit integer.
+    test "raises SystemLimitError if the result is past the integer size limit" do
+      half = :erlang.bsl(1, wrap_term(4_194_239))
+      max = half - 1 + half
+
+      details =
+        3
+        |> build_argument_error_msg(@counter_message)
+        |> String.replace("were found ", "")
+
+      list = [{2, 1}, {3, 1}, {2, 1}]
+
+      # The operations before the failed one stay, but only in an object that was there.
+      for type <- [:ordered_set, :set],
+          {second, args} <- [
+            {1, [:a, {3, 1}]},
+            {1, [:a, {3, 1, 5, 0}]},
+            {2, [:a, list]},
+            {2, [:a, list, {:c, 1, 1}]},
+            {1, [:b, list, {:c, 1, max}]}
+          ] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1, max})
+
+        assert_error SystemLimitError,
+                     "a system limit has been reached due to " <> details,
+                     {:ets, :update_counter, [table | args]}
+
+        is_third_kept = :ets.lookup_element(table, :a, 3) == max
+
+        assert :ets.lookup_element(table, :a, 2) == second
+        assert is_third_kept
+        refute :ets.member(table, :b)
+      end
+    end
+
+    test "raises ArgumentError if the table is a bag or can't be written" do
+      {_pid, protected_table} = run_in_process(fn -> new_table([:protected]) end)
+
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      type_message =
+        "the table identifier refers to an ETS table of a type not supported by this operation"
+
+      for {table, message} <- [
+            {new_table([:bag]), type_message},
+            {new_table([:duplicate_bag]), type_message},
+            {protected_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          {args, other_errors} <- [
+            {[{2, 1}], []},
+            {[:x], [{3, @invalid_op_message}]},
+            {[{2, 1}, {:c, 1}], []},
+            {[:x, {:c, 1}], []}
+          ] do
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([{1, message} | other_errors]),
+                     {:ets, :update_counter, [table, :a | args]}
+      end
+    end
+  end
+
+  # Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
+  # the default.
+  describe "update_element/3 and update_element/4" do
+    test "updates the object with the key and no others" do
+      for type <- [:ordered_set, :set],
+          {element_spec, expected} <- [
+            {{2, :x}, {:a, :x, 2}},
+            {[{3, :x}, {2, :y}], {:a, :y, :x}},
+            {[{2, :x}, {3, :y}, {2, :z}], {:a, :z, :y}},
+            {[], {:a, 1, 2}}
+          ],
+          rest <- [[], [{:c}]] do
+        table = new_table([type])
+        :ets.insert(table, [{:a, 1, 2}, {:b, 1, 2}])
+
+        assert apply(:ets, :update_element, [table, :a, element_spec | rest]) == true
+        assert :ets.lookup(table, :a) == [expected]
+        assert :ets.lookup(table, :b) == [{:b, 1, 2}]
+      end
+    end
+
+    test "missing key" do
+      for type <- [:ordered_set, :set] do
+        table = new_table([type, {:keypos, 2}])
+
+        # Without a default the element spec isn't checked.
+        for element_spec <- [{1, :x}, {2, :x}, {4, :x}, :x, [{1, :x} | 0]] do
+          assert :ets.update_element(table, :a, element_spec) == false
+          assert :ets.first(table) == :"$end_of_table"
+        end
+
+        for {element_spec, expected} <- [
+              {{1, :x}, {:x, :a, 3}},
+              {[{1, :x}, {3, :y}, {1, :z}], {:z, :a, :y}},
+              {[], {1, :a, 3}}
+            ] do
+          assert :ets.update_element(table, :a, element_spec, {1, 2, 3}) == true
+          assert :ets.take(table, :a) == [expected]
+        end
+      end
+    end
+
+    test "keys that are equal but not strictly equal" do
+      for {type, is_updated, expected_3, expected_4} <- [
+            {:ordered_set, true, [{1, :x}], [{1, :y}]},
+            {:set, false, [], [{1.0, :y}]}
+          ] do
+        table = new_table([type])
+        :ets.insert(table, {1, :a})
+
+        assert :ets.update_element(table, 1.0, {2, :x}) == is_updated
+        assert :ets.lookup(table, 1.0) === expected_3
+
+        assert :ets.update_element(table, 1.0, {2, :y}, {:c, :d}) == true
+        assert :ets.lookup(table, 1.0) === expected_4
+      end
+    end
+
+    test "raises ArgumentError and changes nothing if the element spec is bad" do
+      invalid_message = "is not a valid element specification"
+      keypos_message = "the position is the same as the key position"
+      position_message = "the position in the update operation is out of range"
+
+      for type <- [:ordered_set, :set],
+          {element_spec, message} <- [
+            {:x, invalid_message},
+            {{}, invalid_message},
+            {{2}, invalid_message},
+            {{2, :x, :y}, invalid_message},
+            {{2.0, :x}, invalid_message},
+            {{-(2 ** 59) - 1, :x}, invalid_message},
+            {[[{2, :x}]], invalid_message},
+            {{2 ** 59, :x}, "out of range"},
+            {{2 ** 70, :x}, "out of range"},
+            {{1, :a}, keypos_message},
+            {{0, :x}, position_message},
+            {{-(2 ** 59), :x}, position_message},
+            {{3, :x}, position_message},
+            {{2 ** 32 + 2, :x}, position_message},
+            {{2 ** 59 - 1, :x}, position_message},
+            {[{2, :x}, :x], invalid_message},
+            {[{2, :x}, {1, :x}, {3, :x}], keypos_message},
+            {[{2, :x}, {3, :x}, {1, :x}], position_message},
+            {[{1, :x} | 0], keypos_message}
+          ],
+          [key | rest] <- [[:a], [:a, {:c, 2}], [:b, {:c, 2}]] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:ets, :update_element, [table, key, element_spec | rest]}
+
+        assert :ets.tab2list(table) == [{:a, 1}]
+      end
+    end
+
+    test "raises ArgumentError without details if the element spec is an improper list of valid pairs" do
+      table = new_table()
+      :ets.insert(table, {:a, 1})
+
+      for args <- [
+            [table, :a, [{2, :x} | 0]],
+            [table, :a, [{2, :x} | {2, :y}], {:c, 2}],
+            [table, :b, [{2, :x} | 0], {:c, 2}],
+            [table, :a, [{2, :x} | 0], :c],
+            [@table_name, :a, [{2, :x} | 0]]
+          ] do
+        assert_error ArgumentError, "argument error", {:ets, :update_element, args}
+        assert :ets.tab2list(table) == [{:a, 1}]
+      end
+    end
+
+    test "raises ArgumentError if the default is bad, whether the key is there or not" do
+      for type <- @table_types,
+          {default, message} <- [
+            {:c, "not a tuple"},
+            {{}, "default tuple too small"},
+            {{:c}, "default tuple too small"}
+          ],
+          key <- [:a, :b],
+          element_spec <- [{1, :x}, {2, :x}, :x] do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {1, :a})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(4, message),
+                     {:ets, :update_element, [table, key, element_spec, default]}
+      end
+    end
+
+    test "raises ArgumentError if the table is a bag" do
+      for type <- [:bag, :duplicate_bag],
+          key <- [:a, :b],
+          {element_spec, message} <- [
+            {{1, :x}, "out of range"},
+            {{2, :x}, "out of range"},
+            {:x, "is not a valid element specification"}
+          ],
+          rest <- [[], [{:c, 2}]] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:ets, :update_element, [table, key, element_spec | rest]}
+      end
+    end
+
+    test "raises ArgumentError if the table can't be written" do
+      {_pid, protected_table} = run_in_process(fn -> new_table([:protected]) end)
+
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      spec_message = "is not a valid element specification"
+
+      for {table, message} <- [
+            {protected_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          {args, other_errors} <- [
+            {[{2, :x}], []},
+            {[:x], [{3, spec_message}]},
+            {[{2, :x}, {:c, 2}], [{3, "out of range"}]},
+            {[:x, {:c, 2}], [{3, spec_message}]},
+            {[:x, :c], [{4, "not a tuple"}]}
+          ] do
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([{1, message} | other_errors]),
+                     {:ets, :update_element, [table, :a | args]}
+      end
+    end
+  end
+
+  describe "whereis/1" do
+    test "returns the same reference of a named table each time" do
+      new_table([:named_table])
+      result = :ets.whereis(@table_name)
+
+      assert is_reference(result)
+      assert :ets.whereis(@table_name) == result
+    end
+
+    test "private table of another process" do
+      run_in_process(fn -> new_table([:named_table, :private]) end)
+
+      assert is_reference(:ets.whereis(@table_name))
+    end
+
+    test "name with no table" do
+      # An unnamed table doesn't take its name.
+      new_table()
+
+      assert :ets.whereis(@table_name) == :undefined
+    end
+
+    test "name of a deleted table" do
+      new_table([:named_table])
+      :ets.delete(@table_name)
+
+      assert :ets.whereis(@table_name) == :undefined
+    end
+
+    test "a new table with the same name has another reference" do
+      new_table([:named_table])
+      old_reference = :ets.whereis(@table_name)
+      :ets.delete(@table_name)
+      new_table([:named_table])
+
+      assert :ets.whereis(@table_name) != old_reference
+    end
+
+    test "the reference works as the table's id" do
+      new_table([:named_table])
+      reference = :ets.whereis(@table_name)
+
+      assert :ets.insert(reference, {:a, 1}) == true
+      assert :ets.lookup(reference, :a) == [{:a, 1}]
+      assert :ets.lookup(@table_name, :a) == [{:a, 1}]
+
+      assert :ets.delete(reference) == true
+      assert :ets.whereis(@table_name) == :undefined
+    end
+
+    test "the reference of a deleted table is known as one" do
+      new_table([:named_table])
+      reference = :ets.whereis(@table_name)
+      :ets.delete(@table_name)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the table identifier does not refer to an existing ETS table"
+                   ),
+                   {:ets, :lookup, [reference, :a]}
+    end
+
+    test "raises ArgumentError if the argument isn't an atom" do
+      for name <- [1, "hologram_ets_test", make_ref(), new_table()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid table name (must be an atom)"),
+                     {:ets, :whereis, [name]}
       end
     end
   end

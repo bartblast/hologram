@@ -45,5 +45,13 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
   def spawn_with_function_name_and_variable_args(module, args),
     do: spawn(module, :__schema__, args)
 
+  def spawn_functions_with_function_name(module) do
+    {
+      :erlang.spawn_opt(module, :__schema__, [:fields], []),
+      :erlang.spawn_request(module, :__schema__, [:type, :field], []),
+      :erlang.spawn_request(node(), module, :__changeset__, [])
+    }
+  end
+
   def struct_call_with_fields(module, fields), do: module.__struct__(fields)
 end

@@ -10,6 +10,35 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("ERTS", () => {
+  describe("INIT_PID", () => {
+    const clientCreation = ERTS.nodeTable.clientCreation;
+
+    afterEach(() => {
+      ERTS.nodeTable.clientCreation = clientCreation;
+    });
+
+    it("is the PID of the client node's process 0, with this page load's creation", () => {
+      assert.deepStrictEqual(
+        ERTS.INIT_PID,
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 0, clientCreation]),
+      );
+    });
+
+    it("is the same object on each read", () => {
+      assert.strictEqual(ERTS.INIT_PID, ERTS.INIT_PID);
+    });
+
+    it("is made again after the creation changes", () => {
+      const oldPid = ERTS.INIT_PID;
+      ERTS.nodeTable.clientCreation = (clientCreation ^ 1) >>> 0;
+      const newPid = ERTS.INIT_PID;
+
+      assert.strictEqual(oldPid.segments[2], clientCreation);
+      assert.strictEqual(newPid.segments[2], ERTS.nodeTable.clientCreation);
+      assert.strictEqual(ERTS.INIT_PID, newPid);
+    });
+  });
+
   describe("formatErrorMap()", () => {
     const expandError = (fragment) => Type.bitstring(`expanded ${fragment}`);
 
@@ -98,27 +127,37 @@ describe("ERTS", () => {
     });
   });
 
-  describe("isRegexEngineLoaded()", () => {
-    let originalEngine;
+  describe("isRegexCompilerLoaded()", () => {
+    let originalCompiler, originalEngine;
 
     beforeEach(() => {
+      originalCompiler = ERTS.regexCompiler;
       originalEngine = ERTS.regex;
     });
 
     afterEach(() => {
+      ERTS.regexCompiler = originalCompiler;
       ERTS.regex = originalEngine;
     });
 
-    it("is true when an engine was set", () => {
+    it("is true when a compiler and an engine were set", () => {
+      ERTS.regexCompiler = {};
       ERTS.regex = {};
 
-      assert.isTrue(ERTS.isRegexEngineLoaded());
+      assert.isTrue(ERTS.isRegexCompilerLoaded());
     });
 
-    it("is false when no engine was set", () => {
+    it("is false when no compiler was set", () => {
+      ERTS.regexCompiler = null;
+
+      assert.isFalse(ERTS.isRegexCompilerLoaded());
+    });
+
+    // The compiler's script can come before the engine's.
+    it("is false when a compiler was set and no engine", () => {
       ERTS.regex = null;
 
-      assert.isFalse(ERTS.isRegexEngineLoaded());
+      assert.isFalse(ERTS.isRegexCompilerLoaded());
     });
   });
 
@@ -147,6 +186,35 @@ describe("ERTS", () => {
         () => ERTS.regex,
         HologramRuntimeError,
         "The regex engine is not loaded",
+      );
+    });
+  });
+
+  describe("regexCompiler", () => {
+    let originalCompiler;
+
+    beforeEach(() => {
+      originalCompiler = ERTS.regexCompiler;
+    });
+
+    afterEach(() => {
+      ERTS.regexCompiler = originalCompiler;
+    });
+
+    it("gives the compiler that was set", () => {
+      const compiler = {};
+      ERTS.regexCompiler = compiler;
+
+      assert.strictEqual(ERTS.regexCompiler, compiler);
+    });
+
+    it("raises when no compiler was set", () => {
+      ERTS.regexCompiler = null;
+
+      assert.throws(
+        () => ERTS.regexCompiler,
+        HologramRuntimeError,
+        "The regex compiler is not loaded",
       );
     });
   });
@@ -272,6 +340,12 @@ describe("ERTS", () => {
       const result = ERTS.uniqueReference();
 
       assert.strictEqual(result.node, ERTS.nodeTable.CLIENT_NODE);
+    });
+
+    it("uses this page load's creation", () => {
+      const result = ERTS.uniqueReference();
+
+      assert.strictEqual(result.creation, ERTS.nodeTable.clientCreation);
     });
 
     it("consecutive calls return unique references", () => {

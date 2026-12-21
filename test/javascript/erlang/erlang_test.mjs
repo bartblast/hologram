@@ -45,6 +45,7 @@ import ERTS from "../../../assets/js/erts.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -276,8 +277,16 @@ function ertsErrorFrame(functionName, args, cause = null) {
 }
 
 describe("Erlang", () => {
-  const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+  const clientCreationBytes = [24, 16, 8, 0].map(
+    (shift) => (ERTS.nodeTable.clientCreation >>> shift) & 255,
+  );
+
+  const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+    99999,
+    ERTS.nodeTable.clientCreation,
+  ]);
   const dataAbc = Type.bitstring("abc");
+  const otherCreationPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 7]);
   const remotePort = Type.port("a@host", [5, 7]);
   const unknownName = Type.atom("nosuch_hologram");
 
@@ -790,23 +799,27 @@ describe("Erlang", () => {
       });
 
       it("of the client node", () => {
-        assertEncoded(Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]), [
-          131,
-          88,
-          ...clientNodeBytes,
-          0,
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          2,
-          0,
-          0,
-          0,
-          0,
-        ]);
+        assertEncoded(
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+            1,
+            2,
+            ERTS.nodeTable.clientCreation,
+          ]),
+          [
+            131,
+            88,
+            ...clientNodeBytes,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            2,
+            ...clientCreationBytes,
+          ],
+        );
       });
     });
 
@@ -822,13 +835,19 @@ describe("Erlang", () => {
       });
 
       it("of the client node", () => {
-        assertEncoded(Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]), [
-          131,
-          120,
-          ...clientNodeBytes,
-          ...[0, 0, 0, 0, 0, 0, 0, 5],
-          ...[0, 0, 0, 0],
-        ]);
+        assertEncoded(
+          Type.port(ERTS.nodeTable.CLIENT_NODE, [
+            5,
+            ERTS.nodeTable.clientCreation,
+          ]),
+          [
+            131,
+            120,
+            ...clientNodeBytes,
+            ...[0, 0, 0, 0, 0, 0, 0, 5],
+            ...clientCreationBytes,
+          ],
+        );
       });
 
       it("the largest id held as a number", () => {
@@ -865,13 +884,17 @@ describe("Erlang", () => {
 
       it("of the client node", () => {
         assertEncoded(
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [3, 2, 1],
+          ),
           [
             131,
             90,
             ...[0, 3],
             ...clientNodeBytes,
-            ...[0, 0, 0, 0],
+            ...clientCreationBytes,
             ...[0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 1],
           ],
         );
@@ -932,7 +955,12 @@ describe("Erlang", () => {
 
     // The layout is the BEAM's. The uniq bytes and the node of the PID are the client's own.
     describe("local funs", () => {
-      const initPidBytes = [88, ...clientNodeBytes, ...new Array(12).fill(0)];
+      const initPidBytes = [
+        88,
+        ...clientNodeBytes,
+        ...new Array(8).fill(0),
+        ...clientCreationBytes,
+      ];
 
       // Funs of the Erlang module u.
       const buildCompiledFun = (arity, index, env) =>
@@ -1508,27 +1536,70 @@ describe("Erlang", () => {
       };
 
       it("own PID", () => {
-        const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]);
+        const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          1,
+          2,
+          ERTS.nodeTable.clientCreation,
+        ]);
 
-        assertEncodedLocal(term, [88, 106, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]);
+        assertEncodedLocal(term, [
+          88,
+          106,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          2,
+          ...clientCreationBytes,
+        ]);
       });
 
       it("own port", () => {
-        const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+        const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+          5,
+          ERTS.nodeTable.clientCreation,
+        ]);
 
-        assertEncodedLocal(
-          term,
-          [120, 106, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0],
-        );
+        assertEncodedLocal(term, [
+          120,
+          106,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5,
+          ...clientCreationBytes,
+        ]);
       });
 
       it("own reference", () => {
-        const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2]);
-
-        assertEncodedLocal(
-          term,
-          [90, 0, 2, 106, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2],
+        const term = Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation,
+          [1, 2],
         );
+
+        assertEncodedLocal(term, [
+          90,
+          0,
+          2,
+          106,
+          ...clientCreationBytes,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          2,
+        ]);
       });
 
       it("identifiers of another node", () => {
@@ -1603,7 +1674,12 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(
           creatorBytes,
-          Uint8Array.from([88, 106, ...new Array(12).fill(0)]),
+          Uint8Array.from([
+            88,
+            106,
+            ...new Array(8).fill(0),
+            ...clientCreationBytes,
+          ]),
         );
 
         // The size covers everything after the tag.
@@ -6559,6 +6635,18 @@ describe("Erlang", () => {
   describe("binary_to_term/1", () => {
     const binary_to_term = Erlang["binary_to_term/1"];
 
+    // LOCAL_EXT, the hash of the term's bytes, then the term's bytes.
+    const local = (termBytes, hashOffset = 0) => {
+      const hash =
+        Erlang["_local_term_hash/1"](Uint8Array.from(termBytes)) + hashOffset;
+
+      return [
+        121,
+        ...[24, 16, 8, 0].map((shift) => (hash >>> shift) & 255),
+        ...termBytes,
+      ];
+    };
+
     describe("integers", () => {
       it("decodes small positive integer (SMALL_INTEGER_EXT)", () => {
         // :erlang.term_to_binary(42) = <<131, 97, 42>>
@@ -8177,34 +8265,41 @@ describe("Erlang", () => {
       it("gives the node's own references 3 ID words", () => {
         const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
 
-        const decode = (creation, idWords) =>
+        const decode = (creationBytes, idWords) =>
           binary_to_term(
             Bitstring.fromBytes([
-              ...[131, 90, 0, idWords.length, ...node, 0, 0, 0, creation],
+              ...[131, 90, 0, idWords.length, ...node, ...creationBytes],
               ...idWords.flatMap((word) => [0, 0, 0, word]),
             ]),
           );
 
         const ownReference = (idWords) =>
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, idWords);
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            idWords,
+          );
 
-        assert.deepStrictEqual(decode(0, [7]), ownReference([7, 0, 0]));
-        assert.deepStrictEqual(decode(0, [7, 8]), ownReference([7, 8, 0]));
-        assert.deepStrictEqual(decode(0, [7, 8, 9]), ownReference([7, 8, 9]));
+        const decodeOwn = (idWords) => decode(clientCreationBytes, idWords);
+
+        assert.deepStrictEqual(decodeOwn([7]), ownReference([7, 0, 0]));
+        assert.deepStrictEqual(decodeOwn([7, 8]), ownReference([7, 8, 0]));
+        assert.deepStrictEqual(decodeOwn([7, 8, 9]), ownReference([7, 8, 9]));
 
         assert.deepStrictEqual(
-          decode(0, [7, 8, 9, 10, 11]),
+          decodeOwn([7, 8, 9, 10, 11]),
           ownReference([7, 8, 9]),
         );
 
-        // The dropped words are still skipped, here in NEW_REFERENCE_EXT (114).
+        // The dropped words are still skipped, here in NEW_REFERENCE_EXT (114). Its creation has 1
+        // byte, so it can be the node's own only with the node left out.
         const words = [7, 8, 9, 10, 11].flatMap((word) => [0, 0, 0, word]);
 
         assert.deepStrictEqual(
           binary_to_term(
             Bitstring.fromBytes([
-              ...[131, 104, 2, 114, 0, 5, ...node, 0, ...words],
-              ...[97, 1],
+              131,
+              ...local([104, 2, 114, 0, 5, 106, 0, ...words, 97, 1]),
             ]),
           ),
           Type.tuple([ownReference([7, 8, 9]), integer1]),
@@ -8212,7 +8307,7 @@ describe("Erlang", () => {
 
         // Another creation means another node.
         assert.deepStrictEqual(
-          decode(1, [7]),
+          decode([0, 0, 0, 1], [7]),
           Type.reference(ERTS.nodeTable.CLIENT_NODE, 1, [7]),
         );
       });
@@ -8348,27 +8443,28 @@ describe("Erlang", () => {
       });
 
       it("decodes the largest ID and serial of the node's own PID", () => {
-        const pid = Type.pid(
-          ERTS.nodeTable.CLIENT_NODE,
-          [268435455, 4294967295, 0],
-        );
+        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          268435455,
+          4294967295,
+          ERTS.nodeTable.clientCreation,
+        ]);
 
         const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
 
         // prettier-ignore
         const binary = Bitstring.fromBytes([
-          131, 88, 119, node.length, ...node, 15, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0,
+          131, 88, 119, node.length, ...node, 15, 255, 255, 255, 255, 255, 255, 255, ...clientCreationBytes,
         ]);
 
         assert.deepStrictEqual(binary_to_term(binary), pid);
       });
 
       it("raises ArgumentError for PID_EXT with a too large ID of the node's own PID", () => {
-        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
-
-        // prettier-ignore
+        // The creation of PID_EXT has 1 byte, so it can be the node's own only with the node left
+        // out.
         const binary = Bitstring.fromBytes([
-          131, 103, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0,
+          131,
+          ...local([103, 106, 16, 0, 0, 0, 0, 0, 0, 0, 0]),
         ]);
 
         assertBoxedError(
@@ -8378,12 +8474,26 @@ describe("Erlang", () => {
         );
       });
 
+      it("decodes PID_EXT with the client's node and an ID over 28 bits, as the PID of another creation", () => {
+        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
+
+        // prettier-ignore
+        const binary = Bitstring.fromBytes([
+          131, 103, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+
+        assert.deepStrictEqual(
+          binary_to_term(binary),
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [268435456, 0, 0]),
+        );
+      });
+
       it("raises ArgumentError for NEW_PID_EXT with a too large ID of the node's own PID", () => {
         const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
 
         // prettier-ignore
         const binary = Bitstring.fromBytes([
-          131, 88, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+          131, 88, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, ...clientCreationBytes,
         ]);
 
         assertBoxedError(
@@ -8573,25 +8683,28 @@ describe("Erlang", () => {
       it("decodes the largest ID of the node's own port", () => {
         const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
 
-        // ID=2^60 - 1, Creation=0
+        // ID=2^60 - 1
         const binary = Bitstring.fromBytes([
           ...[131, 120, ...node],
-          ...[15, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0],
+          ...[15, 255, 255, 255, 255, 255, 255, 255, ...clientCreationBytes],
         ]);
 
         assert.deepStrictEqual(
           binary_to_term(binary),
-          Type.port(ERTS.nodeTable.CLIENT_NODE, [0xfffffffffffffffn, 0]),
+          Type.port(ERTS.nodeTable.CLIENT_NODE, [
+            0xfffffffffffffffn,
+            ERTS.nodeTable.clientCreation,
+          ]),
         );
       });
 
       it("raises ArgumentError for V4_PORT_EXT with a too large ID of the node's own port", () => {
         const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
 
-        // ID=2^60, Creation=0
+        // ID=2^60
         const binary = Bitstring.fromBytes([
           ...[131, 120, ...node],
-          ...[16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          ...[16, 0, 0, 0, 0, 0, 0, 0, ...clientCreationBytes],
         ]);
 
         assertBoxedError(
@@ -8831,7 +8944,8 @@ describe("Erlang", () => {
         119,
         15,
         ...textBytes("hologram_client"),
-        ...new Array(12).fill(0),
+        ...new Array(8).fill(0),
+        ...clientCreationBytes,
       ];
 
       const invalidTermMsg = buildArgumentErrorMsg(
@@ -9894,25 +10008,14 @@ describe("Erlang", () => {
 
     describe("local form", () => {
       const clientNode = ERTS.nodeTable.CLIENT_NODE;
-      const ownPid = Type.pid(clientNode, [5, 6, 0]);
+      const clientCreation = ERTS.nodeTable.clientCreation;
+      const ownPid = Type.pid(clientNode, [5, 6, clientCreation]);
 
       // NEW_PID_EXT with NIL_EXT in place of the node.
       const ownPidBytes = [88, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 0];
 
       const decode = (bytes) =>
         binary_to_term(Bitstring.fromBytes([131, ...bytes]));
-
-      // LOCAL_EXT, the hash of the term's bytes, then the term's bytes.
-      const local = (termBytes, hashOffset = 0) => {
-        const hash =
-          Erlang["_local_term_hash/1"](Uint8Array.from(termBytes)) + hashOffset;
-
-        return [
-          121,
-          ...[24, 16, 8, 0].map((shift) => (hash >>> shift) & 255),
-          ...termBytes,
-        ];
-      };
 
       const assertRaises = (bytes) =>
         assertBoxedError(
@@ -9924,7 +10027,7 @@ describe("Erlang", () => {
       it("gives back what the encoder wrote", () => {
         const term = Type.tuple([
           ERTS.INIT_PID,
-          Type.port(clientNode, [5, 0]),
+          Type.port(clientNode, [5, clientCreation]),
           ERTS.uniqueReference(),
           Type.pid(clientNode, [1, 2, 3]),
           Type.pid("n", [1, 2, 3]),
@@ -9947,7 +10050,7 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(decode(local(ownPidBytes)), ownPid);
 
-        const port = Type.port(clientNode, [5, 0]);
+        const port = Type.port(clientNode, [5, clientCreation]);
 
         assert.deepStrictEqual(decode(local([102, 106, 0, 0, 0, 5, 0])), port);
 
@@ -9961,7 +10064,7 @@ describe("Erlang", () => {
           port,
         );
 
-        const reference = Type.reference(clientNode, 0, [7, 0, 0]);
+        const reference = Type.reference(clientNode, clientCreation, [7, 0, 0]);
 
         assert.deepStrictEqual(
           decode(local([101, 106, 0, 0, 0, 7, 0])),
@@ -11750,10 +11853,405 @@ describe("Erlang", () => {
     });
   });
 
+  describe("demonitor/1", () => {
+    const demonitor = Erlang["demonitor/1"];
+    const monitor = Erlang["monitor/2"];
+    const processAtom = Type.atom("process");
+    const reason = Type.atom("my_reason");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    const mailbox = () => Scheduler.current().mailbox;
+
+    it("takes away a monitor that hasn't fired, so it never fires", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      assert.deepStrictEqual(demonitor(ref), Type.boolean(true));
+      assert.strictEqual(Scheduler.current().monitors.size, 0);
+      assert.strictEqual(process.monitoredBy.size, 0);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("returns true and leaves the DOWN message after the monitor fired", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(demonitor(ref), Type.boolean(true));
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([Type.atom("DOWN"), ref, processAtom, process.pid, reason]),
+      ]);
+    });
+
+    it("returns true for a reference of no monitor, also of the client's node from another creation", () => {
+      for (const ref of [
+        ERTS.uniqueReference(),
+        Type.reference(ERTS.nodeTable.CLIENT_NODE, 7, [3, 2, 1]),
+      ]) {
+        assert.deepStrictEqual(demonitor(ref), Type.boolean(true));
+      }
+    });
+
+    it("leaves a monitor of another process with the reference", () => {
+      const target = spawnWaiting();
+      let ref = null;
+
+      const owner = Scheduler.spawn(() => {
+        ref = monitor(processAtom, target.pid);
+        return Scheduler.pause(() => null);
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(demonitor(ref), Type.boolean(true));
+      assert.strictEqual(owner.monitors.size, 1);
+      assert.strictEqual(target.monitoredBy.size, 1);
+    });
+
+    it("raises ArgumentError if the argument is not a reference, or is one of another node", () => {
+      for (const ref of [atomA, Type.reference("a@host", 1, [3, 2, 1])]) {
+        assertBoxedError(
+          () => demonitor(ref),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a reference"),
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(catchError(() => demonitor(atomA)).stacktrace, [
+        ertsErrorFrame("demonitor", Type.list([atomA])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const ref of [ERTS.uniqueReference(), atomA]) {
+        assert.throw(
+          () => demonitor(ref),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("demonitor/2", () => {
+    const demonitor = Erlang["demonitor/2"];
+    const monitor = Erlang["monitor/2"];
+    const flush = Type.atom("flush");
+    const info = Type.atom("info");
+    const processAtom = Type.atom("process");
+    const reason = Type.atom("my_reason");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    const downMessage = (ref, pid) =>
+      Type.tuple([Type.atom("DOWN"), ref, processAtom, pid, reason]);
+
+    const madeUpMessage = (ref) =>
+      Type.tuple([
+        Type.atom("z"),
+        ref,
+        Type.integer(1),
+        Type.integer(2),
+        Type.integer(3),
+      ]);
+
+    // The live messages, since taking out the first one only moves the mailbox's head.
+    const mailbox = () => {
+      const process = Scheduler.current();
+      return process.mailbox.slice(process.mailboxHead);
+    };
+
+    // Gives a monitor that has fired, with its DOWN message in the caller's mailbox.
+    function firedMonitor() {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      return {ref, pid: process.pid};
+    }
+
+    it("takes away a monitor that hasn't fired, like demonitor/1, with no options", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      assert.deepStrictEqual(demonitor(ref, Type.list()), Type.boolean(true));
+      assert.strictEqual(process.monitoredBy.size, 0);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("with info, returns true if it took the monitor away", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([info])),
+        Type.boolean(true),
+      );
+
+      assert.strictEqual(process.monitoredBy.size, 0);
+    });
+
+    it("with info, returns false after the monitor fired, and leaves the DOWN message", () => {
+      const {ref, pid} = firedMonitor();
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([info])),
+        Type.boolean(false),
+      );
+
+      assert.deepStrictEqual(mailbox(), [downMessage(ref, pid)]);
+    });
+
+    it("with info, returns false for a reference of no monitor and for a monitor of the caller on itself", () => {
+      const selfRef = monitor(processAtom, ERTS.INIT_PID);
+
+      for (const ref of [ERTS.uniqueReference(), selfRef]) {
+        assert.deepStrictEqual(
+          demonitor(ref, Type.list([info])),
+          Type.boolean(false),
+        );
+      }
+    });
+
+    it("with info, takes away a monitor of the time offset", () => {
+      const ref = monitor(Type.atom("time_offset"), Type.atom("clock_service"));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([info])),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([info])),
+        Type.boolean(false),
+      );
+    });
+
+    it("with flush, takes out the first 5-tuple with the reference after the monitor fired", () => {
+      const {ref} = firedMonitor();
+      const other = Type.tuple([atomA, ERTS.uniqueReference()]);
+
+      Scheduler.send(ERTS.INIT_PID, other);
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush])),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(mailbox(), [other, madeUpMessage(ref)]);
+    });
+
+    it("with flush, takes out only the first 5-tuple with the reference", () => {
+      const ref = ERTS.uniqueReference();
+
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush])),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(mailbox(), [madeUpMessage(ref)]);
+    });
+
+    it("with flush, takes nothing out when it took the monitor away", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      Scheduler.send(ERTS.INIT_PID, madeUpMessage(ref));
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush])),
+        Type.boolean(true),
+      );
+
+      assert.deepStrictEqual(mailbox(), [madeUpMessage(ref)]);
+    });
+
+    it("with flush and info, returns false and takes the DOWN message out after the monitor fired", () => {
+      const {ref} = firedMonitor();
+
+      assert.deepStrictEqual(
+        demonitor(ref, Type.list([flush, info])),
+        Type.boolean(false),
+      );
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("takes repeated options", () => {
+      assert.deepStrictEqual(
+        demonitor(ERTS.uniqueReference(), Type.list([info, info, flush])),
+        Type.boolean(false),
+      );
+    });
+
+    it("works in a spawned process", () => {
+      const target = spawnWaiting();
+      let result = null;
+
+      const owner = Scheduler.spawn(() => {
+        const ref = monitor(processAtom, target.pid);
+        result = demonitor(ref, Type.list([info]));
+
+        return Scheduler.pause(() => null);
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(result, Type.boolean(true));
+      assert.strictEqual(owner.monitors.size, 0);
+      assert.strictEqual(target.monitoredBy.size, 0);
+    });
+
+    it("raises ArgumentError if the first argument is not a reference", () => {
+      assertBoxedError(
+        () => demonitor(atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a reference"),
+      );
+    });
+
+    it("raises ArgumentError if the reference is of another node", () => {
+      assertBoxedError(
+        () =>
+          demonitor(Type.reference("a@host", 1, [3, 2, 1]), Type.list([info])),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError if the options are not a list", () => {
+      assertBoxedError(
+        () => demonitor(ERTS.uniqueReference(), info),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the options are not a proper list", () => {
+      assertBoxedError(
+        () =>
+          demonitor(ERTS.uniqueReference(), Type.improperList([info, flush])),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if an option is invalid, and takes no monitor away", () => {
+      const process = spawnWaiting();
+      const ref = monitor(processAtom, process.pid);
+
+      for (const option of [
+        atomA,
+        Type.tuple([info, Type.boolean(true)]),
+        Type.bitstring("info"),
+      ]) {
+        assertBoxedError(
+          () => demonitor(ref, Type.list([info, option])),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid option in list"),
+        );
+      }
+
+      assert.strictEqual(process.monitoredBy.size, 1);
+    });
+
+    it("raises ArgumentError that reports all the invalid arguments", () => {
+      assertBoxedError(
+        () => demonitor(atomA, Type.atom("b")),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not a reference"],
+          [2, "not a list"],
+        ]),
+      );
+    });
+
+    it("raises ArgumentError that doesn't report an invalid option next to an invalid reference", () => {
+      assertBoxedError(
+        () => demonitor(atomA, Type.list([Type.atom("b")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a reference"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [atomA, Type.list()];
+
+      assert.deepStrictEqual(catchError(() => demonitor(...args)).stacktrace, [
+        ertsErrorFrame("demonitor", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const ref of [ERTS.uniqueReference(), atomA]) {
+        assert.throw(
+          () => demonitor(ref, Type.list()),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("dist_ctrl_get_data/1", () => {
     const dist_ctrl_get_data = Erlang["dist_ctrl_get_data/1"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -11790,7 +12288,11 @@ describe("Erlang", () => {
     const dist_ctrl_get_data_notification =
       Erlang["dist_ctrl_get_data_notification/1"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -11826,7 +12328,11 @@ describe("Erlang", () => {
   describe("dist_ctrl_get_opt/2", () => {
     const dist_ctrl_get_opt = Erlang["dist_ctrl_get_opt/2"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -11865,7 +12371,11 @@ describe("Erlang", () => {
   describe("dist_ctrl_input_handler/2", () => {
     const dist_ctrl_input_handler = Erlang["dist_ctrl_input_handler/2"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -11901,7 +12411,11 @@ describe("Erlang", () => {
   describe("dist_ctrl_put_data/2", () => {
     const dist_ctrl_put_data = Erlang["dist_ctrl_put_data/2"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -11940,7 +12454,11 @@ describe("Erlang", () => {
   describe("dist_ctrl_set_opt/3", () => {
     const dist_ctrl_set_opt = Erlang["dist_ctrl_set_opt/3"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -11980,7 +12498,11 @@ describe("Erlang", () => {
   describe("dist_get_stat/1", () => {
     const dist_get_stat = Erlang["dist_get_stat/1"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -12940,6 +13462,272 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(error.stacktrace, [outerFrame]);
       assert.isTrue(callerFrame.hidden);
+    });
+  });
+
+  describe("exit/2", () => {
+    const exit = Erlang["exit/2"];
+    const kill = Type.atom("kill");
+    const killed = Type.atom("killed");
+    const normal = Type.atom("normal");
+    const reason = Type.atom("my_reason");
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function spawnWaiting(trapExit = false) {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      process.trapExit = trapExit;
+      Scheduler.run();
+
+      return process;
+    }
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    // Runs fun in a new process, with the process's PID, and returns the process once it ended.
+    // reached is true when fun returned.
+    function runInProcess(fun) {
+      const result = {reached: false};
+
+      result.process = Scheduler.spawn(() => {
+        fun(Scheduler.current().pid);
+        result.reached = true;
+
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      return result;
+    }
+
+    function assertExited(process, expectedReason) {
+      assert.strictEqual(process.status, "exited");
+      assert.deepStrictEqual(process.exitReason, expectedReason);
+    }
+
+    const exitMessage = (pid, reason) =>
+      Type.tuple([Type.atom("EXIT"), pid, reason]);
+
+    it("ends a process that doesn't trap exits with the reason", () => {
+      const process = spawnWaiting();
+
+      assertBoxedTrue(exit(process.pid, reason));
+      assertExited(process, reason);
+      assert.isNull(Scheduler.lookup(process.pid));
+    });
+
+    it("does nothing to a process that doesn't trap exits for normal", () => {
+      const process = spawnWaiting();
+
+      assertBoxedTrue(exit(process.pid, normal));
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(Scheduler.lookup(process.pid), process);
+    });
+
+    it("gives a process that traps exits an EXIT message from the caller", () => {
+      const process = spawnWaiting(true);
+
+      assertBoxedTrue(exit(process.pid, reason));
+      assertBoxedTrue(exit(process.pid, normal));
+
+      assert.deepStrictEqual(process.mailbox, [
+        exitMessage(ERTS.INIT_PID, reason),
+        exitMessage(ERTS.INIT_PID, normal),
+      ]);
+
+      assert.isNull(process.exitReason);
+    });
+
+    it("ends a process with killed for kill, also when it traps exits", () => {
+      const process = spawnWaiting();
+      const trapping = spawnWaiting(true);
+
+      assertBoxedTrue(exit(process.pid, kill));
+      assertBoxedTrue(exit(trapping.pid, kill));
+
+      assertExited(process, killed);
+      assertExited(trapping, killed);
+    });
+
+    it("ends a process that waits in a receive with a timeout, with nothing of it left", () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      try {
+        const onTimeout = sinon.spy();
+
+        const process = Scheduler.spawn(
+          () => Scheduler.waitForMessage(() => null, 60_000, onTimeout),
+          [],
+        );
+
+        Scheduler.run();
+        assert.strictEqual(clock.countTimers(), 1);
+
+        assertBoxedTrue(exit(process.pid, reason));
+
+        assertExited(process, reason);
+        assert.strictEqual(clock.countTimers(), 0);
+
+        clock.tick(120_000);
+        Scheduler.run();
+        sinon.assert.notCalled(onTimeout);
+      } finally {
+        Scheduler.reset();
+        clock.restore();
+      }
+    });
+
+    it("ends the processes linked to the one it ends", () => {
+      const process = spawnWaiting();
+      const linked = spawnWaiting();
+      Scheduler.link(process, linked);
+
+      assertBoxedTrue(exit(process.pid, kill));
+
+      assertExited(process, killed);
+      assertExited(linked, killed);
+    });
+
+    it("ends the caller when it kills a process the caller is linked to", () => {
+      const child = spawnWaiting();
+
+      const {process, reached} = runInProcess(() => {
+        Scheduler.link(Scheduler.current(), child);
+        exit(child.pid, kill);
+      });
+
+      assert.isFalse(reached);
+      assertExited(child, killed);
+      assertExited(process, killed);
+    });
+
+    it("ends the caller that sends itself a reason", () => {
+      const {process, reached} = runInProcess((self) => exit(self, reason));
+
+      assert.isFalse(reached);
+      assertExited(process, reason);
+    });
+
+    it("ends the caller that sends itself normal when it doesn't trap exits", () => {
+      const {process, reached} = runInProcess((self) => exit(self, normal));
+
+      assert.isFalse(reached);
+      assertExited(process, normal);
+    });
+
+    it("ends the caller that sends itself kill with killed, also when it traps exits", () => {
+      const {process, reached} = runInProcess((self) => {
+        Scheduler.current().trapExit = true;
+        exit(self, kill);
+      });
+
+      assert.isFalse(reached);
+      assertExited(process, killed);
+    });
+
+    it("gives the caller that traps exits an EXIT message for what it sends itself", () => {
+      let mailbox = null;
+
+      const {process, reached} = runInProcess((self) => {
+        Scheduler.current().trapExit = true;
+        assertBoxedTrue(exit(self, normal));
+        assertBoxedTrue(exit(self, reason));
+        mailbox = [...Scheduler.current().mailbox];
+      });
+
+      assert.isTrue(reached);
+      assert.strictEqual(process.status, "done");
+
+      assert.deepStrictEqual(mailbox, [
+        exitMessage(process.pid, normal),
+        exitMessage(process.pid, reason),
+      ]);
+    });
+
+    // Client-only: the root process can't end, so the call stops with the exit.
+    it("throws a ProcessExit outside the loop when the caller sends itself a reason that ends it", () => {
+      for (const [sent, expected] of [
+        [reason, reason],
+        [normal, normal],
+        [kill, killed],
+      ]) {
+        const error = catchError(() => exit(ERTS.INIT_PID, sent));
+
+        assert.instanceOf(error, ProcessExit);
+        assert.deepStrictEqual(error.reason, expected);
+      }
+    });
+
+    it("does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference", () => {
+      for (const dest of [
+        deadPid(),
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]),
+        remotePid,
+        closedPort,
+        otherCreationPort,
+        Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation,
+          [3, 2, 1],
+        ),
+        Type.reference("a@host", 5, [3, 2, 1]),
+      ]) {
+        assertBoxedTrue(exit(dest, kill));
+      }
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("raises ArgumentError if the destination is not a pid, a port or a reference", () => {
+      assertBoxedError(
+        () => exit(atomA, reason),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid destination"),
+      );
+    });
+
+    it("raises ArgumentError if the destination is a port of another node", () => {
+      assertBoxedError(
+        () => exit(remotePort, reason),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid destination"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(catchError(() => exit(atomA, reason)).stacktrace, [
+        ertsErrorFrame("exit", Type.list([atomA, reason])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const dest of [ERTS.INIT_PID, atomA]) {
+        assert.throw(
+          () => exit(dest, reason),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
     });
   });
 
@@ -16983,6 +17771,210 @@ describe("Erlang", () => {
     });
   });
 
+  describe("link/1", () => {
+    const link = Erlang["link/1"];
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    function linkedPids(process) {
+      return [...(process.links?.values() ?? [])];
+    }
+
+    it("links the caller and the process with the PID", () => {
+      const process = spawnWaiting();
+      const caller = Scheduler.current();
+
+      assertBoxedTrue(link(process.pid));
+      assert.deepStrictEqual(linkedPids(caller), [process.pid]);
+      assert.deepStrictEqual(linkedPids(process), [caller.pid]);
+    });
+
+    it("makes one link when called twice", () => {
+      const process = spawnWaiting();
+      const caller = Scheduler.current();
+
+      assertBoxedTrue(link(process.pid));
+      assertBoxedTrue(link(process.pid));
+      assert.deepStrictEqual(linkedPids(caller), [process.pid]);
+      assert.deepStrictEqual(linkedPids(process), [caller.pid]);
+    });
+
+    it("does nothing for the caller itself", () => {
+      const caller = Scheduler.current();
+
+      assertBoxedTrue(link(caller.pid));
+      assert.deepStrictEqual(linkedPids(caller), []);
+    });
+
+    it("raises ErlangError for a process that has ended", () => {
+      assertBoxedError(
+        () => link(deadPid()),
+        "ErlangError",
+        buildErlangErrorMsg(":noproc"),
+      );
+    });
+
+    it("raises ErlangError for a PID of the client's node from another creation", () => {
+      assertBoxedError(
+        () => link(Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7])),
+        "ErlangError",
+        buildErlangErrorMsg(":noproc"),
+      );
+    });
+
+    it("raises ErlangError for a port, also of the client's node from another creation, since the client has none open", () => {
+      for (const port of [closedPort, otherCreationPort]) {
+        assertBoxedError(
+          () => link(port),
+          "ErlangError",
+          buildErlangErrorMsg(":noproc"),
+        );
+      }
+    });
+
+    it("gives a caller that traps exits an EXIT message for a process that has ended", () => {
+      const pid = deadPid();
+      const caller = Scheduler.current();
+      caller.trapExit = true;
+
+      assertBoxedTrue(link(pid));
+
+      assert.deepStrictEqual(caller.mailbox, [
+        Type.tuple([Type.atom("EXIT"), pid, Type.atom("noproc")]),
+      ]);
+
+      assert.deepStrictEqual(linkedPids(caller), []);
+    });
+
+    it("gives a caller that traps exits an EXIT message for a PID of the client's node from another creation", () => {
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]);
+      const caller = Scheduler.current();
+      caller.trapExit = true;
+
+      assertBoxedTrue(link(pid));
+
+      assert.deepStrictEqual(caller.mailbox, [
+        Type.tuple([Type.atom("EXIT"), pid, Type.atom("noproc")]),
+      ]);
+    });
+
+    it("gives a caller that traps exits an EXIT message for a port, also of the client's node from another creation", () => {
+      const caller = Scheduler.current();
+      caller.trapExit = true;
+
+      assertBoxedTrue(link(closedPort));
+      assertBoxedTrue(link(otherCreationPort));
+
+      assert.deepStrictEqual(caller.mailbox, [
+        Type.tuple([Type.atom("EXIT"), closedPort, Type.atom("noproc")]),
+        Type.tuple([Type.atom("EXIT"), otherCreationPort, Type.atom("noproc")]),
+      ]);
+    });
+
+    it("gives a caller that traps exits an EXIT message for a process of another node", () => {
+      const caller = Scheduler.current();
+      caller.trapExit = true;
+
+      assertBoxedTrue(link(remotePid));
+
+      assert.deepStrictEqual(caller.mailbox, [
+        Type.tuple([Type.atom("EXIT"), remotePid, Type.atom("noconnection")]),
+      ]);
+
+      assert.deepStrictEqual(linkedPids(caller), []);
+    });
+
+    it("ends the caller for a process of another node when it doesn't trap exits", () => {
+      let reason = null;
+
+      const process = Scheduler.spawn(() => {
+        link(remotePid);
+        reason = "not ended";
+
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.isNull(reason);
+      assert.strictEqual(process.status, "exited");
+      assert.deepStrictEqual(process.exitReason, Type.atom("noconnection"));
+    });
+
+    // Client-only: the root process can't end, so the call stops with the exit.
+    it("throws a ProcessExit outside the loop for a process of another node when the caller doesn't trap exits", () => {
+      const error = catchError(() => link(remotePid));
+
+      assert.instanceOf(error, ProcessExit);
+      assert.deepStrictEqual(error.reason, Type.atom("noconnection"));
+    });
+
+    it("raises ArgumentError if the argument is not a pid or a port", () => {
+      assertBoxedError(
+        () => link(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid or a port"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a port of another node", () => {
+      assertBoxedError(
+        () => link(remotePort),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the port identifier does not refer to an existing port",
+        ),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(catchError(() => link(atomA)).stacktrace, [
+        ertsErrorFrame("link", Type.list([atomA])),
+      ]);
+
+      assert.deepStrictEqual(catchError(() => link(closedPort)).stacktrace, [
+        ertsErrorFrame("link", Type.list([closedPort])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const arg of [ERTS.INIT_PID, atomA]) {
+        assert.throw(
+          () => link(arg),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("list_to_atom/1", () => {
     const list_to_atom = Erlang["list_to_atom/1"];
 
@@ -18011,7 +19003,11 @@ describe("Erlang", () => {
       ]);
 
       const result = fun(list);
-      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -18041,10 +19037,11 @@ describe("Erlang", () => {
     it("largest numbers", () => {
       const result = fun(charlist("<0.268435455.4294967295>"));
 
-      const expected = Type.pid(
-        ERTS.nodeTable.CLIENT_NODE,
-        [268435455, 4294967295, 0],
-      );
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        268435455,
+        4294967295,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -18054,14 +19051,22 @@ describe("Erlang", () => {
         charlist("<0.18446744073709551627.18446744073709551838>"),
       );
 
-      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("local incarnation ID that wraps around at 64 bits", () => {
       const result = fun(charlist("<18446744073709551616.11.222>"));
-      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -18086,7 +19091,11 @@ describe("Erlang", () => {
 
     it("64 characters", () => {
       const result = fun(charlist(`<0.11.${"0".repeat(54)}222>`));
-      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -18233,7 +19242,10 @@ describe("Erlang", () => {
 
     it("valid textual representation of port", () => {
       const result = list_to_port(Type.charlist("#Port<0.11>"));
-      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]);
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -18266,7 +19278,7 @@ describe("Erlang", () => {
       const result = list_to_port(Type.charlist("#Port<0.9007199254740993>"));
       const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
         9007199254740993n,
-        0,
+        ERTS.nodeTable.clientCreation,
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -18278,7 +19290,7 @@ describe("Erlang", () => {
       );
       const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
         1152921504606846975n,
-        0,
+        ERTS.nodeTable.clientCreation,
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -18288,21 +19300,30 @@ describe("Erlang", () => {
       const result = list_to_port(
         Type.charlist("#Port<0.18446744073709551621>"),
       );
-      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        5,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("local incarnation ID that wraps around at 32 bits", () => {
       const result = list_to_port(Type.charlist("#Port<4294967296.5>"));
-      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        5,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("38 characters", () => {
       const result = list_to_port(Type.charlist(`#Port<0.${"0".repeat(28)}5>`));
-      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        5,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -18469,7 +19490,11 @@ describe("Erlang", () => {
       ]);
 
       const result = list_to_ref(list);
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [3, 2, 1],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -18515,7 +19540,7 @@ describe("Erlang", () => {
 
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
-        0,
+        ERTS.nodeTable.clientCreation,
         [4294967295, 4294967295, 4294967295],
       );
 
@@ -18527,7 +19552,7 @@ describe("Erlang", () => {
 
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
-        0,
+        ERTS.nodeTable.clientCreation,
         [3, 2, 4294967295],
       );
 
@@ -18536,14 +19561,22 @@ describe("Erlang", () => {
 
     it("numbers that wrap around at 64 bits", () => {
       const result = list_to_ref(charlist("#Ref<0.18446744073709551617.2.3>"));
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [3, 2, 1],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("local incarnation ID that wraps around at 64 bits", () => {
       const result = list_to_ref(charlist("#Ref<18446744073709551616.1.2.3>"));
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [3, 2, 1],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -18551,7 +19584,7 @@ describe("Erlang", () => {
     it("reads back what ref_to_list/1 writes for a reference with the largest numbers", () => {
       const ref = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
-        0,
+        ERTS.nodeTable.clientCreation,
         [4294967295, 4294967295, 4294967295],
       );
 
@@ -18562,7 +19595,11 @@ describe("Erlang", () => {
 
     it("71 characters", () => {
       const result = list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(58)}3>`));
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [3, 2, 1],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -18619,7 +19656,11 @@ describe("Erlang", () => {
 
     it("own reference with 5 ID words keeps the first 3 of them", () => {
       const result = list_to_ref(charlist("#Ref<0.11.10.9.0.7>"));
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [7, 0, 9]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [7, 0, 9],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19945,6 +20986,26 @@ describe("Erlang", () => {
         ),
       ]);
 
+    // A text is a string, taken as UTF-8, or an array of bytes. It's cut at 99 bytes, even in the
+    // middle of a character.
+    const termErrorResult = (...texts) =>
+      Type.tuple([
+        Type.atom("error"),
+        Type.list(
+          texts.map((text) => {
+            const bytes =
+              typeof text === "string"
+                ? Array.from(new TextEncoder().encode(text))
+                : text;
+
+            return Type.tuple([
+              Type.atom("error"),
+              Type.list(bytes.slice(0, 99).map((byte) => Type.integer(byte))),
+            ]);
+          }),
+        ),
+      ]);
+
     const okResult = (result) =>
       Type.tuple([atomOk, result, Type.list(), Type.list()]);
 
@@ -20781,6 +21842,367 @@ describe("Erlang", () => {
         }
       });
 
+      const neitherError = (printedTerm) =>
+        `${printedTerm} is neither a function call, nor a tuple (tuples are written {{ ... }}).`;
+
+      const constError = (printedTerm) =>
+        `Special form 'const' called with more than one argument in ${printedTerm}.`;
+
+      const constName = Type.atom("const");
+
+      // A malformed tuple, {N}
+      const malformed = (number) => Type.tuple([Type.integer(number)]);
+
+      it("returns an error for a malformed tuple or const in a guard or a body", () => {
+        const rows = [
+          [Type.tuple(), neitherError("{}")],
+          [malformed(1), neitherError("{1}")],
+          [Type.tuple([var1, atomX]), neitherError("{'$1',x}")],
+          [Type.tuple([malformed(1), integer2]), neitherError("{{1},2}")],
+          [Type.tuple([constName]), constError("{const}")],
+          [Type.tuple([constName, atomA, atomB]), constError("{const,a,b}")],
+        ];
+
+        for (const [expression, error] of rows) {
+          const expected = termErrorResult(error);
+
+          assertBoxedStrictEqual(run([expression], [atomOk]), expected);
+          assertBoxedStrictEqual(run([], [expression]), expected);
+        }
+      });
+
+      it("returns the errors for malformed tuples in the order the parts are compiled", () => {
+        const neitherErrors = (...numbers) =>
+          numbers.map((number) => neitherError(`{${number}}`));
+
+        const rows = [
+          [
+            [],
+            [
+              tupleExpr(
+                var1,
+                Type.list([malformed(1)]),
+                Type.map([[var1, malformed(2)]]),
+              ),
+            ],
+            neitherErrors(2, 1),
+          ],
+          [
+            [],
+            [
+              Type.map([
+                [malformed(1), malformed(2)],
+                [Type.improperList([malformed(3), malformed(4)]), malformed(5)],
+              ]),
+            ],
+            neitherErrors(5, 2, 3, 4, 1),
+          ],
+          [
+            [malformed(1), Type.tuple([constName])],
+            [malformed(2), malformed(3)],
+            [
+              neitherError("{1}"),
+              constError("{const}"),
+              ...neitherErrors(2, 3),
+            ],
+          ],
+          [
+            [],
+            [tupleExpr(var3, malformed(1), var4)],
+            [
+              "Variable $4 is unbound.",
+              neitherError("{1}"),
+              "Variable $3 is unbound.",
+            ],
+          ],
+        ];
+
+        for (const [guards, body, errors] of rows) {
+          assertBoxedStrictEqual(run(guards, body), termErrorResult(...errors));
+        }
+      });
+
+      it("returns the error for a malformed tuple in an improper list of expressions", () => {
+        const body = Type.improperList([malformed(1), malformed(2)]);
+        const spec = Type.list([clause(atomA, Type.list(), body)]);
+
+        assertBoxedStrictEqual(
+          match_spec_test(atomA, spec, atomTable),
+          termErrorResult(
+            neitherError("{1}"),
+            "Match expression is not a proper list.",
+          ),
+        );
+      });
+
+      it("doesn't compile the clauses after one with a malformed tuple", () => {
+        const spec = Type.list([
+          clause(atomB, Type.list(), Type.list([malformed(1)])),
+          clause(atomA, Type.list(), Type.list([malformed(2)])),
+        ]);
+
+        assertBoxedStrictEqual(
+          match_spec_test(atomA, spec, atomTable),
+          termErrorResult(neitherError("{1}")),
+        );
+      });
+
+      it("renumbers the variables in a printed term when a head has $25", () => {
+        const var25 = Type.atom("$25");
+        const var26 = Type.atom("$26");
+
+        const body = Type.list([
+          Type.tuple([constName, var25, atomX]),
+          var26,
+          Type.tuple([var26, integer1]),
+        ]);
+
+        const spec = Type.list([
+          clause(Type.tuple([var25]), Type.list(), body),
+        ]);
+
+        assertBoxedStrictEqual(
+          match_spec_test(atomA, spec, atomTable),
+          termErrorResult(
+            constError("{const,'$0',x}"),
+            "Variable $26 is unbound.",
+            neitherError("{'$1',1}"),
+          ),
+        );
+      });
+
+      it("doesn't count a variable that is a clause's whole guards or body when renumbering", () => {
+        const var25 = Type.atom("$25");
+        const head = Type.tuple([var25]);
+
+        const expressions = Type.list([Type.tuple([constName, var25, atomX])]);
+        const error = constError("{const,'$0',x}");
+
+        const rows = [
+          [
+            [clause(head, expressions, var3)],
+            [error, "Body clause does not return anything."],
+          ],
+          [
+            [clause(head, var3, expressions)],
+            ["Match expression is not a list.", error],
+          ],
+          [
+            [
+              clause(head, Type.list(), expressions),
+              clause(atomA, Type.list(), var3),
+            ],
+            [error],
+          ],
+        ];
+
+        for (const [clauses, errors] of rows) {
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, Type.list(clauses), atomTable),
+            termErrorResult(...errors),
+          );
+        }
+      });
+
+      it("cuts an error with a printed term at 99 bytes", () => {
+        const wrapTuple = (nested) => Type.tuple([nested]);
+
+        const longTuple = Type.tuple(new Array(200).fill(integer1));
+
+        const rows = [
+          [
+            Type.integer(123456789012345678901234567890n),
+            "{1,123456789012345678901234567890} is neither a function call, nor a tuple (tuples are written {{ .",
+          ],
+          [longTuple, "{1,{" + "1,".repeat(47) + "1"],
+          [nestTerm(integer1, wrapTuple, 200), "{1," + "{".repeat(96)],
+        ];
+
+        for (const [printed, expected] of rows) {
+          assert.equal(expected.length, 99);
+
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            errorResult(expected),
+          );
+        }
+
+        // The last byte is the first of the two bytes of an "é".
+        const atomTuple = Type.tuple([Type.atom("é".repeat(50))]);
+
+        const bytes = [
+          ...new TextEncoder().encode("{1,{" + "é".repeat(47)),
+          0xc3,
+        ];
+
+        assertBoxedStrictEqual(
+          run([], [Type.tuple([integer1, atomTuple])]),
+          Type.tuple([
+            Type.atom("error"),
+            Type.list([
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(bytes.map((byte) => Type.integer(byte))),
+              ]),
+            ]),
+          ]),
+        );
+      });
+
+      it("prints integers and atoms in errors", () => {
+        const rows = [
+          [Type.integer(-5), "-5"],
+          [
+            Type.integer(123456789012345678901234567890n),
+            "123456789012345678901234567890",
+          ],
+          [Type.atom("a_B1"), "a_B1"],
+          [Type.atom("if"), "if"],
+          [Type.atom("ß"), "ß"],
+          [Type.atom("aéÀ"), "aéÀ"],
+          [Type.atom(""), "''"],
+          [Type.atom("Elixir.Enum"), "'Elixir.Enum'"],
+          [Type.atom("_a"), "'_a'"],
+          [Type.atom("1a"), "'1a'"],
+          [Type.atom("À"), "'À'"],
+          [Type.atom("÷"), "'÷'"],
+          [Type.atom("a@b"), "'a@b'"],
+          [Type.atom("a b"), "'a b'"],
+          [Type.atom("a÷"), "'a÷'"],
+          [Type.atom("a×"), "'a×'"],
+          [Type.atom("aª"), "'aª'"],
+          [Type.atom("ał"), "'ał'"],
+          [Type.atom("a😀"), "'a😀'"],
+          [Type.atom("it's\\"), "'it\\'s\\\\'"],
+          [Type.atom("\n\f\t\r\b\v"), "'\\n\\f\\t\\r\\b\\v'"],
+          [Type.atom("\u0000\u001f"), "'\\000\\037'"],
+          [Type.atom("\u007f"), "'\u007f'"],
+          [Type.atom("\u0080\u009f\u00a0"), "'\\200\\237\u00a0'"],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
+      it("prints lists and maps in errors", () => {
+        const integers = (...numbers) =>
+          Type.list(numbers.map((number) => Type.integer(number)));
+
+        const repeat = (number, count) => new Array(count).fill(number);
+        const wrapList = (nested) => Type.list([nested]);
+        const wrapMap = (nested) => Type.map([[integer1, nested]]);
+
+        const rows = [
+          [Type.list(), "[]"],
+          [Type.map(), "#{}"],
+          [Type.charlist("it's a~"), `"it's a~"`],
+          [
+            integers(34, 10, 9, 13, 92, 160, 255),
+            [34, 92, 34, 92, 110, 9, 13, 92, 160, 255, 34],
+          ],
+          [integers(31), "[31]"],
+          [integers(127), "[127]"],
+          [integers(97, 159), "[97,159]"],
+          [integers(97, 256), "[97,256]"],
+          [Type.list([Type.integer(97), atomB]), "[97,b]"],
+          [Type.improperList([integer1, integer2]), "[1|2]"],
+          [Type.improperList([Type.integer(97), Type.integer(98)]), "[97|98]"],
+          [Type.improperList([integer1, integer2, atomA]), "[1,2|a]"],
+          [integers(1, 97, 98), "[1,97,98]"],
+          [Type.list([atomA, Type.charlist("bc"), Type.list()]), '[a,"bc",[]]'],
+          [
+            Type.map([
+              [atomA, integers(1)],
+              [integer1, integer2],
+              [Type.tuple([integer1]), Type.charlist("ab")],
+            ]),
+            '#{1=>2,a=>[1],{1}=>"ab"}',
+          ],
+          [
+            Type.map([[Type.map(), Type.map([[Type.list(), Type.tuple()]])]]),
+            "#{#{}=>#{[]=>{}}}",
+          ],
+          // Cut at 99 bytes. The whole list is checked for being a string, also past the cut.
+          [integers(...repeat(97, 200)), '"' + "a".repeat(200)],
+          [integers(...repeat(255, 200)), [34, ...repeat(255, 200)]],
+          [integers(...repeat(97, 94), 34, 97), '"' + "a".repeat(94) + '\\"a'],
+          [integers(...repeat(97, 200), 1, 1), "[" + "97,".repeat(200)],
+          [
+            Type.improperList([...repeat(97, 200), atomB]),
+            "[" + "97,".repeat(200),
+          ],
+          [integers(...repeat(1, 200)), "[" + "1,".repeat(200)],
+          [nestTerm(integer1, wrapList, 200), "[".repeat(200)],
+          [nestTerm(integer1, wrapMap, 200), "#{1=>".repeat(200)],
+        ];
+
+        const encode = (text) => Array.from(new TextEncoder().encode(text));
+
+        for (const [printed, text] of rows) {
+          const printedBytes = typeof text === "string" ? encode(text) : text;
+          const [prefix, suffix] = neitherError("{1,|}").split("|");
+
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult([
+              ...encode(prefix),
+              ...printedBytes,
+              ...encode(suffix),
+            ]),
+          );
+        }
+      });
+
+      it("renumbers the variables in a printed map when a head has $25", () => {
+        const [var25, var26, var30, var4294967297] = [
+          "$25",
+          "$26",
+          "$30",
+          "$4294967297",
+        ].map((name) => Type.atom(name));
+
+        const rows = [
+          [[[var25, var30]], "#{'$0'=>'$2'}"],
+          // The keys keep the order they had before.
+          [
+            [
+              [Type.tuple([var25]), integer1],
+              [Type.tuple([var3]), integer2],
+            ],
+            "#{{'$1'}=>1,{'$0'}=>2}",
+          ],
+          // Both keys are variable 1, whose number wraps in the second one.
+          [
+            [
+              [Type.tuple([var1]), integer1],
+              [Type.tuple([var4294967297]), integer2],
+            ],
+            "#{{'$0'}=>1,{'$0'}=>2}",
+          ],
+        ];
+
+        for (const [entries, text] of rows) {
+          const printed = Type.tuple([integer1, Type.map(entries)]);
+          const body = Type.list([var26, printed]);
+
+          const spec = Type.list([
+            clause(Type.tuple([var25]), Type.list(), body),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, spec, atomTable),
+            termErrorResult(
+              "Variable $26 is unbound.",
+              neitherError(`{1,${text}}`),
+            ),
+          );
+        }
+      });
+
       it("builds nested tuples and lists", () => {
         const wrapList = (nested) => Type.list([nested]);
         const wrapTuple = (nested) => Type.tuple([nested]);
@@ -20844,7 +22266,7 @@ describe("Erlang", () => {
     });
 
     // The server answers these, so they can't be mirrored by the consistency tests. A bare tuple
-    // like {is_atom, a} is a function call, and one like {1} is malformed.
+    // like {is_atom, a} is a function call.
     describe("what Hologram doesn't implement yet", () => {
       it("throws for the trace dialect", () => {
         const spec = Type.list([
@@ -20863,9 +22285,6 @@ describe("Erlang", () => {
       const callsMessage =
         "function calls in match specification guards and bodies are not yet implemented in Hologram";
 
-      const malformedTuplesMessage =
-        "errors for malformed tuples in match specification guards and bodies are not yet implemented in Hologram";
-
       const assertThrows = (guards, body, message) => {
         const spec = Type.list([clause(atomA, guards, body)]);
 
@@ -20876,35 +22295,20 @@ describe("Erlang", () => {
         );
       };
 
-      it("throws for a function call or a malformed tuple in a body", () => {
+      it("throws for a function call in a body", () => {
         const malformedTuple = Type.tuple([integer1]);
 
-        const rows = [
-          [call, callsMessage],
-          [Type.list([atomA, call]), callsMessage],
-          [Type.improperList([atomA, call]), callsMessage],
-          [malformedTuple, malformedTuplesMessage],
-          [Type.tuple(), malformedTuplesMessage],
-          [Type.tuple([var1, atomX]), malformedTuplesMessage],
-          [
-            Type.tuple([Type.tuple([integer1]), integer2]),
-            malformedTuplesMessage,
-          ],
-          // The last element is compiled first.
-          [
-            Type.tuple([Type.tuple([call, malformedTuple])]),
-            malformedTuplesMessage,
-          ],
-          [Type.map([[atomA, call]]), callsMessage],
-          [Type.tuple([Type.atom("const")]), malformedTuplesMessage],
-          [
-            Type.tuple([Type.atom("const"), atomA, atomB]),
-            malformedTuplesMessage,
-          ],
+        const expressions = [
+          call,
+          Type.list([atomA, call]),
+          Type.improperList([atomA, call]),
+          // The malformed tuple is compiled first, and its error doesn't end the clause.
+          Type.tuple([Type.tuple([call, malformedTuple])]),
+          Type.map([[atomA, call]]),
         ];
 
-        for (const [expression, message] of rows) {
-          assertThrows(Type.list(), Type.list([expression]), message);
+        for (const expression of expressions) {
+          assertThrows(Type.list(), Type.list([expression]), callsMessage);
         }
       });
 
@@ -21470,6 +22874,319 @@ describe("Erlang", () => {
     });
   });
 
+  describe("monitor/2", () => {
+    const monitor = Erlang["monitor/2"];
+    const clientNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+    const clockService = Type.atom("clock_service");
+    const name = Type.atom("my_name");
+    const noproc = Type.atom("noproc");
+    const port = Type.atom("port");
+    const processAtom = Type.atom("process");
+    const reason = Type.atom("my_reason");
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+    const timeOffset = Type.atom("time_offset");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    const downMessage = (ref, type, item, reason) =>
+      Type.tuple([Type.atom("DOWN"), ref, type, item, reason]);
+
+    const mailbox = () => Scheduler.current().mailbox;
+
+    it("monitors a live process, which sends DOWN with its exit reason when it ends", () => {
+      const process = spawnWaiting();
+
+      const ref = monitor(processAtom, process.pid);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.deepStrictEqual(mailbox(), []);
+      assert.strictEqual(process.monitoredBy.size, 1);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref, processAtom, process.pid, reason),
+      ]);
+
+      assert.strictEqual(Scheduler.current().monitors.size, 0);
+    });
+
+    it("gives a new reference each time, and each monitor fires", () => {
+      const process = spawnWaiting();
+
+      const ref1 = monitor(processAtom, process.pid);
+      const ref2 = monitor(processAtom, process.pid);
+
+      assert.notDeepEqual(ref1, ref2);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref1, processAtom, process.pid, reason),
+        downMessage(ref2, processAtom, process.pid, reason),
+      ]);
+    });
+
+    it("makes no monitor of the caller on itself", () => {
+      const ref = monitor(processAtom, ERTS.INIT_PID);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.isNull(Scheduler.current().monitors);
+      assert.isNull(Scheduler.current().monitoredBy);
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("sends DOWN with noproc at once for a process that has ended, or a PID of the client's node from another creation", () => {
+      for (const pid of [
+        deadPid(),
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]),
+      ]) {
+        const ref = monitor(processAtom, pid);
+
+        assert.deepStrictEqual(
+          mailbox().at(-1),
+          downMessage(ref, processAtom, pid, noproc),
+        );
+      }
+
+      assert.isNull(Scheduler.current().monitors);
+    });
+
+    it("sends DOWN with noconnection at once for a process of another node", () => {
+      const ref = monitor(processAtom, remotePid);
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref, processAtom, remotePid, Type.atom("noconnection")),
+      ]);
+    });
+
+    it("monitors a process by its name, also given with the client's node", () => {
+      const process = spawnWaiting();
+      const namedItem = Type.tuple([name, clientNode]);
+      Scheduler.register(name, process);
+
+      const ref1 = monitor(processAtom, name);
+      const ref2 = monitor(processAtom, namedItem);
+
+      assert.deepStrictEqual(mailbox(), []);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref1, processAtom, namedItem, reason),
+        downMessage(ref2, processAtom, namedItem, reason),
+      ]);
+    });
+
+    it("keeps watching the process when its name is unregistered", () => {
+      const process = spawnWaiting();
+      Scheduler.register(name, process);
+
+      const ref = monitor(processAtom, name);
+      Scheduler.unregister(name);
+
+      assert.deepStrictEqual(mailbox(), []);
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref, processAtom, Type.tuple([name, clientNode]), reason),
+      ]);
+    });
+
+    it("makes no monitor of the caller on itself by its name", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      const ref = monitor(processAtom, name);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.isNull(Scheduler.current().monitors);
+      assert.isNull(Scheduler.current().monitoredBy);
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("sends DOWN with noproc at once for a port monitor on the name of a process", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      const ref = monitor(port, name);
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref, port, Type.tuple([name, clientNode]), noproc),
+      ]);
+    });
+
+    it("sends DOWN with noproc at once for a name nobody has, also given with the client's node", () => {
+      for (const type of [processAtom, port]) {
+        for (const item of [name, Type.tuple([name, clientNode])]) {
+          const ref = monitor(type, item);
+
+          assert.deepStrictEqual(
+            mailbox().at(-1),
+            downMessage(ref, type, Type.tuple([name, clientNode]), noproc),
+          );
+        }
+      }
+
+      assert.strictEqual(mailbox().length, 4);
+    });
+
+    it("sends DOWN with noproc at once for a port, also of the client's node from another creation", () => {
+      for (const item of [closedPort, otherCreationPort]) {
+        const ref = monitor(port, item);
+
+        assert.deepStrictEqual(
+          mailbox().at(-1),
+          downMessage(ref, port, item, noproc),
+        );
+      }
+    });
+
+    it("monitors the time offset with a monitor that never fires", () => {
+      const ref = monitor(timeOffset, clockService);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.deepStrictEqual(mailbox(), []);
+
+      const entry = Scheduler.current().monitors.get(Type.encodeMapKey(ref));
+
+      assert.isNull(entry.target);
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(entry.type, timeOffset);
+      assert.deepStrictEqual(entry.item, clockService);
+    });
+
+    it("monitors from a spawned process", () => {
+      const target = spawnWaiting();
+      let ref = null;
+
+      const owner = Scheduler.spawn(() => {
+        ref = monitor(processAtom, target.pid);
+        return Scheduler.pause(() => null);
+      }, []);
+
+      Scheduler.run();
+      Scheduler.exitSignal(ERTS.INIT_PID, target, reason, "exit");
+
+      assert.deepStrictEqual(owner.mailbox, [
+        downMessage(ref, processAtom, target.pid, reason),
+      ]);
+    });
+
+    it("raises ArgumentError if the type is not a monitor type", () => {
+      for (const type of [atomA, Type.integer(1)]) {
+        assertBoxedError(
+          () => monitor(type, ERTS.INIT_PID),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid monitor type"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if a process item is not a pid, a name or a name on the client's node", () => {
+      for (const item of [
+        Type.integer(1),
+        closedPort,
+        Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation,
+          [3, 2, 1],
+        ),
+        Type.tuple([name, Type.atom("a@host")]),
+        Type.tuple([Type.integer(1), clientNode]),
+        Type.tuple([name, clientNode, clientNode]),
+      ]) {
+        assertBoxedError(
+          () => monitor(processAtom, item),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a pid"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if a port item is not a port, a name or a name on the client's node", () => {
+      for (const item of [
+        Type.integer(1),
+        ERTS.INIT_PID,
+        Type.tuple([name, Type.atom("a@host")]),
+      ]) {
+        assertBoxedError(
+          () => monitor(port, item),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a port"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if a port item is a port of another node", () => {
+      assertBoxedError(
+        () => monitor(port, remotePort),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a local port"),
+      );
+    });
+
+    it("raises ArgumentError if a time offset item is not clock_service", () => {
+      for (const item of [atomA, ERTS.INIT_PID]) {
+        assertBoxedError(
+          () => monitor(timeOffset, item),
+          "ArgumentError",
+          "argument error",
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [processAtom, Type.integer(1)];
+
+      assert.deepStrictEqual(catchError(() => monitor(...args)).stacktrace, [
+        ertsErrorFrame("monitor", Type.list(args)),
+      ]);
+    });
+
+    it("error frame carries the badtype cause for a bad type", () => {
+      const args = [atomA, ERTS.INIT_PID];
+
+      assert.deepStrictEqual(catchError(() => monitor(...args)).stacktrace, [
+        ertsErrorFrame("monitor", Type.list(args), "badtype"),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const type of [processAtom, atomA]) {
+        assert.throw(
+          () => monitor(type, ERTS.INIT_PID),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
   // always `hologram_client`.
   describe("monitor_node/2", () => {
@@ -21873,7 +23590,11 @@ describe("Erlang", () => {
     const node = Erlang["node/1"];
 
     it("local node's PID", () => {
-      const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
     });
@@ -21885,7 +23606,10 @@ describe("Erlang", () => {
     });
 
     it("local node's port", () => {
-      const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+      const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        5,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
     });
@@ -21897,7 +23621,11 @@ describe("Erlang", () => {
     });
 
     it("local node's reference", () => {
-      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      const term = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [1, 2, 3],
+      );
 
       assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
     });
@@ -23577,7 +25305,11 @@ describe("Erlang", () => {
     });
 
     it("single digit segments", () => {
-      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]);
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        1,
+        2,
+        ERTS.nodeTable.clientCreation,
+      ]);
       const result = testedFun(pid);
 
       // "<0.1.2>" has codepoints [60, 48, 46, 49, 46, 50, 62]
@@ -23595,7 +25327,11 @@ describe("Erlang", () => {
     });
 
     it("multi-digit segments", () => {
-      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
       const result = testedFun(pid);
 
       // "<0.11.222>" has codepoints [60, 48, 46, 49, 49, 46, 50, 50, 50, 62]
@@ -24030,7 +25766,11 @@ describe("Erlang", () => {
   describe("port_connect/2", () => {
     const port_connect = Erlang["port_connect/2"];
 
-    const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
+    const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      0,
+      1,
+      ERTS.nodeTable.clientCreation,
+    ]);
     const remotePid = Type.pid("a@host", [5, 0, 7]);
 
     it("closed local port", () => {
@@ -24426,7 +26166,10 @@ describe("Erlang", () => {
 
     it("local port", () => {
       const result = port_to_list(
-        Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]),
+        Type.port(ERTS.nodeTable.CLIENT_NODE, [
+          11,
+          ERTS.nodeTable.clientCreation,
+        ]),
       );
 
       assert.deepStrictEqual(result, Type.charlist("#Port<0.11>"));
@@ -24434,7 +26177,10 @@ describe("Erlang", () => {
 
     it("ID over 2^53", () => {
       const result = port_to_list(
-        Type.port(ERTS.nodeTable.CLIENT_NODE, [9007199254740993n, 0]),
+        Type.port(ERTS.nodeTable.CLIENT_NODE, [
+          9007199254740993n,
+          ERTS.nodeTable.clientCreation,
+        ]),
       );
 
       assert.deepStrictEqual(
@@ -24609,6 +26355,129 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("posixtime_to_universaltime", Type.list([atomA])),
       ]);
+    });
+  });
+
+  describe("process_flag/2", () => {
+    const process_flag = Erlang["process_flag/2"];
+    const trapExit = Type.atom("trap_exit");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sets trap_exit and gives its old value", () => {
+      const caller = Scheduler.current();
+
+      assertBoxedFalse(process_flag(trapExit, Type.boolean(true)));
+      assert.isTrue(caller.trapExit);
+
+      assertBoxedTrue(process_flag(trapExit, Type.boolean(true)));
+      assertBoxedTrue(process_flag(trapExit, Type.boolean(false)));
+      assert.isFalse(caller.trapExit);
+
+      assertBoxedFalse(process_flag(trapExit, Type.boolean(false)));
+    });
+
+    it("sets trap_exit of the process that calls it", () => {
+      const process = Scheduler.spawn(() => {
+        process_flag(trapExit, Type.boolean(true));
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.isTrue(process.trapExit);
+      assert.isFalse(Scheduler.current().trapExit);
+    });
+
+    it("raises ArgumentError if the trap_exit value is not a boolean", () => {
+      assertBoxedError(
+        () => process_flag(trapExit, integer1),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid value for this process flag"),
+      );
+    });
+
+    it("raises ArgumentError if the flag is an unknown atom", () => {
+      assertBoxedError(
+        () => process_flag(atomA, Type.boolean(true)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid process flag"),
+      );
+    });
+
+    it("raises ArgumentError if the flag is not an atom", () => {
+      assertBoxedError(
+        () => process_flag(integer1, Type.boolean(true)),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "invalid process flag"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(
+        catchError(() => process_flag(trapExit, integer1)).stacktrace,
+        [ertsErrorFrame("process_flag", Type.list([trapExit, integer1]))],
+      );
+
+      assert.deepStrictEqual(
+        catchError(() => process_flag(atomA, integer1)).stacktrace,
+        [
+          ertsErrorFrame(
+            "process_flag",
+            Type.list([atomA, integer1]),
+            "badopt",
+          ),
+        ],
+      );
+    });
+
+    // Client-only
+    it("throws the error of a function that isn't ported for the other flags", () => {
+      const flags = [
+        "async_dist",
+        "error_handler",
+        "fullsweep_after",
+        "max_heap_size",
+        "message_queue_data",
+        "min_bin_vheap_size",
+        "min_heap_size",
+        "monitor_nodes",
+        "priority",
+        "save_calls",
+        "scheduler",
+        "sensitive",
+      ].map((name) => Type.atom(name));
+
+      flags.push(Type.tuple([Type.atom("monitor_nodes"), atomA]));
+
+      for (const flag of flags) {
+        assert.throw(
+          () => process_flag(flag, integer1),
+          HologramInterpreterError,
+          `Function :erlang.process_flag/2 is not yet ported for the ${Interpreter.inspect(flag)} flag.\n`,
+        );
+      }
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid flag", () => {
+      ERTS.scheduler = null;
+
+      for (const flag of [trapExit, atomA]) {
+        assert.throw(
+          () => process_flag(flag, Type.boolean(true)),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
     });
   });
 
@@ -25256,7 +27125,7 @@ describe("Erlang", () => {
     it("reference for local node", () => {
       const reference = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
-        0,
+        ERTS.nodeTable.clientCreation,
         [3, 2, 1],
       );
 
@@ -26020,7 +27889,12 @@ describe("Erlang", () => {
     });
 
     it("drops a message to a port", () => {
-      assertDropped(Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]));
+      assertDropped(
+        Type.port(ERTS.nodeTable.CLIENT_NODE, [
+          11,
+          ERTS.nodeTable.clientCreation,
+        ]),
+      );
     });
 
     it("drops a message to an unregistered name on the local node", () => {
@@ -27231,6 +29105,458 @@ describe("Erlang", () => {
     });
   });
 
+  describe("spawn_link/3", () => {
+    const spawnLink = Erlang["spawn_link/3"];
+    const boom = Type.atom("boom");
+    const erlang = Type.atom("erlang");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("links the new process to the caller before it runs", () => {
+      const parent = Scheduler.current();
+      const pid = spawnLink(erlang, Type.atom("is_atom"), Type.list([atomA]));
+      const process = Scheduler.lookup(pid);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.deepStrictEqual([...parent.links.values()], [pid]);
+      assert.deepStrictEqual([...process.links.values()], [parent.pid]);
+    });
+
+    it("sends the caller an exit signal when the new process ends", () => {
+      Scheduler.current().trapExit = true;
+
+      const pid = spawnLink(erlang, Type.atom("exit"), Type.list([boom]));
+      Scheduler.run();
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([Type.atom("EXIT"), pid, boom]),
+      ]);
+    });
+
+    it("raises ArgumentError if the first argument is not an atom", () => {
+      assertBoxedError(
+        () => spawnLink(integer123, atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom", () => {
+      assertBoxedError(
+        () => spawnLink(erlang, integer123, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a list", () => {
+      assertBoxedError(
+        () => spawnLink(erlang, atomA, integer123),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a proper list", () => {
+      assertBoxedError(
+        () => spawnLink(erlang, atomA, Type.improperList([integer1, integer2])),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError that reports all the invalid arguments", () => {
+      assertBoxedError(
+        () => spawnLink(integer1, integer2, integer3),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not an atom"],
+          [3, "not a list"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.atom("m"), Type.atom("f"), Type.atom("bad")];
+      let caught;
+
+      try {
+        spawnLink(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("spawn_link", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const args of [
+        [erlang, atomA, Type.list()],
+        [integer1, integer2, integer3],
+      ]) {
+        assert.throw(
+          () => spawnLink(...args),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("spawn_opt/4", () => {
+    const spawnOpt = Erlang["spawn_opt/4"];
+    const boom = Type.atom("boom");
+    const erlang = Type.atom("erlang");
+    const isAtom = Type.atom("is_atom");
+    const args = Type.list([atomA]);
+    const link = Type.atom("link");
+    const monitor = Type.atom("monitor");
+
+    const option = (key, value) => Type.tuple([Type.atom(key), value]);
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("with no options spawns the process without a link or a monitor", () => {
+      const pid = spawnOpt(erlang, isAtom, args, Type.list());
+      const process = Scheduler.lookup(pid);
+
+      assert.isTrue(Type.isPid(pid));
+      assert.strictEqual(process.status, "runnable");
+      assert.isNull(process.links);
+      assert.isNull(process.monitoredBy);
+      assert.isNull(Scheduler.current().links);
+    });
+
+    it("with link links the new process to the caller before it runs", () => {
+      const parent = Scheduler.current();
+      const pid = spawnOpt(erlang, isAtom, args, Type.list([link]));
+      const process = Scheduler.lookup(pid);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.deepStrictEqual([...parent.links.values()], [pid]);
+      assert.deepStrictEqual([...process.links.values()], [parent.pid]);
+    });
+
+    it("with monitor returns the PID and the monitor's reference, and monitors the new process before it runs", () => {
+      const result = spawnOpt(erlang, isAtom, args, Type.list([monitor]));
+      const [pid, ref] = Type.tupleToArray(result);
+      const process = Scheduler.lookup(pid);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.isTrue(Type.isReference(ref));
+      assert.strictEqual(process.monitoredBy.size, 1);
+      assert.isNull(process.links);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [
+        Type.tuple([
+          Type.atom("DOWN"),
+          ref,
+          Type.atom("process"),
+          pid,
+          Type.atom("normal"),
+        ]),
+      ]);
+    });
+
+    it("with link and monitor gives the EXIT before the DOWN", () => {
+      Scheduler.current().trapExit = true;
+
+      for (const options of [
+        [link, monitor],
+        [monitor, link],
+        [option("monitor", Type.list()), option("link", Type.list())],
+      ]) {
+        const result = spawnOpt(
+          erlang,
+          Type.atom("exit"),
+          Type.list([boom]),
+          Type.list(options),
+        );
+
+        const [pid, ref] = Type.tupleToArray(result);
+        Scheduler.run();
+
+        assert.deepStrictEqual(Scheduler.current().mailbox.splice(0), [
+          Type.tuple([Type.atom("EXIT"), pid, boom]),
+          Type.tuple([Type.atom("DOWN"), ref, Type.atom("process"), pid, boom]),
+        ]);
+      }
+    });
+
+    it("takes each option", () => {
+      const maxHeapMap = Type.map([
+        [Type.atom("size"), Type.integer(233)],
+        [Type.atom("kill"), Type.boolean(true)],
+        [Type.atom("error_logger"), Type.boolean(false)],
+        [Type.atom("include_shared_binaries"), Type.boolean(true)],
+        [Type.atom("other"), integer1],
+      ]);
+
+      const optionLists = [
+        [option("priority", Type.atom("low"))],
+        [option("priority", Type.atom("normal"))],
+        [option("priority", Type.atom("high"))],
+        [option("priority", Type.atom("max"))],
+        [option("min_heap_size", integer0)],
+        [option("min_heap_size", Type.integer(1000))],
+        [option("min_bin_vheap_size", Type.integer(46422))],
+        [option("max_heap_size", integer0)],
+        [
+          option("min_heap_size", Type.integer(1000)),
+          option("max_heap_size", integer0),
+        ],
+        [option("max_heap_size", Type.integer(2n ** 59n - 1n))],
+        [option("max_heap_size", maxHeapMap)],
+        [option("fullsweep_after", integer0)],
+        [option("fullsweep_after", Type.integer(2n ** 59n - 1n))],
+        [option("message_queue_data", Type.atom("off_heap"))],
+        [option("message_queue_data", Type.atom("on_heap"))],
+        [option("async_dist", Type.boolean(true))],
+        [option("async_dist", Type.boolean(false))],
+        [option("scheduler", integer0)],
+        [option("scheduler", integer1)],
+      ];
+
+      for (const options of optionLists) {
+        const pid = spawnOpt(erlang, isAtom, args, Type.list(options));
+        const process = Scheduler.lookup(pid);
+
+        assert.isTrue(Type.isPid(pid));
+        assert.isNull(process.links);
+        assert.isNull(process.monitoredBy);
+      }
+    });
+
+    // Client-only: the BEAM takes them.
+    it("throws for {link, Opts} and {monitor, Opts} with options, after checking the other options and the arguments", () => {
+      const linkOpts = option("link", Type.list([Type.atom("priority")]));
+
+      const monitorOpts = option("monitor", Type.list([option("tag", atomA)]));
+
+      for (const [opts, unportedCase] of [
+        [linkOpts, "{link, Opts} with options"],
+        [monitorOpts, "{monitor, Opts} with options"],
+      ]) {
+        assert.throw(
+          () => spawnOpt(erlang, isAtom, args, Type.list([opts])),
+          HologramInterpreterError,
+          `Function :erlang.spawn_opt/4 is not yet ported for ${unportedCase}.\n`,
+        );
+
+        assertBoxedError(
+          () => spawnOpt(erlang, isAtom, args, Type.list([opts, atomA])),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid spawn option"),
+        );
+
+        assertBoxedError(
+          () => spawnOpt(integer1, isAtom, args, Type.list([opts])),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an atom"),
+        );
+      }
+
+      assert.strictEqual(Scheduler.lookup(Scheduler.pidFor(1)), null);
+    });
+
+    // Client-only: the BEAM takes up to its number of schedulers.
+    it("raises ArgumentError for a scheduler other than 0 and 1", () => {
+      assertBoxedError(
+        () =>
+          spawnOpt(
+            erlang,
+            isAtom,
+            args,
+            Type.list([option("scheduler", integer2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "invalid spawn option"),
+      );
+    });
+
+    it("raises ArgumentError if an option is invalid", () => {
+      const optionLists = [
+        [atomA],
+        [Type.atom("reply")],
+        [option("reply_tag", atomA)],
+        [option("link", atomA)],
+        [option("link", Type.list([atomA]))],
+        [Type.tuple([link, Type.list(), integer1])],
+        [option("monitor", Type.list([atomA]))],
+        [option("monitor", Type.list([option("alias", atomA)]))],
+        [option("monitor", Type.improperList([option("tag", atomA), atomA]))],
+        [option("priority", atomA)],
+        [option("min_heap_size", Type.integer(-1))],
+        [option("min_heap_size", Type.integer(2n ** 59n))],
+        [option("min_bin_vheap_size", Type.integer(-1))],
+        [option("max_heap_size", Type.integer(-1))],
+        [option("max_heap_size", Type.integer(232))],
+        [option("max_heap_size", Type.integer(2n ** 59n))],
+        [option("max_heap_size", float1)],
+        [option("max_heap_size", Type.map())],
+        [
+          option(
+            "max_heap_size",
+            Type.map([[Type.atom("kill"), Type.boolean(true)]]),
+          ),
+        ],
+        [
+          option(
+            "max_heap_size",
+            Type.map([
+              [Type.atom("size"), integer0],
+              [Type.atom("kill"), integer1],
+            ]),
+          ),
+        ],
+        [option("max_heap_size", Type.map([[Type.atom("size"), integer5]]))],
+        [
+          option("min_heap_size", Type.integer(1000)),
+          option("max_heap_size", Type.integer(500)),
+        ],
+        [
+          option("max_heap_size", Type.integer(500)),
+          option("min_heap_size", Type.integer(1000)),
+        ],
+        [option("fullsweep_after", Type.integer(-1))],
+        [option("message_queue_data", atomA)],
+        [option("async_dist", integer1)],
+        [option("scheduler", Type.integer(-1))],
+        [option("scheduler", atomA)],
+      ];
+
+      for (const options of optionLists) {
+        assertBoxedError(
+          () => spawnOpt(erlang, isAtom, args, Type.list(options)),
+          "ArgumentError",
+          buildArgumentErrorMsg(4, "invalid spawn option"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the fourth argument is not a list", () => {
+      assertBoxedError(
+        () => spawnOpt(erlang, isAtom, args, link),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the fourth argument is not a proper list", () => {
+      assertBoxedError(
+        () =>
+          spawnOpt(erlang, isAtom, args, Type.improperList([link, monitor])),
+        "ArgumentError",
+        buildArgumentErrorMsg(4, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is not an atom", () => {
+      assertBoxedError(
+        () => spawnOpt(integer123, isAtom, args, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom", () => {
+      assertBoxedError(
+        () => spawnOpt(erlang, integer123, args, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a proper list", () => {
+      assertBoxedError(
+        () =>
+          spawnOpt(
+            erlang,
+            isAtom,
+            Type.improperList([integer1, integer2]),
+            Type.list(),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError that reports the invalid arguments and the invalid option", () => {
+      assertBoxedError(
+        () => spawnOpt(integer1, integer2, integer3, Type.list([atomA])),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not an atom"],
+          [3, "not a list"],
+          [4, "invalid spawn option"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info, with the badopt cause for an invalid option", () => {
+      const badArgs = [Type.atom("m"), Type.atom("f"), atomA, Type.list()];
+      const badOptions = [erlang, isAtom, args, Type.list([atomA])];
+
+      for (const [callArgs, cause] of [
+        [badArgs, null],
+        [badOptions, "badopt"],
+      ]) {
+        let caught;
+
+        try {
+          spawnOpt(...callArgs);
+        } catch (e) {
+          caught = e;
+        }
+
+        assert.deepStrictEqual(caught.stacktrace, [
+          ertsErrorFrame("spawn_opt", Type.list(callArgs), cause),
+        ]);
+      }
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const callArgs of [
+        [erlang, isAtom, args, Type.list()],
+        [integer1, integer2, integer3, atomA],
+      ]) {
+        assert.throw(
+          () => spawnOpt(...callArgs),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("split_binary/2", () => {
     const split_binary = Erlang["split_binary/2"];
 
@@ -27697,6 +30023,74 @@ describe("Erlang", () => {
       assertRoundTrip(integer1);
     });
 
+    it("identifiers of this page load", () => {
+      const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
+
+      assertRoundTrip(ERTS.INIT_PID);
+      assertRoundTrip(Type.pid(CLIENT_NODE, [1, 2, clientCreation]));
+      assertRoundTrip(Type.port(CLIENT_NODE, [5, clientCreation]));
+      assertRoundTrip(ERTS.uniqueReference());
+    });
+
+    describe("a PID saved by an earlier page load", () => {
+      const clientCreation = ERTS.nodeTable.clientCreation;
+
+      beforeEach(() => {
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+      });
+
+      afterEach(() => {
+        ERTS.nodeTable.clientCreation = clientCreation;
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      });
+
+      function spawnWaiting() {
+        const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+        Scheduler.run();
+
+        return process;
+      }
+
+      // Saves the PID the function gives, then plays the next page load, and returns the PID read
+      // back.
+      function restoreInNextPageLoad(getPid) {
+        const binary = term_to_binary(getPid());
+
+        Scheduler.reset();
+        ERTS.nodeTable.clientCreation = (clientCreation ^ 1) >>> 0;
+
+        return binary_to_term(binary);
+      }
+
+      it("isn't the process that has its number now", () => {
+        const oldPid = restoreInNextPageLoad(() => spawnWaiting().pid);
+        const process = spawnWaiting();
+
+        assert.strictEqual(oldPid.segments[0], process.pid.segments[0]);
+        assertBoxedFalse(Erlang["=:=/2"](oldPid, process.pid));
+
+        assertBoxedTrue(Erlang["exit/2"](oldPid, Type.atom("kill")));
+        assert.strictEqual(process.status, "waiting");
+        assert.strictEqual(Scheduler.lookup(process.pid), process);
+
+        assert.strictEqual(Erlang["send/2"](oldPid, atomA), atomA);
+        assert.deepStrictEqual(process.mailbox, []);
+      });
+
+      it("isn't the root process", () => {
+        const oldPid = restoreInNextPageLoad(() => Erlang["self/0"]());
+
+        assertBoxedFalse(Erlang["=:=/2"](oldPid, Erlang["self/0"]()));
+
+        assertBoxedTrue(Erlang["exit/2"](oldPid, Type.atom("kill")));
+
+        assert.strictEqual(Erlang["send/2"](oldPid, atomA), atomA);
+        assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      });
+    });
+
     it("nested data", () => {
       // {:a, [1.0, "abc" | 2], %{b: [1, 2]}}
       const term = Type.tuple([
@@ -27964,6 +30358,21 @@ describe("Erlang", () => {
       19,
       226,
     ];
+
+    it("local, with identifiers of this page load", () => {
+      const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
+
+      const term = Type.list([
+        ERTS.INIT_PID,
+        Type.pid(CLIENT_NODE, [1, 2, clientCreation]),
+        Type.port(CLIENT_NODE, [5, clientCreation]),
+        ERTS.uniqueReference(),
+      ]);
+
+      const binary = term_to_binary(term, Type.list([local]));
+
+      assertBoxedStrictEqual(binary_to_term(binary), term);
+    });
 
     it("no options", () => {
       assertBytes(integer1, [], [131, 97, 1]);
@@ -29408,6 +31817,106 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("universaltime_to_posixtime", Type.list([atomA])),
       ]);
+    });
+  });
+
+  describe("unlink/1", () => {
+    const link = Erlang["link/1"];
+    const unlink = Erlang["unlink/1"];
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("takes the link away from both ends", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+      const caller = Scheduler.current();
+
+      link(process.pid);
+
+      assertBoxedTrue(unlink(process.pid));
+      assert.strictEqual(caller.links.size, 0);
+      assert.strictEqual(process.links.size, 0);
+    });
+
+    it("returns true for a process it isn't linked to, itself, a process that has ended, a process of another node and a port, also of the client's node from another creation", () => {
+      const waiting = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      const ended = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      const args = [
+        waiting.pid,
+        Erlang["self/0"](),
+        ended.pid,
+        Type.pid("a@host", [5, 0, 7]),
+        closedPort,
+        otherCreationPort,
+      ];
+
+      for (const arg of args) {
+        assertBoxedTrue(unlink(arg));
+      }
+    });
+
+    it("leaves an EXIT message that is already in the mailbox", () => {
+      const caller = Scheduler.current();
+      caller.trapExit = true;
+
+      const process = Scheduler.spawn(
+        () => Erlang["exit/1"](Type.atom("boom")),
+        [],
+      );
+
+      link(process.pid);
+      Scheduler.run();
+
+      assertBoxedTrue(unlink(process.pid));
+
+      assert.deepStrictEqual(caller.mailbox, [
+        Type.tuple([Type.atom("EXIT"), process.pid, Type.atom("boom")]),
+      ]);
+    });
+
+    it("raises ArgumentError if the argument is not a pid or a port", () => {
+      assertBoxedError(
+        () => unlink(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is a port of another node", () => {
+      assertBoxedError(
+        () => unlink(remotePort),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(catchError(() => unlink(atomA)).stacktrace, [
+        ertsErrorFrame("unlink", Type.list([atomA])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const arg of [ERTS.INIT_PID, atomA]) {
+        assert.throw(
+          () => unlink(arg),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
     });
   });
 

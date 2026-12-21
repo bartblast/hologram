@@ -10,11 +10,29 @@ defmodule HologramCowboyTests.Helpers do
   @max_wait_time Application.compile_env(:wallaby, :max_wait_time, 3_000)
 
   @doc """
+  Asserts that the browser fetched the regex compiler's script for this document, then returns
+  the `session`.
+  """
+  def assert_regex_compiler(session) do
+    assert regex_script_fetched?(session, :regex_compiler)
+    session
+  end
+
+  @doc """
   Asserts that the browser fetched the regex engine's script for this document, then returns
   the `session`.
   """
   def assert_regex_engine(session) do
-    assert regex_engine_fetched?(session)
+    assert regex_script_fetched?(session, :regex_engine)
+    session
+  end
+
+  @doc """
+  Asserts that the browser didn't fetch the regex compiler's script for this document, then returns
+  the `session`.
+  """
+  def refute_regex_compiler(session) do
+    refute regex_script_fetched?(session, :regex_compiler)
     session
   end
 
@@ -23,7 +41,7 @@ defmodule HologramCowboyTests.Helpers do
   the `session`.
   """
   def refute_regex_engine(session) do
-    refute regex_engine_fetched?(session)
+    refute regex_script_fetched?(session, :regex_engine)
     session
   end
 
@@ -72,13 +90,14 @@ defmodule HologramCowboyTests.Helpers do
       Realtime.channel_topic(channel) in Registry.keys(Hologram.PubSub, entry.sse_pid)
   end
 
-  # The engine's script is the only chunk the Regex type needs. Asserting on the match makes a build
-  # without the script fail, instead of having every page pass for one that doesn't load it.
+  # The chunk registry holds each regex script's chunk under the script's name. Asserting on the match
+  # makes a build without the script fail, instead of having every page pass for one that doesn't load
+  # it.
   #
   # The browser's list of fetched files is read, and not the document's script elements, since the
   # client takes the ones the server rendered out of the document before the first mount.
-  defp regex_engine_fetched?(session) do
-    [engine_digest] = ChunkRegistry.lookup_type(Regex)
+  defp regex_script_fetched?(session, script) do
+    [digest] = ChunkRegistry.lookup_type(script)
     test_pid = self()
 
     Browser.execute_script(
@@ -90,7 +109,7 @@ defmodule HologramCowboyTests.Helpers do
 
     assert_received {:fetched_paths, fetched_paths}
 
-    RouterHelpers.chunk_bundle_path(engine_digest) in fetched_paths
+    RouterHelpers.chunk_bundle_path(digest) in fetched_paths
   end
 
   defp subscription_count(channel) do

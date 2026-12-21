@@ -1028,7 +1028,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           )
         )
 
-      chunks = Compiler.put_regex_engine_chunk(chunks)
+      chunks = Compiler.put_regex_chunks(chunks)
 
       kept_chunk_bundles_info =
         keep_chunk_bundles(cache.chunks, chunks, bundle_reaching_modules,
@@ -1177,11 +1177,11 @@ defmodule Mix.Tasks.Compile.Hologram do
         pattern_makers: pattern_makers,
         pattern_making_types: Compiler.list_pattern_making_types(chunks, pattern_makers),
         read_graph: nil,
-        regex_engine_shared?:
-          Compiler.regex_engine_shared?(runtime_mfas, pattern_makers, entity_types),
         runtime_js_binding_modules: runtime_js_binding_modules,
         runtime_mfas: runtime_mfas,
         runtime_types: runtime_analysis.types,
+        shared_regex_scripts:
+          Compiler.list_shared_regex_scripts(runtime_mfas, pattern_makers, entity_types),
         subsystems: subsystems,
         supervisor: sup,
         waiting_graph:
@@ -1774,16 +1774,14 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The chunk registry PLT is dumped with the page digest PLT (see dump_page_digest_plt/2): the
   # chunks each struct type needs, and the chunks each page a compile has built preloads, the ones
   # the types its client code names need, the ones the types the runtime's code names need, the one
-  # with the implementations of the types synced rows can hold, and the regex engine's when the page
-  # or every page needs it.
+  # with the implementations of the types synced rows can hold, and the regex engine's and the regex
+  # compiler's when the page or every page needs them.
   defp dump_chunk_registry_plt(bundles, context) do
-    shared_engine_types = if context.regex_engine_shared?, do: [:regex_engine], else: []
-
     {chunk_registry_plt, chunk_registry_plt_dump_path} =
       Compiler.build_chunk_registry_plt(
         bundles.chunks,
         bundles.page_chunk_types,
-        Enum.concat([context.runtime_types, context.held_types, shared_engine_types]),
+        Enum.concat([context.runtime_types, context.held_types, context.shared_regex_scripts]),
         Keyword.merge(context.opts,
           pattern_making_types: context.pattern_making_types,
           supervisor: context.supervisor
@@ -2977,8 +2975,8 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The struct types each of the batch's pages names in its client code (see
   # Hologram.Compiler.CallGraph.list_page_chunk_types/4), which decide the chunks the page preloads,
-  # with :regex_engine for a page whose functions make regex patterns. Listed on the graph the
-  # pages' MFAs are, with the same analyses.
+  # with the regex scripts the page's functions need (see Hologram.Compiler.list_regex_scripts/2).
+  # Listed on the graph the pages' MFAs are, with the same analyses.
   defp list_batch_chunk_types([], _mfas_by_page, _context), do: %{}
 
   defp list_batch_chunk_types(page_modules, mfas_by_page, context) do
@@ -2993,11 +2991,10 @@ defmodule Mix.Tasks.Compile.Hologram do
       {page_module, chunk_types}
     end)
     |> Map.new(fn {page_module, chunk_types} ->
-      if Compiler.makes_patterns?(mfas_by_page[page_module], context.pattern_makers) do
-        {page_module, Enum.sort([:regex_engine | chunk_types])}
-      else
-        {page_module, chunk_types}
-      end
+      regex_scripts =
+        Compiler.list_regex_scripts(mfas_by_page[page_module], context.pattern_makers)
+
+      {page_module, Enum.sort(regex_scripts ++ chunk_types)}
     end)
   end
 

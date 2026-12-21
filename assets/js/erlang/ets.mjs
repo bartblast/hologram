@@ -12,6 +12,61 @@ import Type from "../type.mjs";
 // The tables live in ERTS.etsTables. The ports check the arguments and raise the errors.
 
 const Erlang_Ets = {
+  // Start _lookup_element/1
+  "_lookup_element/1": (args) => {
+    // Takes the args of lookup_element/3 or lookup_element/4.
+
+    // The highest position the BEAM takes, 2^59 - 1
+    const MAX_POSITION = 576460752303423487n;
+
+    const [tableId, key, position, defaultValue] = args;
+
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "lookup_element",
+        args,
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!Type.isInteger(position) || position < 1 || position > MAX_POSITION) {
+      raiseBadarg();
+    }
+
+    const objects = table.lookup(key);
+
+    if (objects.length === 0) {
+      return args.length === 4 ? defaultValue : raiseBadarg("badkey");
+    }
+
+    // The BEAM keeps it as a signed 32-bit integer, so it can end up as 0 or negative.
+    const index = Number(BigInt.asIntN(32, Type.integerToBigInt(position))) - 1;
+
+    if (
+      index < 0 ||
+      objects.some((object) => index >= Type.tupleSize(object))
+    ) {
+      raiseBadarg();
+    }
+
+    const elements = objects.map((object) => Type.tupleGet(object, index));
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return table.type === "bag" || table.type === "duplicate_bag"
+      ? Type.list(elements)
+      : elements[0];
+  },
+  // End _lookup_element/1
+  // Deps: []
+
   // Start _ms_compile/1
   "_ms_compile/1": (spec) => {
     // Compiles a match specification in the table dialect, the way OTP's db_match_set_lint() and
@@ -21,8 +76,12 @@ const Erlang_Ets = {
     // compiled once, so running the program only matches against what's compiled here: a head
     // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
     // both run in a loop, so neither compiling nor running recurses. Throws
-    // HologramInterpreterError for a clause with a function call or a malformed tuple in its guards
-    // or body, which Hologram can't compile yet.
+    // HologramInterpreterError for a clause with a function call in its guards or body, which
+    // Hologram can't compile yet.
+
+    // The BEAM formats an error with a term in it into a buffer of 100 bytes (DMC_ERR_STR_LEN), the
+    // last one a NUL, and cuts what doesn't fit, even in the middle of a UTF-8 sequence.
+    const MAX_ERROR_BYTE_COUNT = 99;
 
     const errors = [];
 
@@ -109,10 +168,16 @@ const Erlang_Ets = {
     // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
     // (match_compact()). That keeps the order of the variables, so the client binds them by their
     // own numbers, and only the variable-shaped atoms taken as they are, those in a head's map
-    // keys and in {const, T}, change. Gives each variable number in the spec its new atom.
+    // keys, in {const, T} and in the terms the errors print, change. An atom that is the whole
+    // guards or body of a clause isn't counted, since dmc_one_term() never puts it in the buffer
+    // that match_compact() scans. Gives each variable number in the spec its new atom.
     const renumberVariables = () => {
       const numbers = new Set();
-      const stack = [...clauses];
+
+      const stack = clauses.flatMap((clause) => {
+        const [head, guards, body] = Type.tupleToArray(clause);
+        return [head, ...[guards, body].filter((term) => !Type.isAtom(term))];
+      });
 
       while (stack.length > 0) {
         const term = stack.pop();
@@ -134,10 +199,12 @@ const Erlang_Ets = {
       );
     };
 
+    // Gives a term that holds no others, renamed when it's a variable-shaped atom.
+    const renameLeaf = (term, renamed) =>
+      renamed.get(variableNumber(term)) ?? term;
+
     // Rebuilds the term with its variable-shaped atoms renamed.
     const renameVariables = (root, renamed) => {
-      const renameLeaf = (term) => renamed.get(variableNumber(term)) ?? term;
-
       const build = (term, items) => {
         if (Type.isTuple(term)) {
           return Type.tuple(items);
@@ -161,7 +228,7 @@ const Erlang_Ets = {
       const rootChildren = childrenOf(root);
 
       if (rootChildren === null) {
-        return renameLeaf(root);
+        return renameLeaf(root, renamed);
       }
 
       const stack = [{term: root, children: rootChildren, index: 0, items: []}];
@@ -185,7 +252,7 @@ const Erlang_Ets = {
         const children = childrenOf(child);
 
         if (children === null) {
-          frame.items.push(renameLeaf(child));
+          frame.items.push(renameLeaf(child, renamed));
         } else {
           stack.push({term: child, children, index: 0, items: []});
         }
@@ -455,6 +522,25 @@ const Erlang_Ets = {
     const compileClauses = (renamed) => {
       const compiledClauses = [];
 
+      // Adds an error whose text has a term in it, printed with its variables renumbered. They're
+      // renamed while printing, since the BEAM renames them in place, so a map keeps the order of
+      // its keys, and the keys that became equal.
+      const addTermError = (prefix, term, suffix) => {
+        const printedTerm = Erlang_Ets["_ms_print_term/3"](
+          term,
+          MAX_ERROR_BYTE_COUNT,
+          (atom) => (renamed === null ? atom : renameLeaf(atom, renamed)),
+        );
+
+        const bytes = [
+          ...ERTS.utf8Encoder.encode(prefix),
+          ...printedTerm,
+          ...ERTS.utf8Encoder.encode(suffix),
+        ];
+
+        errors.push(bytes.slice(0, MAX_ERROR_BYTE_COUNT));
+      };
+
       for (const clause of clauses) {
         const [head, guards, body] = Type.tupleToArray(clause);
 
@@ -506,11 +592,11 @@ const Erlang_Ets = {
 
         // Compiles an expression into instructions that push values on a stack and build containers
         // from the values on it. The parts are visited in the order dmc_expr() takes them, which is
-        // the order the BEAM lists the unbound variables in: a tuple's elements last to first, a
-        // list cell's head and then its tail, a flat map's values last to first and then its keys
-        // last to first, a big map's entries first to last, each key before its value. The BEAM
-        // keeps the entries of a big map in hash order, which the client doesn't, so the unbound
-        // variables of different entries can be listed in another order.
+        // the order the BEAM lists the errors in: a tuple's elements last to first, a list cell's
+        // head and then its tail, a flat map's values last to first and then its keys last to
+        // first, a big map's entries first to last, each key before its value. The client can keep
+        // the entries of a map with more than 32 keys, or with several atom keys, in another order
+        // than the BEAM, so the errors of different entries can be listed in another order.
         const compileExpression = (root) => {
           const instructions = [];
 
@@ -518,13 +604,10 @@ const Erlang_Ets = {
           // builds a container once its parts are visited.
           const pending = [{expression: root}];
 
-          // The placeholder stands for the part, so a container still finds one instruction for it,
-          // and isn't a constant, so the container isn't built from it. It never runs, since the
-          // clause throws.
-          const addUnsupported = (message) => {
-            unsupported ??= message;
-            instructions.push({op: "unsupported"});
-          };
+          // The placeholder stands for a part that can't be compiled, so a container still finds one
+          // instruction for it, and isn't a constant, so the container isn't built from it. It never
+          // runs, since its clause gives an error or throws.
+          const addPlaceholder = () => instructions.push({op: "placeholder"});
 
           while (pending.length > 0) {
             const {expression, instruction} = pending.pop();
@@ -566,13 +649,26 @@ const Erlang_Ets = {
                 !isAtomNamed(first, "const") &&
                 variableNumber(first) < 0
               ) {
-                addUnsupported(
-                  "function calls in match specification guards and bodies are not yet implemented in Hologram",
+                unsupported =
+                  "function calls in match specification guards and bodies are not yet implemented in Hologram";
+
+                addPlaceholder();
+              } else if (first !== null && isAtomNamed(first, "const")) {
+                addTermError(
+                  "Special form 'const' called with more than one argument in ",
+                  expression,
+                  ".",
                 );
+
+                addPlaceholder();
               } else {
-                addUnsupported(
-                  "errors for malformed tuples in match specification guards and bodies are not yet implemented in Hologram",
+                addTermError(
+                  "",
+                  expression,
+                  " is neither a function call, nor a tuple (tuples are written {{ ... }}).",
                 );
+
+                addPlaceholder();
               }
             } else if (Type.isMap(expression)) {
               const entries = Type.mapEntries(expression);
@@ -720,6 +816,453 @@ const Erlang_Ets = {
     return {program: {run}};
   },
   // End _ms_compile/1
+  // Deps: [:ets._ms_print_term/3]
+
+  // Start _ms_print_term/3
+  "_ms_print_term/3": (term, maxByteCount, renameAtom) => {
+    // Prints a term the way %T does in the BEAM's error texts, as print_term() in
+    // erl_printf_term.c, and returns the text's first maxByteCount bytes as an array. The term is
+    // walked with a stack, so its depth doesn't matter. Every atom prints as the one renameAtom
+    // gives for it. Floats, bitstrings, PIDs, ports, references, funs and native records don't
+    // print as on the server yet, they print as Interpreter.inspect() gives them.
+
+    const ESCAPES = {
+      "'": "\\'",
+      "\\": "\\\\",
+      "\n": "\\n",
+      "\f": "\\f",
+      "\t": "\\t",
+      "\r": "\\r",
+      "\b": "\\b",
+      "\v": "\\v",
+    };
+
+    // Mirrors print_atom_name(). An atom needs no quotes when it starts with a lowercase Latin-1
+    // letter and goes on with Latin-1 letters, digits and underscores. A reserved word like "if" is
+    // not quoted, and "@" is.
+    const printAtom = (name) => {
+      if (/^[a-zß-öø-ÿ][0-9A-Za-zÀ-ÖØ-öø-ÿ_]*$/.test(name)) {
+        return name;
+      }
+
+      // The control characters with no escape of their own print as octal numbers.
+      const escaped = name.replace(
+        // eslint-disable-next-line no-control-regex
+        /['\\\u0000-\u001f\u0080-\u009f]/g,
+        (char) =>
+          ESCAPES[char] ??
+          "\\" + char.charCodeAt(0).toString(8).padStart(3, "0"),
+      );
+
+      return `'${escaped}'`;
+    };
+
+    // Mirrors is_printable_string(). A list prints as a string when all its items, the ones past
+    // the cut included, are tabs, newlines, carriage returns or printable Latin-1 characters.
+    const isPrintableString = (list) => {
+      if (!Type.isProperList(list) || Type.listLength(list) === 0) {
+        return false;
+      }
+
+      for (const item of Type.listItems(list)) {
+        const isPrintable =
+          typeof item === "number" &&
+          ((item >= 32 && item <= 126) ||
+            (item >= 160 && item <= 255) ||
+            item === 9 ||
+            item === 10 ||
+            item === 13);
+
+        if (!isPrintable) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    const bytes = [];
+
+    // What's left to print, the next one last: a term, or a string that is printed as it is.
+    const pending = [term];
+
+    // Every part of a container prints at least one byte, so the parts after the first
+    // maxByteCount are never reached, and the functions below leave them out.
+
+    const pushParts = (parts) => {
+      for (let i = parts.length - 1; i >= 0; --i) {
+        pending.push(parts[i]);
+      }
+    };
+
+    const pushList = (list) => {
+      const parts = ["["];
+      let rest = list;
+
+      while (
+        Type.isList(rest) &&
+        Type.listLength(rest) > 0 &&
+        parts.length < maxByteCount
+      ) {
+        if (rest !== list) {
+          parts.push(",");
+        }
+
+        parts.push(Type.listHead(rest));
+        rest = Type.listTail(rest);
+      }
+
+      if (!Type.isList(rest)) {
+        parts.push("|", rest);
+      }
+
+      parts.push("]");
+      pushParts(parts);
+    };
+
+    // The entries of a map with more than 32 keys, or with several atom keys, can print in another
+    // order than on the server.
+    const pushMap = (map) => {
+      const parts = Type.mapEntries(map)
+        .slice(0, maxByteCount)
+        .flatMap(([key, value], index) =>
+          index === 0 ? [key, "=>", value] : [",", key, "=>", value],
+        );
+
+      pushParts(["#{", ...parts, "}"]);
+    };
+
+    const pushTuple = (tuple) => {
+      const parts = Type.tupleToArray(tuple)
+        .slice(0, maxByteCount)
+        .flatMap((element, index) =>
+          index === 0 ? [element] : [",", element],
+        );
+
+      pushParts(["{", ...parts, "}"]);
+    };
+
+    // A string prints one byte per character, not UTF-8, and escapes only quotes and newlines.
+    const printString = (list) => {
+      bytes.push(34);
+
+      for (const char of Type.listItems(list)) {
+        if (bytes.length >= maxByteCount) {
+          break;
+        }
+
+        if (char === 34) {
+          bytes.push(92, 34);
+        } else if (char === 10) {
+          bytes.push(92, 110);
+        } else {
+          bytes.push(char);
+        }
+      }
+
+      bytes.push(34);
+    };
+
+    while (pending.length > 0 && bytes.length < maxByteCount) {
+      const item = pending.pop();
+
+      if (Type.isTuple(item)) {
+        pushTuple(item);
+        continue;
+      }
+
+      if (Type.isMap(item)) {
+        pushMap(item);
+        continue;
+      }
+
+      if (Type.isList(item)) {
+        if (isPrintableString(item)) {
+          printString(item);
+        } else {
+          pushList(item);
+        }
+
+        continue;
+      }
+
+      let text;
+
+      if (typeof item === "string") {
+        text = item;
+      } else if (Type.isAtom(item)) {
+        text = printAtom(Type.atomToString(renameAtom(item)));
+      } else if (Type.isInteger(item)) {
+        text = item.toString();
+      } else {
+        text = Interpreter.inspect(item);
+      }
+
+      bytes.push(
+        ...ERTS.utf8Encoder
+          .encode(text)
+          .subarray(0, maxByteCount - bytes.length),
+      );
+    }
+
+    return bytes.slice(0, maxByteCount);
+  },
+  // End _ms_print_term/3
+  // Deps: []
+
+  // Start _update_counter/1
+  "_update_counter/1": (args) => {
+    // Takes the args of update_counter/3 or update_counter/4.
+
+    // The integers the BEAM keeps in one word, the only ones it takes as positions
+    const MIN_SMALL_INTEGER = -576460752303423488n;
+    const MAX_SMALL_INTEGER = 576460752303423487n;
+
+    const [tableId, key, updateOp, defaultObject] = args;
+    const hasDefault = args.length === 4;
+
+    const raiseError = (reason, cause) =>
+      Interpreter.raiseBifError(
+        reason,
+        "ets",
+        "update_counter",
+        args,
+        undefined,
+        cause,
+      );
+
+    const raiseBadarg = (cause) => raiseError("badarg", cause);
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    // A bad default raises even when the key is there.
+    if (hasDefault && !table.isStorable(defaultObject)) {
+      raiseBadarg("default");
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    if (table.type === "bag" || table.type === "duplicate_bag") {
+      raiseBadarg("table_type");
+    }
+
+    const [object] = table.lookup(key);
+
+    if (object === undefined && !hasDefault) {
+      raiseBadarg("badkey");
+    }
+
+    // A copy, so the stored object and the default stay as they were. An object that is there keeps
+    // its own key, which in an ordered_set can be only == to the given one.
+    const elements = Type.tupleToArray(object ?? defaultObject).slice();
+
+    if (object === undefined) {
+      elements[table.keypos - 1] = key;
+    }
+
+    const parseOperation = (operation) => {
+      if (
+        !Type.isTuple(operation) ||
+        ![2, 4].includes(Type.tupleSize(operation))
+      ) {
+        raiseBadarg();
+      }
+
+      const [position, ...integers] = Type.tupleToArray(operation);
+
+      if (
+        !integers.every((term) => Type.isInteger(term)) ||
+        !Type.isInteger(position) ||
+        position < MIN_SMALL_INTEGER ||
+        position > MAX_SMALL_INTEGER
+      ) {
+        raiseBadarg();
+      }
+
+      const index = Number(position) - 1;
+
+      if (index === table.keypos - 1) {
+        raiseBadarg("keypos");
+      }
+
+      if (index < 0 || index >= elements.length) {
+        raiseBadarg("position");
+      }
+
+      if (!Type.isInteger(elements[index])) {
+        raiseBadarg();
+      }
+
+      const [increment, threshold, resetValue] = integers;
+
+      return {index, increment, threshold, resetValue};
+    };
+
+    const runOperation = ({index, increment, threshold, resetValue}) => {
+      let value = Type.integerAdd(elements[index], increment);
+
+      if (value === null) {
+        // The BEAM changes a stored object in place, so the operations before this one stay.
+        if (object !== undefined) {
+          table.insert(Type.tuple(elements));
+        }
+
+        raiseError("system_limit");
+      }
+
+      if (
+        threshold !== undefined &&
+        (increment < 0 ? value < threshold : value > threshold)
+      ) {
+        value = resetValue;
+      }
+
+      elements[index] = value;
+
+      return value;
+    };
+
+    const isList = Type.isList(updateOp);
+    let operations;
+
+    if (isList) {
+      operations = Type.listToArray(updateOp);
+    } else if (Type.isInteger(updateOp)) {
+      operations = [Type.tuple([Type.integer(table.keypos + 1), updateOp])];
+    } else {
+      operations = [updateOp];
+    }
+
+    const isImproper = isList && !Type.isProperList(updateOp);
+
+    // The BEAM checks all the operations before it runs any, and gets to an improper tail last.
+    const parsedOperations = (
+      isImproper ? operations.slice(0, -1) : operations
+    ).map(parseOperation);
+
+    if (isImproper) {
+      raiseBadarg();
+    }
+
+    const values = parsedOperations.map(runOperation);
+
+    table.insert(Type.tuple(elements));
+
+    return isList ? Type.list(values) : values[0];
+  },
+  // End _update_counter/1
+  // Deps: []
+
+  // Start _update_element/1
+  "_update_element/1": (args) => {
+    // Takes the args of update_element/3 or update_element/4.
+
+    // The integers the BEAM keeps in one word, the only ones it takes as positions
+    const MIN_SMALL_INTEGER = -576460752303423488n;
+    const MAX_SMALL_INTEGER = 576460752303423487n;
+
+    const [tableId, key, elementSpec, defaultObject] = args;
+    const hasDefault = args.length === 4;
+
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "update_element",
+        args,
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    // A bad default raises even when the key is there.
+    if (hasDefault && !table.isStorable(defaultObject)) {
+      raiseBadarg("default");
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    if (table.type === "bag" || table.type === "duplicate_bag") {
+      raiseBadarg();
+    }
+
+    const [object] = table.lookup(key);
+
+    if (object === undefined && !hasDefault) {
+      return Type.boolean(false);
+    }
+
+    // A copy, so an error in a later pair leaves the stored object as it was. An object that is there
+    // keeps its own key, which in an ordered_set can be only == to the given one.
+    const elements = Type.tupleToArray(object ?? defaultObject).slice();
+
+    if (object === undefined) {
+      elements[table.keypos - 1] = key;
+    }
+
+    const update = (pair) => {
+      if (!Type.isTuple(pair) || Type.tupleSize(pair) !== 2) {
+        raiseBadarg();
+      }
+
+      const position = Type.tupleGet(pair, 0);
+
+      if (
+        !Type.isInteger(position) ||
+        position < MIN_SMALL_INTEGER ||
+        position > MAX_SMALL_INTEGER
+      ) {
+        raiseBadarg();
+      }
+
+      const index = Number(position) - 1;
+
+      if (index === table.keypos - 1) {
+        raiseBadarg("keypos");
+      }
+
+      if (index < 0 || index >= elements.length) {
+        raiseBadarg("position");
+      }
+
+      elements[index] = Type.tupleGet(pair, 1);
+    };
+
+    if (Type.isList(elementSpec)) {
+      const pairs = Type.listToArray(elementSpec);
+      const isProper = Type.isProperList(elementSpec);
+
+      // The BEAM gets to the improper tail last, so an error in a pair comes first.
+      (isProper ? pairs : pairs.slice(0, -1)).forEach(update);
+
+      if (!isProper) {
+        raiseBadarg();
+      }
+    } else {
+      update(elementSpec);
+    }
+
+    table.insert(Type.tuple(elements));
+
+    return Type.boolean(true);
+  },
+  // End _update_element/1
+  // Deps: []
+
+  // Start all/0
+  "all/0": () => {
+    // OTP writes it in Erlang, but waits there for a message from each scheduler thread, which would
+    // make every caller pausable.
+    return Type.list(ERTS.etsTables.all());
+  },
+  // End all/0
   // Deps: []
 
   // Start delete/1
@@ -766,6 +1309,79 @@ const Erlang_Ets = {
   // End delete/2
   // Deps: []
 
+  // Start delete_object/2
+  "delete_object/2": (tableId, object) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "delete_object",
+        [tableId, object],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.isStorable(object)) {
+      raiseBadarg();
+    }
+
+    table.deleteObject(object);
+
+    return Type.boolean(true);
+  },
+  // End delete_object/2
+  // Deps: []
+
+  // Start first/1
+  "first/1": (tableId) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "first",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    return table.first()?.key ?? Type.atom("$end_of_table");
+  },
+  // End first/1
+  // Deps: []
+
+  // Start first_lookup/1
+  "first_lookup/1": (tableId) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "first_lookup",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    const step = table.first();
+
+    return step
+      ? Type.tuple([step.key, Type.list(step.objects)])
+      : Type.atom("$end_of_table");
+  },
+  // End first_lookup/1
+  // Deps: []
+
   // Start insert/2
   "insert/2": (tableId, objectOrObjects) => {
     const raiseBadarg = (cause) =>
@@ -784,15 +1400,8 @@ const Erlang_Ets = {
       raiseBadarg(table);
     }
 
-    // A keypos below 1, which a very high one is cut to, is in no tuple. On the BEAM a keypos of 0
-    // crashes the VM here, so there's nothing to match.
-    const isStorable = (term) =>
-      Type.isTuple(term) &&
-      table.keypos >= 1 &&
-      Type.tupleSize(term) >= table.keypos;
-
     if (!Type.isList(objectOrObjects)) {
-      if (!isStorable(objectOrObjects)) {
+      if (!table.isStorable(objectOrObjects)) {
         raiseBadarg();
       }
 
@@ -808,7 +1417,7 @@ const Erlang_Ets = {
     const objects = Type.listToArray(objectOrObjects);
 
     // All are checked before any is stored, because either all of them are inserted or none.
-    if (!objects.every(isStorable)) {
+    if (!objects.every((object) => table.isStorable(object))) {
       raiseBadarg();
     }
 
@@ -819,6 +1428,96 @@ const Erlang_Ets = {
     return Type.boolean(true);
   },
   // End insert/2
+  // Deps: []
+
+  // Start insert_new/2
+  "insert_new/2": (tableId, objectOrObjects) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "insert_new",
+        [tableId, objectOrObjects],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (Type.isList(objectOrObjects) && !Type.isProperList(objectOrObjects)) {
+      raiseBadarg();
+    }
+
+    const objects = Type.isList(objectOrObjects)
+      ? Type.listToArray(objectOrObjects)
+      : [objectOrObjects];
+
+    // A bad object raises even when the key of another one is taken.
+    if (!objects.every((object) => table.isStorable(object))) {
+      raiseBadarg();
+    }
+
+    // All keys are checked before any object is stored, because either all of them are inserted or
+    // none, and because a key repeated in the list isn't a taken one.
+    if (objects.some((object) => table.has(table.keyOf(object)))) {
+      return Type.boolean(false);
+    }
+
+    for (const object of objects) {
+      table.insert(object);
+    }
+
+    return Type.boolean(true);
+  },
+  // End insert_new/2
+  // Deps: []
+
+  // Start last/1
+  "last/1": (tableId) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "last",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    return table.last()?.key ?? Type.atom("$end_of_table");
+  },
+  // End last/1
+  // Deps: []
+
+  // Start last_lookup/1
+  "last_lookup/1": (tableId) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "last_lookup",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    const step = table.last();
+
+    return step
+      ? Type.tuple([step.key, Type.list(step.objects)])
+      : Type.atom("$end_of_table");
+  },
+  // End last_lookup/1
   // Deps: []
 
   // Start lookup/2
@@ -841,6 +1540,38 @@ const Erlang_Ets = {
   // End lookup/2
   // Deps: []
 
+  // Start lookup_element/3
+  "lookup_element/3": (tableId, key, position) =>
+    Erlang_Ets["_lookup_element/1"]([tableId, key, position]),
+  // End lookup_element/3
+  // Deps: [:ets._lookup_element/1]
+
+  // Start lookup_element/4
+  "lookup_element/4": (tableId, key, position, defaultValue) =>
+    Erlang_Ets["_lookup_element/1"]([tableId, key, position, defaultValue]),
+  // End lookup_element/4
+  // Deps: [:ets._lookup_element/1]
+
+  // Start member/2
+  "member/2": (tableId, key) => {
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "member",
+        [tableId, key],
+        undefined,
+        table,
+      );
+    }
+
+    return Type.boolean(table.has(key));
+  },
+  // End member/2
+  // Deps: []
+
   // Start new/2
   "new/2": (name, options) => {
     // The highest keypos the BEAM takes, 2^59 - 1
@@ -859,9 +1590,7 @@ const Erlang_Ets = {
       );
 
     const isLocalPid = (term) =>
-      Type.isPid(term) &&
-      term.node === ERTS.nodeTable.CLIENT_NODE &&
-      term.segments[2] === 0;
+      Type.isPid(term) && ERTS.nodeTable.isLocal(term.node, term.segments[2]);
 
     if (!Type.isAtom(name) || !Type.isProperList(options)) {
       raiseBadarg();
@@ -1027,6 +1756,272 @@ const Erlang_Ets = {
     return table.id;
   },
   // End new/2
+  // Deps: []
+
+  // Start next/2
+  "next/2": (tableId, key) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "next",
+        [tableId, key],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.hasPlace(key)) {
+      raiseBadarg();
+    }
+
+    return table.next(key)?.key ?? Type.atom("$end_of_table");
+  },
+  // End next/2
+  // Deps: []
+
+  // Start next_lookup/2
+  "next_lookup/2": (tableId, key) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "next_lookup",
+        [tableId, key],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.hasPlace(key)) {
+      raiseBadarg();
+    }
+
+    const step = table.next(key);
+
+    return step
+      ? Type.tuple([step.key, Type.list(step.objects)])
+      : Type.atom("$end_of_table");
+  },
+  // End next_lookup/2
+  // Deps: []
+
+  // Start prev/2
+  "prev/2": (tableId, key) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "prev",
+        [tableId, key],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.hasPlace(key)) {
+      raiseBadarg();
+    }
+
+    return table.prev(key)?.key ?? Type.atom("$end_of_table");
+  },
+  // End prev/2
+  // Deps: []
+
+  // Start prev_lookup/2
+  "prev_lookup/2": (tableId, key) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "prev_lookup",
+        [tableId, key],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.hasPlace(key)) {
+      raiseBadarg();
+    }
+
+    const step = table.prev(key);
+
+    return step
+      ? Type.tuple([step.key, Type.list(step.objects)])
+      : Type.atom("$end_of_table");
+  },
+  // End prev_lookup/2
+  // Deps: []
+
+  // Start rename/2
+  "rename/2": (tableId, name) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "rename",
+        [tableId, name],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!Type.isAtom(name) || !ERTS.etsTables.rename(table, name)) {
+      raiseBadarg();
+    }
+
+    return table.id;
+  },
+  // End rename/2
+  // Deps: []
+
+  // Start safe_fixtable/2
+  "safe_fixtable/2": (tableId, isFixed) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "safe_fixtable",
+        [tableId, isFixed],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!Type.isBoolean(isFixed)) {
+      raiseBadarg();
+    }
+
+    if (Type.isTrue(isFixed)) {
+      ERTS.etsTables.fix(table);
+    } else {
+      ERTS.etsTables.unfix(table);
+    }
+
+    return Type.boolean(true);
+  },
+  // End safe_fixtable/2
+  // Deps: []
+
+  // Start slot/2
+  "slot/2": (tableId, index) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "slot",
+        [tableId, index],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    const slotCount = table.slotCount();
+    const slotIndex = Type.isInteger(index) ? Type.integerToNumber(index) : -1;
+
+    if (slotIndex < 0 || slotIndex > slotCount) {
+      raiseBadarg();
+    }
+
+    return slotIndex === slotCount
+      ? Type.atom("$end_of_table")
+      : Type.list(table.slot(slotIndex));
+  },
+  // End slot/2
+  // Deps: []
+
+  // Start take/2
+  "take/2": (tableId, key) => {
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "take",
+        [tableId, key],
+        undefined,
+        table,
+      );
+    }
+
+    const objects = table.lookup(key);
+    table.delete(key);
+
+    return Type.list(objects);
+  },
+  // End take/2
+  // Deps: []
+
+  // Start update_counter/3
+  "update_counter/3": (tableId, key, updateOp) =>
+    Erlang_Ets["_update_counter/1"]([tableId, key, updateOp]),
+  // End update_counter/3
+  // Deps: [:ets._update_counter/1]
+
+  // Start update_counter/4
+  "update_counter/4": (tableId, key, updateOp, defaultObject) =>
+    Erlang_Ets["_update_counter/1"]([tableId, key, updateOp, defaultObject]),
+  // End update_counter/4
+  // Deps: [:ets._update_counter/1]
+
+  // Start update_element/3
+  "update_element/3": (tableId, key, elementSpec) =>
+    Erlang_Ets["_update_element/1"]([tableId, key, elementSpec]),
+  // End update_element/3
+  // Deps: [:ets._update_element/1]
+
+  // Start update_element/4
+  "update_element/4": (tableId, key, elementSpec, defaultObject) =>
+    Erlang_Ets["_update_element/1"]([tableId, key, elementSpec, defaultObject]),
+  // End update_element/4
+  // Deps: [:ets._update_element/1]
+
+  // Start whereis/1
+  "whereis/1": (name) => {
+    if (!Type.isAtom(name)) {
+      Interpreter.raiseBifError("badarg", "ets", "whereis", [name]);
+    }
+
+    return ERTS.etsTables.whereis(name)?.reference ?? Type.atom("undefined");
+  },
+  // End whereis/1
   // Deps: []
 };
 

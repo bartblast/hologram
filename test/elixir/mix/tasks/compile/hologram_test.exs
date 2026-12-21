@@ -68,6 +68,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module16
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module17
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18
+  alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module19
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module2
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module3
   alias Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module4
@@ -7229,7 +7230,17 @@ defmodule Mix.Tasks.Compile.HologramTest do
       %{chunk_types: other_chunk_types} = PLT.get!(cache_state().pages_plt, Module1)
 
       assert :regex_engine in chunk_types
+      refute :regex_compiler in chunk_types
       refute :regex_engine in other_chunk_types
+    end
+
+    test "a page whose code compiles a string needs the regex compiler too", %{opts: opts} do
+      run(opts)
+
+      %{chunk_types: chunk_types} = PLT.get!(cache_state().pages_plt, Module19)
+
+      assert :regex_compiler in chunk_types
+      assert :regex_engine in chunk_types
     end
 
     # LazyHTML's Inspect implementation makes a regex pattern. Entity types of the test app have a
@@ -7246,6 +7257,21 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert engine_digest in items[{:page, Module1}]
     end
 
+    test "the chunk registry names the regex compiler's chunk only for who compiles a string", %{
+      opts: opts
+    } do
+      run(opts)
+
+      items = load_chunk_registry_items(opts)
+
+      assert [compiler_digest] = items[{:type, :regex_compiler}]
+      refute compiler_digest in items[{:type, LazyHTML}]
+      refute compiler_digest in items[{:type, Regex}]
+      refute compiler_digest in items[{:page, Module1}]
+      refute compiler_digest in items[{:page, Module17}]
+      assert compiler_digest in items[{:page, Module19}]
+    end
+
     # Every page preloads the chunks of the types the runtime's code names, so one of them needing the
     # engine through its chunk would bring the engine to every page.
     test "no type the runtime's code names needs the regex engine through its chunk", %{
@@ -7259,11 +7285,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
       pattern_making_types =
         chunks.mfas_by_signature
         |> Compiler.list_pattern_making_types(pattern_makers)
-        |> MapSet.new()
+        |> MapSet.new(fn {type, _scripts} -> type end)
 
       assert LazyHTML in pattern_making_types
       assert MapSet.disjoint?(pattern_making_types, runtime.types)
-      refute Compiler.makes_patterns?(runtime.mfas, pattern_makers)
+      assert Compiler.list_regex_scripts(runtime.mfas, pattern_makers) == []
     end
 
     test "a page kept by a new VM still needs the regex engine", %{opts: opts} do
@@ -7313,6 +7339,35 @@ defmodule Mix.Tasks.Compile.HologramTest do
       {[{path, mtime, size}], other_js_sources} =
         Enum.split_with(bundle_inputs.js_sources, fn {path, _mtime, _size} ->
           Path.basename(path) == "regex_interpreter.mjs"
+        end)
+
+      js_sources = Enum.sort([{path, mtime, size + 1} | other_js_sources])
+      Cache.put_bundle_inputs(%{bundle_inputs | js_sources: js_sources})
+
+      run(Keyword.put(opts, :next_batch, fn _remaining_pages, _links -> :stop end))
+
+      assert cache_state().chunks.bundle_infos[signature].digest == bundle_info.digest
+      refute File.exists?(old_bundle_path)
+    end
+
+    test "rebuilds the regex compiler's bundle when one of its files was edited", %{opts: opts} do
+      run(opts)
+
+      %{bundle_inputs: bundle_inputs, chunks: chunks} = cache_state()
+      signature = MapSet.new([:regex_compiler])
+      bundle_info = chunks.bundle_infos[signature]
+
+      # The edit is faked in the kept state: the compiler's bundle is under another digest, and the
+      # inputs it was built with hold another size of the file.
+      old_bundle_path = Path.join(opts[:static_dir], "chunk-OLDCHUNK.js")
+      old_bundle_info = move_bundle_files(bundle_info, "OLDCHUNK", old_bundle_path)
+
+      bundle_infos = Map.put(chunks.bundle_infos, signature, old_bundle_info)
+      Cache.put_chunks(%{chunks | bundle_infos: bundle_infos})
+
+      {[{path, mtime, size}], other_js_sources} =
+        Enum.split_with(bundle_inputs.js_sources, fn {path, _mtime, _size} ->
+          Path.basename(path) == "regex_parser.mjs"
         end)
 
       js_sources = Enum.sort([{path, mtime, size + 1} | other_js_sources])
