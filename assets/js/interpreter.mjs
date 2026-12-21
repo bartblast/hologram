@@ -4757,12 +4757,22 @@ export default class Interpreter {
       }
 
       if (Type.isVariablePattern(segmentValue)) {
-        const decodedChunk =
+        let decodedChunk =
           decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
 
-        // An integer too big for the BEAM never matches.
+        // An integer too big for the BEAM matches only when its variable is never used, which the
+        // interpreter can tell only from a leading underscore in the name, so an unused variable
+        // without one fails the match here, unlike on the BEAM.
         if (decodedChunk === null) {
-          return $.#handleMatchFail(right, raiseMatchError);
+          if (!segmentValue.name.startsWith("_")) {
+            return $.#handleMatchFail(right, raiseMatchError);
+          }
+
+          decodedChunk = Bitstring.toInteger(
+            chunk,
+            segment.signedness || "unsigned",
+            segment.endianness || "big",
+          );
         }
 
         // A variable already bound in this pattern fails the match when the

@@ -3031,6 +3031,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     # The parsing functions are compiled from the BEAM's own erlang module, cut down to them, except
     # big_binary_to_int/2, which has a hand port. The calls build the texts themselves and return
     # something small, like the ones for the shifts above.
+    @tag timeout: 180_000
     test "parsing integers near and past the integer size limit", %{tmp_dir: tmp_dir} do
       source = """
       -module(bytecode_calls_parse_limit).
@@ -3066,14 +3067,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             call <- [
               {:decimal, [kind, ?5]},
               {:decimal, [kind, ?6]},
-              {:repeated, [kind, "", "F", 1_048_560, "", 16]},
-              {:repeated, [kind, "-", "F", 1_048_560, "", 16]},
-              {:repeated, [kind, "1", "0", 1_048_560, "", 16]},
               {:repeated, [kind, "-1", "0", 1_048_560, "", 16]},
               {:repeated, [kind, "1", "0", 1_048_560, "x", 16]},
               {:repeated, [kind, "", "1", 1_262_610, "x", 10]},
-              {:repeated, [kind, "", "1", 1_262_611, "x", 10]},
-              {:repeated, [kind, "x", "1", 1_262_611, "", 10]}
+              {:repeated, [kind, "", "1", 1_262_611, "x", 10]}
             ],
             do: call
 

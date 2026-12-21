@@ -173,6 +173,19 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert result == :no_match
     end
 
+    test "integer segment wider than the BEAM's integers, value past the limit, variable with a leading underscore" do
+      size = wrap_term(4_194_248)
+      right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
+
+      result =
+        case right do
+          <<_h::size(^size), r::binary>> -> r
+          _fallback -> :no_match
+        end
+
+      assert result == <<1, 2>>
+    end
+
     test "float segment with infinity bits at 64 bits" do
       right = wrap_term(<<0x7FF0000000000000::64>>)
 
