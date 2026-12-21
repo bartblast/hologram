@@ -814,18 +814,18 @@ defmodule Hologram.Compiler.BytecodeTest do
                case 2:
                if (!(Type.isList(x0) && !Type.isEmptyList(x0))) {label = 3; continue body;}
                {const l = x0; x1 = Type.listHead(l); x0 = Type.listTail(l);}
-               {label = 7; continue body;}
+               {label = 5; continue body;}
                case 3:
                if (!(Type.isEmptyList(x0))) return Interpreter.raiseFunctionClause("group_test", "a", [x0], null, null);
                x0 = c0;
                X[0] = x0; return S.pop();
-               case 7:
+               case 5:
                {label = 2; continue body;}
                }
                }
                };
                const f0 = Interpreter.definePausableFunction("group_test", "a", 1, (S) => f0g(S, 2));
-               const f2 = Interpreter.definePausableFunction("group_test", "b", 2, (S) => f0g(S, 7));
+               const f2 = Interpreter.definePausableFunction("group_test", "b", 2, (S) => f0g(S, 5));
                const f1 = Interpreter.definePausableFunction("group_test", "c", 1, function p(S) {
                let x0 = X[0];
                X[0] = x0; return S.pop();
@@ -882,6 +882,31 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert function_names(js) == ["f0g", "f0", "f2", "f1"]
       assert js =~ "return S.pop();"
       refute js =~ "=== p"
+    end
+
+    # Labels 1 and 4 are the fail labels, which have no case. In the bytecode, c/1 has the labels
+    # between those of a/1 and b/2. The labels of split calls go on from the highest one.
+    test "numbers the cases without the labels of the functions between them" do
+      js =
+        compile_groups("""
+        -module(group_test).
+        -export([a/1, b/2, c/1]).
+        a([]) -> done;
+        a([H | T]) -> b(T, c(H)).
+        c(1) -> one;
+        c(2) -> two;
+        c(X) -> X.
+        b(T, _H) -> a(T).
+        """)
+
+      assert [_before, group_js, _entries] = String.split(js, ~r/^(const f0g = .*|};)$/m)
+
+      cases =
+        ~r/^case (\d+):$/m
+        |> Regex.scan(group_js, capture: :all_but_first)
+        |> List.flatten()
+
+      assert Enum.sort(cases) == ["2", "3", "5", "6"]
     end
 
     test "leaves them apart with client stacktraces on" do

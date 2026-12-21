@@ -2,7 +2,8 @@ defmodule Hologram.Compiler.Bytecode.CallGroups do
   @moduledoc false
 
   # Finds the functions of a module that call each other in a cycle through local calls, which can be
-  # compiled into one JS function, with the calls between them as jumps.
+  # compiled into one JS function, with the calls between them as jumps, and numbers the labels of
+  # such functions for that JS function.
 
   alias Hologram.Compiler.Bytecode.BeamFile
 
@@ -33,6 +34,34 @@ defmodule Hologram.Compiler.Bytecode.CallGroups do
     |> Enum.sort_by(fn [first | _rest] -> positions[first] end)
   end
 
+  @doc """
+  Returns the given members of a group with their labels numbered from 1 without gaps, in the order
+  of the old numbers.
+
+  The members can be far apart in their module, and so are their labels then. V8 runs a switch with
+  such cases as a chain of comparisons, which is much slower than the jump table it makes for
+  cases close together.
+  """
+  @spec number_labels([BeamFile.function_info()]) :: [BeamFile.function_info()]
+  def number_labels(members) do
+    numbers =
+      members
+      |> Enum.flat_map(&labels/1)
+      |> Enum.uniq()
+      |> Enum.sort()
+      |> Enum.with_index(1)
+      |> Map.new()
+
+    Enum.map(members, fn member ->
+      %{
+        member
+        | entry: Map.fetch!(numbers, member.entry),
+          fail: Map.fetch!(numbers, member.fail),
+          body: Enum.map(member.body, &number_instruction(&1, numbers))
+      }
+    end)
+  end
+
   defp add_calls(graph, function, module) do
     for instruction <- function.body,
         callee = local_callee(instruction, module),
@@ -56,6 +85,12 @@ defmodule Hologram.Compiler.Bytecode.CallGroups do
     end
   end
 
+  defp labels(function) do
+    body_labels = for {:label, label} <- function.body, do: label
+
+    [function.fail, function.entry | body_labels]
+  end
+
   defp local_callee({:call, _arity, {module, name, arity}}, module), do: {name, arity}
 
   defp local_callee({:call_last, _arity, {module, name, arity}, _frame_size}, module),
@@ -64,6 +99,33 @@ defmodule Hologram.Compiler.Bytecode.CallGroups do
   defp local_callee({:call_only, _arity, {module, name, arity}}, module), do: {name, arity}
 
   defp local_callee(_instruction, _module), do: nil
+
+  defp number_instruction({:label, label}, numbers), do: {:label, Map.fetch!(numbers, label)}
+
+  # The label of a call_fun2 is the entry of the lambda it calls, which can be outside the group. No
+  # code jumps to it.
+  defp number_instruction({:call_fun2, _tag, _arity, _fun} = instruction, _numbers),
+    do: instruction
+
+  defp number_instruction(instruction, numbers) when is_tuple(instruction) do
+    instruction
+    |> Tuple.to_list()
+    |> Enum.map(&number_operand(&1, numbers))
+    |> List.to_tuple()
+  end
+
+  defp number_instruction(opcode, _numbers), do: opcode
+
+  # {:f, 0} is no label. Any other label is one of the members', since BEAM code jumps only inside
+  # its function.
+  defp number_operand({:f, 0} = operand, _numbers), do: operand
+
+  defp number_operand({:f, label}, numbers), do: {:f, Map.fetch!(numbers, label)}
+
+  defp number_operand({:list, operands}, numbers),
+    do: {:list, Enum.map(operands, &number_operand(&1, numbers))}
+
+  defp number_operand(operand, _numbers), do: operand
 
   defp total_size(members, sizes) do
     members

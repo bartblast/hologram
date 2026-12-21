@@ -33,9 +33,10 @@ defmodule Hologram.Compiler.Bytecode do
   With client stacktraces off, functions without a `try` or a `catch` that call each other in a cycle
   through local calls form a group (see `Hologram.Compiler.Bytecode.CallGroups`), and all their
   blocks are one JS function, `p(S, label)`, named after the first member, like `f3g`. Its switch has
-  the cases of every member, and it declares the registers and locals of all of them. Each member is
-  registered with an entry block of its own, which starts that JS function at the member's first
-  label.
+  the cases of every member, with their labels numbered from 1 without gaps instead of the
+  bytecode's numbers, since V8 runs a switch with cases far apart much slower. It declares the
+  registers and locals of all the members. Each member is registered with an entry block of its own,
+  which starts that JS function at the member's first label.
 
   A call to a function of the set, other than a tail call, is a split call: it ends the block, and
   the function goes on in another block after it. The block writes the args to `X`, pushes the y
@@ -46,9 +47,9 @@ defmodule Hologram.Compiler.Bytecode do
   instead, with the args already in their registers. With client stacktraces compiled in, a function
   that calls itself jumps only when its entry block is `p`, since the traced entry block gives the
   call a frame of its own. The case after the split call, its resume label, has a number above the
-  labels of the bytecode, and pops the y registers. A return writes the result to `X[0]` and returns
-  what it pops from the stack, the caller's label, which makes the scheduler pop the caller's `p`
-  and run it at that label. In a function that calls itself, and in every function of a group with a
+  other labels of the function, or of its group, and pops the y registers. A return writes the
+  result to `X[0]` and returns what it pops from the stack, the caller's label, which makes the
+  scheduler pop the caller's `p` and run it at that label. In a function that calls itself, and in every function of a group with a
   non-tail call between its functions, a return first checks whether the caller under the label is
   its own `p`, and then pops it and goes on at the label in place, with the result in `x0`. A tail
   call to a function of the set returns the callee's entry and pushes nothing. A tail call of a
@@ -495,9 +496,11 @@ defmodule Hologram.Compiler.Bytecode do
     {[js, copies_js], new_context}
   end
 
-  # The BEAM's labels are unique in a module, so the members' cases go into one switch as they are.
-  # The labels the compiler adds start above all of them and count on from member to member.
-  defp compile_group(members, module_context, exports, table) do
+  # The members' cases go into one switch, with their labels numbered without gaps. The labels the
+  # compiler adds start above all of them and count on from member to member.
+  defp compile_group(functions, module_context, exports, table) do
+    members = CallGroups.number_labels(functions)
+
     last_label =
       members
       |> Enum.map(&Context.for_function(module_context, &1, :pausable).last_label)
