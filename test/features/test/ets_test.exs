@@ -18,6 +18,13 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), inspect(Page1.test_match_specs()))
   end
 
+  feature "malformed match specs give the same errors as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Test match spec errors"))
+    |> assert_text(css("#result"), inspect(Page1.test_match_spec_errors()))
+  end
+
   feature "a missing table raises the same error as on the server", %{session: session} do
     # The browser shows repeated spaces as one.
     expected =
