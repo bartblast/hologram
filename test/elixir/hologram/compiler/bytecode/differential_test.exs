@@ -90,6 +90,79 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
   end
 
+  # ets:foldl/3 and ets:foldr/3 have no ports, OTP writes them in Erlang over the other functions.
+  #
+  # fold_raising/1: the table is no longer fixed after the raise, so the deleted key has no next one.
+  test "folds over ETS tables", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_folds).
+    -export([fold/3, fold_deleting/2, fold_missing/1, fold_named/1, fold_raising/1]).
+
+    fold(Fold, Type, Objects) -> in_walk_order(Type, collect(Fold, table(Type, Objects))).
+
+    fold_deleting(Fold, Type) ->
+        Table = table(Type, [{N, N * 2} || N <- lists:seq(1, 100)]),
+        Fun = fun({Key, _} = Object, Acc) -> ets:delete(Table, Key), [Object | Acc] end,
+        {in_walk_order(Type, ets:Fold(Fun, [], Table)), ets:first(Table)}.
+
+    fold_missing(Fold) -> collect(Fold, ets_folds_missing).
+
+    fold_named(Fold) ->
+        ets:new(ets_folds_named, [named_table, ordered_set]),
+        ets:insert(ets_folds_named, [{2, b}, {1, a}]),
+        collect(Fold, ets_folds_named).
+
+    fold_raising(Fold) ->
+        Table = table(set, [{1, a}]),
+        Raised = (catch ets:Fold(fun(_, _) -> ets:delete(Table, 1), throw(stop) end, [], Table)),
+        {Raised, try ets:next(Table, 1) catch error:Reason -> Reason end}.
+
+    collect(Fold, Table) -> ets:Fold(fun(Object, Acc) -> [Object | Acc] end, [], Table).
+
+    in_walk_order(ordered_set, Objects) -> Objects;
+    in_walk_order(_, Objects) -> lists:sort(Objects).
+
+    table(Type, Objects) ->
+        Table = ets:new(ets_folds, [Type]),
+        ets:insert(Table, Objects),
+        Table.
+    """
+
+    folds = [:foldl, :foldr]
+    types = [:set, :ordered_set, :bag, :duplicate_bag]
+
+    objects = [
+      [],
+      [{2, :b}, {1, :a}, {2, :c}, {1.0, :d}, {2, :b}, {:x, "y"}],
+      Enum.map(1..150, &{&1, -&1})
+    ]
+
+    calls =
+      for(
+        fold <- folds,
+        type <- types,
+        table_objects <- objects,
+        do: {:fold, [fold, type, table_objects]}
+      ) ++
+        for(fold <- folds, type <- types, do: {:fold_deleting, [fold, type]}) ++
+        for(
+          function <- [:fold_missing, :fold_named, :fold_raising],
+          fold <- folds,
+          do: {function, [fold]}
+        )
+
+    other_modules =
+      Enum.map([:ets, :lists], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here.
   test ":erlang", %{tmp_dir: tmp_dir} do
     # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
@@ -195,10 +268,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     exports = :rand.module_info(:exports) -- [module_info: 0, module_info: 1]
     otp_29? = String.to_integer(System.otp_release()) >= 29
 
-    # OTP 28's generated states make normal_s/1 and normal_s/3 shift past the BEAM's integer size
-    # limit, which crashes on the client (#2694). The next test covers them.
-    left_out = if otp_29?, do: [], else: [normal_s: 1, normal_s: 3]
-
     # each draws from a default seed, which comes from the time and the pid
     default_seeded =
       [
@@ -214,7 +283,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     assert_runs_like_beam_in_both_modes(:rand, tmp_dir,
       # format_jumpconst58/1 prints through io:format/2
-      only: exports -- [{:format_jumpconst58, 1} | left_out],
+      only: exports -- [format_jumpconst58: 1],
       known: Map.new(default_seeded, &{&1, "by design"}),
       other_modules: [:io_lib, :io_lib_format, :lists, :maps],
       # the generator can't make args for these from OTP 29's types, which take a state: the next

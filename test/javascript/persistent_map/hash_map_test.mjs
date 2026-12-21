@@ -51,6 +51,30 @@ function fromMixedKeys() {
   return map;
 }
 
+// The values of all the buckets, one bucket after another.
+function bucketsJoined(map) {
+  const values = [];
+
+  for (let i = 0; i < HashMap.BUCKET_COUNT; ++i) {
+    values.push(...HashMap.bucketValues(map, i));
+  }
+
+  return values;
+}
+
+// The entries first() and next() step through.
+function steppedEntries(map) {
+  const entries = [];
+  let entry = HashMap.first(map);
+
+  while (entry !== null) {
+    entries.push(entry);
+    entry = HashMap.next(map, entry[0]);
+  }
+
+  return entries;
+}
+
 // Follows the hash nibbles from the root down to the first slot that isn't a
 // trie node.
 function slotAt(map, hash) {
@@ -105,6 +129,77 @@ function mixedKeys() {
 }
 
 describe("HashMap", () => {
+  describe("bucketValues()", () => {
+    it("gives the values of values() when the buckets are put together", () => {
+      for (const count of [0, 1, 40, 5000]) {
+        const map = fromIntegers(count);
+
+        assert.deepStrictEqual(bucketsJoined(map), HashMap.values(map));
+      }
+    });
+
+    it("gives the values of values() when the buckets are put together, with collisions", () => {
+      const map = fromHashes([
+        [integer(1), 0xabcdef01],
+        [integer(2), 0xabcdef01],
+        [integer(3), 0x0bcdef01],
+        [integer(4), 0x00000011],
+        [integer(5), 0x00000032],
+      ]);
+
+      assert.deepStrictEqual(bucketsJoined(map), HashMap.values(map));
+    });
+
+    it("gives the values by the two low nibbles of the hash, the lowest one first", () => {
+      const map = fromHashes([
+        [integer(1), 0x321],
+        [integer(2), 0x121],
+        [integer(3), 0x131],
+        [integer(4), 0xf2],
+        [integer(5), 0xffffffff],
+      ]);
+
+      assert.deepStrictEqual(HashMap.bucketValues(map, 0x12), [
+        integer(2),
+        integer(1),
+      ]);
+
+      assert.deepStrictEqual(HashMap.bucketValues(map, 0x13), [integer(3)]);
+      assert.deepStrictEqual(HashMap.bucketValues(map, 0x2f), [integer(4)]);
+      assert.deepStrictEqual(HashMap.bucketValues(map, 0xff), [integer(5)]);
+    });
+
+    it("keeps a value in its bucket when a delete moves its leaf up to the root", () => {
+      const map = HashMap.delete(
+        fromHashes([
+          [integer(1), 0x21],
+          [integer(2), 0x31],
+        ]),
+        integer(1),
+        0x21,
+      );
+
+      assert.instanceOf(map.root.slots[0], Leaf);
+      assert.deepStrictEqual(HashMap.bucketValues(map, 0x12), []);
+      assert.deepStrictEqual(HashMap.bucketValues(map, 0x13), [integer(2)]);
+    });
+
+    it("gives an empty array for a bucket with nothing", () => {
+      const map = fromHashes([
+        [integer(1), 0x21],
+        [integer(2), 0x31],
+        [integer(3), 0xf2],
+      ]);
+
+      // No root slot, no slot one level down, and a root leaf of another bucket
+      assert.deepStrictEqual(HashMap.bucketValues(map, 0x00), []);
+      assert.deepStrictEqual(HashMap.bucketValues(map, 0x14), []);
+      assert.deepStrictEqual(HashMap.bucketValues(map, 0x2e), []);
+
+      assert.deepStrictEqual(HashMap.bucketValues(HashMap.EMPTY, 0), []);
+    });
+  });
+
   describe("delete()", () => {
     it("removes each of a few hundred mixed keys one by one", () => {
       const keys = mixedKeys();
@@ -386,6 +481,32 @@ describe("HashMap", () => {
     });
   });
 
+  describe("first()", () => {
+    it("returns null for the empty trie", () => {
+      assert.isNull(HashMap.first(HashMap.EMPTY));
+    });
+
+    it("gives the first of entries()", () => {
+      for (const map of [
+        fromIntegers(1),
+        fromIntegers(5000),
+        fromMixedKeys(),
+      ]) {
+        assert.deepStrictEqual(HashMap.first(map), HashMap.entries(map)[0]);
+      }
+    });
+
+    it("gives the first key of a collision node", () => {
+      const map = fromHashes([
+        [integer(2), 0x5],
+        [integer(1), 0x5],
+        [integer(3), 0x6],
+      ]);
+
+      assert.deepStrictEqual(HashMap.first(map), [integer(1), integer(1)]);
+    });
+  });
+
   describe("get()", () => {
     it("reads the value of each of a few hundred mixed keys", () => {
       const keys = mixedKeys();
@@ -456,6 +577,181 @@ describe("HashMap", () => {
         keys,
         HashMap.entries(map).map(([key]) => key),
       );
+    });
+  });
+
+  describe("next()", () => {
+    it("steps through entries() from first() on", () => {
+      for (const count of [0, 1, 40, 5000]) {
+        const map = fromIntegers(count);
+
+        assert.deepStrictEqual(steppedEntries(map), HashMap.entries(map));
+      }
+    });
+
+    it("steps through keys of every type", () => {
+      const map = fromMixedKeys();
+
+      assert.deepStrictEqual(steppedEntries(map), HashMap.entries(map));
+    });
+
+    it("returns null for the empty trie", () => {
+      assert.isNull(HashMap.next(HashMap.EMPTY, integer(1)));
+    });
+
+    it("goes on from the place of a missing key", () => {
+      // In iteration order
+      const map = fromHashes([
+        [integer(1), 0x02],
+        [integer(2), 0x113],
+        [integer(3), 0x313],
+        [integer(4), 0x53],
+        [integer(5), 0x46],
+      ]);
+
+      const missing = integer(9);
+
+      const cases = [
+        // Before the first key
+        [0x00, 1],
+        // Between two root slots
+        [0x04, 5],
+        // After the last key
+        [0x0f, null],
+        // In the slot of a lone leaf, before and after it
+        [0x36, 5],
+        [0x56, null],
+        [0xf2, 2],
+        // Before, inside and after a node two levels down
+        [0x03, 2],
+        [0x013, 2],
+        [0x213, 3],
+        [0x413, 4],
+        // Between the slots of a node one level down, and after its last one
+        [0x33, 4],
+        [0x63, 5],
+        // Past a leaf by a nibble deeper than the leaf's level
+        [0x10000002, 2],
+        // The hash's top bit set
+        [0x80000113, 3],
+      ];
+
+      for (const [hash, expected] of cases) {
+        assert.deepStrictEqual(
+          HashMap.next(map, missing, hash),
+          expected === null ? null : [integer(expected), integer(expected)],
+          `hash 0x${hash.toString(16)}`,
+        );
+      }
+    });
+
+    it("compares the hashes of a leaf and a missing key from the low nibbles up", () => {
+      const map = fromHashes([[integer(1), 0x12f0]]);
+      const entry = [integer(1), integer(1)];
+
+      assert.deepStrictEqual(HashMap.next(map, integer(2), 0xf1f0), entry);
+      assert.isNull(HashMap.next(map, integer(2), 0x03f0));
+
+      // A set top bit makes a nibble higher, not negative
+      assert.deepStrictEqual(
+        HashMap.next(
+          fromHashes([[integer(1), 0x800012f0]]),
+          integer(2),
+          0x700012f0,
+        ),
+        entry,
+      );
+    });
+
+    it("goes by KeyOrder next to a leaf with the same hash", () => {
+      const map = fromHashes([
+        [integer(2), 0x5],
+        [integer(4), 0x6],
+      ]);
+
+      assert.deepStrictEqual(HashMap.next(map, integer(1), 0x5), [
+        integer(2),
+        integer(2),
+      ]);
+
+      assert.deepStrictEqual(HashMap.next(map, integer(3), 0x5), [
+        integer(4),
+        integer(4),
+      ]);
+    });
+
+    it("goes by KeyOrder in a collision node", () => {
+      const map = fromHashes([
+        [integer(2), 0x5],
+        [integer(4), 0x5],
+        [integer(6), 0x5],
+        [integer(8), 0x6],
+      ]);
+
+      assert.instanceOf(slotAt(map, 0x5).slot, CollisionNode);
+
+      // Stored keys are even, missing ones odd
+      for (const [key, expected] of [
+        [1, 2],
+        [2, 4],
+        [3, 4],
+        [4, 6],
+        [5, 6],
+        [6, 8],
+        [7, 8],
+      ]) {
+        assert.deepStrictEqual(HashMap.next(map, integer(key), 0x5), [
+          integer(expected),
+          integer(expected),
+        ]);
+      }
+    });
+
+    it("goes on from each key after it's deleted", () => {
+      const fullMap = fromIntegers(300);
+      const entries = HashMap.entries(fullMap);
+
+      // One key at a time
+      for (let i = 0; i < entries.length; ++i) {
+        const key = entries[i][0];
+
+        assert.deepStrictEqual(
+          HashMap.next(HashMap.delete(fullMap, key), key),
+          entries[i + 1] ?? null,
+        );
+      }
+
+      // All keys, in a walk that deletes as it goes
+      let map = fullMap;
+
+      for (let i = 0; i < entries.length; ++i) {
+        const key = entries[i][0];
+        map = HashMap.delete(map, key);
+
+        assert.deepStrictEqual(HashMap.next(map, key), entries[i + 1] ?? null);
+      }
+
+      assert.strictEqual(map, HashMap.EMPTY);
+    });
+
+    it("goes on from each key of a collision node after it's deleted", () => {
+      const hash = 0xabcdef01;
+
+      let map = fromHashes([
+        [integer(1), hash],
+        [integer(2), hash],
+        [integer(3), hash],
+        [integer(4), 0x2],
+      ]);
+
+      for (let i = 1; i <= 3; ++i) {
+        map = HashMap.delete(map, integer(i), hash);
+
+        assert.deepStrictEqual(HashMap.next(map, integer(i), hash), [
+          integer(i + 1),
+          integer(i + 1),
+        ]);
+      }
     });
   });
 

@@ -305,6 +305,7 @@ function closeProcess(process, status, reason, signals) {
   process.mailbox = null;
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
+  ERTS.etsTables.releaseFixedBy(process.pid);
 
   if (process.monitors !== null) {
     for (const entry of process.monitors.values()) {

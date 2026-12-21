@@ -53,11 +53,41 @@ export default class HashMap {
 
   static #HASH_BITS = 32;
 
+  // One bucket for each value of the hash's two lowest nibbles.
+  static BUCKET_COUNT = 256;
+
   static EMPTY = new HashMap(new TrieNode(0, []), 0);
 
   constructor(root, size) {
     this.root = root;
     this.size = size;
+  }
+
+  // Returns the values, in iteration order, whose key's hash has index >>> 4 as
+  // its lowest nibble and index & 0xf as the next one. So the buckets from 0 to
+  // BUCKET_COUNT - 1 put together give the iteration order of the whole map.
+  static bucketValues(map, index) {
+    const rootSlot = HashMap.#slotForNibble(map.root, index >>> 4);
+    const nibble = index & 0xf;
+    let slot = null;
+
+    if (rootSlot instanceof TrieNode) {
+      slot = HashMap.#slotForNibble(rootSlot, nibble);
+    } else if (
+      rootSlot !== null &&
+      HashMap.#bit(rootSlot.hash, HashMap.#BITS_PER_LEVEL) === 1 << nibble
+    ) {
+      slot = rootSlot;
+    }
+
+    const values = [];
+
+    if (slot !== null) {
+      const node = new TrieNode(1 << nibble, [slot]);
+      HashMap.#walk(node, values, 0, (_key, value) => value);
+    }
+
+    return values;
   }
 
   // Deleting a missing key returns the same map. The hash parameter works as in
@@ -79,6 +109,12 @@ export default class HashMap {
   // Returns new [key, value] pairs in iteration order.
   static entries(map) {
     return HashMap.#walkAll(map, (key, value) => [key, value]);
+  }
+
+  // Returns the [key, value] pair that comes first in iteration order, or null
+  // for an empty map.
+  static first(map) {
+    return map.size === 0 ? null : HashMap.#firstInSlot(map.root);
   }
 
   // Builds a trie from the parallel key and value arrays of a full flat map.
@@ -135,6 +171,14 @@ export default class HashMap {
     return HashMap.#walkAll(map, (key) => key);
   }
 
+  // Returns the first [key, value] pair after the key's place in iteration
+  // order, or null when there is none. The key doesn't have to be in the map, as
+  // its hash and KeyOrder alone give its place. The hash parameter works as in
+  // get.
+  static next(map, key, hash = KeyHash.hash(key)) {
+    return HashMap.#nextInNode(map.root, 0, hash, key);
+  }
+
   // Replacing the value of a stored key keeps the size, a new key adds one.
   // Giving a stored key the value object it already holds returns the same map.
   static put(map, key, value, hash = KeyHash.hash(key)) {
@@ -183,6 +227,21 @@ export default class HashMap {
     }
 
     return count;
+  }
+
+  // Compares two hashes by their place in iteration order: by the lowest nibble
+  // they differ in. Returns 0 when they're equal.
+  static #compareHashes(hashA, hashB) {
+    const difference = hashA ^ hashB;
+
+    if (difference === 0) {
+      return 0;
+    }
+
+    const lowestBitIndex = 31 - Math.clz32(difference & -difference);
+    const shift = lowestBitIndex - (lowestBitIndex % HashMap.#BITS_PER_LEVEL);
+
+    return HashMap.#bit(hashA, shift) < HashMap.#bit(hashB, shift) ? -1 : 1;
   }
 
   // Returns the node itself when it doesn't have the key, and a leaf when the
@@ -275,6 +334,18 @@ export default class HashMap {
     return new TrieNode(node.bitmap, slots);
   }
 
+  // The slot can't be an empty root.
+  static #firstInSlot(slot) {
+    while (slot instanceof TrieNode) {
+      slot = slot.slots[0];
+    }
+
+    return slot instanceof Leaf
+      ? // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        [slot.key, slot.value]
+      : [slot.keys[0], slot.values[0]];
+  }
+
   static #insertAt(array, index, item) {
     const result = new Array(array.length + 1);
 
@@ -321,6 +392,56 @@ export default class HashMap {
     const slots = bitA < bitB ? [leafA, leafB] : [leafB, leafA];
 
     return new TrieNode(bitA | bitB, slots);
+  }
+
+  // Returns the first [key, value] pair under the node after the key's place, or
+  // null when there is none. The node is on the path of the key's hash.
+  static #nextInNode(node, shift, hash, key) {
+    const bit = HashMap.#bit(hash, shift);
+    let index = HashMap.#slotIndex(node.bitmap, bit);
+
+    if ((node.bitmap & bit) !== 0) {
+      const entry = HashMap.#nextInSlot(node.slots[index], shift, hash, key);
+
+      if (entry !== null) {
+        return entry;
+      }
+
+      ++index;
+    }
+
+    return index < node.slots.length
+      ? HashMap.#firstInSlot(node.slots[index])
+      : null;
+  }
+
+  // The slot is the one for the key's hash in a node at the given shift.
+  static #nextInSlot(slot, shift, hash, key) {
+    if (slot instanceof TrieNode) {
+      return HashMap.#nextInNode(
+        slot,
+        shift + HashMap.#BITS_PER_LEVEL,
+        hash,
+        key,
+      );
+    }
+
+    if (slot instanceof Leaf) {
+      const order =
+        HashMap.#compareHashes(slot.hash, hash) ||
+        KeyOrder.compare(slot.key, key);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      return order > 0 ? [slot.key, slot.value] : null;
+    }
+
+    // A collision node is only reached when all 32 bits of the hash match.
+    const keyIndex = FlatMap.indexOf(slot, key);
+    const index = keyIndex >= 0 ? keyIndex + 1 : -keyIndex - 1;
+
+    return index < slot.keys.length
+      ? [slot.keys[index], slot.values[index]]
+      : null;
   }
 
   static #putInCollisionNode(node, key, value, result) {
@@ -417,6 +538,15 @@ export default class HashMap {
 
   static values(map) {
     return HashMap.#walkAll(map, (_key, value) => value);
+  }
+
+  // Returns null when the node has no slot for the nibble.
+  static #slotForNibble(node, nibble) {
+    const bit = 1 << nibble;
+
+    return (node.bitmap & bit) === 0
+      ? null
+      : node.slots[HashMap.#slotIndex(node.bitmap, bit)];
   }
 
   // The index in a node's dense slots of the slot for the given bit.
