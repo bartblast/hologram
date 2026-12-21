@@ -496,13 +496,15 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       # Before the patch, while the removed and edited modules still have their vertices and their
       # callers: every way a page's bundle depends on a module is a path to that module, so the
-      # pages whose bundles can change are the ones these modules reach back to. That includes the
-      # added modules the graph keeps, since code that isn't added can already call one, like a
-      # module removed and then restored. An added module nothing names needs no walk, since it is
-      # only reachable through an edited one. The entity types do need one: a module that names one
-      # before it exists is rebuilt without an edit. The modules that depend on a changed entity
-      # type's struct need none, since each has an edge to the type, its derived Inspect
-      # implementation included.
+      # pages whose bundles can change are the ones these modules reach back to. The exception is
+      # what changes through a protocol, where the walk stops: the functions that wait for a task
+      # and the waiting copies are checked apart from it (see async_changed_modules/3 and
+      # build_changed_waiting_graph/4). The modules include the added ones the graph keeps, since
+      # code that isn't added can already call one, like a module removed and then restored. An
+      # added module nothing names needs no walk, since it is only reachable through an edited one.
+      # The entity types do need one: a module that names one before it exists is rebuilt without an
+      # edit. The modules that depend on a changed entity type's struct need none, since each has an
+      # edge to the type, its derived Inspect implementation included.
       reaching_modules =
         CallGraph.list_modules_reaching(
           call_graph,
@@ -961,9 +963,9 @@ defmodule Mix.Tasks.Compile.Hologram do
         )
 
       # The runtime bundle is kept like a page's: rebuilt when its inputs differ from the ones it
-      # was built from, when a module it carries was edited, or when its file is gone. The client
-      # config it sets is one of its inputs (see Hologram.Compiler.client_config/0): the pages carry
-      # none of it.
+      # was built from, when a module it carries was edited or had its waiting functions or copies
+      # changed, or when its file is gone. The client config it sets is one of its inputs (see
+      # Hologram.Compiler.client_config/0): the pages carry none of it.
       client_config = Compiler.client_config()
 
       runtime_entry_files_info =
@@ -2222,11 +2224,13 @@ defmodule Mix.Tasks.Compile.Hologram do
   end
 
   # The chunks kept with their bundles, each on its own: one whose kept bundle was built from the
-  # same functions, none of whose modules was edited, whose files it read are unchanged (see
+  # same functions, none of whose modules was edited or had its waiting functions or copies changed
+  # (see async_changed_modules/3 and copy_changed_modules/2), whose files it read are unchanged (see
   # Hologram.Compiler.js_inputs_changed?/2) and whose bundle can be served from the static dir (see
   # Hologram.Compiler.usable_bundle?/2), unless the JS imports the runtime registers changed: a
   # chunk leaves those out, as a page does. Every struct type has a chunk, so an edit of a struct
-  # module rebuilds the chunks that carry it and no other. None without a state.
+  # module that changes no waiting rebuilds the chunks that carry it and no other. None without a
+  # state.
   defp keep_chunk_bundles(nil, _chunks, _reaching_modules, _inputs), do: %{}
 
   defp keep_chunk_bundles(kept_chunks, chunks, reaching_modules, inputs) do
@@ -2256,12 +2260,14 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   # The runtime bundle carries the functions every page leaves out, so it is rebuilt when its MFAs,
   # the JS imports it registers or the app versions it names differ from the kept ones, and when a
-  # module of those MFAs was edited: its functions are in the bundle, so their code is too. It is
-  # rebuilt too when a file its bundle read changed (see Hologram.Compiler.js_inputs_changed?/2),
-  # and when the client config or the subsystems it ships differ from this compile's. The data
-  # model is none of its inputs: it goes into a bundle of its own (see write_data_model_bundle/2),
-  # so a data model edit leaves the runtime bundle as it is. Its bundle, gzip copy and source map
-  # are all required, since nothing else in the compile would recreate a missing one.
+  # module of those MFAs was edited or had its waiting functions or copies changed (see
+  # async_changed_modules/3 and copy_changed_modules/2): its functions are in the bundle, so their
+  # code is too. It is rebuilt too when a file its bundle read changed (see
+  # Hologram.Compiler.js_inputs_changed?/2), and when the client config or the subsystems it ships
+  # differ from this compile's. The data model is none of its inputs: it goes into a bundle of its
+  # own (see write_data_model_bundle/2), so a data model edit leaves the runtime bundle as it is.
+  # Its bundle, gzip copy and source map are all required, since nothing else in the compile would
+  # recreate a missing one.
   defp keep_runtime_bundle?(nil, _reaching_modules, _inputs), do: false
 
   defp keep_runtime_bundle?(kept_runtime, reaching_modules, inputs) do
@@ -2928,9 +2934,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   # protocol the set changes only as functions start or stop waiting for a task, and the bundles
   # with those are rebuilt too (see async_changed_modules/3). Turning the setting on or off rebuilds
   # every bundle (see Hologram.Compiler.build_bundle_inputs/1).
-  # TODO: in #2300, check that a dispatcher still counts as able to pause. One compiled from its
-  # BEAM file does only because impl_for!/1 calls Protocol.UndefinedError.exception/1, a function
-  # with no compiled Erlang version, which can stop holding when every module compiles from bytecode.
+  # TODO: in #2300, check that a dispatcher whose callee Erlang hard-codes, like the one of a
+  # consolidated protocol with a single implementation, still counts as able to pause. Most
+  # dispatchers apply the implementation, which counts as pausing by itself (see
+  # Hologram.Compiler.Bytecode.PauseTargets). One with a hard-coded callee has no apply, and counts
+  # only because impl_for!/1 calls Protocol.UndefinedError.exception/1, a function with no compiled
+  # Erlang version, which can stop holding when every module compiles from bytecode.
   defp list_pausable_mfas(erlang_info_plt, async_mfas) do
     if Hologram.pausable_execution?(),
       do: PausableFunctions.list(erlang_info_plt, async_mfas),

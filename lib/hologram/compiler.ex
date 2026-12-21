@@ -2942,12 +2942,14 @@ defmodule Hologram.Compiler do
   VM), when the modules of its kept MFAs meet `reaching_modules` (see
   `Hologram.Compiler.CallGraph.list_modules_reaching/2`: every way a page's bundle depends on a
   module is a path in the call graph from a vertex of the page, or of a component it renders, to that
-  module), when the bundle its kept state describes, its gzip copy or its source map is no longer on
-  disk, or when that bundle belongs to a static dir other than the given one. A page whose bundle's recorded inputs no longer
-  match `js_fingerprints`, the fingerprints of the files now, is rebuilt as well (see
-  `js_inputs_changed?/2`): no beam moves when a JavaScript file a bundle inlines is edited. A page
-  in `pending_pages` is rebuilt too: an earlier compile set out to build it and did not, so its kept
-  bundle may predate an edit.
+  module, except what changes through a protocol), when the bundle its kept state describes, its gzip
+  copy or its source map is no longer on disk, or when that bundle belongs to a static dir other than
+  the given one. For what changes through a protocol, the compile task adds the modules whose waiting
+  functions or copies changed to `reaching_modules`, and `partition_pages_to_rebuild/3` checks the
+  copies each page holds. A page whose bundle's recorded inputs no longer match `js_fingerprints`, the
+  fingerprints of the files now, is rebuilt as well (see `js_inputs_changed?/2`): no beam moves when a
+  JavaScript file a bundle inlines is edited. A page in `pending_pages` is rebuilt too: an earlier
+  compile set out to build it and did not, so its kept bundle may predate an edit.
 
   Returns `{pages_to_rebuild, kept_pages}`, where the kept pages carry their state, both in the order
   the pages were given.
@@ -3260,9 +3262,10 @@ defmodule Hologram.Compiler do
     * `:pending_pages` - the pages an earlier compile left unbuilt (see
       `Hologram.Compiler.Cache.put_pending_pages/1`); they are rebuilt whether or not the edit reaches
       them. Defaults to none.
-    * `:reaching_modules` - the modules that reach the changed ones, from
-      `Hologram.Compiler.CallGraph.list_modules_reaching/2`; see `partition_affected_pages/6` for
-      what makes a page affected.
+    * `:reaching_modules` - the modules whose JavaScript can differ from what the kept bundles hold:
+      the ones that reach the changed ones, from
+      `Hologram.Compiler.CallGraph.list_modules_reaching/2`, and the ones whose waiting functions or
+      copies changed; see `partition_affected_pages/6` for what makes a page affected.
     * `:js_fingerprints` - the fingerprints now of the files the kept bundles read (see
       `fingerprint_js_inputs/2`); a kept page whose recorded inputs no longer match them is
       rebuilt. Defaults to none, which only a page that recorded no input matches.
