@@ -8,6 +8,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
+import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -208,8 +209,9 @@ export async function callResult(moduleProxy, name, args, isAwaited) {
 }
 
 // Runs a pausable function as a process, started at its entry block, because only a process can wait,
-// and a call from JS can't. Returns the process's result or throws its error. While a timer is pending, like the one of a receive with
-// a timeout, the process can still be woken, so it's waited for.
+// and a call from JS can't. Returns the process's result or throws its error, or a ProcessExit when an
+// exit signal ended it. While a timer is pending, like the one of a receive with a timeout, the
+// process can still be woken, so it's waited for.
 async function processResult(entry, args) {
   const process = Scheduler.spawn(entry, args);
   Scheduler.run();
@@ -221,6 +223,9 @@ async function processResult(entry, args) {
   switch (process.status) {
     case "done":
       return process.result;
+
+    case "exited":
+      throw new ProcessExit(process.exitReason);
 
     case "failed":
       throw process.error;
@@ -243,6 +248,10 @@ function thrownResult(error) {
   try {
     if (error instanceof HologramBoxedError) {
       return boxedErrorResult(error);
+    }
+
+    if (error instanceof ProcessExit) {
+      return processExitResult(error);
     }
 
     if (error instanceof MissingFunction) {
@@ -269,6 +278,22 @@ function boxedErrorResult(error) {
     };
   } catch (encodeError) {
     return {crash: `unencodable boxed error: ${crashText(encodeError)}`};
+  }
+}
+
+// A process an exit signal ended, as Hologram.Test.BytecodeRunner.run_beam gives it: an exit with
+// the reason and no stacktrace.
+function processExitResult(error) {
+  try {
+    return {
+      error: {
+        kind: encodeTerm(Type.atom("exit")),
+        value: encodeTerm(error.reason),
+        topFrame: null,
+      },
+    };
+  } catch (encodeError) {
+    return {crash: `unencodable exit reason: ${crashText(encodeError)}`};
   }
 }
 

@@ -71,8 +71,8 @@ defmodule HologramFeatureTests.EntityPage do
     put_state(component, :result, "changes_#{range.first}_#{range.last}")
   end
 
-  # The pattern travels as its source and is compiled in the browser, so what a violation carries
-  # is a regex struct rather than the text the declaration held.
+  # The pattern travels parsed and is built in the browser, so what a violation carries is a regex
+  # struct rather than the text the declaration held.
   def action(:validate_format, _params, component) do
     {:error, %{author_email: [{:format, regex}]}} =
       Entity.validate(Review, %{author_email: "nope"})
@@ -90,6 +90,8 @@ defmodule HologramFeatureTests.EntityPage do
   end
 
   def action(:validate_valid, _params, component) do
-    put_state(component, :result, "valid_#{inspect(Entity.validate(Review, rating: 3))}")
+    result = Entity.validate(Review, author_email: "me@example.com", rating: 3)
+
+    put_state(component, :result, "valid_#{inspect(result)}")
   end
 end

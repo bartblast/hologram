@@ -3,7 +3,7 @@
 // Compiles every pattern of a pattern file with the client's regex engine and prints one JSON line
 // per pattern, in the file's order:
 //   - {"ast":"<text>"}: the pattern compiled, and the text is the compact JSON form of its parsed
-//     regex, from RegexAstFormat.encode/1
+//     regex, from RegexCompiler.encodeAst/1
 //   - {"error":[message,position]}: the engine rejected the pattern, with PCRE2's message and byte
 //     position
 //   - {"crash":"<message>"}: something other than a parse error was thrown
@@ -23,13 +23,15 @@ import {readFileSync} from "node:fs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import ERTS from "../../assets/js/erts.mjs";
-import RegexAstFormat from "../../assets/js/erts/regex/regex_ast_format.mjs";
+import RegexCompiler from "../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../assets/js/erts/regex/regex_engine.mjs";
 import RegexParser from "../../assets/js/erts/regex/regex_parser.mjs";
 import Type from "../../assets/js/type.mjs";
 
-// The runtime bundle does this in a browser.
+// The regex engine's script does this in a browser.
 RegexEngine.provideDeps({Bitstring, ERTS, Type});
+ERTS.regex = RegexEngine;
+RegexCompiler.provideDeps({Bitstring, ERTS, Type});
 
 const entries = JSON.parse(readFileSync(process.argv[2], "utf8"));
 
@@ -49,7 +51,7 @@ function result(source, options) {
   const opts = Object.fromEntries(options.map((option) => [option, true]));
 
   try {
-    const compiled = RegexEngine.compileBinary(
+    const compiled = RegexCompiler.compileBinary(
       binaryOf(source, opts.unicode === true),
       opts,
     );
@@ -62,7 +64,7 @@ function result(source, options) {
     // its AST shows.
     const ast = RegexParser.parse(compiled.source, compiled.opts);
 
-    return {ast: RegexAstFormat.encode(ast)};
+    return {ast: RegexCompiler.encodeAst(ast)};
   } catch (error) {
     return {crash: String(error?.stack ?? error)};
   }

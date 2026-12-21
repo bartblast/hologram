@@ -9909,7 +9909,7 @@ To report a security vulnerability in Hologram, see the Reporting Vulnerabilitie
 
 ### Bundling
 
-The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
+The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
 
 The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy.
 
@@ -9953,6 +9953,10 @@ A struct that client code builds never passes through the server. A page therefo
 In an app with a data layer, any entity the browser holds can reach client code, so every page loads the protocol implementations of every entity type, and of `Date`, `DateTime` and `Time` for the fields that hold them, in one chunk. Every entity has `DateTime` fields, so client code that calls a protocol like `String.Chars` loads `DateTime`'s implementation. The three date and time types add about 31 KB, 4.5 KB gzipped.
 
 The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
+
+The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 38 KB, 10 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they need only the engine. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+
+Hologram doesn't detect a call on `:re` through a module known only at runtime, like `module.compile(source)` where `module` is `:re`. If nothing else makes the page load the regex compiler, the call raises "The regex compiler is not loaded", even on a page that has the engine. Write `:re` in the call, or use `Regex.compile!/1`.
 
 A page mounts once the chunks its state needs have loaded, and an action the server sends runs once its chunks have loaded. The development server speaks HTTP/1.1, so the browser fetches six chunks at a time there. A deployment served over HTTP/2 fetches them in parallel on one connection.
 

@@ -9,6 +9,7 @@ import Interpreter from "../interpreter.mjs";
 import NodeTable from "./node_table.mjs";
 import Process from "./process.mjs";
 import ProcessDictionary from "./process_dictionary.mjs";
+import ProcessExit from "../errors/process_exit.mjs";
 import Timer from "./timer.mjs";
 import Type from "../type.mjs";
 
@@ -22,7 +23,9 @@ import Type from "../type.mjs";
 //    run. Or it returns a label, a JS number: the next block is then the function on top of the
 //    stack, which the loop pops and calls with the stack and the label. All the blocks of a compiled
 //    function are one JS function, which starts at the label it's given, or at its first one when
-//    given none, so it's the function's entry block too.
+//    given none, so it's the function's entry block too. The blocks of functions of one module that
+//    call each other in a cycle can be one JS function together. The entry block of each of them is
+//    then a function of its own, which starts the shared one at the function's first label.
 // 2. Scheduler.state is {process, stack, x}: the running process, its stack and the register file.
 //    The loop sets process and stack when it switches a process in, and callEntry() sets stack for
 //    the time of a call. The object and the x array are never replaced, so compiled code may keep
@@ -30,17 +33,18 @@ import Type from "../type.mjs";
 // 3. A call pushes what the caller needs after the call (saved values, then its continuation) on the
 //    stack and returns the callee's entry block. The continuation is a block, or a function and then
 //    the label to call it with. A return puts the result in x[0] and returns stack.pop(), which is
-//    the caller's continuation block or its label. A function whose own block is the continuation,
+//    the caller's continuation block or its label. A function whose JS function is the continuation,
 //    under its label, may instead pop both and go on at that label in place, as the loop would run
 //    it, but only when the code at that label reads nothing but x[0] and what it pops, and not its
 //    thrown parameter, since the jump keeps the JS locals and parameters of the invocation that
-//    returns. A function may also enter itself by jumping to its own entry. The frame layout is the
-//    compiled code's choice: the runtime only places the bottom entry, the exit block, the one
-//    callEntry() puts below a call from JS, and the frame markers (see 8), which compiled code pops
-//    like any continuation. Blocks are the only JS functions on the stack: a saved value is a term or
-//    a plain JS value, never a bare function. A saved value may be a JS number too, like a handler's
-//    label. It's never taken for a continuation's label, because a block pops its own saved values
-//    before it returns stack.pop().
+//    returns. A function may also enter itself, or another function that shares its JS function, by
+//    jumping to its entry, with the args in the JS locals instead of x. In a call that isn't a tail
+//    call it pushes the same first. The frame layout is the compiled code's choice: the runtime only
+//    places the bottom entry, the exit block, the one callEntry() puts below a call from JS, and the
+//    frame markers (see 8), which compiled code pops like any continuation. Blocks are the only JS
+//    functions on the stack: a saved value is a term or a plain JS value, never a bare function. A
+//    saved value may be a JS number too, like a handler's label. It's never taken for a
+//    continuation's label, because a block pops its own saved values before it returns stack.pop().
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
@@ -88,6 +92,33 @@ import Type from "../type.mjs";
 // already paused or ended its process. A block that returns null or undefined without pausing or
 // ending its process is a runtime bug, which fails the process too.
 //
+// closeProcess() is the only place a process ends. It keeps why the process ended, as the exit reason
+// the BEAM gives, and drops everything that holds the process. A process that failed with an error,
+// a throw or a JS error logs a crash report (see logCrash()). One that returned, failed with an exit
+// or was ended by an exit signal logs nothing.
+//
+// link() links two processes, and a process that ends sends each process it's linked to an exit
+// signal with its exit reason. exitSignal() sends one directly. What a signal does, as on the BEAM:
+// 1. A kill sent with exitSignal() ends the process with the reason killed, trapping or not. Through
+//    a link, kill is a reason like any other.
+// 2. A process that traps exits gets the message {'EXIT', From, Reason}.
+// 3. A normal reason does nothing, unless the process sent the signal to itself with exitSignal().
+// 4. Any other signal ends the process with the signal's reason.
+// Signals are delivered at once. A process that a signal ends sends signals of its own, so they are
+// handled from a list (see deliverExitSignals()), and a long chain of links doesn't grow the JS
+// stack.
+//
+// monitor() makes a monitor: its owner watches another process. When that process ends, the owner
+// gets the message {'DOWN', Ref, process, Pid, Reason}, with the exit reason, after the EXIT messages
+// of the links. The monitors on a process fire oldest first, as on the BEAM. A monitor that fired
+// is gone, and so are the monitors a process made when it ends. These signals go on the same list
+// as the exit signals, so a process gets them in the order they were sent. demonitor() takes a
+// monitor away before it fires.
+//
+// The running process can't be ended in the middle of its code. When a signal it sends ends it too,
+// as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
+// are delivered. No compiled code catches it, so it reaches the loop, which ends the process.
+//
 // JS code calls a compiled function with callEntry(), which runs the blocks to the end of the call
 // and returns the result. It works outside the loop and in JS code that a running block called, also
 // inside another such call. The call is made by the current process, so it runs on that process's
@@ -114,6 +145,11 @@ import Type from "../type.mjs";
 // does the end of the process. The rules about which names and processes are valid are up to the
 // callers.
 //
+// The root process can be linked and sent exit signals like any other, but a signal that would end
+// it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
+// that code, and the process goes on with the next. When the signal comes from inside the loop, it's
+// logged with console.error and dropped. Its other links stay in both cases.
+//
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
 // CallStack.swap() and ProcessDictionary.swap() when it switches the process in, and takes them back
@@ -128,6 +164,7 @@ import Type from "../type.mjs";
 // process waits until a new message is sent to it. The cursor stays where it was, so the receive
 // looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
 // error that resets the cursor too), so the next receive starts at the first message.
+// takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
 //
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
 // of the receive sets the deadline, and a message that wakes the process but doesn't match leaves it
@@ -209,8 +246,7 @@ function dropMessageTimer(entry) {
   }
 }
 
-// Frees the registered name of a process, if it has one. Each place that ends a process has to call
-// it, also when the process isn't running (#2307).
+// Frees the registered name of a process, if it has one.
 function dropName(process) {
   if (process.registeredName !== null) {
     processNames.delete(Type.atomToString(process.registeredName));
@@ -227,9 +263,17 @@ function dropReceiveTimer(process) {
   }
 }
 
+// The boxed stacktrace for the exit reason and the crash report of a boxed error. Empty with client
+// stacktraces off, when an error can still carry the frame that raised it or a trace given to
+// erlang:raise/3.
+function crashStacktrace(error) {
+  return globalThis.Hologram.config.stacktraces
+    ? Interpreter.boxStacktrace(error)
+    : Type.list();
+}
+
 // Drops every timer of a process, for when it ends: the one of its current receive and the message
-// timers set to send to it. Each place that ends a process has to call it, also when the process
-// isn't running (#2307).
+// timers set to send to it.
 function dropTimers(process) {
   dropReceiveTimer(process);
 
@@ -241,6 +285,124 @@ function dropTimers(process) {
 
     process.timers = null;
   }
+}
+
+// Ends a process that isn't switched in, with the reason term it ended for, drops everything that
+// holds the process, and adds to the given list the exit signals to the processes it was linked to,
+// then the DOWN signals of the monitors on it. Each later place that holds a process drops it here
+// too.
+function closeProcess(process, status, reason, signals) {
+  process.status = status;
+  process.exitReason = reason;
+  process.next = null;
+  process.x = null;
+  process.waitingForMessage = false;
+
+  dropTimers(process);
+  dropName(process);
+  process.timeoutNext = null;
+
+  process.stack = null;
+  process.frames = null;
+  process.dictionary = null;
+  process.mailbox = null;
+  processTable.delete(process.id);
+  ERTS.etsTables.releaseOwnedBy(process.pid);
+  ERTS.etsTables.releaseFixedBy(process.pid);
+
+  if (process.monitors !== null) {
+    for (const entry of process.monitors.values()) {
+      entry.target?.monitoredBy.delete(entry);
+    }
+
+    process.monitors = null;
+  }
+
+  if (process.links !== null) {
+    const key = Type.encodeMapKey(process.pid);
+
+    for (const pid of process.links.values()) {
+      const linked = Scheduler.lookup(pid);
+      linked.links.delete(key);
+      signals.push({from: process.pid, process: linked, reason, kind: "link"});
+    }
+
+    process.links = null;
+  }
+
+  if (process.monitoredBy !== null) {
+    for (const entry of process.monitoredBy) {
+      entry.owner.monitors.delete(entry.key);
+      signals.push({
+        from: process.pid,
+        process: entry.owner,
+        reason,
+        kind: "down",
+        entry,
+      });
+    }
+
+    process.monitoredBy = null;
+  }
+}
+
+// Delivers the exit signals in the list, along with the ones sent by the processes they end, which
+// are added to the list on the way. A signal is {from, process, reason, kind}, like the params of
+// exitSignal(), or the DOWN signal of a monitor, of kind "down" and with the monitor's entry as
+// entry. Returns the reason the running process has to end with, or null when it goes on. It's
+// the caller that has to end it, since its code is still running.
+function deliverExitSignals(signals) {
+  // Null when the loop is between two processes.
+  const runningProcess = running ? state.process : getRootProcess();
+
+  let runningProcessReason = null;
+
+  for (const signal of signals) {
+    const {process, from} = signal;
+
+    // An earlier signal has ended it.
+    if (process.exitReason !== null) {
+      continue;
+    }
+
+    if (signal.kind === "down") {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const {ref, type, item} = signal.entry;
+
+      deliver(
+        process,
+        Type.tuple([Type.atom("DOWN"), ref, type, item, signal.reason]),
+      );
+
+      continue;
+    }
+
+    const reason = signalEndReason(signal);
+
+    if (reason !== null) {
+      if (process === runningProcess) {
+        // More than one signal can end it here, when it's linked to several of the processes that
+        // end, but they all have the same reason.
+        runningProcessReason = reason;
+      } else if (process === rootProcess) {
+        logIgnoredExit(from, reason);
+      } else {
+        closeProcess(process, "exited", reason, signals);
+      }
+    } else if (process.trapExit) {
+      deliver(process, Type.tuple([Type.atom("EXIT"), from, signal.reason]));
+    }
+  }
+
+  return runningProcessReason;
+}
+
+// Ends a process that isn't switched in, with the reason term it ended for, and every process that
+// goes down with it through links.
+function endProcess(process, status, reason) {
+  const signals = [];
+  closeProcess(process, status, reason, signals);
+  deliverExitSignals(signals);
 }
 
 // The block callEntry() puts below everything a call pushes: ends the call, with its result in x[0].
@@ -279,6 +441,7 @@ function getRootProcess() {
   return rootProcess;
 }
 
+// Marks the process done. The loop then ends it.
 function exitBlock() {
   const process = state.process;
   process.result = state.x[0];
@@ -287,10 +450,61 @@ function exitBlock() {
   return null;
 }
 
+// Marks the process failed with the thrown value, or exited when an exit signal ended it. The loop
+// then ends it. A ProcessExit whose reason can't be read, like one behind a proxy that throws, fails
+// the process too. Never throws, since that would stop the loop before the process is ended.
 function failProcess(process, error) {
+  if (ProcessExit.is(error)) {
+    try {
+      process.exitReason = error.reason;
+      process.status = "exited";
+
+      return;
+    } catch {
+      // It's handled like any other thrown value.
+    }
+  }
+
   process.status = "failed";
-  process.next = null;
   process.error = error;
+}
+
+// The exit reason of a process that failed with a boxed error, as on the BEAM.
+function boxedErrorReason(error) {
+  // eslint-disable-next-line hologram/no-term-field-access -- not a term
+  const value = error.value;
+
+  switch (Type.atomToString(error.kind)) {
+    case "exit":
+      return value;
+
+    case "throw":
+      return Type.tuple([nocatchReason(value), crashStacktrace(error)]);
+
+    default:
+      return Type.tuple([value, crashStacktrace(error)]);
+  }
+}
+
+// The exit reason of a process that failed with the thrown value. The BEAM has no case for a thrown
+// value that isn't a boxed error, so that one gives {{js_error, Message}, []}. So does a boxed error
+// that can't be read, like one behind a proxy that throws. Never throws, since that would stop the
+// loop before the process is ended.
+function failureReason(error) {
+  if (isBoxedError(error)) {
+    try {
+      return boxedErrorReason(error);
+    } catch {
+      // It gets the reason of a value that isn't a boxed error.
+    }
+  }
+
+  const message = Type.bitstring(jsErrorParts(error).message);
+
+  return Type.tuple([
+    Type.tuple([Type.atom("js_error"), message]),
+    Type.list(),
+  ]);
 }
 
 // Ends a block with the result of a plain call: returns from it to the continuation on the stack.
@@ -305,6 +519,31 @@ function finishPlainCall(result) {
 function frameMarker(stack) {
   CallStack.pop();
   return stack.pop();
+}
+
+// The text a crash report gives for a boxed error, in the format of Elixir's Logger. A throw nobody
+// caught is reported as the error {nocatch, Value}, with the stacktrace of the throw.
+function formatCrash(error) {
+  try {
+    const reported =
+      Type.atomToString(error.kind) === "throw"
+        ? // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          new HologramBoxedError(nocatchReason(error.value))
+        : error;
+
+    return Interpreter.formatBoxedError({
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      type: reported.type,
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      text: reported.text,
+      stacktrace: crashStacktrace(error),
+    });
+  } catch {
+    // Formatting runs transpiled Elixir, which can raise on a term that resists it. That mustn't
+    // stop the loop, so the report gives what the error already says about itself.
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return `** (${error.type}) ${error.text}`;
+  }
 }
 
 // Calls the lambda of a compiled fun that Interpreter.canCallFun() accepted with the args. The
@@ -341,6 +580,36 @@ function callableFunEntry(fun, args) {
   return null;
 }
 
+function isAtomNamed(term, name) {
+  return Type.isAtom(term) && Type.atomToString(term) === name;
+}
+
+function isBoxedError(error) {
+  return isInstanceOf(error, HologramBoxedError);
+}
+
+// Whether a thrown value is of the class. JS code can throw anything, and checking the class of some
+// values throws, like for a revoked proxy.
+function isInstanceOf(error, errorClass) {
+  try {
+    return error instanceof errorClass;
+  } catch {
+    return false;
+  }
+}
+
+// The name and the message of a thrown value that isn't a boxed error. JS code can throw anything,
+// also a value that can't be turned into a string.
+function jsErrorParts(error) {
+  try {
+    return error instanceof Error
+      ? {name: String(error.name), message: String(error.message)}
+      : {name: "throw", message: String(error)};
+  } catch {
+    return {name: "throw", message: "unprintable JavaScript value"};
+  }
+}
+
 // Loads the args, then the env values of a fun, into x[0..] and returns the entry block of the JS
 // function, or returns null when it has none, which means the function can't pause (see
 // Interpreter.definePausableFunction()).
@@ -362,6 +631,41 @@ function loadEntry(fun, args, env = []) {
   }
 
   return entry;
+}
+
+// Logs the crash report of a process that failed with the thrown value. An exit isn't a crash, so it
+// logs nothing. The report of a value that isn't a boxed error has the value itself as well, so its
+// JS stack isn't lost. Never throws, also when console.error does, since that would stop the loop
+// with processes still queued.
+function logCrash(process, error) {
+  const title = `Process ${inspectPid(process.pid)} raised an exception`;
+
+  try {
+    if (!isBoxedError(error)) {
+      const {name, message} = jsErrorParts(error);
+
+      // With more than one argument the first one is a format string, and the message can have a %
+      // in it.
+      console.error("%s", `${title}\n** (${name}) ${message}`, error);
+    } else if (Type.atomToString(error.kind) !== "exit") {
+      console.error(`${title}\n${formatCrash(error)}`);
+    }
+  } catch {
+    // There is nowhere left to report it.
+  }
+}
+
+// Logs an exit signal that would have ended the root process, with the reason it would have ended
+// with. Never throws, also when console.error does, since that would leave the signals after it
+// undelivered.
+function logIgnoredExit(from, reason) {
+  const title = `Process ${inspectPid(ERTS.INIT_PID)} can't end, so it ignored an exit signal from ${inspectPid(from)}`;
+
+  try {
+    console.error(`${title}\n${new ProcessExit(reason).message}`);
+  } catch {
+    // There is nowhere left to report it.
+  }
 }
 
 // The entry block for a call of the module's function with the name (a JS string) and the args, with
@@ -411,6 +715,11 @@ function handleReceiveTimeout(process) {
 
   process.next = process.timeoutNext;
   Scheduler.resume(process);
+}
+
+// The reason the BEAM gives for a throw nobody caught.
+function nocatchReason(value) {
+  return Type.tuple([Type.atom("nocatch"), value]);
 }
 
 // Raises for code that canPause() is false for. The action is what it can't do.
@@ -463,6 +772,29 @@ function runBlocks(process, block, base) {
   }
 }
 
+// The reason the exit signal ends its process with, or null when it doesn't end it.
+function signalEndReason({from, process, reason, kind}) {
+  const isSentDirectly = kind === "exit";
+
+  if (isSentDirectly && isAtomNamed(reason, "kill")) {
+    return Type.atom("killed");
+  }
+
+  if (process.trapExit) {
+    return null;
+  }
+
+  if (isAtomNamed(reason, "normal")) {
+    const isSentToItself =
+      isSentDirectly &&
+      Type.encodeMapKey(from) === Type.encodeMapKey(process.pid);
+
+    return isSentToItself ? reason : null;
+  }
+
+  return reason;
+}
+
 function takeFromQueue() {
   const process = queue[queueHead];
   queue[queueHead] = undefined;
@@ -484,8 +816,7 @@ function takeFromQueue() {
 // its label and the error. When there is none, or the error can't be caught, pops the stack down to
 // base and returns null.
 function unwind(process, error, base) {
-  const canCatch =
-    process.status === "running" && error instanceof HologramBoxedError;
+  const canCatch = process.status === "running" && isBoxedError(error);
 
   const stack = process.stack;
   let above;
@@ -710,6 +1041,23 @@ export default class Scheduler {
     return state.process ?? getRootProcess();
   }
 
+  // Takes away the monitor that owner made with the reference ref. Returns whether there was one,
+  // false for a monitor that already fired or was taken away, and for a reference of no monitor of
+  // owner's.
+  static demonitor(owner, ref) {
+    const key = Type.encodeMapKey(ref);
+    const entry = owner.monitors?.get(key);
+
+    if (entry === undefined) {
+      return false;
+    }
+
+    owner.monitors.delete(key);
+    entry.target?.monitoredBy.delete(entry);
+
+    return true;
+  }
+
   // For blocks: takes away the running function's call stack frame before a tail call. Does nothing
   // when there is none, as with client stacktraces off.
   static dropFrame() {
@@ -718,6 +1066,18 @@ export default class Scheduler {
     if (stack[stack.length - 1] === frameMarker) {
       stack.pop();
       CallStack.pop();
+    }
+  }
+
+  // Sends an exit signal to a live process from the process with the PID from. kind is "exit" for a
+  // signal sent with erlang:exit/2 and "link" for one that comes through a link. See the header for
+  // what a signal does. Throws a ProcessExit when it ends the running process, directly or through
+  // links.
+  static exitSignal(from, process, reason, kind) {
+    const ownReason = deliverExitSignals([{from, process, reason, kind}]);
+
+    if (ownReason !== null) {
+      throw new ProcessExit(ownReason);
     }
   }
 
@@ -763,6 +1123,24 @@ export default class Scheduler {
     return pid.node === NodeTable.CLIENT_NODE && pid.segments[2] === 0;
   }
 
+  // Links two live processes. Does nothing when they are linked already, or for a process and itself,
+  // as on the BEAM. Throws when one has ended, since nothing would ever take that link away.
+  static link(process1, process2) {
+    if (process1.exitReason !== null || process2.exitReason !== null) {
+      throw new HologramInterpreterError("can't link a process that has ended");
+    }
+
+    if (process1 === process2) {
+      return;
+    }
+
+    process1.links ??= new Map();
+    process1.links.set(Type.encodeMapKey(process2.pid), process2.pid);
+
+    process2.links ??= new Map();
+    process2.links.set(Type.encodeMapKey(process1.pid), process1.pid);
+  }
+
   // The live process with the given PID, or null when the PID is of a process that ended, never
   // existed, or belongs to another node or creation.
   static lookup(pid) {
@@ -784,6 +1162,37 @@ export default class Scheduler {
   // The live process registered under the name (an atom), or null when nobody has it.
   static lookupName(name) {
     return processNames.get(Type.atomToString(name)) ?? null;
+  }
+
+  // Makes a monitor from owner, a live process, with the reference ref. target is the live process
+  // it watches, or null when there's nothing to watch, so the monitor never fires. type and item are
+  // what the DOWN message names, like the atom process and the target's PID. Does nothing for a
+  // process and itself, as on the BEAM. Throws when one has ended, since nothing would ever take
+  // that monitor away. The monitor's entry, in the owner's monitors and the target's monitoredBy, is
+  // {ref, owner, target, type, item, key}, with key the map key of ref.
+  static monitor(owner, target, ref, type, item) {
+    if (
+      owner.exitReason !== null ||
+      (target !== null && target.exitReason !== null)
+    ) {
+      throw new HologramInterpreterError(
+        "can't monitor from or on a process that has ended",
+      );
+    }
+
+    if (owner === target) {
+      return;
+    }
+
+    const entry = {ref, owner, target, type, item, key: Type.encodeMapKey(ref)};
+
+    owner.monitors ??= new Map();
+    owner.monitors.set(entry.key, entry);
+
+    if (target !== null) {
+      target.monitoredBy ??= new Set();
+      target.monitoredBy.add(entry);
+    }
   }
 
   // For receive: moves the current process's receive cursor to the next message (loop_rec_end).
@@ -989,25 +1398,13 @@ export default class Scheduler {
         state.process = null;
         state.stack = null;
 
-        if (process.status === "failed") {
-          // So a crash isn't silent. #2307 replaces this with the BEAM's crash report.
-          console.error(
-            `Hologram: process ${inspectPid(process.pid)} failed`,
-            process.error,
-          );
-        }
-
-        // Dropping everything that holds an ended process. Each later place that holds a process
-        // (links and monitors #2307) drops it here too.
-        if (process.status === "done" || process.status === "failed") {
-          dropTimers(process);
-          dropName(process);
-          process.stack = null;
-          process.frames = null;
-          process.dictionary = null;
-          process.mailbox = null;
-          processTable.delete(process.id);
-          ERTS.etsTables.releaseOwnedBy(process.pid);
+        if (process.status === "done") {
+          endProcess(process, "done", Type.atom("normal"));
+        } else if (process.status === "exited") {
+          endProcess(process, "exited", process.exitReason);
+        } else if (process.status === "failed") {
+          endProcess(process, "failed", failureReason(process.error));
+          logCrash(process, process.error);
         }
       }
     } finally {
@@ -1092,6 +1489,34 @@ export default class Scheduler {
     }
   }
 
+  // Takes the first message for which matches() is true out of the live process's mailbox, without a
+  // receive. Returns whether there was one. A receive cursor past the message moves back with it.
+  static takeMessage(process, matches) {
+    const mailbox = process.mailbox;
+
+    for (let index = process.mailboxHead; index < mailbox.length; ++index) {
+      if (!matches(mailbox[index])) {
+        continue;
+      }
+
+      const offset = index - process.mailboxHead;
+
+      if (offset === 0) {
+        removeFirstMessage(process);
+      } else {
+        mailbox.splice(index, 1);
+      }
+
+      if (offset < process.receiveIndex) {
+        --process.receiveIndex;
+      }
+
+      return true;
+    }
+
+    return false;
+  }
+
   // Returns the entry block of a compiled function for client stacktraces: it puts a copy of the
   // frame on the call stack until the function returns, makes a tail call or throws, and goes on in
   // the given block. See Interpreter.definePausableFunction().
@@ -1103,6 +1528,12 @@ export default class Scheduler {
 
       return block(stack);
     };
+  }
+
+  // Takes the link between two processes away. Does nothing when they aren't linked.
+  static unlink(process1, process2) {
+    process1.links?.delete(Type.encodeMapKey(process2.pid));
+    process2.links?.delete(Type.encodeMapKey(process1.pid));
   }
 
   // Frees the name (an atom). Returns whether a process had it.

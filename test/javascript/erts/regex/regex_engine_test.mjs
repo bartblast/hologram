@@ -2,22 +2,64 @@
 
 import {
   assert,
+  assertBoxedStrictEqual,
   countDecodeCalls,
   DEEP_NESTING,
   deepIolistFixture,
   defineRuntimeGlobals,
+  sinon,
 } from "../../support/helpers.mjs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
+import Erlang_Re from "../../../../assets/js/erlang/re.mjs";
+import ERTS from "../../../../assets/js/erts.mjs";
+import HologramRuntimeError from "../../../../assets/js/errors/runtime_error.mjs";
+import RegexCompiler from "../../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../../../assets/js/erts/regex/regex_engine.mjs";
+import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 import Type from "../../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
 const match = (source, subject, opts = {}, runOpts = {}) =>
-  RegexEngine.match(RegexEngine.compile(source, opts), subject, runOpts);
+  RegexEngine.match(RegexCompiler.compile(source, opts), subject, runOpts);
 
 describe("RegexEngine", () => {
+  describe("buildEntry()", () => {
+    it("builds an entry from the parsed options and the compiled pattern", () => {
+      const compiled = RegexCompiler.compile("(a)(b)", {unicode: true});
+
+      const parsedOptions = {
+        anchored: true,
+        engineOpts: {},
+        firstline: true,
+        unicodeOption: true,
+      };
+
+      assert.deepEqual(RegexEngine.buildEntry(parsedOptions, compiled), {
+        anchored: true,
+        captureCount: 2,
+        compiled: compiled,
+        firstline: true,
+        unicode: true,
+        unicodeOption: true,
+      });
+    });
+
+    it("tells UTF mode enabled by the pattern from the unicode option", () => {
+      const compiled = RegexCompiler.compileBinary(
+        Type.bitstring("(*UTF)a"),
+        {},
+      );
+
+      const parsedOptions = RegexEngine.parseCompileOptions(Type.list());
+      const entry = RegexEngine.buildEntry(parsedOptions, compiled);
+
+      assert.isTrue(entry.unicode);
+      assert.isFalse(entry.unicodeOption);
+    });
+  });
+
   describe("charDataToText()", () => {
     it("converts a binary, decoding UTF-8", () => {
       assert.equal(RegexEngine.charDataToText(Type.bitstring("aé")), "aé");
@@ -95,6 +137,31 @@ describe("RegexEngine", () => {
     });
   });
 
+  describe("clientHeader()", () => {
+    const headerOf = (...rest) =>
+      Bitstring.fromBytes([
+        ...[..."re-PCRE2"].map((char) => char.charCodeAt(0)),
+        ...rest,
+      ]);
+
+    it("puts the big-endian CRC32 of the code before a zero version", () => {
+      // CRC32's published check value, 0xCBF43926
+      assertBoxedStrictEqual(
+        RegexEngine.clientHeader(Type.bitstring("123456789")),
+        headerOf(0xcb, 0xf4, 0x39, 0x26, 0, 0),
+      );
+    });
+
+    it("computes the CRC32 of the UTF-8 bytes of a non-ASCII code", () => {
+      assertBoxedStrictEqual(
+        RegexEngine.clientHeader(
+          Type.bitstring('S2RP[0,[[26,1,null,"é"],[5,"d",0]]]'),
+        ),
+        headerOf(58, 221, 220, 124, 0, 0),
+      );
+    });
+  });
+
   describe("compareByUtf8Bytes()", () => {
     it("returns a negative number when the first string sorts lower", () => {
       assert.isBelow(RegexEngine.compareByUtf8Bytes("aa", "ab"), 0);
@@ -114,424 +181,219 @@ describe("RegexEngine", () => {
     });
   });
 
-  describe("compile()", () => {
+  describe("compileAst()", () => {
+    const compileAst = (source, opts = {}) =>
+      RegexEngine.compileAst(RegexParser.parse(source, opts), opts);
+
     it("routes translatable pattern to the native engine", () => {
-      const compiled = RegexEngine.compile("a+b");
+      const compiled = compileAst("a+b");
 
       assert.equal(compiled.strategy, "native");
       assert.instanceOf(compiled.regexp, RegExp);
     });
 
     it("routes exotic pattern to the interpreter", () => {
-      const compiled = RegexEngine.compile("a\\Kb");
+      const compiled = compileAst("a\\Kb");
 
       assert.equal(compiled.strategy, "interpreted");
       assert.isNull(compiled.regexp);
     });
 
     it("defaults the newline type to lf", () => {
-      assert.equal(RegexEngine.compile("ab").newlineType, "lf");
+      assert.equal(compileAst("ab").newlineType, "lf");
     });
 
     it("takes the newline type from the newline option", () => {
-      assert.equal(
-        RegexEngine.compile("ab", {newline: "crlf"}).newlineType,
-        "crlf",
-      );
+      assert.equal(compileAst("ab", {newline: "crlf"}).newlineType, "crlf");
     });
 
     it("newline verb beats the newline option", () => {
-      assert.equal(
-        RegexEngine.compile("(*LF)ab", {newline: "crlf"}).newlineType,
-        "lf",
-      );
+      assert.equal(compileAst("(*LF)ab", {newline: "crlf"}).newlineType, "lf");
     });
 
     it("last newline verb wins", () => {
-      assert.equal(RegexEngine.compile("(*CRLF)(*LF)ab").newlineType, "lf");
-    });
-
-    it("returns the parse error as data on invalid pattern", () => {
-      assert.deepEqual(RegexEngine.compile("a{2,1}"), {
-        error: {message: "numbers out of order in {} quantifier", position: 5},
-      });
+      assert.equal(compileAst("(*CRLF)(*LF)ab").newlineType, "lf");
     });
   });
 
-  describe("compileBinary()", () => {
-    // (*UTF)é: ASCII verb bytes followed by the 2-byte UTF-8 encoding of é
-    const utfVerbBytes = [0x28, 0x2a, 0x55, 0x54, 0x46, 0x29];
+  describe("entryFromParsed()", () => {
+    const parsedOf = (source, opts = {}) =>
+      JSON.parse(RegexCompiler.encodeAst(RegexParser.parse(source, opts)));
 
-    it("expands bytes as latin-1 without the unicode option", () => {
-      const compiled = RegexEngine.compileBinary(
-        Bitstring.fromBytes([0x61, 0xe9]),
-        {},
+    // What :re.compile/2 registers for the same source and options, without
+    // the source, which the parsed form doesn't hold, and with the parsed form
+    const entryFromSource = (options, source, parsed) => {
+      const result = Erlang_Re["compile/2"](Type.bitstring(source), options);
+
+      const {compiled, ...rest} = ERTS.regexPatternRegistry.lookupByTerm(
+        Type.tupleGet(result, 1),
       );
 
-      assert.equal(compiled.source, "aé");
-      assert.isUndefined(compiled.opts.unicode);
-    });
+      const {source: _source, ...compiledRest} = compiled;
 
-    it("decodes bytes as UTF-8 with the unicode option", () => {
-      const compiled = RegexEngine.compileBinary(
-        Bitstring.fromBytes([0xc3, 0xa9]),
-        {
-          unicode: true,
-        },
-      );
-
-      assert.equal(compiled.source, "é");
-      assert.isTrue(compiled.opts.unicode);
-    });
-
-    it("switches to UTF-8 with a UTF start option verb", () => {
-      const compiled = RegexEngine.compileBinary(
-        Bitstring.fromBytes([...utfVerbBytes, 0xc3, 0xa9]),
-        {},
-      );
-
-      assert.equal(compiled.source, "(*UTF)é");
-      assert.isTrue(compiled.opts.unicode);
-    });
-
-    it("keeps latin-1 with a UTF start option verb when UTF is disabled", () => {
-      const result = RegexEngine.compileBinary(
-        Bitstring.fromBytes([...utfVerbBytes, 0x61]),
-        {never_utf: true},
-      );
-
-      assert.deepEqual(result, {
-        error: {
-          message: "using UTF is disabled by the application",
-          position: 6,
-        },
-      });
-    });
-
-    it("returns a UTF-8 error with byte position in unicode mode", () => {
-      const result = RegexEngine.compileBinary(
-        Bitstring.fromBytes([0x61, 0xff]),
-        {
-          unicode: true,
-        },
-      );
-
-      assert.deepEqual(result, {
-        error: {
-          message: "UTF-8 error: illegal byte (0xfe or 0xff)",
-          position: 1,
-        },
-      });
-    });
-
-    it("returns a UTF-8 error from the UTF start option verb switch", () => {
-      const result = RegexEngine.compileBinary(
-        Bitstring.fromBytes([...utfVerbBytes, 0xff]),
-        {},
-      );
-
-      assert.deepEqual(result, {
-        error: {
-          message: "UTF-8 error: illegal byte (0xfe or 0xff)",
-          position: 6,
-        },
-      });
-    });
-
-    it("converts parse error positions to byte offsets in unicode mode", () => {
-      const result = RegexEngine.compileBinary(
-        Bitstring.fromBytes([0xc3, 0xa9, 0x28]),
-        {unicode: true},
-      );
-
-      assert.deepEqual(result, {
-        error: {message: "missing closing parenthesis", position: 3},
-      });
-    });
-
-    it("keeps parse error positions as byte offsets in latin-1 mode", () => {
-      const result = RegexEngine.compileBinary(
-        Bitstring.fromBytes([0xe9, 0x28]),
-        {},
-      );
-
-      assert.deepEqual(result, {
-        error: {message: "missing closing parenthesis", position: 2},
-      });
-    });
-
-    it("doesn't decode a pattern that holds its text in unicode mode", () => {
-      const pattern = Type.bitstring("é+");
-
-      const callCount = countDecodeCalls(() => {
-        const compiled = RegexEngine.compileBinary(pattern, {unicode: true});
-        assert.equal(compiled.source, "é+");
-      });
-
-      assert.equal(callCount, 0);
-    });
-
-    it("doesn't decode an ASCII pattern that holds its text in byte mode", () => {
-      const pattern = Type.bitstring("a+");
-
-      const callCount = countDecodeCalls(() => {
-        const compiled = RegexEngine.compileBinary(pattern, {});
-        assert.equal(compiled.source, "a+");
-      });
-
-      assert.equal(callCount, 0);
-    });
-  });
-
-  describe("compileText()", () => {
-    it("compiles a pattern", () => {
-      const compiled = RegexEngine.compileText("a+b", {});
-
-      assert.equal(compiled.strategy, "native");
-      assert.instanceOf(compiled.regexp, RegExp);
-    });
-
-    it("converts parse error positions to byte offsets", () => {
-      const result = RegexEngine.compileText("é(", {unicode: true});
-
-      assert.deepEqual(result, {
-        error: {message: "missing closing parenthesis", position: 3},
-      });
-    });
-  });
-
-  describe("decodeUtf8()", () => {
-    const decode = (bytes) => RegexEngine.decodeUtf8(new Uint8Array(bytes));
-
-    const assertError = (bytes, message, position) => {
-      assert.deepEqual(decode(bytes), {
-        error: {message: message, position: position},
-      });
+      return {...rest, compiled: compiledRest, parsed: parsed};
     };
 
-    it("decodes empty input", () => {
-      assert.deepEqual(decode([]), {text: ""});
-    });
+    it("builds the entry that compiling the source does", () => {
+      const options = Type.list([
+        Type.atom("anchored"),
+        Type.atom("caseless"),
+        Type.atom("firstline"),
+        Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
+      ]);
 
-    it("decodes ASCII bytes", () => {
-      assert.deepEqual(decode([0x61, 0x62, 0x63]), {text: "abc"});
-    });
+      const parsed = parsedOf("(?<x>a)+b");
 
-    it("decodes multi-byte characters of each length", () => {
-      // a: 1 byte, é: 2 bytes, €: 3 bytes, 😀: 4 bytes
-      assert.deepEqual(
-        decode([0x61, 0xc3, 0xa9, 0xe2, 0x82, 0xac, 0xf0, 0x9f, 0x98, 0x80]),
-        {text: "aé€😀"},
+      assert.deepStrictEqual(
+        RegexEngine.entryFromParsed(options, parsed),
+        entryFromSource(options, "(?<x>a)+b", parsed),
       );
     });
 
-    it("decodes long input", () => {
-      const text = "aé€😀".repeat(1500);
-      const bytes = new TextEncoder().encode(text);
+    it("builds an entry on the interpreter route", () => {
+      const parsed = parsedOf("a\\Kb");
+      const entry = RegexEngine.entryFromParsed(Type.list(), parsed);
 
-      assert.deepEqual(RegexEngine.decodeUtf8(bytes), {text: text});
+      assert.deepStrictEqual(
+        entry,
+        entryFromSource(Type.list(), "a\\Kb", parsed),
+      );
+      assert.equal(entry.compiled.strategy, "interpreted");
     });
 
-    it("keeps a leading byte order mark", () => {
-      assert.deepEqual(decode([0xef, 0xbb, 0xbf, 0x61]), {text: "\ufeffa"});
+    it("uses UTF mode with the unicode option", () => {
+      const options = Type.list([Type.atom("unicode")]);
+
+      const parsed = parsedOf("é", {unicode: true});
+      const entry = RegexEngine.entryFromParsed(options, parsed);
+
+      assert.deepStrictEqual(entry, entryFromSource(options, "é", parsed));
+      assert.isTrue(entry.unicode);
+      assert.isTrue(entry.unicodeOption);
     });
 
-    it("rejects isolated continuation byte", () => {
-      assertError([0x80], "UTF-8 error: isolated byte with 0x80 bit set", 0);
+    it("uses UTF mode with a UTF start option verb", () => {
+      const parsed = parsedOf("(*UTF)é", {unicode: true});
+      const entry = RegexEngine.entryFromParsed(Type.list(), parsed);
+
+      assert.deepStrictEqual(
+        entry,
+        entryFromSource(Type.list(), "(*UTF)é", parsed),
+      );
+      assert.isTrue(entry.unicode);
+      assert.isFalse(entry.unicodeOption);
     });
 
-    it("rejects 0xfe and 0xff bytes", () => {
-      assertError(
-        [0x61, 0x62, 0xff],
-        "UTF-8 error: illegal byte (0xfe or 0xff)",
-        2,
+    it("doesn't use UTF mode with the never_utf option", () => {
+      const entry = RegexEngine.entryFromParsed(
+        Type.list([Type.atom("never_utf")]),
+        parsedOf("a"),
+      );
+
+      assert.isFalse(entry.unicode);
+    });
+
+    it("ignores the export option", () => {
+      const parsed = parsedOf("a");
+
+      assert.deepStrictEqual(
+        RegexEngine.entryFromParsed(
+          Type.list([Type.atom("export"), Type.atom("caseless")]),
+          parsed,
+        ),
+        RegexEngine.entryFromParsed(Type.list([Type.atom("caseless")]), parsed),
       );
     });
 
-    it("rejects truncated character with 1 byte missing at end", () => {
-      assertError([0xe2, 0x82], "UTF-8 error: 1 byte missing at end", 0);
-    });
-
-    it("rejects truncated character with 2 bytes missing at end", () => {
-      assertError([0x78, 0x79, 0xe2], "UTF-8 error: 2 bytes missing at end", 2);
-    });
-
-    it("rejects truncated character with 3 bytes missing at end", () => {
-      assertError([0xf0], "UTF-8 error: 3 bytes missing at end", 0);
-    });
-
-    it("rejects truncated 5-byte character", () => {
-      assertError(
-        [0xf8, 0x88, 0x80, 0x80],
-        "UTF-8 error: 1 byte missing at end",
-        0,
+    it("returns null on an invalid option", () => {
+      assert.isNull(
+        RegexEngine.entryFromParsed(
+          Type.list([Type.atom("bad")]),
+          parsedOf("a"),
+        ),
       );
     });
 
-    it("rejects bad byte 2 top bits", () => {
-      assertError([0xc3, 0x28], "UTF-8 error: byte 2 top bits not 0x80", 0);
+    it("returns null on a value that is not a parsed pattern", () => {
+      assert.isNull(RegexEngine.entryFromParsed(Type.list(), [99]));
     });
 
-    it("rejects bad byte 3 top bits", () => {
-      assertError(
-        [0xe2, 0x82, 0x28],
-        "UTF-8 error: byte 3 top bits not 0x80",
-        0,
-      );
+    it("doesn't hide a failure to compile a parsed pattern", () => {
+      const stub = sinon
+        .stub(RegexEngine, "compileAst")
+        .throws(new SyntaxError("Invalid regular expression"));
+
+      try {
+        assert.throws(
+          () => RegexEngine.entryFromParsed(Type.list(), parsedOf("a")),
+          SyntaxError,
+        );
+      } finally {
+        stub.restore();
+      }
     });
 
-    it("rejects bad byte 4 top bits", () => {
-      assertError(
-        [0xf0, 0x90, 0x80, 0x28],
-        "UTF-8 error: byte 4 top bits not 0x80",
-        0,
-      );
-    });
-
-    it("rejects bad byte 5 top bits", () => {
-      assertError(
-        [0xf8, 0x88, 0x80, 0x80, 0x28],
-        "UTF-8 error: byte 5 top bits not 0x80",
-        0,
-      );
-    });
-
-    it("rejects bad byte 6 top bits", () => {
-      assertError(
-        [0xfc, 0x84, 0x80, 0x80, 0x80, 0x28],
-        "UTF-8 error: byte 6 top bits not 0x80",
-        0,
-      );
-    });
-
-    it("rejects overlong 2-byte sequence", () => {
-      assertError([0xc0, 0x80], "UTF-8 error: overlong 2-byte sequence", 0);
-    });
-
-    it("rejects overlong 3-byte sequence", () => {
-      assertError(
-        [0xe0, 0x80, 0x80],
-        "UTF-8 error: overlong 3-byte sequence",
-        0,
-      );
-    });
-
-    it("rejects overlong 4-byte sequence", () => {
-      assertError(
-        [0xf0, 0x80, 0x80, 0x80],
-        "UTF-8 error: overlong 4-byte sequence",
-        0,
-      );
-    });
-
-    it("rejects overlong 5-byte sequence", () => {
-      assertError(
-        [0xf8, 0x80, 0x80, 0x80, 0x80],
-        "UTF-8 error: overlong 5-byte sequence",
-        0,
-      );
-    });
-
-    it("rejects overlong 6-byte sequence", () => {
-      assertError(
-        [0xfc, 0x80, 0x80, 0x80, 0x80, 0x80],
-        "UTF-8 error: overlong 6-byte sequence",
-        0,
-      );
-    });
-
-    it("rejects surrogate code points", () => {
-      assertError(
-        [0xed, 0xa0, 0x80],
-        "UTF-8 error: code points 0xd800-0xdfff are not defined",
-        0,
-      );
-    });
-
-    it("rejects code points greater than 0x10ffff", () => {
-      assertError(
-        [0xf4, 0x90, 0x80, 0x80],
-        "UTF-8 error: code points greater than 0x10ffff are not defined",
-        0,
-      );
-    });
-
-    it("rejects code points greater than 0x10ffff from 0xf5 lead byte", () => {
-      assertError(
-        [0xf5, 0x80, 0x80, 0x80],
-        "UTF-8 error: code points greater than 0x10ffff are not defined",
-        0,
-      );
-    });
-
-    it("rejects 5-byte character with valid continuation bytes", () => {
-      assertError(
-        [0xf8, 0x88, 0x80, 0x80, 0x80],
-        "UTF-8 error: 5-byte character is not allowed (RFC 3629)",
-        0,
-      );
-    });
-
-    it("rejects 6-byte character with valid continuation bytes", () => {
-      assertError(
-        [0xfc, 0x84, 0x80, 0x80, 0x80, 0x80],
-        "UTF-8 error: 6-byte character is not allowed (RFC 3629)",
-        0,
+    it("returns null on options that are not a proper list", () => {
+      assert.isNull(
+        RegexEngine.entryFromParsed(Type.atom("caseless"), parsedOf("a")),
       );
     });
   });
 
-  describe("hasUtfStartOption()", () => {
-    it("returns true for UTF verb at pattern start", () => {
-      assert.isTrue(RegexEngine.hasUtfStartOption("(*UTF)a"));
+  describe("entryFromSource()", () => {
+    const entryFromSource = (source, ...options) =>
+      RegexEngine.entryFromSource(
+        Type.list(options.map((option) => Type.atom(option))),
+        Type.bitstring(source),
+      );
+
+    it("builds the entry that :re.compile/2 does", () => {
+      const options = Type.list([Type.atom("caseless"), Type.atom("unicode")]);
+      const source = Type.bitstring("(é)+b");
+      const result = Erlang_Re["compile/2"](source, options);
+
+      assert.deepStrictEqual(
+        RegexEngine.entryFromSource(options, source),
+        ERTS.regexPatternRegistry.lookupByTerm(Type.tupleGet(result, 1)),
+      );
     });
 
-    it("returns true for UTF8 alias", () => {
-      assert.isTrue(RegexEngine.hasUtfStartOption("(*UTF8)a"));
+    it("ignores the export option", () => {
+      assert.deepStrictEqual(
+        entryFromSource("a", "export"),
+        entryFromSource("a"),
+      );
     });
 
-    it("returns true for UTF verb after other option verbs", () => {
-      assert.isTrue(RegexEngine.hasUtfStartOption("(*UCP)(*CRLF)(*UTF)a"));
+    it("returns null on a source that doesn't compile", () => {
+      assert.isNull(entryFromSource("a("));
     });
 
-    it("returns true for UTF verb after limit verb with value", () => {
-      assert.isTrue(RegexEngine.hasUtfStartOption("(*LIMIT_MATCH=100)(*UTF)a"));
+    it("returns null on a source that is not a binary", () => {
+      assert.isNull(RegexEngine.entryFromSource(Type.list(), Type.atom("abc")));
     });
 
-    it("returns false without UTF verb", () => {
-      assert.isFalse(RegexEngine.hasUtfStartOption("abc"));
+    it("returns null on an invalid option", () => {
+      assert.isNull(entryFromSource("a", "bad"));
     });
 
-    it("returns false for other option verbs only", () => {
-      assert.isFalse(RegexEngine.hasUtfStartOption("(*CRLF)a"));
+    it("returns null on the unicode and never_utf options together", () => {
+      assert.isNull(entryFromSource("a", "unicode", "never_utf"));
     });
 
-    it("returns false for UTF verb after backtracking verb", () => {
-      assert.isFalse(RegexEngine.hasUtfStartOption("(*COMMIT)(*UTF)a"));
-    });
+    it("raises when the regex compiler is not loaded", () => {
+      const originalCompiler = ERTS.regexCompiler;
+      ERTS.regexCompiler = null;
 
-    it("returns false for UTF verb after unknown verb", () => {
-      assert.isFalse(RegexEngine.hasUtfStartOption("(*FOO)(*UTF)a"));
-    });
-
-    it("returns false for UTF verb not at pattern start", () => {
-      assert.isFalse(RegexEngine.hasUtfStartOption("a(*UTF)"));
-    });
-
-    it("returns false for unterminated verb", () => {
-      assert.isFalse(RegexEngine.hasUtfStartOption("(*UTF"));
-    });
-
-    it("returns false for UTF verb after limit verb without value", () => {
-      assert.isFalse(RegexEngine.hasUtfStartOption("(*LIMIT_MATCH)(*UTF)a"));
-    });
-
-    it("returns false for UTF verb after option verb with unexpected value", () => {
-      assert.isFalse(RegexEngine.hasUtfStartOption("(*CRLF=5)(*UTF)a"));
-    });
-
-    it("returns false for empty source", () => {
-      assert.isFalse(RegexEngine.hasUtfStartOption(""));
+      try {
+        assert.throws(
+          () => entryFromSource("a"),
+          HologramRuntimeError,
+          "The regex compiler is not loaded",
+        );
+      } finally {
+        ERTS.regexCompiler = originalCompiler;
+      }
     });
   });
 
@@ -897,7 +759,7 @@ describe("RegexEngine", () => {
   describe("matchGlobal()", () => {
     const matchGlobal = (source, subject, opts = {}, runOpts = {}) =>
       RegexEngine.matchGlobal(
-        RegexEngine.compile(source, opts),
+        RegexCompiler.compile(source, opts),
         subject,
         runOpts,
       );
@@ -1142,6 +1004,115 @@ describe("RegexEngine", () => {
     });
   });
 
+  describe("parseCompileOptions()", () => {
+    it("accumulates all the options", () => {
+      const options = Type.list([
+        Type.atom("anchored"),
+        Type.atom("caseless"),
+        Type.atom("firstline"),
+        Type.atom("unicode"),
+      ]);
+
+      assert.deepEqual(RegexEngine.parseCompileOptions(options), {
+        anchored: true,
+        engineOpts: {caseless: true},
+        export: false,
+        firstline: true,
+        unicodeOption: true,
+      });
+    });
+
+    it("tells whether the export option is given", () => {
+      const options = Type.list([Type.atom("export"), Type.atom("caseless")]);
+
+      assert.deepEqual(RegexEngine.parseCompileOptions(options), {
+        anchored: false,
+        engineOpts: {caseless: true},
+        export: true,
+        firstline: false,
+        unicodeOption: false,
+      });
+    });
+
+    it("returns the defaults for an empty list", () => {
+      assert.deepEqual(RegexEngine.parseCompileOptions(Type.list()), {
+        anchored: false,
+        engineOpts: {},
+        export: false,
+        firstline: false,
+        unicodeOption: false,
+      });
+    });
+
+    it("returns null on an invalid option", () => {
+      const options = Type.list([Type.atom("caseless"), Type.atom("bad")]);
+
+      assert.isNull(RegexEngine.parseCompileOptions(options));
+    });
+
+    it("returns null on a term that is not a list", () => {
+      assert.isNull(RegexEngine.parseCompileOptions(Type.atom("caseless")));
+    });
+
+    it("returns null on an improper list", () => {
+      const options = Type.improperList([
+        Type.atom("caseless"),
+        Type.atom("dotall"),
+      ]);
+
+      assert.isNull(RegexEngine.parseCompileOptions(options));
+    });
+  });
+
+  describe("patternTuple()", () => {
+    const ref = Type.reference("nonode@nohost", 0, [0, 1, 2, 3]);
+
+    const patternTuple = (options, source) => {
+      const parsedOptions = RegexEngine.parseCompileOptions(options);
+
+      const compiled = RegexCompiler.compileBinary(
+        Type.bitstring(source),
+        parsedOptions.engineOpts,
+      );
+
+      return RegexEngine.patternTuple(
+        RegexEngine.buildEntry(parsedOptions, compiled),
+        ref,
+      );
+    };
+
+    const expected = (captureCount, unicode, useCrlf) =>
+      Type.tuple([
+        Type.atom("re_pattern"),
+        Type.integer(captureCount),
+        Type.integer(unicode),
+        Type.integer(useCrlf),
+        ref,
+      ]);
+
+    it("holds the capture count and the ref", () => {
+      assert.deepEqual(patternTuple(Type.list(), "(a)(b)"), expected(2, 0, 0));
+    });
+
+    it("sets the unicode flag with the unicode option", () => {
+      assert.deepEqual(
+        patternTuple(Type.list([Type.atom("unicode")]), "a"),
+        expected(0, 1, 0),
+      );
+    });
+
+    it("doesn't set the unicode flag with a UTF start option verb", () => {
+      assert.deepEqual(patternTuple(Type.list(), "(*UTF)a"), expected(0, 0, 0));
+    });
+
+    it("sets the CRLF flag when CR LF is one newline", () => {
+      assert.deepEqual(
+        patternTuple(Type.list(), "(*CRLF)a"),
+        expected(0, 0, 1),
+      );
+    });
+  });
+
   describe("subjectOffsetMap()", () => {
     it("converts offsets of a binary subject", () => {
       const offsetMap = RegexEngine.subjectOffsetMap(
@@ -1367,6 +1338,15 @@ describe("RegexEngine", () => {
         RegexEngine.textFromLatin1Bytes(bytes),
         "a".repeat(4999) + "é",
       );
+    });
+  });
+
+  describe("textOffsetMap()", () => {
+    it("converts offsets of a text", () => {
+      const offsetMap = RegexEngine.textOffsetMap("aéb");
+
+      assert.equal(offsetMap.toByteOffset(2), 3);
+      assert.equal(offsetMap.byteLength(), 4);
     });
   });
 });

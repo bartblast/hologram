@@ -378,6 +378,8 @@ defmodule Hologram.Test.Differential do
       call that reaches another skipped one counts as missing
     * `:pausable` - the functions to compile as pausable, as in
       `Hologram.Test.BytecodeRunner.run_js/4` (default: none)
+    * `:stacktraces?` - whether to compile client stacktraces in, as in
+      `Hologram.Test.BytecodeRunner.run_js/4` (default: `true`)
   """
   @spec run_module(module | binary, Path.t(), keyword) :: run
   def run_module(module_or_binary, tmp_dir, opts \\ []) do
@@ -397,7 +399,8 @@ defmodule Hologram.Test.Differential do
         skipped: [],
         setup_js: "",
         other_modules: [],
-        pausable: nil
+        pausable: nil,
+        stacktraces?: true
       )
       |> Keyword.update!(:other_modules, &Enum.map(&1, fn other -> object_code!(other) end))
 
@@ -484,9 +487,12 @@ defmodule Hologram.Test.Differential do
   def assert_module_runs_like_beam(module_or_binary, tmp_dir, opts \\ []) do
     run = run_module(module_or_binary, tmp_dir, opts)
     only = only_filter(Keyword.get(opts, :only))
-    mode = if opts[:pausable] == nil, do: "", else: " as pausable code"
+    pausable = if opts[:pausable] == nil, do: "", else: " as pausable code"
+    stacktraces = if opts[:stacktraces?] == false, do: " without stacktraces", else: ""
     source = if opts[:compiler] == :ir, do: "IR", else: "bytecode"
-    header = "#{inspect(run.module)} compiled from #{source}#{mode} with seed #{run.seed}"
+
+    header =
+      "#{inspect(run.module)} compiled from #{source}#{pausable}#{stacktraces} with seed #{run.seed}"
 
     if run.different != [] do
       flunk(
@@ -619,7 +625,7 @@ defmodule Hologram.Test.Differential do
         js_args: false,
         missing: missing ++ Enum.concat(other_removed_exports),
         other_modules: other_beam_files
-      ] ++ Keyword.take(opts, [:families, :main_js, :pausable, :setup_js])
+      ] ++ Keyword.take(opts, [:families, :main_js, :pausable, :setup_js, :stacktraces?])
     )
   end
 

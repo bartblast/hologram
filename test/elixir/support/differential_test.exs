@@ -906,6 +906,8 @@ defmodule Hologram.Test.DifferentialTest do
       for {compiler_opts, text} <- [
             {[], "compiled from bytecode with seed 7"},
             {[pausable: :all], "compiled from bytecode as pausable code with seed 7"},
+            {[pausable: :all, stacktraces?: false],
+             "compiled from bytecode as pausable code without stacktraces with seed 7"},
             {[compiler: :ir], "compiled from IR with seed 7"}
           ] do
         error =
