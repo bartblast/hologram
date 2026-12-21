@@ -1591,10 +1591,6 @@ defmodule Hologram.Migration.Generator do
 
       {:name_taken, name} ->
         ", above the add_attribute of #{inspect(name)} when that's another line"
-
-      {:values_first, names} ->
-        ", once an earlier file adds the new values of #{name_list(names)} on " <>
-          "#{inspect(move.target)}, unless they're renamed here"
     end)
   end
 
