@@ -3052,12 +3052,13 @@ defmodule Mix.Tasks.Compile.Hologram do
       # The two dumps are one before picture, and the graph dump is never written without the
       # module info dump, so a module info dump without a graph dump is not a before picture:
       # diffing against it would report no changes and leave the empty graph with nothing to
-      # patch. Neither is a graph dump of another dump version or of another setting of the compiler
-      # per module, which the graph does not load (see CallGraph.load/2). Without a graph dump every
-      # module counts as added, of which the pages and the broadcast callers are patched in, and the
-      # graph is grown from them (see Hologram.Compiler.build_reach!/3). Nor are the dumps while a
-      # compile that stopped writing them left the before picture marker (see compile/1): the graph
-      # can be from an edit the infos are from before.
+      # patch. Neither is a graph dump of another dump version, of another setting of the compiler
+      # per module or of the other pausable execution setting, which the graph does not load (see
+      # CallGraph.load/2). Without a graph dump every module counts as added, of which the pages and
+      # the broadcast callers are patched in, and the graph is grown from them (see
+      # Hologram.Compiler.build_reach!/3). Nor are the dumps while a compile that stopped writing
+      # them left the before picture marker (see compile/1): the graph can be from an edit the infos
+      # are from before.
       {module_info_plt, dump_stamp} =
         with false <- paths.before_picture_pending?,
              true <- File.exists?(paths.call_graph_dump_path),

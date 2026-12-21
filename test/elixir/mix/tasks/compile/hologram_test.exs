@@ -6536,6 +6536,29 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
     end
 
+    test "bundles no code of OTP's servers when pausable execution is on and nothing asks for it",
+         %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      run(opts)
+
+      %{pages_plt: pages_plt, runtime: runtime} = cache_state()
+      pages = PLT.get_all(pages_plt)
+      assert map_size(pages) == @num_pages
+
+      defines? = fn js, modules ->
+        js =~ ~r/(defineErlangFunction|definePausableFunction)\(\s*"(#{modules})"/
+      end
+
+      runtime_js = File.read!(runtime.bundle_info.static_bundle_path)
+      assert defines?.(runtime_js, "erlang|lists|maps|unicode")
+
+      for js <- [runtime_js | Enum.map(pages, fn {page, _state} -> page_bundle_js(page) end)] do
+        refute defines?.(js, "gen_server|hologram_kernel|logger|supervisor")
+      end
+    end
+
     test "a new VM rebuilds the runtime with the scheduler once pausable execution is on", %{
       opts: opts
     } do

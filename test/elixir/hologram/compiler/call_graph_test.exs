@@ -578,6 +578,65 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    # A server without its handle_info/2 or terminate/2 still runs, so a run doesn't show a missing edge.
+    test "adds the edges of the calls OTP servers make dynamically", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      callbacks = [handle_call: 3, handle_cast: 2, handle_info: 2, init: 1, terminate: 2]
+
+      supervisor_edges =
+        for from <- [
+              {:hologram_kernel, :run, 0},
+              {:supervisor, :start_link, 2},
+              {:supervisor, :start_link, 3}
+            ],
+            {name, arity} <- callbacks,
+            do: {from, {:supervisor, name, arity}}
+
+      gen_server_edges =
+        for name <- [:start, :start_link, :start_monitor],
+            arity <- [3, 4],
+            do: {{:gen_server, name, arity}, {:gen_server, :init_it, 6}}
+
+      # sys calls them on the module gen_server gives it.
+      system_edges =
+        for {name, arity} <- [
+              system_continue: 3,
+              system_get_state: 1,
+              system_replace_state: 2,
+              system_terminate: 4
+            ],
+            do: {{:gen_server, :decode_msg, 6}, {:gen_server, name, arity}}
+
+      other_edges = [
+        {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
+        {{GenServer, :start_link, 3}, {:gen_server, :init_it, 6}},
+        {{:gen, :do_spawn, 5}, {:gen, :init_it, 6}},
+        {{:gen, :do_spawn, 6}, {:gen, :init_it, 7}},
+        {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
+        {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}}
+      ]
+
+      for {from, to} <- supervisor_edges ++ gen_server_edges ++ system_edges ++ other_edges do
+        assert has_edge?(call_graph, from, to)
+      end
+
+      # Some edges start at private functions, whose arity can change with OTP.
+      gen_info = CompiledErlang.info(:gen, @erlang_js_dir)
+      assert {:proc_lib, :start_link, 5} in gen_info.compiled[{:do_spawn, 5}]
+      assert {:proc_lib, :start_link, 5} in gen_info.compiled[{:do_spawn, 6}]
+
+      gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
+      assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
+
+      # Every process proc_lib starts runs init_p/5, so an edge from it would ship gen_server to pages
+      # with no server.
+      refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 6})
+      refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 7})
+    end
+
     test "adds an edge from each async ported Erlang function to the callback call vertex", %{
       empty_call_graph: call_graph
     } do
@@ -735,6 +794,18 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert vertices(call_graph) == []
       assert edges(call_graph) == []
+    end
+
+    test "atom type IR, which is kernel_sup", %{empty_call_graph: call_graph} do
+      ir = %IR.AtomType{value: :kernel_sup}
+
+      build(call_graph, ir, :vertex_1)
+      assert edges(call_graph) == []
+
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+
+      assert build(pausable_call_graph, ir, :vertex_1) == pausable_call_graph
+      assert edges(call_graph) == [{:vertex_1, {:hologram_kernel, :start, 1}}]
     end
 
     test "atom type IR, which as an alias of a non-existing module", %{
@@ -6340,6 +6411,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       state = Agent.get(call_graph.pid, & &1)
       refute Map.has_key?(state, :erlang_infos)
       refute Map.has_key?(state, :beam_elixir_modules)
+      refute Map.has_key?(state, :pausable_execution?)
     end
 
     test "loads a dump with the same BEAM-built Elixir modules", %{dump_path: dump_path} do
@@ -6354,6 +6426,25 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert load(call_graph, dump_path) == :ok
       assert has_edge?(call_graph, :vertex_1, :vertex_2)
+    end
+
+    test "does not load a dump with pausable execution set the other way", %{
+      dump_path: dump_path,
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      pausable_call_graph = %{start() | pausable_execution?: true}
+
+      assert load(pausable_call_graph, dump_path) == :error
+      assert edges(pausable_call_graph) == []
+
+      dump(pausable_call_graph, dump_path)
+
+      assert load(start(), dump_path) == :error
+      assert load(pausable_call_graph, dump_path) == :ok
     end
 
     test "does not load a dump with other BEAM-built Elixir modules", %{dump_path: dump_path} do
