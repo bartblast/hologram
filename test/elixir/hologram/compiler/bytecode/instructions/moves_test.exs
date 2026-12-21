@@ -631,65 +631,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
           [:guard_big, :guard_nil_atom, :guard_empty_list, :guard_empty, :ne_atom, :ne_nil] ++
           [:ne_zero, :ne_big, :ne_nil_atom, :ne_empty_list, :ne_empty, :ip]
 
-      second_elements = [
-        0,
-        0.0,
-        -0.0,
-        1,
-        9_007_199_254_740_991,
-        9_007_199_254_740_992,
-        9_007_199_254_740_993,
-        -9_007_199_254_740_991,
-        -9_007_199_254_740_992,
-        -9_007_199_254_740_993,
-        9_007_199_254_740_992.0,
-        nil,
-        [],
-        [0],
-        {},
-        "nil",
-        %{}
-      ]
-
-      tuples = for tag <- [:num, :ok], element <- second_elements, do: {tag, element}
-
-      others = [
-        {},
-        {:num},
-        {:ok},
-        {:num, 0, 0},
-        {:ok, nil, nil},
-        {:ok, [], []},
-        {0, :num},
-        {127, 0, 0, 1},
-        {128, 0, 0, 1},
-        {127, 1, 0, 1},
-        {127, 0, 1, 1},
-        {127, 0, 0, 2},
-        {127, 0, 0},
-        {127, 0, 0, 1, 0},
-        [],
-        [:num, 0],
-        [:ok, nil],
-        [:ok | nil],
-        :a,
-        :b,
-        :num,
-        :ok,
-        nil,
-        "a",
-        "",
-        %{},
-        %{a: 1},
-        0,
-        1,
-        1.0,
-        9_007_199_254_740_992
-      ]
-
-      calls = for name <- names, arg <- tuples ++ others, do: {name, [arg]}
-
-      assert_runs_like_beam(source, calls, tmp_dir)
+      assert_runs_like_beam(source, exact_constant_calls(names), tmp_dir)
     end
 
     # A lone /= compiles to is_eq with swapped branches, so ne needs a second guard.
