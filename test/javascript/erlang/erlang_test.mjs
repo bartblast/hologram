@@ -21975,6 +21975,187 @@ describe("Erlang", () => {
         }
       });
 
+      it("prints floats in errors", () => {
+        const rows = [
+          [Type.float(1.5), "1.500000e+00"],
+          [Type.float(0.0), "0.000000e+00"],
+          [Type.float(-0.0), "-0.000000e+00"],
+          // Halfway between two texts, so the last digit is rounded to an even one.
+          [Type.float(10000005.0), "1.000000e+07"],
+          [Type.float(-10000005.0), "-1.000000e+07"],
+          [Type.float(10000015.0), "1.000002e+07"],
+          [Type.float(4.8828125e-4), "4.882812e-04"],
+          // The closest float is a bit below the halfway point.
+          [Type.float(9.9999995), "9.999999e+00"],
+          [Type.float(1.0e-5), "1.000000e-05"],
+          [Type.float(1.0e100), "1.000000e+100"],
+          [Type.float(Number.MIN_VALUE), "4.940656e-324"],
+          [Type.float(1.7976931348623157e308), "1.797693e+308"],
+          [
+            Type.map([
+              [integer1, atomA],
+              [float1, atomB],
+            ]),
+            "#{1=>a,1.000000e+00=>b}",
+          ],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
+      it("prints bitstrings in errors", () => {
+        const repeat = (byte, count) => new Array(count).fill(byte);
+
+        // Views into a larger binary that start at its 4th bit
+        const unalignedBitstring = Bitstring.takeChunk(
+          Bitstring.fromBytes([0b00000000, 0b00100101, 0b00000000]),
+          3,
+          13,
+        );
+
+        const unalignedText = Bitstring.takeChunk(
+          Bitstring.fromBytes([0b00001100, 0b00101100, 0b01000000]),
+          3,
+          16,
+        );
+
+        const rows = [
+          [Type.bitstring("abc"), '<<"abc">>'],
+          [Type.bitstring('a"\\b'), '<<"a\\"\\b">>'],
+          [Type.bitstring(" ~"), '<<" ~">>'],
+          [Type.bitstring(""), "<<>>"],
+          [Bitstring.fromBytes([1, 2]), "<<1,2>>"],
+          [Type.bitstring("é"), "<<195,169>>"],
+          [Bitstring.fromBytes([31]), "<<31>>"],
+          [Bitstring.fromBytes([127]), "<<127>>"],
+          [Type.bitstring("a\n"), "<<97,10>>"],
+          [Bitstring.fromBytes([0b10100000], 3), "<<5:3>>"],
+          [Bitstring.fromBytes([1, 0b10100000], 3), "<<1,5:3>>"],
+          [Bitstring.fromBytes([97, 0b10100000], 3), "<<97,5:3>>"],
+          [unalignedBitstring, "<<1,5:5>>"],
+          [unalignedText, '<<"ab">>'],
+          // Cut at 99 bytes. The whole binary is checked for being printable, also past the cut.
+          [Type.bitstring("a".repeat(200)), '<<"' + "a".repeat(200)],
+          [Bitstring.fromBytes(repeat(1, 200)), "<<" + "1,".repeat(200)],
+          [
+            Bitstring.fromBytes([...repeat(97, 200), 1]),
+            "<<" + "97,".repeat(200),
+          ],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
+      it("prints external funs in errors", () => {
+        const buildCapture = (module, name, arity) =>
+          Type.functionCapture(module, name, arity, [], contextFixture());
+
+        const enumMap = buildCapture("Enum", "map", 2);
+
+        const rows = [
+          [buildCapture(":erlang", "length", 1), "fun erlang:length/1"],
+          [buildCapture(":erlang", "+", 2), "fun erlang:'+'/2"],
+          [enumMap, "fun 'Elixir.Enum':map/2"],
+          [
+            buildCapture("String.Chars", "to_string", 1),
+            "fun 'Elixir.String.Chars':to_string/1",
+          ],
+          [
+            Type.improperList([
+              Type.float(1.5),
+              Type.tuple([
+                Type.bitstring("abc"),
+                Bitstring.fromBytes([1, 0b10100000], 3),
+              ]),
+              enumMap,
+              float2,
+            ]),
+            "[1.500000e+00,{<<\"abc\">>,<<1,5:3>>},fun 'Elixir.Enum':map/2|2.000000e+00]",
+          ],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
+      // The server prints numbers of its own for these, so they can't be mirrored by the consistency
+      // tests.
+      it("prints PIDs, ports, references and local funs in errors", () => {
+        const clientNode = ERTS.nodeTable.CLIENT_NODE;
+
+        const remoteId = ERTS.nodeTable.getLocalIncarnationId("a@host", 7);
+        assert.isAbove(remoteId, 0);
+
+        const buildCompiledFun = (module, oldIndex) =>
+          Type.compiledFunction(
+            Type.atom(module),
+            "-a/2-fun-0-",
+            0,
+            1,
+            33408613,
+            [],
+            () => integer1,
+            null,
+            oldIndex,
+          );
+
+        const interpretedFun = Type.anonymousFunction(
+          0,
+          [],
+          contextFixture({module: "MyModule"}),
+        );
+
+        const funWithoutModule = Type.anonymousFunction(
+          0,
+          [],
+          contextFixture({module: null}),
+        );
+
+        const rows = [
+          [Type.pid(clientNode, [1, 2, 0]), "<0.1.2>"],
+          [Type.pid("a@host", [1, 2, 7]), `<${remoteId}.1.2>`],
+          [Type.port(clientNode, [5, 0]), "#Port<0.5>"],
+          [Type.port("a@host", [5, 7]), `#Port<${remoteId}.5>`],
+          [Type.reference(clientNode, 0, [3, 2, 1]), "#Ref<0.1.2.3>"],
+          [Type.reference("a@host", 7, [3, 2, 1]), `#Ref<${remoteId}.1.2.3>`],
+          [buildCompiledFun("u", null), "#Fun<u.1.33408613>"],
+          [buildCompiledFun("u", 4), "#Fun<u.4.33408613>"],
+          [
+            buildCompiledFun("Elixir.MyModule", null),
+            "#Fun<Elixir.MyModule.1.33408613>",
+          ],
+          [
+            interpretedFun,
+            `#Fun<Elixir.MyModule.${interpretedFun.uniq}.${interpretedFun.uniq}>`,
+          ],
+          [
+            funWithoutModule,
+            `#Fun<nil.${funWithoutModule.uniq}.${funWithoutModule.uniq}>`,
+          ],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
       it("renumbers the variables in a printed map when a head has $25", () => {
         const [var25, var26, var30, var4294967297] = [
           "$25",

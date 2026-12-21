@@ -1,5 +1,6 @@
 "use strict";
 
+import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
@@ -768,8 +769,9 @@ const Erlang_Ets = {
     // Prints a term the way %T does in the BEAM's error texts, as print_term() in
     // erl_printf_term.c, and returns the text's first maxByteCount bytes as an array. The term is
     // walked with a stack, so its depth doesn't matter. Every atom prints as the one renameAtom
-    // gives for it. Floats, bitstrings, PIDs, ports, references, funs and native records don't
-    // print as on the server yet, they print as Interpreter.inspect() gives them.
+    // gives for it. PIDs, ports, references and funs have the server's form, but the client's own
+    // numbers. Native records don't print as on the server yet, they print as Interpreter.inspect()
+    // gives them.
 
     const ESCAPES = {
       "'": "\\'",
@@ -800,6 +802,105 @@ const Erlang_Ets = {
       );
 
       return `'${escaped}'`;
+    };
+
+    // Mirrors C's %e, which has at least 2 digits in the exponent and rounds a tie to an even digit.
+    const printFloat = (float) => {
+      const number = Type.floatToNumber(float);
+
+      // The digits of a tie, cut after the last one that is printed, when that one is even.
+      // toExponential() rounds a tie up. Only a tie has zeros alone after the 5: no other double
+      // has that many of them there.
+      const cutTie = number
+        .toExponential(100)
+        .match(/^(-?\d\.\d{5}[02468])50*(e.+)$/);
+
+      const text = cutTie ? cutTie[1] + cutTie[2] : number.toExponential(6);
+      const sign = Object.is(number, -0) ? "-" : "";
+
+      return sign + text.replace(/(?<=e[+-])\d$/, "0$&");
+    };
+
+    // A binary prints as a string when all its bytes, the ones past the cut included, are printable
+    // ASCII characters. Only quotes are escaped in it.
+    const printBitstring = (bitstring) => {
+      const allBytes = Bitstring.toBytes(bitstring);
+      const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+
+      // Every byte prints at least one byte, so the rest is never reached.
+      const reachedBytes = Array.from(allBytes.subarray(0, maxByteCount));
+
+      const isPrintable =
+        allBytes.length > 0 &&
+        leftoverBitCount === 0 &&
+        allBytes.every((byte) => byte >= 32 && byte <= 126);
+
+      if (isPrintable) {
+        const text = String.fromCharCode(...reachedBytes);
+
+        return `<<"${text.replaceAll('"', '\\"')}">>`;
+      }
+
+      const segments = reachedBytes.map((byte, index) =>
+        leftoverBitCount > 0 && index === allBytes.length - 1
+          ? `${byte >>> (8 - leftoverBitCount)}:${leftoverBitCount}`
+          : byte,
+      );
+
+      return `<<${segments.join(",")}>>`;
+    };
+
+    const printPid = (pid) => {
+      const [id, serial, creation] = pid.segments;
+
+      const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+        pid.node,
+        creation,
+      );
+
+      return `<${localIncarnationId}.${id}.${serial}>`;
+    };
+
+    const printPort = (port) => {
+      const [id, creation] = port.segments;
+
+      const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+        port.node,
+        creation,
+      );
+
+      return `#Port<${localIncarnationId}.${id}>`;
+    };
+
+    const printReference = (reference) => {
+      const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+        reference.node,
+        reference.creation,
+      );
+
+      return `#Ref<${localIncarnationId}.${reference.idWords.toReversed().join(".")}>`;
+    };
+
+    // The atoms in a fun aren't renamed. A capture of a local function, like &my_fun/1, prints as an
+    // external fun too, since the client doesn't tell the two apart.
+    const printFun = (fun) => {
+      if (fun.capturedModule !== null) {
+        // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not.
+        const moduleName = fun.capturedModule.startsWith(":")
+          ? fun.capturedModule.slice(1)
+          : Type.atomToString(Type.alias(fun.capturedModule));
+
+        return `fun ${printAtom(moduleName)}:${printAtom(fun.capturedFunction)}/${fun.arity}`;
+      }
+
+      // The same module and numbers as :erlang._fun_identity/1 gives.
+      const isCompiled = fun.lambda !== null;
+      const module = fun.context.module ?? Type.nil();
+      const oldIndex = isCompiled ? (fun.oldIndex ?? fun.index) : fun.uniq;
+      const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
+
+      // The module name is never quoted here.
+      return `#Fun<${Type.atomToString(module)}.${oldIndex}.${oldUniq}>`;
     };
 
     // Mirrors is_printable_string(). A list prints as a string when all its items, the ones past
@@ -865,8 +966,8 @@ const Erlang_Ets = {
       pushParts(parts);
     };
 
-    // The entries of a map with more than 32 keys, or with several atom keys, can print in another
-    // order than on the server.
+    // The entries of a map with more than 32 keys, or with several atom or fun keys, can print in
+    // another order than on the server.
     const pushMap = (map) => {
       const parts = Type.mapEntries(map)
         .slice(0, maxByteCount)
@@ -939,6 +1040,18 @@ const Erlang_Ets = {
         text = printAtom(Type.atomToString(renameAtom(item)));
       } else if (Type.isInteger(item)) {
         text = item.toString();
+      } else if (Type.isFloat(item)) {
+        text = printFloat(item);
+      } else if (Type.isBitstring(item)) {
+        text = printBitstring(item);
+      } else if (Type.isPid(item)) {
+        text = printPid(item);
+      } else if (Type.isPort(item)) {
+        text = printPort(item);
+      } else if (Type.isReference(item)) {
+        text = printReference(item);
+      } else if (Type.isAnonymousFunction(item)) {
+        text = printFun(item);
       } else {
         text = Interpreter.inspect(item);
       }

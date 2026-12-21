@@ -11736,6 +11736,81 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "prints floats in errors" do
+      rows = [
+        {1.5, "1.500000e+00"},
+        {0.0, "0.000000e+00"},
+        {-0.0, "-0.000000e+00"},
+        # Halfway between two texts, so the last digit is rounded to an even one.
+        {10_000_005.0, "1.000000e+07"},
+        {-10_000_005.0, "-1.000000e+07"},
+        {10_000_015.0, "1.000002e+07"},
+        {4.8828125e-4, "4.882812e-04"},
+        # The closest float is a bit below the halfway point.
+        {9.9999995, "9.999999e+00"},
+        {1.0e-5, "1.000000e-05"},
+        {1.0e100, "1.000000e+100"},
+        {5.0e-324, "4.940656e-324"},
+        {1.797_693_134_862_315_7e308, "1.797693e+308"},
+        {%{1 => :a, 1.0 => :b}, "\#{1=>a,1.000000e+00=>b}"}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "prints bitstrings in errors" do
+      # Views into a larger binary that start at its 4th bit
+      <<_skipped_1::3, unaligned_bitstring::bitstring-size(13), _rest_1::bitstring>> =
+        <<0::3, 1, 5::5, 0>>
+
+      <<_skipped_2::3, unaligned_text::binary-size(2), _rest_2::bitstring>> = <<0::3, "ab", 0::5>>
+
+      rows = [
+        {"abc", ~s'<<"abc">>'},
+        {~S'a"\b', ~S'<<"a\"\b">>'},
+        {" ~", ~s'<<" ~">>'},
+        {"", "<<>>"},
+        {<<1, 2>>, "<<1,2>>"},
+        {"é", "<<195,169>>"},
+        {<<31>>, "<<31>>"},
+        {<<127>>, "<<127>>"},
+        {"a\n", "<<97,10>>"},
+        {<<5::3>>, "<<5:3>>"},
+        {<<1, 5::3>>, "<<1,5:3>>"},
+        {<<"a", 5::3>>, "<<97,5:3>>"},
+        {unaligned_bitstring, "<<1,5:5>>"},
+        {unaligned_text, ~s'<<"ab">>'},
+        # Cut at 99 bytes. The whole binary is checked for being printable, also past the cut.
+        {String.duplicate("a", 200), ~s'<<"' <> String.duplicate("a", 200)},
+        {String.duplicate(<<1>>, 200), "<<" <> String.duplicate("1,", 200)},
+        {String.duplicate("a", 200) <> <<1>>, "<<" <> String.duplicate("97,", 200)}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "prints external funs in errors" do
+      rows = [
+        {&:erlang.length/1, "fun erlang:length/1"},
+        {&:erlang.+/2, "fun erlang:'+'/2"},
+        {&Enum.map/2, "fun 'Elixir.Enum':map/2"},
+        {&String.Chars.to_string/1, "fun 'Elixir.String.Chars':to_string/1"},
+        {[1.5, {"abc", <<1, 5::3>>}, (&Enum.map/2) | 2.0],
+         ~s"[1.500000e+00,{<<\"abc\">>,<<1,5:3>>},fun 'Elixir.Enum':map/2|2.000000e+00]"}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
     test "renumbers the variables in a printed map when a head has $25" do
       rows = [
         {%{:"$25" => :"$30"}, "\#{'$0'=>'$2'}"},
