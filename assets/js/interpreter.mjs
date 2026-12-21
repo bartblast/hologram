@@ -4757,22 +4757,12 @@ export default class Interpreter {
       }
 
       if (Type.isVariablePattern(segmentValue)) {
-        let decodedChunk =
+        const decodedChunk =
           decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
 
-        // An integer too big for the BEAM matches only when its variable is never used, which the
-        // interpreter can tell only from a leading underscore in the name, so an unused variable
-        // without one fails the match here, unlike on the BEAM.
+        // An integer too big for the BEAM fails the match.
         if (decodedChunk === null) {
-          if (!segmentValue.name.startsWith("_")) {
-            return $.#handleMatchFail(right, raiseMatchError);
-          }
-
-          decodedChunk = Bitstring.toInteger(
-            chunk,
-            segment.signedness || "unsigned",
-            segment.endianness || "big",
-          );
+          return $.#handleMatchFail(right, raiseMatchError);
         }
 
         // A variable already bound in this pattern fails the match when the
@@ -4790,6 +4780,8 @@ export default class Interpreter {
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
+        // The compiler also gives it to an integer segment whose variable is never read, so an
+        // integer too big for the BEAM matches there, as on the BEAM
       } else if (segmentType === "float") {
         // The BEAM decodes the chunk and compares the float with =:=, so a
         // literal that doesn't fit the segment's size never matches, and -0.0

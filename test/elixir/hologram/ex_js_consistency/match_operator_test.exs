@@ -16,6 +16,31 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     ^left = right
   end
 
+  # The variables are in macros, where the compiler doesn't warn about an unused variable or a read
+  # one with a leading underscore.
+
+  defmacrop match_read_underscored_segment(right, size) do
+    quote do
+      size = unquote(size)
+
+      case unquote(right) do
+        <<_h::size(^size), r::binary>> -> {_h > 0, r}
+        _fallback -> :no_match
+      end
+    end
+  end
+
+  defmacrop match_unused_segment(right, size) do
+    quote do
+      size = unquote(size)
+
+      case unquote(right) do
+        <<h::size(^size), r::binary>> -> r
+        _fallback -> :no_match
+      end
+    end
+  end
+
   describe "atom type" do
     # :abc = :abc
     test "left atom == right atom" do
@@ -173,7 +198,14 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert result == :no_match
     end
 
-    test "integer segment wider than the BEAM's integers, value past the limit, variable with a leading underscore" do
+    test "integer segment wider than the BEAM's integers, value past the limit, unused variable" do
+      size = wrap_term(4_194_248)
+      right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
+
+      assert match_unused_segment(right, size) == <<1, 2>>
+    end
+
+    test "integer segment wider than the BEAM's integers, value past the limit, unused variable with a leading underscore" do
       size = wrap_term(4_194_248)
       right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
 
@@ -184,6 +216,13 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
         end
 
       assert result == <<1, 2>>
+    end
+
+    test "integer segment wider than the BEAM's integers, value past the limit, read variable with a leading underscore" do
+      size = wrap_term(4_194_248)
+      right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
+
+      assert match_read_underscored_segment(right, size) == :no_match
     end
 
     test "float segment with infinity bits at 64 bits" do

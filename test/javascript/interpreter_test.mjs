@@ -13436,8 +13436,7 @@ describe("Interpreter", () => {
           assert.isTrue(matchValue(right, "signed") === false);
         });
 
-        // <<_h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
-        it("value past the limit, variable with a leading underscore", () => {
+        const matchBeforeRest = (value) => {
           const bytes = new Uint8Array(524_283).fill(0xff);
           bytes[524_281] = 1;
           bytes[524_282] = 2;
@@ -13445,7 +13444,7 @@ describe("Interpreter", () => {
           const right = Bitstring.fromBytes(bytes);
 
           const left = Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("_h"), {
+            Type.bitstringSegment(value, {
               type: "integer",
               size: Type.integer(4_194_248),
             }),
@@ -13454,35 +13453,28 @@ describe("Interpreter", () => {
 
           const result = Interpreter.matchOperator(right, left, context, false);
 
+          return {right, result};
+        };
+
+        // The compiler gives a variable that's never read, with or without the underscore, a match
+        // placeholder, so a variable pattern stands for one that's read.
+        // <<_h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
+        it("value past the limit, read variable with a leading underscore", () => {
+          const {result} = matchBeforeRest(Type.variablePattern("_h"));
+
+          assert.isTrue(result === false);
+        });
+
+        // <<h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
+        it("value past the limit, unused variable", () => {
+          const {right, result} = matchBeforeRest(Type.matchPlaceholder());
+
           assert.isTrue(result === right);
 
           assert.deepStrictEqual(
             Bitstring.toBytes(context.vars.__matched__.r),
             new Uint8Array([1, 2]),
           );
-        });
-
-        // <<_h::8, _h::size(4_194_248)>> = <<1, -1::size(4_194_248)>>
-        it("value past the limit, variable with a leading underscore already bound to another value", () => {
-          const bytes = new Uint8Array(524_282).fill(0xff);
-          bytes[0] = 1;
-
-          const right = Bitstring.fromBytes(bytes);
-
-          const left = Type.bitstringPattern([
-            Type.bitstringSegment(Type.variablePattern("_h"), {
-              type: "integer",
-              size: Type.integer(8),
-            }),
-            Type.bitstringSegment(Type.variablePattern("_h"), {
-              type: "integer",
-              size: Type.integer(4_194_248),
-            }),
-          ]);
-
-          const result = Interpreter.matchOperator(right, left, context, false);
-
-          assert.isTrue(result === false);
         });
       });
 

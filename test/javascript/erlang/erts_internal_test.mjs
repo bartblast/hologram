@@ -197,11 +197,18 @@ describe("Erlang_Erts_Internal", () => {
       );
     });
 
-    // The BEAM returns big for the next case, so it has no Elixir consistency test.
+    // The BEAM returns big for the next two cases, so they have no Elixir consistency test.
+
     it("biggest value within the integer size limit", () => {
       const result = call("F".repeat(1_048_560), 16);
 
       assert.isTrue(result === (1n << 4_194_240n) - 1n);
+    });
+
+    it("biggest negative value in magnitude within the integer size limit", () => {
+      const result = call("-" + "F".repeat(1_048_560), 16);
+
+      assert.isTrue(result === 1n - (1n << 4_194_240n));
     });
 
     it("the most characters in base 10, with an invalid one", () => {
