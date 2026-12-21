@@ -608,9 +608,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see
   # :listed in BytecodeRunner.run_js/4). Returns the plain run.
   defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do
-    run = assert_module_runs_like_beam(module, tmp_dir, opts)
-
-    assert_module_runs_like_beam(module, tmp_dir, Keyword.put(opts, :pausable, :listed))
+    [run, _pausable_run] =
+      assert_module_runs_like_beam_in_modes(module, tmp_dir, [nil, :listed], opts)
 
     run
   end

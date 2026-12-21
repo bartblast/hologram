@@ -383,9 +383,18 @@ defmodule Hologram.Test.Differential do
   """
   @spec run_module(module | binary, Path.t(), keyword) :: run
   def run_module(module_or_binary, tmp_dir, opts \\ []) do
+    {pausable, opts} = Keyword.pop(opts, :pausable)
     # Checked before the defaults are filled in, since :families has one.
-    validate_compiler!(opts)
+    validate_compiler!(opts, [pausable])
 
+    module_or_binary
+    |> prepare_run(opts)
+    |> run_mode(tmp_dir, pausable)
+  end
+
+  # Does the part of a module run that doesn't depend on the :pausable option, the BEAM calls among
+  # it, so that several modes can share it.
+  defp prepare_run(module_or_binary, opts) do
     opts =
       opts
       |> Keyword.validate!(
@@ -399,6 +408,7 @@ defmodule Hologram.Test.Differential do
         skipped: [],
         setup_js: "",
         other_modules: [],
+        # Taken out by the callers, and here only so that the error for an unknown option lists it.
         pausable: nil
       )
       |> Keyword.update!(:other_modules, &Enum.map(&1, fn other -> object_code!(other) end))
@@ -441,30 +451,52 @@ defmodule Hologram.Test.Differential do
     removed_exports = removed_exports(beam_file, kept_beam_file)
 
     {main_js, ir_calls} = ir_run(opts[:compiler], module, binary)
-    missing = removed_exports ++ ir_calls
-    js_opts = Keyword.put(opts, :main_js, main_js)
-    js_results = run_js_calls(kept_beam_file, beam_calls, tmp_dir, missing, js_opts)
+
+    {other_beam_files, other_removed_exports} =
+      compilable_others(beam_calls, opts[:other_modules], opts[:families])
+
+    %{
+      beam_calls: beam_calls,
+      beam_file: kept_beam_file,
+      beam_results: beam_results,
+      limited_calls: limited_calls,
+      main_js: main_js,
+      missing: removed_exports ++ ir_calls ++ other_removed_exports,
+      opts: opts,
+      other_beam_files: other_beam_files,
+      ran_functions: for({function, {:ok, _calls}} <- generated, do: function),
+      skipped_functions: skipped_functions
+    }
+  end
+
+  # Runs the prepared calls on JS, with the given functions compiled as pausable, and compares their
+  # results with the BEAM's.
+  defp run_mode(prepared, tmp_dir, pausable) do
+    %{beam_calls: beam_calls, limited_calls: limited_calls, opts: opts} = prepared
+
+    js_results = run_js_calls(prepared, tmp_dir, pausable)
     compare_opts = [ignore_made_up_names: opts[:compiler] == :ir]
 
     compared =
-      Enum.zip_with([beam_calls, beam_results, js_results], fn [call, beam_result, js_result] ->
-        {call, beam_result, js_result, compare(beam_result, js_result, compare_opts)}
-      end)
-
-    ran_functions = for {function, {:ok, _calls}} <- generated, do: function
+      Enum.zip_with(
+        [beam_calls, prepared.beam_results, js_results],
+        fn [call, beam_result, js_result] ->
+          {call, beam_result, js_result, compare(beam_result, js_result, compare_opts)}
+        end
+      )
 
     no_passing_value =
-      no_passing_value(ran_functions, compared, limited_calls, Map.keys(opts[:known]))
+      no_passing_value(prepared.ran_functions, compared, limited_calls, Map.keys(opts[:known]))
 
     limit_hits = length(limited_calls)
 
     initial = %{
-      module: module,
+      module: prepared.beam_file.module,
       seed: opts[:seed],
       passed: 0,
       different: [],
       known: [],
-      skipped_functions: Map.merge(skipped_functions, no_passing_value),
+      skipped_functions: Map.merge(prepared.skipped_functions, no_passing_value),
       skipped_calls: if(limit_hits > 0, do: %{beam_limit: limit_hits}, else: %{})
     }
 
@@ -484,9 +516,47 @@ defmodule Hologram.Test.Differential do
   """
   @spec assert_module_runs_like_beam(module | binary, Path.t(), keyword) :: run
   def assert_module_runs_like_beam(module_or_binary, tmp_dir, opts \\ []) do
-    run = run_module(module_or_binary, tmp_dir, opts)
+    {pausable, opts} = Keyword.pop(opts, :pausable)
+    [run] = assert_module_runs_like_beam_in_modes(module_or_binary, tmp_dir, [pausable], opts)
+
+    run
+  end
+
+  @doc """
+  Does what `assert_module_runs_like_beam/3` does once for each of the given values of the
+  `:pausable` option of `run_module/3`, where `nil` compiles nothing as pausable, and returns the
+  runs in the same order. The BEAM runs each call only once, and its results are compared with the
+  JS results of every mode. A mode's checks are made before the next mode runs. Takes the options of
+  `run_module/3` other than `:pausable`.
+  """
+  @spec assert_module_runs_like_beam_in_modes(
+          module | binary,
+          Path.t(),
+          [nil | :all | :listed | [mfa]],
+          keyword
+        ) :: [run]
+  def assert_module_runs_like_beam_in_modes(module_or_binary, tmp_dir, pausables, opts \\ []) do
+    if Keyword.has_key?(opts, :pausable) do
+      raise ArgumentError, ":pausable can't be given as an option next to a list of modes"
+    end
+
+    if pausables == [] do
+      raise ArgumentError, "the list of modes can't be empty"
+    end
+
+    validate_compiler!(opts, pausables)
+    prepared = prepare_run(module_or_binary, opts)
+
+    Enum.map(pausables, fn pausable ->
+      prepared
+      |> run_mode(tmp_dir, pausable)
+      |> check_run(pausable, opts)
+    end)
+  end
+
+  defp check_run(run, pausable, opts) do
     only = only_filter(Keyword.get(opts, :only))
-    mode = if opts[:pausable] == nil, do: "", else: " as pausable code"
+    mode = if pausable == nil, do: "", else: " as pausable code"
     source = if opts[:compiler] == :ir, do: "IR", else: "bytecode"
     header = "#{inspect(run.module)} compiled from #{source}#{mode} with seed #{run.seed}"
 
@@ -598,30 +668,40 @@ defmodule Hologram.Test.Differential do
     Enum.uniq(@comprehension_mfas ++ calls)
   end
 
-  defp run_js_calls(_beam_file, [], _tmp_dir, _missing, _opts), do: []
+  # The other modules without the functions that can't compile, and the exports that removes. Only
+  # a run with calls needs them.
+  defp compilable_others([], _binaries, _families), do: {[], []}
 
-  defp run_js_calls(beam_file, calls, tmp_dir, missing, opts) do
-    {other_beam_files, other_removed_exports} =
-      opts[:other_modules]
+  defp compilable_others(_calls, binaries, families) do
+    {beam_files, removed_exports} =
+      binaries
       |> Enum.map(fn binary ->
-        other_beam_file = BeamFile.read(binary)
-        {kept_beam_file, _skipped} = compilable(other_beam_file, opts[:families])
+        beam_file = BeamFile.read(binary)
+        {kept_beam_file, _skipped} = compilable(beam_file, families)
 
-        {kept_beam_file, removed_exports(other_beam_file, kept_beam_file)}
+        {kept_beam_file, removed_exports(beam_file, kept_beam_file)}
       end)
       |> Enum.unzip()
 
+    {beam_files, Enum.concat(removed_exports)}
+  end
+
+  defp run_js_calls(%{beam_calls: []}, _tmp_dir, _pausable), do: []
+
+  defp run_js_calls(prepared, tmp_dir, pausable) do
     # The args are terms the BEAM gets too, so a {:js, expression} tuple among them is a plain
     # tuple, not JS.
     BytecodeRunner.run_js_with_stacktrace(
-      beam_file,
-      calls,
+      prepared.beam_file,
+      prepared.beam_calls,
       tmp_dir,
       [
         js_args: false,
-        missing: missing ++ Enum.concat(other_removed_exports),
-        other_modules: other_beam_files
-      ] ++ Keyword.take(opts, [:families, :main_js, :pausable, :setup_js])
+        main_js: prepared.main_js,
+        missing: prepared.missing,
+        other_modules: prepared.other_beam_files,
+        pausable: pausable
+      ] ++ Keyword.take(prepared.opts, [:families, :setup_js])
     )
   end
 
@@ -679,13 +759,13 @@ defmodule Hologram.Test.Differential do
 
   defp only_filter(only), do: &(&1 in only)
 
-  defp validate_compiler!(opts) do
+  defp validate_compiler!(opts, pausables) do
     case Keyword.get(opts, :compiler, :bytecode) do
       :bytecode ->
         :ok
 
       :ir ->
-        if opts[:pausable] != nil do
+        if Enum.any?(pausables, &(&1 != nil)) do
           raise ArgumentError, ":pausable can't be given with compiler: :ir"
         end
 
