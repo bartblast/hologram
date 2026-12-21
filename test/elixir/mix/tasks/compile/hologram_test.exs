@@ -7910,7 +7910,14 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert map_size(page_states) > 0
 
       Enum.each(page_states, fn {page_module, page_state} ->
-        assert Enum.sort(Map.keys(page_state)) == [:bundle_info, :chunk_types, :modules]
+        assert Enum.sort(Map.keys(page_state)) == [
+                 :bundle_info,
+                 :chunk_types,
+                 :modules,
+                 :reached_copies,
+                 :waiting_mfas
+               ]
+
         assert {:ok, [_mfa | _rest]} = PLT.get(page_mfas_plt, page_module)
       end)
     end
