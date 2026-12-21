@@ -13,7 +13,8 @@ import Type from "../type.mjs";
 // message asks of one, the way OTP's group.erl and standard_error.erl do without a terminal and with
 // stdin closed.
 //
-// user prints with console.log, and standard_error with console.error. A console call adds its own
+// user prints with console.log, and standard_error with console.error. IO.warn/1,2 print with
+// console.warn, through warn(). A console call adds its own
 // line break, so a device prints everything up to the last "\n", without that "\n", as one call, and
 // holds the unfinished line after it. A held line is printed by a timeout, or when the other device
 // prints, which keeps the order of the output. So only one device holds text at a time.
@@ -142,6 +143,18 @@ export default class StandardDevices {
     $.#groupLeader = null;
     $.#style = {};
     $.#terminal = null;
+  }
+
+  // Prints the text (a JS string) as a warning of the console, after the unfinished line a device
+  // holds. A terminal gets it as a line of standard_error.
+  static warn(text) {
+    if ($.#terminal !== null) {
+      $.#terminal.write(`${text}\n`, "standard_error");
+      return;
+    }
+
+    $.flush();
+    console.warn(...$.#toConsoleArguments(text));
   }
 
   // Writes the text (a JS string) to the device, "user" or "standard_error".

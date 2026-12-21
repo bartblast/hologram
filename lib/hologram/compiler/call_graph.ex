@@ -426,7 +426,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:re, :run, 2}, {:re, :run, 3}},
     {{:re, :run, 3}, {:erlang, :iolist_to_binary, 1}},
     {{:sets, :filter, 2}, {:erlang, :error, 1}},
-    {{:unicode, :_chardata_to_utf8_binary, 1}, {:unicode, :_flatten_chardata, 1}},
     {{:unicode, :_normalize_to_binary, 3}, {:unicode, :_read_normalization_input, 1}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_build_utf8, 2}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_utf8_need, 1}},
@@ -605,6 +604,13 @@ defmodule Hologram.Compiler.CallGraph do
     {URI, :encode, 2}
   ]
 
+  # What the port of an Elixir function calls that is too large for the runtime of every app. The
+  # vertices of ported functions are taken out of the graph the bundles are built from (see
+  # remove_ported_vertices/1), so each caller of the port gets the edge in its place.
+  @manually_ported_elixir_mfa_edges [
+    {{IO, :inspect, 3}, {:io, :put_chars, 2}}
+  ]
+
   @mfas_used_by_all_pages_and_components [
     # Used by __params__/0 and __props__/0 functions injected into page and component modules respectively.
     {Enum, :reverse, 1},
@@ -681,7 +687,8 @@ defmodule Hologram.Compiler.CallGraph do
       {Exception, :format_mfa, 3}
     ],
     manually_ported_io_module: [
-      {:erlang, :iolist_to_binary, 1}
+      {String.Chars, :to_string, 1},
+      {:unicode, :characters_to_binary, 2}
     ],
     manually_ported_protocol_undefined_error_module: [
       {Kernel, :inspect, 2}
@@ -1182,14 +1189,14 @@ defmodule Hologram.Compiler.CallGraph do
     # the pages are listed on (see remove_manually_ported_mfas/1). Such a function runs as
     # hand-written JavaScript on the client, so what its Elixir body calls is not what the client
     # can call, and what the JavaScript calls is among the runtime's entries (see
-    # @mfas_used_by_client_runtime). Kernel.inspect/2 is one: its port prints every value itself
+    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. Kernel.inspect/2 is one: its port prints every value itself
     # and dispatches no protocol, so Inspect is no client protocol on its account. A port that
     # dispatches a protocol names the protocol's function among its dependencies, which makes the
     # protocol a client protocol.
     client_protocols =
       read_graph(pid, fn graph ->
         graph
-        |> Digraph.remove_vertices(@manually_ported_elixir_mfas)
+        |> remove_ported_vertices()
         |> list_client_protocols(pages, components, module_info_plt)
       end)
 
@@ -2089,7 +2096,7 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec page_impl_seeds(Digraph.t(), PLT.t() | nil) :: page_impl_seeds
   def page_impl_seeds(graph, module_info_plt) do
-    client_graph = Digraph.remove_vertices(graph, @manually_ported_elixir_mfas)
+    client_graph = remove_ported_vertices(graph)
     analyses = PLT.start()
 
     try do
@@ -2347,13 +2354,15 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Removes call graph vertices for Elixir functions ported manually.
+  Removes call graph vertices for Elixir functions ported manually. A function that calls one of them
+  gets an edge to what its port calls and the runtime doesn't have.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/remove_manually_ported_mfas_1/README.md
   """
   @spec remove_manually_ported_mfas(t) :: t
-  def remove_manually_ported_mfas(call_graph) do
-    remove_vertices(call_graph, @manually_ported_elixir_mfas)
+  def remove_manually_ported_mfas(%{pid: pid} = call_graph) do
+    update_graph(pid, &remove_ported_vertices/1)
+    call_graph
   end
 
   @doc """
@@ -4007,6 +4016,20 @@ defmodule Hologram.Compiler.CallGraph do
     )
 
     call_graph
+  end
+
+  # Removes the vertices of the manually ported Elixir functions, with an edge from each caller to
+  # what the port calls (see @manually_ported_elixir_mfa_edges).
+  defp remove_ported_vertices(graph) do
+    caller_edges =
+      for {ported_mfa, called_mfa} <- @manually_ported_elixir_mfa_edges,
+          {caller, _ported_mfa} <- Digraph.incoming_edges(graph, ported_mfa) do
+        {caller, called_mfa}
+      end
+
+    graph
+    |> Digraph.add_edges(caller_edges)
+    |> Digraph.remove_vertices(@manually_ported_elixir_mfas)
   end
 
   # Resolves an error_info map key to an atom: an absent key resolves to the

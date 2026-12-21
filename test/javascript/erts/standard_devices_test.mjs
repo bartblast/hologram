@@ -937,6 +937,26 @@ describe("StandardDevices", () => {
     });
   });
 
+  describe("warn()", () => {
+    it("prints the text after the held line", () => {
+      const warnStub = sinon.stub(console, "warn");
+      StandardDevices.write("user", "a");
+      StandardDevices.warn("b");
+      console.warn.restore();
+
+      assert.deepStrictEqual(calls, [["log", "a"]]);
+      sinon.assert.calledOnceWithExactly(warnStub, "b");
+      sinon.assert.callOrder(console.log, warnStub);
+    });
+
+    it("writes a line of standard_error to a terminal", () => {
+      const write = sinon.spy();
+      StandardDevices.terminal = {write};
+      StandardDevices.warn("a");
+      sinon.assert.calledOnceWithExactly(write, "a\n", "standard_error");
+    });
+  });
+
   describe("write()", () => {
     it("prints finished lines as one call, without the last line break", () => {
       StandardDevices.write("user", "a\nb\n");

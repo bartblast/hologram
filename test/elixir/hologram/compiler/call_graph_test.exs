@@ -5806,7 +5806,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           {path, "#{erlang_module}.#{function}"}
         end
 
-      assert {"elixir/io.mjs", "erlang.iolist_to_binary/1"} in calls
+      assert {"elixir/io.mjs", "unicode.characters_to_binary/2"} in calls
       assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
 
       # The scheduler calls erlang:apply/2 and erlang:hibernate/3 only for a compiled block that calls
@@ -5878,6 +5878,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+    end
+
+    # Only an app that calls IO.inspect/3 or prints through :io itself pays for it.
+    test "excludes the :io function the port of IO.inspect/3 calls", %{runtime_mfas: result} do
+      refute {:io, :put_chars, 2} in result
     end
 
     # Only an app whose code reaches a function of IO.ANSI that returns escape codes pays for it.
@@ -7588,6 +7593,26 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       refute port in reachable_mfas(graph, [{IO, :puts, 1}], MapSet.new(), module_info_plt)
+    end
+
+    test "reaches :io.put_chars/2 from the callers of IO.inspect/3, but not of IO.inspect/1,2", %{
+      full_call_graph: full_call_graph,
+      module_info_plt: module_info_plt
+    } do
+      graph =
+        full_call_graph
+        |> clone()
+        |> add_edge({Module5, :my_fun, 1}, {IO, :inspect, 1})
+        |> add_edge({Module5, :my_fun, 2}, {IO, :inspect, 2})
+        |> add_edge({Module5, :my_fun, 3}, {IO, :inspect, 3})
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {:io, :put_chars, 2} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert Enum.filter(1..3, &reaches?.({Module5, :my_fun, &1})) == [3]
     end
 
     test "drops every Elixir-named MFA without a module info PLT" do

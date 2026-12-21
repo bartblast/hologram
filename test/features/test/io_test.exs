@@ -8,7 +8,7 @@ defmodule HologramFeatureTests.IOTest do
     |> visit(IOPage)
     |> record_console("log")
     |> click(button("Inspect"))
-    |> await_script_result("return globalThis.__printed;", [~s({:a, 1.5, "b"}\n)])
+    |> await_script_result("return globalThis.__printed;", [~s({:a, 1.5, "b"})])
   end
 
   feature "IO.warn/1 prints iodata to the console", %{session: session} do
