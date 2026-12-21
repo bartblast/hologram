@@ -19,7 +19,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # listed. Each comment names everything the function waits on.
 
   test ":lists", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:lists, tmp_dir, args: lists_args())
+    assert_runs_like_beam_in_both_modes(:lists, tmp_dir,
+      args: lists_args(),
+      groups?: true
+    )
   end
 
   test ":ordsets", %{tmp_dir: tmp_dir} do
@@ -343,7 +346,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":unicode_util", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir, other_modules: [:lists])
+    assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir,
+      groups?: true,
+      other_modules: [:lists]
+    )
   end
 
   test ":unicode", %{tmp_dir: tmp_dir} do
@@ -606,11 +612,19 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see
-  # :listed in BytecodeRunner.run_js/4). Returns the plain run.
+  # :listed in BytecodeRunner.run_js/4). With groups?: true, runs those a second time without
+  # stacktraces, which puts the ones that call each other in a cycle into one JS function (see
+  # Hologram.Compiler.Bytecode.CallGroups). Returns the plain run.
   defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do
+    {groups?, opts} = Keyword.pop(opts, :groups?, false)
     run = assert_module_runs_like_beam(module, tmp_dir, opts)
+    pausable_opts = Keyword.put(opts, :pausable, :listed)
 
-    assert_module_runs_like_beam(module, tmp_dir, Keyword.put(opts, :pausable, :listed))
+    assert_module_runs_like_beam(module, tmp_dir, pausable_opts)
+
+    if groups? do
+      assert_module_runs_like_beam(module, tmp_dir, [{:stacktraces?, false} | pausable_opts])
+    end
 
     run
   end

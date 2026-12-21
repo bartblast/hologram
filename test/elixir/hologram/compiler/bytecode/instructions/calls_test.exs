@@ -1768,7 +1768,35 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       binary = compile_erlang(source)
       calls = [{:even, [100_000]}, {:even, [100_001]}]
 
-      assert run_js(binary, calls, tmp_dir, pausable: :all) == [{:ok, true}, {:ok, false}]
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: stacktraces?) ==
+                 [{:ok, true}, {:ok, false}]
+      end
+    end
+
+    test "a function that waits after tail calls between functions goes on", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_group_wait).
+      -export([message/1, timeout/1]).
+      message(N) ->
+          Parent = self(),
+          spawn(fun() -> Parent ! {go, N}, Parent ! {go, N + 1} end),
+          a(N, [], 2).
+      timeout(N) -> a(N, [], 0).
+      a(0, Acc, Left) -> wait(Acc, Left);
+      a(N, Acc, Left) -> b(N - 1, Left, x, [{a, N} | Acc]).
+      b(0, Left, _X, Acc) -> wait(Acc, Left);
+      b(N, Left, X, Acc) -> a(N - 1, [{b, N, X} | Acc], Left).
+      wait(Acc, 0) -> receive never -> never after 5 -> Acc end;
+      wait(Acc, Left) -> receive {go, N} -> a(N, [go | Acc], Left - 1) end.
+      """
+
+      binary = compile_erlang(source)
+      assert_grouped(binary, ["a/3", "b/4", "wait/2"])
+      calls = [{:message, [3]}, {:message, [4]}, {:timeout, [3]}, {:timeout, [4]}]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: false) ==
+               run_beam(binary, calls)
     end
 
     test "functions that call each other, with different arities and calls to another function",

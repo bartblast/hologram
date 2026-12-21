@@ -108,6 +108,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       ),
       do: Context.jump(context, entry)
 
+  # A function of the same group shares this one's JS function, registers included, so its entry is
+  # a jump away too.
+  def encode({:call_only, _arity, {_module, name, arity}}, %Context{group: group} = context)
+      when is_map_key(group, {name, arity}) do
+    context
+    |> Context.put_call({:local, {name, arity}})
+    |> Context.jump(group[{name, arity}])
+  end
+
   def encode({:call_only, _arity, mfa}, context) do
     if split?(context, mfa),
       do: entry_tail_call(mfa, local_entry(context, mfa)),

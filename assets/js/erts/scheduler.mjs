@@ -36,13 +36,14 @@ import Type from "../type.mjs";
 //    under its label, may instead pop both and go on at that label in place, as the loop would run
 //    it, but only when the code at that label reads nothing but x[0] and what it pops, and not its
 //    thrown parameter, since the jump keeps the JS locals and parameters of the invocation that
-//    returns. A function may also enter itself by jumping to its own entry. The frame layout is the
-//    compiled code's choice: the runtime only places the bottom entry, the exit block, the one
-//    callEntry() puts below a call from JS, and the frame markers (see 8), which compiled code pops
-//    like any continuation. Blocks are the only JS functions on the stack: a saved value is a term or
-//    a plain JS value, never a bare function. A saved value may be a JS number too, like a handler's
-//    label. It's never taken for a continuation's label, because a block pops its own saved values
-//    before it returns stack.pop().
+//    returns. A function may also enter itself by jumping to its own entry, and in a tail call
+//    another function that shares its JS function by jumping to that one's entry, with the args in
+//    the JS locals instead of x. The frame layout is the compiled code's choice: the runtime only
+//    places the bottom entry, the exit block, the one callEntry() puts below a call from JS, and the
+//    frame markers (see 8), which compiled code pops like any continuation. Blocks are the only JS
+//    functions on the stack: a saved value is a term or a plain JS value, never a bare function. A
+//    saved value may be a JS number too, like a handler's label. It's never taken for a
+//    continuation's label, because a block pops its own saved values before it returns stack.pop().
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the

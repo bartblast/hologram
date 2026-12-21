@@ -814,13 +814,13 @@ defmodule Hologram.Compiler.BytecodeTest do
                case 2:
                if (!(Type.isList(x0) && !Type.isEmptyList(x0))) {label = 3; continue body;}
                {const l = x0; x1 = Type.listHead(l); x0 = Type.listTail(l);}
-               X[0] = x0; X[1] = x1; $.dropFrame(); return f2.entry;
+               {label = 7; continue body;}
                case 3:
                if (!(Type.isEmptyList(x0))) return Interpreter.raiseFunctionClause("group_test", "a", [x0], null, null);
                x0 = c0;
                X[0] = x0; return S.pop();
                case 7:
-               X[0] = x0; $.dropFrame(); return f0.entry;
+               {label = 2; continue body;}
                }
                }
                };

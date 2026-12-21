@@ -50,8 +50,9 @@ defmodule Hologram.Compiler.Bytecode do
   makes the scheduler pop the caller's `p` and run it at that label. In a function that calls
   itself, a return first checks whether the caller under the label is its own `p`, and then pops it
   and goes on at the label in place, with the result in `x0`. A tail call to a function of the set
-  returns the callee's entry and pushes nothing, and a tail call of a function to itself stays a
-  jump.
+  returns the callee's entry and pushes nothing. A tail call of a function to itself, or to another
+  function of its group, is a jump to the callee's entry label, with the args already in their
+  registers.
 
   A call to `erlang:yield/0` or `erlang:hibernate/3`, which the BEAM implements in C and which can
   pause the process, is a split call too, with the scheduler's own block `$.yield` or `$.hibernate`
