@@ -37,6 +37,7 @@ const Erlang_Erl_Erts_Errors = {
       bad_option: "invalid option in list",
       bad_unicode: "invalid UTF8 encoding",
       beyond_end_time: "exceeds the maximum supported time value",
+      dead_process: "the pid does not refer to an existing process",
       non_existing_atom: "not an already existing atom",
       not_atom: "not an atom",
       not_binary: "not a binary",
@@ -211,6 +212,27 @@ const Erlang_Erl_Erts_Errors = {
       const operation = Type.integerToBigInt(term);
 
       return operation >= 0n && operation < 2n ** 32n ? "" : "range";
+    };
+
+    // Mirrors the name check of OTP's register clause.
+    const mustBeRegistrableName = (term) =>
+      Type.isAtom(term) && Type.atomToString(term) === "undefined"
+        ? "'undefined' is not a valid name"
+        : mustBeAtom(term);
+
+    // Mirrors the process check of OTP's register clause, which compares only the node names.
+    const mustBeRegistrableProcess = (term) => {
+      const isPid = Type.isPid(term);
+
+      if (!isPid && !Type.isPort(term)) {
+        return "not a pid or port";
+      }
+
+      if (term.node === ERTS.nodeTable.CLIENT_NODE) {
+        return "";
+      }
+
+      return isPid ? "not_local_pid" : "not_local_port";
     };
 
     const mustBeTuple = (term) => (Type.isTuple(term) ? "" : "not_tuple");
@@ -872,6 +894,29 @@ const Erlang_Erl_Erts_Errors = {
 
       case "ref_to_list":
         return ["not_ref"];
+
+      case "register": {
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        if (isCause("registered_name")) {
+          return ["", "this process or port already has a name"];
+        }
+
+        if (isCause("notalive")) {
+          return ["", "dead_process"];
+        }
+
+        const errors = [
+          mustBeRegistrableName(args[0]),
+          mustBeRegistrableProcess(args[1]),
+        ];
+
+        return errors.every((error) => error === "")
+          ? ["name is in use"]
+          : errors;
+      }
 
       case "send":
         return args?.length === 2 ? ["bad_destination"] : [];

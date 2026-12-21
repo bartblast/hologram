@@ -6339,6 +6339,51 @@ const Erlang = {
   // End ref_to_list/1
   // Deps: []
 
+  // Start register/2
+  "register/2": (name, pidOrPort) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "register",
+        [name, pidOrPort],
+        undefined,
+        cause,
+      );
+
+    // The client has no live ports, so a port is always an error.
+    if (
+      !Type.isAtom(name) ||
+      Type.atomToString(name) === "undefined" ||
+      !Type.isPid(pidOrPort) ||
+      !scheduler.isLocalPid(pidOrPort)
+    ) {
+      raiseBadarg("none");
+    }
+
+    const process = scheduler.lookup(pidOrPort);
+
+    if (process === null) {
+      raiseBadarg("notalive");
+    }
+
+    if (process.registeredName !== null) {
+      raiseBadarg("registered_name");
+    }
+
+    if (scheduler.lookupName(name) !== null) {
+      raiseBadarg("none");
+    }
+
+    scheduler.register(name, process);
+
+    return Type.boolean(true);
+  },
+  // End register/2
+  // Deps: []
+
   // A build without pausable execution has no scheduler, so no process has a name.
   // Start registered/0
   "registered/0": () => {
