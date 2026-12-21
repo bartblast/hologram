@@ -39,6 +39,7 @@ import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
+import ProcessExit from "../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -108,6 +109,522 @@ function nestedBigMapsFixture(position, depth, leaf) {
   }
 
   return term;
+}
+
+// The tests the four comprehension functions share for the frames of their generators' functions.
+// comprehend() takes the qualifiers, the body, the context and the name of these functions.
+function defineComprehensionFrameTests(comprehend) {
+  const name = "-my_fun/0-fun-0-";
+
+  const callerFrame = () => ({
+    module: "Aaa.Bbb",
+    moduleIsAtom: false,
+    function: "my_fun",
+    arityOrArgs: 0,
+    file: "lib/aaa/bbb.ex",
+    line: 7,
+    errorInfo: null,
+    hidden: false,
+  });
+
+  const enumGenerator = (varName, arity, items, onSource, guards = []) => ({
+    type: "generator",
+    match: Type.variablePattern(varName),
+    guards,
+    body: (_context) => {
+      onSource();
+      return Type.list(items.map((item) => Type.integer(item)));
+    },
+    arity,
+  });
+
+  const bitstringGenerator = (varName, arity, items, onSource) => ({
+    type: "bitstring_generator",
+    match: Type.bitstringPattern([
+      Type.bitstringSegment(Type.variablePattern(varName), {type: "integer"}),
+    ]),
+    body: (_context) => {
+      onSource();
+
+      return Type.bitstring(
+        items.map((item) =>
+          Type.bitstringSegment(Type.integer(item), {type: "integer"}),
+        ),
+      );
+    },
+    arity,
+  });
+
+  const summarize = (frames) =>
+    frames.map((frame) => [frame.function, frame.arityOrArgs, frame.line]);
+
+  describe("frame tracking", () => {
+    let context, trace;
+
+    // Returns a function that moves the innermost frame to the given line, if any, and records the
+    // frames under the given label.
+    const recorder = (label, line) => () => {
+      if (line) {
+        Interpreter.setFrameLine(line);
+      }
+
+      trace.push([label, summarize(CallStack.snapshot())]);
+
+      return Type.boolean(true);
+    };
+
+    beforeEach(() => {
+      context = contextFixture({module: "Aaa.Bbb"});
+      trace = [];
+
+      CallStack.reset();
+      CallStack.push(callerFrame());
+      ERTS.moduleMetadata = {"Aaa.Bbb": {file: "lib/aaa/bbb.ex"}};
+      globalThis.Hologram.config = {stacktraces: true};
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+      ERTS.moduleMetadata = {};
+      globalThis.Hologram.config = {stacktraces: false};
+    });
+
+    it("runs each item of an enumerable generator in a frame", async () => {
+      await comprehend(
+        [
+          enumGenerator("x", 3, [1, 2], recorder("source 1"), [
+            recorder("guard"),
+          ]),
+          {type: "filter", filter: recorder("filter", 9)},
+          enumGenerator("y", 2, [3], recorder("source 2", 10)),
+        ],
+        recorder("body", 11),
+        context,
+        name,
+      );
+
+      const itemTrace = [
+        [
+          "guard",
+          [
+            [name, 3, 7],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "filter",
+          [
+            [name, 3, 9],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "source 2",
+          [
+            [name, 3, 10],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "body",
+          [
+            [name, 2, 11],
+            ["my_fun", 0, 7],
+          ],
+        ],
+      ];
+
+      assert.deepStrictEqual(trace, [
+        ["source 1", [["my_fun", 0, 7]]],
+        ...itemTrace,
+        ...itemTrace,
+      ]);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("runs each item of a bitstring generator in a frame", async () => {
+      await comprehend(
+        [
+          bitstringGenerator("x", 3, [1, 2], recorder("source 1")),
+          {type: "filter", filter: recorder("filter", 9)},
+          bitstringGenerator("y", 2, [3], recorder("source 2", 10)),
+        ],
+        recorder("body", 11),
+        context,
+        name,
+      );
+
+      const itemTrace = [
+        [
+          "filter",
+          [
+            [name, 3, 9],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "source 2",
+          [
+            [name, 3, 10],
+            ["my_fun", 0, 7],
+          ],
+        ],
+        [
+          "body",
+          [
+            [name, 2, 11],
+            ["my_fun", 0, 7],
+          ],
+        ],
+      ];
+
+      assert.deepStrictEqual(trace, [
+        ["source 1", [["my_fun", 0, 7]]],
+        ...itemTrace,
+        ...itemTrace,
+      ]);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("the frame has the module, its file and the caller's line", async () => {
+      let frames;
+
+      await comprehend(
+        [enumGenerator("x", 1, [1], () => {})],
+        () => {
+          frames = CallStack.snapshot();
+          return Type.atom("ok");
+        },
+        context,
+        name,
+      );
+
+      assert.deepStrictEqual(frames, [
+        {...callerFrame(), function: name, arityOrArgs: 1},
+        callerFrame(),
+      ]);
+    });
+
+    it("pops the frame of an item that is skipped", async () => {
+      const skip = (_context) => Type.boolean(false);
+
+      const literalGenerator = {
+        ...enumGenerator("x", 2, [1, 2], () => {}),
+        match: Type.integer(9),
+      };
+
+      const literalSegmentGenerator = {
+        ...bitstringGenerator("x", 2, [1, 2], () => {}),
+        match: Type.bitstringPattern([
+          Type.bitstringSegment(Type.integer(9), {type: "integer"}),
+        ]),
+      };
+
+      const qualifiersList = [
+        [literalGenerator],
+        [literalSegmentGenerator],
+        [enumGenerator("x", 2, [1, 2], () => {}, [skip])],
+        [
+          enumGenerator("x", 2, [1, 2], () => {}),
+          {type: "filter", filter: skip},
+        ],
+      ];
+
+      for (const qualifiers of qualifiersList) {
+        await comprehend(qualifiers, recorder("body"), context, name);
+
+        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+      }
+
+      assert.deepStrictEqual(trace, []);
+    });
+
+    it("pops the frames when the body raises", async () => {
+      for (const buildGenerator of [enumGenerator, bitstringGenerator]) {
+        let error;
+
+        try {
+          await comprehend(
+            [
+              buildGenerator("x", 3, [1], () => {}),
+              buildGenerator("y", 2, [2], () => {}),
+            ],
+            () => {
+              Interpreter.setFrameLine(11);
+              throw new Error("my message");
+            },
+            context,
+            name,
+          );
+        } catch (thrownError) {
+          error = thrownError;
+        }
+
+        assert.strictEqual(error?.message, "my message");
+        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+      }
+    });
+
+    it("raises for a bitstring generator's bad source in that generator's frame", async () => {
+      const badGenerator = {
+        ...bitstringGenerator("y", 2, [], () => {}),
+        body: (_context) => Type.integer(1),
+      };
+
+      const qualifiersList = [
+        [badGenerator],
+        [enumGenerator("x", 3, [1], () => {}), badGenerator],
+      ];
+
+      for (const qualifiers of qualifiersList) {
+        let error;
+
+        try {
+          await comprehend(qualifiers, recorder("body"), context, name);
+        } catch (thrownError) {
+          error = thrownError;
+        }
+
+        assert.deepStrictEqual(summarize(error?.stacktrace ?? []), [
+          [name, 2, 7],
+          ["my_fun", 0, 7],
+        ]);
+
+        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+      }
+    });
+
+    it("hides the outer generator's frame while the inner source is enumerated", async () => {
+      const recordToList = recorder("to_list");
+
+      // The describe around these tests puts the function back.
+      globalThis.Elixir_Enum["to_list/1"] = (enumerable) => {
+        recordToList();
+        return enumerable;
+      };
+
+      await comprehend(
+        [
+          enumGenerator("x", 3, [1], () => {}),
+          enumGenerator("y", 2, [2], () => {}),
+        ],
+        () => Type.atom("ok"),
+        context,
+        name,
+      );
+
+      const callerTrace = [["my_fun", 0, 7]];
+
+      assert.deepStrictEqual(trace, [
+        ["to_list", callerTrace],
+        ["to_list", callerTrace],
+      ]);
+    });
+
+    it("pushes no frames without a name", async () => {
+      await comprehend(
+        [
+          enumGenerator("x", undefined, [1], recorder("source 1")),
+          bitstringGenerator("y", undefined, [2], recorder("source 2")),
+        ],
+        recorder("body"),
+        context,
+      );
+
+      const callerTrace = [["my_fun", 0, 7]];
+
+      assert.deepStrictEqual(trace, [
+        ["source 1", callerTrace],
+        ["source 2", callerTrace],
+        ["body", callerTrace],
+      ]);
+    });
+  });
+}
+
+// The tests with() and asyncWith() share for the frame of the else clauses' function.
+// runWith() takes the args of with().
+function defineWithFrameTests(runWith) {
+  const name = "-my_fun/0-fun-0-";
+
+  const callerFrame = () => ({
+    module: "Aaa.Bbb",
+    moduleIsAtom: false,
+    function: "my_fun",
+    arityOrArgs: 0,
+    file: "lib/aaa/bbb.ex",
+    line: 7,
+    errorInfo: null,
+    hidden: false,
+  });
+
+  const elseFrame = () => ({
+    ...callerFrame(),
+    function: name,
+    arityOrArgs: 2,
+  });
+
+  describe("frame tracking", () => {
+    let context, frames;
+
+    // Returns a closure that records the frames and moves the innermost one to the given line.
+    const recorder = (line, result) => (_context) => {
+      frames.push(CallStack.snapshot().map((frame) => ({...frame})));
+      Interpreter.setFrameLine(line);
+
+      return result;
+    };
+
+    const matchClause = (expression) => ({
+      match: Type.atom("ok"),
+      guards: [],
+      expression,
+    });
+
+    const elseClause = (body) => ({
+      match: Type.atom("error"),
+      guards: [],
+      body,
+    });
+
+    // The first clause passes and the second one gives the given value.
+    const clauses = (value) => [
+      matchClause(recorder(8, Type.atom("ok"))),
+      matchClause(recorder(9, value)),
+    ];
+
+    beforeEach(() => {
+      context = contextFixture({module: "Aaa.Bbb"});
+      frames = [];
+
+      CallStack.reset();
+      CallStack.push(callerFrame());
+      ERTS.moduleMetadata = {"Aaa.Bbb": {file: "lib/aaa/bbb.ex"}};
+      globalThis.Hologram.config = {stacktraces: true};
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+      ERTS.moduleMetadata = {};
+      globalThis.Hologram.config = {stacktraces: false};
+    });
+
+    it("runs an else clause in a frame, called from the line of the with", async () => {
+      const result = await runWith(
+        recorder(10, Type.atom("body")),
+        clauses(Type.atom("error")),
+        [elseClause(recorder(11, Type.atom("recovered")))],
+        context,
+        name,
+        2,
+      );
+
+      assert.deepStrictEqual(result, Type.atom("recovered"));
+
+      assert.deepStrictEqual(frames, [
+        [callerFrame()],
+        [{...callerFrame(), line: 8}],
+        [elseFrame(), callerFrame()],
+      ]);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("pops the frame when an else clause raises", async () => {
+      let error;
+
+      try {
+        await runWith(
+          recorder(10, Type.atom("body")),
+          clauses(Type.atom("error")),
+          [
+            elseClause((_context) => {
+              throw new Error("my message");
+            }),
+          ],
+          context,
+          name,
+          2,
+        );
+      } catch (thrownError) {
+        error = thrownError;
+      }
+
+      assert.strictEqual(error?.message, "my message");
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("raises for a value that no else clause matches in the frame", async () => {
+      let error;
+
+      try {
+        await runWith(
+          recorder(10, Type.atom("body")),
+          clauses(Type.atom("other")),
+          [elseClause(recorder(11, Type.atom("recovered")))],
+          context,
+          name,
+          2,
+        );
+      } catch (thrownError) {
+        error = thrownError;
+      }
+
+      const summary = (error?.stacktrace ?? []).map((frame) => [
+        frame.function,
+        frame.arityOrArgs,
+        frame.line,
+      ]);
+
+      assert.deepStrictEqual(summary, [
+        [name, 2, 7],
+        ["my_fun", 0, 7],
+      ]);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("runs the body in the caller's frame", async () => {
+      await runWith(
+        recorder(10, Type.atom("body")),
+        clauses(Type.atom("ok")),
+        [elseClause(recorder(11, Type.atom("recovered")))],
+        context,
+        name,
+        2,
+      );
+
+      assert.deepStrictEqual(frames.at(-1), [{...callerFrame(), line: 9}]);
+    });
+
+    it("pushes no frame without a name", async () => {
+      await runWith(
+        recorder(10, Type.atom("body")),
+        clauses(Type.atom("error")),
+        [elseClause(recorder(11, Type.atom("recovered")))],
+        context,
+      );
+
+      assert.deepStrictEqual(frames.at(-1), [{...callerFrame(), line: 9}]);
+    });
+  });
+}
+
+// Makes the closures of the given comprehension qualifiers wait before they run.
+function waitingQualifiers(qualifiers) {
+  return qualifiers.map((qualifier) => {
+    const key = "filter" in qualifier ? "filter" : "body";
+    return {...qualifier, [key]: waitingClosure(qualifier[key])};
+  });
+}
+
+function waitingClosure(closure) {
+  return async (context) => {
+    await Promise.resolve();
+    return closure(context);
+  };
 }
 
 // The tests isEqual() and isStrictlyEqual() share for deeply nested terms.
@@ -1109,6 +1626,71 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(CallStack.snapshot(), []);
       });
 
+      it("the frame of a waiting body carries the frame arity", async () => {
+        let framesDuringCall;
+
+        const fun = Type.anonymousFunction(
+          1,
+          clausesReturning("plain"),
+          contextFixture({module: "Aaa.Bbb"}),
+          "-my_fun/0-fun-0-",
+          [
+            {
+              params: (_context) => [Type.variablePattern("x")],
+              guards: [],
+              body: async (_context) => {
+                framesDuringCall = CallStack.snapshot();
+                return Type.atom("ok");
+              },
+            },
+          ],
+          3,
+        );
+
+        await Interpreter.asyncCallAnonymousFunction(fun, [Type.integer(1)]);
+
+        assert.strictEqual(framesDuringCall[0].arityOrArgs, 3);
+      });
+
+      it("reports the function's own arity and args when no clause of a waiting body matches", async () => {
+        const fun = Type.anonymousFunction(
+          1,
+          clausesReturning("plain"),
+          contextFixture({module: "Aaa.Bbb"}),
+          "-my_fun/0-fun-0-",
+          [
+            {
+              params: (_context) => [Type.integer(1)],
+              guards: [],
+              body: async (_context) => Type.atom("ok"),
+            },
+          ],
+          3,
+        );
+
+        let error;
+
+        await assertBoxedErrorAsync(
+          async () => {
+            try {
+              await Interpreter.asyncCallAnonymousFunction(fun, [
+                Type.integer(2),
+              ]);
+            } catch (thrownError) {
+              error = thrownError;
+              throw thrownError;
+            }
+          },
+          "FunctionClauseError",
+          "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
+        );
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.arityOrArgs),
+          [Type.list([Type.integer(2)])],
+        );
+      });
+
       it("pushes no frame of its own for a capture", async () => {
         let framesDuringCall;
 
@@ -1137,6 +1719,107 @@ describe("Interpreter", () => {
         );
 
         assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+
+      describe("function called where it's written", () => {
+        const callerFrame = () => ({
+          module: "Aaa.Bbb",
+          moduleIsAtom: false,
+          function: "my_fun",
+          arityOrArgs: 0,
+          file: null,
+          line: 7,
+          errorInfo: null,
+          hidden: false,
+        });
+
+        const mergedFun = (param, body) =>
+          Type.anonymousFunction(
+            1,
+            clausesReturning("plain"),
+            contextFixture({module: "Aaa.Bbb"}),
+            "-my_fun/0-fun-0-",
+            [{params: (_context) => [param], guards: [], body, line: 11}],
+            null,
+          );
+
+        it("runs the waiting body in the caller's frame, whose line is back once it settles", async () => {
+          const frame = callerFrame();
+          let framesAfterAwait, lineAfterAwait;
+
+          const fun = mergedFun(Type.variablePattern("x"), async (_context) => {
+            await Promise.resolve();
+            Interpreter.setFrameLine(12);
+            framesAfterAwait = CallStack.snapshot();
+            lineAfterAwait = frame.line;
+
+            return Type.atom("ok");
+          });
+
+          CallStack.push(frame);
+          const result = await Interpreter.asyncCallAnonymousFunction(fun, [
+            Type.integer(1),
+          ]);
+
+          assert.deepStrictEqual(result, Type.atom("ok"));
+          assert.deepStrictEqual(framesAfterAwait, [frame]);
+          assert.strictEqual(lineAfterAwait, 12);
+          assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+        });
+
+        it("keeps the caller's frame, at the line of the raise, when the waiting body raises", async () => {
+          const fun = mergedFun(Type.variablePattern("x"), async (_context) => {
+            await Promise.resolve();
+            Interpreter.setFrameLine(12);
+            throw new Error("my message");
+          });
+
+          CallStack.push(callerFrame());
+
+          let error;
+
+          try {
+            await Interpreter.asyncCallAnonymousFunction(fun, [
+              Type.integer(1),
+            ]);
+          } catch (thrownError) {
+            error = thrownError;
+          }
+
+          assert.strictEqual(error?.message, "my message");
+
+          assert.deepStrictEqual(CallStack.snapshot(), [
+            {...callerFrame(), line: 12},
+          ]);
+        });
+
+        it("has a frame of its own when no clause of the waiting body matches", async () => {
+          const fun = mergedFun(Type.integer(1), async (_context) =>
+            Type.atom("ok"),
+          );
+
+          CallStack.push(callerFrame());
+
+          let error;
+
+          try {
+            await Interpreter.asyncCallAnonymousFunction(fun, [
+              Type.integer(2),
+            ]);
+          } catch (thrownError) {
+            error = thrownError;
+          }
+
+          assert.deepStrictEqual(
+            error?.stacktrace.map((frame) => [frame.function, frame.line]),
+            [
+              ["-my_fun/0-fun-0-", 11],
+              ["my_fun", 7],
+            ],
+          );
+
+          assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+        });
       });
     });
   });
@@ -1923,6 +2606,16 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
+      Interpreter.asyncComprehension(
+        waitingQualifiers(qualifiers),
+        Type.list(),
+        false,
+        waitingClosure(body),
+        ...rest,
+      ),
+    );
   });
 
   describe("asyncComprehensionReduce()", () => {
@@ -2108,6 +2801,21 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, Type.integer(3));
     });
+
+    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
+      Interpreter.asyncComprehensionReduce(
+        waitingQualifiers(qualifiers),
+        Type.integer(0),
+        [
+          {
+            match: Type.variablePattern("acc"),
+            guards: [],
+            body: waitingClosure(body),
+          },
+        ],
+        ...rest,
+      ),
+    );
   });
 
   describe("asyncCond()", () => {
@@ -2330,6 +3038,78 @@ describe("Interpreter", () => {
       assert.isTrue(afterRan);
     });
 
+    it("runs no catch clause and no after block when an exit signal ended the process", async () => {
+      const processExit = new ProcessExit(Type.atom("my_reason"));
+
+      const body = async (_context) => {
+        throw processExit;
+      };
+
+      const catchClauses = [
+        {
+          kind: Type.variablePattern("k"),
+          value: Type.variablePattern("v"),
+          guards: [],
+          body: async (_context) => Type.atom("caught"),
+        },
+      ];
+
+      const afterBlock = sinon.spy();
+
+      let thrown;
+
+      try {
+        await Interpreter.asyncTry(
+          body,
+          [],
+          catchClauses,
+          [],
+          afterBlock,
+          contextFixture(),
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.strictEqual(thrown, processExit);
+      sinon.assert.notCalled(afterBlock);
+    });
+
+    it("carries out a thrown value whose class can't be checked and runs the after block", async () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      const elseClauses = [
+        {
+          match: Type.atom("ok"),
+          guards: [],
+          body: async (_context) => {
+            throw proxy;
+          },
+        },
+      ];
+
+      const afterBlock = sinon.spy();
+
+      let thrown;
+
+      try {
+        await Interpreter.asyncTry(
+          async (_context) => Type.atom("ok"),
+          [],
+          [],
+          elseClauses,
+          afterBlock,
+          contextFixture(),
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.strictEqual(thrown, proxy);
+      sinon.assert.calledOnce(afterBlock);
+    });
+
     it("matches the do block result against the else clauses", async () => {
       const body = async (_context) => Type.integer(2);
 
@@ -2510,6 +3290,21 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, Type.atom("recovered"));
     });
+
+    defineWithFrameTests((body, clauses, elseClauses, ...rest) =>
+      Interpreter.asyncWith(
+        waitingClosure(body),
+        clauses.map((clause) => ({
+          ...clause,
+          expression: waitingClosure(clause.expression),
+        })),
+        elseClauses.map((clause) => ({
+          ...clause,
+          body: waitingClosure(clause.body),
+        })),
+        ...rest,
+      ),
+    );
   });
 
   describe("blameError()", () => {
@@ -2872,6 +3667,198 @@ describe("Interpreter", () => {
       ]);
 
       assert.deepStrictEqual(CallStack.snapshot(), []);
+    });
+
+    it("the frame carries the frame arity", () => {
+      let framesDuringCall;
+
+      const fun = Type.anonymousFunction(
+        1,
+        okClauses(() => (framesDuringCall = CallStack.snapshot())),
+        context,
+        "-my_fun/0-fun-0-",
+        null,
+        3,
+      );
+
+      Interpreter.callAnonymousFunction(fun, [Type.integer(1)]);
+
+      assert.strictEqual(framesDuringCall[0].arityOrArgs, 3);
+    });
+
+    it("reports the function's own arity and args when no clause matches", () => {
+      const fun = Type.anonymousFunction(
+        1,
+        [
+          {
+            params: (_context) => [Type.integer(1)],
+            guards: [],
+            body: (_context) => Type.atom("ok"),
+          },
+        ],
+        context,
+        "-my_fun/0-fun-0-",
+        null,
+        3,
+      );
+
+      let error;
+
+      assertBoxedError(
+        () => {
+          try {
+            Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
+          } catch (thrownError) {
+            error = thrownError;
+            throw thrownError;
+          }
+        },
+        "FunctionClauseError",
+        "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
+      );
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => frame.arityOrArgs),
+        [Type.list([Type.integer(2)])],
+      );
+    });
+
+    describe("function called where it's written", () => {
+      const callerFrame = () => ({
+        module: "Aaa.Bbb",
+        moduleIsAtom: false,
+        function: "my_fun",
+        arityOrArgs: 0,
+        file: null,
+        line: 7,
+        errorInfo: null,
+        hidden: false,
+      });
+
+      const mergedFun = (param, body) =>
+        Type.anonymousFunction(
+          1,
+          [{params: (_context) => [param], guards: [], body, line: 11}],
+          context,
+          "-my_fun/0-fun-0-",
+          null,
+          null,
+        );
+
+      it("runs the body in the caller's frame, whose line is back after the return", () => {
+        const frame = callerFrame();
+        let framesDuringCall, lineDuringCall;
+
+        const fun = mergedFun(Type.variablePattern("x"), (_context) => {
+          Interpreter.setFrameLine(12);
+          framesDuringCall = CallStack.snapshot();
+          lineDuringCall = frame.line;
+
+          return Type.atom("ok");
+        });
+
+        CallStack.push(frame);
+        const result = Interpreter.callAnonymousFunction(fun, [
+          Type.integer(1),
+        ]);
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        assert.deepStrictEqual(framesDuringCall, [frame]);
+        assert.strictEqual(lineDuringCall, 12);
+        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+      });
+
+      it("keeps the caller's frame, at the line of the raise, when the body raises", () => {
+        const fun = mergedFun(Type.variablePattern("x"), (_context) => {
+          Interpreter.setFrameLine(12);
+          throw new Error("my message");
+        });
+
+        CallStack.push(callerFrame());
+
+        assert.throw(
+          () => Interpreter.callAnonymousFunction(fun, [Type.integer(1)]),
+          "my message",
+        );
+
+        assert.deepStrictEqual(CallStack.snapshot(), [
+          {...callerFrame(), line: 12},
+        ]);
+      });
+
+      it("runs the body when there is no caller's frame", () => {
+        const fun = mergedFun(Type.variablePattern("x"), (_context) =>
+          Type.atom("ok"),
+        );
+
+        const result = Interpreter.callAnonymousFunction(fun, [
+          Type.integer(1),
+        ]);
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        assert.deepStrictEqual(CallStack.snapshot(), []);
+      });
+
+      it("has a frame of its own in guards and when no clause matches", () => {
+        let framesDuringGuard;
+
+        const fun = Type.anonymousFunction(
+          1,
+          [
+            {
+              params: (_context) => [Type.variablePattern("x")],
+              guards: [
+                (_context) => {
+                  framesDuringGuard = CallStack.snapshot().map((frame) => [
+                    frame.function,
+                    frame.arityOrArgs,
+                  ]);
+
+                  return Type.boolean(false);
+                },
+              ],
+              body: (_context) => Type.atom("ok"),
+              line: 11,
+            },
+          ],
+          context,
+          "-my_fun/0-fun-0-",
+          null,
+          null,
+        );
+
+        CallStack.push(callerFrame());
+
+        let error;
+
+        assertBoxedError(
+          () => {
+            try {
+              Interpreter.callAnonymousFunction(fun, [Type.integer(2)]);
+            } catch (thrownError) {
+              error = thrownError;
+              throw thrownError;
+            }
+          },
+          "FunctionClauseError",
+          "no function clause matching in anonymous fn/1 in Aaa.Bbb.my_fun/0\n\nThe following arguments were given to anonymous fn/1 in Aaa.Bbb.my_fun/0:\n\n    # 1\n    2\n",
+        );
+
+        assert.deepStrictEqual(framesDuringGuard, [
+          ["-my_fun/0-fun-0-", 1],
+          ["my_fun", 0],
+        ]);
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => [frame.function, frame.line]),
+          [
+            ["-my_fun/0-fun-0-", 11],
+            ["my_fun", 7],
+          ],
+        );
+
+        assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+      });
     });
 
     it("pops the frame when no clause matches", () => {
@@ -7298,6 +8285,10 @@ describe("Interpreter", () => {
         Elixir_Enum["into/2"].restore();
       });
     });
+
+    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
+      Interpreter.comprehension(qualifiers, Type.list(), false, body, ...rest),
+    );
   });
 
   describe("comprehensionReduce()", () => {
@@ -7791,6 +8782,15 @@ describe("Interpreter", () => {
         buildCaseClauseErrorMsg(Type.integer(0)),
       );
     });
+
+    defineComprehensionFrameTests((qualifiers, body, ...rest) =>
+      Interpreter.comprehensionReduce(
+        qualifiers,
+        Type.integer(0),
+        [{match: Type.variablePattern("acc"), guards: [], body: body}],
+        ...rest,
+      ),
+    );
   });
 
   describe("consOperator()", () => {
@@ -20708,6 +21708,34 @@ describe("Interpreter", () => {
     );
   });
 
+  describe("raiseNotYetPortedError()", () => {
+    const instructions =
+      `  * Check implementation status: https://hologram.page/reference/client-runtime\n` +
+      `  * If the function is not marked 'in progress' and is critical for your project, you may request it here: https://github.com/bartblast/hologram/issues`;
+
+    it("throws an error with instructions", () => {
+      assert.throw(
+        () => Interpreter.raiseNotYetPortedError("aaa_bbb", "my_fun", 2),
+        HologramInterpreterError,
+        `Function :aaa_bbb.my_fun/2 is not yet ported.\n${instructions}`,
+      );
+    });
+
+    it("names the case that isn't ported", () => {
+      assert.throw(
+        () =>
+          Interpreter.raiseNotYetPortedError(
+            "aaa_bbb",
+            "my_fun",
+            2,
+            "the :a option",
+          ),
+        HologramInterpreterError,
+        `Function :aaa_bbb.my_fun/2 is not yet ported for the :a option.\n${instructions}`,
+      );
+    });
+  });
+
   describe("raiseReceiveWouldWait()", () => {
     beforeEach(() => {
       ERTS.scheduler = Scheduler;
@@ -22109,6 +23137,98 @@ describe("Interpreter", () => {
 
       assert.equal(caught, boxedError);
       assert.isTrue(afterRan);
+    });
+
+    describe("when an exit signal ended the process", () => {
+      const processExit = new ProcessExit(Type.atom("my_reason"));
+
+      const exit = (_context) => {
+        throw processExit;
+      };
+
+      function assertExits(body, catchClauses, elseClauses) {
+        const afterBlock = sinon.spy();
+
+        let thrown;
+
+        try {
+          Interpreter.try(
+            body,
+            [],
+            catchClauses,
+            elseClauses,
+            afterBlock,
+            context,
+          );
+        } catch (error) {
+          thrown = error;
+        }
+
+        assert.strictEqual(thrown, processExit);
+        sinon.assert.notCalled(afterBlock);
+      }
+
+      const catchAll = (body) => ({
+        kind: Type.variablePattern("k"),
+        value: Type.variablePattern("v"),
+        guards: [],
+        body,
+      });
+
+      it("runs no catch clause and no after block", () => {
+        assertExits(exit, [catchAll((_context) => Type.atom("caught"))], []);
+      });
+
+      it("runs no after block when it happened in a catch clause", () => {
+        const raise = (_context) => {
+          throw new HologramBoxedError(Type.atom("a"), Type.atom("throw"));
+        };
+
+        assertExits(raise, [catchAll(exit)], []);
+      });
+
+      it("runs no after block when it happened in an else clause", () => {
+        assertExits(
+          (_context) => Type.atom("ok"),
+          [],
+          [{match: Type.atom("ok"), guards: [], body: exit}],
+        );
+      });
+    });
+
+    it("carries out a thrown value whose class can't be checked and runs the after block", () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      const elseClauses = [
+        {
+          match: Type.atom("ok"),
+          guards: [],
+          body: (_context) => {
+            throw proxy;
+          },
+        },
+      ];
+
+      const afterBlock = sinon.spy();
+
+      let thrown;
+
+      try {
+        Interpreter.try(
+          (_context) => Type.atom("ok"),
+          [],
+          [],
+          elseClauses,
+          afterBlock,
+          context,
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.strictEqual(thrown, proxy);
+      sinon.assert.calledOnce(afterBlock);
     });
 
     it("re-propagates a non-HologramBoxedError and still runs the after block", () => {
@@ -23610,5 +24730,7 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(result, expected);
       });
     });
+
+    defineWithFrameTests((...args) => Interpreter.with(...args));
   });
 });

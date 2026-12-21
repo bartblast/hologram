@@ -178,6 +178,18 @@ defmodule Hologram do
     Application.get_env(:hologram, :pausable_execution, false)
   end
 
+  # The Elixir modules whose JavaScript is made from their BEAM files rather than from their IR.
+  # Internal: it picks the compiler per module while both exist. A listed module that doesn't exist
+  # or that nothing reaches has no effect. Read when called, not at compile time, so that tests can
+  # change it.
+  # TODO: in #2300, when every module compiles from bytecode, remove this setting with
+  # everything that reads it.
+  @doc false
+  @spec bytecode_elixir_modules() :: [module]
+  def bytecode_elixir_modules do
+    Application.get_env(:hologram, :bytecode_elixir_modules, [])
+  end
+
   @doc """
   Returns the secret key base.
 

@@ -9,13 +9,13 @@ defmodule HologramFeatureTests.StacktraceTest do
 
   # The lines the pinned frames point at, in app/pages/stacktrace_page.ex and
   # app/stacktrace_fixture.ex.
-  @anonymous_call_line 59
-  @anonymous_raise_line 54
-  @fixture_raise_line 6
-  @local_call_line 70
-  @no_matching_clause_call_line 83
-  @only_tuple_clause_line 102
-  @remote_call_line 98
+  @anonymous_call_line 64
+  @anonymous_raise_line 59
+  @fixture_raise_line 8
+  @local_call_line 75
+  @no_matching_clause_call_line 88
+  @only_tuple_clause_line 111
+  @remote_call_line 107
 
   # The raising frame reports the raise expression's line and carries the
   # error_info naming the exception formatter. Each caller frame below it
@@ -70,6 +70,75 @@ defmodule HologramFeatureTests.StacktraceTest do
     session
     |> visit(StacktracePage)
     |> click(button("No matching clause"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  # The functions the compiler generates for these constructs count the outer
+  # variables they use in their arity. The page and the server run the same
+  # code, so the error's message and the raising frame must be the same.
+  describe "raising function's name matches the server" do
+    feature "closure with an outer variable", %{session: session} do
+      assert_same_raising_function(
+        session,
+        "Closure",
+        :closure,
+        "anonymous fn/2 in #{inspect(StacktraceFixture)}.closure/1"
+      )
+    end
+
+    feature "comprehension body", %{session: session} do
+      assert_same_raising_function(
+        session,
+        "Comprehension",
+        :comprehension,
+        "anonymous fn/2 in #{inspect(StacktraceFixture)}.comprehension/2"
+      )
+    end
+
+    feature "then/2 body, with a call as the argument", %{session: session} do
+      assert_same_raising_function(
+        session,
+        "Then with a call",
+        :then_with_call,
+        "anonymous fn/2 in #{inspect(StacktraceFixture)}.then_with_call/2"
+      )
+    end
+
+    # The BEAM's compiler merges the function into the one around it.
+    feature "then/2 body, with a variable as the argument", %{session: session} do
+      assert_same_raising_function(
+        session,
+        "Then with a variable",
+        :then_with_variable,
+        "#{inspect(StacktraceFixture)}.then_with_variable/2"
+      )
+    end
+
+    feature "with else clause", %{session: session} do
+      assert_same_raising_function(
+        session,
+        "With else",
+        :with_else,
+        "anonymous fn/2 in #{inspect(StacktraceFixture)}.with_else/2"
+      )
+    end
+  end
+
+  defp assert_same_raising_function(session, button_text, scenario, expected_mfa) do
+    {message, _name, _arity} = result = StacktraceFixture.raising_function(scenario)
+
+    # Makes sure the server's optimizer left the construct as the test needs it.
+    assert message == "no function clause matching in #{expected_mfa}"
+
+    # The client's fun counter is always 0, unlike the server's.
+    expected =
+      result
+      |> inspect()
+      |> String.replace(~r/-fun-\d+-/, "-fun-0-")
+
+    session
+    |> visit(StacktracePage)
+    |> click(button(button_text))
     |> assert_text(css("#result"), expected)
   end
 end

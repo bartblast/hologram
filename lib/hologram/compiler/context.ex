@@ -14,7 +14,9 @@ defmodule Hologram.Compiler.Context do
   # clause is the outermost function clause being encoded, nil outside of one.
   # capture? marks the body of a function capture, whose call is made by the code that calls the
   # capture, not by the function that holds it.
-  # fun_arity is the arity of the innermost anonymous function being encoded, nil outside of one.
+  # fun_arity is the arity the BEAM gives the innermost function it makes of a part of the
+  # definition being encoded, like an anonymous function, a comprehension's generator or the else
+  # clauses of a with, nil outside of one: its own args plus the outer variables it uses.
   # literal_sets? says the code being encoded has a place where the sets of
   # literals it looks values up in get declared.
   @type t :: %__MODULE__{

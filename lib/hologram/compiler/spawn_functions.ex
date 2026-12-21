@@ -1,0 +1,60 @@
+defmodule Hologram.Compiler.SpawnFunctions do
+  @moduledoc false
+
+  # The erlang functions that start a process running a function named by its module, its name and
+  # its args list, which come in that order. The compiler gives a call that writes all three out an
+  # edge to the function it names, so that the function is in the bundle. The node variants count
+  # too, since spawning on node() runs on the client.
+
+  # Each function with the index of its module argument. spawn_request/4 is either
+  # (Node, Module, Function, Args) or (Module, Function, Args, Options), and is the first when its
+  # third argument is an atom (erlang.erl), so it is listed with both indexes.
+  @module_indexes %{
+    {:spawn, 3} => 0,
+    {:spawn_link, 3} => 0,
+    {:spawn_monitor, 3} => 0,
+    {:spawn_opt, 4} => 0,
+    {:spawn_request, 3} => 0,
+    {:spawn, 4} => 1,
+    {:spawn_link, 4} => 1,
+    {:spawn_monitor, 4} => 1,
+    {:spawn_opt, 5} => 1,
+    {:spawn_request, 5} => 1
+  }
+
+  @functions [{:spawn_request, 4} | Map.keys(@module_indexes)]
+
+  @doc """
+  Whether the erlang function with the given name and arity is one of the spawn functions.
+  """
+  defguard is_spawn(function, arity) when {function, arity} in @functions
+
+  @doc """
+  Returns the names and arities of the spawn functions.
+  """
+  @spec functions() :: [{atom, arity}]
+  def functions, do: Enum.sort(@functions)
+
+  @doc """
+  Splits the arguments of a call of the given spawn function into its module argument, its function
+  argument, its args list argument and the other arguments, in their order. `atom?` tells whether
+  an argument is an atom, which tells the two forms of spawn_request/4 apart. Returns nil for a
+  function that is not a spawn function.
+  """
+  @spec split(atom, [arg], (arg -> boolean)) :: {arg, arg, arg, [arg]} | nil when arg: term
+  def split(:spawn_request, [_arg_1, _arg_2, arg_3, _arg_4] = args, atom?) do
+    if atom?.(arg_3), do: split_at(args, 1), else: split_at(args, 0)
+  end
+
+  def split(function, args, _atom?) do
+    case Map.fetch(@module_indexes, {function, length(args)}) do
+      {:ok, index} -> split_at(args, index)
+      :error -> nil
+    end
+  end
+
+  defp split_at(args, index) do
+    {before, [module, function, args_list | rest]} = Enum.split(args, index)
+    {module, function, args_list, before ++ rest}
+  end
+end
