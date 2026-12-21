@@ -114,45 +114,62 @@ export default class Interpreter {
   // module's atom text (see missingModule()).
   static #missingModules = new Map();
 
-  // The handler of every module proxy, including a missing module's (see missingModule()).
-  static #moduleProxyHandler = {
-    get(target, functionArityStr) {
-      if (functionArityStr in target) {
-        return target[functionArityStr];
-      }
+  // The prototype of every module proxy, including a missing module's (see missingModule()). A
+  // function that exists is the module proxy's own property, so it's read without this handler,
+  // which only a missing key reaches. All modules share it, since the module proxy the key was read
+  // from comes as the receiver.
+  static #moduleProxyPrototype = new Proxy(
+    {},
+    {
+      get(target, functionArityStr, moduleProxy) {
+        if (functionArityStr in target) {
+          return target[functionArityStr];
+        }
 
-      const key = String(functionArityStr);
-      const separatorIndex = key.lastIndexOf("/");
+        // Tools that print or inspect a module proxy read symbols like Symbol.toStringTag from it.
+        if (typeof functionArityStr === "symbol") {
+          return undefined;
+        }
 
-      // A missing function raises when it's called, not when it's read, so the raise carries the
-      // args, which are evaluated before it, as on the BEAM. A waiting call names the function the
-      // way the plain call does.
-      if (separatorIndex >= 0 && /^\d+$/.test(key.slice(separatorIndex + 1))) {
-        const functionName = key
-          .slice(0, separatorIndex)
-          .replace(/@async$/, "");
+        const separatorIndex = functionArityStr.lastIndexOf("/");
 
-        const raiseUndefined = (...args) =>
-          Interpreter.raiseUndefinedFunctionError(
-            target.__exModule__,
-            functionName,
-            args,
-          );
+        // A missing function raises when it's called, not when it's read, so the raise carries the
+        // args, which are evaluated before it, as on the BEAM. A waiting call names the function the
+        // way the plain call does.
+        if (
+          separatorIndex >= 0 &&
+          /^\d+$/.test(functionArityStr.slice(separatorIndex + 1))
+        ) {
+          const functionName = functionArityStr
+            .slice(0, separatorIndex)
+            .replace(/@async$/, "");
 
-        // Pausable code enters a function through its entry block, with the args in the registers
-        // (see definePausableFunction()).
-        const arity = Number(key.slice(separatorIndex + 1));
+          const raiseUndefined = (...args) =>
+            Interpreter.raiseUndefinedFunctionError(
+              moduleProxy.__exModule__,
+              functionName,
+              args,
+            );
 
-        raiseUndefined.entry = () =>
-          raiseUndefined(...Interpreter.scheduler().state.x.slice(0, arity));
+          // Pausable code enters a function through its entry block, with the args in the registers
+          // (see definePausableFunction()).
+          const arity = Number(functionArityStr.slice(separatorIndex + 1));
 
-        return raiseUndefined;
-      }
+          raiseUndefined.entry = () =>
+            raiseUndefined(...Interpreter.scheduler().state.x.slice(0, arity));
 
-      // Any other key names no function, so there are no args to carry.
-      Interpreter.raiseUndefinedFunctionError(target.__exModule__, key, []);
+          return raiseUndefined;
+        }
+
+        // Any other key names no function, so there are no args to carry.
+        Interpreter.raiseUndefinedFunctionError(
+          moduleProxy.__exModule__,
+          functionArityStr,
+          [],
+        );
+      },
     },
-  };
+  );
 
   // The native record definitions compiled modules register, as a Map of module atom text to a Map
   // of record name atom text to entry (see defineNativeRecord()). Nested rather than keyed by one
@@ -610,23 +627,19 @@ export default class Interpreter {
     let popsFrameOnExit =
       globalThis.Hologram.config.stacktraces && fun.capturedModule === null;
 
+    // The BEAM merges a function called right where it's written into the
+    // function around it. Its frame is only there for when no clause matches.
+    const isMerged = popsFrameOnExit && fun.frameArity === null;
+
     let frame = null;
 
     if (popsFrameOnExit) {
-      const definingModule = fun.context.module
-        ? Interpreter.moduleExName(fun.context.module)
-        : null;
-
-      frame = {
-        module: definingModule,
-        moduleIsAtom: false,
-        function: fun.name,
-        arityOrArgs: fun.arity,
-        file: ERTS.moduleMetadata[definingModule]?.file ?? null,
-        line: null,
-        errorInfo: null,
-        hidden: false,
-      };
+      frame = Interpreter.#buildAnonymousFunctionFrame(
+        fun.context,
+        fun.name,
+        fun.frameArity ?? fun.arity,
+        null,
+      );
 
       CallStack.push(frame);
     }
@@ -642,6 +655,13 @@ export default class Interpreter {
           Interpreter.updateVarsToMatchedValues(contextClone);
 
           if (Interpreter.#evaluateGuards(clause.guards, contextClone)) {
+            if (isMerged) {
+              CallStack.pop();
+              popsFrameOnExit = false;
+
+              return Interpreter.#runMergedBody(clause, contextClone);
+            }
+
             // The frame is pushed before clause dispatch, so which line it
             // points at is known only now, once a clause has matched.
             if (frame) {
@@ -786,7 +806,7 @@ export default class Interpreter {
 
     const asyncFunctionArityStr = `${functionNameStr}@async/${arity}`;
 
-    return asyncFunctionArityStr in moduleProxy
+    return Object.hasOwn(moduleProxy, asyncFunctionArityStr)
       ? moduleProxy[asyncFunctionArityStr](...argsArray)
       : moduleProxy[functionArityStr](...argsArray);
   }
@@ -856,9 +876,18 @@ export default class Interpreter {
     );
   }
 
+  // The name is the one the functions that the BEAM makes of the generators have in stacktraces.
+  // The compiler gives it only with client stacktraces on, and without it they have no frames.
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehension().
   // Deps: [Enum.into/2, Enum.to_list/1]
-  static comprehension(qualifiers, collectable, unique, mapper, context) {
+  static comprehension(
+    qualifiers,
+    collectable,
+    unique,
+    mapper,
+    context,
+    name = null,
+  ) {
     let items = [];
 
     Interpreter.#walkComprehension(
@@ -866,6 +895,7 @@ export default class Interpreter {
       0,
       Interpreter.#comprehensionContext(context),
       (leafContext) => items.push(mapper(leafContext)),
+      name,
     );
 
     if (unique) {
@@ -883,6 +913,7 @@ export default class Interpreter {
     unique,
     mapper,
     context,
+    name = null,
   ) {
     let items = [];
 
@@ -891,6 +922,7 @@ export default class Interpreter {
       0,
       Interpreter.#comprehensionContext(context),
       async (leafContext) => items.push(await mapper(leafContext)),
+      name,
     );
 
     if (unique) {
@@ -902,7 +934,13 @@ export default class Interpreter {
 
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncComprehensionReduce().
   // Deps: [Enum.to_list/1]
-  static comprehensionReduce(qualifiers, initialValue, clauses, context) {
+  static comprehensionReduce(
+    qualifiers,
+    initialValue,
+    clauses,
+    context,
+    name = null,
+  ) {
     let acc = initialValue;
 
     Interpreter.#walkComprehension(
@@ -917,6 +955,7 @@ export default class Interpreter {
           Interpreter.raiseCaseClauseError,
         );
       },
+      name,
     );
 
     return acc;
@@ -929,6 +968,7 @@ export default class Interpreter {
     initialValue,
     clauses,
     context,
+    name = null,
   ) {
     let acc = initialValue;
 
@@ -944,6 +984,7 @@ export default class Interpreter {
           Interpreter.raiseCaseClauseError,
         );
       },
+      name,
     );
 
     return acc;
@@ -1459,7 +1500,7 @@ export default class Interpreter {
       const functionNameStr = Type.atomToString(right);
       const asyncFunctionArityStr = `${functionNameStr}@async/0`;
 
-      return asyncFunctionArityStr in moduleProxy
+      return Object.hasOwn(moduleProxy, asyncFunctionArityStr)
         ? moduleProxy[asyncFunctionArityStr]()
         : moduleProxy[`${functionNameStr}/0`]();
     }
@@ -1811,7 +1852,7 @@ export default class Interpreter {
     moduleType = "elixir",
   ) {
     if (!globalThis[moduleJsName]) {
-      const moduleProxy = new Proxy({}, Interpreter.#moduleProxyHandler);
+      const moduleProxy = Object.create(Interpreter.#moduleProxyPrototype);
 
       globalThis[moduleJsName] = moduleProxy;
 
@@ -1835,10 +1876,8 @@ export default class Interpreter {
     let moduleProxy = Interpreter.#missingModules.get(moduleAtomText);
 
     if (!moduleProxy) {
-      moduleProxy = new Proxy(
-        {__exModule__: Type.atom(moduleAtomText)},
-        Interpreter.#moduleProxyHandler,
-      );
+      moduleProxy = Object.create(Interpreter.#moduleProxyPrototype);
+      moduleProxy.__exModule__ = Type.atom(moduleAtomText);
 
       Interpreter.#missingModules.set(moduleAtomText, moduleProxy);
     }
@@ -2646,18 +2685,30 @@ export default class Interpreter {
 
   // Returns the function waiting code calls for an Erlang function that may have a waiting copy:
   // the copy when the module has one, else the function itself, or the function that raises
-  // UndefinedFunctionError when it's called for a missing one.
+  // UndefinedFunctionError when it's called for a missing one. It asks for an own key, since a
+  // missed "in" would go on to the module proxy's prototype, which is slower.
   static waitingFunction(moduleProxy, functionName, arity) {
     const copyKey = `${functionName}@async/${arity}`;
 
-    return copyKey in moduleProxy
+    return Object.hasOwn(moduleProxy, copyKey)
       ? moduleProxy[copyKey]
       : moduleProxy[`${functionName}/${arity}`];
   }
 
+  // The name and elseArity are the ones the function that the BEAM makes of the else clauses has in
+  // stacktraces. The compiler gives them only with client stacktraces on, and without them the else
+  // clauses have no frame.
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncWith().
-  static with(body, clauses, elseClauses, context) {
+  static with(
+    body,
+    clauses,
+    elseClauses,
+    context,
+    name = null,
+    elseArity = null,
+  ) {
     const originalContext = context;
+    const line = CallStack.peek()?.line ?? null;
 
     // Clauses form a sequential pipeline that aborts on the first failure, so
     // (unlike case) there is no need to clone per clause: a single working copy
@@ -2697,6 +2748,9 @@ export default class Interpreter {
           value,
           elseClauses,
           Interpreter.cloneContext(originalContext),
+          name,
+          elseArity,
+          line,
         );
       }
     }
@@ -2705,8 +2759,16 @@ export default class Interpreter {
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update with().
-  static async asyncWith(body, clauses, elseClauses, context) {
+  static async asyncWith(
+    body,
+    clauses,
+    elseClauses,
+    context,
+    name = null,
+    elseArity = null,
+  ) {
     const originalContext = context;
+    const line = CallStack.peek()?.line ?? null;
 
     context = Interpreter.cloneContext(context);
 
@@ -2736,6 +2798,9 @@ export default class Interpreter {
           value,
           elseClauses,
           Interpreter.cloneContext(originalContext),
+          name,
+          elseArity,
+          line,
         );
       }
     }
@@ -3381,6 +3446,25 @@ export default class Interpreter {
     return typeof reason === "string"
       ? Type.atom(reason)
       : Type.tuple([Type.atom(reason[0]), ...reason.slice(1)]);
+  }
+
+  // The frame of an anonymous function, or of a function the BEAM makes of a part of a definition,
+  // like a comprehension's generator, defined in the context's module.
+  static #buildAnonymousFunctionFrame(context, name, arity, line) {
+    const module = context.module
+      ? Interpreter.moduleExName(context.module)
+      : null;
+
+    return {
+      module,
+      moduleIsAtom: false,
+      function: name,
+      arityOrArgs: arity,
+      file: ERTS.moduleMetadata[module]?.file ?? null,
+      line,
+      errorInfo: null,
+      hidden: false,
+    };
   }
 
   static #buildElixirFunction(
@@ -4791,6 +4875,11 @@ export default class Interpreter {
         const decodedChunk =
           decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
 
+        // An integer too big for the BEAM fails the match.
+        if (decodedChunk === null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
         // A variable already bound in this pattern fails the match when the
         // chunk gives it a different value.
         const result = Interpreter.matchOperator(
@@ -4806,6 +4895,8 @@ export default class Interpreter {
       } else if (Type.isMatchPlaceholder(segmentValue)) {
         // Match placeholder in bitstring patterns just consumes the chunk without binding
         // This is equivalent to _ in Elixir bitstring patterns
+        // The compiler also gives it to an integer segment whose variable is never read, so an
+        // integer too big for the BEAM matches there, as on the BEAM
       } else if (segmentType === "float") {
         // The BEAM decodes the chunk and compares the float with =:=, so a
         // literal that doesn't fit the segment's size never matches, and -0.0
@@ -5055,6 +5146,26 @@ export default class Interpreter {
     return items.next().value;
   }
 
+  // Pushes the frame of a function that the BEAM makes of a part of a definition, like a
+  // comprehension's generator or the else clauses of a with, at the line the function around it has
+  // reached, and returns the frame. Without a name there is none.
+  static #pushGeneratedFunctionFrame(context, name, arity) {
+    if (name === null) {
+      return null;
+    }
+
+    const frame = Interpreter.#buildAnonymousFunctionFrame(
+      context,
+      name,
+      arity,
+      CallStack.peek()?.line ?? null,
+    );
+
+    CallStack.push(frame);
+
+    return frame;
+  }
+
   // Puts a waiting copy on the module proxy under "<fun>@async/<arity>" and remembers the script
   // that defined it (see #copyScripts).
   static #putCopy(moduleProxy, functionName, arity, copy) {
@@ -5073,6 +5184,23 @@ export default class Interpreter {
     }
 
     scriptsByKey.get(key).add(Interpreter.definingScriptDigest);
+  }
+
+  // The BEAM checks a bitstring generator's source in the function it makes of that generator.
+  static #raiseBadGeneratorError(generator, source, context, name) {
+    const frame = Interpreter.#pushGeneratedFunctionFrame(
+      context,
+      name,
+      generator.arity,
+    );
+
+    try {
+      Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), source]));
+    } finally {
+      if (frame) {
+        CallStack.pop();
+      }
+    }
   }
 
   static #raiseCondClauseError() {
@@ -5196,6 +5324,30 @@ export default class Interpreter {
     error.rederive(Interpreter.boxStacktrace(error));
 
     throw error;
+  }
+
+  // Runs the body of a function called right where it's written, in the frame of the function
+  // around it. The body moves that frame's line, so the line is put back when the body returns,
+  // for the errors the code around the call raises with its result.
+  static #runMergedBody(clause, context) {
+    const frame = CallStack.peek();
+    const line = frame?.line;
+    const result = clause.body(context);
+
+    if (!frame) {
+      return result;
+    }
+
+    if (result instanceof Promise) {
+      return result.then((value) => {
+        frame.line = line;
+        return value;
+      });
+    }
+
+    frame.line = line;
+
+    return result;
   }
 
   // Registers the given function as the one waiting code calls for it, keyed
@@ -5332,9 +5484,20 @@ export default class Interpreter {
     }
   }
 
+  // Each item a generator gives runs in a frame of its own when a name is given (see
+  // comprehension()). outerFrame is the frame of the generator before this one, null for the first
+  // generator. The BEAM shows no frame for that generator's function once this one's source is
+  // evaluated.
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncWalkComprehension().
   // Deps: [Enum.to_list/1]
-  static #walkComprehension(qualifiers, index, context, onLeaf) {
+  static #walkComprehension(
+    qualifiers,
+    index,
+    context,
+    onLeaf,
+    name,
+    outerFrame = null,
+  ) {
     if (index === qualifiers.length) {
       onLeaf(context);
       return;
@@ -5349,7 +5512,14 @@ export default class Interpreter {
         // Commits in place: the context is the per-item clone the generator made.
         Interpreter.updateVarsToMatchedValues(context);
 
-        Interpreter.#walkComprehension(qualifiers, index + 1, context, onLeaf);
+        Interpreter.#walkComprehension(
+          qualifiers,
+          index + 1,
+          context,
+          onLeaf,
+          name,
+          outerFrame,
+        );
       }
 
       return;
@@ -5359,8 +5529,12 @@ export default class Interpreter {
       // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
       const source = qualifier.body(Interpreter.cloneContext(context));
 
+      if (outerFrame) {
+        outerFrame.hidden = true;
+      }
+
       if (!Type.isBitstring(source)) {
-        Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), source]));
+        Interpreter.#raiseBadGeneratorError(qualifier, source, context, name);
       }
 
       // Appending a rest segment makes the exact-match bitstring pattern machinery
@@ -5385,63 +5559,102 @@ export default class Interpreter {
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
-        if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          const skipContext = Interpreter.cloneContext(context);
+        const frame = Interpreter.#pushGeneratedFunctionFrame(
+          context,
+          name,
+          qualifier.arity,
+        );
 
-          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
-            break;
+        try {
+          if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
+            const skipContext = Interpreter.cloneContext(context);
+
+            if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+              break;
+            }
+
+            remaining = skipContext.vars.__matched__["$rest"];
+            continue;
           }
 
-          remaining = skipContext.vars.__matched__["$rest"];
-          continue;
+          remaining = contextClone.vars.__matched__["$rest"];
+          delete contextClone.vars.__matched__["$rest"];
+
+          Interpreter.updateVarsToMatchedValues(contextClone);
+
+          Interpreter.#walkComprehension(
+            qualifiers,
+            index + 1,
+            contextClone,
+            onLeaf,
+            name,
+            frame,
+          );
+        } finally {
+          if (frame) {
+            CallStack.pop();
+          }
         }
-
-        remaining = contextClone.vars.__matched__["$rest"];
-        delete contextClone.vars.__matched__["$rest"];
-
-        Interpreter.updateVarsToMatchedValues(contextClone);
-
-        Interpreter.#walkComprehension(
-          qualifiers,
-          index + 1,
-          contextClone,
-          onLeaf,
-        );
       }
 
       return;
     }
 
     // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
-    const list = Elixir_Enum["to_list/1"](
-      qualifier.body(Interpreter.cloneContext(context)),
-    );
+    const source = qualifier.body(Interpreter.cloneContext(context));
+
+    if (outerFrame) {
+      outerFrame.hidden = true;
+    }
+
+    const list = Elixir_Enum["to_list/1"](source);
 
     for (const item of Type.listItems(list)) {
       const contextClone = Interpreter.cloneContext(context);
 
-      if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
-        continue;
-      }
-
-      Interpreter.updateVarsToMatchedValues(contextClone);
-
-      if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
-        continue;
-      }
-
-      Interpreter.#walkComprehension(
-        qualifiers,
-        index + 1,
-        contextClone,
-        onLeaf,
+      const frame = Interpreter.#pushGeneratedFunctionFrame(
+        context,
+        name,
+        qualifier.arity,
       );
+
+      try {
+        if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
+          continue;
+        }
+
+        Interpreter.updateVarsToMatchedValues(contextClone);
+
+        if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
+          continue;
+        }
+
+        Interpreter.#walkComprehension(
+          qualifiers,
+          index + 1,
+          contextClone,
+          onLeaf,
+          name,
+          frame,
+        );
+      } finally {
+        if (frame) {
+          CallStack.pop();
+        }
+      }
     }
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update #walkComprehension().
   // Deps: [Enum.to_list/1]
-  static async #asyncWalkComprehension(qualifiers, index, context, onLeaf) {
+  static async #asyncWalkComprehension(
+    qualifiers,
+    index,
+    context,
+    onLeaf,
+    name,
+    outerFrame = null,
+  ) {
     if (index === qualifiers.length) {
       await onLeaf(context);
       return;
@@ -5461,6 +5674,8 @@ export default class Interpreter {
           index + 1,
           context,
           onLeaf,
+          name,
+          outerFrame,
         );
       }
 
@@ -5471,8 +5686,12 @@ export default class Interpreter {
       // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
       const source = await qualifier.body(Interpreter.cloneContext(context));
 
+      if (outerFrame) {
+        outerFrame.hidden = true;
+      }
+
       if (!Type.isBitstring(source)) {
-        Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), source]));
+        Interpreter.#raiseBadGeneratorError(qualifier, source, context, name);
       }
 
       // Appending a rest segment makes the exact-match bitstring pattern machinery
@@ -5497,88 +5716,162 @@ export default class Interpreter {
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
-        if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
-          const skipContext = Interpreter.cloneContext(context);
+        const frame = Interpreter.#pushGeneratedFunctionFrame(
+          context,
+          name,
+          qualifier.arity,
+        );
 
-          if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
-            break;
+        try {
+          if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
+            const skipContext = Interpreter.cloneContext(context);
+
+            if (!Interpreter.isMatched(skipPattern, remaining, skipContext)) {
+              break;
+            }
+
+            remaining = skipContext.vars.__matched__["$rest"];
+            continue;
           }
 
-          remaining = skipContext.vars.__matched__["$rest"];
-          continue;
+          remaining = contextClone.vars.__matched__["$rest"];
+          delete contextClone.vars.__matched__["$rest"];
+
+          Interpreter.updateVarsToMatchedValues(contextClone);
+
+          await Interpreter.#asyncWalkComprehension(
+            qualifiers,
+            index + 1,
+            contextClone,
+            onLeaf,
+            name,
+            frame,
+          );
+        } finally {
+          if (frame) {
+            CallStack.pop();
+          }
         }
-
-        remaining = contextClone.vars.__matched__["$rest"];
-        delete contextClone.vars.__matched__["$rest"];
-
-        Interpreter.updateVarsToMatchedValues(contextClone);
-
-        await Interpreter.#asyncWalkComprehension(
-          qualifiers,
-          index + 1,
-          contextClone,
-          onLeaf,
-        );
       }
 
       return;
     }
 
     // A match in the source stays pending on a throwaway copy: later qualifiers can't see it.
-    const list = Elixir_Enum["to_list/1"](
-      await qualifier.body(Interpreter.cloneContext(context)),
-    );
+    const source = await qualifier.body(Interpreter.cloneContext(context));
+
+    if (outerFrame) {
+      outerFrame.hidden = true;
+    }
+
+    const list = Elixir_Enum["to_list/1"](source);
 
     for (const item of Type.listItems(list)) {
       const contextClone = Interpreter.cloneContext(context);
 
-      if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
-        continue;
-      }
-
-      Interpreter.updateVarsToMatchedValues(contextClone);
-
-      if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
-        continue;
-      }
-
-      await Interpreter.#asyncWalkComprehension(
-        qualifiers,
-        index + 1,
-        contextClone,
-        onLeaf,
+      const frame = Interpreter.#pushGeneratedFunctionFrame(
+        context,
+        name,
+        qualifier.arity,
       );
+
+      try {
+        if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
+          continue;
+        }
+
+        Interpreter.updateVarsToMatchedValues(contextClone);
+
+        if (!Interpreter.#evaluateGuards(qualifier.guards, contextClone)) {
+          continue;
+        }
+
+        await Interpreter.#asyncWalkComprehension(
+          qualifiers,
+          index + 1,
+          contextClone,
+          onLeaf,
+          name,
+          frame,
+        );
+      } finally {
+        if (frame) {
+          CallStack.pop();
+        }
+      }
     }
   }
 
+  // The line is the one the with is on.
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncWithElse().
-  static #withElse(value, elseClauses, context) {
+  static #withElse(value, elseClauses, context, name, elseArity, line) {
     // A `with` without else clauses returns the unmatched value as-is.
     if (elseClauses.length === 0) {
       return value;
     }
 
-    return Interpreter.#evaluateMatchingClause(
-      value,
-      elseClauses,
+    // The clauses before moved the line, but the BEAM calls the function from the line of the with.
+    if (name !== null) {
+      Interpreter.setFrameLine(line);
+    }
+
+    const frame = Interpreter.#pushGeneratedFunctionFrame(
       context,
-      Interpreter.raiseWithClauseError,
+      name,
+      elseArity,
     );
+
+    try {
+      return Interpreter.#evaluateMatchingClause(
+        value,
+        elseClauses,
+        context,
+        Interpreter.raiseWithClauseError,
+      );
+    } finally {
+      if (frame) {
+        CallStack.pop();
+      }
+    }
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update #withElse().
-  static async #asyncWithElse(value, elseClauses, context) {
+  static async #asyncWithElse(
+    value,
+    elseClauses,
+    context,
+    name,
+    elseArity,
+    line,
+  ) {
     // A `with` without else clauses returns the unmatched value as-is.
     if (elseClauses.length === 0) {
       return value;
     }
 
-    return await Interpreter.#asyncEvaluateMatchingClause(
-      value,
-      elseClauses,
+    // The clauses before moved the line, but the BEAM calls the function from the line of the with.
+    if (name !== null) {
+      Interpreter.setFrameLine(line);
+    }
+
+    const frame = Interpreter.#pushGeneratedFunctionFrame(
       context,
-      Interpreter.raiseWithClauseError,
+      name,
+      elseArity,
     );
+
+    try {
+      return await Interpreter.#asyncEvaluateMatchingClause(
+        value,
+        elseClauses,
+        context,
+        Interpreter.raiseWithClauseError,
+      );
+    } finally {
+      if (frame) {
+        CallStack.pop();
+      }
+    }
   }
 }
 

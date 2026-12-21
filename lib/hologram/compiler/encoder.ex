@@ -48,6 +48,11 @@ defmodule Hologram.Compiler.Encoder do
   # it, and the place that needs one is deep inside that code.
   @literal_sets_key {__MODULE__, :literal_sets}
 
+  # The function clauses whose variables were counted, each with the ones that occur in it once,
+  # latest first, kept in the process dictionary: a clause is encoded again for its waiting copy,
+  # and counting walks the whole clause.
+  @unused_variables_key {__MODULE__, :unused_variables}
+
   # Number.MAX_SAFE_INTEGER, the largest integer a JavaScript Number holds exactly.
   @max_safe_integer 9_007_199_254_740_991
 
@@ -245,6 +250,7 @@ defmodule Hologram.Compiler.Encoder do
       {plain_js, with_copy_js}
     after
       Process.delete(@literal_sets_key)
+      Process.delete(@unused_variables_key)
     end
   end
 
@@ -398,7 +404,7 @@ defmodule Hologram.Compiler.Encoder do
   def encode_ir(ir, context)
 
   def encode_ir(%IR.AnonymousFunctionCall{function: function, args: args, line: line}, context) do
-    function_js = encode_ir(function, context)
+    function_js = encode_called_function(function, args, context)
     args_js = encode_as_array(args, context)
 
     awaited_call =
@@ -417,28 +423,14 @@ defmodule Hologram.Compiler.Encoder do
           captured_function: nil,
           captured_module: nil,
           clauses: clauses
-        },
+        } = ir,
         context
       ) do
-    # The clauses JavaScript, the ports and plain code call are encoded as outside waiting code,
-    # so closures inside them get no waiting body. A closure whose own body waits already is
-    # waiting code, so in waiting code that one body is the waiting body too.
-    async? = has_async_call?(clauses, context)
-    fun_context = %{context | fun_arity: arity}
-    clause_context = %{fun_context | async?: async?, copy?: async? and context.copy?}
-    clauses_js = encode_as_array(clauses, clause_context)
-    name_js = encode_anonymous_function_name(context)
+    free_variables = IR.free_variables(clauses)
+    frame_arity = arity + MapSet.size(free_variables)
+    frame_arity_js = if frame_arity != arity, do: to_string(frame_arity)
 
-    # A closure built in waiting code also carries a waiting body, the one waiting code that calls
-    # it runs (see Interpreter.asyncCallAnonymousFunction()).
-    if context.copy? and not async? do
-      async_clauses_js = encode_as_array(clauses, %{fun_context | async?: true})
-      name_js = if name_js == "", do: ", null", else: name_js
-
-      "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js}, #{async_clauses_js})"
-    else
-      "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js})"
-    end
+    encode_anonymous_function(ir, frame_arity_js, %{context | fun_arity: frame_arity})
   end
 
   def encode_ir(
@@ -498,7 +490,14 @@ defmodule Hologram.Compiler.Encoder do
         %IR.BitstringSegment{value: value, modifiers: modifiers},
         context
       ) do
-    value_str = encode_ir(value, context)
+    value_ir =
+      if unused_integer_segment?(value, modifiers, context) do
+        %IR.MatchPlaceholder{}
+      else
+        value
+      end
+
+    value_str = encode_ir(value_ir, context)
     encode_bitstring_segment(value_str, modifiers, context)
   end
 
@@ -549,35 +548,35 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   def encode_ir(%IR.Comprehension{reducer: nil} = comprehension, context) do
-    qualifiers =
-      encode_as_array(comprehension.qualifiers, context, &encode_comprehension_qualifier/2)
+    {qualifiers, body_context} = encode_comprehension_qualifiers(comprehension, context)
 
     collectable = encode_ir(comprehension.collectable, context)
     unique = comprehension.unique.value
-    mapper = encode_closure(comprehension.mapper, context)
+    mapper = encode_closure(comprehension.mapper, body_context)
+    name = encode_optional_args([encode_generated_function_name(context)])
 
     call =
       if context.async? do
-        "(await Interpreter.asyncComprehension(#{qualifiers}, #{collectable}, #{unique}, #{mapper}, context))"
+        "(await Interpreter.asyncComprehension(#{qualifiers}, #{collectable}, #{unique}, #{mapper}, context#{name}))"
       else
-        "Interpreter.comprehension(#{qualifiers}, #{collectable}, #{unique}, #{mapper}, context)"
+        "Interpreter.comprehension(#{qualifiers}, #{collectable}, #{unique}, #{mapper}, context#{name})"
       end
 
     maybe_encode_frame_line(call, comprehension.line, context)
   end
 
   def encode_ir(%IR.Comprehension{} = comprehension, context) do
-    qualifiers =
-      encode_as_array(comprehension.qualifiers, context, &encode_comprehension_qualifier/2)
+    {qualifiers, body_context} = encode_comprehension_qualifiers(comprehension, context)
 
     initial_value = encode_ir(comprehension.reducer.initial_value, context)
-    clauses = encode_as_array(comprehension.reducer.clauses, context)
+    clauses = encode_as_array(comprehension.reducer.clauses, body_context)
+    name = encode_optional_args([encode_generated_function_name(context)])
 
     call =
       if context.async? do
-        "(await Interpreter.asyncComprehensionReduce(#{qualifiers}, #{initial_value}, #{clauses}, context))"
+        "(await Interpreter.asyncComprehensionReduce(#{qualifiers}, #{initial_value}, #{clauses}, context#{name}))"
       else
-        "Interpreter.comprehensionReduce(#{qualifiers}, #{initial_value}, #{clauses}, context)"
+        "Interpreter.comprehensionReduce(#{qualifiers}, #{initial_value}, #{clauses}, context#{name})"
       end
 
     maybe_encode_frame_line(call, comprehension.line, context)
@@ -628,6 +627,10 @@ defmodule Hologram.Compiler.Encoder do
 
   def encode_ir(%IR.FloatType{value: value}, _context) do
     encode_primitive_type(:float, value, false)
+  end
+
+  def encode_ir(%IR.FunctionClause{} = clause, %{clause: nil} = context) do
+    encode_ir(clause, %{context | clause: clause})
   end
 
   def encode_ir(%IR.FunctionClause{} = clause, context) do
@@ -903,13 +906,22 @@ defmodule Hologram.Compiler.Encoder do
       ) do
     body_js = encode_closure(body, context)
     clauses_js = encode_as_array(clauses, context)
-    else_clauses_js = encode_as_array(else_clauses, context)
+
+    # The BEAM makes a function of the else clauses, whose own arg is the unmatched value.
+    else_free_variables = IR.free_variables(else_clauses)
+    else_arity = 1 + MapSet.size(else_free_variables)
+    else_clauses_js = encode_as_array(else_clauses, %{context | fun_arity: else_arity})
+
+    else_frame_args_js =
+      if else_clauses != [] and generated_function_frame?(context) do
+        encode_optional_args([encode_generated_function_name(context), else_arity])
+      end
 
     call =
       if context.async? do
-        "(await Interpreter.asyncWith(#{body_js}, #{clauses_js}, #{else_clauses_js}, context))"
+        "(await Interpreter.asyncWith(#{body_js}, #{clauses_js}, #{else_clauses_js}, context#{else_frame_args_js}))"
       else
-        "Interpreter.with(#{body_js}, #{clauses_js}, #{else_clauses_js}, context)"
+        "Interpreter.with(#{body_js}, #{clauses_js}, #{else_clauses_js}, context#{else_frame_args_js})"
       end
 
     maybe_encode_frame_line(call, line, context)
@@ -1152,6 +1164,125 @@ defmodule Hologram.Compiler.Encoder do
 
   defp collect_chain_operands(_function, ir, last_line, acc), do: [{ir, last_line} | acc]
 
+  # The arity of the function the BEAM makes of each generator, without the outer variables the
+  # function uses: the item, the accumulator unless Elixir compiles the comprehension to a plain
+  # map, and the collector function when there is one.
+  defp comprehension_own_arity(%IR.Comprehension{} = comprehension) do
+    arity = if mapping_comprehension?(comprehension), do: 1, else: 2
+
+    if inline_collectable?(comprehension.collectable), do: arity, else: arity + 1
+  end
+
+  # Adds the occurrences of each versioned variable in the given IR to the given counts.
+  defp count_variables(%IR.Variable{version: nil}, counts), do: counts
+
+  defp count_variables(%IR.Variable{name: name, version: version}, counts) do
+    Map.update(counts, {name, version}, 1, &(&1 + 1))
+  end
+
+  defp count_variables(ir, counts) when is_list(ir) do
+    Enum.reduce(ir, counts, &count_variables/2)
+  end
+
+  defp count_variables(ir, counts) when is_map(ir) do
+    ir
+    |> Map.values()
+    |> count_variables(counts)
+  end
+
+  defp count_variables(ir, counts) when is_tuple(ir) do
+    ir
+    |> Tuple.to_list()
+    |> count_variables(counts)
+  end
+
+  defp count_variables(_ir, counts), do: counts
+
+  # Whether the given IR is a capture of a function in a module held in a variable, like
+  # &mod.my_fun/1. The BEAM never shows such a capture, whatever args it's called with. Its params
+  # are named $1, $2 and so on, as in any & function, so one that calls a function of its own
+  # param's module, like & &1.my_fun(&1), is told apart by that.
+  defp dynamic_module_capture?(%IR.AnonymousFunctionType{
+         clauses: [
+           %IR.FunctionClause{
+             params: [%IR.Variable{name: :"$1"} | _rest] = params,
+             guards: [],
+             body: %IR.Block{
+               expressions: [
+                 %IR.RemoteFunctionCall{module: %IR.Variable{} = module, args: params}
+               ]
+             }
+           }
+         ]
+       }),
+       do: module not in params
+
+  defp dynamic_module_capture?(_ir), do: false
+
+  # Whether the given IR is one of the shapes of an empty MapSet that Elixir recognizes when it
+  # compiles a comprehension: MapSet.new(), MapSet.new([]), %MapSet{} and a module attribute with
+  # an empty MapSet, which is written out as a map.
+  defp empty_map_set?(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: MapSet},
+         function: :new,
+         args: args
+       }) do
+    args in [[], [%IR.ListType{data: []}]]
+  end
+
+  defp empty_map_set?(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: MapSet},
+         function: :__struct__,
+         args: [
+           %IR.ListType{
+             data: [%IR.TupleType{data: [%IR.AtomType{value: :map}, %IR.MapType{data: []}]}]
+           }
+         ]
+       }),
+       do: true
+
+  defp empty_map_set?(%IR.MapType{
+         data: [
+           {%IR.AtomType{value: :__struct__}, %IR.AtomType{value: MapSet}},
+           {%IR.AtomType{value: :map}, %IR.MapType{data: []}}
+         ]
+       }),
+       do: true
+
+  defp empty_map_set?(_ir), do: false
+
+  # The clauses are encoded with the context's fun_arity. frame_arity_js is the arity shown in the
+  # function's stacktrace frame, nil when it is the function's own arity.
+  defp encode_anonymous_function(
+         %IR.AnonymousFunctionType{arity: arity, clauses: clauses},
+         frame_arity_js,
+         context
+       ) do
+    # The clauses JavaScript, the ports and plain code call are encoded as outside waiting code,
+    # so closures inside them get no waiting body. A closure whose own body waits already is
+    # waiting code, so in waiting code that one body is the waiting body too.
+    async? = has_async_call?(clauses, context)
+    clause_context = %{context | async?: async?, copy?: async? and context.copy?}
+    clauses_js = encode_as_array(clauses, clause_context)
+
+    name_js =
+      if context.function, do: encode_as_string(anonymous_function_name(context), true)
+
+    # A closure built in waiting code also carries a waiting body, the one waiting code that calls
+    # it runs (see Interpreter.asyncCallAnonymousFunction()).
+    async_clauses_js =
+      if context.copy? and not async? do
+        encode_as_array(clauses, %{context | async?: true})
+      end
+
+    # Only stacktrace frames use the frame arity.
+    present_frame_arity_js = if generated_function_frame?(context), do: frame_arity_js
+
+    optional_args_js = encode_optional_args([name_js, async_clauses_js, present_frame_arity_js])
+
+    "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{optional_args_js})"
+  end
+
   defp encode_as_array(data, context, encoder \\ &encode_ir/2) do
     data
     |> Enum.map_join(", ", &encoder.(&1, context))
@@ -1180,12 +1311,6 @@ defmodule Hologram.Compiler.Encoder do
     value
     |> encode_as_string(false)
     |> StringUtils.wrap("\"", "\"")
-  end
-
-  defp encode_anonymous_function_name(%Context{function: nil}), do: ""
-
-  defp encode_anonymous_function_name(context) do
-    ", " <> encode_as_string(anonymous_function_name(context), true)
   end
 
   defp encode_bitstring_modifier({:size, size}, context) do
@@ -1322,6 +1447,23 @@ defmodule Hologram.Compiler.Encoder do
     end
   end
 
+  # The BEAM merges an anonymous function called right where it's written into the function around
+  # it when the args are simple, so its body raises as that function and has no stacktrace frame of
+  # its own, which a null frame arity tells the client.
+  defp encode_called_function(
+         %IR.AnonymousFunctionType{captured_function: nil} = ir,
+         args,
+         context
+       ) do
+    if dynamic_module_capture?(ir) or Enum.all?(args, &simple_arg?(&1, context)) do
+      encode_anonymous_function(ir, "null", context)
+    else
+      encode_ir(ir, context)
+    end
+  end
+
+  defp encode_called_function(ir, _args, context), do: encode_ir(ir, context)
+
   # The last operand of a chain, which is the chain's value as it is.
   defp encode_chain_value({:literal_run, subject, literals}, context) do
     "Type.boolean(#{encode_literal_set_lookup(subject, literals, context)})"
@@ -1386,8 +1528,9 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   defp encode_clause_head(%IR.FunctionClause{} = clause, context) do
-    params_array = encode_as_array(clause.params, %{context | pattern?: true})
-    guard_context = %{context | guard?: true}
+    clause_context = %{context | clause: clause}
+    params_array = encode_as_array(clause.params, %{clause_context | pattern?: true})
+    guard_context = %{clause_context | guard?: true}
 
     properties =
       Enum.reject(
@@ -1410,14 +1553,14 @@ defmodule Hologram.Compiler.Encoder do
     end
   end
 
-  defp encode_clause_properties(%IR.Clause{} = clause, context) do
+  defp encode_clause_properties(%IR.Clause{} = clause, context, body_context \\ nil) do
     match = encode_ir(clause.match, %{context | pattern?: true})
 
     # Guards are never async — Elixir guards are restricted to a safe subset of functions.
     guards =
       encode_as_array(clause.guards, %{context | async?: false, guard?: true}, &encode_closure/2)
 
-    body = encode_closure(clause.body, context)
+    body = encode_closure(clause.body, body_context || context)
 
     [match: match, guards: guards, body: body]
   end
@@ -1442,25 +1585,75 @@ defmodule Hologram.Compiler.Encoder do
     "(context) => #{encode_ir(ir, context)}"
   end
 
-  defp encode_comprehension_qualifier(%IR.Clause{} = clause, context) do
+  # A generator's source is encoded with the source context, everything else with the context.
+  defp encode_comprehension_qualifier(%IR.Clause{} = clause, context, source_context) do
     type_js = encode_as_string("generator", true)
-    encode_as_object([type: type_js] ++ encode_clause_properties(clause, context))
+
+    encode_as_object(
+      [type: type_js] ++
+        encode_clause_properties(clause, context, source_context) ++
+        generator_frame_properties(context)
+    )
   end
 
   defp encode_comprehension_qualifier(
          %IR.ComprehensionBitstringGenerator{} = generator,
-         context
+         context,
+         source_context
        ) do
     type_js = encode_as_string("bitstring_generator", true)
     match_js = encode_ir(generator.match, %{context | pattern?: true})
-    body_js = encode_closure(generator.body, context)
+    body_js = encode_closure(generator.body, source_context)
 
-    encode_as_object(type: type_js, match: match_js, body: body_js)
+    encode_as_object(
+      [type: type_js, match: match_js, body: body_js] ++ generator_frame_properties(context)
+    )
   end
 
-  defp encode_comprehension_qualifier(%IR.ComprehensionFilter{expression: expr}, context) do
+  defp encode_comprehension_qualifier(
+         %IR.ComprehensionFilter{expression: expr},
+         context,
+         _source_context
+       ) do
     type_js = encode_as_string("filter", true)
     encode_as_object(type: type_js, filter: encode_closure(expr, context))
+  end
+
+  # The BEAM makes a function of each generator. It runs the generator's guards, the filters after
+  # it and the source of the next generator, whose function is nested in it. The last one runs the
+  # body. The first generator's source runs in the function around the comprehension.
+  #
+  # Returns the encoded qualifiers and the context to encode the body with.
+  defp encode_comprehension_qualifiers(comprehension, context) do
+    own_arity = comprehension_own_arity(comprehension)
+    reducer_clauses = comprehension.reducer && comprehension.reducer.clauses
+    body = [comprehension.mapper, reducer_clauses]
+
+    {qualifiers_js, body_context} =
+      encode_comprehension_qualifiers(comprehension.qualifiers, own_arity, body, context)
+
+    {"[#{Enum.join(qualifiers_js, ", ")}]", body_context}
+  end
+
+  defp encode_comprehension_qualifiers([], _own_arity, _body, context), do: {[], context}
+
+  defp encode_comprehension_qualifiers([qualifier | rest], own_arity, body, context) do
+    qualifier_context =
+      case qualifier do
+        %IR.ComprehensionFilter{} ->
+          context
+
+        generator ->
+          free_variables = IR.free_variables([%{generator | body: nil}, rest, body])
+          %{context | fun_arity: own_arity + MapSet.size(free_variables)}
+      end
+
+    qualifier_js = encode_comprehension_qualifier(qualifier, qualifier_context, context)
+
+    {rest_js, body_context} =
+      encode_comprehension_qualifiers(rest, own_arity, body, qualifier_context)
+
+    {[qualifier_js | rest_js], body_context}
   end
 
   defp encode_dynamic_named_function_call(module, function, args, context) do
@@ -1473,6 +1666,16 @@ defmodule Hologram.Compiler.Encoder do
       "(await Interpreter.asyncCallNamedFunction(#{module_js}, #{function_js}, #{args_js}, context))"
     else
       "Interpreter.callNamedFunction(#{module_js}, #{function_js}, #{args_js}, context)"
+    end
+  end
+
+  # The name in the stacktrace frames of the functions that the BEAM makes of parts of a definition,
+  # like a comprehension's generators or the else clauses of a with, nil when they have none.
+  defp encode_generated_function_name(context) do
+    if generated_function_frame?(context) do
+      context
+      |> anonymous_function_name()
+      |> encode_as_string(true)
     end
   end
 
@@ -1591,6 +1794,16 @@ defmodule Hologram.Compiler.Encoder do
       end
 
     encode_dynamic_named_function_call(module_ir, function_ir, args_ir, context)
+  end
+
+  # The trailing args of a JavaScript call, each with the comma before it. The missing ones, given
+  # as nil, are left out at the end and passed as null in front of a present one.
+  defp encode_optional_args(args) do
+    args
+    |> Enum.reverse()
+    |> Enum.drop_while(&is_nil/1)
+    |> Enum.reverse()
+    |> Enum.map_join(&", #{&1 || "null"}")
   end
 
   defp encode_primitive_type(type, value, as_string)
@@ -1735,6 +1948,25 @@ defmodule Hologram.Compiler.Encoder do
       IR.has_call_to?(clauses, context.module, context.async_mfas)
   end
 
+  # Whether the given IR is a literal, or a map or struct with only such values in it.
+  defp fixed_value?(%IR.ListType{data: data}), do: Enum.all?(data, &fixed_value?/1)
+
+  defp fixed_value?(%IR.MapType{data: data}) do
+    Enum.all?(data, fn {key, value} -> fixed_value?(key) and fixed_value?(value) end)
+  end
+
+  # %MyStruct{...}, which the transformer turns into this call.
+  defp fixed_value?(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{},
+         function: :__struct__,
+         args: [%IR.ListType{} = fields]
+       }),
+       do: fixed_value?(fields)
+
+  defp fixed_value?(%IR.TupleType{data: data}), do: Enum.all?(data, &fixed_value?/1)
+
+  defp fixed_value?(ir), do: literal?(ir)
+
   # Whether a call to :erlang.error/1 or :erlang.error/2 with the given reason can give an error
   # whose message names the function that raises. A reason that isn't written out in the code may be one.
   defp frame_dependent_reason?(%IR.AtomType{value: value}),
@@ -1762,6 +1994,18 @@ defmodule Hologram.Compiler.Encoder do
   defp frame_line?(_line, %Context{guard?: true}), do: false
 
   defp frame_line?(_line, _context), do: Hologram.client_stacktraces?()
+
+  # Whether the functions that the BEAM makes of parts of a definition get what the client needs for
+  # their stacktrace frames.
+  defp generated_function_frame?(context) do
+    context.function != nil and Hologram.client_stacktraces?()
+  end
+
+  # The generator's properties that only stacktrace frames use. The context is the one its function
+  # is encoded with.
+  defp generator_frame_properties(context) do
+    if generated_function_frame?(context), do: [arity: context.fun_arity], else: []
+  end
 
   # Replaces each literal run among the operands of a chain with one operand that stands for the
   # whole run: {:literal_run, subject, literals}. A literal run is two or more operands in a row
@@ -1801,6 +2045,21 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   defp has_match_operator?(_ast), do: false
+
+  # Whether Elixir compiles a comprehension that collects into the given IR without the collector
+  # function of the collectable.
+  defp inline_collectable?(%IR.ListType{data: []}), do: true
+
+  defp inline_collectable?(%IR.MapType{data: []}), do: true
+
+  defp inline_collectable?(%IR.StringType{value: ""}), do: true
+
+  defp inline_collectable?(%IR.BitstringType{segments: []}), do: true
+
+  # The app's modules are compiled with the Elixir version that runs this code.
+  defp inline_collectable?(ir) do
+    empty_map_set?(ir) and Version.match?(System.version(), ">= 1.20.0")
+  end
 
   # Whether the given IR is a term written out in the code, with nothing in it to evaluate.
   defp literal?(%IR.AtomType{}), do: true
@@ -1842,6 +2101,33 @@ defmodule Hologram.Compiler.Encoder do
       []
     end
   end
+
+  # Whether Elixir compiles the given comprehension to a plain map over its items, whose function
+  # takes no accumulator. The BEAM's own comprehensions, which Elixir uses for bitstring generators,
+  # count as one.
+  defp mapping_comprehension?(%IR.Comprehension{
+         reducer: nil,
+         unique: %IR.AtomType{value: false},
+         qualifiers: [
+           %IR.Clause{match: %match_struct{}, guards: []}
+         ],
+         collectable: collectable,
+         unused?: false
+       })
+       when match_struct in [IR.MatchPlaceholder, IR.Variable] do
+    collectable in [%IR.ListType{data: []}, %IR.MapType{data: []}]
+  end
+
+  defp mapping_comprehension?(%IR.Comprehension{
+         reducer: nil,
+         unique: %IR.AtomType{value: false},
+         qualifiers: qualifiers,
+         collectable: %IR.ListType{data: []}
+       }) do
+    not Enum.any?(qualifiers, &is_struct(&1, IR.Clause))
+  end
+
+  defp mapping_comprehension?(_comprehension), do: false
 
   # A stacktrace frame reports the line the function currently running has
   # reached, so each call records its own line before it is made - the way the
@@ -1971,6 +2257,29 @@ defmodule Hologram.Compiler.Encoder do
     |> Enum.all?()
   end
 
+  # Whether the BEAM merges an anonymous function called right where it's written with the given arg
+  # into the function around it. These are the shapes known to be merged, any other isn't taken as
+  # one. A capture from the module being compiled may be a local one, which isn't merged.
+  defp simple_arg?(%IR.Variable{}, _context), do: true
+
+  defp simple_arg?(%IR.ListType{data: data}, context) do
+    Enum.all?(data, &simple_arg?(&1, context))
+  end
+
+  defp simple_arg?(%IR.TupleType{data: data}, context) do
+    Enum.all?(data, &simple_arg?(&1, context))
+  end
+
+  defp simple_arg?(%IR.ConsOperator{head: head, tail: tail}, context) do
+    simple_arg?(head, context) and simple_arg?(tail, context)
+  end
+
+  defp simple_arg?(%IR.AnonymousFunctionType{captured_module: module}, context) do
+    module not in [nil, context.module]
+  end
+
+  defp simple_arg?(ir, _context), do: fixed_value?(ir)
+
   # Splits the node atom at the start of a PID, port or reference body in the external term
   # format into the node name and what follows it. term_to_binary/2 with minor_version: 2 writes
   # the node as SMALL_ATOM_UTF8_EXT when its name fits in 255 bytes and as ATOM_UTF8_EXT otherwise.
@@ -1982,6 +2291,44 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   defp struct_literal?(_ir), do: false
+
+  # Whether the given bitstring segment is an integer one in a pattern, whose variable is never
+  # read. The BEAM doesn't build the integer of such a segment, so one past its integer size limit
+  # still matches, and the segment is encoded like one with `_`. A variable's version is unique in a
+  # function clause, nested functions included, so a variable that occurs in the outermost clause
+  # once is only bound. A variable read only by code the Erlang compiler drops, like `_ = {x, 1}`,
+  # still counts as read here, so an integer past the limit fails the match, unlike on the BEAM.
+  defp unused_integer_segment?(
+         %IR.Variable{name: name, version: version},
+         modifiers,
+         %Context{clause: %IR.FunctionClause{} = clause, pattern?: true}
+       )
+       when version != nil do
+    modifiers[:type] == :integer and
+      clause
+      |> unused_variables()
+      |> MapSet.member?({name, version})
+  end
+
+  defp unused_integer_segment?(_value, _modifiers, _context), do: false
+
+  # The variables that occur in the given function clause once, as {name, version} tuples.
+  defp unused_variables(clause) do
+    counted_clauses = Process.get(@unused_variables_key, [])
+
+    case List.keyfind(counted_clauses, clause, 0) do
+      {_clause, variables} ->
+        variables
+
+      nil ->
+        variables =
+          for {variable, 1} <- count_variables(clause, %{}), into: MapSet.new(), do: variable
+
+        Process.put(@unused_variables_key, [{clause, variables} | counted_clauses])
+
+        variables
+    end
+  end
 
   # Whether waiting code calls the given function through its waiting version, keyed
   # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting
@@ -2006,6 +2353,7 @@ defmodule Hologram.Compiler.Encoder do
     |> declare_literal_sets(context)
   after
     Process.delete(@literal_sets_key)
+    Process.delete(@unused_variables_key)
   end
 
   # Puts the declarations of the literal sets collected so far in front of the given statement, in

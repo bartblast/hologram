@@ -272,7 +272,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              "if (!(x0 < x1)) return Interpreter.raiseFunctionClause(\"m\", \"g\", [], null, null);\n// any test\n"
   end
 
-  describe "compile/3 with :functions and :skip" do
+  describe "compile/3 with :functions, :skip and :external" do
     @source """
     -module(compile_test).
     -export([a/1, b/1, d/1, e/1]).
@@ -355,6 +355,13 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       assert defined(js) == ["e/1"]
       assert js =~ ~s/(...args) => Erlang_Compile_Test["-e\/1-fun-0-\/3"](...args)/
+    end
+
+    test "leaves out an external function and calls it through the module proxy" do
+      js = compile_source(@source, functions: MapSet.new(a: 1), external: MapSet.new(c: 1))
+
+      assert defined(js) == ["a/1"]
+      assert js =~ ~s/Erlang_Compile_Test["c\/1"](x0)/
     end
 
     test "leaves out given functions that are BIFs or don't exist" do
@@ -553,11 +560,12 @@ defmodule Hologram.Compiler.BytecodeTest do
   describe "compile/3 with :pausable_mfas" do
     @source """
     -module(pausable_test).
-    -export([a/1, b/1, t/1]).
+    -export([a/1, b/1, t/1, d/1]).
     a(X) -> {a_constant, c(X)}.
     b(X) -> X.
     c(X) -> b(X).
     t(F) -> F().
+    d(X) -> {d_constant, b(X)}.
     """
 
     @functions MapSet.new(a: 1, b: 1)
@@ -652,6 +660,71 @@ defmodule Hologram.Compiler.BytecodeTest do
                      compile_source(@source,
                        skip: MapSet.new(b: 1),
                        pausable_mfas: MapSet.new([{:pausable_test, :b, 1}])
+                     )
+                   end
+    end
+
+    test "enters an external function of the set through the module proxy" do
+      js =
+        compile_source(@source,
+          functions: MapSet.new(c: 1, d: 1),
+          external: MapSet.new(b: 1),
+          pausable_mfas:
+            MapSet.new([
+              {:pausable_test, :b, 1},
+              {:pausable_test, :c, 1},
+              {:pausable_test, :d, 1}
+            ])
+        )
+
+      refute js =~ ~s/"pausable_test", "b"/
+
+      # The body call of d/1
+      assert js =~ ~r/S\.push\(p, \d+\); return Erlang_Pausable_Test\["b\/1"\]\.entry;/
+
+      # The tail call of c/1
+      assert js =~ ~s/X[0] = x0; $.dropFrame(); return Erlang_Pausable_Test["b\/1"].entry;/
+    end
+
+    test "raises for an external function in the async set or skipped too" do
+      mfas = MapSet.new([{:pausable_test, :b, 1}])
+      external = MapSet.new(b: 1)
+
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in both the pausable set and the async set",
+                   fn ->
+                     compile_source(@source,
+                       external: external,
+                       async_mfas: mfas,
+                       pausable_mfas: mfas
+                     )
+                   end
+
+      assert_raise ArgumentError,
+                   ":pausable_test.b/1 is in the pausable set, but it's skipped, so it has no " <>
+                     "pausable version",
+                   fn ->
+                     compile_source(@source,
+                       external: external,
+                       skip: external,
+                       pausable_mfas: mfas
+                     )
+                   end
+    end
+
+    test "raises for an external BIF" do
+      {:lists, binary, _file} = :code.get_object_code(:lists)
+
+      assert_raise ArgumentError,
+                   ":lists.member/2 is in the pausable set, but it's a BIF, so it has no " <>
+                     "pausable version",
+                   fn ->
+                     binary
+                     |> BeamFile.read()
+                     |> compile(families(),
+                       functions: MapSet.new(reverse: 1),
+                       external: MapSet.new(member: 2),
+                       pausable_mfas: MapSet.new([{:lists, :member, 2}])
                      )
                    end
     end
@@ -1209,9 +1282,64 @@ defmodule Hologram.Compiler.BytecodeTest do
                {:named, 1} => [{:erlang, :error, 3}, {:m, :fmt, 2}],
                {:default, 1} => [{:calls_test, :format_error, 2}, {:erlang, :error, 3}],
                {:non_atom, 1} => [{:erlang, :error, 3}],
-               {:runtime_map, 1} => [{:erlang, :error, 3}],
+               {:runtime_map, 1} => [{:calls_test, :format_error, 2}, {:erlang, :error, 3}],
                {:no_error_call, 0} => []
              }
+    end
+
+    test "error_info formatter named by a map built at runtime" do
+      assert calls("""
+             -export([named/1, runtime_module/2, no_error_call/1]).
+             named(X) ->
+               ErrorInfo = \#{cause => X, module => m, function => fmt},
+               erlang:error(badarg, [X], [{error_info, ErrorInfo}]).
+             runtime_module(X, M) -> erlang:error(badarg, [X], [{error_info, \#{module => M}}]).
+             no_error_call(X) -> [{error_info, \#{cause => X}}].
+             """) == %{
+               {:named, 1} => [{:erlang, :error, 3}, {:m, :fmt, 2}],
+               {:runtime_module, 2} => [{:erlang, :error, 3}],
+               {:no_error_call, 1} => []
+             }
+    end
+
+    test "error_info formatter named by a literal with a runtime option after it" do
+      assert calls("""
+             -export([f/2]).
+             f(X, Y) ->
+               erlang:error(badarg, [X], [{error_info, \#{module => m, cause => fun lists:last/1}}, {other, Y}]).
+             """) == %{
+               {:f, 2} => [{:erlang, :error, 3}, {:lists, :last, 1}, {:m, :format_error, 2}]
+             }
+    end
+
+    test "error_info formatter named by an update of an unknown map" do
+      calls =
+        calls("""
+        -export([both/2, module/2]).
+        both(X, Info) ->
+          erlang:error(badarg, [X], [{error_info, Info\#{module => m, function => fmt}}]).
+        module(X, Info) -> erlang:error(badarg, [X], [{error_info, Info\#{module => m}}]).
+        """)
+
+      # An update of a term that isn't a map raises with erlang:error/1.
+      assert calls == %{
+               {:both, 2} => [{:erlang, :error, 1}, {:erlang, :error, 3}, {:m, :fmt, 2}],
+               {:module, 2} => [{:erlang, :error, 1}, {:erlang, :error, 3}]
+             }
+    end
+
+    test "error_info formatter named by a runtime map with a binary or a fun after it" do
+      calls =
+        calls("""
+        -export([binary/2, function/2]).
+        binary(X, Y) ->
+          erlang:error(badarg, [X], [{error_info, \#{cause => X, module => m}}, {other, <<Y/binary>>}]).
+        function(X, Y) ->
+          erlang:error(badarg, [X], [{error_info, \#{cause => X, module => m}}, {other, fun() -> Y end}]).
+        """)
+
+      assert {:m, :format_error, 2} in calls[{:binary, 2}]
+      assert {:m, :format_error, 2} in calls[{:function, 2}]
     end
 
     test "error_info formatter of an Erlang module, by default the module's own" do
@@ -1232,6 +1360,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       assert MapSet.member?(calls[{:named_formatter, 1}], {:my_formatter_module, :fmt, 2})
       assert MapSet.member?(calls[{:default_formatter, 1}], {Module1, :format_error, 2})
+      assert MapSet.member?(calls[{:runtime_map_formatter, 1}], {:my_formatter_module, :fmt, 2})
     end
 
     test "Elixir modules an Elixir module names by their alias atoms" do

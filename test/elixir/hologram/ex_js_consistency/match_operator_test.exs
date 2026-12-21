@@ -16,6 +16,31 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
     ^left = right
   end
 
+  # The variables are in macros, where the compiler doesn't warn about an unused variable or a read
+  # one with a leading underscore.
+
+  defmacrop match_read_underscored_segment(right, size) do
+    quote do
+      size = unquote(size)
+
+      case unquote(right) do
+        <<_h::size(^size), r::binary>> -> {_h > 0, r}
+        _fallback -> :no_match
+      end
+    end
+  end
+
+  defmacrop match_unused_segment(right, size) do
+    quote do
+      size = unquote(size)
+
+      case unquote(right) do
+        <<h::size(^size), r::binary>> -> r
+        _fallback -> :no_match
+      end
+    end
+  end
+
   describe "atom type" do
     # :abc = :abc
     test "left atom == right atom" do
@@ -131,6 +156,73 @@ defmodule Hologram.ExJsConsistency.MatchOperatorTest do
       assert_error MatchError, build_match_error_msg(right), fn ->
         <<^x::float>> = right
       end
+    end
+
+    # The match compares inside, so a failure doesn't print a huge integer.
+    test "integer segment wider than the BEAM's integers, value that fits" do
+      size = wrap_term(4_194_241)
+      right = wrap_term(<<0::1, -1::size(4_194_240)>>)
+
+      result =
+        case right do
+          <<value::size(^size)>> -> value > 0
+          _fallback -> :no_match
+        end
+
+      assert result == true
+    end
+
+    test "integer segment wider than the BEAM's integers, unsigned value past the limit" do
+      size = wrap_term(4_194_241)
+      right = wrap_term(<<-1::size(4_194_241)>>)
+
+      result =
+        case right do
+          <<value::size(^size)>> -> value > 0
+          _fallback -> :no_match
+        end
+
+      assert result == :no_match
+    end
+
+    test "integer segment wider than the BEAM's integers, signed value past the limit" do
+      size = wrap_term(4_194_241)
+      right = wrap_term(<<1::1, 0::size(4_194_240)>>)
+
+      result =
+        case right do
+          <<value::signed-size(^size)>> -> value < 0
+          _fallback -> :no_match
+        end
+
+      assert result == :no_match
+    end
+
+    test "integer segment wider than the BEAM's integers, value past the limit, unused variable" do
+      size = wrap_term(4_194_248)
+      right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
+
+      assert match_unused_segment(right, size) == <<1, 2>>
+    end
+
+    test "integer segment wider than the BEAM's integers, value past the limit, unused variable with a leading underscore" do
+      size = wrap_term(4_194_248)
+      right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
+
+      result =
+        case right do
+          <<_h::size(^size), r::binary>> -> r
+          _fallback -> :no_match
+        end
+
+      assert result == <<1, 2>>
+    end
+
+    test "integer segment wider than the BEAM's integers, value past the limit, read variable with a leading underscore" do
+      size = wrap_term(4_194_248)
+      right = wrap_term(<<-1::size(4_194_248), 1, 2>>)
+
+      assert match_read_underscored_segment(right, size) == :no_match
     end
 
     test "float segment with infinity bits at 64 bits" do

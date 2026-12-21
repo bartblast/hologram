@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Realtime
   alias Hologram.Reflection
 
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module1, as: BytecodeModule1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module1
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module10
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module11
@@ -2461,6 +2462,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_beam_module(call_graph, :base64, CompiledErlang.info(:base64, @erlang_js_dir), nil)
 
       assert has_edge?(call_graph, {:base64, :decode_binary, 6}, {:base64, :format_error, 2})
+    end
+
+    test "adds the same edge as the IR to the formatter an error_info map built at runtime names",
+         %{empty_call_graph: ir_call_graph} do
+      beam_call_graph =
+        start(erlang_info_plt: PLT.start(), beam_elixir_modules: MapSet.new([BytecodeModule1]))
+
+      info = CompiledErlang.info(BytecodeModule1, @erlang_js_dir)
+      build_beam_module(beam_call_graph, BytecodeModule1, info, nil)
+      build(ir_call_graph, IR.for_module(BytecodeModule1))
+
+      from_vertex = {BytecodeModule1, :runtime_map_formatter, 1}
+      to_vertex = {:my_formatter_module, :fmt, 2}
+
+      assert has_edge?(ir_call_graph, from_vertex, to_vertex)
+      assert has_edge?(beam_call_graph, from_vertex, to_vertex)
     end
 
     test "adds an edge to the function a spelled-out spawn/3 names",
@@ -5454,6 +5471,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> CallGraph.clone()
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_gate(Module43, %{
+          beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
         })
@@ -5477,6 +5495,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> CallGraph.clone()
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_gate(Module44, %{
+          beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
         })
@@ -5499,6 +5518,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> CallGraph.clone()
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_gate(Module43, %{
+          beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{exposed: %{}, open: MapSet.new([{:__schema__, 1}]), page_callers: %{}}
         })
@@ -8059,6 +8079,29 @@ defmodule Hologram.Compiler.CallGraphTest do
                open: MapSet.new([{:__changeset__, 0}, {:__schema__, 2}, {:__struct__, 1}]),
                page_callers: %{}
              }
+    end
+
+    # erlc inlines inlined/1 into calling_inlined_with_param/1, which passes it a value from state, so
+    # the graph shows only the caller passing a written module.
+    test "follows the callers of a BEAM-built Elixir module's functions through its IR" do
+      module = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3
+
+      call_graph =
+        start(erlang_info_plt: PLT.start(), beam_elixir_modules: MapSet.new([module]))
+
+      info = CompiledErlang.info(module, @erlang_js_dir)
+      build_beam_module(call_graph, module, info, IR.for_module(module))
+
+      runtime_mfas = [
+        {module, :calling_inlined_with_literal, 0},
+        {module, :calling_inlined_with_param, 1},
+        {module, :inlined, 1},
+        {module, :through_inlined, 1}
+      ]
+
+      result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
+
+      assert result.open == MapSet.new([{:__changeset__, 0}])
     end
 
     test "ignores the dynamic calls of functions outside the runtime", %{

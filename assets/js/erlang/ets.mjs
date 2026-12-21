@@ -19,8 +19,10 @@ const Erlang_Ets = {
     // bytes, in the order the BEAM lists them, or {program}, whose run(term) gives the result of
     // the first clause that matches the term, or undefined when none does. The spec is checked and
     // compiled once, so running the program only matches against what's compiled here: a head
-    // becomes a flat list of steps, run in a loop, so neither compiling nor matching recurses.
-    // Throws HologramInterpreterError for a clause that holds what Hologram can't compile yet.
+    // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
+    // both run in a loop, so neither compiling nor running recurses. Throws
+    // HologramInterpreterError for a clause with a function call or a malformed tuple in its guards
+    // or body, which Hologram can't compile yet.
 
     const errors = [];
 
@@ -106,8 +108,8 @@ const Erlang_Ets = {
     // When a head holds a variable numbered 25 or more, the BEAM numbers every variable-shaped atom
     // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
     // (match_compact()). That keeps the order of the variables, so the client binds them by their
-    // own numbers, and only the variable-shaped atoms a head matches as they are, those in map
-    // keys, change. Gives each variable number in the spec its new atom.
+    // own numbers, and only the variable-shaped atoms taken as they are, those in a head's map
+    // keys and in {const, T}, change. Gives each variable number in the spec its new atom.
     const renumberVariables = () => {
       const numbers = new Set();
       const stack = [...clauses];
@@ -351,6 +353,104 @@ const Erlang_Ets = {
       }
     };
 
+    // The BEAM keeps a map with up to this many keys as a flat map, and a bigger one as a hash trie,
+    // whose parts it compiles in another order.
+    const FLAT_MAP_MAX_SIZE = 32;
+
+    // Takes a container's parts off the stack of values and pushes the container.
+    const buildContainer = ({op, partCount}, values) => {
+      if (op === "cons") {
+        const tail = values.pop();
+        const head = values.pop();
+        values.push(Type.cons(head, tail));
+
+        return;
+      }
+
+      // The parts were pushed last to first, except those of a big map.
+      const parts = [];
+
+      for (let i = 0; i < partCount; ++i) {
+        parts.push(values.pop());
+      }
+
+      if (op === "tuple") {
+        values.push(Type.tuple(parts));
+        return;
+      }
+
+      // A big map's parts were pushed entry by entry, each key before its value.
+      if (op === "bigMap") {
+        const entries = [];
+
+        for (let i = partCount - 1; i > 0; i -= 2) {
+          entries.push([parts[i], parts[i - 1]]);
+        }
+
+        values.push(Type.map(entries));
+        return;
+      }
+
+      // A flat map's parts are its keys and then its values.
+      const size = partCount / 2;
+
+      values.push(
+        Type.map(parts.slice(0, size).map((key, i) => [key, parts[size + i]])),
+      );
+    };
+
+    // Adds the instruction that builds a container, or builds the container right away when all of
+    // its parts are constants, as the BEAM does.
+    const addBuildInstruction = (instructions, instruction) => {
+      const partsStart = instructions.length - instruction.partCount;
+
+      for (let i = partsStart; i < instructions.length; ++i) {
+        if (instructions[i].op !== "constant") {
+          instructions.push(instruction);
+          return;
+        }
+      }
+
+      const values = instructions
+        .splice(partsStart)
+        .map((part) => part.constant);
+      buildContainer(instruction, values);
+      instructions.push({op: "constant", constant: values[0]});
+    };
+
+    const evaluate = (instructions, term, bindings) => {
+      const values = [];
+
+      for (const instruction of instructions) {
+        switch (instruction.op) {
+          case "constant":
+            values.push(instruction.constant);
+            break;
+
+          case "variable":
+            values.push(bindings.get(instruction.number));
+            break;
+
+          case "wholeTerm":
+            values.push(term);
+            break;
+
+          case "allBindings":
+            values.push(
+              Type.list(
+                instruction.numbers.map((number) => bindings.get(number)),
+              ),
+            );
+            break;
+
+          default:
+            buildContainer(instruction, values);
+        }
+      }
+
+      return values[0];
+    };
+
     // Compiles the clauses, or gives RESTART to compile them again with the variables renumbered.
     const compileClauses = (renamed) => {
       const compiledClauses = [];
@@ -381,14 +481,8 @@ const Erlang_Ets = {
           (number1, number2) => number1 - number2,
         );
 
-        const compileExpression = (expression) => {
-          if (isComposite(expression)) {
-            unsupported ??=
-              "tuples, lists and maps in match specification guards and bodies are not yet implemented in Hologram";
-
-            return () => expression;
-          }
-
+        // The instruction that gives the value of an expression with no parts.
+        const compileLeaf = (expression) => {
           const number = variableNumber(expression);
 
           if (number >= 0) {
@@ -396,19 +490,126 @@ const Erlang_Ets = {
               addError(`Variable $${number} is unbound.`);
             }
 
-            return (term, bindings) => bindings.get(number);
+            return {op: "variable", number};
           }
 
           if (isAtomNamed(expression, "$_")) {
-            return (term) => term;
+            return {op: "wholeTerm"};
           }
 
           if (isAtomNamed(expression, "$$")) {
-            return (term, bindings) =>
-              Type.list(sortedNumbers.map((number) => bindings.get(number)));
+            return {op: "allBindings", numbers: sortedNumbers};
           }
 
-          return () => expression;
+          return {op: "constant", constant: expression};
+        };
+
+        // Compiles an expression into instructions that push values on a stack and build containers
+        // from the values on it. The parts are visited in the order dmc_expr() takes them, which is
+        // the order the BEAM lists the unbound variables in: a tuple's elements last to first, a
+        // list cell's head and then its tail, a flat map's values last to first and then its keys
+        // last to first, a big map's entries first to last, each key before its value. The BEAM
+        // keeps the entries of a big map in hash order, which the client doesn't, so the unbound
+        // variables of different entries can be listed in another order.
+        const compileExpression = (root) => {
+          const instructions = [];
+
+          // What's left to do, the next one last: an expression to visit, or the instruction that
+          // builds a container once its parts are visited.
+          const pending = [{expression: root}];
+
+          // The placeholder stands for the part, so a container still finds one instruction for it,
+          // and isn't a constant, so the container isn't built from it. It never runs, since the
+          // clause throws.
+          const addUnsupported = (message) => {
+            unsupported ??= message;
+            instructions.push({op: "unsupported"});
+          };
+
+          while (pending.length > 0) {
+            const {expression, instruction} = pending.pop();
+
+            if (instruction !== undefined) {
+              addBuildInstruction(instructions, instruction);
+            } else if (Type.isTuple(expression)) {
+              const first =
+                Type.tupleSize(expression) > 0
+                  ? Type.tupleGet(expression, 0)
+                  : null;
+
+              if (Type.tupleSize(expression) === 1 && Type.isTuple(first)) {
+                pending.push({
+                  instruction: {op: "tuple", partCount: Type.tupleSize(first)},
+                });
+
+                for (const element of Type.tupleToArray(first)) {
+                  pending.push({expression: element});
+                }
+              } else if (
+                first !== null &&
+                isAtomNamed(first, "const") &&
+                Type.tupleSize(expression) === 2
+              ) {
+                const constant = Type.tupleGet(expression, 1);
+
+                // The BEAM renumbers the variable-shaped atoms in a constant too.
+                instructions.push({
+                  op: "constant",
+                  constant:
+                    renamed === null
+                      ? constant
+                      : renameVariables(constant, renamed),
+                });
+              } else if (
+                first !== null &&
+                Type.isAtom(first) &&
+                !isAtomNamed(first, "const") &&
+                variableNumber(first) < 0
+              ) {
+                addUnsupported(
+                  "function calls in match specification guards and bodies are not yet implemented in Hologram",
+                );
+              } else {
+                addUnsupported(
+                  "errors for malformed tuples in match specification guards and bodies are not yet implemented in Hologram",
+                );
+              }
+            } else if (Type.isMap(expression)) {
+              const entries = Type.mapEntries(expression);
+              const partCount = entries.length * 2;
+
+              if (entries.length > FLAT_MAP_MAX_SIZE) {
+                pending.push({instruction: {op: "bigMap", partCount}});
+
+                for (const [key, value] of entries.reverse()) {
+                  pending.push({expression: value}, {expression: key});
+                }
+              } else {
+                pending.push({instruction: {op: "map", partCount}});
+
+                for (const [key] of entries) {
+                  pending.push({expression: key});
+                }
+
+                for (const [, value] of entries) {
+                  pending.push({expression: value});
+                }
+              }
+            } else if (
+              Type.isList(expression) &&
+              !Type.isEmptyList(expression)
+            ) {
+              pending.push(
+                {instruction: {op: "cons", partCount: 2}},
+                {expression: Type.listTail(expression)},
+                {expression: Type.listHead(expression)},
+              );
+            } else {
+              instructions.push(compileLeaf(expression));
+            }
+          }
+
+          return instructions;
         };
 
         // Mirrors compile_guard_expr(): an error doesn't end the clause.
@@ -497,7 +698,9 @@ const Erlang_Ets = {
 
         if (
           !matchesHead(headSteps, term, bindings) ||
-          !compiledGuards.every((guard) => Type.isTrue(guard(term, bindings)))
+          !compiledGuards.every((guard) =>
+            Type.isTrue(evaluate(guard, term, bindings)),
+          )
         ) {
           continue;
         }
@@ -505,7 +708,7 @@ const Erlang_Ets = {
         let result;
 
         for (const expression of compiledBody) {
-          result = expression(term, bindings);
+          result = evaluate(expression, term, bindings);
         }
 
         return result;

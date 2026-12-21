@@ -19,6 +19,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
@@ -60,6 +61,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page8, as: ImplPage8
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page9, as: ImplPage9
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol, as: ImplProtocol
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol2, as: ImplProtocol2
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct1, as: ImplStruct1
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct2, as: ImplStruct2
   alias Hologram.Test.Fixtures.Compiler.Module50, as: StructLiterals
@@ -190,6 +192,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.Module48
   alias Hologram.Test.Fixtures.Compiler.Module49
   alias Hologram.Test.Fixtures.Compiler.Module51
+  alias Hologram.Test.Fixtures.Compiler.Module52
   alias Hologram.Test.Fixtures.Compiler.Module8
   alias Hologram.Test.Fixtures.Compiler.Module9
 
@@ -533,6 +536,11 @@ defmodule Hologram.CompilerTest do
     }
   end
 
+  defp put_bytecode_elixir_modules(modules) do
+    on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
+    Application.put_env(:hologram, :bytecode_elixir_modules, modules)
+  end
+
   # Bundles the given regex script and returns the names of the regex files in the bundle, sorted.
   # The script's entry file has to be the only other one: the runtime's classes come from the runtime.
   defp regex_bundle_sources(js, opts) do
@@ -566,6 +574,7 @@ defmodule Hologram.CompilerTest do
   # A copy of Hologram's JavaScript sources, so that a test can edit them.
   defp setup_bundle_inputs_test(test_subdir) do
     on_exit(fn ->
+      Application.delete_env(:hologram, :bytecode_elixir_modules)
       Application.delete_env(:hologram, :client_stacktraces)
       Application.delete_env(:hologram, :pausable_execution)
     end)
@@ -598,9 +607,16 @@ defmodule Hologram.CompilerTest do
     |> List.flatten()
   end
 
-  # The functions of the given Erlang module that the script defines, sorted.
-  defp defined_erlang_functions(js, module) do
-    ~r/Interpreter\.defineErlangFunction\("#{module}", "([^"]+)", (\d+),/
+  # The plain functions of the given Erlang module that the script defines, sorted.
+  defp defined_erlang_functions(js, module),
+    do: functions_defined_with(js, "defineErlangFunction", module)
+
+  # The pausable functions of the given Erlang module that the script defines, sorted.
+  defp defined_pausable_functions(js, module),
+    do: functions_defined_with(js, "definePausableFunction", module)
+
+  defp functions_defined_with(js, define, module) do
+    ~r/Interpreter\.#{define}\("#{module}", "([^"]+)", (\d+),/
     |> Regex.scan(js, capture: :all_but_first)
     |> Enum.map(&Enum.join(&1, "/"))
     |> Enum.sort()
@@ -1385,6 +1401,37 @@ defmodule Hologram.CompilerTest do
       refute vertex in reached_vertices
       assert vertex in page_reached_vertices
     end
+
+    # erlc inlines inlined/1 into its caller, so only the IR has the call.
+    test "builds a reached module compiled from bytecode from its BEAM file", %{ir_plt: ir_plt} do
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18
+      module = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3
+
+      caller = {module, :calling_inlined_with_param, 1}
+      callee = {module, :inlined, 1}
+
+      call_graph_from_ir = build_bundle_call_graph!(ir_plt, [page])
+
+      assert CallGraph.has_edge?(call_graph_from_ir, caller, callee)
+      refute PLT.member?(call_graph_from_ir.erlang_info_plt, module)
+
+      put_bytecode_elixir_modules([module])
+      call_graph_from_beam = build_bundle_call_graph!(ir_plt, [page])
+
+      assert caller in reached_vertices(call_graph_from_beam)
+      refute CallGraph.has_edge?(call_graph_from_beam, caller, callee)
+      assert PLT.member?(call_graph_from_beam.erlang_info_plt, module)
+    end
+
+    test "walks from a broadcast caller compiled from bytecode", %{ir_plt: ir_plt} do
+      broadcast_caller = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module6
+      put_bytecode_elixir_modules([broadcast_caller])
+
+      call_graph = build_bundle_call_graph!(ir_plt)
+
+      assert {broadcast_caller, :notify, 0} in reached_vertices(call_graph)
+      assert PLT.member?(call_graph.erlang_info_plt, broadcast_caller)
+    end
   end
 
   describe "build_bundle_inputs/1" do
@@ -1440,6 +1487,15 @@ defmodule Hologram.CompilerTest do
       refute opts
              |> build_bundle_inputs()
              |> Map.has_key?(:hologram_modules)
+    end
+
+    test "names the Elixir modules compiled from their BEAM files, sorted, each once", %{
+      opts: opts
+    } do
+      assert build_bundle_inputs(opts).bytecode_elixir_modules == []
+
+      Application.put_env(:hologram, :bytecode_elixir_modules, [Map, Enum, Map])
+      assert build_bundle_inputs(opts).bytecode_elixir_modules == [Enum, Map]
     end
 
     test "names the client stack traces setting", %{opts: opts} do
@@ -1712,6 +1768,31 @@ defmodule Hologram.CompilerTest do
       graph = asker_graph([{:f, 2, {Hologram.Auth, :can?, 3}}])
 
       assert operation_asks(graph, PLT.start()) == []
+    end
+
+    # The graph of a BEAM-built module names the anonymous function f/2 calls can?/3 in, and g/2 as
+    # the caller when erlc inlined ask/2 into it.
+    test "reads every function of a BEAM-built module that has a caller" do
+      plt =
+        asker_plt(~S"""
+        defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
+          def g(user, entity), do: ask(user, entity)
+          def f(user, entities), do: Enum.map(entities, fn entity -> Hologram.Auth.can?(user, :nope, entity) end)
+          defp ask(user, entity), do: Hologram.Auth.can?(user, :editr, entity)
+        end
+        """)
+
+      edges = [
+        {:"-f/2-fun-0-", 2, {Hologram.Auth, :can?, 3}},
+        {:g, 2, {Hologram.Auth, :can?, 3}}
+      ]
+
+      graph = %{asker_graph(edges) | beam_elixir_modules: MapSet.new([@asker])}
+
+      assert operation_asks(graph, plt) == [
+               %{line: 4, mfa: {@asker, :ask, 2}, operation: :editr},
+               %{line: 3, mfa: {@asker, :f, 2}, operation: :nope}
+             ]
     end
 
     test "reads a fixture page's template through the project's own graph", %{
@@ -2681,6 +2762,25 @@ defmodule Hologram.CompilerTest do
 
       assert ImplEntity2 in result.key.names
       assert [%{root: ImplEntity2}] = result.key.query_chains
+    end
+
+    test "reads the functions erlc inlined in a BEAM-built module", %{
+      module_info_plt: module_info_plt
+    } do
+      call_graph =
+        CallGraph.start(
+          beam_elixir_modules: MapSet.new([Module52]),
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      result = read_impl_mfas(%{key: [{Module52, :my_fun_1, 1}]}, call_graph, PLT.start())
+
+      assert :first_helper in result.key.atoms
+      assert :second_helper in result.key.atoms
+      assert Entity2 in result.key.names
+      assert [%{root: Entity2}] = result.key.query_chains
     end
 
     test "tells code that checks permissions", %{call_graph: call_graph, ir_plt: ir_plt} do
@@ -5379,12 +5479,15 @@ defmodule Hologram.CompilerTest do
   describe "build_page_js/5, Elixir modules rendered from their BEAM files" do
     setup %{ir_plt: ir_plt, module_info_plt: module_info_plt} do
       # Renders a page script of the given functions, with the infos of the given Elixir modules.
+      # The :mfa_sets option replaces the empty sets.
       render = fn mfas, modules, opts ->
+        {mfa_sets, opts} = Keyword.pop(opts, :mfa_sets, @mfa_sets)
+
         build_page_js(
           mfas,
           ir_plt,
           PLT.start(),
-          @mfa_sets,
+          mfa_sets,
           [
             erlang_info_plt: erlang_info_plt(modules),
             js_dir: @js_dir,
@@ -5564,6 +5667,75 @@ defmodule Hologram.CompilerTest do
 
       assert run_js(caller, [run: [5]], tmp_dir, setup_js: setup_js) == [
                {:ok, {integer_impl, 5}}
+             ]
+    end
+
+    # The functions of the given modules that can pause, as a build lists them.
+    defp pausable_mfas(modules) do
+      modules
+      |> erlang_info_plt()
+      |> PausableFunctions.list(MapSet.new())
+    end
+
+    for {protocol, function, arity} = mfa <- [
+          {Enumerable, :slice, 1},
+          {String.Chars, :to_string, 1}
+        ] do
+      test "enters the dispatcher another bundle has from pausable #{Exception.format_mfa(protocol, function, arity)}",
+           %{render: render} do
+        {protocol, function, arity} = mfa = unquote(Macro.escape(mfa))
+        mfa_sets = %{@mfa_sets | pausable_mfas: pausable_mfas([protocol])}
+        js = render.([mfa], [protocol], mfa_sets: mfa_sets)
+
+        assert defined_pausable_functions(js, protocol) == ["#{function}/#{arity}"]
+        assert defined_erlang_functions(js, protocol) == []
+
+        class_name = Encoder.encode_as_class_name(protocol)
+        assert js =~ ~s/return #{class_name}["impl_for!\/1"].entry;/
+      end
+    end
+
+    @tag :tmp_dir
+    test "runs a pausable protocol function with the dispatcher another bundle has", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      atom_impl = ImplProtocol2.Atom
+      modules = [ImplProtocol2, atom_impl]
+      pausable_mfas = pausable_mfas(modules)
+      opts = [mfa_sets: %{@mfa_sets | pausable_mfas: pausable_mfas}]
+
+      run_js = render.([{ImplProtocol2, :run, 1}], modules, opts)
+      assert defined_pausable_functions(run_js, ImplProtocol2) == ["run/1"]
+
+      dispatcher_mfas = [
+        {ImplProtocol2, :impl_for, 1},
+        {ImplProtocol2, :impl_for!, 1},
+        {ImplProtocol2, :struct_impl_for, 1},
+        {atom_impl, :run, 1}
+      ]
+
+      dispatcher_js = render.(dispatcher_mfas, modules, opts)
+      assert "impl_for!/1" in defined_pausable_functions(dispatcher_js, ImplProtocol2)
+      refute "run/1" in defined_pausable_functions(dispatcher_js, ImplProtocol2)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_pausable_protocol_caller).
+        -export([run/1]).
+        run(X) -> {ran, '#{ImplProtocol2}':run(X)}.
+        """)
+
+      caller_mfa = {:compiler_test_pausable_protocol_caller, :run, 1}
+
+      # The dispatcher raises for a value with no implementation, building the error first.
+      assert run_js(caller, [run: [:a], run: [5]], tmp_dir,
+               missing: [{Protocol.UndefinedError, :exception, 1}],
+               pausable: [caller_mfa | MapSet.to_list(pausable_mfas)],
+               setup_js: page_defs_js(run_js) <> page_defs_js(dispatcher_js)
+             ) == [
+               {:ok, {:ran, :a}},
+               {:missing, {Protocol.UndefinedError, :exception, 1}}
              ]
     end
   end
@@ -6291,6 +6463,77 @@ defmodule Hologram.CompilerTest do
                build_kept_page_reach([{Module1, reach}], [], module_info_plt, PLT.start())
 
       assert :secrets in atoms
+    end
+
+    test "keeps what the functions erlc inlined in a BEAM-built module write", %{
+      module_info_plt: module_info_plt
+    } do
+      info = %{digest: 1, mtime: 1, size: 1, page?: false, component?: false}
+      module_info_plt = PLT.put(module_info_plt, Module52, info)
+      ir_plt = PLT.start()
+
+      # The reach a page gets from a graph of the module built with or without its BEAM file.
+      kept_reach = fn beam_elixir_modules, build ->
+        call_graph =
+          CallGraph.start(
+            beam_elixir_modules: beam_elixir_modules,
+            erlang_info_plt: PLT.start(),
+            erlang_js_dir: @erlang_js_dir
+          )
+
+        build.(call_graph)
+
+        mfas =
+          for {Module52, _function, _arity} = mfa <-
+                call_graph
+                |> CallGraph.get_graph()
+                |> Digraph.reachable([{Module52, :my_fun_1, 1}]) do
+            mfa
+          end
+
+        opts = [beam_elixir_modules: beam_elixir_modules]
+        reach = [{Module1, %{mfas: mfas, types: []}}]
+
+        {mfas, build_kept_page_reach(reach, [], module_info_plt, ir_plt, opts)}
+      end
+
+      {ir_mfas, ir_reach} =
+        kept_reach.(MapSet.new(), fn call_graph ->
+          build_missing_ir!(ir_plt, [Module52])
+          CallGraph.build_for_module(call_graph, ir_plt, Module52)
+        end)
+
+      {beam_mfas, beam_reach} =
+        [Module52]
+        |> MapSet.new()
+        |> kept_reach.(&patch_erlang_modules!(&1, ir_plt, [Module52]))
+
+      assert {Module52, :my_fun_2, 1} in ir_mfas
+      refute {Module52, :my_fun_2, 1} in beam_mfas
+
+      assert beam_reach == ir_reach
+
+      assert %{Module1 => %{atoms: atoms, query_chains: [_chain]}} = beam_reach
+      assert :first_helper in atoms
+      assert :second_helper in atoms
+      refute :unrelated in atoms
+    end
+
+    # An entity type's generated functions aren't read, but what they call is.
+    test "keeps what the functions erlc inlined in a generated function write", %{
+      module_info_plt: module_info_plt
+    } do
+      info = %{digest: 1, mtime: 1, size: 1, page?: false, component?: false, entity?: true}
+      module_info_plt = PLT.put(module_info_plt, Module52, info)
+
+      reach = %{mfas: [{Module52, :__my_fun_5__, 1}], types: []}
+      opts = [beam_elixir_modules: MapSet.new([Module52])]
+
+      assert %{Module1 => %{atoms: atoms}} =
+               build_kept_page_reach([{Module1, reach}], [], module_info_plt, PLT.start(), opts)
+
+      assert :first_helper in atoms
+      refute :generated in atoms
     end
 
     test "answers for every page it was given", %{module_info_plt: module_info_plt} do
@@ -10603,7 +10846,14 @@ defmodule Hologram.CompilerTest do
         normalize_newlines("""
         (left, right) => {
             if (Type.isInteger(left) && Type.isInteger(right)) {
-              return Type.integerAdd(left, right);
+              const result = Type.integerAdd(left, right);
+
+              // The result is past the BEAM's integer size limit
+              if (result === null) {
+                Interpreter.raiseBifError("system_limit", "erlang", "+", [left, right]);
+              }
+
+              return result;
             }
 
             if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -12333,6 +12583,7 @@ defmodule Hologram.CompilerTest do
 
       opts = [
         gate: %{
+          beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
         }
@@ -12465,6 +12716,7 @@ defmodule Hologram.CompilerTest do
     } do
       opts = [
         gate: %{
+          beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
         }
@@ -13291,6 +13543,7 @@ defmodule Hologram.CompilerTest do
       static_dir: static_dir
     } do
       gate = %{
+        beam_elixir_modules: MapSet.new(),
         ir_plt: PLT.start(),
         runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
       }

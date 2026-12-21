@@ -294,6 +294,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :_make_hash, 1}, {:erlang, :_atom_hash, 1}},
     {{:erlang, :_make_hash, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :_make_hash2, 1}, {:erlang, :_atom_hash, 1}},
+    {{:erlang, :big_binary_to_int, 2}, {:erts_internal, :binary_to_integer, 2}},
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
     {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
@@ -389,6 +390,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:os, :system_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
     {{:os, :system_time, 1}, {:os, :system_time, 0}},
     {{:os, :timestamp, 0}, {:os, :system_time, 0}},
+    {{:rand, :uniform, 0}, {:rand, :uniform_s, 1}},
+    {{:rand, :uniform, 1}, {:rand, :uniform_s, 2}},
     {{:re, :compile, 1}, {:re, :compile, 2}},
     {{:re, :compile, 2}, {:erlang, :iolist_to_binary, 1}},
     {{:re, :compile, 2}, {:erlang, :make_ref, 0}},
@@ -1292,6 +1295,21 @@ defmodule Hologram.Compiler.CallGraph do
     read_graph(pid, &Digraph.has_vertex?(&1, vertex))
   end
 
+  # The IR functions of the module that call each IR function with a local call, by name and arity.
+  @doc false
+  @spec ir_local_callers([IR.FunctionDefinition.t()]) :: %{{atom, arity} => [{atom, arity}]}
+  def ir_local_callers(function_defs) do
+    Enum.reduce(function_defs, %{}, fn function_def, acc ->
+      caller = {function_def.name, function_def.arity}
+
+      function_def.clause
+      |> ir_local_callees(MapSet.new())
+      |> Enum.reduce(acc, fn callee, acc ->
+        Map.update(acc, callee, [caller], &[caller | &1])
+      end)
+    end)
+  end
+
   @doc """
   Returns the MFAs that get a waiting copy: the Elixir functions and the Erlang functions compiled
   from a BEAM file (by the call graph's Erlang info PLT, see `CompiledErlang.compiled?/2`) the given
@@ -2082,9 +2100,8 @@ defmodule Hologram.Compiler.CallGraph do
   edges of a protocol to a removed implementation are not kept, since the protocol has none in a
   graph built from scratch.
 
-  The BEAM-built Elixir modules (see start/1) are only removed here: patch_erlang_modules/3 rebuilds
-  the edited ones and the restored ones that still have an Erlang info entry, and the walk of
-  build_reach/3 builds the other added ones it reaches.
+  The BEAM-built Elixir modules (see start/1) are only removed here: the compile task builds the
+  edited and the added ones with patch_erlang_modules/3, before the walk of build_reach/3.
 
   Benchmarks: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/patch_3/README.md
   """
@@ -2380,7 +2397,7 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Returns what the runtime's own dynamic calls open for every page, with what page code can still
   open through the runtime's functions (see
-  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/3`, which reads the callers' code from
+  `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
   Called on the graph that still holds the runtime's MFAs: the pages graph has them and their
@@ -2392,7 +2409,12 @@ defmodule Hologram.Compiler.CallGraph do
   def runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt) do
     read_graph(
       call_graph.pid,
-      &DynamicCallGate.runtime_dynamic_calls(&1, runtime_mfas, ir_plt)
+      &DynamicCallGate.runtime_dynamic_calls(
+        &1,
+        runtime_mfas,
+        ir_plt,
+        call_graph.beam_elixir_modules
+      )
     )
   end
 
@@ -3352,19 +3374,6 @@ defmodule Hologram.Compiler.CallGraph do
     do: ir_local_callees(Tuple.to_list(tuple), acc)
 
   defp ir_local_callees(_ir, acc), do: acc
-
-  # The IR functions of the module that call each IR function with a local call, by name and arity.
-  defp ir_local_callers(function_defs) do
-    Enum.reduce(function_defs, %{}, fn function_def, acc ->
-      caller = {function_def.name, function_def.arity}
-
-      function_def.clause
-      |> ir_local_callees(MapSet.new())
-      |> Enum.reduce(acc, fn callee, acc ->
-        Map.update(acc, callee, [caller], &[caller | &1])
-      end)
-    end)
-  end
 
   # Like implemented_protocol/2 and implementation_for/2, a fact the traversal used to get by calling
   # the module, with that call as the fallback for a PLT that has no answer. A nil fact means the

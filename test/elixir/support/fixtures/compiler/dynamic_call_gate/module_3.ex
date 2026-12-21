@@ -1,0 +1,73 @@
+# credo:disable-for-this-file Credo.Check.Readability.Specs
+defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
+  alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module1
+  alias Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module2
+
+  # erlc keeps the exported functions and inlines their local calls. A remote call stays a call.
+  @compile {:inline,
+            inlined: 1,
+            inlined_calling_build: 1,
+            inlined_calling_build_remotely: 1,
+            inlined_calling_inlined: 1}
+
+  # Calls __changeset__/0 on its parameter.
+  def build(module), do: module.__changeset__()
+
+  def calling_inlined_with_param(module), do: {:ok, inlined(module)}
+
+  def calling_inlined_with_literal, do: __MODULE__.inlined(Module2)
+
+  def in_comprehension_with_literal(list) do
+    for item <- list, do: {item, build(Module2)}
+  end
+
+  def in_lambda_with_literal(list) do
+    Enum.map(list, fn item -> {item, build(Module2)} end)
+  end
+
+  def in_lambda_with_param(list, module) do
+    Enum.map(list, fn item -> {item, build(module)} end)
+  end
+
+  def in_lambda_with_param_from_literal(list), do: in_lambda_with_param(list, Module2)
+
+  def in_lambda_with_state_value(component) do
+    Enum.map(component.state.list, fn item -> {item, build(item)} end)
+  end
+
+  def inlined(module), do: module.__changeset__()
+
+  def inlined_calling_build(module), do: {:ok, build(module)}
+
+  def inlined_calling_build_remotely(module), do: {:ok, Module1.build(module)}
+
+  # Holds enough code besides the call for erlc to inline the call into it.
+  def inlined_calling_inlined(module) do
+    result = inlined(module)
+
+    case result do
+      nil -> {:error, module}
+      %{} -> {:ok, result, module}
+      _fallback -> {:other, [result, module]}
+    end
+  end
+
+  def through_inlined(component) do
+    {calling_inlined_with_literal(), calling_inlined_with_param(component.state.module)}
+  end
+
+  def through_inlined_calling_build(component) do
+    {build(Module2), inlined_calling_build(component.state.module)}
+  end
+
+  def through_inlined_calling_build_remotely(component) do
+    {Module1.build(Module2), inlined_calling_build_remotely(component.state.module)}
+  end
+
+  def through_two_inlined(component) do
+    {calling_inlined_with_literal(), inlined_calling_inlined(component.state.module)}
+  end
+
+  # Nothing the function calls inlines inlined_calling_inlined/1, which passes its parameter on.
+  def without_inlined_caller, do: calling_inlined_with_literal()
+end

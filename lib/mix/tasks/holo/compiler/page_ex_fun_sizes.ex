@@ -3,6 +3,9 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   Calculates the JavaScript size of each Elixir function that is included in the specified page module bundle.
   The results are sorted by size.
 
+  The functions of the modules compiled from bytecode (the `:bytecode_elixir_modules` setting) are left
+  out: the sizes are of the JavaScript made from IR, which isn't what the bundle holds for them.
+
   ## Examples
 
       $ mix holo.compiler.page_ex_fun_sizes MyPageModule 
@@ -42,6 +45,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
         gate: gate
       )
       |> filter_elixir_mfas()
+      |> reject_bytecode_mfas()
 
     # Aggregated last, and only for the page's modules: a process holding every module's IR can
     # be slow for the VM to check while erased persistent terms are being freed, which may stall
@@ -110,10 +114,22 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     end)
   end
 
+  # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
+  defp reject_bytecode_mfas(mfas) do
+    bytecode_modules = MapSet.new(Hologram.bytecode_elixir_modules())
+
+    Enum.reject(mfas, fn {module, _fun, _arity} -> MapSet.member?(bytecode_modules, module) end)
+  end
+
   defp remove_runtime_mfas(call_graph, ir_plt) do
     runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
     runtime_dynamic_calls = CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
-    gate = %{ir_plt: ir_plt, runtime: runtime_dynamic_calls}
+
+    gate = %{
+      beam_elixir_modules: call_graph.beam_elixir_modules,
+      ir_plt: ir_plt,
+      runtime: runtime_dynamic_calls
+    }
 
     {CallGraph.remove_runtime_mfas!(call_graph, runtime_mfas), gate}
   end
