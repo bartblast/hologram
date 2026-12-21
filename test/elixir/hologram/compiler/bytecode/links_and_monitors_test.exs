@@ -1220,4 +1220,55 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
   end
+
+  # process_flag/3 is compiled from OTP. It calls the port of erts_internal:process_flag/3.
+  describe "process_flag/3" do
+    test "of the caller and of another process gives the old value", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_flag3, "itself/0, other/0", """
+        itself() ->
+          {process_flag(self(), save_calls, 5), process_flag(save_calls, 6),
+           process_flag(self(), save_calls, 0)}.
+        other() ->
+          Parent = self(),
+          Pid = waiting(fun() -> Parent ! {old, process_flag(save_calls, 0)} end),
+          Olds = {process_flag(Pid, save_calls, 5), process_flag(Pid, save_calls, 6)},
+          Pid ! go,
+          {Olds, receive {old, Old} -> Old end, process_flag(save_calls, 0)}.
+        """)
+
+      {:erlang, erlang, _file} = :code.get_object_code(:erlang)
+
+      assert assert_waits_like_beam(source, [{:itself, []}, {:other, []}], tmp_dir,
+               other_modules: [erlang]
+             ) == [{:ok, {0, 5, 6}}, {:ok, {{0, 5}, 6, 0}}]
+    end
+
+    test "with a bad process, flag or value", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_flag3_badarg, "f/3", """
+        f(Who, Flag, Value) -> process_flag(pid(Who), Flag, Value).
+        pid(self) -> self();
+        pid(live) -> waiting(fun() -> ok end);
+        pid(dead) -> dead_pid();
+        pid(remote) -> remote_pid();
+        pid(Term) -> Term.
+        """)
+
+      {:erlang, erlang, _file} = :code.get_object_code(:erlang)
+
+      calls = [
+        {:f, [:self, :priority, :high]},
+        {:f, [:self, :save_calls, 10_001]},
+        {:f, [:live, :nosuch_flag, 1]},
+        {:f, [:live, :save_calls, -1]},
+        {:f, [:dead, :save_calls, 1]},
+        {:f, [:remote, :save_calls, 1]},
+        {:f, [1, :save_calls, 1]}
+      ]
+
+      assert assert_waits_like_beam(source, calls, tmp_dir, other_modules: [erlang]) ==
+               List.duplicate({:error, :error, :badarg}, length(calls))
+    end
+  end
 end

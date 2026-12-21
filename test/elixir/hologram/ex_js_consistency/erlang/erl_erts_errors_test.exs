@@ -1695,6 +1695,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang process_flag/3: bad PID and flag with the badtype cause" do
+      stacktrace = [{:erlang, :process_flag, [:a, :priority, :high], @badtype_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a pid",
+               2 => "invalid process flag"
+             }
+    end
+
+    test "erlang process_flag/3: dead process" do
+      stacktrace = [{:erlang, :process_flag, [self(), :save_calls, 1], @badtype_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the pid does not refer to an existing process"
+             }
+    end
+
+    test "erlang process_flag/3: invalid flag" do
+      stacktrace = [{:erlang, :process_flag, [self(), :priority, :high], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "invalid process flag"}
+    end
+
+    test "erlang process_flag/3: invalid value" do
+      stacktrace = [{:erlang, :process_flag, [self(), :save_calls, -1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid value for process flag 'save_calls'"
+             }
+    end
+
+    test "erlang process_flag/3: process of another node" do
+      stacktrace = [{:erlang, :process_flag, [remote_pid(), :save_calls, 1], @badtype_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a local pid"}
+    end
+
+    test "erlang process_flag/3: process of another node without the badtype cause" do
+      stacktrace = [{:erlang, :process_flag, [remote_pid(), :save_calls, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a local pid"}
+    end
+
     test "erlang read_timer/1: not a reference" do
       stacktrace = [{:erlang, :read_timer, [:a], @error_info}]
 

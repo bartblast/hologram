@@ -168,12 +168,13 @@ const Erlang_Erl_Erts_Errors = {
     const isLocal = (term) =>
       ERTS.nodeTable.isLocal(term.node, term.segments.at(-1));
 
-    const mustBeLocalPid = (term) => {
+    // localError is the error for a local PID.
+    const mustBeLocalPid = (term, localError = "") => {
       if (!Type.isPid(term)) {
         return "not_pid";
       }
 
-      return isLocal(term) ? "" : "not_local_pid";
+      return isLocal(term) ? localError : "not_local_pid";
     };
 
     const mustBeLocalPort = (term) => {
@@ -944,13 +945,30 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "process_flag": {
-        if (args?.length !== 2) {
+        if (args?.length === 2) {
+          return isCause("badopt")
+            ? ["invalid process flag"]
+            : ["", "invalid value for this process flag"];
+        }
+
+        if (args?.length !== 3) {
           return [];
         }
 
-        return isCause("badopt")
-          ? ["invalid process flag"]
-          : ["", "invalid value for this process flag"];
+        const optionError =
+          Type.isAtom(args[1]) && Type.atomToString(args[1]) === "save_calls"
+            ? ""
+            : "invalid process flag";
+
+        if (isCause("badtype")) {
+          return [mustBeLocalPid(args[0], "dead_process"), optionError];
+        }
+
+        const pidError = mustBeLocalPid(args[0]);
+
+        return pidError === "" && optionError === ""
+          ? ["", "", "invalid value for process flag 'save_calls'"]
+          : [pidError, optionError];
       }
 
       case "ref_to_list":

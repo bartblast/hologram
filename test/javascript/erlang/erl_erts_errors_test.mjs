@@ -3834,6 +3834,106 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang process_flag/3: bad PID and flag with the badtype cause", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([Type.atom("a"), Type.atom("priority"), Type.atom("high")]),
+        "badtype",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a pid")],
+          [Type.integer(2), Type.bitstring("invalid process flag")],
+        ]),
+      );
+    });
+
+    it("erlang process_flag/3: dead process", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([localPid, Type.atom("save_calls"), Type.integer(1)]),
+        "badtype",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("the pid does not refer to an existing process"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang process_flag/3: invalid flag", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([localPid, Type.atom("priority"), Type.atom("high")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid process flag")]]),
+      );
+    });
+
+    it("erlang process_flag/3: invalid value", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([localPid, Type.atom("save_calls"), Type.integer(-1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(3),
+            Type.bitstring("invalid value for process flag 'save_calls'"),
+          ],
+        ]),
+      );
+    });
+
+    it("erlang process_flag/3: process of another node", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([remotePid, Type.atom("save_calls"), Type.integer(1)]),
+        "badtype",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a local pid")]]),
+      );
+    });
+
+    it("erlang process_flag/3: process of another node without the badtype cause", () => {
+      const stacktrace = erlangStacktrace(
+        "process_flag",
+        Type.list([remotePid, Type.atom("save_calls"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a local pid")]]),
+      );
+    });
+
     it("erlang read_timer/1: not a reference", () => {
       const stacktrace = erlangStacktrace(
         "read_timer",
