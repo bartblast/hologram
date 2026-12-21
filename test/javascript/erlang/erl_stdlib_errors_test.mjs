@@ -10,6 +10,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
@@ -271,6 +272,51 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("binary bin_to_list/1: not a binary", () => {
+      const stacktrace = binaryStacktrace(
+        "bin_to_list",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("binary bin_to_list/2: delegates to the part clauses", () => {
+      const stacktrace = binaryStacktrace(
+        "bin_to_list",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.tuple([Type.integer(1), Type.integer(5)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("binary bin_to_list/3: delegates to the part clauses", () => {
+      const stacktrace = binaryStacktrace(
+        "bin_to_list",
+        Type.list([Type.bitstring("abc"), Type.integer(1), Type.integer(5)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("out of range")]]),
+      );
+    });
+
     it("binary compile_pattern: not a valid pattern", () => {
       const stacktrace = binaryStacktrace(
         "compile_pattern",
@@ -298,6 +344,77 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         Type.map([
           [Type.integer(1), Type.bitstring("not a binary")],
           [Type.integer(2), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("binary decode_hex: odd number of bytes", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_hex",
+        Type.list([Type.bitstring("abc")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("must contain an even number of bytes"),
+          ],
+        ]),
+      );
+    });
+
+    it("binary decode_hex: not hex digits", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_hex",
+        Type.list([Type.bitstring("zz")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("must only contain hex digits 0-9, A-F, and a-f"),
+          ],
+        ]),
+      );
+    });
+
+    it("binary decode_hex: not a binary", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_hex",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("binary decode_hex: bitstring subject", () => {
+      const stacktrace = binaryStacktrace(
+        "decode_hex",
+        Type.list([Type.bitstring([1])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("is a bitstring (expected a binary)"),
+          ],
         ]),
       );
     });
@@ -353,6 +470,75 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = binaryStacktrace(
         "decode_unsigned",
         Type.list([Type.bitstring([0, 0, 1]), Type.atom("little")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("is a bitstring (expected a binary)"),
+          ],
+        ]),
+      );
+    });
+
+    it("binary encode_hex/1: not a binary", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_hex",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("binary encode_hex/2: bad subject and case", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_hex",
+        Type.list([Type.atom("x"), Type.atom("y")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("not 'uppercase' or 'lowercase'")],
+        ]),
+      );
+    });
+
+    it("binary encode_hex/2: lowercase is valid", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_hex",
+        Type.list([Type.bitstring([1]), Type.atom("lowercase")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("is a bitstring (expected a binary)"),
+          ],
+        ]),
+      );
+    });
+
+    it("binary encode_hex/2: uppercase is valid", () => {
+      const stacktrace = binaryStacktrace(
+        "encode_hex",
+        Type.list([Type.bitstring([1]), Type.atom("uppercase")]),
       );
 
       const result = format_error(Type.atom("badarg"), stacktrace);
@@ -456,6 +642,68 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("binary join: not a list of binaries", () => {
+      const stacktrace = binaryStacktrace(
+        "join",
+        Type.list([
+          Type.list([Type.bitstring("a"), Type.atom("x")]),
+          Type.bitstring(","),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a list of binaries")]]),
+      );
+    });
+
+    it("binary join: improper list", () => {
+      const stacktrace = binaryStacktrace(
+        "join",
+        Type.list([
+          Type.improperList([Type.bitstring("a"), Type.bitstring("b")]),
+          Type.bitstring(","),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("binary join: not a list", () => {
+      const stacktrace = binaryStacktrace(
+        "join",
+        Type.list([Type.atom("x"), Type.bitstring(",")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("binary join: bad separator hides the bad list", () => {
+      const stacktrace = binaryStacktrace(
+        "join",
+        Type.list([Type.atom("x"), Type.atom("y")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a binary")]]),
       );
     });
 
@@ -1754,6 +2002,42 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("binary unhex: not a valid hex", () => {
+      const stacktrace = binaryStacktrace(
+        "unhex",
+        Type.list([Type.bitstring("zz")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("zz is not a valid hex")]]),
+      );
+    });
+
+    it("binary unhex: invalid UTF-8", () => {
+      const stacktrace = binaryStacktrace(
+        "unhex",
+        Type.list([Bitstring.fromBytes(new Uint8Array([255]))]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Bitstring.concat([
+              Bitstring.fromBytes(new Uint8Array([255])),
+              Type.bitstring(" is not a valid hex"),
+            ]),
+          ],
+        ]),
+      );
+    });
+
     it("ets causes about other arguments give no fragments", () => {
       for (const cause of [
         "badkey",
@@ -2028,6 +2312,46 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("maps filter delegates to the map clause", () => {
+      const stacktrace = mapsStacktrace(
+        "filter",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("not a fun that takes two arguments"),
+          ],
+          [Type.integer(2), Type.bitstring("not a map or an iterator")],
+        ]),
+      );
+    });
+
+    it("maps filtermap delegates to the map clause", () => {
+      const stacktrace = mapsStacktrace(
+        "filtermap",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("not a fun that takes two arguments"),
+          ],
+          [Type.integer(2), Type.bitstring("not a map or an iterator")],
+        ]),
+      );
+    });
+
     it("maps find: not a map", () => {
       const stacktrace = mapsStacktrace(
         "find",
@@ -2151,6 +2475,26 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("maps foreach delegates to the map clause", () => {
+      const stacktrace = mapsStacktrace(
+        "foreach",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("not a fun that takes two arguments"),
+          ],
+          [Type.integer(2), Type.bitstring("not a map or an iterator")],
+        ]),
+      );
+    });
+
     it("maps from_keys: improper list", () => {
       const stacktrace = mapsStacktrace(
         "from_keys",
@@ -2227,6 +2571,73 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("maps groups_from_list/2: bad fun and bad list", () => {
+      const stacktrace = mapsStacktrace(
+        "groups_from_list",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("not a fun that takes one argument"),
+          ],
+          [Type.integer(2), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("maps groups_from_list/3: bad second fun and improper list", () => {
+      const stacktrace = mapsStacktrace(
+        "groups_from_list",
+        Type.list([
+          Type.anonymousFunction(1, [], contextFixture()),
+          Type.anonymousFunction(2, [], contextFixture()),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not a fun that takes one argument"),
+          ],
+          [Type.integer(3), Type.bitstring("not a proper list")],
+        ]),
+      );
+    });
+
+    it("maps groups_from_list/3: bad first fun", () => {
+      const stacktrace = mapsStacktrace(
+        "groups_from_list",
+        Type.list([
+          Type.anonymousFunction(2, [], contextFixture()),
+          Type.anonymousFunction(1, [], contextFixture()),
+          Type.list([]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("not a fun that takes one argument"),
+          ],
+        ]),
+      );
+    });
+
     it("maps intersect: both arguments not maps", () => {
       const stacktrace = mapsStacktrace(
         "intersect",
@@ -2290,6 +2701,120 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a map")]]),
+      );
+    });
+
+    it("maps iterator/2: bad map and order", () => {
+      const stacktrace = mapsStacktrace(
+        "iterator",
+        Type.list([Type.integer(1), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a map")],
+          [
+            Type.integer(2),
+            Type.bitstring(
+              "not 'undefined', 'ordered', 'reversed', or a fun that takes two arguments",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("maps iterator/2: undefined order is valid", () => {
+      const stacktrace = mapsStacktrace(
+        "iterator",
+        Type.list([Type.integer(1), Type.atom("undefined")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a map")]]),
+      );
+    });
+
+    it("maps iterator/2: ordered order is valid", () => {
+      const stacktrace = mapsStacktrace(
+        "iterator",
+        Type.list([Type.integer(1), Type.atom("ordered")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a map")]]),
+      );
+    });
+
+    it("maps iterator/2: fun order is valid", () => {
+      const stacktrace = mapsStacktrace(
+        "iterator",
+        Type.list([
+          Type.integer(1),
+          Type.anonymousFunction(2, [], contextFixture()),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a map")]]),
+      );
+    });
+
+    it("maps iterator/2: fun order with a wrong arity", () => {
+      const stacktrace = mapsStacktrace(
+        "iterator",
+        Type.list([
+          Type.integer(1),
+          Type.anonymousFunction(1, [], contextFixture()),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a map")],
+          [
+            Type.integer(2),
+            Type.bitstring(
+              "not 'undefined', 'ordered', 'reversed', or a fun that takes two arguments",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("maps iterator/2: reversed order gets a fragment", () => {
+      const stacktrace = mapsStacktrace(
+        "iterator",
+        Type.list([Type.integer(1), Type.atom("reversed")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a map")],
+          [
+            Type.integer(2),
+            Type.bitstring(
+              "not 'undefined', 'ordered', 'reversed', or a fun that takes two arguments",
+            ),
+          ],
+        ]),
       );
     });
 
@@ -2401,6 +2926,17 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("maps size: not a map", () => {
+      const stacktrace = mapsStacktrace("size", Type.list([Type.atom("x")]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a map")]]),
+      );
+    });
+
     it("maps take: not a map", () => {
       const stacktrace = mapsStacktrace(
         "take",
@@ -2460,6 +2996,51 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("maps update_with/3: bad fun and bad map", () => {
+      const stacktrace = mapsStacktrace(
+        "update_with",
+        Type.list([Type.atom("k"), Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not a fun that takes one argument"),
+          ],
+          [Type.integer(3), Type.bitstring("not a map")],
+        ]),
+      );
+    });
+
+    it("maps update_with/4: bad fun and bad map", () => {
+      const stacktrace = mapsStacktrace(
+        "update_with",
+        Type.list([
+          Type.atom("k"),
+          Type.atom("x"),
+          Type.integer(0),
+          Type.integer(1),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not a fun that takes one argument"),
+          ],
+          [Type.integer(4), Type.bitstring("not a map")],
+        ]),
+      );
+    });
+
     it("maps values: not a map", () => {
       const stacktrace = mapsStacktrace("values", Type.list([Type.atom("a")]));
 
@@ -2468,6 +3049,40 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a map")]]),
+      );
+    });
+
+    it("maps with: bad list and bad map", () => {
+      const stacktrace = mapsStacktrace(
+        "with",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list")],
+          [Type.integer(2), Type.bitstring("not a map")],
+        ]),
+      );
+    });
+
+    it("maps without: bad list and bad map", () => {
+      const stacktrace = mapsStacktrace(
+        "without",
+        Type.list([Type.atom("x"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list")],
+          [Type.integer(2), Type.bitstring("not a map")],
+        ]),
       );
     });
 
@@ -2828,6 +3443,167 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("re replace/3: bad subject, pattern and replacement", () => {
+      const stacktrace = reStacktrace(
+        "replace",
+        Type.list([Type.atom("abc"), Type.atom("bad"), Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an iodata term")],
+          [
+            Type.integer(2),
+            Type.bitstring(
+              "neither an iodata term nor a compiled regular expression",
+            ),
+          ],
+          [Type.integer(3), Type.bitstring("not a valid replacement")],
+        ]),
+      );
+    });
+
+    it("re replace/3: arity 2 function replacement", () => {
+      const stacktrace = reStacktrace(
+        "replace",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("a"),
+          Type.anonymousFunction(2, [], contextFixture()),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(3), Type.bitstring("not a valid replacement")],
+        ]),
+      );
+    });
+
+    it("re replace/3: arity 1 function replacement is valid", () => {
+      const stacktrace = reStacktrace(
+        "replace",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("a"),
+          Type.anonymousFunction(1, [], contextFixture()),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("re replace/3: iolist replacement is valid", () => {
+      const stacktrace = reStacktrace(
+        "replace",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("a"),
+          Type.list([Type.integer(98), Type.bitstring("c")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("re replace/4: valid arguments with badopt cause", () => {
+      const stacktrace = reStacktrace(
+        "replace",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("a"),
+          Type.bitstring("b"),
+          Type.list([Type.atom("bad")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(4), Type.bitstring("invalid options")]]),
+      );
+    });
+
+    it("re replace/4: bad subject, pattern and replacement with badopt cause", () => {
+      const stacktrace = reStacktrace(
+        "replace",
+        Type.list([
+          Type.atom("abc"),
+          Type.atom("bad"),
+          Type.atom("x"),
+          Type.list([Type.atom("y")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an iodata term")],
+          [
+            Type.integer(2),
+            Type.bitstring(
+              "neither an iodata term nor a compiled regular expression",
+            ),
+          ],
+          [Type.integer(3), Type.bitstring("not a valid replacement")],
+          [Type.integer(4), Type.bitstring("invalid options")],
+        ]),
+      );
+    });
+
+    it("re replace/4: non-atom cause adds no options fragment", () => {
+      const stacktrace = reStacktrace(
+        "replace",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("a"),
+          Type.bitstring("b"),
+          Type.list([Type.atom("bad")]),
+        ]),
+        nonAtomCauseErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("re replace/4: bad replacement without a cause", () => {
+      const stacktrace = reStacktrace(
+        "replace",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("a"),
+          Type.atom("x"),
+          Type.list([Type.atom("global")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(3), Type.bitstring("not a valid replacement")],
+        ]),
+      );
+    });
+
     it("re run/2: bad subject and pattern", () => {
       const stacktrace = reStacktrace(
         "run",
@@ -3091,6 +3867,134 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const result = format_error(Type.atom("badarg"), stacktrace);
 
       assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("re split/2: bad subject and pattern", () => {
+      const stacktrace = reStacktrace(
+        "split",
+        Type.list([Type.atom("abc"), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an iodata term")],
+          [
+            Type.integer(2),
+            Type.bitstring(
+              "neither an iodata term nor a compiled regular expression",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("re split/2: valid arguments produce no fragments", () => {
+      const stacktrace = reStacktrace(
+        "split",
+        Type.list([Type.bitstring("abc"), Type.bitstring("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("re split/3: valid arguments with badopt cause", () => {
+      const stacktrace = reStacktrace(
+        "split",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("a"),
+          Type.list([Type.atom("bad")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid options")]]),
+      );
+    });
+
+    it("re split/3: bad subject and pattern with badopt cause", () => {
+      const stacktrace = reStacktrace(
+        "split",
+        Type.list([
+          Type.atom("abc"),
+          Type.atom("bad"),
+          Type.list([Type.atom("x")]),
+        ]),
+        badoptErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an iodata term")],
+          [
+            Type.integer(2),
+            Type.bitstring(
+              "neither an iodata term nor a compiled regular expression",
+            ),
+          ],
+          [Type.integer(3), Type.bitstring("invalid options")],
+        ]),
+      );
+    });
+
+    it("re split/3: non-atom cause adds no options fragment", () => {
+      const stacktrace = reStacktrace(
+        "split",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.bitstring("a"),
+          Type.list([Type.atom("bad")]),
+        ]),
+        nonAtomCauseErrorInfo,
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("re split/3: bad subject without a cause", () => {
+      const stacktrace = reStacktrace(
+        "split",
+        Type.list([
+          Type.atom("abc"),
+          Type.bitstring("a"),
+          Type.list([Type.atom("trim")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+      );
+    });
+
+    it("unicode category: bad character", () => {
+      const stacktrace = unicodeStacktrace(
+        "category",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a valid character")]]),
+      );
     });
 
     it("unicode characters_to_binary/1: bad chardata", () => {
@@ -3369,6 +4273,48 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("unicode is_id_continue: bad character", () => {
+      const stacktrace = unicodeStacktrace(
+        "is_id_continue",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a valid character")]]),
+      );
+    });
+
+    it("unicode is_id_start: bad character", () => {
+      const stacktrace = unicodeStacktrace(
+        "is_id_start",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a valid character")]]),
+      );
+    });
+
+    it("unicode is_whitespace: bad character", () => {
+      const stacktrace = unicodeStacktrace(
+        "is_whitespace",
+        Type.list([Type.atom("x")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a valid character")]]),
+      );
+    });
+
     it("raises FunctionClauseError when the stacktrace is empty", () => {
       const stacktrace = Type.list();
 
@@ -3425,6 +4371,19 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         buildFunctionClauseErrorMsg(
           ":erl_stdlib_errors.format_binary_error/3",
           [Type.integer(1), args, Type.atom("none")],
+        ),
+      );
+    });
+
+    it("raises FunctionClauseError when bin_to_list delegates a frame that carries an arity", () => {
+      const stacktrace = binaryStacktrace("bin_to_list", Type.integer(1));
+
+      assertBoxedError(
+        () => format_error(Type.atom("badarg"), stacktrace),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(
+          ":erl_stdlib_errors.format_binary_error/3",
+          [Type.atom("part"), Type.integer(1), Type.atom("none")],
         ),
       );
     });
@@ -3569,6 +4528,58 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_maps_error/2", [
           Type.atom("get"),
           Type.integer(2),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError when filter delegates a frame that carries an arity", () => {
+      const stacktrace = mapsStacktrace("filter", Type.integer(2));
+
+      assertBoxedError(
+        () => format_error(Type.atom("badarg"), stacktrace),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_maps_error/2", [
+          Type.atom("map"),
+          Type.integer(2),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError when a maps groups_from_list frame carries an arity", () => {
+      const stacktrace = mapsStacktrace("groups_from_list", Type.integer(2));
+
+      assertBoxedError(
+        () => format_error(Type.atom("badarg"), stacktrace),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_maps_error/2", [
+          Type.atom("groups_from_list"),
+          Type.integer(2),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError when a maps iterator frame carries an arity", () => {
+      const stacktrace = mapsStacktrace("iterator", Type.integer(2));
+
+      assertBoxedError(
+        () => format_error(Type.atom("badarg"), stacktrace),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_maps_error/2", [
+          Type.atom("iterator"),
+          Type.integer(2),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError when a maps update_with frame carries an arity", () => {
+      const stacktrace = mapsStacktrace("update_with", Type.integer(3));
+
+      assertBoxedError(
+        () => format_error(Type.atom("badarg"), stacktrace),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_maps_error/2", [
+          Type.atom("update_with"),
+          Type.integer(3),
         ]),
       );
     });

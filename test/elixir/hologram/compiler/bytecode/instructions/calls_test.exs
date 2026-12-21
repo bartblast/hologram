@@ -281,6 +281,45 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
                ~s/\nInterpreter.markTailCall("m.erl", 9);\nreturn Interpreter.applySync(/
     end
 
+    test "a call to erlang:error/1,2,3 passes the function that raises" do
+      for {arity, args} <- [{1, "x0"}, {2, "x0, x1"}, {3, "x0, x1, x2"}] do
+        mfa = {:extfunc, :erlang, :error, arity}
+
+        assert compile([{:call_ext, arity, mfa}, :return]) =~
+                 ~s/\nx0 = Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+
+        for instruction <- [{:call_ext_last, arity, mfa, 2}, {:call_ext_only, arity, mfa}] do
+          assert compile([instruction]) =~
+                   ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+        end
+      end
+    end
+
+    test "a call to erlang:error/1 in a lambda passes the lambda's own function" do
+      js =
+        """
+        -module(calls_test_lambda_raiser).
+        -export([f/1]).
+        f(X) -> fun(Y, Z) -> erlang:error({X, Y, Z}) end.
+        """
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Bytecode.compile(Bytecode.families(), [])
+
+      assert js =~ ~s/["calls_test_lambda_raiser", "-f\/1-fun-0-", 3]);/
+    end
+
+    test "a call to erlang:error/1 passes names that need escaping" do
+      js =
+        :"Elixir.My\"Module"
+        |> beam_file([
+          function(:"f\"g", 1, 2, [{:call_ext_only, 1, {:extfunc, :erlang, :error, 1}}])
+        ])
+        |> Bytecode.compile(@families)
+
+      assert js =~ ~S/(x0, ["Elixir.My\"Module", "f\"g", 1]);/
+    end
+
     test "an external call to erlang:apply/3 raises for a promise" do
       assert compile([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
                ~s/\nx0 = Interpreter.applySync(x0, x1, x2);\n/
@@ -913,6 +952,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "calls an :erlang function the plain way" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, :erlang, :atom_to_list, 1}}, :return]) =~
                ~s/\nx0 = Erlang["atom_to_list\/1"](x0);\n/
+    end
+
+    test "a call to erlang:error/1,2,3 passes the function that raises" do
+      for {arity, args} <- [{1, "x0"}, {2, "x0, x1"}, {3, "x0, x1, x2"}] do
+        mfa = {:extfunc, :erlang, :error, arity}
+
+        assert compile_waiting([{:call_ext, arity, mfa}, :return]) =~
+                 ~s/\nx0 = Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+
+        assert compile_waiting([{:call_ext_only, arity, mfa}]) =~
+                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+      end
     end
 
     test "an external tail call marks the frame and awaits the call" do

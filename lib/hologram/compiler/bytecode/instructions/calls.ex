@@ -542,8 +542,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     do: "Interpreter.applySync(#{module}, #{name}, #{args_list})"
 
   defp external_target(context, module, name, arity) do
-    {args, args_context} = args(context, arity)
     mfa = {module, name, arity}
+    {args, args_context} = external_args(context, mfa)
     new_context = put_external_call(args_context, mfa)
 
     call =
@@ -558,6 +558,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
     {call, new_context}
   end
+
+  # The port of erlang:error/1,2,3 takes the function that raises as an extra argument.
+  defp external_args(context, {:erlang, :error, arity}) when arity in 1..3 do
+    {args, new_context} = args(context, arity)
+    {"#{args}, #{Context.raiser_js(context)}", new_context}
+  end
+
+  defp external_args(context, {_module, _name, arity}), do: args(context, arity)
 
   defp external_function(context, module, name, arity) do
     class = Encoder.encode_module_ref(module, context.module)

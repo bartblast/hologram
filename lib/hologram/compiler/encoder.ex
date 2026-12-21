@@ -424,14 +424,15 @@ defmodule Hologram.Compiler.Encoder do
     # so closures inside them get no waiting body. A closure whose own body waits already is
     # waiting code, so in waiting code that one body is the waiting body too.
     async? = has_async_call?(clauses, context)
-    clause_context = %{context | async?: async?, copy?: async? and context.copy?}
+    fun_context = %{context | fun_arity: arity}
+    clause_context = %{fun_context | async?: async?, copy?: async? and context.copy?}
     clauses_js = encode_as_array(clauses, clause_context)
     name_js = encode_anonymous_function_name(context)
 
     # A closure built in waiting code also carries a waiting body, the one waiting code that calls
     # it runs (see Interpreter.asyncCallAnonymousFunction()).
     if context.copy? and not async? do
-      async_clauses_js = encode_as_array(clauses, %{context | async?: true})
+      async_clauses_js = encode_as_array(clauses, %{fun_context | async?: true})
       name_js = if name_js == "", do: ", null", else: name_js
 
       "Type.anonymousFunction(#{arity}, #{clauses_js}, context#{name_js}, #{async_clauses_js})"
@@ -465,7 +466,7 @@ defmodule Hologram.Compiler.Encoder do
     # Waiting code calls a capture's named function's waiting version, so its clauses are encoded
     # as outside waiting code.
     async? = has_async_call?(clauses, context)
-    clause_context = %{context | async?: async?, copy?: false}
+    clause_context = %{context | async?: async?, capture?: true, copy?: false}
     clauses_js = encode_as_array(clauses, clause_context)
 
     "Type.functionCapture(#{captured_module_js}, #{captured_function_js}, #{arity}, #{clauses_js}, context)"
@@ -1096,6 +1097,14 @@ defmodule Hologram.Compiler.Encoder do
     [id, creation]
   end
 
+  # The BEAM names an anonymous function after the definition it appears in,
+  # numbering the ones defined there. The index is left at zero, because the
+  # BEAM's counts every generated function in the module - comprehensions and
+  # captures included - and it shows up in no message, only in the name itself.
+  defp anonymous_function_name(%Context{arity: arity, function: function}) do
+    "-#{function}/#{arity}-fun-0-"
+  end
+
   defp capitalize_ascii(<<first, rest::binary>>) when first in ?a..?z,
     do: <<first - 32, rest::binary>>
 
@@ -1173,14 +1182,10 @@ defmodule Hologram.Compiler.Encoder do
     |> StringUtils.wrap("\"", "\"")
   end
 
-  # The BEAM names an anonymous function after the definition it appears in,
-  # numbering the ones defined there. The index is left at zero, because the
-  # BEAM's counts every generated function in the module - comprehensions and
-  # captures included - and it shows up in no message, only in the name itself.
   defp encode_anonymous_function_name(%Context{function: nil}), do: ""
 
-  defp encode_anonymous_function_name(%Context{arity: arity, function: function}) do
-    ", " <> encode_as_string("-#{function}/#{arity}-fun-0-", true)
+  defp encode_anonymous_function_name(context) do
+    ", " <> encode_as_string(anonymous_function_name(context), true)
   end
 
   defp encode_bitstring_modifier({:size, size}, context) do
@@ -1304,6 +1309,17 @@ defmodule Hologram.Compiler.Encoder do
   # spelling of hex the client writes and the server reads. Linear, like the escaping it replaces.
   defp encode_bytes(binary) do
     ~s/Type.bitstring("#{Base.encode16(binary, case: :lower)}", "hex")/
+  end
+
+  # The port of :erlang.error/1,2,3 takes the function that raises as an extra argument.
+  defp encode_call_args(mfa, args, context) do
+    args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
+
+    if raiser?(mfa, args, context) do
+      "#{args_js}, #{encode_raiser(context)}"
+    else
+      args_js
+    end
   end
 
   # The last operand of a chain, which is the chain's value as it is.
@@ -1546,7 +1562,7 @@ defmodule Hologram.Compiler.Encoder do
       encode_server_only_call(module, function, args, context)
     else
       class = encode_module_ref(module.value, context.module)
-      args_js = Enum.map_join(args, ", ", &encode_ir(&1, context))
+      args_js = encode_call_args(mfa, args, context)
 
       # A function in the async set is awaited wherever it's called, though code calling one is
       # waiting code anyway (see has_async_call?/2).
@@ -1586,6 +1602,19 @@ defmodule Hologram.Compiler.Encoder do
 
   defp encode_primitive_type(type, value, false) do
     "Type.#{type}(#{value})"
+  end
+
+  # The function that raises, as an array with the atom texts of its module and name, and its arity.
+  # It names the raising frame when client stacktraces are off, as messages depend on it.
+  defp encode_raiser(context) do
+    {function, arity} =
+      if context.fun_arity do
+        {anonymous_function_name(context), context.fun_arity}
+      else
+        {context.function, context.arity}
+      end
+
+    "[#{encode_as_string(context.module, true)}, #{encode_as_string(function, true)}, #{arity}]"
   end
 
   # No bundle defines a server-only function (see CallGraph.server_only_mfas/0), so a call to one
@@ -1705,6 +1734,26 @@ defmodule Hologram.Compiler.Encoder do
     MapSet.size(context.async_mfas) > 0 and
       IR.has_call_to?(clauses, context.module, context.async_mfas)
   end
+
+  # Whether a call to :erlang.error/1 or :erlang.error/2 with the given reason can give an error
+  # whose message names the function that raises. A reason that isn't written out in the code may be one.
+  defp frame_dependent_reason?(%IR.AtomType{value: value}),
+    do: value in [:function_clause, :undef]
+
+  defp frame_dependent_reason?(%struct{})
+       when struct in [
+              IR.AnonymousFunctionType,
+              IR.BitstringType,
+              IR.FloatType,
+              IR.IntegerType,
+              IR.ListType,
+              IR.MapType,
+              IR.StringType,
+              IR.TupleType
+            ],
+       do: false
+
+  defp frame_dependent_reason?(_ir), do: true
 
   # Whether the given line is written into the code: there is one, the code is not a guard, and
   # the client keeps stacktraces.
@@ -1840,6 +1889,44 @@ defmodule Hologram.Compiler.Encoder do
     parse_id_words(rest, count - 1, [word | acc])
   end
 
+  # Whether the given IR is the reason of an expanded raise, which is always an exception struct.
+  defp raise_reason?(%IR.RemoteFunctionCall{function: :exception, args: [_attrs]}), do: true
+
+  defp raise_reason?(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: Kernel.Utils},
+         function: :raise,
+         args: [_term]
+       }),
+       do: true
+
+  defp raise_reason?(_ir), do: false
+
+  # Whether a call passes the function that raises (see encode_raiser/1). A call whose message can't
+  # depend on it doesn't, which keeps the code small. The message of an exception struct depends on
+  # it only when the frame holds args, as FunctionClauseError.blame/2 then reads them. An expanded
+  # raise never passes any. The body of a capture doesn't pass it either, as the BEAM's frame
+  # there is the function that calls the capture, and code outside a function definition has no
+  # function to name.
+  defp raiser?(_mfa, _args, %Context{capture?: true}), do: false
+
+  defp raiser?(_mfa, _args, %Context{function: nil}), do: false
+
+  defp raiser?({:erlang, :error, 1}, [reason], _context) do
+    frame_dependent_reason?(reason) and not raise_reason?(reason)
+  end
+
+  defp raiser?({:erlang, :error, 2}, [reason, _args], _context) do
+    frame_dependent_reason?(reason) or struct_literal?(reason)
+  end
+
+  defp raiser?({:erlang, :error, 3}, [reason, %IR.AtomType{value: :none}, _options], _context) do
+    not raise_reason?(reason)
+  end
+
+  defp raiser?({:erlang, :error, 3}, _args, _context), do: true
+
+  defp raiser?(_mfa, _args, _context), do: false
+
   # The name of the set of the given literals: the one it already has when the same literals were
   # looked up in before, a new one otherwise. Sets are numbered in the order they are first used.
   defp register_literal_set(literals) do
@@ -1889,6 +1976,12 @@ defmodule Hologram.Compiler.Encoder do
   # the node as SMALL_ATOM_UTF8_EXT when its name fits in 255 bytes and as ATOM_UTF8_EXT otherwise.
   defp split_node_atom(<<119, len::8, name::binary-size(len), rest::binary>>), do: {name, rest}
   defp split_node_atom(<<118, len::16, name::binary-size(len), rest::binary>>), do: {name, rest}
+
+  defp struct_literal?(%IR.MapType{data: data}) do
+    Enum.any?(data, &match?({%IR.AtomType{value: :__struct__}, _module}, &1))
+  end
+
+  defp struct_literal?(_ir), do: false
 
   # Whether waiting code calls the given function through its waiting version, keyed
   # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting
