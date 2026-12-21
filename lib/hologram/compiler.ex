@@ -3253,8 +3253,8 @@ defmodule Hologram.Compiler do
       `fingerprint_js_inputs/2`); a kept page whose recorded inputs no longer match them is
       rebuilt. Defaults to none, which only a page that recorded no input matches.
     * `:static_dir` - the dir this compile writes its bundles to; a kept bundle must live there.
-    * `:relist_all?` - when the runtime bundle's MFA set, or what its dynamic calls open (see
-      `Hologram.Compiler.CallGraph.runtime_dynamic_calls/3`), changed. A kept page's MFAs can then
+    * `:relist_all?` - when the runtime bundle's MFA set, what its dynamic calls open or its
+      indirect calls (see `Hologram.Compiler.CallGraph.runtime_dynamic_calls/3`) changed. A kept page's MFAs can then
       have moved although nothing it reaches was edited: a function that joined the runtime's set
       leaves the page's bundle, and one that left it enters, and a reflection function the runtime
       opens or closes enters or leaves it. The otherwise kept pages are listed again and those whose

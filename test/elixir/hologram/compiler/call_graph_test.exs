@@ -5579,7 +5579,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_gate(Module43, %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         })
 
       refute {Module24, :__changeset__, 0} in result
@@ -5603,7 +5603,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_gate(Module44, %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         })
 
       assert {Module24, :__changeset__, 0} in result
@@ -5626,7 +5626,12 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_gate(Module43, %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new([{:__schema__, 1}]), page_callers: %{}}
+          runtime: %{
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new([{:__schema__, 1}]),
+            page_callers: %{}
+          }
         })
 
       assert {Module24, :__schema__, 1} in result
@@ -8174,6 +8179,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert result == %{
                exposed: %{},
+               indirect_calls: [],
                open: MapSet.new([{:__changeset__, 0}, {:__schema__, 2}, {:__struct__, 1}]),
                page_callers: %{}
              }
@@ -8211,6 +8217,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert runtime_dynamic_calls(call_graph, [{:module_1, :fun_a, 1}], PLT.start()) == %{
                exposed: %{},
+               indirect_calls: [],
                open: MapSet.new(),
                page_callers: %{}
              }

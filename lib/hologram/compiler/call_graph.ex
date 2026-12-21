@@ -67,10 +67,12 @@ defmodule Hologram.Compiler.CallGraph do
           types: MapSet.t(module)
         }
 
-  # What the runtime's own dynamic calls open for every page, and what page code can still open
-  # through the runtime's functions (see runtime_dynamic_calls/3).
+  # What the runtime's own dynamic calls open for every page, what page code can still open through
+  # the runtime's functions, and the runtime's indirect calls, which can land on a page's functions
+  # (see runtime_dynamic_calls/3).
   @type runtime_dynamic_calls :: %{
           exposed: %{{mfa, non_neg_integer} => MapSet.t({atom, arity})},
+          indirect_calls: [DynamicCallSites.indirect_call()],
           open: MapSet.t({atom, arity}),
           page_callers: %{mfa => [vertex]}
         }
@@ -2393,7 +2395,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns what the runtime's own dynamic calls open for every page, with what page code can still
-  open through the runtime's functions (see
+  open through the runtime's functions and the runtime's indirect calls (see
   `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 

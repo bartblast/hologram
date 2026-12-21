@@ -8,6 +8,7 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
             inlined: 1,
             inlined_calling_build: 1,
             inlined_calling_build_remotely: 1,
+            inlined_calling_indirectly: 2,
             inlined_calling_inlined: 1}
 
   # Calls __changeset__/0 on its parameter.
@@ -41,6 +42,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
 
   def inlined_calling_build_remotely(module), do: {:ok, Module1.build(module)}
 
+  # Names build/1 but not its module, so the graph has no edge to it.
+  def inlined_calling_indirectly(builder, module), do: {:ok, builder.build(module)}
+
   # Holds enough code besides the call for erlc to inline the call into it.
   def inlined_calling_inlined(module) do
     result = inlined(module)
@@ -62,6 +66,14 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
 
   def through_inlined_calling_build_remotely(component) do
     {Module1.build(Module2), inlined_calling_build_remotely(component.state.module)}
+  end
+
+  def through_inlined_calling_indirectly(builder, component) do
+    {build(Module2), inlined_calling_indirectly(builder, component.state.module)}
+  end
+
+  def through_inlined_calling_indirectly_with_literal(builder) do
+    {build(Module2), inlined_calling_indirectly(builder, Module2)}
   end
 
   def through_two_inlined(component) do

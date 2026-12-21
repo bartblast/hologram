@@ -8572,8 +8572,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "keeps what the runtime's dynamic calls open with the runtime state", %{opts: opts} do
       run(opts)
 
-      assert %{runtime: %{dynamic_calls: %{exposed: %{}, open: %MapSet{}, page_callers: %{}}}} =
-               cache_state()
+      assert %{
+               runtime: %{
+                 dynamic_calls: %{
+                   exposed: %{},
+                   indirect_calls: [_indirect_call | _rest],
+                   open: %MapSet{},
+                   page_callers: %{}
+                 }
+               }
+             } = cache_state()
     end
 
     # The page callers of the exposed runtime functions move with the pages, so a compile whose
@@ -8597,6 +8605,29 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       assert %{runtime: %{bundle_info: ^bundle_info, dynamic_calls: ^dynamic_calls}} =
                cache_state()
+    end
+
+    # The kept MFA list of a page the edit doesn't reach is emptied, so that only a relisting of the
+    # kept pages gives it back.
+    test "relists the kept pages when the runtime's indirect calls change", %{opts: opts} do
+      start_cold(opts)
+      run(opts)
+
+      %{page_mfas_plt: page_mfas_plt, runtime: %{dynamic_calls: dynamic_calls} = runtime} =
+        cache_state()
+
+      {:ok, mfas} = PLT.get(page_mfas_plt, @reflection_closed_page)
+
+      stale_dynamic_calls = %{dynamic_calls | indirect_calls: [{{nil, :my_fun, 1}, [:other]}]}
+      assert stale_dynamic_calls != dynamic_calls
+
+      Cache.put_runtime(%{runtime | dynamic_calls: stale_dynamic_calls})
+      PLT.put(page_mfas_plt, @reflection_closed_page, [])
+      fake_edit(@reflection_open_page)
+
+      run(opts)
+
+      assert PLT.get(cache_state().page_mfas_plt, @reflection_closed_page) == {:ok, mfas}
     end
 
     # Kernel.struct!/2, a runtime function, calls __struct__/1 on its parameter. A struct's struct
