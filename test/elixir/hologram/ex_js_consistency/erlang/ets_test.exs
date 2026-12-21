@@ -2283,6 +2283,185 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  # Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
+  # the default.
+  describe "update_element/3 and update_element/4" do
+    test "updates the object with the key and no others" do
+      for type <- [:ordered_set, :set],
+          {element_spec, expected} <- [
+            {{2, :x}, {:a, :x, 2}},
+            {[{3, :x}, {2, :y}], {:a, :y, :x}},
+            {[{2, :x}, {3, :y}, {2, :z}], {:a, :z, :y}},
+            {[], {:a, 1, 2}}
+          ],
+          rest <- [[], [{:c}]] do
+        table = new_table([type])
+        :ets.insert(table, [{:a, 1, 2}, {:b, 1, 2}])
+
+        assert apply(:ets, :update_element, [table, :a, element_spec | rest]) == true
+        assert :ets.lookup(table, :a) == [expected]
+        assert :ets.lookup(table, :b) == [{:b, 1, 2}]
+      end
+    end
+
+    test "missing key" do
+      for type <- [:ordered_set, :set] do
+        table = new_table([type, {:keypos, 2}])
+
+        # Without a default the element spec isn't checked.
+        for element_spec <- [{1, :x}, {2, :x}, {4, :x}, :x, [{1, :x} | 0]] do
+          assert :ets.update_element(table, :a, element_spec) == false
+          assert :ets.first(table) == :"$end_of_table"
+        end
+
+        for {element_spec, expected} <- [
+              {{1, :x}, {:x, :a, 3}},
+              {[{1, :x}, {3, :y}, {1, :z}], {:z, :a, :y}},
+              {[], {1, :a, 3}}
+            ] do
+          assert :ets.update_element(table, :a, element_spec, {1, 2, 3}) == true
+          assert :ets.take(table, :a) == [expected]
+        end
+      end
+    end
+
+    test "keys that are equal but not strictly equal" do
+      for {type, is_updated, expected_3, expected_4} <- [
+            {:ordered_set, true, [{1, :x}], [{1, :y}]},
+            {:set, false, [], [{1.0, :y}]}
+          ] do
+        table = new_table([type])
+        :ets.insert(table, {1, :a})
+
+        assert :ets.update_element(table, 1.0, {2, :x}) == is_updated
+        assert :ets.lookup(table, 1.0) === expected_3
+
+        assert :ets.update_element(table, 1.0, {2, :y}, {:c, :d}) == true
+        assert :ets.lookup(table, 1.0) === expected_4
+      end
+    end
+
+    test "raises ArgumentError and changes nothing if the element spec is bad" do
+      invalid_message = "is not a valid element specification"
+      keypos_message = "the position is the same as the key position"
+      position_message = "the position in the update operation is out of range"
+
+      for type <- [:ordered_set, :set],
+          {element_spec, message} <- [
+            {:x, invalid_message},
+            {{}, invalid_message},
+            {{2}, invalid_message},
+            {{2, :x, :y}, invalid_message},
+            {{2.0, :x}, invalid_message},
+            {{-(2 ** 59) - 1, :x}, invalid_message},
+            {[[{2, :x}]], invalid_message},
+            {{2 ** 59, :x}, "out of range"},
+            {{2 ** 70, :x}, "out of range"},
+            {{1, :a}, keypos_message},
+            {{0, :x}, position_message},
+            {{-(2 ** 59), :x}, position_message},
+            {{3, :x}, position_message},
+            {{2 ** 32 + 2, :x}, position_message},
+            {{2 ** 59 - 1, :x}, position_message},
+            {[{2, :x}, :x], invalid_message},
+            {[{2, :x}, {1, :x}, {3, :x}], keypos_message},
+            {[{2, :x}, {3, :x}, {1, :x}], position_message},
+            {[{1, :x} | 0], keypos_message}
+          ],
+          [key | rest] <- [[:a], [:a, {:c, 2}], [:b, {:c, 2}]] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:ets, :update_element, [table, key, element_spec | rest]}
+
+        assert :ets.tab2list(table) == [{:a, 1}]
+      end
+    end
+
+    test "raises ArgumentError without details if the element spec is an improper list of valid pairs" do
+      table = new_table()
+      :ets.insert(table, {:a, 1})
+
+      for args <- [
+            [table, :a, [{2, :x} | 0]],
+            [table, :a, [{2, :x} | {2, :y}], {:c, 2}],
+            [table, :b, [{2, :x} | 0], {:c, 2}],
+            [table, :a, [{2, :x} | 0], :c],
+            [@table_name, :a, [{2, :x} | 0]]
+          ] do
+        assert_error ArgumentError, "argument error", {:ets, :update_element, args}
+        assert :ets.tab2list(table) == [{:a, 1}]
+      end
+    end
+
+    test "raises ArgumentError if the default is bad, whether the key is there or not" do
+      for type <- @table_types,
+          {default, message} <- [
+            {:c, "not a tuple"},
+            {{}, "default tuple too small"},
+            {{:c}, "default tuple too small"}
+          ],
+          key <- [:a, :b],
+          element_spec <- [{1, :x}, {2, :x}, :x] do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {1, :a})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(4, message),
+                     {:ets, :update_element, [table, key, element_spec, default]}
+      end
+    end
+
+    test "raises ArgumentError if the table is a bag" do
+      for type <- [:bag, :duplicate_bag],
+          key <- [:a, :b],
+          {element_spec, message} <- [
+            {{1, :x}, "out of range"},
+            {{2, :x}, "out of range"},
+            {:x, "is not a valid element specification"}
+          ],
+          rest <- [[], [{:c, 2}]] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:ets, :update_element, [table, key, element_spec | rest]}
+      end
+    end
+
+    test "raises ArgumentError if the table can't be written" do
+      {_pid, protected_table} = run_in_process(fn -> new_table([:protected]) end)
+
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      spec_message = "is not a valid element specification"
+
+      for {table, message} <- [
+            {protected_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          {args, other_errors} <- [
+            {[{2, :x}], []},
+            {[:x], [{3, spec_message}]},
+            {[{2, :x}, {:c, 2}], [{3, "out of range"}]},
+            {[:x, {:c, 2}], [{3, spec_message}]},
+            {[:x, :c], [{4, "not a tuple"}]}
+          ] do
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([{1, message} | other_errors]),
+                     {:ets, :update_element, [table, :a | args]}
+      end
+    end
+  end
+
   describe "whereis/1" do
     test "returns the same reference of a named table each time" do
       new_table([:named_table])

@@ -365,6 +365,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:ets, :lookup_element, 3}, {:ets, :_lookup_element, 1}},
     {{:ets, :lookup_element, 4}, {:ets, :_lookup_element, 1}},
+    {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},
+    {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
     {{:lists, :filter, 2}, {:erlang, :error, 1}},

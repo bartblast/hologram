@@ -2922,6 +2922,270 @@ describe("Erlang_Ets", () => {
     });
   });
 
+  // Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
+  // the default.
+  describe("update_element/3 and update_element/4", () => {
+    const [c, x, y, z] = ["c", "x", "y", "z"].map((name) => atom(name));
+    const [one, two, three] = [1, 2, 3].map((value) => integer(value));
+
+    const pair = (position, value) => tuple([integer(position), value]);
+
+    const updateElement = (...args) =>
+      Erlang_Ets[`update_element/${args.length}`](...args);
+
+    it("updates the object with the key and no others", () => {
+      const other = tuple([b, one, two]);
+
+      for (const type of ["ordered_set", "set"]) {
+        for (const [elementSpec, expected] of [
+          [pair(2, x), tuple([a, x, two])],
+          [Type.list([pair(3, x), pair(2, y)]), tuple([a, y, x])],
+          [Type.list([pair(2, x), pair(3, y), pair(2, z)]), tuple([a, z, y])],
+          [Type.list(), tuple([a, one, two])],
+        ]) {
+          for (const rest of [[], [tuple([c])]]) {
+            const table = newTable([atom(type)]);
+            const object = tuple([a, one, two]);
+            ets_insert(table, Type.list([object, other]));
+
+            assertBoxedTrue(updateElement(table, a, elementSpec, ...rest));
+            assert.deepStrictEqual(ets_lookup(table, a), Type.list([expected]));
+            assert.deepStrictEqual(ets_lookup(table, b), Type.list([other]));
+
+            // The inserted term itself stays as it was.
+            assert.deepStrictEqual(object, tuple([a, one, two]));
+          }
+        }
+      }
+    });
+
+    it("missing key", () => {
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+
+        // Without a default the element spec isn't checked.
+        for (const elementSpec of [
+          pair(1, x),
+          pair(2, x),
+          pair(4, x),
+          x,
+          Type.improperList([pair(1, x), integer(0)]),
+        ]) {
+          assertBoxedFalse(updateElement(table, a, elementSpec));
+          assert.deepStrictEqual(ets_first(table), endOfTable);
+        }
+
+        for (const [elementSpec, expected] of [
+          [pair(1, x), tuple([x, a, three])],
+          [Type.list([pair(1, x), pair(3, y), pair(1, z)]), tuple([z, a, y])],
+          [Type.list(), tuple([one, a, three])],
+        ]) {
+          const defaultObject = tuple([one, two, three]);
+
+          assertBoxedTrue(updateElement(table, a, elementSpec, defaultObject));
+          assert.deepStrictEqual(ets_take(table, a), Type.list([expected]));
+
+          // The default term itself stays as it was.
+          assert.deepStrictEqual(defaultObject, tuple([one, two, three]));
+        }
+      }
+    });
+
+    it("keys that are equal but not strictly equal", () => {
+      const key = float(1.0);
+
+      for (const [type, isUpdated, expected3, expected4] of [
+        ["ordered_set", true, [tuple([one, x])], [tuple([one, y])]],
+        ["set", false, [], [tuple([key, y])]],
+      ]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([one, a]));
+
+        assert.deepStrictEqual(
+          updateElement(table, key, pair(2, x)),
+          Type.boolean(isUpdated),
+        );
+        assert.deepStrictEqual(ets_lookup(table, key), Type.list(expected3));
+
+        assertBoxedTrue(updateElement(table, key, pair(2, y), tuple([c, b])));
+        assert.deepStrictEqual(ets_lookup(table, key), Type.list(expected4));
+      }
+    });
+
+    it("raises ArgumentError and changes nothing if the element spec is bad", () => {
+      const invalidMessage = "is not a valid element specification";
+      const keyposMessage = "the position is the same as the key position";
+      const positionMessage =
+        "the position in the update operation is out of range";
+
+      const object = tuple([a, one]);
+      const defaultObject = tuple([c, two]);
+
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, object);
+
+        for (const [elementSpec, message] of [
+          [x, invalidMessage],
+          [tuple([]), invalidMessage],
+          [tuple([two]), invalidMessage],
+          [tuple([two, x, y]), invalidMessage],
+          [tuple([float(2.0), x]), invalidMessage],
+          [pair(-(2n ** 59n) - 1n, x), invalidMessage],
+          [Type.list([Type.list([pair(2, x)])]), invalidMessage],
+          [pair(2n ** 59n, x), "out of range"],
+          [pair(2n ** 70n, x), "out of range"],
+          [pair(1, a), keyposMessage],
+          [pair(0, x), positionMessage],
+          [pair(-(2n ** 59n), x), positionMessage],
+          [pair(3, x), positionMessage],
+          [pair(2n ** 32n + 2n, x), positionMessage],
+          [pair(2n ** 59n - 1n, x), positionMessage],
+          [Type.list([pair(2, x), x]), invalidMessage],
+          [Type.list([pair(2, x), pair(1, x), pair(3, x)]), keyposMessage],
+          [Type.list([pair(2, x), pair(3, x), pair(1, x)]), positionMessage],
+          [Type.improperList([pair(1, x), integer(0)]), keyposMessage],
+        ]) {
+          for (const [key, ...rest] of [
+            [a],
+            [a, defaultObject],
+            [b, defaultObject],
+          ]) {
+            assertBoxedError(
+              () => updateElement(table, key, elementSpec, ...rest),
+              "ArgumentError",
+              buildArgumentErrorMsg(3, message),
+            );
+
+            assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+            assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError without details if the element spec is an improper list of valid pairs", () => {
+      const table = newTable();
+      const object = tuple([a, one]);
+      ets_insert(table, object);
+
+      const improper = Type.improperList([pair(2, x), integer(0)]);
+      const defaultObject = tuple([c, two]);
+
+      for (const args of [
+        [table, a, improper],
+        [table, a, Type.improperList([pair(2, x), pair(2, y)]), defaultObject],
+        [table, b, improper, defaultObject],
+        [table, a, improper, c],
+        [tableName, a, improper],
+      ]) {
+        assertBoxedError(
+          () => updateElement(...args),
+          "ArgumentError",
+          "argument error",
+        );
+
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+      }
+    });
+
+    it("raises ArgumentError if the default is bad, whether the key is there or not", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, tuple([one, a]));
+
+        for (const [defaultObject, message] of [
+          [c, "not a tuple"],
+          [tuple([]), "default tuple too small"],
+          [tuple([c]), "default tuple too small"],
+        ]) {
+          for (const key of [a, b]) {
+            for (const elementSpec of [pair(1, x), pair(2, x), x]) {
+              assertBoxedError(
+                () => updateElement(table, key, elementSpec, defaultObject),
+                "ArgumentError",
+                buildArgumentErrorMsg(4, message),
+              );
+            }
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table is a bag", () => {
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([a, one]));
+
+        for (const key of [a, b]) {
+          for (const [elementSpec, message] of [
+            [pair(1, x), "out of range"],
+            [pair(2, x), "out of range"],
+            [x, "is not a valid element specification"],
+          ]) {
+            for (const rest of [[], [tuple([c, two])]]) {
+              assertBoxedError(
+                () => updateElement(table, key, elementSpec, ...rest),
+                "ArgumentError",
+                buildArgumentErrorMsg(3, message),
+              );
+            }
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table can't be written", () => {
+      const {result: protectedTable} = runInProcess(() =>
+        newTable([atom("protected")]),
+      );
+
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const specMessage = "is not a valid element specification";
+      const defaultObject = tuple([c, two]);
+
+      for (const [table, message] of [
+        [
+          protectedTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const [args, otherErrors] of [
+          [[pair(2, x)], []],
+          [[x], [[3, specMessage]]],
+          [[pair(2, x), defaultObject], [[3, "out of range"]]],
+          [[x, defaultObject], [[3, specMessage]]],
+          [[x, c], [[4, "not a tuple"]]],
+        ]) {
+          assertBoxedError(
+            () => updateElement(table, a, ...args),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([[1, message], ...otherErrors]),
+          );
+        }
+      }
+    });
+  });
+
   describe("whereis/1", () => {
     it("returns the same reference of a named table each time", () => {
       newTable([namedTable]);

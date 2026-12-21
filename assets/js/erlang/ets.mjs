@@ -777,6 +777,106 @@ const Erlang_Ets = {
   // End _ms_compile/1
   // Deps: []
 
+  // Start _update_element/1
+  "_update_element/1": (args) => {
+    // Takes the args of update_element/3 or update_element/4.
+
+    // The integers the BEAM keeps in one word, the only ones it takes as positions
+    const MIN_SMALL_INTEGER = -576460752303423488n;
+    const MAX_SMALL_INTEGER = 576460752303423487n;
+
+    const [tableId, key, elementSpec, defaultObject] = args;
+    const hasDefault = args.length === 4;
+
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "update_element",
+        args,
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    // A bad default raises even when the key is there.
+    if (hasDefault && !table.isStorable(defaultObject)) {
+      raiseBadarg("default");
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    if (table.type === "bag" || table.type === "duplicate_bag") {
+      raiseBadarg();
+    }
+
+    const [object] = table.lookup(key);
+
+    if (object === undefined && !hasDefault) {
+      return Type.boolean(false);
+    }
+
+    // A copy, so an error in a later pair leaves the stored object as it was. An object that is there
+    // keeps its own key, which in an ordered_set can be only == to the given one.
+    const elements = Type.tupleToArray(object ?? defaultObject).slice();
+
+    if (object === undefined) {
+      elements[table.keypos - 1] = key;
+    }
+
+    const update = (pair) => {
+      if (!Type.isTuple(pair) || Type.tupleSize(pair) !== 2) {
+        raiseBadarg();
+      }
+
+      const position = Type.tupleGet(pair, 0);
+
+      if (
+        !Type.isInteger(position) ||
+        position < MIN_SMALL_INTEGER ||
+        position > MAX_SMALL_INTEGER
+      ) {
+        raiseBadarg();
+      }
+
+      const index = Number(position) - 1;
+
+      if (index === table.keypos - 1) {
+        raiseBadarg("keypos");
+      }
+
+      if (index < 0 || index >= elements.length) {
+        raiseBadarg("position");
+      }
+
+      elements[index] = Type.tupleGet(pair, 1);
+    };
+
+    if (Type.isList(elementSpec)) {
+      const pairs = Type.listToArray(elementSpec);
+      const isProper = Type.isProperList(elementSpec);
+
+      // The BEAM gets to the improper tail last, so an error in a pair comes first.
+      (isProper ? pairs : pairs.slice(0, -1)).forEach(update);
+
+      if (!isProper) {
+        raiseBadarg();
+      }
+    } else {
+      update(elementSpec);
+    }
+
+    table.insert(Type.tuple(elements));
+
+    return Type.boolean(true);
+  },
+  // End _update_element/1
+  // Deps: []
+
   // Start all/0
   "all/0": () => {
     // OTP writes it in Erlang, but waits there for a message from each scheduler thread, which would
@@ -1511,6 +1611,18 @@ const Erlang_Ets = {
   },
   // End take/2
   // Deps: []
+
+  // Start update_element/3
+  "update_element/3": (tableId, key, elementSpec) =>
+    Erlang_Ets["_update_element/1"]([tableId, key, elementSpec]),
+  // End update_element/3
+  // Deps: [:ets._update_element/1]
+
+  // Start update_element/4
+  "update_element/4": (tableId, key, elementSpec, defaultObject) =>
+    Erlang_Ets["_update_element/1"]([tableId, key, elementSpec, defaultObject]),
+  // End update_element/4
+  // Deps: [:ets._update_element/1]
 
   // Start whereis/1
   "whereis/1": (name) => {

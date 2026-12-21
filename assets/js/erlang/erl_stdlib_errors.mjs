@@ -73,6 +73,8 @@ const Erlang_Erl_Stdlib_Errors = {
       not_tuple: "not a tuple",
       not_tuple_or_list: "not a non-empty tuple or a list of non-empty tuples",
       range: "out of range",
+      same_as_keypos: "the position is the same as the key position",
+      update_op_range: "the position in the update operation is out of range",
     };
 
     return Type.bitstring(texts[fragment] ?? fragment);
@@ -431,8 +433,8 @@ const Erlang_Erl_Stdlib_Errors = {
   // Deps: [:erl_stdlib_errors._expand_error/1]
 
   // Mirrors OTP's private format_ets_error/3 and its format_cause/2,
-  // format_non_negative_integer/1, format_object/2, format_objects/2 and
-  // format_tuple/1 helpers.
+  // format_default_tuple/2, format_non_negative_integer/1, format_object/2,
+  // format_objects/2, format_tuple/1 and is_element_spec_top/1 helpers.
   // The cause is the boxed atom from the frame's error_info map (:none when
   // absent). A function without a clause of its own here is formatted by its
   // cause alone, like in OTP's catch-all clause. The clauses for functions
@@ -490,6 +492,12 @@ const Erlang_Erl_Stdlib_Errors = {
       return Type.isTuple(term) ? "empty_tuple" : "not_tuple";
     };
 
+    // Mirrors OTP's format_default_tuple/2, but returns the only element of its list.
+    const formatDefaultTuple = (term) =>
+      causeName === "default" && Type.isTuple(term)
+        ? "default tuple too small"
+        : formatTuple(term);
+
     // Mirrors OTP's format_objects/2 after its clause head.
     const formatObjects = (objects) => {
       if (Type.isList(objects)) {
@@ -509,6 +517,29 @@ const Erlang_Erl_Stdlib_Errors = {
       }
 
       return Type.integerToBigInt(term) < 1n ? "range" : "";
+    };
+
+    const isElementSpec = (term) =>
+      Type.isTuple(term) &&
+      Type.tupleSize(term) === 2 &&
+      Type.isInteger(Type.tupleGet(term, 0)) &&
+      Type.tupleGet(term, 0) > 0;
+
+    // Mirrors lists:all/2, which OTP checks a list of element specs with. It
+    // raises for an improper list when all of the items before the tail pass. The error has no args,
+    // because one of them is OTP's own fun, which has no term here.
+    const isEvery = (list, predicate) => {
+      const items = Type.listToArray(list);
+
+      if (Type.isProperList(list)) {
+        return items.every(predicate);
+      }
+
+      if (items.slice(0, -1).every(predicate)) {
+        Interpreter.raiseFunctionClauseError("lists", "all_1", 2);
+      }
+
+      return false;
     };
 
     // Raises unless the args match [_, Term | _], the clause head of OTP's format_object/2 and
@@ -603,6 +634,41 @@ const Erlang_Erl_Stdlib_Errors = {
       const tableError = formatCause();
 
       return tableError === "" ? ["", "range"] : [tableError];
+    }
+
+    if (
+      funName === "update_element" &&
+      (args?.length === 3 || args?.length === 4) &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      if (causeName === "keypos") {
+        return [tableError, "", "same_as_keypos"];
+      }
+
+      if (causeName === "position") {
+        return [tableError, "", "update_op_range"];
+      }
+
+      const isValidSpec = Type.isList(args[2])
+        ? isEvery(args[2], isElementSpec)
+        : isElementSpec(args[2]);
+
+      const defaultError = args.length === 4 ? formatDefaultTuple(args[3]) : "";
+
+      if (defaultError !== "") {
+        return [tableError, "", "", defaultError];
+      }
+
+      if (!isValidSpec) {
+        return [tableError, "", "is not a valid element specification"];
+      }
+
+      // With 3 args OTP blames the position only when the table is fine.
+      return tableError === "" || args.length === 4
+        ? [tableError, "", "range"]
+        : [tableError, ""];
     }
 
     if (funName === "whereis") {

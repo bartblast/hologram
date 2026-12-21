@@ -2326,6 +2326,84 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets update_element: the table's cause, a bad spec and a bad default", () => {
+      const a = Type.atom("a");
+      const b = Type.atom("b");
+      const c = Type.atom("c");
+      const table = Type.atom("my_table");
+      const pair = Type.tuple([Type.integer(2), Type.integer(1)]);
+      const zeroPair = Type.tuple([Type.integer(0), Type.integer(1)]);
+      const empty = Type.tuple([]);
+      const tupleC = Type.tuple([c]);
+
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+      const keyposMessage = "the position is the same as the key position";
+      const positionMessage =
+        "the position in the update operation is out of range";
+      const sizeMessage = "default tuple too small";
+      const specMessage = "is not a valid element specification";
+
+      for (const [args, cause, expected] of [
+        [[pair], "none", {3: "out of range"}],
+        [[Type.list()], "none", {3: "out of range"}],
+        [[zeroPair], "none", {3: specMessage}],
+        [[Type.list([pair, b])], "none", {3: specMessage}],
+        [[Type.improperList([b, Type.integer(0)])], "none", {3: specMessage}],
+        [[b], "keypos", {3: keyposMessage}],
+        [[b], "position", {3: positionMessage}],
+        [[pair], "id", {1: idMessage}],
+        [[b], "id", {1: idMessage, 3: specMessage}],
+        [[pair, tupleC], "none", {3: "out of range"}],
+        [[b, tupleC], "none", {3: specMessage}],
+        [[b, empty], "none", {4: "is an empty tuple"}],
+        [[b, c], "keypos", {3: keyposMessage}],
+        [[b, c], "position", {3: positionMessage}],
+        [[b, empty], "default", {4: sizeMessage}],
+        [[pair, c], "default", {4: "not a tuple"}],
+        [[pair, tupleC], "id", {1: idMessage, 3: "out of range"}],
+        [[b, c], "id", {1: idMessage, 4: "not a tuple"}],
+      ]) {
+        assert.deepStrictEqual(
+          format_error(
+            Type.atom("badarg"),
+            etsStacktrace(
+              "update_element",
+              Type.list([table, a, ...args]),
+              cause,
+            ),
+          ),
+          Type.map(
+            Object.entries(expected).map(([index, message]) => [
+              Type.integer(Number(index)),
+              Type.bitstring(message),
+            ]),
+          ),
+        );
+      }
+    });
+
+    it("ets update_element: other arguments are formatted by the cause alone", () => {
+      const a = Type.atom("a");
+      const table = Type.atom("my_table");
+      const [zero, one, two] = [0, 1, 2].map((value) => Type.integer(value));
+
+      for (const args of [
+        Type.integer(3),
+        Type.list([table, a]),
+        Type.improperList([table, a, zero]),
+        Type.list([table, a, zero, one, two]),
+      ]) {
+        assert.deepStrictEqual(
+          format_error(
+            Type.atom("badarg"),
+            etsStacktrace("update_element", args),
+          ),
+          Type.map(),
+        );
+      }
+    });
+
     it("ets whereis: bad table name, whatever the cause and arguments", () => {
       for (const stacktrace of [
         etsStacktrace("whereis", Type.list([Type.integer(1)])),
@@ -4891,6 +4969,31 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           Type.atom("none"),
         ]),
       );
+    });
+
+    it("raises FunctionClauseError when the ets update_element spec is an improper list of valid pairs", () => {
+      const c = Type.atom("c");
+      const pair = Type.tuple([Type.integer(2), Type.integer(1)]);
+      const elementSpec = Type.improperList([pair, Type.integer(0)]);
+
+      for (const rest of [[], [Type.tuple([c])], [c]]) {
+        const args = Type.list([
+          Type.atom("my_table"),
+          Type.atom("a"),
+          elementSpec,
+          ...rest,
+        ]);
+
+        assertBoxedError(
+          () =>
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace("update_element", args, "id"),
+            ),
+          "FunctionClauseError",
+          /^no function clause matching in :lists\.all_1\/2/,
+        );
+      }
     });
 
     it("raises FunctionClauseError for an unknown lists function", () => {

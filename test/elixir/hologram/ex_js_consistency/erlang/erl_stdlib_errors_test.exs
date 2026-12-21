@@ -953,6 +953,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    test "ets update_element: the table's cause, a bad spec and a bad default" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      keypos_message = "the position is the same as the key position"
+      position_message = "the position in the update operation is out of range"
+      size_message = "default tuple too small"
+      spec_message = "is not a valid element specification"
+
+      for {args, cause, expected} <- [
+            {[{2, 1}], :none, %{3 => "out of range"}},
+            {[[]], :none, %{3 => "out of range"}},
+            {[{0, 1}], :none, %{3 => spec_message}},
+            {[[{2, 1}, :b]], :none, %{3 => spec_message}},
+            {[[:b | 0]], :none, %{3 => spec_message}},
+            {[:b], :keypos, %{3 => keypos_message}},
+            {[:b], :position, %{3 => position_message}},
+            {[{2, 1}], :id, %{1 => id_message}},
+            {[:b], :id, %{1 => id_message, 3 => spec_message}},
+            {[{2, 1}, {:c}], :none, %{3 => "out of range"}},
+            {[:b, {:c}], :none, %{3 => spec_message}},
+            {[:b, {}], :none, %{4 => "is an empty tuple"}},
+            {[:b, :c], :keypos, %{3 => keypos_message}},
+            {[:b, :c], :position, %{3 => position_message}},
+            {[:b, {}], :default, %{4 => size_message}},
+            {[{2, 1}, :c], :default, %{4 => "not a tuple"}},
+            {[{2, 1}, {:c}], :id, %{1 => id_message, 3 => "out of range"}},
+            {[:b, :c], :id, %{1 => id_message, 4 => "not a tuple"}}
+          ] do
+        stacktrace = [{:ets, :update_element, [:my_table, :a | args], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets update_element: other arguments are formatted by the cause alone" do
+      for args <- [3, [:my_table, :a], [:my_table, :a | 0], [:my_table, :a, 0, 1, 2]] do
+        stacktrace = [{:ets, :update_element, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
     test "ets whereis: bad table name, whatever the cause and arguments" do
       for stacktrace <- [
             [{:ets, :whereis, [1], @error_info}],
@@ -2093,6 +2134,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                      :none
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets update_element spec is an improper list of valid pairs" do
+      for rest <- [[], [{:c}], [:c]] do
+        args = [:my_table, :a, [{2, 1} | 0] | rest]
+        stacktrace = [{:ets, :update_element, args, ets_error_info(:id)}]
+
+        assert_error FunctionClauseError,
+                     ~r"^no function clause matching in :lists\.all_1/2",
+                     {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+      end
     end
 
     test "raises FunctionClauseError for an unknown lists function" do
