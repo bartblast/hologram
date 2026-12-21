@@ -1027,8 +1027,7 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
         spawned(opt2_link) -> exit_of(spawn_opt(fun() -> exit(boom) end, [link]));
         spawned(process_spawn2) -> down_of('Elixir.Process':spawn(fun() -> exit(boom) end, [monitor]));
         spawned(process_spawn4) -> exit_of('Elixir.Process':spawn(erlang, exit, [boom], [link])).
-        bad(link1) -> spawn_link(fun(X) -> X end);
-        bad(link1_not_fun) -> spawn_link(1);
+        bad(link1) -> spawn_link(1);
         bad(monitor1) -> spawn_monitor(fun(X) -> X end);
         bad(monitor3) -> spawn_monitor(1, f, []);
         bad(opt2) -> spawn_opt(1, []);
@@ -1056,7 +1055,7 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
 
       bad_calls =
         Enum.map(
-          [:link1, :link1_not_fun, :monitor1, :monitor3, :opt2, :opt2_option],
+          [:link1, :monitor1, :monitor3, :opt2, :opt2_option],
           &{:bad, [&1]}
         )
 
@@ -1064,6 +1063,32 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
                List.duplicate({:error, :error, :badarg}, length(bad_calls))
 
       assert_runs_like_beam(source, bad_calls, tmp_dir, other_modules: other_modules)
+    end
+
+    @tag :capture_log
+    test "spawn_link/1 compiled from OTP, with a fun that takes an argument", %{tmp_dir: tmp_dir} do
+      # The fun goes through the process dictionary to hide its arity from the compiler. OTP 28's
+      # compiler takes a call with a wrong arity it can see as always raising, and drops the code
+      # after it.
+      source =
+        source(:spawn_test_link_arity, "f/0", """
+        f() ->
+          process_flag(trap_exit, true),
+          put(wrong_arity, fun(X) -> X end),
+          try spawn_link(get(wrong_arity)) of
+            Pid -> receive {'EXIT', Pid, {{badarity, {_Fun, []}}, _Stack}} -> exited end
+          catch
+            error:badarg -> badarg
+          end.
+        """)
+
+      {:erlang, erlang, _file} = :code.get_object_code(:erlang)
+
+      # OTP 28 starts the process, which then fails to call the fun, while OTP 29 refuses the fun.
+      expected = if String.to_integer(System.otp_release()) >= 29, do: :badarg, else: :exited
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir, other_modules: [erlang]) ==
+               [{:ok, expected}]
     end
   end
 
