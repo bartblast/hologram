@@ -428,7 +428,7 @@ describe("Scheduler", () => {
       assert.strictEqual(root.pid, ERTS.INIT_PID);
       assert.strictEqual(root.id, 0);
       assert.deepStrictEqual(root.mailbox, []);
-      assert.isNull(root.stack);
+      assert.deepStrictEqual(root.stack, []);
       assert.isNull(root.next);
       assert.isNull(root.frames);
       assert.strictEqual(Scheduler.current(), root);
@@ -770,6 +770,17 @@ describe("Scheduler", () => {
       assert.isNull(process.stack);
     });
 
+    it("pause() throws for the root process", () => {
+      assert.throws(
+        () => Scheduler.pause(identity),
+        HologramInterpreterError,
+        "the root process can't pause",
+      );
+
+      assert.strictEqual(Scheduler.current().status, "running");
+      assert.isNull(Scheduler.current().next);
+    });
+
     it("throws when resuming a runnable process", () => {
       const process = Scheduler.spawn(identity, []);
 
@@ -802,6 +813,250 @@ describe("Scheduler", () => {
         HologramInterpreterError,
         "can't resume a process that is failed, not waiting",
       );
+    });
+  });
+
+  describe("hibernate()", () => {
+    const a = Type.atom("a");
+    const b = Type.atom("b");
+    const fun = Type.atom("woken");
+    const module = Type.atom("hibernate_test");
+
+    let depths;
+
+    // Returns a block that hibernates with the given args, with a frame on the call stack and a
+    // continuation that catches errors and returns [<the saved value>, <the error>].
+    function buildHibernator(args) {
+      const continuation = (stack, _label, thrown) => {
+        x[0] = [stack.pop(), thrown];
+        return stack.pop();
+      };
+
+      continuation.catches = true;
+
+      const hibernator = () => {
+        CallStack.push(buildFrame("caller"));
+        args.forEach((arg, index) => (x[index] = arg));
+
+        return Scheduler.hibernate;
+      };
+
+      return buildCaller(hibernator, continuation, ["saved"]);
+    }
+
+    beforeEach(() => {
+      depths = [];
+
+      // Notes how deep the stacks are and returns its args.
+      Interpreter.definePausableFunction(
+        "hibernate_test",
+        "woken",
+        2,
+        (stack) => {
+          depths.push([stack.length, CallStack.snapshot().length]);
+          x[0] = [x[0], x[1]];
+          return stack.pop();
+        },
+      );
+    });
+
+    afterEach(() => {
+      delete globalThis[Interpreter.moduleJsName("hibernate_test")];
+    });
+
+    it("sleeps with empty stacks until a message arrives, then runs the function", () => {
+      const process = Scheduler.spawn(
+        buildHibernator([module, fun, Type.list([a, b])]),
+        [],
+      );
+
+      const stack = process.stack;
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.strictEqual(process.stack, stack);
+      assert.strictEqual(stack.length, 1);
+      assert.deepStrictEqual(process.frames, []);
+      assert.deepStrictEqual(depths, []);
+
+      Scheduler.send(process.pid, a);
+      assert.deepStrictEqual(liveMessages(process), [a]);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, [a, b]);
+      assert.deepStrictEqual(depths, [[1, 0]]);
+    });
+
+    it("runs the function at once when a message waits, and leaves the messages", () => {
+      let messages;
+
+      Interpreter.definePausableFunction("hibernate_test", "woken", 0, () => {
+        messages = liveMessages(Scheduler.current());
+        return state.stack.pop();
+      });
+
+      const pauseSpy = sinon.spy(Scheduler, "pause");
+
+      const process = Scheduler.spawn(
+        buildHibernator([module, fun, Type.list()]),
+        [],
+      );
+
+      Scheduler.send(process.pid, a);
+      Scheduler.send(process.pid, b);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(messages, [a, b]);
+      sinon.assert.notCalled(pauseSpy);
+    });
+
+    it("fails the process when the function raises", () => {
+      const error = new HologramBoxedError(Type.atom("my_error"));
+
+      Interpreter.definePausableFunction(
+        "hibernate_test",
+        "woken",
+        0,
+        buildThrower(error),
+      );
+
+      const process = Scheduler.spawn(
+        buildHibernator([module, fun, Type.list()]),
+        [],
+      );
+
+      Scheduler.send(process.pid, a);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.strictEqual(process.error, error);
+    });
+
+    for (const [name, args] of [
+      ["module", [Type.integer(1), fun, Type.list()]],
+      ["function", [module, Type.bitstring("woken"), Type.list()]],
+      ["args term that isn't a list", [module, fun, a]],
+      ["improper args list", [module, fun, Type.improperList([a, b])]],
+    ]) {
+      it(`raises badarg in the caller for an invalid ${name}`, () => {
+        const process = Scheduler.spawn(buildHibernator(args), []);
+
+        // A waiting message makes no difference.
+        Scheduler.send(process.pid, a);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+
+        const [saved, error] = process.result;
+
+        assert.strictEqual(saved, "saved");
+        assert.instanceOf(error, HologramBoxedError);
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.deepStrictEqual(error.value, Type.atom("badarg"));
+        assert.deepStrictEqual(depths, []);
+      });
+    }
+  });
+
+  describe("yield()", () => {
+    it("lets the processes that are ready run before it returns", () => {
+      const log = [];
+
+      // Logs its name, yields, and logs its name again.
+      function logger() {
+        const name = x[0];
+        log.push(name);
+        state.stack.push(name, loggerContinuation);
+        return Scheduler.yield;
+      }
+
+      function loggerContinuation() {
+        log.push(state.stack.pop());
+        return state.stack.pop();
+      }
+
+      const processes = ["a", "b", "c"].map((name) =>
+        Scheduler.spawn(logger, [name]),
+      );
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(log, ["a", "b", "c", "a", "b", "c"]);
+
+      for (const process of processes) {
+        assert.strictEqual(process.status, "done");
+      }
+    });
+
+    it("returns true to a block", () => {
+      const process = Scheduler.spawn((stack) => {
+        stack.push("saved", (stack) => {
+          x[0] = [stack.pop(), ...x];
+          return stack.pop();
+        });
+
+        x[0] = "x0";
+        x[1] = "x1";
+
+        return Scheduler.yield;
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, ["saved", Type.boolean(true)]);
+    });
+
+    it("returns true to a label", () => {
+      const process = Scheduler.spawn((stack) => {
+        const continuation = (stack, label) => {
+          x[0] = [stack.pop(), label, ...x];
+          return stack.pop();
+        };
+
+        stack.push("saved", continuation, 4);
+
+        return Scheduler.yield;
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, ["saved", 4, Type.boolean(true)]);
+    });
+
+    it("ends a process that only yields", () => {
+      const process = Scheduler.spawn(Scheduler.yield, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, Type.boolean(true));
+    });
+
+    it("goes on each time in a process that is alone", () => {
+      let count = 0;
+
+      function loop(stack) {
+        if (++count === 1_000) {
+          x[0] = count;
+          return stack.pop();
+        }
+
+        stack.push(loop);
+        return Scheduler.yield;
+      }
+
+      const process = Scheduler.spawn(loop, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, 1_000);
     });
   });
 
@@ -1074,6 +1329,15 @@ describe("Scheduler", () => {
       );
 
       assert.isFalse(Scheduler.current().waitingForMessage);
+    });
+
+    it("waitForMessage() moves the cursor back to the first message when it throws for the root process", () => {
+      Scheduler.send(ERTS.INIT_PID, a);
+      Scheduler.nextMessage();
+
+      assert.throws(() => Scheduler.waitForMessage(identity));
+
+      assert.strictEqual(Scheduler.peekMessage(), a);
     });
   });
 
@@ -2206,8 +2470,8 @@ describe("Scheduler", () => {
       delete globalThis.Erlang_Aaa_Bbb;
     });
 
-    function assertEntry(result, registers) {
-      assert.strictEqual(result, entry);
+    function assertEntry(result, registers, expectedEntry = entry) {
+      assert.strictEqual(result, expectedEntry);
       assert.deepStrictEqual(x, registers);
     }
 
@@ -2319,6 +2583,18 @@ describe("Scheduler", () => {
           assertNoEntry(getEntry(applyFun, [buildCapture("plain"), args]));
           assertNoEntry(getEntry(applyMfa, [module, pausable, a]));
           assertNoEntry(getEntry(applyMfa, [module, Type.atom("plain"), args]));
+        });
+
+        it("gives the scheduler's block for a capture of erlang:yield/0", () => {
+          const fun = buildCapture("yield", 0, Type.atom("erlang"));
+
+          assert.strictEqual(getEntry(fun, []), Scheduler.yield);
+        });
+
+        it("gives the scheduler's block for a capture of erlang:hibernate/3", () => {
+          const fun = buildCapture("hibernate", 3, Type.atom("erlang"));
+
+          assertEntry(getEntry(fun, [a, b, c]), [a, b, c], Scheduler.hibernate);
         });
 
         it("gives null for a plain compiled fun", () => {
@@ -2486,6 +2762,83 @@ describe("Scheduler", () => {
           b,
           "x2",
         ]);
+      });
+
+      it("gives the scheduler's block for erlang:yield/0", () => {
+        const yieldArgs = [
+          Type.atom("erlang"),
+          Type.atom("yield"),
+          Type.list(),
+        ];
+
+        assert.strictEqual(Scheduler.applyEntry(...yieldArgs), Scheduler.yield);
+
+        assert.strictEqual(applyApplyEntry(...yieldArgs), Scheduler.yield);
+      });
+
+      it("gives the scheduler's block for erlang:hibernate/3, with the args loaded", () => {
+        const hibernateArgs = [
+          Type.atom("erlang"),
+          Type.atom("hibernate"),
+          Type.list([a, b, c]),
+        ];
+
+        for (const getEntry of [Scheduler.applyEntry, applyApplyEntry]) {
+          assertEntry(
+            getEntry(...hibernateArgs),
+            [a, b, c],
+            Scheduler.hibernate,
+          );
+        }
+      });
+
+      it("gives null for erlang:hibernate/3 when the client doesn't have its port", () => {
+        const port = Erlang["hibernate/3"];
+        delete Erlang["hibernate/3"];
+
+        try {
+          assertNoEntry(
+            Scheduler.applyEntry(
+              Type.atom("erlang"),
+              Type.atom("hibernate"),
+              Type.list([a, b, c]),
+            ),
+          );
+        } finally {
+          Erlang["hibernate/3"] = port;
+        }
+      });
+
+      it("gives null for erlang:yield/0 when the client doesn't have its port", () => {
+        const port = Erlang["yield/0"];
+        delete Erlang["yield/0"];
+
+        try {
+          assertNoEntry(
+            Scheduler.applyEntry(
+              Type.atom("erlang"),
+              Type.atom("yield"),
+              Type.list(),
+            ),
+          );
+        } finally {
+          Erlang["yield/0"] = port;
+        }
+      });
+
+      it("gives null for erlang:yield with another number of args", () => {
+        assertNoEntry(
+          Scheduler.applyEntry(Type.atom("erlang"), Type.atom("yield"), args),
+        );
+      });
+
+      it("gives the entry of another module's own yield/0", () => {
+        Interpreter.definePausableFunction("aaa_bbb", "yield", 0, entry);
+
+        assertEntry(
+          Scheduler.applyEntry(module, Type.atom("yield"), Type.list()),
+          ["x0", "x1", "x2"],
+        );
       });
 
       it("gives null for a function that isn't exported", () => {
@@ -2764,6 +3117,12 @@ describe("Scheduler", () => {
         });
       });
     }
+
+    it("apply() enters the scheduler's block for erlang:yield/0", () => {
+      const args = [Type.atom("erlang"), Type.atom("yield"), Type.list()];
+
+      assert.strictEqual(Scheduler.apply(...args), Scheduler.yield);
+    });
 
     it("callFunLast() hides the caller's frame while a plain fun runs, unlike callFun()", () => {
       enterCaller();
@@ -3380,6 +3739,672 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("callEntry()", () => {
+    let error;
+
+    beforeEach(() => {
+      error = new HologramBoxedError(
+        Type.atom("my_reason"),
+        Type.atom("throw"),
+      );
+    });
+
+    // Returns x0 * 10 + x1.
+    function combine() {
+      x[0] = x[0] * 10 + x[1];
+      return state.stack.pop();
+    }
+
+    function frameNames() {
+      return CallStack.snapshot().map((frame) => frame.function);
+    }
+
+    // Runs the JS function in a block of a spawned process, with a saved value on the stack and one
+    // frame on the call stack. Returns what the function returned.
+    function runInProcess(fun) {
+      let result;
+
+      function body(stack) {
+        stack.push("saved");
+        result = fun();
+
+        assert.strictEqual(stack.pop(), "saved");
+
+        return stack.pop();
+      }
+
+      const process = Scheduler.spawn(
+        Scheduler.tracedEntry(buildFrame("caller"), body),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.isNull(process.error);
+      assert.strictEqual(process.status, "done");
+
+      return result;
+    }
+
+    describe("outside the loop", () => {
+      it("passes the args and returns the result", () => {
+        assert.strictEqual(Scheduler.callEntry(combine, [4, 7]), 47);
+      });
+
+      it("gives undefined for a missing arg, not what other code left in the registers", () => {
+        x[1] = "stale";
+
+        const entry = (stack) => {
+          x[0] = [x[0], x[1]];
+          return stack.pop();
+        };
+
+        assert.deepStrictEqual(Scheduler.callEntry(entry, ["a"]), [
+          "a",
+          undefined,
+        ]);
+      });
+
+      it("runs a function that calls another one", () => {
+        function continuation() {
+          x[0] = [state.stack.pop(), x[0]];
+          return state.stack.pop();
+        }
+
+        const caller = buildCaller(combine, continuation, ["saved"]);
+
+        assert.deepStrictEqual(Scheduler.callEntry(caller, [4, 7]), [
+          "saved",
+          47,
+        ]);
+      });
+
+      it("runs a function that returns a label", () => {
+        function body(stack, label) {
+          if (label === undefined) {
+            stack.push(body);
+            return 3;
+          }
+
+          x[0] = label;
+          return stack.pop();
+        }
+
+        assert.strictEqual(Scheduler.callEntry(body, []), 3);
+      });
+
+      it("runs deep body recursion without growing the JS stack", () => {
+        // sum(n) = n + sum(n - 1), sum(0) = 0
+        function sum() {
+          const n = x[0];
+
+          if (n === 0) {
+            return state.stack.pop();
+          }
+
+          state.stack.push(n, sumContinuation);
+          x[0] = n - 1;
+          return sum;
+        }
+
+        function sumContinuation() {
+          x[0] = state.stack.pop() + x[0];
+          return state.stack.pop();
+        }
+
+        assert.strictEqual(Scheduler.callEntry(sum, [100_000]), 5_000_050_000);
+      });
+
+      it("runs as the root process, on its stack", () => {
+        const root = Scheduler.current();
+
+        const seen = Scheduler.callEntry((stack) => {
+          x[0] = {
+            current: Scheduler.current(),
+            process: state.process,
+            stack,
+            stateStack: state.stack,
+          };
+
+          return stack.pop();
+        }, []);
+
+        assert.strictEqual(seen.current, root);
+        assert.isNull(seen.process);
+        assert.strictEqual(seen.stack, root.stack);
+        assert.strictEqual(seen.stateStack, root.stack);
+      });
+
+      it("leaves the stack, the registers and the state empty", () => {
+        Scheduler.callEntry(combine, [4, 7]);
+
+        assert.deepStrictEqual(Scheduler.current().stack, []);
+        assert.isNull(state.process);
+        assert.isNull(state.stack);
+        assert.strictEqual(state.x, x);
+        assert.strictEqual(x.length, 0);
+      });
+
+      it("leaves the stack, the registers and the state empty when the function throws", () => {
+        const entry = buildCaller(buildThrower(error), identity, [1]);
+
+        assert.throws(() => Scheduler.callEntry(entry, [4, 7]));
+
+        assert.deepStrictEqual(Scheduler.current().stack, []);
+        assert.isNull(state.process);
+        assert.isNull(state.stack);
+        assert.strictEqual(x.length, 0);
+      });
+
+      it("receives a message that is in the mailbox", () => {
+        const message = Type.integer(123);
+        Scheduler.send(ERTS.INIT_PID, message);
+
+        const result = Scheduler.callEntry(
+          receiver(() => true),
+          [],
+        );
+
+        assert.strictEqual(result, message);
+        assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      });
+
+      it("runs a process spawned during the call on a microtask after it", async () => {
+        const spawned = Scheduler.callEntry(() => {
+          const process = Scheduler.spawn(identity, [123]);
+          Scheduler.run();
+          x[0] = process;
+          return state.stack.pop();
+        }, []);
+
+        assert.strictEqual(spawned.status, "runnable");
+
+        await nextMacrotask();
+
+        assert.strictEqual(spawned.status, "done");
+        assert.strictEqual(spawned.result, 123);
+      });
+
+      it("lets run() run the queued processes after the call, also when the function throws", () => {
+        const process = Scheduler.spawn(identity, [123]);
+
+        assert.throws(() => Scheduler.callEntry(buildThrower(error), []));
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+      });
+    });
+
+    describe("inside a running block", () => {
+      it("returns the result, and the block goes on with its saved values", () => {
+        function body(stack) {
+          const saved = x[0];
+          stack.push(saved);
+          const result = Scheduler.callEntry(combine, [4, 7]);
+          x[0] = [stack.pop(), saved, result];
+          return stack.pop();
+        }
+
+        const process = Scheduler.spawn(body, ["mine"]);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.deepStrictEqual(process.result, ["mine", "mine", 47]);
+      });
+
+      it("runs as the process, with its stack, dictionary and mailbox", () => {
+        const key = Type.atom("my_key");
+        const value = Type.integer(1);
+        const message = Type.integer(2);
+        let seen = null;
+
+        function callee(stack) {
+          seen = {
+            current: Scheduler.current(),
+            process: state.process,
+            stack,
+            stored: ProcessDictionary.get(key),
+          };
+
+          return receiver(() => true);
+        }
+
+        function body(stack) {
+          ProcessDictionary.put(key, value);
+          x[0] = Scheduler.callEntry(callee, []);
+          assert.strictEqual(state.process, process);
+          assert.strictEqual(state.stack, stack);
+          return stack.pop();
+        }
+
+        const process = Scheduler.spawn(body, []);
+        const stack = process.stack;
+        Scheduler.send(process.pid, message);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.strictEqual(process.result, message);
+        assert.strictEqual(seen.current, process);
+        assert.strictEqual(seen.process, process);
+        assert.strictEqual(seen.stack, stack);
+        assert.strictEqual(seen.stored, value);
+      });
+
+      it("only queues a process spawned during the call", () => {
+        const spawned = runInProcess(() =>
+          Scheduler.callEntry(() => {
+            const process = Scheduler.spawn(identity, [123]);
+            Scheduler.run();
+            assert.strictEqual(process.status, "runnable");
+            x[0] = process;
+            return state.stack.pop();
+          }, []),
+        );
+
+        assert.strictEqual(spawned.status, "done");
+      });
+    });
+
+    it("works inside another call in a running block", () => {
+      const seen = runInProcess(() => {
+        const process = state.process;
+
+        return Scheduler.callEntry(
+          (stack) => {
+            stack.push(x[0]);
+            const result = Scheduler.callEntry(combine, [4, 7]);
+
+            x[0] = [
+              stack.pop(),
+              result,
+              state.process === process,
+              state.stack === stack,
+            ];
+
+            return stack.pop();
+          },
+          ["mine"],
+        );
+      });
+
+      assert.deepStrictEqual(seen, ["mine", 47, true, true]);
+    });
+
+    it("works inside another call outside the loop", () => {
+      function outer(stack) {
+        const saved = x[0];
+        stack.push(saved);
+        const result = Scheduler.callEntry(combine, [4, 7]);
+
+        // The outer call still runs, so this does nothing.
+        Scheduler.run();
+
+        x[0] = [stack.pop(), result, spawned.status, state.stack === stack];
+        return stack.pop();
+      }
+
+      const spawned = Scheduler.spawn(identity, []);
+
+      assert.deepStrictEqual(Scheduler.callEntry(outer, ["mine"]), [
+        "mine",
+        47,
+        "runnable",
+        true,
+      ]);
+    });
+
+    describe("code that would have to wait", () => {
+      const message = Type.atom("my_message");
+      const timedOut = Type.atom("timed_out");
+
+      const callers = [
+        ["the root process", "the root process", (fun) => fun()],
+        ["a spawned process", "a function JS code calls", runInProcess],
+      ];
+
+      let clock;
+
+      beforeEach(() => {
+        clock = sinon.useFakeTimers({
+          toFake: ["setTimeout", "clearTimeout", "performance"],
+        });
+      });
+
+      afterEach(() => {
+        Scheduler.reset();
+        clock.restore();
+      });
+
+      // Returns a block that looks at every message in the mailbox, takes none, and then waits.
+      function refusingReceiver(timeout) {
+        function loop() {
+          if (Scheduler.peekMessage() === undefined) {
+            return Scheduler.waitForMessage(loop, timeout, timeoutBlock);
+          }
+
+          Scheduler.nextMessage();
+          return loop;
+        }
+
+        return loop;
+      }
+
+      function timeoutBlock(stack) {
+        Scheduler.resetReceive();
+        x[0] = timedOut;
+        return stack.pop();
+      }
+
+      for (const [name, subject, runIn] of callers) {
+        describe(`in ${name}`, () => {
+          for (const timeout of [Infinity, 100]) {
+            it(`throws for a receive with timeout ${timeout}, and ends the receive`, () => {
+              runIn(() => {
+                const process = Scheduler.current();
+                const stackBefore = process.stack.slice();
+                Scheduler.send(process.pid, message);
+
+                assert.throws(
+                  () => Scheduler.callEntry(refusingReceiver(timeout), []),
+                  HologramInterpreterError,
+                  `${subject} can't wait for a message`,
+                );
+
+                assert.strictEqual(process.status, "running");
+                assert.isNull(process.next);
+                assert.isFalse(process.waitingForMessage);
+                assert.isNull(process.receiveTimer);
+                assert.isNull(process.timeoutNext);
+                assert.strictEqual(clock.countTimers(), 0);
+                assert.deepStrictEqual(process.stack, stackBefore);
+                assert.strictEqual(Scheduler.peekMessage(), message);
+              });
+            });
+          }
+
+          it("runs the timeout block of a receive with timeout 0", () => {
+            const result = runIn(() =>
+              Scheduler.callEntry(refusingReceiver(0), []),
+            );
+
+            assert.strictEqual(result, timedOut);
+          });
+
+          it("throws for pause(), with the process unchanged", () => {
+            runIn(() => {
+              const process = Scheduler.current();
+
+              assert.throws(
+                () => Scheduler.callEntry(pauser, []),
+                HologramInterpreterError,
+                `${subject} can't pause`,
+              );
+
+              assert.strictEqual(process.status, "running");
+              assert.isNull(process.next);
+            });
+          });
+        });
+      }
+
+      it("fails the process when the JS caller lets the error through, past the continuations that catch errors", () => {
+        function body() {
+          return Scheduler.callEntry(refusingReceiver(Infinity), []);
+        }
+
+        const process = Scheduler.spawn(buildCaller(body, buildCatcher()), []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "failed");
+        assert.instanceOf(process.error, HologramInterpreterError);
+      });
+
+      it("lets the process wait after the call", () => {
+        function body() {
+          assert.throws(() =>
+            Scheduler.callEntry(refusingReceiver(Infinity), []),
+          );
+
+          return receiver(() => true);
+        }
+
+        const process = Scheduler.spawn(body, []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+
+        Scheduler.send(process.pid, message);
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.strictEqual(process.result, message);
+      });
+    });
+
+    describe("frames", () => {
+      it("keeps the frames of the JS caller below the function's, and takes the function's away", () => {
+        const seen = runInProcess(() => {
+          const callee = Scheduler.tracedEntry(buildFrame("callee"), () => {
+            x[0] = frameNames();
+            return state.stack.pop();
+          });
+
+          return [Scheduler.callEntry(callee, []), frameNames()];
+        });
+
+        assert.deepStrictEqual(seen, [["callee", "caller"], ["caller"]]);
+      });
+
+      it("keeps the frame of the JS caller when the function makes a tail call", () => {
+        const seen = runInProcess(() =>
+          Scheduler.callEntry(() => {
+            Scheduler.dropFrame();
+            x[0] = frameNames();
+            return state.stack.pop();
+          }, []),
+        );
+
+        assert.deepStrictEqual(seen, ["caller"]);
+      });
+    });
+
+    describe("errors", () => {
+      // Calls a function with a frame and saved values that calls the given block. Returns the error
+      // the call throws, with the stack and the call stack checked to be as before the call.
+      function catchFromCall(block) {
+        const entry = Scheduler.tracedEntry(
+          buildFrame("outer"),
+          buildCaller(
+            Scheduler.tracedEntry(buildFrame("inner"), block),
+            identity,
+            [1, 2],
+          ),
+        );
+
+        const stack = Scheduler.current().stack;
+        const stackBefore = stack.slice();
+        const namesBefore = frameNames();
+
+        let thrown = null;
+
+        try {
+          Scheduler.callEntry(entry, []);
+        } catch (caught) {
+          thrown = caught;
+        }
+
+        assert.deepStrictEqual(stack, stackBefore);
+        assert.deepStrictEqual(frameNames(), namesBefore);
+
+        return thrown;
+      }
+
+      it("runs a continuation of the call that catches the error", () => {
+        const seen = runInProcess(() => {
+          const stackBefore = state.stack.slice();
+
+          const thrower = Scheduler.tracedEntry(
+            buildFrame("thrower"),
+            buildThrower(error),
+          );
+
+          const entry = Scheduler.tracedEntry(
+            buildFrame("handling"),
+            buildCaller(thrower, buildCatcher()),
+          );
+
+          const result = Scheduler.callEntry(entry, []);
+
+          assert.deepStrictEqual(state.stack, stackBefore);
+
+          return [result.caught, frameNames()];
+        });
+
+        assert.deepStrictEqual(seen, [error, ["caller"]]);
+      });
+
+      it("lets a continuation of the outer call catch an error of a call inside it", () => {
+        const inner = () => Scheduler.callEntry(buildThrower(error), []);
+        const outer = buildCaller(inner, buildCatcher());
+
+        assert.strictEqual(Scheduler.callEntry(outer, []).caught, error);
+        assert.deepStrictEqual(Scheduler.current().stack, []);
+      });
+
+      it("throws an error nothing in the call catches to the JS caller", () => {
+        const block = buildThrower(error);
+
+        assert.strictEqual(catchFromCall(block), error);
+
+        assert.strictEqual(
+          runInProcess(() => catchFromCall(block)),
+          error,
+        );
+      });
+
+      it("throws a JS error to the JS caller, past the continuations that catch errors", () => {
+        const jsError = new Error("my error");
+        const catcher = sinon.spy();
+        catcher.catches = true;
+        const block = buildCaller(buildThrower(jsError), catcher);
+
+        assert.strictEqual(catchFromCall(block), jsError);
+
+        assert.strictEqual(
+          runInProcess(() => catchFromCall(block)),
+          jsError,
+        );
+
+        assert.isFalse(catcher.called);
+      });
+
+      it("throws when a block returns null or undefined without ending the call", () => {
+        for (const value of [null, undefined]) {
+          for (const thrown of [
+            catchFromCall(() => value),
+            runInProcess(() => catchFromCall(() => value)),
+          ]) {
+            assert.instanceOf(thrown, HologramInterpreterError);
+
+            assert.strictEqual(
+              thrown.message,
+              `a block returned ${value} without ending the call`,
+            );
+          }
+        }
+      });
+
+      describe("when the unwinding throws too", () => {
+        const overflow = new RangeError("Maximum call stack size exceeded");
+
+        const callers = [
+          ["outside the loop", (fun) => fun()],
+          ["in a running block", runInProcess],
+        ];
+
+        for (const [name, runIn] of callers) {
+          it(`leaves both stacks as they were when popping a frame throws, ${name}`, () => {
+            const thrown = runIn(() => {
+              const popStub = sinon.stub(CallStack, "pop").throws(overflow);
+
+              try {
+                return catchFromCall(buildThrower(error));
+              } finally {
+                popStub.restore();
+              }
+            });
+
+            assert.strictEqual(thrown, overflow);
+          });
+
+          it(`leaves both stacks as they were when looking for a continuation throws, ${name}`, () => {
+            const continuation = () => null;
+
+            Object.defineProperty(continuation, "catches", {
+              get() {
+                throw overflow;
+              },
+            });
+
+            // buildCaller() would read catches itself.
+            const block = (stack) => {
+              stack.push(1, continuation);
+              return buildThrower(error);
+            };
+
+            assert.strictEqual(
+              runIn(() => catchFromCall(block)),
+              overflow,
+            );
+          });
+        }
+      });
+
+      it("doesn't run a continuation below the call when the JS caller handles the error", () => {
+        function body(stack) {
+          x[0] = catchFromCall(buildThrower(error));
+          return stack.pop();
+        }
+
+        const process = Scheduler.spawn(buildCaller(body, buildCatcher()), []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.strictEqual(process.result.returned, error);
+      });
+
+      it("lets a continuation below the call catch an error the JS caller lets through", () => {
+        function body() {
+          return Scheduler.callEntry(buildThrower(error), []);
+        }
+
+        const process = Scheduler.spawn(buildCaller(body, buildCatcher()), []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        assert.strictEqual(process.result.caught, error);
+      });
+
+      it("fails the process when nothing catches an error of the call", () => {
+        const process = Scheduler.spawn(
+          () => Scheduler.callEntry(buildThrower(error), []),
+          [],
+        );
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "failed");
+        assert.strictEqual(process.error, error);
+      });
+    });
+  });
+
   describe("reset()", () => {
     it("drops the ETS tables", () => {
       const name = Type.atom("my_table");
@@ -3444,6 +4469,49 @@ describe("Scheduler", () => {
 
       assert.notStrictEqual(Scheduler.current(), root);
       assert.strictEqual(Scheduler.current().pid, ERTS.INIT_PID);
+    });
+
+    it("lets run() run processes again when called during a call from JS", () => {
+      let process = null;
+
+      Scheduler.callEntry((stack) => {
+        Scheduler.reset();
+        process = Scheduler.spawn(identity, [1]);
+        Scheduler.run();
+
+        return stack.pop();
+      }, []);
+
+      assert.strictEqual(process.status, "done");
+    });
+
+    it("lets run() run processes again in the outer call when called during a nested one", () => {
+      let process = null;
+
+      Scheduler.callEntry((stack) => {
+        Scheduler.callEntry((innerStack) => {
+          Scheduler.reset();
+          return innerStack.pop();
+        }, []);
+
+        assert.strictEqual(state.stack, stack);
+
+        process = Scheduler.spawn(identity, [1]);
+        Scheduler.run();
+
+        return stack.pop();
+      }, []);
+
+      assert.strictEqual(process.status, "done");
+      assert.isNull(state.stack);
+    });
+
+    it("empties the root process's stack", () => {
+      Scheduler.current().stack.push(1);
+
+      Scheduler.reset();
+
+      assert.deepStrictEqual(Scheduler.current().stack, []);
     });
 
     it("empties the root process's dictionary", () => {

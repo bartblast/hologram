@@ -341,10 +341,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":unicode", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:unicode, tmp_dir,
-      js_calls_pausable: [characters_to_list_int: 2],
-      other_modules: [:lists, :unicode_util]
-    )
+    assert_runs_like_beam_in_both_modes(:unicode, tmp_dir, other_modules: [:lists, :unicode_util])
   end
 
   test ":string", %{tmp_dir: tmp_dir} do
@@ -381,16 +378,15 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:filename, tmp_dir,
       args: filename_args(),
       known: %{
+        # matches {ok, Cwd} against file:get_cwd/0, which gives {error, enoent} on the client, as it
+        # has no file system
+        {:absname, 1} => "#1532",
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
         {:basedir, 2} => "by design",
         # reads the home folder, the environment and the OS of the machine the BEAM runs on
         {:basedir, 3} => "by design"
       },
-      other_modules: [:lists, :os, :string, :unicode, :unicode_util],
-      skipped: [
-        # every call that doesn't raise reaches file:get_cwd/0, which the client lacks (#1532)
-        absname: 1
-      ]
+      other_modules: [:lists, :os, :string, :unicode, :unicode_util]
     )
   end
 
@@ -408,11 +404,14 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       args: filelib_args(),
       other_modules: [:filename, :lists, :os, :sets, :unicode, :unicode_util],
       skipped: [
-        # every call reaches application:get_env/2, which the client lacks
+        # every call that doesn't raise reaches file:list_dir/1 or file:read_link_info/1, which the
+        # client lacks (#1532)
         find_file: 2,
-        # every call that doesn't raise reaches application:get_env/2, which the client lacks
+        # every call that doesn't raise reaches file:read_link_info/1, which the client lacks (#1532),
+        # or ordsets:new/0, which the run doesn't compile
         find_source: 1,
-        # every call reaches application:get_env/2, which the client lacks
+        # every call that doesn't raise reaches file:read_link_info/1, which the client lacks (#1532),
+        # or ordsets:new/0, which the run doesn't compile
         find_source: 2,
         # every call that doesn't raise reaches file:list_dir/1, which the client lacks (#1532)
         fold_files: 5,
@@ -430,7 +429,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     run =
       assert_runs_like_beam_in_both_modes(:uri_string, tmp_dir,
         args: uri_string_args(),
-        js_calls_pausable: [],
         # These report the first bad part of a map, and the BEAM and the client each number atom keys in
         # the order they first see them, so with several bad parts each can report another one.
         known: %{
@@ -555,22 +553,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see
   # :listed in BytecodeRunner.run_js/4). Returns the plain run.
-  #
-  # With :js_calls_pausable some calls of the second run reach a pausable function through a
-  # hand-written one, and are skipped until #2303. It lists the functions with no other calls.
   defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do
-    {js_calls_pausable, opts} = Keyword.pop(opts, :js_calls_pausable)
     run = assert_module_runs_like_beam(module, tmp_dir, opts)
 
-    pausable_opts =
-      opts
-      |> Keyword.put(:pausable, :listed)
-      |> Keyword.update(:skipped, js_calls_pausable || [], &(&1 ++ (js_calls_pausable || [])))
-
-    pausable_run = assert_module_runs_like_beam(module, tmp_dir, pausable_opts)
-
-    assert Map.has_key?(pausable_run.skipped_calls, :js_call_to_pausable) ==
-             (js_calls_pausable != nil)
+    assert_module_runs_like_beam(module, tmp_dir, Keyword.put(opts, :pausable, :listed))
 
     run
   end

@@ -35,7 +35,7 @@ defmodule Hologram.Test.Differential do
 
   @type comparison ::
           :same
-          | {:skipped, {:missing, mfa} | :js_call_to_pausable}
+          | {:skipped, {:missing, mfa}}
           | {:different, compared_result, compared_result}
 
   # A result without its stacktrace. The last element of a strict error is its error_info.
@@ -49,7 +49,7 @@ defmodule Hologram.Test.Differential do
           | {:no_passing_value, %{call_outcome => pos_integer}}
 
   @type call_outcome ::
-          :beam_limit | :different | :js_call_to_pausable | {:missing, mfa} | :raised
+          :beam_limit | :different | {:missing, mfa} | :raised
 
   @type difference :: {{atom, [term]}, compared_result, compared_result}
 
@@ -60,7 +60,7 @@ defmodule Hologram.Test.Differential do
           different: [difference],
           known: [difference],
           skipped_functions: %{{atom, arity} => skip_reason},
-          skipped_calls: %{(:beam_limit | :js_call_to_pausable | {:missing, mfa}) => pos_integer}
+          skipped_calls: %{(:beam_limit | {:missing, mfa}) => pos_integer}
         }
 
   @doc """
@@ -76,9 +76,7 @@ defmodule Hologram.Test.Differential do
   like either form never matches it. Messages aren't compared. A call that reached a function
   missing on the client is skipped, since the function isn't ported yet, unless the BEAM raised
   undef for that function too: what the BEAM has decides the expected result, so a function
-  neither side can call compares as undef. A call that failed because JS code, like a hand-written
-  function, called a pausable function is skipped too, until #2303 makes that work. Any other JS
-  crash is always different.
+  neither side can call compares as undef. A JS crash is always different.
 
   A different result holds both sides in their compared form, without the stacktrace.
 
@@ -110,19 +108,7 @@ defmodule Hologram.Test.Differential do
 
   def compare(_beam_result, {:missing, mfa}, _opts), do: {:skipped, {:missing, mfa}}
 
-  # TODO: in #2303, remove this clause.
-  def compare(beam_result, {:crash, message} = js_result, opts) do
-    if message =~
-         ~r/^HologramInterpreterError: JS code can't call .*can't start pausable code yet$/ do
-      {:skipped, :js_call_to_pausable}
-    else
-      compare_forms(beam_result, js_result, opts)
-    end
-  end
-
-  def compare(beam_result, js_result, opts), do: compare_forms(beam_result, js_result, opts)
-
-  defp compare_forms(beam_result, js_result, opts) do
+  def compare(beam_result, js_result, opts) do
     strict? = Keyword.get(opts, :strict, false)
     beam = form(beam_result)
     js = if strict?, do: form(js_result), else: js_form(js_result)
@@ -319,11 +305,11 @@ defmodule Hologram.Test.Differential do
   the calls that run longer than 1 s or grow their heap past 10 M words on the BEAM.
 
   A function outside `:known` with no passing call that returned a value is skipped too, when no
-  call passed at all or when some were left out because they reached a function the client lacks or
-  one JS code can't call, since then only its errors were compared. One whose calls all ran and
-  raised alike isn't. The reason is `{:no_passing_value, outcomes}`, with how many of its calls each
-  outcome got: `:beam_limit`, `:different`, `:js_call_to_pausable`, `{:missing, mfa}` or `:raised`,
-  a passing call that raised. Its different results are still reported.
+  call passed at all or when some were left out because they reached a function the client lacks,
+  since then only its errors were compared. One whose calls all ran and raised alike isn't. The
+  reason is `{:no_passing_value, outcomes}`, with how many of its calls each outcome got:
+  `:beam_limit`, `:different`, `{:missing, mfa}` or `:raised`, a passing call that raised. Its
+  different results are still reported.
 
   ## Options
 
@@ -573,8 +559,7 @@ defmodule Hologram.Test.Differential do
 
   # The functions outside the known ones that ran with no passing call returning a value, each with
   # how many of its calls got each outcome. One with passing calls that raised counts only when
-  # others reached a function the client lacks or one JS code can't call, since those could have
-  # returned a value.
+  # others reached a function the client lacks, since those could have returned a value.
   defp no_passing_value(functions, compared, limited_calls, known_functions) do
     outcomes =
       Enum.map(compared, fn {call, beam_result, _js_result, comparison} ->
@@ -593,11 +578,8 @@ defmodule Hologram.Test.Differential do
 
   defp no_passing_value?(outcomes) do
     :returned not in outcomes and
-      (:raised not in outcomes or Enum.any?(outcomes, &left_out?/1))
+      (:raised not in outcomes or Enum.any?(outcomes, &match?({:missing, _mfa}, &1)))
   end
-
-  defp left_out?(outcome),
-    do: outcome == :js_call_to_pausable or match?({:missing, _mfa}, outcome)
 
   defp outcome(:same, {:ok, _value}), do: :returned
 

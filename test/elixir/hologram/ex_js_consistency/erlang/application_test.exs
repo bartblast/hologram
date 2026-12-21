@@ -32,6 +32,74 @@ defmodule Hologram.ExJsConsistency.Erlang.ApplicationTest do
     end
   end
 
+  # The file is async, so these tests set a key of their own and delete it
+  # afterwards, instead of clearing the env the way the JS tests do.
+  describe "get_env/2" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :ex_js_consistency_get_env_2) end)
+    end
+
+    test "key set" do
+      Application.put_env(:hologram, :ex_js_consistency_get_env_2, 123)
+
+      assert :application.get_env(:hologram, :ex_js_consistency_get_env_2) == {:ok, 123}
+    end
+
+    test "key not set" do
+      assert :application.get_env(:hologram, :no_such_key) == :undefined
+    end
+
+    test "app not set" do
+      assert :application.get_env(:no_such_app, :my_key) == :undefined
+    end
+
+    test "value is nil" do
+      Application.put_env(:hologram, :ex_js_consistency_get_env_2, nil)
+
+      assert :application.get_env(:hologram, :ex_js_consistency_get_env_2) == {:ok, nil}
+    end
+
+    test "arguments that are not atoms" do
+      app = wrap_term("my_app")
+      key = wrap_term(1)
+
+      assert :application.get_env(app, key) == :undefined
+    end
+  end
+
+  describe "get_env/3" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :ex_js_consistency_get_env_3) end)
+    end
+
+    test "key set" do
+      Application.put_env(:hologram, :ex_js_consistency_get_env_3, 123)
+
+      assert :application.get_env(:hologram, :ex_js_consistency_get_env_3, :my_default) == 123
+    end
+
+    test "key not set" do
+      assert :application.get_env(:hologram, :no_such_key, :my_default) == :my_default
+    end
+
+    test "app not set" do
+      assert :application.get_env(:no_such_app, :my_key, :my_default) == :my_default
+    end
+
+    test "value is nil" do
+      Application.put_env(:hologram, :ex_js_consistency_get_env_3, nil)
+
+      assert :application.get_env(:hologram, :ex_js_consistency_get_env_3, :my_default) == nil
+    end
+
+    test "arguments that are not atoms" do
+      app = wrap_term("my_app")
+      key = wrap_term(1)
+
+      assert :application.get_env(app, key, :my_default) == :my_default
+    end
+  end
+
   describe "get_key/2" do
     test "vsn of a known application" do
       assert {:ok, vsn} = :application.get_key(:hologram, :vsn)

@@ -6,8 +6,9 @@
 // Fields:
 // - pid: its PID term.
 // - id: its key in the scheduler's process table, the number its PID is made from.
-// - stack: the frames, whose bottom entry is the scheduler's exit block. Null once it has ended,
-//   and always null for the root process, which runs outside the scheduler loop.
+// - stack: the frames, whose bottom entry is the scheduler's exit block. Null once it has ended. The
+//   root process, which runs outside the scheduler loop, has no exit block, and its stack is empty
+//   but during a call from JS (see Scheduler.callEntry()).
 // - next: the block to run when it next runs, or a label, whose function is on top of the stack.
 //   Null while it runs and once it has ended.
 // - x: the values to load into the registers when it next runs (the spawn args or the resume

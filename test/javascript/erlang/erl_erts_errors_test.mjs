@@ -1865,6 +1865,24 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang hibernate/3: bad module, function and args", () => {
+      const stacktrace = erlangStacktrace(
+        "hibernate",
+        Type.list([Type.integer(1), Type.integer(2), Type.atom("bad")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an atom")],
+          [Type.integer(2), Type.bitstring("not an atom")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
     it("erlang insert_element delegates to the element clause", () => {
       const stacktrace = erlangStacktrace(
         "insert_element",

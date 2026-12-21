@@ -197,4 +197,19 @@ defmodule HologramFeatureTests.CompiledErlangTest do
     |> click(button("Run errors without args"))
     |> assert_text(css("#result"), expected)
   end
+
+  # Run from a terminal, the server puts color codes in the messages, and the browser has none.
+  feature "Elixir's parser raises the server's exceptions with the server's messages", %{
+    session: session
+  } do
+    expected =
+      CompiledErlangPage.parser_errors_result()
+      |> KernelUtils.inspect()
+      |> String.replace(~r/\\e\[\d+m/, "")
+
+    session
+    |> visit(CompiledErlangPage)
+    |> click(button("Run parser errors"))
+    |> assert_text(css("#result"), expected)
+  end
 end

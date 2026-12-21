@@ -1358,9 +1358,9 @@ export default class Interpreter {
   // Registers a compiled Erlang function that can pause, and returns it. Its code runs as blocks of
   // the scheduler loop (see erts/scheduler.mjs), which are all the one JS function given here as
   // code. catches tells whether it handles the errors of the functions it calls. Pausable code
-  // calls the function by returning its entry block. JS code can't call it, so the function itself,
-  // which is what JS code finds on the module proxy, raises. Only an exported function goes on the
-  // module proxy, as in defineErlangFunction().
+  // calls the function by returning its entry block. JS code calls the function itself, which runs the
+  // blocks to the end of the call and returns the result (see callEntry() in erts/scheduler.mjs).
+  // Only an exported function goes on the module proxy, as in defineErlangFunction().
   //
   // Client stacktraces are read here, once, and not on each call, which would make calls slower. So
   // Hologram.config and ERTS.scheduler have to be set before the functions are defined.
@@ -1377,14 +1377,7 @@ export default class Interpreter {
 
     Interpreter.maybeInitModuleProxy(moduleExName, moduleJsName, "erlang");
 
-    // TODO: in #2303, start the function as pausable code here instead.
-    const fun = () => {
-      const module = Interpreter.inspect(Type.atom(moduleExName));
-
-      throw new HologramInterpreterError(
-        `JS code can't call ${module}.${functionArityStr}, because it can't start pausable code yet`,
-      );
-    };
+    const fun = (...args) => Interpreter.scheduler().callEntry(fun.entry, args);
 
     if (catches) {
       code.catches = true;
@@ -2187,6 +2180,13 @@ export default class Interpreter {
     };
 
     Interpreter.#raiseInPlaceOfOwnFrame(error, raisingFrame, caller);
+  }
+
+  // For the port of erlang:hibernate/3, as a process can't sleep in code that can't pause.
+  static raiseHibernateWouldWait() {
+    throw new HologramInterpreterError(
+      ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+    );
   }
 
   static raiseMatchError(term) {

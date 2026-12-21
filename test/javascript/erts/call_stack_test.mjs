@@ -217,6 +217,17 @@ describe("CallStack", () => {
     });
   });
 
+  describe("frames()", () => {
+    it("returns the array of the current frames itself, innermost last", () => {
+      const installed = [myModuleFrame];
+      CallStack.swap(installed);
+      CallStack.push(enumFrame);
+
+      assert.strictEqual(CallStack.frames(), installed);
+      assert.deepStrictEqual(installed, [myModuleFrame, enumFrame]);
+    });
+  });
+
   describe("hideErlangFrame()", () => {
     it("hides the innermost frame when it is the named erlang function's", () => {
       const applyFrame = buildFrame("erlang", "apply");
