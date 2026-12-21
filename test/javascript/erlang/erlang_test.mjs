@@ -266,6 +266,7 @@ function ertsErrorFrame(functionName, args, cause = null) {
 describe("Erlang", () => {
   const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
   const dataAbc = Type.bitstring("abc");
+  const otherCreationPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 7]);
   const remotePort = Type.port("a@host", [5, 7]);
   const unknownName = Type.atom("nosuch_hologram");
 
@@ -12971,12 +12972,13 @@ describe("Erlang", () => {
       }
     });
 
-    it("does nothing for a process that has ended, a PID of the client's node from another creation, a process of another node, a port or a reference", () => {
+    it("does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference", () => {
       for (const dest of [
         deadPid(),
         Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]),
         remotePid,
         closedPort,
+        otherCreationPort,
         Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
         Type.reference("a@host", 5, [3, 2, 1]),
       ]) {
@@ -17032,12 +17034,14 @@ describe("Erlang", () => {
       );
     });
 
-    it("raises ErlangError for a port, since the client has none open", () => {
-      assertBoxedError(
-        () => link(closedPort),
-        "ErlangError",
-        buildErlangErrorMsg(":noproc"),
-      );
+    it("raises ErlangError for a port, also of the client's node from another creation, since the client has none open", () => {
+      for (const port of [closedPort, otherCreationPort]) {
+        assertBoxedError(
+          () => link(port),
+          "ErlangError",
+          buildErlangErrorMsg(":noproc"),
+        );
+      }
     });
 
     it("gives a caller that traps exits an EXIT message for a process that has ended", () => {
@@ -17066,14 +17070,16 @@ describe("Erlang", () => {
       ]);
     });
 
-    it("gives a caller that traps exits an EXIT message for a port", () => {
+    it("gives a caller that traps exits an EXIT message for a port, also of the client's node from another creation", () => {
       const caller = Scheduler.current();
       caller.trapExit = true;
 
       assertBoxedTrue(link(closedPort));
+      assertBoxedTrue(link(otherCreationPort));
 
       assert.deepStrictEqual(caller.mailbox, [
         Type.tuple([Type.atom("EXIT"), closedPort, Type.atom("noproc")]),
+        Type.tuple([Type.atom("EXIT"), otherCreationPort, Type.atom("noproc")]),
       ]);
     });
 
@@ -20746,8 +20752,6 @@ describe("Erlang", () => {
     });
 
     it("sends DOWN with noproc at once for a port, also of the client's node from another creation", () => {
-      const otherCreationPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 7]);
-
       for (const item of [closedPort, otherCreationPort]) {
         const ref = monitor(port, item);
 
@@ -29021,7 +29025,7 @@ describe("Erlang", () => {
       assert.strictEqual(process.links.size, 0);
     });
 
-    it("returns true for a process it isn't linked to, itself, a process that has ended, a process of another node and a port", () => {
+    it("returns true for a process it isn't linked to, itself, a process that has ended, a process of another node and a port, also of the client's node from another creation", () => {
       const waiting = Scheduler.spawn(() => Scheduler.pause(() => null), []);
       const ended = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
       Scheduler.run();
@@ -29032,6 +29036,7 @@ describe("Erlang", () => {
         ended.pid,
         Type.pid("a@host", [5, 0, 7]),
         closedPort,
+        otherCreationPort,
       ];
 
       for (const arg of args) {

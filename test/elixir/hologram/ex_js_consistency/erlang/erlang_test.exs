@@ -27,6 +27,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   defp closed_port, do: port("0.99999")
 
+  # A port of this node from another creation, which the BEAM treats as a port that is closed.
+  defp other_creation_port do
+    name = Atom.to_string(node())
+    :erlang.binary_to_term(<<131, 120, 119, byte_size(name), name::binary, 5::64, 7::32>>)
+  end
+
   # Gives a byte 1 for each level, the leaf's bytes, then a byte 2 for each level.
   defp deep_iolist(leaf) do
     nest_deeply(leaf, &[1, [1, &1, 2] | <<2>>], div(@deep_nesting, 2))
@@ -6921,11 +6927,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert is_pid(pid)
     end
 
-    test "does nothing for a process that has ended, a PID of the client's node from another creation, a process of another node, a port or a reference" do
+    test "does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference" do
       {pid, monitor} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
 
-      for dest <- [pid, remote_pid(node(), 7), remote_pid(), closed_port(), make_ref()] do
+      dests = [
+        pid,
+        remote_pid(node(), 7),
+        other_creation_port(),
+        remote_pid(),
+        closed_port(),
+        make_ref()
+      ]
+
+      for dest <- dests do
         assert :erlang.exit(dest, :kill) === true
       end
 
@@ -9385,10 +9400,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :link, [remote_pid(node(), 7)]}
     end
 
-    test "raises ErlangError for a port, since the client has none open" do
-      assert_error ErlangError,
-                   build_erlang_error_msg(":noproc"),
-                   {:erlang, :link, [closed_port()]}
+    test "raises ErlangError for a port, also of the client's node from another creation, since the client has none open" do
+      for port <- [closed_port(), other_creation_port()] do
+        assert_error ErlangError,
+                     build_erlang_error_msg(":noproc"),
+                     {:erlang, :link, [port]}
+      end
     end
 
     test "gives a caller that traps exits an EXIT message for a process that has ended" do
@@ -9408,12 +9425,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_receive {:EXIT, ^pid, :noproc}
     end
 
-    test "gives a caller that traps exits an EXIT message for a port" do
-      port = closed_port()
+    test "gives a caller that traps exits an EXIT message for a port, also of the client's node from another creation" do
       Process.flag(:trap_exit, true)
 
-      assert :erlang.link(port) === true
-      assert_receive {:EXIT, ^port, :noproc}
+      for port <- [closed_port(), other_creation_port()] do
+        assert :erlang.link(port) === true
+        assert_receive {:EXIT, ^port, :noproc}
+      end
     end
 
     test "gives a caller that traps exits an EXIT message for a process of another node" do
@@ -11160,12 +11178,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "sends DOWN with noproc at once for a port, also of the client's node from another creation" do
-      name = Atom.to_string(node())
-
-      other_creation_port =
-        :erlang.binary_to_term(<<131, 120, 119, byte_size(name), name::binary, 5::64, 7::32>>)
-
-      for port <- [closed_port(), other_creation_port] do
+      for port <- [closed_port(), other_creation_port()] do
         ref = :erlang.monitor(:port, port)
         assert_receive {:DOWN, ^ref, :port, ^port, :noproc}
       end
@@ -15975,12 +15988,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert {:links, []} == Process.info(pid, :links)
     end
 
-    test "returns true for a process it isn't linked to, itself, a process that has ended, a process of another node and a port" do
+    test "returns true for a process it isn't linked to, itself, a process that has ended, a process of another node and a port, also of the client's node from another creation" do
       waiting = spawn(fn -> Process.sleep(:infinity) end)
       {ended, monitor} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^monitor, :process, ^ended, :normal}
 
-      for arg <- [waiting, self(), ended, remote_pid(), closed_port()] do
+      for arg <- [waiting, self(), ended, remote_pid(), closed_port(), other_creation_port()] do
         assert :erlang.unlink(arg) === true
       end
     end

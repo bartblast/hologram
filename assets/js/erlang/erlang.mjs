@@ -4166,9 +4166,7 @@ const Erlang = {
       }
     } else if (
       !Type.isReference(dest) &&
-      (!Type.isPort(dest) ||
-        dest.node !== ERTS.nodeTable.CLIENT_NODE ||
-        dest.segments[1] !== 0)
+      (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE)
     ) {
       Interpreter.raiseBifError("badarg", "erlang", "exit", [dest, reason]);
     }
@@ -5151,9 +5149,7 @@ const Erlang = {
     const isPid = Type.isPid(pidOrPort);
 
     const isLocalPort =
-      Type.isPort(pidOrPort) &&
-      pidOrPort.node === ERTS.nodeTable.CLIENT_NODE &&
-      pidOrPort.segments[1] === 0;
+      Type.isPort(pidOrPort) && pidOrPort.node === ERTS.nodeTable.CLIENT_NODE;
 
     if (!isPid && !isLocalPort) {
       Interpreter.raiseBifError("badarg", "erlang", "link", [pidOrPort]);
@@ -7514,8 +7510,7 @@ const Erlang = {
       }
     } else if (
       !Type.isPort(pidOrPort) ||
-      pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE ||
-      pidOrPort.segments[1] !== 0
+      pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE
     ) {
       Interpreter.raiseBifError("badarg", "erlang", "unlink", [pidOrPort]);
     }
