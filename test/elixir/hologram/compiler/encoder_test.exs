@@ -5771,6 +5771,43 @@ defmodule Hologram.Compiler.EncoderTest do
       assert encode_ir(nested_ir, context) =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-", 2])'
     end
 
+    test "passes the function of the else clauses of a with", %{context: context} do
+      cases = [
+        {"with 1 <- y do z else _ -> raiser() end", 1},
+        {"with 1 <- y do z else x -> raiser(x) end", 1},
+        {"with 1 <- y do z else x -> raiser({x, a}) end", 2},
+        {"with 1 <- y do z else x when x > a -> raiser(b); 2 -> c end", 4},
+        {"with 1 <- y, 2 <- z do z else {x, ^a} -> raiser(x) end", 2},
+        {"with 1 <- y do z else x -> with 2 <- a do b else c -> raiser({c, x}) end end", 2},
+        {"with 1 <- y do z else x -> with 2 <- a do raiser(x) else c -> c end end", 2},
+        {"with 1 <- y do z else x -> with {:ok, v} <- a do raiser({v, x}) else c -> c end end",
+         2},
+        {"fn a, b, c -> with 1 <- a do b else x -> raiser({x, c}) end end", 2}
+      ]
+
+      for {code, arity} <- cases, waiting? <- [false, true] do
+        waiting_context = %{context | async?: waiting?, copy?: waiting?}
+
+        assert {code, raiser_arity(code, waiting_context)} == {code, arity}
+      end
+    end
+
+    test "passes the enclosing function in the other parts of a with", %{context: context} do
+      codes = [
+        "with 1 <- y do raiser(z) else x -> x end",
+        "with 1 <- raiser(y) do z else x -> x end",
+        "with 1 <- y do z else x -> x end; raiser(y)",
+        "with 1 <- y do raiser(z) end"
+      ]
+
+      for code <- codes do
+        js = encode_raiser_code(code, context)
+
+        assert js =~ ~s'["Elixir.Aaa.Bbb", "my_fun", 2])'
+        refute js =~ ~s'["Elixir.Aaa.Bbb", "-my_fun/2-fun-0-"'
+      end
+    end
+
     test "doesn't pass it in a capture", %{context: context} do
       for arity <- 1..3 do
         js = encode_code("&:erlang.error/#{arity}", context)
@@ -7331,6 +7368,53 @@ defmodule Hologram.Compiler.EncoderTest do
       result = encode_ir(ir)
 
       assert String.starts_with?(result, "(Interpreter.setFrameLine(123), Interpreter.with(")
+    end
+  end
+
+  describe "frame of the else clauses of a with" do
+    setup do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      [
+        code: "with 1 <- y do z else x -> {x, a, b} end",
+        context: %Context{arity: 2, function: :my_fun, module: Aaa.Bbb}
+      ]
+    end
+
+    test "carries the name and the arity of the else clauses' function", %{
+      code: code,
+      context: context
+    } do
+      assert encode_code(code, context) ==
+               ~s'(Interpreter.setFrameLine(1), Interpreter.with((context) => {\nreturn context.vars.z;\n}, [{match: Type.integer(1n), guards: [], expression: (context) => context.vars.y}], [{match: Type.variablePattern("x"), guards: [], body: (context) => {\nreturn Type.tuple([context.vars.x, context.vars.a, context.vars.b]);\n}}], context, "-my_fun/2-fun-0-", 3))'
+    end
+
+    test "carries them in waiting code", %{code: code, context: context} do
+      js = encode_code(code, %{context | async?: true})
+
+      assert js =~ "(await Interpreter.asyncWith("
+      assert String.ends_with?(js, ~s'}], context, "-my_fun/2-fun-0-", 3)))')
+    end
+
+    test "carries neither without else clauses", %{context: context} do
+      js = encode_code("with 1 <- y do z end", context)
+
+      assert String.ends_with?(js, "], [], context))")
+    end
+
+    test "carries neither when client stacktraces are disabled", %{code: code, context: context} do
+      Application.put_env(:hologram, :client_stacktraces, false)
+
+      js = encode_code(code, context)
+
+      assert String.ends_with?(js, "}], context)")
+    end
+
+    test "carries neither outside a definition", %{code: code} do
+      js = encode_code(code, %Context{module: Aaa.Bbb})
+
+      assert String.ends_with?(js, "}], context))")
     end
   end
 

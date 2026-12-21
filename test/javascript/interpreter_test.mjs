@@ -441,6 +441,174 @@ function defineComprehensionFrameTests(comprehend) {
   });
 }
 
+// The tests with() and asyncWith() share for the frame of the else clauses' function.
+// runWith() takes the args of with().
+function defineWithFrameTests(runWith) {
+  const name = "-my_fun/0-fun-0-";
+
+  const callerFrame = () => ({
+    module: "Aaa.Bbb",
+    moduleIsAtom: false,
+    function: "my_fun",
+    arityOrArgs: 0,
+    file: "lib/aaa/bbb.ex",
+    line: 7,
+    errorInfo: null,
+    hidden: false,
+  });
+
+  const elseFrame = () => ({
+    ...callerFrame(),
+    function: name,
+    arityOrArgs: 2,
+  });
+
+  describe("frame tracking", () => {
+    let context, frames;
+
+    // Returns a closure that records the frames and moves the innermost one to the given line.
+    const recorder = (line, result) => (_context) => {
+      frames.push(CallStack.snapshot().map((frame) => ({...frame})));
+      Interpreter.setFrameLine(line);
+
+      return result;
+    };
+
+    const matchClause = (expression) => ({
+      match: Type.atom("ok"),
+      guards: [],
+      expression,
+    });
+
+    const elseClause = (body) => ({
+      match: Type.atom("error"),
+      guards: [],
+      body,
+    });
+
+    // The first clause passes and the second one gives the given value.
+    const clauses = (value) => [
+      matchClause(recorder(8, Type.atom("ok"))),
+      matchClause(recorder(9, value)),
+    ];
+
+    beforeEach(() => {
+      context = contextFixture({module: "Aaa.Bbb"});
+      frames = [];
+
+      CallStack.reset();
+      CallStack.push(callerFrame());
+      ERTS.moduleMetadata = {"Aaa.Bbb": {file: "lib/aaa/bbb.ex"}};
+      globalThis.Hologram.config = {stacktraces: true};
+    });
+
+    afterEach(() => {
+      CallStack.reset();
+      ERTS.moduleMetadata = {};
+      globalThis.Hologram.config = {stacktraces: false};
+    });
+
+    it("runs an else clause in a frame, called from the line of the with", async () => {
+      const result = await runWith(
+        recorder(10, Type.atom("body")),
+        clauses(Type.atom("error")),
+        [elseClause(recorder(11, Type.atom("recovered")))],
+        context,
+        name,
+        2,
+      );
+
+      assert.deepStrictEqual(result, Type.atom("recovered"));
+
+      assert.deepStrictEqual(frames, [
+        [callerFrame()],
+        [{...callerFrame(), line: 8}],
+        [elseFrame(), callerFrame()],
+      ]);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("pops the frame when an else clause raises", async () => {
+      let error;
+
+      try {
+        await runWith(
+          recorder(10, Type.atom("body")),
+          clauses(Type.atom("error")),
+          [
+            elseClause((_context) => {
+              throw new Error("my message");
+            }),
+          ],
+          context,
+          name,
+          2,
+        );
+      } catch (thrownError) {
+        error = thrownError;
+      }
+
+      assert.strictEqual(error?.message, "my message");
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("raises for a value that no else clause matches in the frame", async () => {
+      let error;
+
+      try {
+        await runWith(
+          recorder(10, Type.atom("body")),
+          clauses(Type.atom("other")),
+          [elseClause(recorder(11, Type.atom("recovered")))],
+          context,
+          name,
+          2,
+        );
+      } catch (thrownError) {
+        error = thrownError;
+      }
+
+      const summary = (error?.stacktrace ?? []).map((frame) => [
+        frame.function,
+        frame.arityOrArgs,
+        frame.line,
+      ]);
+
+      assert.deepStrictEqual(summary, [
+        [name, 2, 7],
+        ["my_fun", 0, 7],
+      ]);
+
+      assert.deepStrictEqual(CallStack.snapshot(), [callerFrame()]);
+    });
+
+    it("runs the body in the caller's frame", async () => {
+      await runWith(
+        recorder(10, Type.atom("body")),
+        clauses(Type.atom("ok")),
+        [elseClause(recorder(11, Type.atom("recovered")))],
+        context,
+        name,
+        2,
+      );
+
+      assert.deepStrictEqual(frames.at(-1), [{...callerFrame(), line: 9}]);
+    });
+
+    it("pushes no frame without a name", async () => {
+      await runWith(
+        recorder(10, Type.atom("body")),
+        clauses(Type.atom("error")),
+        [elseClause(recorder(11, Type.atom("recovered")))],
+        context,
+      );
+
+      assert.deepStrictEqual(frames.at(-1), [{...callerFrame(), line: 9}]);
+    });
+  });
+}
+
 // Makes the closures of the given comprehension qualifiers wait before they run.
 function waitingQualifiers(qualifiers) {
   return qualifiers.map((qualifier) => {
@@ -3047,6 +3215,21 @@ describe("Interpreter", () => {
 
       assert.deepStrictEqual(result, Type.atom("recovered"));
     });
+
+    defineWithFrameTests((body, clauses, elseClauses, ...rest) =>
+      Interpreter.asyncWith(
+        waitingClosure(body),
+        clauses.map((clause) => ({
+          ...clause,
+          expression: waitingClosure(clause.expression),
+        })),
+        elseClauses.map((clause) => ({
+          ...clause,
+          body: waitingClosure(clause.body),
+        })),
+        ...rest,
+      ),
+    );
   });
 
   describe("blameError()", () => {
@@ -24158,5 +24341,7 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(result, expected);
       });
     });
+
+    defineWithFrameTests((...args) => Interpreter.with(...args));
   });
 });

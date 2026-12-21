@@ -2679,9 +2679,20 @@ export default class Interpreter {
       : moduleProxy[`${functionName}/${arity}`];
   }
 
+  // The name and elseArity are the ones the function that the BEAM makes of the else clauses has in
+  // stacktraces. The compiler gives them only with client stacktraces on, and without them the else
+  // clauses have no frame.
   // SYNC/ASYNC PAIR: When modifying this function, also update asyncWith().
-  static with(body, clauses, elseClauses, context) {
+  static with(
+    body,
+    clauses,
+    elseClauses,
+    context,
+    name = null,
+    elseArity = null,
+  ) {
     const originalContext = context;
+    const line = CallStack.peek()?.line ?? null;
 
     // Clauses form a sequential pipeline that aborts on the first failure, so
     // (unlike case) there is no need to clone per clause: a single working copy
@@ -2721,6 +2732,9 @@ export default class Interpreter {
           value,
           elseClauses,
           Interpreter.cloneContext(originalContext),
+          name,
+          elseArity,
+          line,
         );
       }
     }
@@ -2729,8 +2743,16 @@ export default class Interpreter {
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update with().
-  static async asyncWith(body, clauses, elseClauses, context) {
+  static async asyncWith(
+    body,
+    clauses,
+    elseClauses,
+    context,
+    name = null,
+    elseArity = null,
+  ) {
     const originalContext = context;
+    const line = CallStack.peek()?.line ?? null;
 
     context = Interpreter.cloneContext(context);
 
@@ -2760,6 +2782,9 @@ export default class Interpreter {
           value,
           elseClauses,
           Interpreter.cloneContext(originalContext),
+          name,
+          elseArity,
+          line,
         );
       }
     }
@@ -5098,9 +5123,10 @@ export default class Interpreter {
     return items.next().value;
   }
 
-  // Pushes the frame of the function that the BEAM makes of a comprehension's generator, at the
-  // line the function around it has reached, and returns the frame. Without a name there is none.
-  static #pushGeneratorFrame(generator, context, name) {
+  // Pushes the frame of a function that the BEAM makes of a part of a definition, like a
+  // comprehension's generator or the else clauses of a with, at the line the function around it has
+  // reached, and returns the frame. Without a name there is none.
+  static #pushGeneratedFunctionFrame(context, name, arity) {
     if (name === null) {
       return null;
     }
@@ -5108,7 +5134,7 @@ export default class Interpreter {
     const frame = Interpreter.#buildAnonymousFunctionFrame(
       context,
       name,
-      generator.arity,
+      arity,
       CallStack.peek()?.line ?? null,
     );
 
@@ -5139,7 +5165,11 @@ export default class Interpreter {
 
   // The BEAM checks a bitstring generator's source in the function it makes of that generator.
   static #raiseBadGeneratorError(generator, source, context, name) {
-    const frame = Interpreter.#pushGeneratorFrame(generator, context, name);
+    const frame = Interpreter.#pushGeneratedFunctionFrame(
+      context,
+      name,
+      generator.arity,
+    );
 
     try {
       Erlang["error/1"](Type.tuple([Type.atom("bad_generator"), source]));
@@ -5506,7 +5536,11 @@ export default class Interpreter {
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
-        const frame = Interpreter.#pushGeneratorFrame(qualifier, context, name);
+        const frame = Interpreter.#pushGeneratedFunctionFrame(
+          context,
+          name,
+          qualifier.arity,
+        );
 
         try {
           if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
@@ -5555,7 +5589,11 @@ export default class Interpreter {
     for (const item of Type.listItems(list)) {
       const contextClone = Interpreter.cloneContext(context);
 
-      const frame = Interpreter.#pushGeneratorFrame(qualifier, context, name);
+      const frame = Interpreter.#pushGeneratedFunctionFrame(
+        context,
+        name,
+        qualifier.arity,
+      );
 
       try {
         if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
@@ -5655,7 +5693,11 @@ export default class Interpreter {
       while (true) {
         const contextClone = Interpreter.cloneContext(context);
 
-        const frame = Interpreter.#pushGeneratorFrame(qualifier, context, name);
+        const frame = Interpreter.#pushGeneratedFunctionFrame(
+          context,
+          name,
+          qualifier.arity,
+        );
 
         try {
           if (!Interpreter.isMatched(prefixPattern, remaining, contextClone)) {
@@ -5704,7 +5746,11 @@ export default class Interpreter {
     for (const item of Type.listItems(list)) {
       const contextClone = Interpreter.cloneContext(context);
 
-      const frame = Interpreter.#pushGeneratorFrame(qualifier, context, name);
+      const frame = Interpreter.#pushGeneratedFunctionFrame(
+        context,
+        name,
+        qualifier.arity,
+      );
 
       try {
         if (!Interpreter.isMatched(qualifier.match, item, contextClone)) {
@@ -5733,34 +5779,76 @@ export default class Interpreter {
     }
   }
 
+  // The line is the one the with is on.
   // SYNC/ASYNC PAIR: When modifying this function, also update #asyncWithElse().
-  static #withElse(value, elseClauses, context) {
+  static #withElse(value, elseClauses, context, name, elseArity, line) {
     // A `with` without else clauses returns the unmatched value as-is.
     if (elseClauses.length === 0) {
       return value;
     }
 
-    return Interpreter.#evaluateMatchingClause(
-      value,
-      elseClauses,
+    // The clauses before moved the line, but the BEAM calls the function from the line of the with.
+    if (name !== null) {
+      Interpreter.setFrameLine(line);
+    }
+
+    const frame = Interpreter.#pushGeneratedFunctionFrame(
       context,
-      Interpreter.raiseWithClauseError,
+      name,
+      elseArity,
     );
+
+    try {
+      return Interpreter.#evaluateMatchingClause(
+        value,
+        elseClauses,
+        context,
+        Interpreter.raiseWithClauseError,
+      );
+    } finally {
+      if (frame) {
+        CallStack.pop();
+      }
+    }
   }
 
   // SYNC/ASYNC PAIR: When modifying this function, also update #withElse().
-  static async #asyncWithElse(value, elseClauses, context) {
+  static async #asyncWithElse(
+    value,
+    elseClauses,
+    context,
+    name,
+    elseArity,
+    line,
+  ) {
     // A `with` without else clauses returns the unmatched value as-is.
     if (elseClauses.length === 0) {
       return value;
     }
 
-    return await Interpreter.#asyncEvaluateMatchingClause(
-      value,
-      elseClauses,
+    // The clauses before moved the line, but the BEAM calls the function from the line of the with.
+    if (name !== null) {
+      Interpreter.setFrameLine(line);
+    }
+
+    const frame = Interpreter.#pushGeneratedFunctionFrame(
       context,
-      Interpreter.raiseWithClauseError,
+      name,
+      elseArity,
     );
+
+    try {
+      return await Interpreter.#asyncEvaluateMatchingClause(
+        value,
+        elseClauses,
+        context,
+        Interpreter.raiseWithClauseError,
+      );
+    } finally {
+      if (frame) {
+        CallStack.pop();
+      }
+    }
   }
 }
 

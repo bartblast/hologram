@@ -540,7 +540,7 @@ defmodule Hologram.Compiler.Encoder do
     collectable = encode_ir(comprehension.collectable, context)
     unique = comprehension.unique.value
     mapper = encode_closure(comprehension.mapper, body_context)
-    name = encode_optional_args([encode_generator_function_name(context)])
+    name = encode_optional_args([encode_generated_function_name(context)])
 
     call =
       if context.async? do
@@ -557,7 +557,7 @@ defmodule Hologram.Compiler.Encoder do
 
     initial_value = encode_ir(comprehension.reducer.initial_value, context)
     clauses = encode_as_array(comprehension.reducer.clauses, body_context)
-    name = encode_optional_args([encode_generator_function_name(context)])
+    name = encode_optional_args([encode_generated_function_name(context)])
 
     call =
       if context.async? do
@@ -889,13 +889,22 @@ defmodule Hologram.Compiler.Encoder do
       ) do
     body_js = encode_closure(body, context)
     clauses_js = encode_as_array(clauses, context)
-    else_clauses_js = encode_as_array(else_clauses, context)
+
+    # The BEAM makes a function of the else clauses, whose own arg is the unmatched value.
+    else_free_variables = IR.free_variables(else_clauses)
+    else_arity = 1 + MapSet.size(else_free_variables)
+    else_clauses_js = encode_as_array(else_clauses, %{context | fun_arity: else_arity})
+
+    else_frame_args_js =
+      if else_clauses != [] and generated_function_frame?(context) do
+        encode_optional_args([encode_generated_function_name(context), else_arity])
+      end
 
     call =
       if context.async? do
-        "(await Interpreter.asyncWith(#{body_js}, #{clauses_js}, #{else_clauses_js}, context))"
+        "(await Interpreter.asyncWith(#{body_js}, #{clauses_js}, #{else_clauses_js}, context#{else_frame_args_js}))"
       else
-        "Interpreter.with(#{body_js}, #{clauses_js}, #{else_clauses_js}, context)"
+        "Interpreter.with(#{body_js}, #{clauses_js}, #{else_clauses_js}, context#{else_frame_args_js})"
       end
 
     maybe_encode_frame_line(call, line, context)
@@ -1617,9 +1626,9 @@ defmodule Hologram.Compiler.Encoder do
     end
   end
 
-  # The name in the stacktrace frames of the functions that the BEAM makes of a comprehension's
-  # generators, nil when they have none.
-  defp encode_generator_function_name(context) do
+  # The name in the stacktrace frames of the functions that the BEAM makes of parts of a definition,
+  # like a comprehension's generators or the else clauses of a with, nil when they have none.
+  defp encode_generated_function_name(context) do
     if generated_function_frame?(context) do
       context
       |> anonymous_function_name()
