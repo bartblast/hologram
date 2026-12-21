@@ -13,7 +13,7 @@ defmodule Hologram.Compiler.Bytecode.GuardChecksTest do
     test "hd/1 and tl/1 of a register", %{context: context} do
       for name <- [:hd, :tl] do
         assert {:exact, check, new_context} = check(context, name, [{:x, 0}])
-        assert check == "Type.isList(x0) && !Type.isEmptyList(x0)"
+        assert check == "Type.isNonemptyList(x0)"
         assert new_context.registers == MapSet.new([{:x, 0}])
       end
     end

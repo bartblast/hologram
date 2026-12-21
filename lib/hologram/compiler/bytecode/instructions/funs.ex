@@ -21,31 +21,33 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   def encode(instruction, context)
 
   # The lambda takes the fun's args followed by the env values, so the fun's arity is the
-  # lambda's arity minus the env size. Making a fun can't fail, so no location is written.
+  # lambda's arity minus the env size, which Type.compiledFunctionOf() takes from the lambda's
+  # definition. The definition holds the module's MD5 as the new uniq, so the MD5 is interned here
+  # for the constants block. Making a fun can't fail, so no location is written.
   def encode(
         {:make_fun3, {module, name, total_arity} = mfa, index, old_uniq, dst, {:list, env}},
         context
       ) do
-    {module_js, module_context} = Context.constant(context, module)
-    {new_uniq_js, new_uniq_context} = new_uniq(module_context)
+    new_uniq_context =
+      context
+      |> Context.put_alias(module)
+      |> intern_new_uniq()
+
     {env_js, env_context} = Enum.map_reduce(env, new_uniq_context, &Context.operand(&2, &1))
     {dst, dst_context} = Context.operand(env_context, dst)
     {lambda_js, lambda_context} = lambda(dst_context, mfa)
-    optional_js = optional_args_js([new_uniq_js, "null", async_lambda_js(lambda_context, mfa)])
 
-    new_context =
+    {definition, new_context} =
       Context.put_lambda(lambda_context, {name, total_arity, index, old_uniq}, lambda_js)
 
-    name_js =
-      name
-      |> Atom.to_string()
-      |> Encoder.encode_as_string()
+    async_lambda_js =
+      case async_lambda(new_context, mfa) do
+        nil -> ""
+        js -> ", #{js}"
+      end
 
-    js =
-      "#{dst} = Type.compiledFunction(#{module_js}, #{name_js}, #{total_arity - length(env)}, " <>
-        "#{index}, #{old_uniq}, [#{Enum.join(env_js, ", ")}], #{lambda_js}#{optional_js});"
-
-    {js, new_context}
+    {"#{dst} = Type.compiledFunctionOf(#{definition}, [#{Enum.join(env_js, ", ")}]" <>
+       "#{async_lambda_js});", new_context}
   end
 
   # The fun is in x(arity).
@@ -127,11 +129,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
   # up at call time. A lambda in the output without a copy has none to carry: its function is in the
   # async set, or never waits. The registered lambda stays the plain one either way, so a fun made
   # in plain code or restored from its saved form can't wait.
-  defp async_lambda_js(%Context{mode: mode}, _mfa) when mode in [:pausable, :plain], do: "null"
+  defp async_lambda(%Context{mode: mode}, _mfa) when mode in [:pausable, :plain], do: nil
 
-  defp async_lambda_js(context, {module, name, arity}) do
+  defp async_lambda(context, {module, name, arity}) do
     if Map.has_key?(context.functions, {name, arity}) do
-      Context.copy_function(context, {name, arity}) || "null"
+      Context.copy_function(context, {name, arity})
     else
       name_js =
         name
@@ -144,20 +146,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Funs do
     end
   end
 
-  # The fun's new_uniq is the module's MD5, interned as a binary constant. A context without an MD5
-  # (a BeamFile built by hand) passes null.
-  defp new_uniq(%Context{md5: nil} = context), do: {"null", context}
+  # A context without an MD5 (a BeamFile built by hand) has no new uniq.
+  defp intern_new_uniq(%Context{md5: nil} = context), do: context
 
-  defp new_uniq(%Context{md5: md5} = context), do: Context.constant(context, md5)
-
-  # The args of Type.compiledFunction() after the lambda (new uniq, old index and waiting lambda),
-  # without the trailing nulls their defaults give.
-  defp optional_args_js(args_js) do
-    args_js
-    |> Enum.reverse()
-    |> Enum.drop_while(&(&1 == "null"))
-    |> Enum.reverse()
-    |> Enum.map_join(&", #{&1}")
+  defp intern_new_uniq(%Context{md5: md5} = context) do
+    {_md5_js, new_context} = Context.constant(context, md5)
+    new_context
   end
 
   # A function left out of the output (implemented in C, skipped or in another bundle) has no JS

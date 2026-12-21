@@ -33,18 +33,19 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # and is empty when the function has a JS function of its own. functions maps each compiled
   # function to its JS name. constants maps each interned term to its JS name and encoding, and
   # constant_order lists the terms newest first. lambdas maps each lambda the compiled functions
-  # make a fun of to its JS. location is the {file, line} of the last line instruction, or nil, and
-  # head_location the line of the function head (its func_info), or nil. registers holds the
-  # registers the function uses, locals the other function-local JS variables, labels the labels a
-  # jump can target, last_label the highest label the function has, or in a group the highest one
-  # its members have so far, jumps? whether the function jumps to one of its labels, catch the JS of
-  # the function's catch block, or nil, calls what the function's code calls or refers to, and
-  # error_info_formatters the formatters its literals name in an error_info option, which it calls
-  # when it raises through erlang:error/3 (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds
-  # those named in the maps it builds at runtime). names_modules? says whether the module is
-  # Elixir-named, which makes the alias atoms it names calls. stacktraces? says whether the code
-  # writes source locations, for client stacktraces. unicode_lookups holds the table lookups of
-  # :unicode_util, which are compiled to calls on the client's StringUnicode class (see
+  # make a fun of to the JS name of its definition and the JS that gives its function. location is
+  # the {file, line} of the last line instruction, or nil, and head_location the line of the
+  # function head (its func_info), or nil. registers holds the registers the function uses, locals
+  # the other function-local JS variables, labels the labels a jump can target, last_label the
+  # highest label the function has, or in a group the highest one its members have so far, jumps?
+  # whether the function jumps to one of its labels, catch the JS of the function's catch block,
+  # or nil, calls what the function's code calls or refers to, and error_info_formatters the
+  # formatters its literals name in an error_info option, which it calls when it raises through
+  # erlang:error/3 (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds those named in the maps
+  # it builds at runtime). names_modules? says whether the module is Elixir-named, which makes the
+  # alias atoms it names calls. stacktraces? says whether the code writes source locations, for
+  # client stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are
+  # compiled to calls on the client's StringUnicode class (see
   # Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
@@ -65,7 +66,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           head_location: BeamFile.location() | nil,
           jumps?: boolean,
           labels: MapSet.t(pos_integer),
-          lambdas: %{lambda => String.t()},
+          lambdas: %{lambda => {String.t(), String.t()}},
           last_label: non_neg_integer,
           locals: MapSet.t(String.t()),
           location: BeamFile.location() | nil,
@@ -374,11 +375,20 @@ defmodule Hologram.Compiler.Bytecode.Context do
   def put_alias(context, _atom), do: context
 
   @doc """
-  Records a lambda the compiled functions make a fun of, with the JS that gives it.
+  Returns the JS name of the definition of a lambda the compiled functions make a fun of, recording
+  the lambda, with the JS that gives its function, on its first use. The names are l0, l1, ... in the
+  order of first use.
   """
-  @spec put_lambda(t, lambda, String.t()) :: t
+  @spec put_lambda(t, lambda, String.t()) :: {String.t(), t}
   def put_lambda(%Context{lambdas: lambdas} = context, lambda, js) do
-    %{context | lambdas: Map.put(lambdas, lambda, js)}
+    case lambdas do
+      %{^lambda => {name, _js}} ->
+        {name, context}
+
+      _no_lambda ->
+        name = "l#{map_size(lambdas)}"
+        {name, %{context | lambdas: Map.put(lambdas, lambda, {name, js})}}
+    end
   end
 
   @doc """
@@ -399,41 +409,79 @@ defmodule Hologram.Compiler.Bytecode.Context do
   function: a family handles `{:f, 0}` itself.
   """
   @spec jump(t, non_neg_integer) :: {String.t(), t}
-  def jump(%Context{fail: label} = context, label) do
+  def jump(%Context{fail: fail} = context, label) do
+    {js, new_context} = jump_statements(context, label)
+    if label == fail, do: {js, new_context}, else: {"{#{js}}", new_context}
+  end
+
+  @doc """
+  Returns the statements of `jump/2` without the braces around them, for a place that takes several
+  statements, like a clause of a JS switch.
+  """
+  @spec jump_statements(t, non_neg_integer) :: {String.t(), t}
+  def jump_statements(%Context{fail: label} = context, label) do
     # The x registers hold the arguments at every jump to the func_info label.
     args = Enum.map_join(0..(context.arity - 1)//1, ", ", &"x#{&1}")
 
-    {file_js, line_js} =
+    location_js =
       case context do
-        %{stacktraces?: false} -> {"null", "null"}
-        %{head_location: nil} -> {"null", "null"}
-        %{head_location: location} -> encode_location(context, location)
+        %{stacktraces?: false} ->
+          ""
+
+        %{head_location: nil} ->
+          ""
+
+        %{head_location: location} ->
+          {file_js, line_js} = encode_location(context, location)
+          ", #{file_js}, #{line_js}"
       end
 
     js =
       "return Interpreter.raiseFunctionClause(" <>
-        "#{encode_name(context.module)}, #{encode_name(context.function)}, " <>
-        "[#{args}], #{file_js}, #{line_js});"
+        "m, #{encode_name(context.function)}, " <>
+        "[#{args}]#{location_js});"
 
     {js, context}
   end
 
-  def jump(%Context{labels: labels} = context, label) do
+  def jump_statements(%Context{labels: labels} = context, label) do
     if MapSet.member?(labels, label) do
-      {"{label = #{label}; continue body;}", %{context | jumps?: true}}
+      {"label = #{label_js(context, label)}; continue body;", %{context | jumps?: true}}
     else
       raise ArgumentError, "no label #{label} in #{function_label(context)}"
     end
   end
 
   @doc """
+  Returns the number the output has for the given label of the current function.
+
+  BEAM labels run through the whole module, so the output numbers them as if the function were the
+  module's first: its func_info label is 1, its entry label 2, and so on. That makes similar
+  functions the same text, which compresses better. The context itself keeps the BEAM's labels.
+  Raises `ArgumentError` for a label below the func_info label, which erlc never gives.
+
+  The labels of a group stay as they are, since its members share one switch and
+  `Hologram.Compiler.Bytecode.CallGroups.number_labels/1` numbered them from 1 already.
+  """
+  @spec label_js(t, pos_integer) :: String.t()
+  def label_js(%Context{group: group}, label) when group != %{}, do: Integer.to_string(label)
+
+  def label_js(%Context{fail: fail}, label) when label >= fail,
+    do: Integer.to_string(label - fail + 1)
+
+  def label_js(%Context{fail: fail} = context, label) do
+    raise ArgumentError,
+          "label #{label} is below the func_info label #{fail} in #{function_label(context)}"
+  end
+
+  @doc """
   Returns the JS of the raiser, the extra argument a call to erlang:error/1,2,3 passes: an array with
-  the atom texts of the current function's module and name, and its arity. It names the raising frame
-  when client stacktraces are off, as messages depend on it.
+  the atom texts of the current function's module (the output's m) and name, and its arity. It names
+  the raising frame when client stacktraces are off, as messages depend on it.
   """
   @spec raiser_js(t) :: String.t()
-  def raiser_js(%Context{arity: arity, function: function, module: module}) do
-    "[#{encode_name(module)}, #{encode_name(function)}, #{arity}]"
+  def raiser_js(%Context{arity: arity, function: function}) do
+    "[m, #{encode_name(function)}, #{arity}]"
   end
 
   @doc """

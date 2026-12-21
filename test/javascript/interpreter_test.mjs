@@ -47,6 +47,35 @@ defineRuntimeGlobals();
 defineInterpreterModule1Fixture();
 defineMatchOperatorModule1Fixture();
 
+// Numbers at and past both safe limits, equal integers and floats, and terms of other types.
+function orderingTermsFixture() {
+  return [
+    Type.integer(-9007199254740992n),
+    Type.integer(-9007199254740991),
+    Type.integer(-5),
+    Type.integer(0),
+    Type.integer(1),
+    Type.integer(5),
+    Type.integer(9007199254740991),
+    Type.integer(9007199254740992n),
+    Type.integer(9007199254740993n),
+    Type.float(-5.5),
+    Type.float(-0.0),
+    Type.float(0.0),
+    Type.float(1.0),
+    Type.float(9007199254740992.0),
+    Type.atom("a"),
+    Type.atom("b"),
+    Type.tuple(),
+    Type.tuple([Type.integer(1)]),
+    Type.map(),
+    Type.list(),
+    Type.list([Type.integer(1)]),
+    Type.bitstring("a"),
+    Type.bitstring("b"),
+  ];
+}
+
 // A compiled fun of arity 1 whose lambda returns its arg and env values in a tuple.
 function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
   return Type.compiledFunction(
@@ -6393,11 +6422,13 @@ describe("Interpreter", () => {
       const entry = Interpreter.compiledLambda("compiled_lambda_test", 3, 123);
 
       assert.deepStrictEqual(entry, {
+        module: Type.atom("compiled_lambda_test"),
         name: "-f/1-fun-0-",
         totalArity: 2,
+        index: 3,
+        oldUniq: 123,
         lambda: lambda,
         newUniq: null,
-        oldUniq: 123,
       });
     });
 
@@ -9125,6 +9156,34 @@ describe("Interpreter", () => {
       assert.strictEqual(registered(1, 1), lambda1);
       assert.strictEqual(registered(2, 1), lambda2);
       assert.strictEqual(registered(1, 2), lambda3);
+    });
+
+    it("returns the entry it registers", () => {
+      const lambda = () => Type.atom("a");
+
+      const entry = Interpreter.defineCompiledLambda(
+        "define_compiled_lambda_test",
+        "-f/1-fun-0-",
+        3,
+        6,
+        1,
+        lambda,
+      );
+
+      assert.deepStrictEqual(entry, {
+        module: Type.atom("define_compiled_lambda_test"),
+        name: "-f/1-fun-0-",
+        totalArity: 3,
+        index: 6,
+        oldUniq: 1,
+        lambda: lambda,
+        newUniq: null,
+      });
+
+      assert.strictEqual(
+        entry,
+        Interpreter.compiledLambda("define_compiled_lambda_test", 6, 1),
+      );
     });
 
     it("stores the new uniq", () => {
@@ -12727,6 +12786,31 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("isAtLeast()", () => {
+    it("small integers", () => {
+      assert.isTrue(Interpreter.isAtLeast(Type.integer(2), Type.integer(1)));
+      assert.isTrue(Interpreter.isAtLeast(Type.integer(1), Type.integer(1)));
+      assert.isFalse(Interpreter.isAtLeast(Type.integer(1), Type.integer(2)));
+    });
+
+    it("an integer and a float", () => {
+      assert.isTrue(Interpreter.isAtLeast(Type.integer(1), Type.float(1.0)));
+      assert.isFalse(Interpreter.isAtLeast(Type.integer(1), Type.float(1.5)));
+    });
+
+    it("gives what compareTerms() gives for all pairs of terms", () => {
+      for (const left of orderingTermsFixture()) {
+        for (const right of orderingTermsFixture()) {
+          assert.strictEqual(
+            Interpreter.isAtLeast(left, right),
+            Interpreter.compareTerms(left, right) >= 0,
+            `${Interpreter.inspect(left)} >= ${Interpreter.inspect(right)}`,
+          );
+        }
+      }
+    });
+  });
+
   describe("isEqual()", () => {
     // non-number == non-number
     it("returns true for a boxed non-number equal to another boxed non-number", () => {
@@ -13026,6 +13110,31 @@ describe("Interpreter", () => {
 
         assert.isTrue(Interpreter.isEqual(term1, term2));
       });
+    });
+  });
+
+  describe("isLess()", () => {
+    it("small integers", () => {
+      assert.isTrue(Interpreter.isLess(Type.integer(1), Type.integer(2)));
+      assert.isFalse(Interpreter.isLess(Type.integer(1), Type.integer(1)));
+      assert.isFalse(Interpreter.isLess(Type.integer(2), Type.integer(1)));
+    });
+
+    it("an integer and a float", () => {
+      assert.isTrue(Interpreter.isLess(Type.integer(1), Type.float(1.5)));
+      assert.isFalse(Interpreter.isLess(Type.integer(1), Type.float(1.0)));
+    });
+
+    it("gives what compareTerms() gives for all pairs of terms", () => {
+      for (const left of orderingTermsFixture()) {
+        for (const right of orderingTermsFixture()) {
+          assert.strictEqual(
+            Interpreter.isLess(left, right),
+            Interpreter.compareTerms(left, right) < 0,
+            `${Interpreter.inspect(left)} < ${Interpreter.inspect(right)}`,
+          );
+        }
+      }
     });
   });
 
@@ -21077,6 +21186,20 @@ describe("Interpreter", () => {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
       assert.deepStrictEqual(caught.stacktrace, [raisingFrame]);
+    });
+
+    it("has no file or line when they aren't given", () => {
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClause("Elixir.MyModule", "my_fun", args);
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...raisingFrame, file: null, line: null},
+      ]);
     });
   });
 
