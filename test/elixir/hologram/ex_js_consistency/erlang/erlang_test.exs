@@ -6891,7 +6891,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       {reason, _reached} =
         run_in_process(fn _self ->
           Process.link(child)
+          monitor = Process.monitor(child)
           :erlang.exit(child, :kill)
+
+          # The signal of the link comes before the DOWN message.
+          receive do
+            {:DOWN, ^monitor, :process, ^child, :killed} -> :ok
+          end
         end)
 
       assert reason == :killed
