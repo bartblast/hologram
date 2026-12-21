@@ -28,11 +28,11 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
 
       assert extract_with_declarations(js) ==
                {"x0 = $Type_tupleGet(x1, 0); $Interpreter_raiseMatchError(x0); return $Bitstring_concat(x0);",
-                """
+                normalize_newlines("""
                 const {concat: $Bitstring_concat} = Bitstring;
                 const {raiseMatchError: $Interpreter_raiseMatchError} = Interpreter;
                 const {tupleGet: $Type_tupleGet} = Type;\
-                """}
+                """)}
     end
 
     test "a call in the args of another" do
@@ -124,12 +124,12 @@ defmodule Hologram.Compiler.Bytecode.SharedNamesTest do
       ]
 
       assert declarations_js(names) ==
-               """
+               normalize_newlines("""
                const {concat: $Bitstring_concat} = Bitstring;
                const {atom: $Type_atom, tuple: $Type_tuple} = Type;
                const $module_Elixir_Enum = () => globalThis.Elixir_Enum ?? Interpreter.missingModule("Elixir.Enum");
                const $module_Erlang_Maps = () => globalThis.Erlang_Maps ?? Interpreter.missingModule("maps");\
-               """
+               """)
 
       assert declarations_js(Enum.reverse(names)) == declarations_js(names)
     end

@@ -2172,9 +2172,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # What defines the split helper's text_1/0 in Page1's bundle: "Erlang" when its JavaScript is made
   # from its BEAM file, "Elixir" when it's made from its IR.
   defp split_helper_function_kinds do
-    ~r/define(\w+)Function\("[\w.]*IncrementalBuild\.SplitHelper",\s*"text_1",\s*0,/
-    |> Regex.scan(page_bundle_js(IncrementalBuild.Page1), capture: :all_but_first)
-    |> List.flatten()
+    js = page_bundle_js(IncrementalBuild.Page1)
+    module = IncrementalBuild.SplitHelper
+    elixir_js = ~s/defineElixirFunction("#{Reflection.module_name(module)}","text_1",0,/
+
+    elixir_kinds = if js =~ elixir_js, do: ["Elixir"], else: []
+
+    erlang_kinds =
+      if defined_in_minified?(js, "defineErlangFunction", module, "text_1", 0),
+        do: ["Erlang"],
+        else: []
+
+    elixir_kinds ++ erlang_kinds
   end
 
   # The bundles only one of the two builds has, or whose digests differ.
