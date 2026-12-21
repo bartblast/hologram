@@ -13,8 +13,8 @@ defmodule Hologram.Regex.ParityTest do
   # depends on the version.
   @pcre2_10_48? String.starts_with?(:re.version(), "10.48 ")
 
-  # Patterns the server and the client's engine disagree on accepting, on PCRE2 10.48. A follow-up
-  # issue fixes the client's parser.
+  # Patterns the server and the client's engine disagree on accepting, on PCRE2 10.48. #2703
+  # fixes the client's parser.
   @known_differences [
     {"(*LIMIT_MATCH=4294967296)a", []},
     {"(?<é>a)(?(é)b)", ["unicode"]},
