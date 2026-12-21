@@ -65,6 +65,15 @@ export default class EtsTable {
     }
   }
 
+  // Returns {key, objects} for the first key, where objects is a new JS array of the objects with the
+  // key, as lookup gives, or null for an empty table. An ordered_set walks its keys in the term order
+  // and the other types in the HashMap's iteration order.
+  first() {
+    return this.type === "ordered_set"
+      ? this.#orderedStep(this.chunks[0]?.[0])
+      : this.#hashStep(HashMap.first(this.objects));
+  }
+
   insert(object) {
     switch (this.type) {
       case "set":
@@ -84,6 +93,14 @@ export default class EtsTable {
     return Type.tupleGet(object, this.keypos - 1);
   }
 
+  // Works as first, but for the last key. As on the BEAM, only an ordered_set has a last key, and the
+  // other types give the first one.
+  last() {
+    return this.type === "ordered_set"
+      ? this.#orderedStep(this.chunks.at(-1)?.at(-1))
+      : this.first();
+  }
+
   // Returns a new JS array of the objects with the given key.
   lookup(key) {
     if (this.type === "ordered_set") {
@@ -98,8 +115,36 @@ export default class EtsTable {
       return [];
     }
 
-    // The table keeps pushing to a bag's array, so the caller gets a copy.
-    return this.type === "set" ? [entry] : entry.slice();
+    return this.#entryObjects(entry);
+  }
+
+  // Works as first, but for the first key after the given one, which doesn't have to be in the table.
+  next(key) {
+    if (this.type !== "ordered_set") {
+      return this.#hashStep(HashMap.next(this.objects, key));
+    }
+
+    const {chunkIndex, index, isFound} = this.#findOrdered(key);
+    const nextIndex = isFound ? index + 1 : index;
+
+    return this.#orderedStep(
+      this.chunks[chunkIndex]?.[nextIndex] ?? this.chunks[chunkIndex + 1]?.[0],
+    );
+  }
+
+  // Works as next, but for the last key before the given one. As on the BEAM, only an ordered_set
+  // can be walked backwards, and the other types give the next key.
+  prev(key) {
+    if (this.type !== "ordered_set") {
+      return this.next(key);
+    }
+
+    const {chunkIndex, index} = this.#findOrdered(key);
+
+    return this.#orderedStep(
+      this.chunks[chunkIndex]?.[index - 1] ??
+        this.chunks[chunkIndex - 1]?.at(-1),
+    );
   }
 
   #deleteOrdered(key) {
@@ -118,6 +163,12 @@ export default class EtsTable {
     }
   }
 
+  // Returns a new JS array of the objects in a value of the HashMap.
+  #entryObjects(entry) {
+    // The table keeps pushing to a bag's array, so the caller gets a copy.
+    return this.type === "set" ? [entry] : entry.slice();
+  }
+
   // Returns where the object with the given key is, or where it would go. A key above all the stored
   // ones goes at the end of the last chunk. In an empty table there's no chunk at chunkIndex 0.
   #findOrdered(key) {
@@ -134,6 +185,11 @@ export default class EtsTable {
       Interpreter.compareTerms(this.keyOf(chunk[index]), key) === 0;
 
     return {chunkIndex, index, isFound};
+  }
+
+  // Takes a [key, value] pair of the HashMap, or null.
+  #hashStep(pair) {
+    return pair && {key: pair[0], objects: this.#entryObjects(pair[1])};
   }
 
   #insertIntoBag(object) {
@@ -191,6 +247,11 @@ export default class EtsTable {
     }
 
     return low;
+  }
+
+  // Takes an object of an ordered_set, or undefined.
+  #orderedStep(object) {
+    return object ? {key: this.keyOf(object), objects: [object]} : null;
   }
 }
 

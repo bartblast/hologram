@@ -51,6 +51,22 @@ function insertAll(table, objects) {
   }
 }
 
+// The step that first, last, next and prev return for a table where the key has one object.
+function step(...elements) {
+  return {key: elements[0], objects: [tuple(elements)]};
+}
+
+// The keys of a whole walk from the given step on, where move is "next" or "prev".
+function walkKeys(table, firstStep, move) {
+  const keys = [];
+
+  for (let current = firstStep; current; current = table[move](current.key)) {
+    keys.push(current.key);
+  }
+
+  return keys;
+}
+
 // The numbers from 0 to count - 1, in an order that is the same on every run.
 function shuffledRange(count) {
   // 7_919 is a prime that doesn't divide the counts used here, so no number repeats.
@@ -184,6 +200,38 @@ describe("EtsTable", () => {
         table.lookup(a).push(tuple([b]));
         assert.deepStrictEqual(table.lookup(a), expected);
       });
+
+      it("has no keys to walk when it's empty", () => {
+        const table = buildTable(type);
+
+        assert.isNull(table.first());
+        assert.isNull(table.last());
+        assert.isNull(table.next(a));
+        assert.isNull(table.prev(a));
+      });
+
+      it("walks a single key", () => {
+        const table = buildTable(type, 2);
+        table.insert(tuple([a, b]));
+
+        const expected = {key: b, objects: [tuple([a, b])]};
+
+        assert.deepStrictEqual(table.first(), expected);
+        assert.deepStrictEqual(table.last(), expected);
+        assert.isNull(table.next(b));
+        assert.isNull(table.prev(b));
+      });
+
+      it("has nothing to walk after its only key was deleted", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a]));
+        table.delete(a);
+
+        assert.isNull(table.first());
+        assert.isNull(table.last());
+        assert.isNull(table.next(a));
+        assert.isNull(table.prev(a));
+      });
     });
   }
 
@@ -201,6 +249,90 @@ describe("EtsTable", () => {
         assert.deepStrictEqual(table.lookup(key1), []);
         assert.deepStrictEqual(table.lookup(key2), [tuple([key2, b])]);
       }
+    });
+  }
+
+  for (const type of ["set", "bag", "duplicate_bag"]) {
+    describe(`${type} walk`, () => {
+      const count = 1_000;
+
+      function buildNumbersTable() {
+        const table = buildTable(type);
+        insertAll(
+          table,
+          shuffledRange(count).map((number) => tuple([integer(number)])),
+        );
+
+        return table;
+      }
+
+      it("gives every key once, the same way in both directions", () => {
+        const table = buildNumbersTable();
+        const keys = walkKeys(table, table.first(), "next");
+
+        const numbers = keys
+          .map((key) => Type.integerToNumber(key))
+          .sort((number1, number2) => number1 - number2);
+
+        assert.deepStrictEqual(
+          numbers,
+          Array.from({length: count}, (_item, i) => i),
+        );
+
+        assert.deepStrictEqual(table.last(), table.first());
+        assert.deepStrictEqual(walkKeys(table, table.last(), "prev"), keys);
+      });
+
+      it("goes on from a missing key", () => {
+        const table = buildNumbersTable();
+        const keys = walkKeys(table, table.first(), "next");
+        const index = count / 2;
+        table.delete(keys[index]);
+
+        const expected = step(keys[index + 1]);
+
+        assert.deepStrictEqual(table.next(keys[index]), expected);
+        assert.deepStrictEqual(table.prev(keys[index]), expected);
+        assert.deepStrictEqual(table.next(keys[index - 1]), expected);
+      });
+
+      it("visits both 1 and 1.0", () => {
+        const table = buildTable(type);
+        insertAll(table, [tuple([integer(1), a]), tuple([float(1.0), b])]);
+
+        const first = table.first();
+        const second = table.next(first.key);
+
+        assert.sameDeepMembers(
+          [first, second],
+          [step(integer(1), a), step(float(1.0), b)],
+        );
+
+        assert.isNull(table.next(second.key));
+      });
+    });
+  }
+
+  for (const type of ["bag", "duplicate_bag"]) {
+    it(`${type} walk gives all objects of a key, in an array of its own`, () => {
+      const table = buildTable(type);
+      const objects = [tuple([a, c]), tuple([a, b])];
+      insertAll(table, [...objects, tuple([b])]);
+
+      const steps = () => {
+        const first = table.first();
+        return [first, table.next(first.key)];
+      };
+
+      const expected = [{key: a, objects}, step(b)];
+      const result = steps();
+      assert.sameDeepMembers(result, expected);
+
+      for (const {objects} of result) {
+        objects.push(tuple([c]));
+      }
+
+      assert.sameDeepMembers(steps(), expected);
     });
   }
 
@@ -357,6 +489,75 @@ describe("EtsTable", () => {
       assert.deepStrictEqual(table.lookup(integer(7)), [
         tuple([integer(7), a]),
       ]);
+    });
+
+    it("walks the keys of several chunks in the term order", () => {
+      const table = buildNumbersTable(orders.shuffled);
+      const keys = ascending.map((number) => integer(number));
+
+      assert.isAbove(table.chunks.length, 1);
+      assert.deepStrictEqual(table.first(), step(keys[0]));
+      assert.deepStrictEqual(table.last(), step(keys.at(-1)));
+      assert.deepStrictEqual(walkKeys(table, table.first(), "next"), keys);
+
+      assert.deepStrictEqual(
+        walkKeys(table, table.last(), "prev"),
+        keys.slice().reverse(),
+      );
+    });
+
+    it("walks on from a missing key", () => {
+      const table = buildNumbersTable(ascending);
+      const last = count - 1;
+
+      // Between two keys, also between the chunks
+      for (const number of ascending.slice(0, -1)) {
+        const key = float(number + 0.5);
+
+        assert.deepStrictEqual(table.next(key), step(integer(number + 1)));
+        assert.deepStrictEqual(table.prev(key), step(integer(number)));
+      }
+
+      assert.deepStrictEqual(table.next(integer(-1)), step(integer(0)));
+      assert.isNull(table.prev(integer(-1)));
+
+      assert.isNull(table.next(integer(count)));
+      assert.deepStrictEqual(table.prev(integer(count)), step(integer(last)));
+    });
+
+    it("walks on from a deleted key at a chunk's edge", () => {
+      const table = buildNumbersTable(ascending);
+      const edge = Type.integerToNumber(table.keyOf(table.chunks[1][0]));
+
+      for (const number of [edge - 1, edge]) {
+        table.delete(integer(number));
+      }
+
+      for (const number of [edge - 1, edge]) {
+        assert.deepStrictEqual(
+          table.next(integer(number)),
+          step(integer(edge + 1)),
+        );
+
+        assert.deepStrictEqual(
+          table.prev(integer(number)),
+          step(integer(edge - 2)),
+        );
+      }
+    });
+
+    it("walks from 1.0 as from 1, and gives the stored key", () => {
+      const table = buildTable("ordered_set");
+      insertAll(table, [
+        tuple([integer(0)]),
+        tuple([integer(1)]),
+        tuple([integer(2)]),
+      ]);
+
+      assert.deepStrictEqual(table.next(float(1.0)), step(integer(2)));
+      assert.deepStrictEqual(table.prev(float(1.0)), step(integer(0)));
+      assert.deepStrictEqual(table.next(float(0.0)), step(integer(1)));
+      assert.deepStrictEqual(table.prev(float(2.0)), step(integer(1)));
     });
 
     for (const [name, numbers] of Object.entries(orders)) {
