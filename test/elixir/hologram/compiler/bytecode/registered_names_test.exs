@@ -2,7 +2,11 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
   use Hologram.Test.BasicCase, async: true
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.IR
+  alias Hologram.Reflection
+
+  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
   @moduletag :tmp_dir
 
@@ -159,6 +163,103 @@ defmodule Hologram.Compiler.Bytecode.RegisteredNamesTest do
         setup_js: setup_js,
         other_modules: [lists_binary]
       )
+    end
+  end
+
+  # These look up auth or net_kernel, which don't run on the client, as on a BEAM node without
+  # distribution.
+  describe "OTP functions that look a name up" do
+    # The hand ports of the OTP modules run, as in a build.
+    defp assert_runs_with_otp_like_beam(source, calls, tmp_dir, opts \\ []) do
+      other_modules =
+        for module <- [:auth, :erlang, :erts_internal, :net_kernel] do
+          {^module, binary, _file} = :code.get_object_code(module)
+          binary
+        end
+
+      ported =
+        for module <- [:erlang, :erts_internal],
+            {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir) do
+          {module, name, arity}
+        end
+
+      assert_runs_like_beam(
+        source,
+        calls,
+        tmp_dir,
+        [other_modules: other_modules, ported: ported] ++ opts
+      )
+    end
+
+    test "erlang:get_cookie/0 and erlang:get_cookie/1", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(registered_names_test_get_cookie).
+      -export([get/0, get/1, get_own/0]).
+      get() -> erlang:get_cookie().
+      get(Node) -> erlang:get_cookie(Node).
+      get_own() -> erlang:get_cookie(node()).
+      """
+
+      calls = [{:get, []}, {:get_own, []}, {:get, [:other@host]}, {:get, [1]}]
+
+      assert run_beam(compile_erlang(source), calls) == [
+               {:ok, :nocookie},
+               {:ok, :nocookie},
+               {:ok, :nocookie},
+               {:error, :error, :badarg}
+             ]
+
+      assert_runs_with_otp_like_beam(source, calls, tmp_dir)
+    end
+
+    test "erlang:set_cookie/1", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(registered_names_test_set_cookie).
+      -export([set/1]).
+      set(Cookie) -> erlang:set_cookie(Cookie).
+      """
+
+      calls = [{:set, [:my_cookie]}, {:set, [1]}]
+
+      assert run_beam(compile_erlang(source), calls) == [
+               {:error, :error, :distribution_not_started},
+               {:error, :error, :badarg}
+             ]
+
+      assert_runs_with_otp_like_beam(source, calls, tmp_dir)
+    end
+
+    test "erlang:disconnect_node/1", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(registered_names_test_disconnect_node).
+      -export([disconnect/1, disconnect_own/0]).
+      disconnect(Node) -> erlang:disconnect_node(Node).
+      disconnect_own() -> erlang:disconnect_node(node()).
+      """
+
+      calls = [{:disconnect, [:other@host]}, {:disconnect_own, []}, {:disconnect, [1]}]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               [{:ok, :ignored}, {:ok, :ignored}, {:ok, :ignored}]
+
+      assert_runs_with_otp_like_beam(source, calls, tmp_dir)
+    end
+
+    test "Node.connect/1, Node.disconnect/1 and Node.get_cookie/0", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(registered_names_test_node).
+      -export([connect/1, disconnect/1, get_cookie/0]).
+      connect(Node) -> 'Elixir.Node':connect(Node).
+      disconnect(Node) -> 'Elixir.Node':disconnect(Node).
+      get_cookie() -> 'Elixir.Node':get_cookie().
+      """
+
+      calls = [{:connect, [:other@host]}, {:disconnect, [:other@host]}, {:get_cookie, []}]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               [{:ok, :ignored}, {:ok, :ignored}, {:ok, :nocookie}]
+
+      assert_runs_with_otp_like_beam(source, calls, tmp_dir, setup_js: ir_js([Node]))
     end
   end
 end
