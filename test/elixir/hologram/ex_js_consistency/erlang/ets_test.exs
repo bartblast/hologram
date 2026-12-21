@@ -2285,6 +2285,238 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
   # Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
   # the default.
+  describe "update_counter/3 and update_counter/4" do
+    @counter_message "the value in the given position, in the object, is not an integer"
+    @invalid_op_message "not a valid update operation"
+
+    test "updates the object with the key and no others" do
+      for type <- [:ordered_set, :set],
+          {update_op, result, second, third} <- [
+            {3, 13, 13, 5},
+            {-30, -20, -20, 5},
+            {{3, 2}, 7, 10, 7},
+            {{2, 0}, 10, 10, 5},
+            {{2, 10, 5, 0}, 0, 0, 5},
+            {{2, 10, 20, 0}, 20, 20, 5},
+            {{2, 11, 20, 0}, 0, 0, 5},
+            {{2, -10, 0, 7}, 0, 0, 5},
+            {{3, -10, 0, 7}, 7, 10, 7},
+            {{2, 0, -1, 7}, 7, 7, 5},
+            {{2, 0, 10, 7}, 10, 10, 5},
+            {{2, 0, 11, 7}, 10, 10, 5},
+            {{2, 1, 0, 2 ** 70}, 2 ** 70, 2 ** 70, 5},
+            {{2, 1, 2 ** 70, 0}, 11, 11, 5},
+            {{2, 2 ** 53}, 2 ** 53 + 10, 2 ** 53 + 10, 5},
+            {{2, -(2 ** 64)}, 10 - 2 ** 64, 10 - 2 ** 64, 5},
+            {[], [], 10, 5},
+            {[{3, 1}], [6], 10, 6},
+            {[{3, 1}, {2, 1, 5, 0}], [6, 0], 0, 6},
+            {[{2, 2 ** 64}, {2, 1}, {2, -(2 ** 64)}], [2 ** 64 + 10, 2 ** 64 + 11, 11], 11, 5}
+          ],
+          rest <- [[], [{:c, 0}]] do
+        table = new_table([type])
+        :ets.insert(table, [{:a, 10, 5, :x}, {:b, 10, 5, :x}])
+
+        assert apply(:ets, :update_counter, [table, :a, update_op | rest]) == result
+        assert :ets.lookup(table, :a) == [{:a, second, third, :x}]
+        assert :ets.lookup(table, :b) == [{:b, 10, 5, :x}]
+      end
+    end
+
+    test "missing key with a default, and a keypos other than 1" do
+      for type <- [:ordered_set, :set],
+          {update_op, result, expected} <- [
+            {1, 4, {1, :a, 4}},
+            {{1, 1}, 2, {2, :a, 3}},
+            {[{1, 1}, {3, 1}, {1, 1}], [2, 4, 3], {3, :a, 4}},
+            {[], [], {1, :a, 3}}
+          ] do
+        table = new_table([type, {:keypos, 2}])
+
+        assert :ets.update_counter(table, :a, update_op, {1, :x, 3}) == result
+        assert :ets.tab2list(table) == [expected]
+      end
+    end
+
+    test "keys that are equal but not strictly equal" do
+      for {type, result, expected} <- [{:ordered_set, 6, {1, 6}}, {:set, 1, {1.0, 1}}] do
+        table = new_table([type])
+        :ets.insert(table, {1, 5})
+
+        assert :ets.update_counter(table, 1.0, 1, {:c, 0}) == result
+        assert :ets.lookup(table, 1.0) === [expected]
+      end
+    end
+
+    test "raises ArgumentError if the key is missing and there's no default" do
+      for type <- [:ordered_set, :set],
+          {update_op, other_errors} <- [
+            {1, []},
+            {{1, 1}, []},
+            {:x, [{3, @invalid_op_message}]}
+          ] do
+        errors = [{2, "not a key that exists in the table"} | other_errors]
+
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg(errors),
+                     {:ets, :update_counter, [new_table([type]), :a, update_op]}
+      end
+    end
+
+    test "raises ArgumentError and changes nothing if the update operation is bad" do
+      keypos_message = "the position is the same as the key position"
+      position_message = "the position in the update operation is out of range"
+
+      for type <- [:ordered_set, :set],
+          {update_op, message} <- [
+            {:x, @invalid_op_message},
+            {1.0, @invalid_op_message},
+            {{}, @invalid_op_message},
+            {{2}, @invalid_op_message},
+            {{2, 1, 1}, @invalid_op_message},
+            {{2, :x}, @invalid_op_message},
+            {{2.0, 1}, @invalid_op_message},
+            {{1, :x}, @invalid_op_message},
+            {{1, 1, :x, 1}, @invalid_op_message},
+            {{1, 1, 1, :x}, @invalid_op_message},
+            {{1, 1}, keypos_message},
+            {{0, 1}, position_message},
+            {{-(2 ** 59), 1}, position_message},
+            {{4, 1}, position_message},
+            {{2 ** 32 + 2, 1}, position_message},
+            {{2 ** 59 - 1, 1}, position_message},
+            {{2 ** 59, 1}, @counter_message},
+            {{-(2 ** 59) - 1, 1}, @counter_message},
+            {{3, 1}, @counter_message},
+            {[1], @counter_message},
+            {[{2, 1}, :x], @invalid_op_message},
+            {[{2, 1}, {3, 1}, {1, 1}], @counter_message},
+            {[{2, 1}, {1, 1}, {4, 1}], keypos_message},
+            {[{2, 1}, {4, 1}, {1, 1}], position_message},
+            {[{1, 1} | 0], keypos_message}
+          ],
+          [key | rest] <- [[:a], [:a, {:c, 1, :x}], [:b, {:c, 1, :x}]] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1, :x})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:ets, :update_counter, [table, key, update_op | rest]}
+
+        assert :ets.tab2list(table) == [{:a, 1, :x}]
+      end
+    end
+
+    test "raises ArgumentError without details if the update operation is an improper list of valid ones" do
+      table = new_table()
+      :ets.insert(table, {:a, 1})
+
+      for args <- [
+            [table, :a, [{2, 1} | 0]],
+            [table, :b, [{2, 1} | 0]],
+            [table, :a, [{2, 1} | {2, 1}], {:c, 1}],
+            [table, :b, [{2, 1} | 0], {:c, 1}],
+            [table, :a, [{2, 1} | 0], :c],
+            [@table_name, :a, [{2, 1} | 0]]
+          ] do
+        assert_error ArgumentError, "argument error", {:ets, :update_counter, args}
+        assert :ets.tab2list(table) == [{:a, 1}]
+      end
+    end
+
+    test "raises ArgumentError if the default is bad, whether the key is there or not" do
+      for type <- @table_types,
+          {default, message} <- [
+            {:c, "not a tuple"},
+            {{}, "default tuple too small"},
+            {{:c}, "default tuple too small"}
+          ],
+          key <- [:a, :b],
+          {update_op, other_errors} <- [
+            {{1, 1}, []},
+            {{2, 1}, []},
+            {:x, [{3, @invalid_op_message}]}
+          ] do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {1, :a})
+        errors = Enum.concat(other_errors, [{4, message}])
+
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg(errors),
+                     {:ets, :update_counter, [table, key, update_op, default]}
+      end
+    end
+
+    # Compares with assert on a boolean, so a failure doesn't print a million-digit integer.
+    test "raises SystemLimitError if the result is past the integer size limit" do
+      half = :erlang.bsl(1, wrap_term(4_194_239))
+      max = half - 1 + half
+
+      details =
+        3
+        |> build_argument_error_msg(@counter_message)
+        |> String.replace("were found ", "")
+
+      list = [{2, 1}, {3, 1}, {2, 1}]
+
+      # The operations before the failed one stay, but only in an object that was there.
+      for type <- [:ordered_set, :set],
+          {second, args} <- [
+            {1, [:a, {3, 1}]},
+            {1, [:a, {3, 1, 5, 0}]},
+            {2, [:a, list]},
+            {2, [:a, list, {:c, 1, 1}]},
+            {1, [:b, list, {:c, 1, max}]}
+          ] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1, max})
+
+        assert_error SystemLimitError,
+                     "a system limit has been reached due to " <> details,
+                     {:ets, :update_counter, [table | args]}
+
+        is_third_kept = :ets.lookup_element(table, :a, 3) == max
+
+        assert :ets.lookup_element(table, :a, 2) == second
+        assert is_third_kept
+        refute :ets.member(table, :b)
+      end
+    end
+
+    test "raises ArgumentError if the table is a bag or can't be written" do
+      {_pid, protected_table} = run_in_process(fn -> new_table([:protected]) end)
+
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      type_message =
+        "the table identifier refers to an ETS table of a type not supported by this operation"
+
+      for {table, message} <- [
+            {new_table([:bag]), type_message},
+            {new_table([:duplicate_bag]), type_message},
+            {protected_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          {args, other_errors} <- [
+            {[{2, 1}], []},
+            {[:x], [{3, @invalid_op_message}]},
+            {[{2, 1}, {:c, 1}], []},
+            {[:x, {:c, 1}], []}
+          ] do
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([{1, message} | other_errors]),
+                     {:ets, :update_counter, [table, :a | args]}
+      end
+    end
+  end
+
+  # Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
+  # the default.
   describe "update_element/3 and update_element/4" do
     test "updates the object with the key and no others" do
       for type <- [:ordered_set, :set],

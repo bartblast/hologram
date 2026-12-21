@@ -777,6 +777,152 @@ const Erlang_Ets = {
   // End _ms_compile/1
   // Deps: []
 
+  // Start _update_counter/1
+  "_update_counter/1": (args) => {
+    // Takes the args of update_counter/3 or update_counter/4.
+
+    // The integers the BEAM keeps in one word, the only ones it takes as positions
+    const MIN_SMALL_INTEGER = -576460752303423488n;
+    const MAX_SMALL_INTEGER = 576460752303423487n;
+
+    const [tableId, key, updateOp, defaultObject] = args;
+    const hasDefault = args.length === 4;
+
+    const raiseError = (reason, cause) =>
+      Interpreter.raiseBifError(
+        reason,
+        "ets",
+        "update_counter",
+        args,
+        undefined,
+        cause,
+      );
+
+    const raiseBadarg = (cause) => raiseError("badarg", cause);
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    // A bad default raises even when the key is there.
+    if (hasDefault && !table.isStorable(defaultObject)) {
+      raiseBadarg("default");
+    }
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    if (table.type === "bag" || table.type === "duplicate_bag") {
+      raiseBadarg("table_type");
+    }
+
+    const [object] = table.lookup(key);
+
+    if (object === undefined && !hasDefault) {
+      raiseBadarg("badkey");
+    }
+
+    // A copy, so the stored object and the default stay as they were. An object that is there keeps
+    // its own key, which in an ordered_set can be only == to the given one.
+    const elements = Type.tupleToArray(object ?? defaultObject).slice();
+
+    if (object === undefined) {
+      elements[table.keypos - 1] = key;
+    }
+
+    const parseOperation = (operation) => {
+      if (
+        !Type.isTuple(operation) ||
+        ![2, 4].includes(Type.tupleSize(operation))
+      ) {
+        raiseBadarg();
+      }
+
+      const [position, ...integers] = Type.tupleToArray(operation);
+
+      if (
+        !integers.every((term) => Type.isInteger(term)) ||
+        !Type.isInteger(position) ||
+        position < MIN_SMALL_INTEGER ||
+        position > MAX_SMALL_INTEGER
+      ) {
+        raiseBadarg();
+      }
+
+      const index = Number(position) - 1;
+
+      if (index === table.keypos - 1) {
+        raiseBadarg("keypos");
+      }
+
+      if (index < 0 || index >= elements.length) {
+        raiseBadarg("position");
+      }
+
+      if (!Type.isInteger(elements[index])) {
+        raiseBadarg();
+      }
+
+      const [increment, threshold, resetValue] = integers;
+
+      return {index, increment, threshold, resetValue};
+    };
+
+    const runOperation = ({index, increment, threshold, resetValue}) => {
+      let value = Type.integerAdd(elements[index], increment);
+
+      if (value === null) {
+        // The BEAM changes a stored object in place, so the operations before this one stay.
+        if (object !== undefined) {
+          table.insert(Type.tuple(elements));
+        }
+
+        raiseError("system_limit");
+      }
+
+      if (
+        threshold !== undefined &&
+        (increment < 0 ? value < threshold : value > threshold)
+      ) {
+        value = resetValue;
+      }
+
+      elements[index] = value;
+
+      return value;
+    };
+
+    const isList = Type.isList(updateOp);
+    let operations;
+
+    if (isList) {
+      operations = Type.listToArray(updateOp);
+    } else if (Type.isInteger(updateOp)) {
+      operations = [Type.tuple([Type.integer(table.keypos + 1), updateOp])];
+    } else {
+      operations = [updateOp];
+    }
+
+    const isImproper = isList && !Type.isProperList(updateOp);
+
+    // The BEAM checks all the operations before it runs any, and gets to an improper tail last.
+    const parsedOperations = (
+      isImproper ? operations.slice(0, -1) : operations
+    ).map(parseOperation);
+
+    if (isImproper) {
+      raiseBadarg();
+    }
+
+    const values = parsedOperations.map(runOperation);
+
+    table.insert(Type.tuple(elements));
+
+    return isList ? Type.list(values) : values[0];
+  },
+  // End _update_counter/1
+  // Deps: []
+
   // Start _update_element/1
   "_update_element/1": (args) => {
     // Takes the args of update_element/3 or update_element/4.
@@ -1611,6 +1757,18 @@ const Erlang_Ets = {
   },
   // End take/2
   // Deps: []
+
+  // Start update_counter/3
+  "update_counter/3": (tableId, key, updateOp) =>
+    Erlang_Ets["_update_counter/1"]([tableId, key, updateOp]),
+  // End update_counter/3
+  // Deps: [:ets._update_counter/1]
+
+  // Start update_counter/4
+  "update_counter/4": (tableId, key, updateOp, defaultObject) =>
+    Erlang_Ets["_update_counter/1"]([tableId, key, updateOp, defaultObject]),
+  // End update_counter/4
+  // Deps: [:ets._update_counter/1]
 
   // Start update_element/3
   "update_element/3": (tableId, key, elementSpec) =>

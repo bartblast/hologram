@@ -2924,6 +2924,348 @@ describe("Erlang_Ets", () => {
 
   // Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
   // the default.
+  describe("update_counter/3 and update_counter/4", () => {
+    const [c, x] = ["c", "x"].map((name) => atom(name));
+
+    const counterMessage =
+      "the value in the given position, in the object, is not an integer";
+    const invalidMessage = "not a valid update operation";
+    const keyposMessage = "the position is the same as the key position";
+    const positionMessage =
+      "the position in the update operation is out of range";
+
+    // The largest integer the BEAM takes
+    const maxInteger = 2n ** 4_194_240n - 1n;
+
+    // Boxes the JS numbers and BigInts among the elements.
+    const box = (...elements) =>
+      tuple(
+        elements.map((element) =>
+          ["bigint", "number"].includes(typeof element)
+            ? integer(element)
+            : element,
+        ),
+      );
+
+    const integers = (...values) =>
+      Type.list(values.map((value) => integer(value)));
+
+    const updateCounter = (...args) =>
+      Erlang_Ets[`update_counter/${args.length}`](...args);
+
+    it("updates the object with the key and no others", () => {
+      const other = box(b, 10, 5, x);
+
+      for (const type of ["ordered_set", "set"]) {
+        for (const [updateOp, result, second, third] of [
+          [integer(3), integer(13), 13, 5],
+          [integer(-30), integer(-20), -20, 5],
+          [box(3, 2), integer(7), 10, 7],
+          [box(2, 0), integer(10), 10, 5],
+          [box(2, 10, 5, 0), integer(0), 0, 5],
+          [box(2, 10, 20, 0), integer(20), 20, 5],
+          [box(2, 11, 20, 0), integer(0), 0, 5],
+          [box(2, -10, 0, 7), integer(0), 0, 5],
+          [box(3, -10, 0, 7), integer(7), 10, 7],
+          [box(2, 0, -1, 7), integer(7), 7, 5],
+          [box(2, 0, 10, 7), integer(10), 10, 5],
+          [box(2, 0, 11, 7), integer(10), 10, 5],
+          [box(2, 1, 0, 2n ** 70n), integer(2n ** 70n), 2n ** 70n, 5],
+          [box(2, 1, 2n ** 70n, 0), integer(11), 11, 5],
+          [box(2, 2n ** 53n), integer(2n ** 53n + 10n), 2n ** 53n + 10n, 5],
+          [box(2, -(2n ** 64n)), integer(10n - 2n ** 64n), 10n - 2n ** 64n, 5],
+          [Type.list(), Type.list(), 10, 5],
+          [Type.list([box(3, 1)]), integers(6), 10, 6],
+          [Type.list([box(3, 1), box(2, 1, 5, 0)]), integers(6, 0), 0, 6],
+          [
+            Type.list([box(2, 2n ** 64n), box(2, 1), box(2, -(2n ** 64n))]),
+            integers(2n ** 64n + 10n, 2n ** 64n + 11n, 11),
+            11,
+            5,
+          ],
+        ]) {
+          for (const rest of [[], [box(c, 0)]]) {
+            const table = newTable([atom(type)]);
+            const object = box(a, 10, 5, x);
+            ets_insert(table, Type.list([object, other]));
+
+            assert.deepStrictEqual(
+              updateCounter(table, a, updateOp, ...rest),
+              result,
+            );
+            assert.deepStrictEqual(
+              ets_lookup(table, a),
+              Type.list([box(a, second, third, x)]),
+            );
+            assert.deepStrictEqual(ets_lookup(table, b), Type.list([other]));
+
+            // The inserted term itself stays as it was.
+            assert.deepStrictEqual(object, box(a, 10, 5, x));
+          }
+        }
+      }
+    });
+
+    it("missing key with a default, and a keypos other than 1", () => {
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+
+        for (const [updateOp, result, expected] of [
+          [integer(1), integer(4), box(1, a, 4)],
+          [box(1, 1), integer(2), box(2, a, 3)],
+          [
+            Type.list([box(1, 1), box(3, 1), box(1, 1)]),
+            integers(2, 4, 3),
+            box(3, a, 4),
+          ],
+          [Type.list(), Type.list(), box(1, a, 3)],
+        ]) {
+          const defaultObject = box(1, x, 3);
+
+          assert.deepStrictEqual(
+            updateCounter(table, a, updateOp, defaultObject),
+            result,
+          );
+          assert.deepStrictEqual(ets_take(table, a), Type.list([expected]));
+
+          // The default term itself stays as it was.
+          assert.deepStrictEqual(defaultObject, box(1, x, 3));
+        }
+      }
+    });
+
+    it("keys that are equal but not strictly equal", () => {
+      const key = float(1.0);
+
+      for (const [type, result, expected] of [
+        ["ordered_set", 6, box(1, 6)],
+        ["set", 1, box(key, 1)],
+      ]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, box(1, 5));
+
+        assert.deepStrictEqual(
+          updateCounter(table, key, integer(1), box(c, 0)),
+          integer(result),
+        );
+        assert.deepStrictEqual(ets_lookup(table, key), Type.list([expected]));
+      }
+    });
+
+    it("raises ArgumentError if the key is missing and there's no default", () => {
+      const keyMessage = "not a key that exists in the table";
+
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([atom(type)]);
+
+        for (const [updateOp, ...otherErrors] of [
+          [integer(1)],
+          [box(1, 1)],
+          [x, [3, invalidMessage]],
+        ]) {
+          assertBoxedError(
+            () => updateCounter(table, a, updateOp),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([[2, keyMessage], ...otherErrors]),
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError and changes nothing if the update operation is bad", () => {
+      const object = box(a, 1, x);
+      const defaultObject = box(c, 1, x);
+
+      for (const type of ["ordered_set", "set"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, object);
+
+        for (const [updateOp, message] of [
+          [x, invalidMessage],
+          [float(1.0), invalidMessage],
+          [box(), invalidMessage],
+          [box(2), invalidMessage],
+          [box(2, 1, 1), invalidMessage],
+          [box(2, x), invalidMessage],
+          [box(float(2.0), 1), invalidMessage],
+          [box(1, x), invalidMessage],
+          [box(1, 1, x, 1), invalidMessage],
+          [box(1, 1, 1, x), invalidMessage],
+          [box(1, 1), keyposMessage],
+          [box(0, 1), positionMessage],
+          [box(-(2n ** 59n), 1), positionMessage],
+          [box(4, 1), positionMessage],
+          [box(2n ** 32n + 2n, 1), positionMessage],
+          [box(2n ** 59n - 1n, 1), positionMessage],
+          [box(2n ** 59n, 1), counterMessage],
+          [box(-(2n ** 59n) - 1n, 1), counterMessage],
+          [box(3, 1), counterMessage],
+          [Type.list([integer(1)]), counterMessage],
+          [Type.list([box(2, 1), x]), invalidMessage],
+          [Type.list([box(2, 1), box(3, 1), box(1, 1)]), counterMessage],
+          [Type.list([box(2, 1), box(1, 1), box(4, 1)]), keyposMessage],
+          [Type.list([box(2, 1), box(4, 1), box(1, 1)]), positionMessage],
+          [Type.improperList([box(1, 1), integer(0)]), keyposMessage],
+        ]) {
+          for (const [key, ...rest] of [
+            [a],
+            [a, defaultObject],
+            [b, defaultObject],
+          ]) {
+            assertBoxedError(
+              () => updateCounter(table, key, updateOp, ...rest),
+              "ArgumentError",
+              buildArgumentErrorMsg(3, message),
+            );
+
+            assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+            assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError without details if the update operation is an improper list of valid ones", () => {
+      const table = newTable();
+      const object = box(a, 1);
+      ets_insert(table, object);
+
+      const improper = Type.improperList([box(2, 1), integer(0)]);
+
+      for (const args of [
+        [table, a, improper],
+        [table, b, improper],
+        [table, a, Type.improperList([box(2, 1), box(2, 1)]), box(c, 1)],
+        [table, b, improper, box(c, 1)],
+        [table, a, improper, c],
+        [tableName, a, improper],
+      ]) {
+        assertBoxedError(
+          () => updateCounter(...args),
+          "ArgumentError",
+          "argument error",
+        );
+
+        assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+        assert.deepStrictEqual(ets_lookup(table, b), Type.list());
+      }
+    });
+
+    it("raises ArgumentError if the default is bad, whether the key is there or not", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, box(1, a));
+
+        for (const [defaultObject, message] of [
+          [c, "not a tuple"],
+          [box(), "default tuple too small"],
+          [box(c), "default tuple too small"],
+        ]) {
+          for (const key of [a, b]) {
+            for (const [updateOp, ...otherErrors] of [
+              [box(1, 1)],
+              [box(2, 1)],
+              [x, [3, invalidMessage]],
+            ]) {
+              assertBoxedError(
+                () => updateCounter(table, key, updateOp, defaultObject),
+                "ArgumentError",
+                buildMultiArgumentErrorMsg([...otherErrors, [4, message]]),
+              );
+            }
+          }
+        }
+      }
+    });
+
+    // Compares inside isTrue, so a failure doesn't print a million-digit integer.
+    it("raises SystemLimitError if the result is past the integer size limit", () => {
+      const message = `a system limit has been reached due to ${buildArgumentErrorMsg(3, counterMessage).replace("were found ", "")}`;
+      const list = Type.list([box(2, 1), box(3, 1), box(2, 1)]);
+
+      for (const type of ["ordered_set", "set"]) {
+        // The operations before the failed one stay, but only in an object that was there.
+        for (const [second, ...args] of [
+          [1, a, box(3, 1)],
+          [1, a, box(3, 1, 5, 0)],
+          [2, a, list],
+          [2, a, list, box(c, 1, 1)],
+          [1, b, list, box(c, 1, maxInteger)],
+        ]) {
+          const table = newTable([atom(type)]);
+          ets_insert(table, box(a, 1, maxInteger));
+
+          assertBoxedError(
+            () => updateCounter(table, ...args),
+            "SystemLimitError",
+            message,
+          );
+
+          assert.deepStrictEqual(
+            ets_lookup_element_3(table, a, integer(2)),
+            integer(second),
+          );
+          assert.isTrue(
+            ets_lookup_element_3(table, a, integer(3)) === maxInteger,
+          );
+          assertBoxedFalse(ets_member(table, b));
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table is a bag or can't be written", () => {
+      const {result: protectedTable} = runInProcess(() =>
+        newTable([atom("protected")]),
+      );
+
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const typeMessage =
+        "the table identifier refers to an ETS table of a type not supported by this operation";
+
+      for (const [table, message] of [
+        [newTable([atom("bag")]), typeMessage],
+        [newTable([atom("duplicate_bag")]), typeMessage],
+        [
+          protectedTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const [args, ...otherErrors] of [
+          [[box(2, 1)]],
+          [[x], [3, invalidMessage]],
+          [[box(2, 1), box(c, 1)]],
+          [[x, box(c, 1)]],
+        ]) {
+          assertBoxedError(
+            () => updateCounter(table, a, ...args),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([[1, message], ...otherErrors]),
+          );
+        }
+      }
+    });
+  });
+
+  // Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
+  // the default.
   describe("update_element/3 and update_element/4", () => {
     const [c, x, y, z] = ["c", "x", "y", "z"].map((name) => atom(name));
     const [one, two, three] = [1, 2, 3].map((value) => integer(value));

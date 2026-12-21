@@ -2326,6 +2326,77 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets update_counter: the table's cause, a bad operation and a bad default", () => {
+      const a = Type.atom("a");
+      const b = Type.atom("b");
+      const c = Type.atom("c");
+      const one = Type.integer(1);
+      const table = Type.atom("my_table");
+      const pair = Type.tuple([one, one]);
+      const quad = Type.tuple([one, one, one, one]);
+      const badQuad = Type.tuple([one, one, one, b]);
+      const triple = Type.tuple([one, one, one]);
+      const empty = Type.tuple([]);
+      const tupleC = Type.tuple([c]);
+
+      const counterMessage =
+        "the value in the given position, in the object, is not an integer";
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+      const keyMessage = "not a key that exists in the table";
+      const keyposMessage = "the position is the same as the key position";
+      const opMessage = "not a valid update operation";
+      const positionMessage =
+        "the position in the update operation is out of range";
+      const sizeMessage = "default tuple too small";
+
+      for (const [args, cause, expected] of [
+        [[one], "none", {3: counterMessage}],
+        [[pair], "none", {3: counterMessage}],
+        [[quad], "none", {3: counterMessage}],
+        [[Type.list([pair, quad, one])], "none", {3: counterMessage}],
+        [[b], "none", {3: opMessage}],
+        [[triple], "none", {3: opMessage}],
+        [[badQuad], "none", {3: opMessage}],
+        [[Type.list([pair, b])], "none", {3: opMessage}],
+        [[Type.improperList([b, one])], "none", {3: opMessage}],
+        [[pair], "badkey", {2: keyMessage}],
+        [[b], "badkey", {2: keyMessage, 3: opMessage}],
+        [[b], "keypos", {3: keyposMessage}],
+        [[b], "position", {3: positionMessage}],
+        [[pair], "default", {}],
+        [[pair], "id", {1: idMessage}],
+        [[b], "id", {1: idMessage, 3: opMessage}],
+        [[pair, tupleC], "none", {3: counterMessage}],
+        [[b, tupleC], "none", {3: opMessage}],
+        [[pair, empty], "none", {4: "is an empty tuple"}],
+        [[b, c], "none", {3: opMessage, 4: "not a tuple"}],
+        [[b, c], "badkey", {2: keyMessage, 3: opMessage, 4: "not a tuple"}],
+        [[b, c], "keypos", {3: keyposMessage, 4: "not a tuple"}],
+        [[b, c], "position", {3: positionMessage}],
+        [[pair, tupleC], "default", {4: sizeMessage}],
+        [[b, c], "id", {1: idMessage}],
+        [[Type.improperList([pair, one]), c], "id", {1: idMessage}],
+      ]) {
+        assert.deepStrictEqual(
+          format_error(
+            Type.atom("badarg"),
+            etsStacktrace(
+              "update_counter",
+              Type.list([table, a, ...args]),
+              cause,
+            ),
+          ),
+          Type.map(
+            Object.entries(expected).map(([index, message]) => [
+              Type.integer(Number(index)),
+              Type.bitstring(message),
+            ]),
+          ),
+        );
+      }
+    });
+
     it("ets update_element: the table's cause, a bad spec and a bad default", () => {
       const a = Type.atom("a");
       const b = Type.atom("b");
@@ -2383,7 +2454,7 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    it("ets update_element: other arguments are formatted by the cause alone", () => {
+    it("ets update_counter and update_element: other arguments are formatted by the cause alone", () => {
       const a = Type.atom("a");
       const table = Type.atom("my_table");
       const [zero, one, two] = [0, 1, 2].map((value) => Type.integer(value));
@@ -2394,13 +2465,12 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         Type.improperList([table, a, zero]),
         Type.list([table, a, zero, one, two]),
       ]) {
-        assert.deepStrictEqual(
-          format_error(
-            Type.atom("badarg"),
-            etsStacktrace("update_element", args),
-          ),
-          Type.map(),
-        );
+        for (const fun of ["update_counter", "update_element"]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom("badarg"), etsStacktrace(fun, args)),
+            Type.map(),
+          );
+        }
       }
     });
 
@@ -4971,25 +5041,30 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
-    it("raises FunctionClauseError when the ets update_element spec is an improper list of valid pairs", () => {
+    it("raises FunctionClauseError when the ets update_counter operation or update_element spec is an improper list of valid ones", () => {
       const c = Type.atom("c");
       const pair = Type.tuple([Type.integer(2), Type.integer(1)]);
-      const elementSpec = Type.improperList([pair, Type.integer(0)]);
+      const improper = Type.improperList([pair, Type.integer(0)]);
 
-      for (const rest of [[], [Type.tuple([c])], [c]]) {
+      for (const [fun, cause, rest] of [
+        ["update_counter", "badkey", []],
+        ["update_counter", "id", []],
+        ["update_counter", "none", [Type.tuple([c])]],
+        ["update_counter", "none", [c]],
+        ["update_element", "id", []],
+        ["update_element", "id", [Type.tuple([c])]],
+        ["update_element", "id", [c]],
+      ]) {
         const args = Type.list([
           Type.atom("my_table"),
           Type.atom("a"),
-          elementSpec,
+          improper,
           ...rest,
         ]);
 
         assertBoxedError(
           () =>
-            format_error(
-              Type.atom("badarg"),
-              etsStacktrace("update_element", args, "id"),
-            ),
+            format_error(Type.atom("badarg"), etsStacktrace(fun, args, cause)),
           "FunctionClauseError",
           /^no function clause matching in :lists\.all_1\/2/,
         );

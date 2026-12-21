@@ -49,7 +49,10 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
       bad_table_name: "invalid table name (must be an atom)",
+      bad_update_op: "not a valid update operation",
       bitstring: "is a bitstring (expected a binary)",
+      counter_not_integer:
+        "the value in the given position, in the object, is not an integer",
       domain_error: "is outside the domain for this function",
       empty_binary: "a zero-sized binary is not allowed",
       empty_tuple: "is an empty tuple",
@@ -434,7 +437,8 @@ const Erlang_Erl_Stdlib_Errors = {
 
   // Mirrors OTP's private format_ets_error/3 and its format_cause/2,
   // format_default_tuple/2, format_non_negative_integer/1, format_object/2,
-  // format_objects/2, format_tuple/1 and is_element_spec_top/1 helpers.
+  // format_objects/2, format_tuple/1, format_update_op/1, is_element_spec_top/1
+  // and is_update_op_top/1 helpers.
   // The cause is the boxed atom from the frame's error_info map (:none when
   // absent). A function without a clause of its own here is formatted by its
   // cause alone, like in OTP's catch-all clause. The clauses for functions
@@ -525,7 +529,7 @@ const Erlang_Erl_Stdlib_Errors = {
       Type.isInteger(Type.tupleGet(term, 0)) &&
       Type.tupleGet(term, 0) > 0;
 
-    // Mirrors lists:all/2, which OTP checks a list of element specs with. It
+    // Mirrors lists:all/2, which OTP checks a list of element specs or update operations with. It
     // raises for an improper list when all of the items before the tail pass. The error has no args,
     // because one of them is OTP's own fun, which has no term here.
     const isEvery = (list, predicate) => {
@@ -540,6 +544,28 @@ const Erlang_Erl_Stdlib_Errors = {
       }
 
       return false;
+    };
+
+    const isUpdateOp = (term) => {
+      if (!Type.isTuple(term)) {
+        return Type.isInteger(term);
+      }
+
+      const size = Type.tupleSize(term);
+
+      return (
+        (size === 2 || size === 4) &&
+        Type.tupleToArray(term).every((element) => Type.isInteger(element))
+      );
+    };
+
+    // Mirrors OTP's format_update_op/1.
+    const formatUpdateOp = (term) => {
+      const isValid = Type.isList(term)
+        ? isEvery(term, isUpdateOp)
+        : isUpdateOp(term);
+
+      return isValid ? "" : "bad_update_op";
     };
 
     // Raises unless the args match [_, Term | _], the clause head of OTP's format_object/2 and
@@ -634,6 +660,46 @@ const Erlang_Erl_Stdlib_Errors = {
       const tableError = formatCause();
 
       return tableError === "" ? ["", "range"] : [tableError];
+    }
+
+    if (
+      funName === "update_counter" &&
+      (args?.length === 3 || args?.length === 4) &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      // With 4 args OTP looks at the other ones only when the table is fine.
+      if (args.length === 4 && tableError !== "") {
+        return [tableError];
+      }
+
+      // OTP leaves the default out when the position is out of range.
+      if (causeName === "position") {
+        return [tableError, "", "update_op_range"];
+      }
+
+      const defaultErrors =
+        args.length === 4 ? [formatDefaultTuple(args[3])] : [];
+
+      if (causeName === "keypos") {
+        return [tableError, "", "same_as_keypos", ...defaultErrors];
+      }
+
+      const updateOpError = formatUpdateOp(args[2]);
+
+      if (causeName === "badkey") {
+        return [tableError, "bad_key", updateOpError, ...defaultErrors];
+      }
+
+      const hasOtherError = [tableError, updateOpError, ...defaultErrors].some(
+        (error) => error !== "",
+      );
+
+      // The counter is to blame when nothing else is. With 3 args OTP also wants no cause for that.
+      return !hasOtherError && (args.length === 4 || causeName === "none")
+        ? ["", "", "counter_not_integer"]
+        : [tableError, "", updateOpError, ...defaultErrors];
     }
 
     if (

@@ -953,6 +953,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    test "ets update_counter: the table's cause, a bad operation and a bad default" do
+      counter_message = "the value in the given position, in the object, is not an integer"
+      id_message = "the table identifier does not refer to an existing ETS table"
+      key_message = "not a key that exists in the table"
+      keypos_message = "the position is the same as the key position"
+      op_message = "not a valid update operation"
+      position_message = "the position in the update operation is out of range"
+      size_message = "default tuple too small"
+
+      for {args, cause, expected} <- [
+            {[1], :none, %{3 => counter_message}},
+            {[{1, 1}], :none, %{3 => counter_message}},
+            {[{1, 1, 1, 1}], :none, %{3 => counter_message}},
+            {[[{1, 1}, {1, 1, 1, 1}, 1]], :none, %{3 => counter_message}},
+            {[:b], :none, %{3 => op_message}},
+            {[{1, 1, 1}], :none, %{3 => op_message}},
+            {[{1, 1, 1, :b}], :none, %{3 => op_message}},
+            {[[{1, 1}, :b]], :none, %{3 => op_message}},
+            {[[:b | 1]], :none, %{3 => op_message}},
+            {[{1, 1}], :badkey, %{2 => key_message}},
+            {[:b], :badkey, %{2 => key_message, 3 => op_message}},
+            {[:b], :keypos, %{3 => keypos_message}},
+            {[:b], :position, %{3 => position_message}},
+            {[{1, 1}], :default, %{}},
+            {[{1, 1}], :id, %{1 => id_message}},
+            {[:b], :id, %{1 => id_message, 3 => op_message}},
+            {[{1, 1}, {:c}], :none, %{3 => counter_message}},
+            {[:b, {:c}], :none, %{3 => op_message}},
+            {[{1, 1}, {}], :none, %{4 => "is an empty tuple"}},
+            {[:b, :c], :none, %{3 => op_message, 4 => "not a tuple"}},
+            {[:b, :c], :badkey, %{2 => key_message, 3 => op_message, 4 => "not a tuple"}},
+            {[:b, :c], :keypos, %{3 => keypos_message, 4 => "not a tuple"}},
+            {[:b, :c], :position, %{3 => position_message}},
+            {[{1, 1}, {:c}], :default, %{4 => size_message}},
+            {[:b, :c], :id, %{1 => id_message}},
+            {[[{1, 1} | 1], :c], :id, %{1 => id_message}}
+          ] do
+        stacktrace = [{:ets, :update_counter, [:my_table, :a | args], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets update_element: the table's cause, a bad spec and a bad default" do
       id_message = "the table identifier does not refer to an existing ETS table"
       keypos_message = "the position is the same as the key position"
@@ -986,9 +1029,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets update_element: other arguments are formatted by the cause alone" do
-      for args <- [3, [:my_table, :a], [:my_table, :a | 0], [:my_table, :a, 0, 1, 2]] do
-        stacktrace = [{:ets, :update_element, args, @error_info}]
+    test "ets update_counter and update_element: other arguments are formatted by the cause alone" do
+      for args <- [3, [:my_table, :a], [:my_table, :a | 0], [:my_table, :a, 0, 1, 2]],
+          fun <- [:update_counter, :update_element] do
+        stacktrace = [{:ets, fun, args, @error_info}]
 
         assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
       end
@@ -2136,10 +2180,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end
 
-    test "raises FunctionClauseError when the ets update_element spec is an improper list of valid pairs" do
-      for rest <- [[], [{:c}], [:c]] do
+    test "raises FunctionClauseError when the ets update_counter operation or update_element spec is an improper list of valid ones" do
+      for {fun, cause, rest} <- [
+            {:update_counter, :badkey, []},
+            {:update_counter, :id, []},
+            {:update_counter, :none, [{:c}]},
+            {:update_counter, :none, [:c]},
+            {:update_element, :id, []},
+            {:update_element, :id, [{:c}]},
+            {:update_element, :id, [:c]}
+          ] do
         args = [:my_table, :a, [{2, 1} | 0] | rest]
-        stacktrace = [{:ets, :update_element, args, ets_error_info(:id)}]
+        stacktrace = [{:ets, fun, args, ets_error_info(cause)}]
 
         assert_error FunctionClauseError,
                      ~r"^no function clause matching in :lists\.all_1/2",
