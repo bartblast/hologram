@@ -21,6 +21,9 @@
 //   of the exit or {Reason, Stacktrace} when it failed, and the one the exit signal gave when it
 //   exited. Null until then, and always for the root process, which never ends.
 // - trapExit: whether it traps exits, so exit signals become messages (the trap_exit flag).
+// - flags: the other process flags it set, as a map of their boxed values by the flag's name. Null
+//   until the first one is set, and once it has ended. A flag that isn't there has its default value
+//   (see :erlang.process_flag/2).
 // - links: the processes it's linked to, as a map of their PIDs by the PID's map key. The other
 //   process has this one in its links too. Null until the first link, and once it has ended.
 // - monitors: the monitors it made, as a map of the scheduler's monitor entries by the map key of
@@ -58,6 +61,7 @@ export default class Process {
     this.error = null;
     this.exitReason = null;
     this.trapExit = false;
+    this.flags = null;
     this.links = null;
     this.monitors = null;
     this.monitoredBy = null;

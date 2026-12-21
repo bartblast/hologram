@@ -77,6 +77,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     reason
   end
 
+  # The full map the BEAM keeps for the max_heap_size process flag.
+  defp max_heap_size(size) do
+    %{error_logger: true, include_shared_binaries: false, kill: true, size: size}
+  end
+
   # The largest integer below the BEAM's integer size limit. The shift is wrapped, since the compiler
   # would build the integer itself otherwise.
   defp max_integer do
@@ -14532,7 +14537,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "process_flag/2" do
     # The client-only tests have no counterpart here:
-    # "throws the error of a function that isn't ported for the other flags"
+    # "raises ArgumentError if a heap size is past the largest one", since the BEAM crashes there
+    # "throws the error of a function that isn't ported for the monitor_nodes flag"
     # "throws when the build doesn't ship the scheduler, also for an invalid flag"
 
     test "sets trap_exit and gives its old value" do
@@ -14560,6 +14566,133 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert {:trap_exit, false} == Process.info(self(), :trap_exit)
     end
 
+    test "sets the other flags and gives their old values" do
+      run_in_new_process(fn ->
+        for {flag, default, value} <- [
+              {:async_dist, false, true},
+              {:error_handler, :error_handler, :a},
+              {:fullsweep_after, 65_535, 10},
+              {:max_heap_size, max_heap_size(0), max_heap_size(5_000_000)},
+              {:message_queue_data, :on_heap, :off_heap},
+              {:min_bin_vheap_size, 46_422, 75_113},
+              {:min_heap_size, 233, 376},
+              {:priority, :normal, :max},
+              {:save_calls, 0, 10_000},
+              {:scheduler, 0, 1},
+              {:sensitive, false, true}
+            ] do
+          assert :erlang.process_flag(flag, value) == default
+          assert :erlang.process_flag(flag, default) == value
+          assert :erlang.process_flag(flag, default) == default
+        end
+      end)
+    end
+
+    test "sets the flags of the process that calls it" do
+      old_value = :erlang.process_flag(:priority, :normal)
+
+      result =
+        run_in_new_process(fn ->
+          :erlang.process_flag(:priority, :high)
+          :erlang.process_flag(:priority, :low)
+        end)
+
+      assert result == :high
+      assert :erlang.process_flag(:priority, old_value) == :normal
+    end
+
+    test "keeps some values in another form" do
+      run_in_new_process(fn ->
+        for {flag, value, expected} <- [
+              {:fullsweep_after, 65_536, 0},
+              {:fullsweep_after, 70_000, 4_464},
+              {:fullsweep_after, 2 ** 59 - 1, 65_535},
+              {:min_bin_vheap_size, 0, 46_422},
+              {:min_bin_vheap_size, 46_423, 75_113},
+              {:min_heap_size, 0, 233},
+              {:min_heap_size, 233, 233},
+              {:min_heap_size, 234, 376},
+              {:min_heap_size, 1_000, 1_598},
+              {:min_heap_size, 1_599, 2_586},
+              {:min_heap_size, 100_000, 121_536},
+              {:min_heap_size, 1_000_000, 1_199_557},
+              {:min_heap_size, 5_000_000, 5_157_867}
+            ] do
+          :erlang.process_flag(flag, value)
+          assert :erlang.process_flag(flag, 0) == expected
+        end
+      end)
+    end
+
+    test "keeps max_heap_size as the full map, with defaults for the missing keys" do
+      options = %{
+        size: 5_000_000,
+        kill: false,
+        error_logger: false,
+        include_shared_binaries: true,
+        a: 1
+      }
+
+      run_in_new_process(fn ->
+        :erlang.process_flag(:max_heap_size, options)
+
+        assert :erlang.process_flag(:max_heap_size, 6_000_000) == Map.delete(options, :a)
+        assert :erlang.process_flag(:max_heap_size, 0) == max_heap_size(6_000_000)
+      end)
+    end
+
+    test "takes a max_heap_size from the process's min_heap_size up, or 0" do
+      run_in_new_process(fn ->
+        # Rounded up to 5_157_867
+        :erlang.process_flag(:min_heap_size, 5_000_000)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this process flag"),
+                     {:erlang, :process_flag, [:max_heap_size, 5_157_866]}
+
+        :erlang.process_flag(:max_heap_size, 5_157_867)
+
+        # min_heap_size can go above the limit
+        :erlang.process_flag(:min_heap_size, 5_157_868)
+
+        assert :erlang.process_flag(:max_heap_size, 0) == max_heap_size(5_157_867)
+      end)
+    end
+
+    test "raises ArgumentError if the value of another flag is invalid" do
+      for {flag, value} <- [
+            {:async_dist, 1},
+            {:error_handler, 1},
+            {:fullsweep_after, -1},
+            {:fullsweep_after, 2 ** 59},
+            {:max_heap_size, :a},
+            {:max_heap_size, -1},
+            {:max_heap_size, 2 ** 59},
+            {:max_heap_size, 232},
+            {:max_heap_size, %{}},
+            {:max_heap_size, %{size: :a}},
+            {:max_heap_size, %{size: 5_000_000, kill: 1}},
+            {:message_queue_data, :mixed},
+            {:min_bin_vheap_size, -1},
+            {:min_bin_vheap_size, 2 ** 59},
+            {:min_heap_size, :a},
+            {:min_heap_size, -1},
+            {:min_heap_size, 2 ** 59},
+            {:priority, :a},
+            {:priority, 1},
+            {:save_calls, :a},
+            {:save_calls, -1},
+            {:save_calls, 10_001},
+            {:scheduler, -1},
+            {:scheduler, :a},
+            {:sensitive, 1}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this process flag"),
+                     {:erlang, :process_flag, [flag, value]}
+      end
+    end
+
     test "raises ArgumentError if the trap_exit value is not a boolean" do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "invalid value for this process flag"),
@@ -14573,9 +14706,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "raises ArgumentError if the flag is not an atom" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid process flag"),
-                   {:erlang, :process_flag, [1, true]}
+      for flag <- [1, {:a, 1}, {:monitor_nodes, [], 1}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid process flag"),
+                     {:erlang, :process_flag, [flag, true]}
+      end
     end
 
     test "error frame carries args and error_info" do
@@ -14602,6 +14737,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert badopt_frame ==
                {:erlang, :process_flag, [:a, 1],
                 [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+
+      save_calls_frame =
+        try do
+          :erlang.process_flag(:save_calls, flag)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert save_calls_frame ==
+               {:erlang, :process_flag, [:save_calls, :a],
+                [error_info: %{cause: :none, module: :erl_erts_errors}]}
     end
   end
 

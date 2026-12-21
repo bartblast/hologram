@@ -630,6 +630,7 @@ describe("Scheduler", () => {
     function assertNothingLeft(process) {
       assert.isNull(Scheduler.lookup(process.pid));
       assert.isNull(process.dictionary);
+      assert.isNull(process.flags);
       assert.isNull(process.frames);
       assert.isNull(process.mailbox);
       assert.isNull(process.monitoredBy);
@@ -1110,6 +1111,7 @@ describe("Scheduler", () => {
     // Runs fun as the code of a new process, which returns :returned.
     function runInProcess(fun) {
       const process = Scheduler.spawn(() => {
+        state.process.flags = new Map([["priority", Type.atom("high")]]);
         fun(state.process);
         x[0] = Type.atom("returned");
         return state.stack.pop();
@@ -1140,6 +1142,7 @@ describe("Scheduler", () => {
 
       assert.isNull(Scheduler.lookup(process.pid));
       assert.isNull(process.dictionary);
+      assert.isNull(process.flags);
       assert.isNull(process.frames);
       assert.isNull(process.links);
       assert.isNull(process.mailbox);

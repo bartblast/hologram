@@ -1107,12 +1107,50 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
       assert_runs_like_beam(source, [{:f, []}], tmp_dir)
     end
 
+    test "the other flags give the old value", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_flag_values, "f/2", """
+        f(F, V) ->
+          Old = process_flag(F, V),
+          {Old, process_flag(F, V)}.
+        """)
+
+      calls =
+        for {flag, value} <- [
+              {:async_dist, true},
+              {:error_handler, :my_handler},
+              {:fullsweep_after, 70_000},
+              {:max_heap_size, 5_000_000},
+              {:max_heap_size, %{size: 5_000_000, kill: false, other: 1}},
+              {:message_queue_data, :off_heap},
+              {:min_bin_vheap_size, 46_423},
+              {:min_heap_size, 1_000},
+              {:priority, :high},
+              {:save_calls, 10},
+              {:scheduler, 1},
+              {:sensitive, true}
+            ],
+            do: {:f, [flag, value]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
     test "with a bad flag or value", %{tmp_dir: tmp_dir} do
       source = source(:links_test_process_flag_badarg, "f/2", "f(F, V) -> process_flag(F, V).")
-      calls = [{:f, [:trap_exit, 1]}, {:f, [:nosuch_flag, true]}, {:f, [1, true]}]
+
+      calls = [
+        {:f, [:trap_exit, 1]},
+        {:f, [:nosuch_flag, true]},
+        {:f, [1, true]},
+        {:f, [{:foo, 1}, true]},
+        {:f, [:priority, :foo]},
+        {:f, [:min_heap_size, -1]},
+        {:f, [:max_heap_size, 232]},
+        {:f, [:save_calls, 10_001]}
+      ]
 
       assert run_beam(compile_erlang(source), calls) ==
-               List.duplicate({:error, :error, :badarg}, 3)
+               List.duplicate({:error, :error, :badarg}, 8)
 
       assert_runs_like_beam(source, calls, tmp_dir)
     end

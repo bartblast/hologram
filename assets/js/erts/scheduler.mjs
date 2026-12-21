@@ -307,6 +307,7 @@ function closeProcess(process, status, reason, signals) {
   process.stack = null;
   process.frames = null;
   process.dictionary = null;
+  process.flags = null;
   process.mailbox = null;
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);

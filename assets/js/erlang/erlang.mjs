@@ -1454,6 +1454,39 @@ const Erlang = {
   // End _monitor_node_error/2
   // Deps: []
 
+  // Returns the smallest heap size of the BEAM (erts_next_heap_size in erl_gc.c) that is at least the
+  // given size, both in words as JS numbers, or null past the largest one. The sizes grow like
+  // Fibonacci numbers up to the 23rd, then by a fifth.
+  // Start _next_heap_size/1
+  "_next_heap_size/1": (size) => {
+    const largestHeapSize = 885767171276247;
+
+    if (size > largestHeapSize) {
+      return null;
+    }
+
+    let previous = 12;
+    let current = 38;
+
+    if (size <= previous) {
+      return previous;
+    }
+
+    for (let position = 2; current < size; ++position) {
+      const next =
+        position < 23
+          ? previous + current + 1
+          : current + Math.floor(current / 5);
+
+      previous = current;
+      current = next;
+    }
+
+    return current;
+  },
+  // End _next_heap_size/1
+  // Deps: []
+
   // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
   // that univ_to_seconds, univ_to_local and local_to_univ apply. Returns
   // [year, month, day, hour, minute, second] as BigInts, or null when the
@@ -1527,6 +1560,109 @@ const Erlang = {
   },
   // End _parse_datetime/2
   // Deps: []
+
+  // Checks the value of a process flag, whose name is a JS string, and returns it as the BEAM keeps
+  // it: the heap sizes rounded up, fullsweep_after cut to its low 16 bits and max_heap_size as the
+  // full map. Returns null when the value is bad, or when the flag isn't one of these. It doesn't
+  // compare max_heap_size with min_heap_size, which the callers do.
+  // Start _process_flag_value/2
+  "_process_flag_value/2": (name, value) => {
+    const atomIn = (names) =>
+      Type.isAtom(value) && names.includes(Type.atomToString(value))
+        ? value
+        : null;
+
+    const isIntegerUpTo = (term, max) =>
+      Type.isInteger(term) &&
+      Type.integerToBigInt(term) >= 0n &&
+      Type.integerToBigInt(term) <= max;
+
+    // A size is a non-negative small integer of the BEAM, the largest of which is 2^59 - 1.
+    const isSize = (term) => isIntegerUpTo(term, 2n ** 59n - 1n);
+
+    // The BEAM crashes on a size past its largest heap size, so that's a bad value here.
+    const heapSize = (min) => {
+      if (!isSize(value)) {
+        return null;
+      }
+
+      const size = Erlang["_next_heap_size/1"](
+        Math.max(Number(Type.integerToBigInt(value)), min),
+      );
+
+      return size === null ? null : Type.integer(size);
+    };
+
+    const maxHeapSize = () => {
+      const isMap = Type.isMap(value);
+      const size = isMap ? Type.mapGet(value, Type.atom("size")) : value;
+
+      if (size === undefined || !isSize(size)) {
+        return null;
+      }
+
+      const entries = [[Type.atom("size"), size]];
+
+      for (const [key, defaultValue] of [
+        ["error_logger", true],
+        ["include_shared_binaries", false],
+        ["kill", true],
+      ]) {
+        const option =
+          (isMap ? Type.mapGet(value, Type.atom(key)) : undefined) ??
+          Type.boolean(defaultValue);
+
+        if (!Type.isBoolean(option)) {
+          return null;
+        }
+
+        entries.push([Type.atom(key), option]);
+      }
+
+      return Type.map(entries);
+    };
+
+    switch (name) {
+      case "async_dist":
+      case "sensitive":
+        return Type.isBoolean(value) ? value : null;
+
+      case "error_handler":
+        return Type.isAtom(value) ? value : null;
+
+      case "fullsweep_after":
+        return isSize(value)
+          ? Type.integer(Type.integerToBigInt(value) & 0xffffn)
+          : null;
+
+      case "max_heap_size":
+        return maxHeapSize();
+
+      case "message_queue_data":
+        return atomIn(["off_heap", "on_heap"]);
+
+      case "min_bin_vheap_size":
+        return heapSize(46422);
+
+      case "min_heap_size":
+        return heapSize(233);
+
+      case "priority":
+        return atomIn(["low", "normal", "high", "max"]);
+
+      case "save_calls":
+        return isIntegerUpTo(value, 10000n) ? value : null;
+
+      // The client runs its processes on one scheduler, so it takes 0 and 1, as a BEAM with one does.
+      case "scheduler":
+        return isIntegerUpTo(value, 1n) ? value : null;
+
+      default:
+        return null;
+    }
+  },
+  // End _process_flag_value/2
+  // Deps: [:erlang._next_heap_size/1]
 
   // Returns the names of the nodes of the given type or list of types, without duplicates and with
   // the client's own node last, or null when the term is neither. The client never connects to other
@@ -6806,17 +6942,66 @@ const Erlang = {
   // End posixtime_to_universaltime/1
   // Deps: []
 
-  // Only the trap_exit flag is ported.
+  // The monitor_nodes flag isn't ported yet. The flags other than trap_exit are only stored: the client
+  // has no heaps, no tracing and one scheduler, and runs processes in the order they became runnable,
+  // whatever their priority.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
     const process = Interpreter.scheduler().current();
 
-    if (Type.isAtom(flag) && Type.atomToString(flag) === "trap_exit") {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "process_flag",
+        [flag, value],
+        undefined,
+        cause,
+      );
+
+    const defaultValue = (name) => {
+      switch (name) {
+        case "async_dist":
+        case "sensitive":
+          return Type.boolean(false);
+
+        case "error_handler":
+          return Type.atom("error_handler");
+
+        case "fullsweep_after":
+          return Type.integer(65535);
+
+        case "max_heap_size":
+          return Erlang["_process_flag_value/2"](name, Type.integer(0));
+
+        case "message_queue_data":
+          return Type.atom("on_heap");
+
+        case "min_bin_vheap_size":
+          return Type.integer(46422);
+
+        case "min_heap_size":
+          return Type.integer(233);
+
+        case "priority":
+          return Type.atom("normal");
+
+        case "save_calls":
+        case "scheduler":
+          return Type.integer(0);
+
+        default:
+          return null;
+      }
+    };
+
+    const flagValue = (name) => process.flags?.get(name) ?? defaultValue(name);
+
+    const name = Type.isAtom(flag) ? Type.atomToString(flag) : null;
+
+    if (name === "trap_exit") {
       if (!Type.isBoolean(value)) {
-        Interpreter.raiseBifError("badarg", "erlang", "process_flag", [
-          flag,
-          value,
-        ]);
+        raiseBadarg();
       }
 
       const oldValue = process.trapExit;
@@ -6825,29 +7010,14 @@ const Erlang = {
       return Type.boolean(oldValue);
     }
 
-    const otherFlags = [
-      "async_dist",
-      "error_handler",
-      "fullsweep_after",
-      "max_heap_size",
-      "message_queue_data",
-      "min_bin_vheap_size",
-      "min_heap_size",
-      "monitor_nodes",
-      "priority",
-      "save_calls",
-      "scheduler",
-      "sensitive",
-    ];
-
-    const isOtherFlag =
-      (Type.isAtom(flag) && otherFlags.includes(Type.atomToString(flag))) ||
+    const isMonitorNodes =
+      name === "monitor_nodes" ||
       (Type.isTuple(flag) &&
         Type.tupleSize(flag) === 2 &&
         Type.isAtom(Type.tupleGet(flag, 0)) &&
         Type.atomToString(Type.tupleGet(flag, 0)) === "monitor_nodes");
 
-    if (isOtherFlag) {
+    if (isMonitorNodes) {
       Interpreter.raiseNotYetPortedError(
         "erlang",
         "process_flag",
@@ -6856,17 +7026,39 @@ const Erlang = {
       );
     }
 
-    Interpreter.raiseBifError(
-      "badarg",
-      "erlang",
-      "process_flag",
-      [flag, value],
-      undefined,
-      "badopt",
-    );
+    const oldValue = flagValue(name);
+
+    if (oldValue === null) {
+      raiseBadarg("badopt");
+    }
+
+    const newValue = Erlang["_process_flag_value/2"](name, value);
+
+    if (newValue === null) {
+      raiseBadarg(name === "save_calls" ? "none" : undefined);
+    }
+
+    // A limit has to leave room for the smallest heap. Only this flag checks it: min_heap_size can go
+    // above the limit later.
+    if (name === "max_heap_size") {
+      const size = Type.integerToBigInt(
+        Type.mapGet(newValue, Type.atom("size")),
+      );
+
+      const minSize = Type.integerToBigInt(flagValue("min_heap_size"));
+
+      if (size !== 0n && size < minSize) {
+        raiseBadarg();
+      }
+    }
+
+    process.flags ??= new Map();
+    process.flags.set(name, newValue);
+
+    return oldValue;
   },
   // End process_flag/2
-  // Deps: []
+  // Deps: [:erlang._process_flag_value/2]
 
   // Start put/2
   "put/2": (key, value) => {

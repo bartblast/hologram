@@ -1762,6 +1762,38 @@ describe("Erlang", () => {
     });
   });
 
+  describe("_next_heap_size/1", () => {
+    const nextHeapSize = Erlang["_next_heap_size/1"];
+
+    it("rounds up to a heap size", () => {
+      const expected = [
+        [0, 12],
+        [12, 12],
+        [13, 38],
+        [39, 51],
+        [233, 233],
+        [234, 376],
+        [1000, 1598],
+        [1599, 2586],
+        [46422, 46422],
+        [100000, 121536],
+        [833026, 833026],
+        [833027, 999631],
+        [1000000, 1199557],
+        [5000000, 5157867],
+      ];
+
+      for (const [size, heapSize] of expected) {
+        assert.strictEqual(nextHeapSize(size), heapSize);
+      }
+    });
+
+    it("gives null past the largest heap size", () => {
+      assert.strictEqual(nextHeapSize(885767171276247), 885767171276247);
+      assert.isNull(nextHeapSize(885767171276248));
+    });
+  });
+
   describe("_parse_datetime/2", () => {
     const parseDatetime = Erlang["_parse_datetime/2"];
 
@@ -26362,6 +26394,22 @@ describe("Erlang", () => {
     const process_flag = Erlang["process_flag/2"];
     const trapExit = Type.atom("trap_exit");
 
+    const invalidValueMsg = buildArgumentErrorMsg(
+      2,
+      "invalid value for this process flag",
+    );
+
+    const maxHeapSize = (size, options = {}) =>
+      Type.map([
+        [Type.atom("size"), Type.integer(size)],
+        ...Object.entries({
+          error_logger: true,
+          include_shared_binaries: false,
+          kill: true,
+          ...options,
+        }).map(([key, value]) => [Type.atom(key), Type.boolean(value)]),
+      ]);
+
     beforeEach(() => {
       Scheduler.reset();
       ERTS.scheduler = Scheduler;
@@ -26397,11 +26445,192 @@ describe("Erlang", () => {
       assert.isFalse(Scheduler.current().trapExit);
     });
 
+    it("sets the other flags and gives their old values", () => {
+      const cases = [
+        ["async_dist", Type.boolean(false), Type.boolean(true)],
+        ["error_handler", Type.atom("error_handler"), atomA],
+        ["fullsweep_after", Type.integer(65535), Type.integer(10)],
+        ["max_heap_size", maxHeapSize(0), maxHeapSize(5000)],
+        ["message_queue_data", Type.atom("on_heap"), Type.atom("off_heap")],
+        ["min_bin_vheap_size", Type.integer(46422), Type.integer(75113)],
+        ["min_heap_size", Type.integer(233), Type.integer(376)],
+        ["priority", Type.atom("normal"), Type.atom("max")],
+        ["save_calls", Type.integer(0), Type.integer(10000)],
+        ["scheduler", Type.integer(0), Type.integer(1)],
+        ["sensitive", Type.boolean(false), Type.boolean(true)],
+      ];
+
+      for (const [name, defaultValue, value] of cases) {
+        const flag = Type.atom(name);
+
+        assert.deepStrictEqual(process_flag(flag, value), defaultValue);
+        assert.deepStrictEqual(process_flag(flag, defaultValue), value);
+        assert.deepStrictEqual(process_flag(flag, value), defaultValue);
+      }
+    });
+
+    it("sets the flags of the process that calls it", () => {
+      const process = Scheduler.spawn(() => {
+        process_flag(Type.atom("priority"), Type.atom("high"));
+        Scheduler.state.x[0] = process_flag(
+          Type.atom("priority"),
+          Type.atom("low"),
+        );
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(process.result, Type.atom("high"));
+      assert.isNull(process.flags);
+      assert.isNull(Scheduler.current().flags);
+    });
+
+    it("keeps some values in another form", () => {
+      const cases = [
+        ["fullsweep_after", 65536, 0],
+        ["fullsweep_after", 70000, 4464],
+        ["fullsweep_after", 2n ** 59n - 1n, 65535],
+        ["min_bin_vheap_size", 0, 46422],
+        ["min_bin_vheap_size", 46423, 75113],
+        ["min_heap_size", 0, 233],
+        ["min_heap_size", 233, 233],
+        ["min_heap_size", 234, 376],
+        ["min_heap_size", 1000, 1598],
+        ["min_heap_size", 1599, 2586],
+        ["min_heap_size", 100000, 121536],
+        ["min_heap_size", 1000000, 1199557],
+        ["min_heap_size", 5000000, 5157867],
+      ];
+
+      for (const [name, value, expected] of cases) {
+        const flag = Type.atom(name);
+        process_flag(flag, Type.integer(value));
+
+        assert.deepStrictEqual(
+          process_flag(flag, Type.integer(0)),
+          Type.integer(expected),
+        );
+      }
+    });
+
+    it("keeps max_heap_size as the full map, with defaults for the missing keys", () => {
+      const flag = Type.atom("max_heap_size");
+
+      const options = Type.map([
+        [Type.atom("size"), Type.integer(5000)],
+        [Type.atom("kill"), Type.boolean(false)],
+        [Type.atom("error_logger"), Type.boolean(false)],
+        [Type.atom("include_shared_binaries"), Type.boolean(true)],
+        [atomA, integer1],
+      ]);
+
+      process_flag(flag, options);
+
+      assert.deepStrictEqual(
+        process_flag(flag, Type.integer(6000)),
+        maxHeapSize(5000, {
+          error_logger: false,
+          include_shared_binaries: true,
+          kill: false,
+        }),
+      );
+
+      assert.deepStrictEqual(
+        process_flag(flag, Type.integer(0)),
+        maxHeapSize(6000),
+      );
+    });
+
+    it("takes a max_heap_size from the process's min_heap_size up, or 0", () => {
+      const maxFlag = Type.atom("max_heap_size");
+      const minFlag = Type.atom("min_heap_size");
+
+      // Rounded up to 2586
+      process_flag(minFlag, Type.integer(2000));
+
+      assertBoxedError(
+        () => process_flag(maxFlag, Type.integer(2585)),
+        "ArgumentError",
+        invalidValueMsg,
+      );
+
+      process_flag(maxFlag, Type.integer(2586));
+
+      // min_heap_size can go above the limit
+      process_flag(minFlag, Type.integer(9000));
+
+      assert.deepStrictEqual(
+        process_flag(maxFlag, Type.integer(0)),
+        maxHeapSize(2586),
+      );
+    });
+
+    it("raises ArgumentError if the value of another flag is invalid", () => {
+      const pastSmall = Type.integer(2n ** 59n);
+      const negative = Type.integer(-1);
+
+      const cases = [
+        ["async_dist", integer1],
+        ["error_handler", integer1],
+        ["fullsweep_after", negative],
+        ["fullsweep_after", pastSmall],
+        ["max_heap_size", atomA],
+        ["max_heap_size", negative],
+        ["max_heap_size", pastSmall],
+        ["max_heap_size", Type.integer(232)],
+        ["max_heap_size", Type.map()],
+        ["max_heap_size", Type.map([[Type.atom("size"), atomA]])],
+        [
+          "max_heap_size",
+          Type.map([
+            [Type.atom("size"), Type.integer(5000)],
+            [Type.atom("kill"), integer1],
+          ]),
+        ],
+        ["message_queue_data", Type.atom("mixed")],
+        ["min_bin_vheap_size", negative],
+        ["min_bin_vheap_size", pastSmall],
+        ["min_heap_size", atomA],
+        ["min_heap_size", negative],
+        ["min_heap_size", pastSmall],
+        ["priority", atomA],
+        ["priority", integer1],
+        ["save_calls", atomA],
+        ["save_calls", negative],
+        ["save_calls", Type.integer(10001)],
+        ["scheduler", negative],
+        ["scheduler", atomA],
+        ["sensitive", integer1],
+      ];
+
+      for (const [name, value] of cases) {
+        assertBoxedError(
+          () => process_flag(Type.atom(name), value),
+          "ArgumentError",
+          invalidValueMsg,
+        );
+      }
+
+      assert.isNull(Scheduler.current().flags);
+    });
+
+    // Client-only
+    it("raises ArgumentError if a heap size is past the largest one", () => {
+      for (const name of ["min_bin_vheap_size", "min_heap_size"]) {
+        assertBoxedError(
+          () => process_flag(Type.atom(name), Type.integer(885767171276248n)),
+          "ArgumentError",
+          invalidValueMsg,
+        );
+      }
+    });
+
     it("raises ArgumentError if the trap_exit value is not a boolean", () => {
       assertBoxedError(
         () => process_flag(trapExit, integer1),
         "ArgumentError",
-        buildArgumentErrorMsg(2, "invalid value for this process flag"),
+        invalidValueMsg,
       );
     });
 
@@ -26414,11 +26643,19 @@ describe("Erlang", () => {
     });
 
     it("raises ArgumentError if the flag is not an atom", () => {
-      assertBoxedError(
-        () => process_flag(integer1, Type.boolean(true)),
-        "ArgumentError",
-        buildArgumentErrorMsg(1, "invalid process flag"),
-      );
+      const flags = [
+        integer1,
+        Type.tuple([atomA, integer1]),
+        Type.tuple([Type.atom("monitor_nodes"), Type.list(), integer1]),
+      ];
+
+      for (const flag of flags) {
+        assertBoxedError(
+          () => process_flag(flag, Type.boolean(true)),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid process flag"),
+        );
+      }
     });
 
     it("error frame carries args and error_info", () => {
@@ -26437,26 +26674,21 @@ describe("Erlang", () => {
           ),
         ],
       );
+
+      const saveCalls = Type.atom("save_calls");
+
+      assert.deepStrictEqual(
+        catchError(() => process_flag(saveCalls, atomA)).stacktrace,
+        [ertsErrorFrame("process_flag", Type.list([saveCalls, atomA]), "none")],
+      );
     });
 
     // Client-only
-    it("throws the error of a function that isn't ported for the other flags", () => {
+    it("throws the error of a function that isn't ported for the monitor_nodes flag", () => {
       const flags = [
-        "async_dist",
-        "error_handler",
-        "fullsweep_after",
-        "max_heap_size",
-        "message_queue_data",
-        "min_bin_vheap_size",
-        "min_heap_size",
-        "monitor_nodes",
-        "priority",
-        "save_calls",
-        "scheduler",
-        "sensitive",
-      ].map((name) => Type.atom(name));
-
-      flags.push(Type.tuple([Type.atom("monitor_nodes"), atomA]));
+        Type.atom("monitor_nodes"),
+        Type.tuple([Type.atom("monitor_nodes"), atomA]),
+      ];
 
       for (const flag of flags) {
         assert.throw(
