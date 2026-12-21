@@ -191,8 +191,9 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
           Pid = waiting(fun() ->
             Linked = waiting(fun() -> finish(How) end),
             link(Linked),
+            Ref = monitor(process, Linked),
             Linked ! go,
-            receive after 50 -> alive end
+            receive {'DOWN', Ref, process, Linked, _} -> alive end
           end),
           link(Pid),
           Pid ! go,
@@ -465,8 +466,9 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
           Pid = waiting(fun() ->
             Child = waiting(fun() -> ok end),
             link(Child),
+            Ref = monitor(process, Child),
             exit(Child, Reason),
-            receive after 1000 -> alive end
+            receive {'DOWN', Ref, process, Child, _} -> alive end
           end),
           link(Pid),
           Pid ! go,
