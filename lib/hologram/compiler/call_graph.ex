@@ -316,6 +316,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
     {{:erlang, :is_map_key, 2}, {:maps, :is_key, 2}},
+    {{:erlang, :list_to_binary, 1}, {:erlang, :_iolist_chunks, 2}},
+    {{:erlang, :list_to_bitstring, 1}, {:erlang, :_iolist_chunks, 2}},
     {{:erlang, :list_to_existing_atom, 1}, {:erlang, :list_to_atom, 1}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime, 0}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
@@ -433,9 +435,11 @@ defmodule Hologram.Compiler.CallGraph do
   # port calls and the async versions of those, so it has no "Deps" comment of its own.
   # TODO: in #2304, compile these functions instead of using their ports once pausable execution is
   # on, since a callback a port calls can't wait. :erlang.apply/2 stays a port, since pausable code
-  # doesn't go through it.
+  # doesn't go through it. :elixir_erl_pass.no_parens_remote/2 stays one for the bundle size, so it
+  # needs another way to let the function it calls pause.
   @async_ported_erlang_mfas [
     {:binary, :replace, 4},
+    {:elixir_erl_pass, :no_parens_remote, 2},
     {:erlang, :apply, 2},
     {:lists, :filter, 2},
     {:lists, :flatmap, 2},

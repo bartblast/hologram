@@ -341,9 +341,14 @@ export default class Bitstring {
     }
 
     // Fast path: if all bitstrings hold decoded text join them
-    // (text is false once the bytes failed to decode, so only a string takes it)
+    // (text is false once the bytes failed to decode, so only a string takes it, and the text of a
+    // bitstring with leftover bits is decoded from a padded last byte, so it can't be joined)
     // Notice: this also covers the case when an empty array is given (an empty bitstring is returned)
-    if (bitstrings.every((bs) => typeof bs.text === "string")) {
+    if (
+      bitstrings.every(
+        (bs) => bs.leftoverBitCount === 0 && typeof bs.text === "string",
+      )
+    ) {
       const text = bitstrings.map((bs) => bs.text).join("");
       return $.fromWellFormedText(text);
     }

@@ -723,6 +723,66 @@ const Erlang = {
   // End _fun_identity/1
   // Deps: []
 
+  // Shared by list_to_binary/1 and list_to_bitstring/1. Returns the bitstrings the given iolist is made
+  // of, in order, as an array, or null when the term isn't an iolist. isChunk tells which terms count
+  // as a bitstring in it, as only list_to_bitstring/1 takes the ones with leftover bits.
+  // Start _iolist_chunks/2
+  "_iolist_chunks/2": (ioList, isChunk) => {
+    if (!Type.isList(ioList)) {
+      return null;
+    }
+
+    const chunks = [];
+
+    // What's left of the lists that are still open, the innermost last. The walk
+    // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
+    const pending = [ioList];
+
+    while (pending.length > 0) {
+      let rest = pending.pop();
+
+      while (Type.isList(rest) && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        rest = Type.listTail(rest);
+
+        if (Type.isInteger(item)) {
+          const value = Type.integerToBigInt(item);
+
+          if (value < 0n || value > 255n) {
+            return null;
+          }
+
+          const segment = Type.bitstringSegment(item, {
+            type: "integer",
+            size: Type.integer(8),
+            unit: 1n,
+            endianness: "big",
+          });
+
+          chunks.push(Bitstring.fromSegmentWithIntegerValue(segment));
+        } else if (isChunk(item)) {
+          chunks.push(item);
+        } else if (Type.isList(item)) {
+          pending.push(rest);
+          rest = item;
+        } else {
+          return null;
+        }
+      }
+
+      // An improper list's tail is never a list, so only a bitstring is allowed there.
+      if (isChunk(rest)) {
+        chunks.push(rest);
+      } else if (!Type.isList(rest)) {
+        return null;
+      }
+    }
+
+    return chunks;
+  },
+  // End _iolist_chunks/2
+  // Deps: []
+
   // Start _is_valid_node_info_opts/1
   "_is_valid_node_info_opts/1": (opts) =>
     Type.isMap(opts) &&
@@ -5345,64 +5405,31 @@ const Erlang = {
 
   // Start list_to_binary/1
   "list_to_binary/1": (ioList) => {
-    const raiseBadarg = () => {
+    const chunks = Erlang["_iolist_chunks/2"](ioList, Type.isBinary);
+
+    if (chunks === null) {
       Interpreter.raiseBifError("badarg", "erlang", "list_to_binary", [ioList]);
-    };
-
-    if (!Type.isList(ioList)) {
-      raiseBadarg();
-    }
-
-    const chunks = [];
-
-    // What's left of the lists that are still open, the innermost last. The walk
-    // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
-    const pending = [ioList];
-
-    while (pending.length > 0) {
-      let rest = pending.pop();
-
-      while (Type.isList(rest) && !Type.isEmptyList(rest)) {
-        const item = Type.listHead(rest);
-        rest = Type.listTail(rest);
-
-        if (Type.isInteger(item)) {
-          const value = Type.integerToBigInt(item);
-
-          if (value < 0n || value > 255n) {
-            raiseBadarg();
-          }
-
-          const segment = Type.bitstringSegment(item, {
-            type: "integer",
-            size: Type.integer(8),
-            unit: 1n,
-            endianness: "big",
-          });
-
-          chunks.push(Bitstring.fromSegmentWithIntegerValue(segment));
-        } else if (Type.isBinary(item)) {
-          chunks.push(item);
-        } else if (Type.isList(item)) {
-          pending.push(rest);
-          rest = item;
-        } else {
-          raiseBadarg();
-        }
-      }
-
-      // An improper list's tail is never a list, so only a binary is allowed there.
-      if (Type.isBinary(rest)) {
-        chunks.push(rest);
-      } else if (!Type.isList(rest)) {
-        raiseBadarg();
-      }
     }
 
     return Bitstring.concat(chunks);
   },
   // End list_to_binary/1
-  // Deps: []
+  // Deps: [:erlang._iolist_chunks/2]
+
+  // Start list_to_bitstring/1
+  "list_to_bitstring/1": (ioList) => {
+    const chunks = Erlang["_iolist_chunks/2"](ioList, Type.isBitstring);
+
+    if (chunks === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "list_to_bitstring", [
+        ioList,
+      ]);
+    }
+
+    return Bitstring.concat(chunks);
+  },
+  // End list_to_bitstring/1
+  // Deps: [:erlang._iolist_chunks/2]
 
   // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   // The client version works exactly the same as list_to_atom/1.

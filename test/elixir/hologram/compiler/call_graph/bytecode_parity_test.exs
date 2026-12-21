@@ -30,22 +30,14 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
   ]
 
   # The functions the bytecode reach may hold and the IR reach doesn't, each a call the compiled
-  # code makes and the IR doesn't. The test also accepts what they call that the IR reach lacks,
-  # which differs between versions: on Elixir 1.19 the lambda of
-  # :elixir_erl_pass.no_parens_remote/2 formats its message with :io_lib.format/2. Collected on
-  # Elixir 1.20 / OTP 29; other compiler versions may emit fewer of these calls, so the test asserts
-  # only that nothing outside them shows up.
+  # code makes and the IR doesn't. The test also accepts what they call that the IR reach lacks.
+  # Collected on Elixir 1.20 / OTP 29; other compiler versions may emit fewer of these calls, so the
+  # test asserts only that nothing outside them shows up.
   @bytecode_only_mfas [
     # map.field compiles to a call of :elixir_erl_pass.no_parens_remote/2 when the map isn't known
-    # to be a map, as in Kernel.inspect/2 and Hologram.Component.put_state/3. Its lambda raises
-    # through :elixir_aliases.inspect/1 and warns of the deprecated no-parens call through
-    # IO.warn_once/3, a manually ported function whose compiled code is still in the graph.
+    # to be a map, as in Kernel.inspect/2 and Hologram.Component.put_state/3. It's a hand port, so
+    # the walk doesn't go into what the compiled function calls.
     {:elixir_erl_pass, :no_parens_remote, 2},
-    {:elixir_aliases, :inspect, 1},
-    {:elixir_config, :is_bootstrap, 0},
-    {:elixir_config, :to_arity, 1},
-    {:elixir_config, :warn, 2},
-    {:ets, :update_counter, 4},
     # String.split_empty/3 builds a grapheme's binary from a list with it, in the code of
     # String.grapheme_to_binary/1 erlc inlined.
     {:erlang, :list_to_bitstring, 1}
