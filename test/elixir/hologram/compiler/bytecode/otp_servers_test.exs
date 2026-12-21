@@ -43,15 +43,19 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
     js_results
   end
 
+  # The :otp_modules option adds modules to the ones that run compiled.
   defp run_js_with_otp(binary, calls, tmp_dir, opts \\ []) do
+    {more_modules, opts} = Keyword.pop(opts, :otp_modules, [])
+    otp_modules = more_modules ++ @otp_modules
+
     other_modules =
-      for module <- @otp_modules do
+      for module <- otp_modules do
         {^module, binary, _file} = :code.get_object_code(module)
         binary
       end
 
     ported =
-      for module <- [:erts_internal | @otp_modules],
+      for module <- [:erts_internal | otp_modules],
           {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir) do
         {module, name, arity}
       end
@@ -334,6 +338,136 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
         end
 
       assert printed_reasons == Enum.map(reasons, &"** (stop) #{Exception.format_exit(&1)}")
+    end
+  end
+
+  # The expected results are written out instead of taken from the BEAM, whose own kernel_sup has
+  # children and ends the whole node when it ends.
+  describe "kernel_sup" do
+    # Node is compiled from its BEAM file too, since code compiled from IR can't wait.
+    defp run_js_with_kernel_sup(source, calls, tmp_dir) do
+      otp_modules = [Node, :erl_distribution, :hologram_kernel, :net_kernel, :supervisor]
+
+      source
+      |> compile_erlang()
+      |> run_js_with_otp(calls, tmp_dir, otp_modules: otp_modules)
+    end
+
+    test "Node.stop/0 without distribution", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_node_stop).
+      -export([f/0]).
+      f() -> {'Elixir.Node':stop(), 'Elixir.Node':stop()}.
+      """
+
+      not_found = {:error, :not_found}
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) ==
+               [ok: {not_found, not_found}]
+    end
+
+    test "runs without children, in the same process each time", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup).
+      -export([f/0]).
+      f() ->
+        Before = lists:member(kernel_sup, registered()),
+        Children = supervisor:which_children(kernel_sup),
+        Pid = whereis(kernel_sup),
+        ChildrenAgain = supervisor:which_children(kernel_sup),
+        {
+          Before,
+          Children,
+          ChildrenAgain,
+          whereis(kernel_sup) =:= Pid,
+          lists:member(kernel_sup, registered()),
+          process_info(Pid, [registered_name, trap_exit, links])
+        }.
+      """
+
+      info = [registered_name: :kernel_sup, trap_exit: true, links: []]
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) ==
+               [ok: {false, [], [], true, true, info}]
+    end
+
+    # A supervisor hibernates after a second without messages.
+    test "answers after it hibernated", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup_idle).
+      -export([f/0]).
+      f() ->
+        [] = supervisor:which_children(kernel_sup),
+        Pid = whereis(kernel_sup),
+        receive after 1200 -> ok end,
+        {supervisor:which_children(kernel_sup), whereis(kernel_sup) =:= Pid}.
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) == [ok: {[], true}]
+    end
+
+    test "a new one starts after it was killed", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup_killed).
+      -export([f/0]).
+      f() ->
+        Pid = whereis(kernel_sup),
+        [] = supervisor:which_children(Pid),
+        exit(Pid, kill),
+        Registered = lists:member(kernel_sup, registered()),
+        {Registered, supervisor:which_children(kernel_sup), whereis(kernel_sup) =:= Pid}.
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) == [ok: {false, [], false}]
+    end
+
+    # With intensity 0 it doesn't restart a child, it ends.
+    test "a child runs under it, and a new one starts after the child ended", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup_child).
+      -behaviour(gen_server).
+      -export([f/0, start_link/0, init/1, handle_call/3, handle_cast/2]).
+      f() ->
+        Spec = \#{id => my_child, start => {otp_servers_test_kernel_sup_child, start_link, []}},
+        {ok, Child} = supervisor:start_child(kernel_sup, Spec),
+        Pid = whereis(kernel_sup),
+        [{my_child, Child, worker, _}] = supervisor:which_children(kernel_sup),
+        Answer = gen_server:call(Child, ping, infinity),
+        Ref = monitor(process, Pid),
+        exit(Child, kill),
+        Reason = receive {'DOWN', Ref, process, Pid, R} -> R end,
+        {Answer, Reason, supervisor:which_children(kernel_sup), whereis(kernel_sup) =:= Pid}.
+      start_link() -> gen_server:start_link(otp_servers_test_kernel_sup_child, [], []).
+      init([]) -> {ok, nil}.
+      handle_call(ping, _From, State) -> {reply, pong, State}.
+      handle_cast(_Msg, State) -> {noreply, State}.
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) ==
+               [ok: {:pong, :shutdown, [], false}]
+    end
+
+    test "nobody else can take its name", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_kernel_sup_name).
+      -export([f/0]).
+      f() -> register(kernel_sup, self()).
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) == [{:error, :error, :badarg}]
+    end
+
+    test "a kernel process that doesn't run on the client exits with noproc", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_code_server).
+      -export([f/0]).
+      f() -> gen_server:call(code_server, my_request, infinity).
+      """
+
+      assert run_js_with_kernel_sup(source, [f: []], tmp_dir) == [
+               {:error, :exit,
+                {:noproc, {:gen_server, :call, [:code_server, :my_request, :infinity]}}}
+             ]
     end
   end
 end

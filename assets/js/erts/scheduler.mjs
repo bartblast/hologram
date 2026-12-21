@@ -142,6 +142,11 @@ import Type from "../type.mjs";
 // does the end of the process. The rules about which names and processes are valid are up to the
 // callers.
 //
+// OTP's kernel_sup starts when something first asks for its name: lookupName() spawns it, once its
+// code (lib/hologram/kernel_supervisor.ex) is on the page. Every use of a name but
+// registeredNames() goes through lookupName(), so each of them starts it. When it ends, the next ask
+// starts a new one, because the BEAM stops the whole node then, which a page can't do.
+//
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
 // that code, and the process goes on with the next. When the signal comes from inside the loop, it's
@@ -792,6 +797,22 @@ function signalEndReason({from, process, reason, kind}) {
   return reason;
 }
 
+// Starts OTP's kernel_sup, registered from the start, so what's sent to it before it runs waits in
+// its mailbox. Returns its process, or null when the page doesn't have its code. The key has to be the
+// module's own, since a module gives a stub for a function it doesn't have.
+function startKernelSupervisor() {
+  const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
+
+  if (module === undefined || !Object.hasOwn(module, "start/1")) {
+    return null;
+  }
+
+  const process = Scheduler.spawn(module["start/1"].entry, [ERTS.INIT_PID]);
+  Scheduler.register(Type.atom("kernel_sup"), process);
+
+  return process;
+}
+
 function takeFromQueue() {
   const process = queue[queueHead];
   queue[queueHead] = undefined;
@@ -1156,9 +1177,17 @@ export default class Scheduler {
     return processTable.get(number) ?? null;
   }
 
-  // The live process registered under the name (an atom), or null when nobody has it.
+  // The live process registered under the name (an atom), or null when nobody has it. Starts
+  // kernel_sup when it's asked for and doesn't run (see the header).
   static lookupName(name) {
-    return processNames.get(Type.atomToString(name)) ?? null;
+    const nameText = Type.atomToString(name);
+    const process = processNames.get(nameText);
+
+    if (process !== undefined) {
+      return process;
+    }
+
+    return nameText === "kernel_sup" ? startKernelSupervisor() : null;
   }
 
   // Makes a monitor from owner, a live process, with the reference ref. target is the live process
