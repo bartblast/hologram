@@ -519,14 +519,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   # An error_info option of erlang:error/3, like the IR rule of Hologram.Compiler.CallGraph.
-  defp put_term_calls([{:error_info, %{} = error_info} = head | tail], context) do
+  # erlc makes the tuple a literal of its own when an option after it holds a runtime value.
+  defp put_term_calls({:error_info, %{} = error_info} = term, context) do
     new_context =
       case error_info_formatter(error_info, context.module) do
         nil -> context
         mfa -> %{context | error_info_formatters: MapSet.put(context.error_info_formatters, mfa)}
       end
 
-    put_term_calls(tail, put_term_calls(head, new_context))
+    term
+    |> Tuple.to_list()
+    |> put_term_calls(new_context)
   end
 
   # A list may be improper.

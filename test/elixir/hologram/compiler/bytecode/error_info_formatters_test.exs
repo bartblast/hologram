@@ -61,6 +61,11 @@ defmodule Hologram.Compiler.Bytecode.ErrorInfoFormattersTest do
 
     test "map updated from an untracked register" do
       assert list_for_source({:x, 5}) == []
+      assert list_for_source({:x, 5}, atom: :module, atom: :m) == []
+      assert list_for_source({:x, 5}, atom: :function, atom: :fmt) == []
+
+      assert list_for_source({:x, 5}, atom: :function, atom: :fmt, atom: :module, atom: :m) ==
+               [{:m, :fmt, 2}]
     end
 
     test "map with a key in a register" do
@@ -135,6 +140,9 @@ defmodule Hologram.Compiler.Bytecode.ErrorInfoFormattersTest do
             {:put_tuple2, {:x, 0}, {:list, [atom: :a, x: 1]}},
             {:bif, :self, {:f, 0}, [], {:x, 0}},
             {:gc_bif, :length, {:f, 0}, 2, [{:x, 0}], {:x, 0}},
+            {:bs_create_bin, {:f, 0}, 12, 3, 8, {:x, 0},
+             {:list, [{:atom, :append}, 1, 8, nil, {:x, 0}, {:atom, :all}]}},
+            {:make_fun3, {:my_module, :"-f/2-fun-0-", 1}, 0, 0, {:x, 0}, {:list, [x: 0]}},
             {:move, {:x, 5}, {:x, 0}}
           ] do
         assert list_with_between(instruction) == @formatters
@@ -147,6 +155,9 @@ defmodule Hologram.Compiler.Bytecode.ErrorInfoFormattersTest do
             {:put_tuple2, {:x, 1}, {:list, [atom: :a, x: 1]}},
             {:bif, :self, {:f, 0}, [], {:x, 1}},
             {:gc_bif, :length, {:f, 0}, 2, [{:x, 0}], {:x, 1}},
+            {:bs_create_bin, {:f, 0}, 12, 3, 8, {:x, 1},
+             {:list, [{:atom, :append}, 1, 8, nil, {:x, 0}, {:atom, :all}]}},
+            {:make_fun3, {:my_module, :"-f/2-fun-0-", 1}, 0, 0, {:x, 1}, {:list, [x: 0]}},
             {:move, {:x, 5}, {:x, 1}},
             {:move, {:atom, :a}, {:x, 1}}
           ] do
@@ -189,8 +200,8 @@ defmodule Hologram.Compiler.Bytecode.ErrorInfoFormattersTest do
       list([put_map, @put_tuple], :my_module)
     end
 
-    defp list_for_source(source) do
-      put_map = {:put_map_assoc, {:f, 0}, source, {:x, 1}, 1, {:list, [atom: :cause, x: 0]}}
+    defp list_for_source(source, pairs \\ [atom: :cause, x: 0]) do
+      put_map = {:put_map_assoc, {:f, 0}, source, {:x, 1}, 1, {:list, pairs}}
       list([put_map, @put_tuple], :my_module)
     end
 

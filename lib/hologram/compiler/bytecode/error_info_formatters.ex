@@ -23,6 +23,9 @@ defmodule Hologram.Compiler.Bytecode.ErrorInfoFormatters do
 
   @no_writes NamedTargets.no_writes()
 
+  # A map that may have a module and a function of its own, like one the function got as an arg.
+  @unknown_map %{function: :unknown, module: :unknown}
+
   # The tests that hold the register they write among their args.
   @utf_reads [:bs_get_utf8, :bs_get_utf16, :bs_get_utf32]
 
@@ -83,8 +86,8 @@ defmodule Hologram.Compiler.Bytecode.ErrorInfoFormatters do
 
   defp scan({opcode, _fail, src, dst, _live, {:list, pairs}}, known, _module)
        when opcode in [:put_map_assoc, :put_map_exact] do
-    src_map = map(src, known)
-    {[], put(known, dst, src_map && add_pairs(pairs, src_map))}
+    src_map = map(src, known) || @unknown_map
+    {[], put(known, dst, add_pairs(pairs, src_map))}
   end
 
   defp scan({:move, src, dst}, known, _module), do: {[], put(known, dst, map(src, known))}
@@ -109,6 +112,13 @@ defmodule Hologram.Compiler.Bytecode.ErrorInfoFormatters do
   defp scan({:bif, _name, _fail, _args, dst}, known, _module), do: {[], put(known, dst, nil)}
 
   defp scan({:gc_bif, _name, _fail, _live, _args, dst}, known, _module),
+    do: {[], put(known, dst, nil)}
+
+  # They build the binary or the fun of an option that comes after the map.
+  defp scan({:bs_create_bin, _fail, _alloc, _live, _unit, dst, _items}, known, _module),
+    do: {[], put(known, dst, nil)}
+
+  defp scan({:make_fun3, _function, _index, _old_uniq, dst, _env}, known, _module),
     do: {[], put(known, dst, nil)}
 
   # Any other test with a destination has more elements.
