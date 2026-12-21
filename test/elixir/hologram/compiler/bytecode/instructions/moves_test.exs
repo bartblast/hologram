@@ -150,7 +150,25 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
             is_ne: "!Interpreter.isEqual(x0, c0)",
             is_ne_exact: "!Interpreter.isStrictlyEqual(x0, c0)"
           ] do
+        assert compile([{:test, name, {:f, 3}, [{:x, 0}, {:literal, "a"}]}]) =~
+                 "\nif (!(#{condition})) {label = 3; continue body;}\n"
+      end
+    end
+
+    test "exact comparisons with an atom compare in place" do
+      for {name, op} <- [is_eq_exact: "===", is_ne_exact: "!=="] do
         assert compile([{:test, name, {:f, 3}, [{:x, 0}, {:atom, :a}]}]) =~
+                 "\nif (!(x0 #{op} c0)) {label = 3; continue body;}\n"
+      end
+    end
+
+    test "exact comparisons with a small tuple compare in place" do
+      check =
+        "Type.isTuple(x0) && Type.tupleSize(x0) === 2 && " <>
+          "Type.tupleGet(x0, 0) === c0 && Type.tupleGet(x0, 1) === 0"
+
+      for {name, condition} <- [is_eq_exact: check, is_ne_exact: "!(#{check})"] do
+        assert compile([{:test, name, {:f, 3}, [{:x, 0}, {:literal, {:num, 0}}]}]) =~
                  "\nif (!(#{condition})) {label = 3; continue body;}\n"
       end
     end
@@ -567,6 +585,111 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
           [:next_zero, :next_big, :prev_max]
 
       assert_runs_like_beam(source, ordering_calls([], names), tmp_dir)
+    end
+
+    # Each constant has a function of its own: several tuple clauses in one function compile to
+    # is_tagged_tuple and select_val. A lone =/= compiles to is_eq_exact with swapped branches, so
+    # the ne functions need a second guard.
+    test "exact comparisons with an atom, [] or a small tuple", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(moves_test_exact_constants).
+      -export([atom/1, zero/1, big/1, nil_atom/1, empty_list/1, empty/1, ip/1]).
+      -export([guard_atom/1, guard_zero/1, guard_big/1, guard_nil_atom/1]).
+      -export([guard_empty_list/1, guard_empty/1]).
+      -export([ne_atom/1, ne_nil/1, ne_zero/1, ne_big/1, ne_nil_atom/1, ne_empty_list/1, ne_empty/1]).
+      atom(a) -> yes; atom(_) -> no.
+      zero({num, 0}) -> yes; zero(_) -> no.
+      big({num, 9007199254740992}) -> yes; big(_) -> no.
+      nil_atom({ok, nil}) -> yes; nil_atom(_) -> no.
+      empty_list({ok, []}) -> yes; empty_list(_) -> no.
+      empty({}) -> yes; empty(_) -> no.
+      ip({127, 0, 0, 1}) -> yes; ip(_) -> no.
+      guard_atom(X) when a =:= X -> yes; guard_atom(_) -> no.
+      guard_zero(X) when X =:= {num, 0} -> yes; guard_zero(_) -> no.
+      guard_big(X) when X =:= {num, 9007199254740992} -> yes; guard_big(_) -> no.
+      guard_nil_atom(X) when X =:= {ok, nil} -> yes; guard_nil_atom(_) -> no.
+      guard_empty_list(X) when X =:= {ok, []} -> yes; guard_empty_list(_) -> no.
+      guard_empty(X) when X =:= {} -> yes; guard_empty(_) -> no.
+      ne_atom(X) when X =/= a, X =/= 1 -> yes; ne_atom(_) -> no.
+      ne_nil(X) when X =/= [], X =/= a -> yes; ne_nil(_) -> no.
+      ne_zero(X) when X =/= {num, 0}, X =/= a -> yes; ne_zero(_) -> no.
+      ne_big(X) when X =/= {num, 9007199254740992}, X =/= a -> yes; ne_big(_) -> no.
+      ne_nil_atom(X) when X =/= {ok, nil}, X =/= a -> yes; ne_nil_atom(_) -> no.
+      ne_empty_list(X) when X =/= {ok, []}, X =/= a -> yes; ne_empty_list(_) -> no.
+      ne_empty(X) when X =/= {}, X =/= a -> yes; ne_empty(_) -> no.
+      """
+
+      binary = compile_erlang(source)
+      assert_keys(binary, [{:test, :is_eq_exact}, {:test, :is_ne_exact}])
+
+      for key <- [:select_val, {:test, :is_nil}, {:test, :is_tagged_tuple}, {:test, :test_arity}] do
+        refute key in instruction_keys(binary)
+      end
+
+      names =
+        [:atom, :zero, :big, :nil_atom, :empty_list, :empty, :guard_atom, :guard_zero] ++
+          [:guard_big, :guard_nil_atom, :guard_empty_list, :guard_empty, :ne_atom, :ne_nil] ++
+          [:ne_zero, :ne_big, :ne_nil_atom, :ne_empty_list, :ne_empty, :ip]
+
+      second_elements = [
+        0,
+        0.0,
+        -0.0,
+        1,
+        9_007_199_254_740_991,
+        9_007_199_254_740_992,
+        9_007_199_254_740_993,
+        -9_007_199_254_740_991,
+        -9_007_199_254_740_992,
+        -9_007_199_254_740_993,
+        9_007_199_254_740_992.0,
+        nil,
+        [],
+        [0],
+        {},
+        "nil",
+        %{}
+      ]
+
+      tuples = for tag <- [:num, :ok], element <- second_elements, do: {tag, element}
+
+      others = [
+        {},
+        {:num},
+        {:ok},
+        {:num, 0, 0},
+        {:ok, nil, nil},
+        {:ok, [], []},
+        {0, :num},
+        {127, 0, 0, 1},
+        {128, 0, 0, 1},
+        {127, 1, 0, 1},
+        {127, 0, 1, 1},
+        {127, 0, 0, 2},
+        {127, 0, 0},
+        {127, 0, 0, 1, 0},
+        [],
+        [:num, 0],
+        [:ok, nil],
+        [:ok | nil],
+        :a,
+        :b,
+        :num,
+        :ok,
+        nil,
+        "a",
+        "",
+        %{},
+        %{a: 1},
+        0,
+        1,
+        1.0,
+        9_007_199_254_740_992
+      ]
+
+      calls = for name <- names, arg <- tuples ++ others, do: {name, [arg]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
     end
 
     # A lone /= compiles to is_eq with swapped branches, so ne needs a second guard.
