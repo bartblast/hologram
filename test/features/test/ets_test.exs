@@ -18,6 +18,13 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), inspect(Page1.test_match_specs()))
   end
 
+  feature "malformed match specs give the same errors as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Test match spec errors"))
+    |> assert_text(css("#result"), inspect(Page1.test_match_spec_errors()))
+  end
+
   # The client's inspect has no limit, so the long results need the limit lifted on the server.
   feature "walking a table gives the same keys and objects as on the server", %{session: session} do
     session

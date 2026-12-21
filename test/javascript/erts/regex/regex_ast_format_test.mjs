@@ -5,8 +5,9 @@ import {assert, defineRuntimeGlobals} from "../../support/helpers.mjs";
 import {readFileSync} from "node:fs";
 
 import Bitstring from "../../../../assets/js/bitstring.mjs";
+import RegexAstEncoder from "../../../../assets/js/erts/regex/regex_ast_encoder.mjs";
 import RegexAstFormat from "../../../../assets/js/erts/regex/regex_ast_format.mjs";
-import RegexEngine from "../../../../assets/js/erts/regex/regex_engine.mjs";
+import RegexCompiler from "../../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
 
 defineRuntimeGlobals();
@@ -34,8 +35,8 @@ const PATTERNS = JSON.parse(
 );
 
 function assertFormat(ast, text) {
-  assert.equal(RegexAstFormat.encode(ast), text);
-  assert.deepStrictEqual(RegexAstFormat.decode(text), ast);
+  assert.equal(RegexAstEncoder.encode(ast), text);
+  assert.deepStrictEqual(RegexAstFormat.decode(JSON.parse(text)), ast);
 }
 
 describe("RegexAstFormat", () => {
@@ -355,7 +356,7 @@ describe("RegexAstFormat", () => {
 
     it("throws on a value missing from its value table", () => {
       assert.throws(
-        () => RegexAstFormat.encode({type: "anchor", kind: "unknown"}),
+        () => RegexAstEncoder.encode({type: "anchor", kind: "unknown"}),
         Error,
         "unknown regex AST value: unknown",
       );
@@ -475,6 +476,25 @@ describe("RegexAstFormat", () => {
     });
   });
 
+  describe("decoding a value that is not a parsed regex", () => {
+    const texts = {
+      null: "null",
+      "a number": "5",
+      "an unknown tag": "[99]",
+      "a missing node": "[2,1,null,0]",
+      "a missing list": "[1]",
+      "a missing boolean": '[5,"d"]',
+      "an unknown enumerated value": '[2,1,null,9,"a"]',
+      "a list that is not an array": '[1,"ab"]',
+    };
+
+    for (const [name, text] of Object.entries(texts)) {
+      it(`throws on ${name}`, () => {
+        assert.throws(() => RegexAstFormat.decode(JSON.parse(text)));
+      });
+    }
+  });
+
   it("decodes the encoded tree of each parity test pattern back to the tree", () => {
     let parsedCount = 0;
 
@@ -487,7 +507,7 @@ describe("RegexAstFormat", () => {
             Array.from(source, (char) => char.codePointAt(0)),
           );
 
-      const compiled = RegexEngine.compileBinary(binary, opts);
+      const compiled = RegexCompiler.compileBinary(binary, opts);
 
       if (compiled.error) continue;
 
@@ -495,7 +515,7 @@ describe("RegexAstFormat", () => {
       parsedCount++;
 
       assert.deepStrictEqual(
-        RegexAstFormat.decode(RegexAstFormat.encode(ast)),
+        RegexAstFormat.decode(JSON.parse(RegexAstEncoder.encode(ast))),
         ast,
         `${source} ${options}`,
       );

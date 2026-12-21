@@ -428,6 +428,7 @@ defmodule Hologram.Runtime.Deserializer do
     data
     |> Enum.map(&deserialize_term(version, &1, source))
     |> List.to_tuple()
+    |> maybe_recompile_exported_regex(source)
   end
 
   defp deserialize_term(2, "r" <> data, _source) do
@@ -502,7 +503,27 @@ defmodule Hologram.Runtime.Deserializer do
     data
     |> Enum.map(&deserialize_term(1, &1, source))
     |> List.to_tuple()
+    |> maybe_recompile_exported_regex(source)
   end
+
+  # The code of an exported regex the client sends is the client's own, which means nothing to PCRE2,
+  # so the regex is exported again from its source and options. PCRE2 reads the code of its own form
+  # without checking it, so a code the client sends must never get to :re.import/1.
+  #
+  # :re.import/1 takes a tuple whose options lack :export too, so the option is added for the
+  # compilation only.
+  # sobelow_skip ["DOS.Regex"]
+  defp maybe_recompile_exported_regex(
+         {:re_exported_pattern, _header, source, opts, _code},
+         :client
+       ) do
+    {:ok, {:re_exported_pattern, header, ^source, _opts, code}} =
+      :re.compile(source, [:export | opts])
+
+    {:re_exported_pattern, header, source, opts, code}
+  end
+
+  defp maybe_recompile_exported_regex(tuple, _source), do: tuple
 
   # A Regex struct's :re_pattern references a compiled pattern that exists
   # only in the client runtime, so the struct is rebuilt by compiling its

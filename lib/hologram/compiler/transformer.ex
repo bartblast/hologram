@@ -16,6 +16,7 @@ defmodule Hologram.Compiler.Transformer do
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Helpers
   alias Hologram.Compiler.IR
+  alias Hologram.Regex, as: HologramRegex
 
   @doc """
   Transforms Elixir AST to Hologram IR.
@@ -437,6 +438,19 @@ defmodule Hologram.Compiler.Transformer do
       body: transform(do_part, context),
       line: meta[:line]
     }
+  end
+
+  # A regex literal is expanded to an exported regex. Its parts are the regex's own values here,
+  # since binaries, atoms, lists and pairs stand for themselves in an AST.
+  def transform(
+        {:{}, _meta, [:re_exported_pattern, _header, _source, _opts, _code] = data},
+        context
+      ) do
+    data
+    |> List.to_tuple()
+    |> HologramRegex.to_client_pattern()
+    |> Tuple.to_list()
+    |> build_tuple_type_ir(context)
   end
 
   def transform({:{}, _meta, data}, context) do

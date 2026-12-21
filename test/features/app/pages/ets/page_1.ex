@@ -24,6 +24,7 @@ defmodule HologramFeatureTests.Ets.Page1 do
       <button $click="look_up_in_missing_table"> Look up in missing table </button>
       <button $click="create_named_table"> Create named table </button>
       <button $click="test_match_specs"> Test match specs </button>
+      <button $click="test_match_spec_errors"> Test match spec errors </button>
       <button $click="walk_tables"> Walk tables </button>
       <button $click="use_single_objects"> Use single objects </button>
       <button $click="use_table_names"> Use table names </button>
@@ -45,6 +46,10 @@ defmodule HologramFeatureTests.Ets.Page1 do
 
   def action(:look_up_in_missing_table, _params, component) do
     put_state(component, :result, missing_table_message())
+  end
+
+  def action(:test_match_spec_errors, _params, component) do
+    put_state(component, :result, test_match_spec_errors())
   end
 
   def action(:test_match_specs, _params, component) do
@@ -89,6 +94,15 @@ defmodule HologramFeatureTests.Ets.Page1 do
     :ets.lookup(:missing_table, :my_key)
   rescue
     error -> Exception.message(error)
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def test_match_spec_errors do
+    [
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{1, {~c"abc", %{b: 2}}}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:const, :b, :c}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [[{1}, {:const}]]}])
+    ]
   end
 
   # Public, so that the tests can run it on the server, too.

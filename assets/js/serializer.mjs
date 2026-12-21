@@ -2,6 +2,7 @@
 
 import Bitstring from "./bitstring.mjs";
 import DeepWalk, {MAX_DEPTH} from "./deep_walk.mjs";
+import ERTS from "./erts.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import Type from "./type.mjs";
@@ -26,6 +27,9 @@ Unreleased: a tuple is a plain JavaScript array, so a plain JavaScript array is 
 ({"t":"t","d":[...]}), also inside a fun or plain object sent to the client.
 Unreleased: a fun of a compiled Erlang module sent to the client is written with the "cf" tag, as
 its module, name, total arity, index, old index, old uniq, new uniq, uniq and env, without its code.
+Unreleased: a Regex struct with a compiled pattern sent to the client is a map with the "p" key, which
+holds the parsed pattern as plain JSON (see RegexAstFormat). The key is left out when there is no
+parsed pattern, and the client then compiles the pattern from its source.
 */
 
 // The levels after which a value is taken for one that goes on without end. This only catches a value
@@ -276,6 +280,34 @@ export default class Serializer {
     );
   }
 
+  // Returns the JSON text of the parsed pattern of a Regex struct, or null for any other map, for a
+  // struct without its source or options, as on the server, and for a pattern the page doesn't know.
+  // A pattern that came parsed keeps that form, also before it's built. One that came without it has
+  // none until it's compiled from its source. That takes the regex compiler, so it's loaded when a
+  // pattern is encoded here.
+  static #parsedRegexText(map) {
+    if (!Type.isStruct(map, "Regex")) return null;
+
+    if (
+      !Type.mapHas(map, Type.atom("opts")) ||
+      !Type.mapHas(map, Type.atom("source"))
+    ) {
+      return null;
+    }
+
+    const pattern = ERTS.regexPatternRegistry.peekByTerm(
+      Type.mapGet(map, Type.atom("re_pattern")),
+    );
+
+    if (pattern === null) return null;
+
+    if (pattern.parsed !== undefined) return JSON.stringify(pattern.parsed);
+
+    return pattern.build === undefined
+      ? ERTS.regexCompiler.encodeAst(pattern.compiled.ast)
+      : null;
+  }
+
   static #raiseUnsupportedTypeError(value) {
     throw new HologramRuntimeError(
       `type "${typeof value}" is not supported by the serializer`,
@@ -466,7 +498,10 @@ export default class Serializer {
       separator = ",[";
     }
 
-    return text + "]}";
+    const parsedRegex =
+      walk.destination === "client" ? $.#parsedRegexText(map) : null;
+
+    return parsedRegex === null ? `${text}]}` : `${text}],"p":${parsedRegex}}`;
   }
 
   // The name-value pairs keep the declaration order, which is part of a record's identity.

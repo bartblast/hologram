@@ -3833,6 +3833,27 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     // Raising here would hide the error the message is for.
+    it("re compile/2: says nothing of the pattern with no regex compiler loaded", () => {
+      const originalCompiler = ERTS.regexCompiler;
+      ERTS.regexCompiler = null;
+
+      try {
+        const stacktrace = reStacktrace(
+          "compile",
+          Type.list([Type.bitstring("a("), Type.list([Type.atom("bad")])]),
+          badoptErrorInfo,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(2), Type.bitstring("invalid options")]]),
+        );
+      } finally {
+        ERTS.regexCompiler = originalCompiler;
+      }
+    });
+
+    // The compiler's script can come before the engine's, which the compiler needs.
     it("re compile/2: says nothing of the pattern with no regex engine loaded", () => {
       const originalEngine = ERTS.regex;
       ERTS.regex = null;
@@ -3851,6 +3872,48 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       } finally {
         ERTS.regex = originalEngine;
       }
+    });
+
+    describe("with a compiled pattern that can't be built", () => {
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [301, 2, 3]);
+
+      const rePattern = Type.tuple([
+        Type.atom("re_pattern"),
+        Type.integer(0),
+        Type.integer(0),
+        Type.integer(0),
+        ref,
+      ]);
+
+      beforeEach(() => {
+        ERTS.regexPatternRegistry.putUnbuilt(ref, () => {
+          throw new Error("built");
+        });
+      });
+
+      it("re inspect/2: names only the item", () => {
+        const stacktrace = reStacktrace(
+          "inspect",
+          Type.list([rePattern, Type.atom("bad")]),
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(2), Type.bitstring("not a valid item")]]),
+        );
+      });
+
+      it("re replace/3: names only the subject", () => {
+        const stacktrace = reStacktrace(
+          "replace",
+          Type.list([Type.atom("abc"), rePattern, Type.bitstring("x")]),
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+        );
+      });
     });
 
     it("re compile/2: non-iodata pattern with badopt cause", () => {

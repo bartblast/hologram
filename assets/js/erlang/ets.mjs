@@ -76,8 +76,12 @@ const Erlang_Ets = {
     // compiled once, so running the program only matches against what's compiled here: a head
     // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
     // both run in a loop, so neither compiling nor running recurses. Throws
-    // HologramInterpreterError for a clause with a function call or a malformed tuple in its guards
-    // or body, which Hologram can't compile yet.
+    // HologramInterpreterError for a clause with a function call in its guards or body, which
+    // Hologram can't compile yet.
+
+    // The BEAM formats an error with a term in it into a buffer of 100 bytes (DMC_ERR_STR_LEN), the
+    // last one a NUL, and cuts what doesn't fit, even in the middle of a UTF-8 sequence.
+    const MAX_ERROR_BYTE_COUNT = 99;
 
     const errors = [];
 
@@ -164,10 +168,16 @@ const Erlang_Ets = {
     // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
     // (match_compact()). That keeps the order of the variables, so the client binds them by their
     // own numbers, and only the variable-shaped atoms taken as they are, those in a head's map
-    // keys and in {const, T}, change. Gives each variable number in the spec its new atom.
+    // keys, in {const, T} and in the terms the errors print, change. An atom that is the whole
+    // guards or body of a clause isn't counted, since dmc_one_term() never puts it in the buffer
+    // that match_compact() scans. Gives each variable number in the spec its new atom.
     const renumberVariables = () => {
       const numbers = new Set();
-      const stack = [...clauses];
+
+      const stack = clauses.flatMap((clause) => {
+        const [head, guards, body] = Type.tupleToArray(clause);
+        return [head, ...[guards, body].filter((term) => !Type.isAtom(term))];
+      });
 
       while (stack.length > 0) {
         const term = stack.pop();
@@ -189,10 +199,12 @@ const Erlang_Ets = {
       );
     };
 
+    // Gives a term that holds no others, renamed when it's a variable-shaped atom.
+    const renameLeaf = (term, renamed) =>
+      renamed.get(variableNumber(term)) ?? term;
+
     // Rebuilds the term with its variable-shaped atoms renamed.
     const renameVariables = (root, renamed) => {
-      const renameLeaf = (term) => renamed.get(variableNumber(term)) ?? term;
-
       const build = (term, items) => {
         if (Type.isTuple(term)) {
           return Type.tuple(items);
@@ -216,7 +228,7 @@ const Erlang_Ets = {
       const rootChildren = childrenOf(root);
 
       if (rootChildren === null) {
-        return renameLeaf(root);
+        return renameLeaf(root, renamed);
       }
 
       const stack = [{term: root, children: rootChildren, index: 0, items: []}];
@@ -240,7 +252,7 @@ const Erlang_Ets = {
         const children = childrenOf(child);
 
         if (children === null) {
-          frame.items.push(renameLeaf(child));
+          frame.items.push(renameLeaf(child, renamed));
         } else {
           stack.push({term: child, children, index: 0, items: []});
         }
@@ -510,6 +522,25 @@ const Erlang_Ets = {
     const compileClauses = (renamed) => {
       const compiledClauses = [];
 
+      // Adds an error whose text has a term in it, printed with its variables renumbered. They're
+      // renamed while printing, since the BEAM renames them in place, so a map keeps the order of
+      // its keys, and the keys that became equal.
+      const addTermError = (prefix, term, suffix) => {
+        const printedTerm = Erlang_Ets["_ms_print_term/3"](
+          term,
+          MAX_ERROR_BYTE_COUNT,
+          (atom) => (renamed === null ? atom : renameLeaf(atom, renamed)),
+        );
+
+        const bytes = [
+          ...ERTS.utf8Encoder.encode(prefix),
+          ...printedTerm,
+          ...ERTS.utf8Encoder.encode(suffix),
+        ];
+
+        errors.push(bytes.slice(0, MAX_ERROR_BYTE_COUNT));
+      };
+
       for (const clause of clauses) {
         const [head, guards, body] = Type.tupleToArray(clause);
 
@@ -561,11 +592,11 @@ const Erlang_Ets = {
 
         // Compiles an expression into instructions that push values on a stack and build containers
         // from the values on it. The parts are visited in the order dmc_expr() takes them, which is
-        // the order the BEAM lists the unbound variables in: a tuple's elements last to first, a
-        // list cell's head and then its tail, a flat map's values last to first and then its keys
-        // last to first, a big map's entries first to last, each key before its value. The BEAM
-        // keeps the entries of a big map in hash order, which the client doesn't, so the unbound
-        // variables of different entries can be listed in another order.
+        // the order the BEAM lists the errors in: a tuple's elements last to first, a list cell's
+        // head and then its tail, a flat map's values last to first and then its keys last to
+        // first, a big map's entries first to last, each key before its value. The client can keep
+        // the entries of a map with more than 32 keys, or with several atom keys, in another order
+        // than the BEAM, so the errors of different entries can be listed in another order.
         const compileExpression = (root) => {
           const instructions = [];
 
@@ -573,13 +604,10 @@ const Erlang_Ets = {
           // builds a container once its parts are visited.
           const pending = [{expression: root}];
 
-          // The placeholder stands for the part, so a container still finds one instruction for it,
-          // and isn't a constant, so the container isn't built from it. It never runs, since the
-          // clause throws.
-          const addUnsupported = (message) => {
-            unsupported ??= message;
-            instructions.push({op: "unsupported"});
-          };
+          // The placeholder stands for a part that can't be compiled, so a container still finds one
+          // instruction for it, and isn't a constant, so the container isn't built from it. It never
+          // runs, since its clause gives an error or throws.
+          const addPlaceholder = () => instructions.push({op: "placeholder"});
 
           while (pending.length > 0) {
             const {expression, instruction} = pending.pop();
@@ -621,13 +649,26 @@ const Erlang_Ets = {
                 !isAtomNamed(first, "const") &&
                 variableNumber(first) < 0
               ) {
-                addUnsupported(
-                  "function calls in match specification guards and bodies are not yet implemented in Hologram",
+                unsupported =
+                  "function calls in match specification guards and bodies are not yet implemented in Hologram";
+
+                addPlaceholder();
+              } else if (first !== null && isAtomNamed(first, "const")) {
+                addTermError(
+                  "Special form 'const' called with more than one argument in ",
+                  expression,
+                  ".",
                 );
+
+                addPlaceholder();
               } else {
-                addUnsupported(
-                  "errors for malformed tuples in match specification guards and bodies are not yet implemented in Hologram",
+                addTermError(
+                  "",
+                  expression,
+                  " is neither a function call, nor a tuple (tuples are written {{ ... }}).",
                 );
+
+                addPlaceholder();
               }
             } else if (Type.isMap(expression)) {
               const entries = Type.mapEntries(expression);
@@ -775,6 +816,198 @@ const Erlang_Ets = {
     return {program: {run}};
   },
   // End _ms_compile/1
+  // Deps: [:ets._ms_print_term/3]
+
+  // Start _ms_print_term/3
+  "_ms_print_term/3": (term, maxByteCount, renameAtom) => {
+    // Prints a term the way %T does in the BEAM's error texts, as print_term() in
+    // erl_printf_term.c, and returns the text's first maxByteCount bytes as an array. The term is
+    // walked with a stack, so its depth doesn't matter. Every atom prints as the one renameAtom
+    // gives for it. Floats, bitstrings, PIDs, ports, references, funs and native records don't
+    // print as on the server yet, they print as Interpreter.inspect() gives them.
+
+    const ESCAPES = {
+      "'": "\\'",
+      "\\": "\\\\",
+      "\n": "\\n",
+      "\f": "\\f",
+      "\t": "\\t",
+      "\r": "\\r",
+      "\b": "\\b",
+      "\v": "\\v",
+    };
+
+    // Mirrors print_atom_name(). An atom needs no quotes when it starts with a lowercase Latin-1
+    // letter and goes on with Latin-1 letters, digits and underscores. A reserved word like "if" is
+    // not quoted, and "@" is.
+    const printAtom = (name) => {
+      if (/^[a-zß-öø-ÿ][0-9A-Za-zÀ-ÖØ-öø-ÿ_]*$/.test(name)) {
+        return name;
+      }
+
+      // The control characters with no escape of their own print as octal numbers.
+      const escaped = name.replace(
+        // eslint-disable-next-line no-control-regex
+        /['\\\u0000-\u001f\u0080-\u009f]/g,
+        (char) =>
+          ESCAPES[char] ??
+          "\\" + char.charCodeAt(0).toString(8).padStart(3, "0"),
+      );
+
+      return `'${escaped}'`;
+    };
+
+    // Mirrors is_printable_string(). A list prints as a string when all its items, the ones past
+    // the cut included, are tabs, newlines, carriage returns or printable Latin-1 characters.
+    const isPrintableString = (list) => {
+      if (!Type.isProperList(list) || Type.listLength(list) === 0) {
+        return false;
+      }
+
+      for (const item of Type.listItems(list)) {
+        const isPrintable =
+          typeof item === "number" &&
+          ((item >= 32 && item <= 126) ||
+            (item >= 160 && item <= 255) ||
+            item === 9 ||
+            item === 10 ||
+            item === 13);
+
+        if (!isPrintable) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    const bytes = [];
+
+    // What's left to print, the next one last: a term, or a string that is printed as it is.
+    const pending = [term];
+
+    // Every part of a container prints at least one byte, so the parts after the first
+    // maxByteCount are never reached, and the functions below leave them out.
+
+    const pushParts = (parts) => {
+      for (let i = parts.length - 1; i >= 0; --i) {
+        pending.push(parts[i]);
+      }
+    };
+
+    const pushList = (list) => {
+      const parts = ["["];
+      let rest = list;
+
+      while (
+        Type.isList(rest) &&
+        Type.listLength(rest) > 0 &&
+        parts.length < maxByteCount
+      ) {
+        if (rest !== list) {
+          parts.push(",");
+        }
+
+        parts.push(Type.listHead(rest));
+        rest = Type.listTail(rest);
+      }
+
+      if (!Type.isList(rest)) {
+        parts.push("|", rest);
+      }
+
+      parts.push("]");
+      pushParts(parts);
+    };
+
+    // The entries of a map with more than 32 keys, or with several atom keys, can print in another
+    // order than on the server.
+    const pushMap = (map) => {
+      const parts = Type.mapEntries(map)
+        .slice(0, maxByteCount)
+        .flatMap(([key, value], index) =>
+          index === 0 ? [key, "=>", value] : [",", key, "=>", value],
+        );
+
+      pushParts(["#{", ...parts, "}"]);
+    };
+
+    const pushTuple = (tuple) => {
+      const parts = Type.tupleToArray(tuple)
+        .slice(0, maxByteCount)
+        .flatMap((element, index) =>
+          index === 0 ? [element] : [",", element],
+        );
+
+      pushParts(["{", ...parts, "}"]);
+    };
+
+    // A string prints one byte per character, not UTF-8, and escapes only quotes and newlines.
+    const printString = (list) => {
+      bytes.push(34);
+
+      for (const char of Type.listItems(list)) {
+        if (bytes.length >= maxByteCount) {
+          break;
+        }
+
+        if (char === 34) {
+          bytes.push(92, 34);
+        } else if (char === 10) {
+          bytes.push(92, 110);
+        } else {
+          bytes.push(char);
+        }
+      }
+
+      bytes.push(34);
+    };
+
+    while (pending.length > 0 && bytes.length < maxByteCount) {
+      const item = pending.pop();
+
+      if (Type.isTuple(item)) {
+        pushTuple(item);
+        continue;
+      }
+
+      if (Type.isMap(item)) {
+        pushMap(item);
+        continue;
+      }
+
+      if (Type.isList(item)) {
+        if (isPrintableString(item)) {
+          printString(item);
+        } else {
+          pushList(item);
+        }
+
+        continue;
+      }
+
+      let text;
+
+      if (typeof item === "string") {
+        text = item;
+      } else if (Type.isAtom(item)) {
+        text = printAtom(Type.atomToString(renameAtom(item)));
+      } else if (Type.isInteger(item)) {
+        text = item.toString();
+      } else {
+        text = Interpreter.inspect(item);
+      }
+
+      bytes.push(
+        ...ERTS.utf8Encoder
+          .encode(text)
+          .subarray(0, maxByteCount - bytes.length),
+      );
+    }
+
+    return bytes.slice(0, maxByteCount);
+  },
+  // End _ms_print_term/3
   // Deps: []
 
   // Start _update_counter/1

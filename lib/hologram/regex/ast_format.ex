@@ -5,7 +5,7 @@ defmodule Hologram.Regex.AstFormat do
   # [tag, ...fields] with trailing nulls dropped, and literals are strings that merge with their
   # neighbours.
   #
-  # WARNING: must write the same text as the client's RegexAstFormat (regex_ast_format.mjs), byte
+  # WARNING: must write the same text as the client's RegexAstEncoder (regex_ast_encoder.mjs), byte
   # for byte.
 
   @quantifier_modes ["greedy", "lazy", "possessive"]
