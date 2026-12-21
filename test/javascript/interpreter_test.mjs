@@ -39,6 +39,7 @@ import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
+import ProcessExit from "../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../assets/js/erts/scheduler.mjs";
 import Type from "../../assets/js/type.mjs";
 
@@ -3035,6 +3036,78 @@ describe("Interpreter", () => {
 
       assert.equal(caught, boxedError);
       assert.isTrue(afterRan);
+    });
+
+    it("runs no catch clause and no after block when an exit signal ended the process", async () => {
+      const processExit = new ProcessExit(Type.atom("my_reason"));
+
+      const body = async (_context) => {
+        throw processExit;
+      };
+
+      const catchClauses = [
+        {
+          kind: Type.variablePattern("k"),
+          value: Type.variablePattern("v"),
+          guards: [],
+          body: async (_context) => Type.atom("caught"),
+        },
+      ];
+
+      const afterBlock = sinon.spy();
+
+      let thrown;
+
+      try {
+        await Interpreter.asyncTry(
+          body,
+          [],
+          catchClauses,
+          [],
+          afterBlock,
+          contextFixture(),
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.strictEqual(thrown, processExit);
+      sinon.assert.notCalled(afterBlock);
+    });
+
+    it("carries out a thrown value whose class can't be checked and runs the after block", async () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      const elseClauses = [
+        {
+          match: Type.atom("ok"),
+          guards: [],
+          body: async (_context) => {
+            throw proxy;
+          },
+        },
+      ];
+
+      const afterBlock = sinon.spy();
+
+      let thrown;
+
+      try {
+        await Interpreter.asyncTry(
+          async (_context) => Type.atom("ok"),
+          [],
+          [],
+          elseClauses,
+          afterBlock,
+          contextFixture(),
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.strictEqual(thrown, proxy);
+      sinon.assert.calledOnce(afterBlock);
     });
 
     it("matches the do block result against the else clauses", async () => {
@@ -21635,6 +21708,34 @@ describe("Interpreter", () => {
     );
   });
 
+  describe("raiseNotYetPortedError()", () => {
+    const instructions =
+      `  * Check implementation status: https://hologram.page/reference/client-runtime\n` +
+      `  * If the function is not marked 'in progress' and is critical for your project, you may request it here: https://github.com/bartblast/hologram/issues`;
+
+    it("throws an error with instructions", () => {
+      assert.throw(
+        () => Interpreter.raiseNotYetPortedError("aaa_bbb", "my_fun", 2),
+        HologramInterpreterError,
+        `Function :aaa_bbb.my_fun/2 is not yet ported.\n${instructions}`,
+      );
+    });
+
+    it("names the case that isn't ported", () => {
+      assert.throw(
+        () =>
+          Interpreter.raiseNotYetPortedError(
+            "aaa_bbb",
+            "my_fun",
+            2,
+            "the :a option",
+          ),
+        HologramInterpreterError,
+        `Function :aaa_bbb.my_fun/2 is not yet ported for the :a option.\n${instructions}`,
+      );
+    });
+  });
+
   describe("raiseReceiveWouldWait()", () => {
     beforeEach(() => {
       ERTS.scheduler = Scheduler;
@@ -23036,6 +23137,98 @@ describe("Interpreter", () => {
 
       assert.equal(caught, boxedError);
       assert.isTrue(afterRan);
+    });
+
+    describe("when an exit signal ended the process", () => {
+      const processExit = new ProcessExit(Type.atom("my_reason"));
+
+      const exit = (_context) => {
+        throw processExit;
+      };
+
+      function assertExits(body, catchClauses, elseClauses) {
+        const afterBlock = sinon.spy();
+
+        let thrown;
+
+        try {
+          Interpreter.try(
+            body,
+            [],
+            catchClauses,
+            elseClauses,
+            afterBlock,
+            context,
+          );
+        } catch (error) {
+          thrown = error;
+        }
+
+        assert.strictEqual(thrown, processExit);
+        sinon.assert.notCalled(afterBlock);
+      }
+
+      const catchAll = (body) => ({
+        kind: Type.variablePattern("k"),
+        value: Type.variablePattern("v"),
+        guards: [],
+        body,
+      });
+
+      it("runs no catch clause and no after block", () => {
+        assertExits(exit, [catchAll((_context) => Type.atom("caught"))], []);
+      });
+
+      it("runs no after block when it happened in a catch clause", () => {
+        const raise = (_context) => {
+          throw new HologramBoxedError(Type.atom("a"), Type.atom("throw"));
+        };
+
+        assertExits(raise, [catchAll(exit)], []);
+      });
+
+      it("runs no after block when it happened in an else clause", () => {
+        assertExits(
+          (_context) => Type.atom("ok"),
+          [],
+          [{match: Type.atom("ok"), guards: [], body: exit}],
+        );
+      });
+    });
+
+    it("carries out a thrown value whose class can't be checked and runs the after block", () => {
+      const {proxy, revoke} = Proxy.revocable({}, {});
+      revoke();
+
+      const elseClauses = [
+        {
+          match: Type.atom("ok"),
+          guards: [],
+          body: (_context) => {
+            throw proxy;
+          },
+        },
+      ];
+
+      const afterBlock = sinon.spy();
+
+      let thrown;
+
+      try {
+        Interpreter.try(
+          (_context) => Type.atom("ok"),
+          [],
+          [],
+          elseClauses,
+          afterBlock,
+          context,
+        );
+      } catch (error) {
+        thrown = error;
+      }
+
+      assert.strictEqual(thrown, proxy);
+      sinon.assert.calledOnce(afterBlock);
     });
 
     it("re-propagates a non-HologramBoxedError and still runs the after block", () => {

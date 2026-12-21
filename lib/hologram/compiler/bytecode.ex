@@ -109,7 +109,7 @@ defmodule Hologram.Compiler.Bytecode do
        what a constant holds). `list_calls/2` adds the formatter each error_info option names, in
        the function's constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls
-       `erlang:error/3`, and the function each `spawn/3` or `hibernate/3` call names (see
+       `erlang:error/3`, and the function each spawn or `hibernate/3` call names (see
        `Hologram.Compiler.Bytecode.NamedTargets`). An atom operand a family reads itself instead
        of through `Context.operand/2`, like a select_val value, goes through
        `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
@@ -238,9 +238,9 @@ defmodule Hologram.Compiler.Bytecode do
   @doc """
   Returns what each function of the given module calls (see `t:Context.call/0`), or `:unsupported`
   for a function holding an instruction or a literal that can't be compiled yet. A function that
-  calls `spawn/3` or `hibernate/3` (of `erlang`, `proc_lib` or `Process`) with the module,
-  the function and the args list written out also calls the function they name, when the
-  instructions show it (see
+  calls a spawn function (see `Hologram.Compiler.SpawnFunctions`) or `hibernate/3` (of `erlang`,
+  `proc_lib` or `Process`) with the module, the function and the args list written out also calls
+  the function it names, when the instructions show it (see
   `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its
   error_info options name, as literals or in maps built at runtime whose instructions show the
   formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`).
@@ -432,7 +432,7 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
-  # The function a spawn/3 call names runs in the new process, and the one a hibernate/3 call names
+  # The function a spawn names runs in the new process, and the one a hibernate/3 call names
   # runs when the process wakes up.
   defp named_targets(function, context) do
     if Enum.any?(NamedTargets.naming_mfas(), &MapSet.member?(context.calls, &1)) do

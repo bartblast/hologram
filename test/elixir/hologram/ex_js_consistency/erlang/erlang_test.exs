@@ -27,6 +27,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   defp closed_port, do: port("0.99999")
 
+  # A port of this node from another creation, which the BEAM treats as a port that is closed.
+  defp other_creation_port do
+    name = Atom.to_string(node())
+    :erlang.binary_to_term(<<131, 120, 119, byte_size(name), name::binary, 5::64, 7::32>>)
+  end
+
   # Gives a byte 1 for each level, the leaf's bytes, then a byte 2 for each level.
   defp deep_iolist(leaf) do
     nest_deeply(leaf, &[1, [1, &1, 2] | <<2>>], div(@deep_nesting, 2))
@@ -85,6 +91,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     :erlang.binary_to_term(
       <<131, 88, 119, byte_size(name), name::binary, 1::32, 0::32, creation::32>>
+    )
+  end
+
+  # Waits until the DOWN message of the monitor is in the mailbox, and leaves it there.
+  defp wait_for_down(ref) do
+    {:messages, messages} = Process.info(self(), :messages)
+
+    unless Enum.any?(messages, &match?({:DOWN, ^ref, _type, _item, _reason}, &1)) do
+      Process.sleep(1)
+      wait_for_down(ref)
+    end
+  end
+
+  # A reference of the given node, by default another one, in the external term format.
+  defp remote_ref(node \\ :a@host, creation \\ 1) do
+    name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 90, 3::16, 119, byte_size(name), name::binary, creation::32, 3::32, 2::32, 1::32>>
     )
   end
 
@@ -6044,6 +6069,253 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "demonitor/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "takes away a monitor that hasn't fired, so it never fires" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+
+      assert :erlang.demonitor(ref) === true
+
+      Process.exit(pid, :my_reason)
+      ref2 = :erlang.monitor(:process, pid)
+      assert_receive {:DOWN, ^ref2, :process, ^pid, _reason}
+      refute_received {:DOWN, ^ref, _type, _item, _reason}
+    end
+
+    test "returns true and leaves the DOWN message after the monitor fired" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+      Process.exit(pid, :my_reason)
+      wait_for_down(ref)
+
+      assert :erlang.demonitor(ref) === true
+      assert_received {:DOWN, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "returns true for a reference of no monitor, also of the client's node from another creation" do
+      for ref <- [make_ref(), remote_ref(node(), 7)] do
+        assert :erlang.demonitor(ref) === true
+      end
+    end
+
+    test "leaves a monitor of another process with the reference" do
+      target = spawn(fn -> Process.sleep(:infinity) end)
+      test_pid = self()
+
+      spawn(fn ->
+        ref = :erlang.monitor(:process, target)
+        send(test_pid, {:monitored, ref})
+        receive do: (message -> send(test_pid, {:forwarded, message}))
+      end)
+
+      assert_receive {:monitored, ref}
+      assert :erlang.demonitor(ref) === true
+
+      Process.exit(target, :my_reason)
+      assert_receive {:forwarded, {:DOWN, ^ref, :process, ^target, :my_reason}}
+    end
+
+    test "raises ArgumentError if the argument is not a reference, or is one of another node" do
+      for ref <- [:a, remote_ref()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a reference"),
+                     {:erlang, :demonitor, [ref]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.demonitor(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :demonitor, [:a], @erts_info}
+    end
+  end
+
+  describe "demonitor/2" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    # Gives a monitor that has fired, with its DOWN message in the caller's mailbox.
+    defp fired_monitor do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+      Process.exit(pid, :my_reason)
+      wait_for_down(ref)
+
+      {ref, pid}
+    end
+
+    test "takes away a monitor that hasn't fired, like demonitor/1, with no options" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      ref = :erlang.monitor(:process, pid)
+
+      assert :erlang.demonitor(ref, []) === true
+
+      Process.exit(pid, :my_reason)
+      ref2 = :erlang.monitor(:process, pid)
+      assert_receive {:DOWN, ^ref2, :process, ^pid, _reason}
+      refute_received {:DOWN, ^ref, _type, _item, _reason}
+    end
+
+    test "with info, returns true if it took the monitor away" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+      ref = :erlang.monitor(:process, pid)
+
+      assert :erlang.demonitor(ref, [:info]) === true
+    end
+
+    test "with info, returns false after the monitor fired, and leaves the DOWN message" do
+      {ref, pid} = fired_monitor()
+
+      assert :erlang.demonitor(ref, [:info]) === false
+      assert_received {:DOWN, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "with info, returns false for a reference of no monitor and for a monitor of the caller on itself" do
+      self_ref = :erlang.monitor(:process, self())
+
+      for ref <- [make_ref(), self_ref] do
+        assert :erlang.demonitor(ref, [:info]) === false
+      end
+    end
+
+    test "with info, takes away a monitor of the time offset" do
+      ref = :erlang.monitor(:time_offset, :clock_service)
+
+      assert :erlang.demonitor(ref, [:info]) === true
+      assert :erlang.demonitor(ref, [:info]) === false
+    end
+
+    test "with flush, takes out the first 5-tuple with the reference after the monitor fired" do
+      {ref, _pid} = fired_monitor()
+      other = {:a, make_ref()}
+
+      send(self(), other)
+      send(self(), {:z, ref, 1, 2, 3})
+
+      assert :erlang.demonitor(ref, [:flush]) === true
+      assert {:messages, [^other, {:z, ^ref, 1, 2, 3}]} = Process.info(self(), :messages)
+    end
+
+    test "with flush, takes out only the first 5-tuple with the reference" do
+      ref = make_ref()
+
+      send(self(), {:z, ref, 1, 2, 3})
+      send(self(), {:z, ref, 1, 2, 3})
+
+      assert :erlang.demonitor(ref, [:flush]) === true
+      assert {:messages, [{:z, ^ref, 1, 2, 3}]} = Process.info(self(), :messages)
+    end
+
+    test "with flush, takes nothing out when it took the monitor away" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+      ref = :erlang.monitor(:process, pid)
+
+      send(self(), {:z, ref, 1, 2, 3})
+
+      assert :erlang.demonitor(ref, [:flush]) === true
+      assert {:messages, [{:z, ^ref, 1, 2, 3}]} = Process.info(self(), :messages)
+    end
+
+    test "with flush and info, returns false and takes the DOWN message out after the monitor fired" do
+      {ref, _pid} = fired_monitor()
+
+      assert :erlang.demonitor(ref, [:flush, :info]) === false
+      assert {:messages, []} = Process.info(self(), :messages)
+    end
+
+    test "takes repeated options" do
+      assert :erlang.demonitor(make_ref(), [:info, :info, :flush]) === false
+    end
+
+    test "works in a spawned process" do
+      target = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(target, :kill) end)
+      test_pid = self()
+
+      spawn(fn ->
+        ref = :erlang.monitor(:process, target)
+        send(test_pid, {:result, :erlang.demonitor(ref, [:info])})
+      end)
+
+      assert_receive {:result, true}
+    end
+
+    test "raises ArgumentError if the first argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :demonitor, [:a, []]}
+    end
+
+    test "raises ArgumentError if the reference is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid option in list"),
+                   {:erlang, :demonitor, [remote_ref(), [:info]]}
+    end
+
+    test "raises ArgumentError if the options are not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a list"),
+                   {:erlang, :demonitor, [make_ref(), :info]}
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a proper list"),
+                   {:erlang, :demonitor, [make_ref(), [:info | :flush]]}
+    end
+
+    test "raises ArgumentError if an option is invalid, and takes no monitor away" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+      ref = :erlang.monitor(:process, pid)
+
+      for option <- [:a, {:info, true}, "info"] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :demonitor, [ref, [:info, option]]}
+      end
+
+      assert :erlang.demonitor(ref, [:info]) === true
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg = build_multi_argument_error_msg([{1, "not a reference"}, {2, "not a list"}])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :demonitor, [:a, :b]}
+    end
+
+    test "raises ArgumentError that doesn't report an invalid option next to an invalid reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :demonitor, [:a, [:b]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.demonitor(arg, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :demonitor, [:a, []], @erts_info}
+    end
+  end
+
   describe "dist_ctrl_get_data/1" do
     test "plausible args" do
       handle = make_ref()
@@ -6802,6 +7074,237 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         |> catch_exit()
 
       assert result == reason
+    end
+  end
+
+  describe "exit/2" do
+    # The client-only tests have no counterpart here:
+    # "throws a ProcessExit outside the loop when the caller sends itself a reason that ends it"
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    # Spawns a process that sets trap_exit, tells the caller it's ready, then sends the caller each
+    # message it gets.
+    defp spawn_waiting(trap_exit) do
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          Process.flag(:trap_exit, trap_exit)
+          send(test_pid, :ready)
+          forward_messages(test_pid)
+        end)
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert_receive :ready
+      pid
+    end
+
+    defp forward_messages(dest) do
+      receive do
+        message -> send(dest, {:forwarded, message})
+      end
+
+      forward_messages(dest)
+    end
+
+    # Runs fun in a new process and gives the reason it ended with, and whether fun returned.
+    defp run_in_process(fun) do
+      test_pid = self()
+
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          fun.(self())
+          send(test_pid, :reached)
+          # A signal can reach the process after the call returns, so it waits for it.
+          receive do
+          after
+            100 -> :ok
+          end
+        end)
+
+      assert_receive {:DOWN, ^monitor, :process, ^pid, reason}
+
+      reached =
+        receive do
+          :reached -> true
+        after
+          0 -> false
+        end
+
+      {reason, reached}
+    end
+
+    test "ends a process that doesn't trap exits with the reason" do
+      pid = spawn_waiting(false)
+      monitor = Process.monitor(pid)
+
+      assert :erlang.exit(pid, :my_reason) === true
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :my_reason}
+    end
+
+    test "does nothing to a process that doesn't trap exits for normal" do
+      pid = spawn_waiting(false)
+
+      assert :erlang.exit(pid, :normal) === true
+      send(pid, :alive)
+      assert_receive {:forwarded, :alive}
+    end
+
+    test "gives a process that traps exits an EXIT message from the caller" do
+      pid = spawn_waiting(true)
+      test_pid = self()
+
+      assert :erlang.exit(pid, :my_reason) === true
+      assert :erlang.exit(pid, :normal) === true
+
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :my_reason}}
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :normal}}
+    end
+
+    test "ends a process with killed for kill, also when it traps exits" do
+      pid = spawn_waiting(false)
+      trapping = spawn_waiting(true)
+      monitor = Process.monitor(pid)
+      trapping_monitor = Process.monitor(trapping)
+
+      assert :erlang.exit(pid, :kill) === true
+      assert :erlang.exit(trapping, :kill) === true
+
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+      assert_receive {:DOWN, ^trapping_monitor, :process, ^trapping, :killed}
+    end
+
+    test "ends a process that waits in a receive with a timeout, with nothing of it left" do
+      pid =
+        spawn(fn ->
+          receive do
+          after
+            60_000 -> :ok
+          end
+        end)
+
+      monitor = Process.monitor(pid)
+
+      assert :erlang.exit(pid, :my_reason) === true
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :my_reason}
+    end
+
+    test "ends the processes linked to the one it ends" do
+      linked = spawn_waiting(false)
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          Process.link(linked)
+          send(test_pid, :linked)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :linked
+      linked_monitor = Process.monitor(linked)
+
+      assert :erlang.exit(pid, :kill) === true
+      assert_receive {:DOWN, ^linked_monitor, :process, ^linked, :killed}
+    end
+
+    test "ends the caller when it kills a process the caller is linked to" do
+      child = spawn_waiting(false)
+
+      {reason, _reached} =
+        run_in_process(fn _self ->
+          Process.link(child)
+          monitor = Process.monitor(child)
+          :erlang.exit(child, :kill)
+
+          # The signal of the link comes before the DOWN message.
+          receive do
+            {:DOWN, ^monitor, :process, ^child, :killed} -> :ok
+          end
+        end)
+
+      assert reason == :killed
+    end
+
+    test "ends the caller that sends itself a reason" do
+      assert run_in_process(&:erlang.exit(&1, :my_reason)) == {:my_reason, false}
+    end
+
+    test "ends the caller that sends itself normal when it doesn't trap exits" do
+      assert run_in_process(&:erlang.exit(&1, :normal)) == {:normal, false}
+    end
+
+    test "ends the caller that sends itself kill with killed, also when it traps exits" do
+      result =
+        run_in_process(fn self ->
+          Process.flag(:trap_exit, true)
+          :erlang.exit(self, :kill)
+        end)
+
+      assert result == {:killed, false}
+    end
+
+    test "gives the caller that traps exits an EXIT message for what it sends itself" do
+      test_pid = self()
+
+      {reason, reached} =
+        run_in_process(fn self ->
+          Process.flag(:trap_exit, true)
+          assert :erlang.exit(self, :normal) === true
+          assert :erlang.exit(self, :my_reason) === true
+          send(test_pid, {:messages, Process.info(self, :messages)})
+        end)
+
+      assert {reason, reached} == {:normal, true}
+
+      assert_receive {:messages, {:messages, messages}}
+      assert [{:EXIT, pid, :normal}, {:EXIT, pid, :my_reason}] = messages
+      assert is_pid(pid)
+    end
+
+    test "does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      dests = [
+        pid,
+        remote_pid(node(), 7),
+        other_creation_port(),
+        remote_pid(),
+        closed_port(),
+        make_ref()
+      ]
+
+      for dest <- dests do
+        assert :erlang.exit(dest, :kill) === true
+      end
+
+      assert Process.info(self(), :messages) == {:messages, []}
+    end
+
+    test "raises ArgumentError if the destination is not a pid, a port or a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :exit, [:a, :my_reason]}
+    end
+
+    test "raises ArgumentError if the destination is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :exit, [remote_port(), :my_reason]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.exit(arg, :my_reason)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :exit, [:a, :my_reason], @erts_info}
     end
   end
 
@@ -9300,6 +9803,141 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "link/1" do
+    # The client-only tests have no counterpart here:
+    # "throws a ProcessExit outside the loop for a process of another node when the caller doesn't trap exits"
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "links the caller and the process with the PID" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      Process.unlink(pid)
+
+      assert :erlang.link(pid) === true
+      assert {:links, [pid]} == Process.info(self(), :links)
+      assert {:links, [self()]} == Process.info(pid, :links)
+    end
+
+    test "makes one link when called twice" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.link(pid) === true
+      assert :erlang.link(pid) === true
+      assert {:links, [pid]} == Process.info(self(), :links)
+    end
+
+    test "does nothing for the caller itself" do
+      assert :erlang.link(self()) === true
+      assert {:links, []} == Process.info(self(), :links)
+    end
+
+    test "raises ErlangError for a process that has ended" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      assert_error ErlangError, build_erlang_error_msg(":noproc"), {:erlang, :link, [pid]}
+    end
+
+    test "raises ErlangError for a PID of the client's node from another creation" do
+      assert_error ErlangError,
+                   build_erlang_error_msg(":noproc"),
+                   {:erlang, :link, [remote_pid(node(), 7)]}
+    end
+
+    test "raises ErlangError for a port, also of the client's node from another creation, since the client has none open" do
+      for port <- [closed_port(), other_creation_port()] do
+        assert_error ErlangError,
+                     build_erlang_error_msg(":noproc"),
+                     {:erlang, :link, [port]}
+      end
+    end
+
+    test "gives a caller that traps exits an EXIT message for a process that has ended" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      Process.flag(:trap_exit, true)
+
+      assert :erlang.link(pid) === true
+      assert_receive {:EXIT, ^pid, :noproc}
+    end
+
+    test "gives a caller that traps exits an EXIT message for a PID of the client's node from another creation" do
+      pid = remote_pid(node(), 7)
+      Process.flag(:trap_exit, true)
+
+      assert :erlang.link(pid) === true
+      assert_receive {:EXIT, ^pid, :noproc}
+    end
+
+    test "gives a caller that traps exits an EXIT message for a port, also of the client's node from another creation" do
+      Process.flag(:trap_exit, true)
+
+      for port <- [closed_port(), other_creation_port()] do
+        assert :erlang.link(port) === true
+        assert_receive {:EXIT, ^port, :noproc}
+      end
+    end
+
+    test "gives a caller that traps exits an EXIT message for a process of another node" do
+      pid = remote_pid()
+      Process.flag(:trap_exit, true)
+
+      assert :erlang.link(pid) === true
+      assert_receive {:EXIT, ^pid, :noconnection}
+    end
+
+    test "ends the caller for a process of another node when it doesn't trap exits" do
+      pid = remote_pid()
+
+      # The signal reaches the caller after the call returns, so the caller waits for it.
+      {caller, monitor} =
+        spawn_monitor(fn ->
+          :erlang.link(pid)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:DOWN, ^monitor, :process, ^caller, :noconnection}
+    end
+
+    test "raises ArgumentError if the argument is not a pid or a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid or a port"),
+                   {:erlang, :link, [:a]}
+    end
+
+    test "raises ArgumentError if the argument is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the port identifier does not refer to an existing port"
+                   ),
+                   {:erlang, :link, [remote_port()]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.link(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :link, [:a], @erts_info}
+
+      port = wrap_term(closed_port())
+
+      noproc_frame =
+        try do
+          :erlang.link(port)
+        catch
+          :error, :noproc -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert noproc_frame == {:erlang, :link, [closed_port()], @erts_info}
+    end
+  end
+
   describe "list_to_atom/1" do
     test "empty list" do
       # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
@@ -11387,6 +12025,226 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "monitor/2" do
+    # The client-only tests have no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "monitors a live process, which sends DOWN with its exit reason when it ends" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref = :erlang.monitor(:process, pid)
+
+      assert is_reference(ref)
+      refute_received _message
+
+      Process.exit(pid, :my_reason)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "gives a new reference each time, and each monitor fires" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref1 = :erlang.monitor(:process, pid)
+      ref2 = :erlang.monitor(:process, pid)
+
+      assert ref1 != ref2
+
+      Process.exit(pid, :my_reason)
+
+      assert_receive {:DOWN, ^ref1, :process, ^pid, :my_reason}
+      assert_receive {:DOWN, ^ref2, :process, ^pid, :my_reason}
+    end
+
+    test "makes no monitor of the caller on itself" do
+      ref = :erlang.monitor(:process, self())
+
+      assert is_reference(ref)
+      assert :erlang.demonitor(ref, [:info]) === false
+      refute_received _message
+    end
+
+    test "sends DOWN with noproc at once for a process that has ended, or a PID of the client's node from another creation" do
+      {dead_pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^dead_pid, :normal}
+
+      for pid <- [dead_pid, remote_pid(node(), 7)] do
+        ref = :erlang.monitor(:process, pid)
+        assert_receive {:DOWN, ^ref, :process, ^pid, :noproc}
+      end
+    end
+
+    test "sends DOWN with noconnection at once for a process of another node" do
+      pid = remote_pid()
+
+      ref = :erlang.monitor(:process, pid)
+
+      assert_receive {:DOWN, ^ref, :process, ^pid, :noconnection}
+    end
+
+    test "monitors a process by its name, also given with the client's node" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_monitor_1, pid)
+
+      ref1 = :erlang.monitor(:process, :my_name_to_monitor_1)
+      ref2 = :erlang.monitor(:process, {:my_name_to_monitor_1, node()})
+
+      refute_received _message
+
+      Process.exit(pid, :my_reason)
+
+      for ref <- [ref1, ref2] do
+        assert_receive {:DOWN, ^ref, :process, {:my_name_to_monitor_1, node}, :my_reason}
+                       when node == node()
+      end
+    end
+
+    test "keeps watching the process when its name is unregistered" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_monitor_2, pid)
+
+      ref = :erlang.monitor(:process, :my_name_to_monitor_2)
+      :erlang.unregister(:my_name_to_monitor_2)
+
+      refute_received _message
+
+      Process.exit(pid, :my_reason)
+
+      assert_receive {:DOWN, ^ref, :process, {:my_name_to_monitor_2, node}, :my_reason}
+                     when node == node()
+    end
+
+    test "makes no monitor of the caller on itself by its name" do
+      :erlang.register(:my_name_to_monitor_3, self())
+
+      ref = :erlang.monitor(:process, :my_name_to_monitor_3)
+
+      assert is_reference(ref)
+      assert :erlang.demonitor(ref, [:info]) === false
+      refute_received _message
+    end
+
+    test "sends DOWN with noproc at once for a port monitor on the name of a process" do
+      :erlang.register(:my_name_to_monitor_4, self())
+
+      ref = :erlang.monitor(:port, :my_name_to_monitor_4)
+
+      assert_receive {:DOWN, ^ref, :port, {:my_name_to_monitor_4, node}, :noproc}
+                     when node == node()
+    end
+
+    test "sends DOWN with noproc at once for a name nobody has, also given with the client's node" do
+      for type <- [:process, :port], item <- [:my_name, {:my_name, node()}] do
+        ref = :erlang.monitor(type, item)
+        assert_receive {:DOWN, ^ref, ^type, {:my_name, node}, :noproc} when node == node()
+      end
+    end
+
+    test "sends DOWN with noproc at once for a port, also of the client's node from another creation" do
+      for port <- [closed_port(), other_creation_port()] do
+        ref = :erlang.monitor(:port, port)
+        assert_receive {:DOWN, ^ref, :port, ^port, :noproc}
+      end
+    end
+
+    test "monitors the time offset with a monitor that never fires" do
+      ref = :erlang.monitor(:time_offset, :clock_service)
+
+      assert is_reference(ref)
+      refute_received _message
+      assert :erlang.demonitor(ref, [:info]) === true
+    end
+
+    test "monitors from a spawned process" do
+      target = spawn(fn -> Process.sleep(:infinity) end)
+      test_pid = self()
+
+      spawn(fn ->
+        ref = :erlang.monitor(:process, target)
+        send(test_pid, {:monitored, ref})
+
+        receive do
+          message -> send(test_pid, {:forwarded, message})
+        end
+      end)
+
+      assert_receive {:monitored, ref}
+      Process.exit(target, :my_reason)
+
+      assert_receive {:forwarded, {:DOWN, ^ref, :process, ^target, :my_reason}}
+    end
+
+    test "raises ArgumentError if the type is not a monitor type" do
+      for type <- [:a, 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid monitor type"),
+                     {:erlang, :monitor, [type, self()]}
+      end
+    end
+
+    test "raises ArgumentError if a process item is not a pid, a name or a name on the client's node" do
+      for item <- [
+            1,
+            closed_port(),
+            make_ref(),
+            {:my_name, :a@host},
+            {1, node()},
+            {:my_name, node(), node()}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a pid"),
+                     {:erlang, :monitor, [:process, item]}
+      end
+    end
+
+    test "raises ArgumentError if a port item is not a port, a name or a name on the client's node" do
+      for item <- [1, self(), {:my_name, :a@host}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a port"),
+                     {:erlang, :monitor, [:port, item]}
+      end
+    end
+
+    test "raises ArgumentError if a port item is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a local port"),
+                   {:erlang, :monitor, [:port, remote_port()]}
+    end
+
+    test "raises ArgumentError if a time offset item is not clock_service" do
+      for item <- [:a, self()] do
+        assert_error ArgumentError, "argument error", {:erlang, :monitor, [:time_offset, item]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.monitor(:process, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :monitor, [:process, 1], @erts_info}
+    end
+
+    test "error frame carries the badtype cause for a bad type" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.monitor(arg, :my_name)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :monitor, [:a, :my_name],
+                [error_info: %{cause: :badtype, module: :erl_erts_errors}]}
+    end
+  end
+
   # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
   # always `hologram_client`.
   describe "monitor_node/2" do
@@ -13466,6 +14324,81 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "process_flag/2" do
+    # The client-only tests have no counterpart here:
+    # "throws the error of a function that isn't ported for the other flags"
+    # "throws when the build doesn't ship the scheduler, also for an invalid flag"
+
+    test "sets trap_exit and gives its old value" do
+      assert :erlang.process_flag(:trap_exit, true) === false
+      assert {:trap_exit, true} == Process.info(self(), :trap_exit)
+
+      assert :erlang.process_flag(:trap_exit, true) === true
+      assert :erlang.process_flag(:trap_exit, false) === true
+      assert {:trap_exit, false} == Process.info(self(), :trap_exit)
+
+      assert :erlang.process_flag(:trap_exit, false) === false
+    end
+
+    test "sets trap_exit of the process that calls it" do
+      test_pid = self()
+
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          :erlang.process_flag(:trap_exit, true)
+          send(test_pid, {:trap_exit, Process.info(self(), :trap_exit)})
+        end)
+
+      assert_receive {:trap_exit, {:trap_exit, true}}
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      assert {:trap_exit, false} == Process.info(self(), :trap_exit)
+    end
+
+    test "raises ArgumentError if the trap_exit value is not a boolean" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "invalid value for this process flag"),
+                   {:erlang, :process_flag, [:trap_exit, 1]}
+    end
+
+    test "raises ArgumentError if the flag is an unknown atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid process flag"),
+                   {:erlang, :process_flag, [:a, true]}
+    end
+
+    test "raises ArgumentError if the flag is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid process flag"),
+                   {:erlang, :process_flag, [1, true]}
+    end
+
+    test "error frame carries args and error_info" do
+      value = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.process_flag(:trap_exit, value)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :process_flag, [:trap_exit, 1], @erts_info}
+
+      flag = wrap_term(:a)
+
+      badopt_frame =
+        try do
+          :erlang.process_flag(flag, value)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert badopt_frame ==
+               {:erlang, :process_flag, [:a, 1],
+                [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+  end
+
   describe "put/2" do
     test "returns :undefined for a missing key" do
       result =
@@ -15041,6 +15974,261 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "spawn_link/3" do
+    # The client-only tests have no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    test "links the new process to the caller before it runs" do
+      # It sleeps, so the link is still there when it's read.
+      pid = :erlang.spawn_link(:timer, :sleep, [:infinity])
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert {:links, [self_pid]} = Process.info(self(), :links)
+      assert self_pid == pid
+    end
+
+    test "sends the caller an exit signal when the new process ends" do
+      Process.flag(:trap_exit, true)
+
+      pid = :erlang.spawn_link(:erlang, :exit, [:boom])
+
+      assert_receive {:EXIT, ^pid, :boom}
+    end
+
+    test "raises ArgumentError if the first argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :spawn_link, [123, :a, []]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :spawn_link, [:erlang, 123, []]}
+    end
+
+    test "raises ArgumentError if the third argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :spawn_link, [:erlang, :a, 123]}
+    end
+
+    test "raises ArgumentError if the third argument is not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :spawn_link, [:erlang, :a, [1 | 2]]}
+    end
+
+    test "raises ArgumentError that reports all the invalid arguments" do
+      expected_msg =
+        build_multi_argument_error_msg([
+          {1, "not an atom"},
+          {2, "not an atom"},
+          {3, "not a list"}
+        ])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :spawn_link, [1, 2, 3]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:bad)
+
+      top_frame =
+        try do
+          :erlang.spawn_link(:m, :f, arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :spawn_link, [:m, :f, :bad], @erts_info}
+    end
+  end
+
+  describe "spawn_opt/4" do
+    # The client-only tests have no counterpart here:
+    # "throws for {link, Opts} and {monitor, Opts} with options, after checking the other options and the arguments"
+    # "raises ArgumentError for a scheduler other than 0 and 1"
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    test "with no options spawns the process without a link or a monitor" do
+      pid = :erlang.spawn_opt(:erlang, :is_atom, [:a], [])
+
+      assert is_pid(pid)
+      assert Process.info(self(), :links) == {:links, []}
+      assert Process.info(self(), :monitors) == {:monitors, []}
+    end
+
+    test "with link links the new process to the caller before it runs" do
+      # It sleeps, so the link is still there when it's read.
+      pid = :erlang.spawn_opt(:timer, :sleep, [:infinity], [:link])
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert {:links, [self_pid]} = Process.info(self(), :links)
+      assert self_pid == pid
+    end
+
+    test "with monitor returns the PID and the monitor's reference, and monitors the new process before it runs" do
+      {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], [:monitor])
+
+      assert is_reference(ref)
+      assert Process.info(self(), :links) == {:links, []}
+      assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+    end
+
+    test "with link and monitor gives the EXIT before the DOWN" do
+      Process.flag(:trap_exit, true)
+
+      for options <- [[:link, :monitor], [:monitor, :link], [{:monitor, []}, {:link, []}]] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :exit, [:boom], options)
+
+        assert_receive message_1
+        assert_receive message_2
+
+        assert message_1 == {:EXIT, pid, :boom}
+        assert message_2 == {:DOWN, ref, :process, pid, :boom}
+      end
+    end
+
+    test "takes each option" do
+      max_heap_map = %{
+        size: 233,
+        kill: true,
+        error_logger: false,
+        include_shared_binaries: true,
+        other: 1
+      }
+
+      option_lists = [
+        [priority: :low],
+        [priority: :normal],
+        [priority: :high],
+        [priority: :max],
+        [min_heap_size: 0],
+        [min_heap_size: 1000],
+        [min_bin_vheap_size: 46_422],
+        [max_heap_size: 0],
+        [min_heap_size: 1000, max_heap_size: 0],
+        [max_heap_size: 2 ** 59 - 1],
+        [max_heap_size: max_heap_map],
+        [fullsweep_after: 0],
+        [fullsweep_after: 2 ** 59 - 1],
+        [message_queue_data: :off_heap],
+        [message_queue_data: :on_heap],
+        [async_dist: true],
+        [async_dist: false],
+        [scheduler: 0],
+        [scheduler: 1]
+      ]
+
+      for options <- option_lists do
+        assert is_pid(:erlang.spawn_opt(:erlang, :is_atom, [:a], options))
+      end
+
+      assert Process.info(self(), :links) == {:links, []}
+      assert Process.info(self(), :monitors) == {:monitors, []}
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      option_lists = [
+        [:a],
+        [:reply],
+        [reply_tag: :a],
+        [link: :a],
+        [link: [:a]],
+        [{:link, [], 1}],
+        [monitor: [:a]],
+        [monitor: [alias: :a]],
+        [monitor: [{:tag, :a} | :a]],
+        [priority: :a],
+        [min_heap_size: -1],
+        [min_heap_size: 2 ** 59],
+        [min_bin_vheap_size: -1],
+        [max_heap_size: -1],
+        [max_heap_size: 232],
+        [max_heap_size: 2 ** 59],
+        [max_heap_size: 1.0],
+        [max_heap_size: %{}],
+        [max_heap_size: %{kill: true}],
+        [max_heap_size: %{size: 0, kill: 1}],
+        [max_heap_size: %{size: 5}],
+        [min_heap_size: 1000, max_heap_size: 500],
+        [max_heap_size: 500, min_heap_size: 1000],
+        [fullsweep_after: -1],
+        [message_queue_data: :a],
+        [async_dist: 1],
+        [scheduler: -1],
+        [scheduler: :a]
+      ]
+
+      for options <- option_lists do
+        assert_error ArgumentError,
+                     build_argument_error_msg(4, "invalid spawn option"),
+                     {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], options]}
+      end
+    end
+
+    test "raises ArgumentError if the fourth argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(4, "not a list"),
+                   {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], :link]}
+    end
+
+    test "raises ArgumentError if the fourth argument is not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(4, "not a proper list"),
+                   {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], [:link | :monitor]]}
+    end
+
+    test "raises ArgumentError if the first argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :spawn_opt, [123, :is_atom, [:a], []]}
+    end
+
+    test "raises ArgumentError if the second argument is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not an atom"),
+                   {:erlang, :spawn_opt, [:erlang, 123, [:a], []]}
+    end
+
+    test "raises ArgumentError if the third argument is not a proper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :spawn_opt, [:erlang, :is_atom, [1 | 2], []]}
+    end
+
+    test "raises ArgumentError that reports the invalid arguments and the invalid option" do
+      expected_msg =
+        build_multi_argument_error_msg([
+          {1, "not an atom"},
+          {2, "not an atom"},
+          {3, "not a list"},
+          {4, "invalid spawn option"}
+        ])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :spawn_opt, [1, 2, 3, [:a]]}
+    end
+
+    test "error frame carries args and error_info, with the badopt cause for an invalid option" do
+      bad_args = wrap_term([:m, :f, :a, []])
+      bad_options = wrap_term([:erlang, :is_atom, [:a], [:a]])
+
+      for {args, error_info} <- [
+            {bad_args, @erts_info},
+            {bad_options, [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+          ] do
+        top_frame =
+          try do
+            apply(:erlang, :spawn_opt, args)
+          rescue
+            _error -> hd(wrap_term(__STACKTRACE__))
+          end
+
+        assert top_frame == {:erlang, :spawn_opt, args, error_info}
+      end
+    end
+  end
+
   describe "split_binary/2" do
     test "splits binary at position 0" do
       binary = "0123456789"
@@ -16078,6 +17266,69 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :universaltime_to_posixtime, [:a], @erts_info}
+    end
+  end
+
+  describe "unlink/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "takes the link away from both ends" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert :erlang.unlink(pid) === true
+      assert {:links, []} == Process.info(self(), :links)
+      assert {:links, []} == Process.info(pid, :links)
+    end
+
+    test "returns true for a process it isn't linked to, itself, a process that has ended, a process of another node and a port, also of the client's node from another creation" do
+      waiting = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(waiting, :kill) end)
+      {ended, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^ended, :normal}
+
+      for arg <- [waiting, self(), ended, remote_pid(), closed_port(), other_creation_port()] do
+        assert :erlang.unlink(arg) === true
+      end
+    end
+
+    test "leaves an EXIT message that is already in the mailbox" do
+      Process.flag(:trap_exit, true)
+      # Linked and monitored at once, since the process can end before a later monitor is set.
+      {pid, monitor} = :erlang.spawn_opt(fn -> exit(:boom) end, [:link, :monitor])
+
+      # The ended process sends its link signals before its monitor ones, and signals from one sender
+      # keep their order, so the EXIT message is in the mailbox once the DOWN one is.
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :boom}
+
+      assert :erlang.unlink(pid) === true
+      assert_received {:EXIT, ^pid, :boom}
+    end
+
+    test "raises ArgumentError if the argument is not a pid or a port" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unlink, [:a]}
+    end
+
+    test "raises ArgumentError if the argument is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unlink, [remote_port()]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.unlink(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :unlink, [:a], @erts_info}
     end
   end
 

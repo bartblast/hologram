@@ -13,6 +13,7 @@ import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import LiteralSet from "./literal_set.mjs";
 import NodeTable from "./erts/node_table.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
+import ProcessExit from "./errors/process_exit.mjs";
 import ScriptEvaluator from "./script_evaluator.mjs";
 import StringOrder from "./string_order.mjs";
 import Type from "./type.mjs";
@@ -1395,16 +1396,8 @@ export default class Interpreter {
 
     const moduleProxy = globalThis[moduleJsName];
 
-    const fun = () => {
-      const module = Interpreter.inspect(Type.atom(moduleExName));
-
-      const message =
-        `Function ${module}.${functionName}/${arity} is not yet ported.\n` +
-        `  * Check implementation status: https://hologram.page/reference/client-runtime\n` +
-        `  * If the function is not marked 'in progress' and is critical for your project, you may request it here: https://github.com/bartblast/hologram/issues`;
-
-      throw new HologramInterpreterError(message);
-    };
+    const fun = () =>
+      Interpreter.raiseNotYetPortedError(moduleExName, functionName, arity);
 
     moduleProxy[`${functionName}/${arity}`] = fun;
 
@@ -2264,6 +2257,25 @@ export default class Interpreter {
     Interpreter.raiseError("Hologram.MisuseError", message);
   }
 
+  // Throws the error of a function the client doesn't have yet. A port that has only some
+  // cases of its function gives the case it lacks, like "the :priority flag", as unportedCase.
+  static raiseNotYetPortedError(
+    moduleExName,
+    functionName,
+    arity,
+    unportedCase = null,
+  ) {
+    const module = Interpreter.inspect(Type.atom(moduleExName));
+    const forCase = unportedCase === null ? "" : ` for ${unportedCase}`;
+
+    const message =
+      `Function ${module}.${functionName}/${arity} is not yet ported${forCase}.\n` +
+      `  * Check implementation status: https://hologram.page/reference/client-runtime\n` +
+      `  * If the function is not marked 'in progress' and is critical for your project, you may request it here: https://github.com/bartblast/hologram/issues`;
+
+    throw new HologramInterpreterError(message);
+  }
+
   // For compiled receive: called when no message matches and the process would have to wait for one
   // (the wait instruction, and wait_timeout when there is time left to wait). A pausable function makes
   // its process wait instead of running a wait, so only plain code and waiting copies call it for one.
@@ -2516,6 +2528,8 @@ export default class Interpreter {
     afterBlock,
     context,
   ) {
+    let isProcessEnding = false;
+
     try {
       let bodyResult;
 
@@ -2565,10 +2579,14 @@ export default class Interpreter {
         context,
         Interpreter.raiseTryClauseError,
       );
+    } catch (error) {
+      isProcessEnding = ProcessExit.is(error);
+      throw error;
     } finally {
       // The after block always runs (on success, handled failure, or
-      // re-propagated failure) and never changes the return value.
-      if (afterBlock !== null) {
+      // re-propagated failure) and never changes the return value. Only an
+      // exit signal that ends the process skips it, as on the BEAM.
+      if (afterBlock !== null && !isProcessEnding) {
         afterBlock(Interpreter.cloneContext(context));
       }
     }
@@ -2583,6 +2601,8 @@ export default class Interpreter {
     afterBlock,
     context,
   ) {
+    let isProcessEnding = false;
+
     try {
       let bodyResult;
 
@@ -2632,11 +2652,15 @@ export default class Interpreter {
         context,
         Interpreter.raiseTryClauseError,
       );
+    } catch (error) {
+      isProcessEnding = ProcessExit.is(error);
+      throw error;
     } finally {
       // The after block always runs (on success, handled failure, or
-      // re-propagated failure) and never changes the return value. Awaiting
+      // re-propagated failure) and never changes the return value. Only an
+      // exit signal that ends the process skips it, as on the BEAM. Awaiting
       // settles an async after block before this function resolves.
-      if (afterBlock !== null) {
+      if (afterBlock !== null && !isProcessEnding) {
         await afterBlock(Interpreter.cloneContext(context));
       }
     }

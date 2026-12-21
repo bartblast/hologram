@@ -2087,6 +2087,95 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "remote function call using each spawn function, module, function and args are all spelled out",
+         %{empty_call_graph: call_graph} do
+      module = %IR.AtomType{value: DateTime}
+      function = %IR.AtomType{value: :utc_now}
+      args = %IR.ListType{data: [%IR.Variable{name: :x}]}
+      node = %IR.Variable{name: :node}
+      options = %IR.ListType{data: []}
+
+      calls = [
+        {:spawn, [module, function, args]},
+        {:spawn_link, [module, function, args]},
+        {:spawn_monitor, [module, function, args]},
+        {:spawn_opt, [module, function, args, options]},
+        {:spawn_request, [module, function, args]},
+        {:spawn_request, [module, function, args, options]},
+        {:spawn, [node, module, function, args]},
+        {:spawn_link, [node, module, function, args]},
+        {:spawn_monitor, [node, module, function, args]},
+        {:spawn_opt, [node, module, function, args, options]},
+        {:spawn_request, [node, module, function, args]},
+        {:spawn_request, [node, module, function, args, options]}
+      ]
+
+      for {{spawn_function, spawn_args}, index} <- Enum.with_index(calls) do
+        ir = %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: spawn_function,
+          args: spawn_args
+        }
+
+        from_vertex = {Module1, :my_fun, index}
+        build(call_graph, ir, from_vertex)
+
+        edges = for {^from_vertex, to_vertex} <- sorted_edges(call_graph), do: to_vertex
+
+        assert edges == [{DateTime, :utc_now, 1}, {:erlang, spawn_function, length(spawn_args)}]
+      end
+    end
+
+    test "remote function call using a spawn function with a node and options, all spelled out",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn_opt,
+        args: [
+          %IR.RemoteFunctionCall{
+            module: %IR.AtomType{value: :erlang},
+            function: :node,
+            args: []
+          },
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]},
+          %IR.ListType{data: [%IR.AtomType{value: Module2}]}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, Module2},
+               {{Module1, :my_fun_1, 4}, {DateTime, :utc_now, 1}},
+               {{Module1, :my_fun_1, 4}, {:erlang, :node, 0}},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn_opt, 5}}
+             ]
+    end
+
+    test "remote function call using spawn_request/4 whose third argument is not spelled out",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :spawn_request,
+        args: [
+          %IR.AtomType{value: :nonode@nohost},
+          %IR.AtomType{value: DateTime},
+          %IR.Variable{name: :function},
+          %IR.ListType{data: []}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {:erlang, :spawn_request, 4}}
+             ]
+    end
+
     test "tuple", %{empty_call_graph: call_graph} do
       tuple = {%IR.AtomType{value: Module1}, %IR.AtomType{value: Module5}}
       result = build(call_graph, tuple, :vertex_1)
