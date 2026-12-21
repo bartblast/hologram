@@ -18,6 +18,43 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), inspect(Page1.test_match_specs()))
   end
 
+  # The client's inspect has no limit, so the long results need the limit lifted on the server.
+  feature "walking a table gives the same keys and objects as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Walk tables"))
+    |> assert_text(css("#result"), inspect(Page1.walk_tables(), limit: :infinity))
+  end
+
+  feature "single object functions give the same results as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Use single objects"))
+    |> assert_text(css("#result"), inspect(Page1.use_single_objects(), limit: :infinity))
+  end
+
+  feature "a named table can be found and renamed as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Use table names"))
+    |> assert_text(css("#result"), inspect(Page1.use_table_names()))
+  end
+
+  feature "a counter with a missing key raises the same error as on the server", %{
+    session: session
+  } do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.missing_counter_message()
+      |> inspect()
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Update missing counter"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "a missing table raises the same error as on the server", %{session: session} do
     # The browser shows repeated spaces as one.
     expected =
