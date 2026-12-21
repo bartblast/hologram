@@ -840,18 +840,26 @@ defmodule Hologram.Test.DifferentialTest do
              )
     end
 
-    # The JS runtime calls Enum.to_list/1 for the comprehension, and Elixir inlines Kernel.elem/2.
+    # The JS runtime calls Enum.to_list/1 for the comprehension. Elixir inlines Kernel.elem/2, since
+    # 1.20 only after the IR is taken, so before that the IR has :erlang.element/2, which is ported.
     test "counts a call the BEAM file's imports lack as missing", %{
       binary: binary,
       tmp_dir: tmp_dir
     } do
       {:ok, {_module, [imports: imports]}} = :beam_lib.chunks(binary, [:imports])
 
-      for {function, args, missing} <- [
-            {{:collect, 1}, [[1]], {Enum, :to_list, 1}},
-            {{:first, 1}, [{1}], {Kernel, :elem, 2}}
+      first_skipped_calls =
+        if Version.match?(System.version(), ">= 1.20.0") do
+          %{{:missing, {Kernel, :elem, 2}} => 1}
+        else
+          %{}
+        end
+
+      for {function, args, skipped_calls} <- [
+            {{:collect, 1}, [[1]], %{{:missing, {Enum, :to_list, 1}} => 1}},
+            {{:first, 1}, [{1}], first_skipped_calls}
           ] do
-        assert missing not in imports
+        for {:missing, missing} <- Map.keys(skipped_calls), do: assert(missing not in imports)
 
         run =
           run_module(binary, tmp_dir,
@@ -862,7 +870,7 @@ defmodule Hologram.Test.DifferentialTest do
           )
 
         assert run.different == []
-        assert run.skipped_calls == %{{:missing, missing} => 1}
+        assert run.skipped_calls == skipped_calls
       end
     end
 
