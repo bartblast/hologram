@@ -7155,6 +7155,30 @@ defmodule Hologram.CompilerTest do
       assert checks_with_plt == 0
     end
 
+    test "renders the port that styles ANSI codes only when it's reached", %{
+      call_graph: call_graph,
+      encode_plt: encode_plt,
+      ir_plt: ir_plt
+    } do
+      # As the compile lists them, since the Elixir code of ported functions reaches IO.ANSI.
+      runtime_mfas =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+        |> CallGraph.list_runtime_mfas()
+
+      opts = [js_dir: @js_dir, subsystems: [:data_layer]]
+      ansi_mfas = [{IO.ANSI, :red, 0}, {:io, :_style_ansi_text, 2}]
+
+      without_ansi = build_runtime_js(runtime_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      with_ansi =
+        build_runtime_js(runtime_mfas ++ ansi_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      refute without_ansi =~ "_style_ansi_text"
+      assert with_ansi =~ ~s/defineErlangFunction("io", "_style_ansi_text", 2/
+    end
+
     test "renders nothing for the records vertex of a module that defines no records", %{
       encode_plt: encode_plt,
       ir_plt: ir_plt

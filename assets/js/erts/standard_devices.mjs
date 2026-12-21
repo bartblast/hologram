@@ -17,6 +17,11 @@ import Type from "../type.mjs";
 // holds the unfinished line after it. A held line is printed by a timeout, or when the other device
 // prints, which keeps the order of the output. So only one device holds text at a time.
 //
+// Not every browser's console knows ANSI escape codes, so the private port :io._style_ansi_text/2
+// turns them into the console's own %c styles. It's only in the bundles of apps that use IO.ANSI.
+// Without it, the text is printed as it is, codes included. A style stays until a code changes it,
+// also for the next prints and on the other device, as both print to one console.
+//
 // With a terminal set, the text goes there as it is and at once, and nothing goes to the console.
 //
 // A malformed request gets the reply to an unknown one, where OTP 29's user device would crash on
@@ -34,6 +39,10 @@ export default class StandardDevices {
   static #heldDevice = null;
   static #heldText = "";
   static #heldTimeout = null;
+
+  // The style the ANSI codes printed so far have left for the next text, as :io._style_ansi_text/2
+  // gives it. It's empty for plain text.
+  static #style = {};
 
   static #terminal = null;
 
@@ -59,8 +68,10 @@ export default class StandardDevices {
     return $.#terminal;
   }
 
+  // Codes that go to a terminal style only what it shows, so the console starts with no style after it.
   static set terminal(terminal) {
     $.flush();
+    $.#style = {};
     $.#terminal = terminal;
   }
 
@@ -74,19 +85,9 @@ export default class StandardDevices {
 
   // Prints the unfinished line, if a device holds one.
   static flush() {
-    if ($.#heldDevice === null) {
-      return;
+    if ($.#heldDevice !== null) {
+      $.#printHeld(false);
     }
-
-    const device = $.#heldDevice;
-    const text = $.#heldText;
-
-    clearTimeout($.#heldTimeout);
-    $.#heldDevice = null;
-    $.#heldText = "";
-    $.#heldTimeout = null;
-
-    $.#print(device, text);
   }
 
   static isDevice(pid) {
@@ -128,6 +129,7 @@ export default class StandardDevices {
     $.#heldTimeout = null;
 
     $.#groupLeader = null;
+    $.#style = {};
     $.#terminal = null;
   }
 
@@ -155,7 +157,7 @@ export default class StandardDevices {
 
     // Held text belongs to this device here, so it starts the first line.
     $.#hold(device, text.slice(0, lastLineEnd));
-    $.flush();
+    $.#printHeld(true);
 
     // Printing may have made the other device hold a line, when the page wraps the console with code
     // that writes to it, so the rest goes through the checks above again.
@@ -372,11 +374,25 @@ export default class StandardDevices {
     }
   }
 
-  static #print(device, text) {
+  // Prints the held text. A finished line is printed also when it's empty.
+  static #printHeld(isLineFinished) {
+    const device = $.#heldDevice;
+    const args = $.#toConsoleArguments($.#heldText);
+
+    clearTimeout($.#heldTimeout);
+    $.#heldDevice = null;
+    $.#heldText = "";
+    $.#heldTimeout = null;
+
+    // Text that only changes the style, like a reset after a line, leaves nothing to show.
+    if (!isLineFinished && args.length === 1 && args[0] === "") {
+      return;
+    }
+
     if (device === "user") {
-      console.log(text);
+      console.log(...args);
     } else {
-      console.error(text);
+      console.error(...args);
     }
   }
 
@@ -481,6 +497,30 @@ export default class StandardDevices {
       );
 
     return areValid ? Type.atom("ok") : $.#error(Type.atom("enotsup"));
+  }
+
+  // The arguments of the console call that prints the text.
+  static #toConsoleArguments(text) {
+    const port = "_style_ansi_text/2";
+    let args = [text];
+
+    // Looked up for each print, since a page's bundle can bring the port after the first ones. The
+    // module is undefined when no bundle has a function of :io, and a missing function reads as one
+    // that raises, hence the check for an own property.
+    const ioModule = globalThis.Erlang_Io ?? {};
+
+    if (
+      (text.includes("\x1b") || Object.keys($.#style).length > 0) &&
+      Object.hasOwn(ioModule, port)
+    ) {
+      ({args, style: $.#style} = ioModule[port](text, $.#style));
+    }
+
+    // Chrome reads "%%" as an escaped "%" also in a call with one argument, where Firefox and Safari
+    // don't, so the text is printed as a format string, which they all read the same way.
+    return args.length === 1 && args[0].includes("%%")
+      ? [`%c${args[0].replaceAll("%", "%%")}`, ""]
+      : args;
   }
 }
 

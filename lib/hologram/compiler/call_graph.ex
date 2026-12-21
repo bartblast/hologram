@@ -122,6 +122,14 @@ defmodule Hologram.Compiler.CallGraph do
   # nothing printed meaning 0).
   @dump_version 6
 
+  # The private port that turns ANSI escape codes into styles of the browser's console. The standard
+  # output devices of the client runtime call it when it's in a bundle, and print the codes as they
+  # are otherwise. So it ships only in apps whose code reaches a function of IO.ANSI that returns
+  # escape codes. The list comes from the module itself, since newer Elixir versions add functions.
+  @ansi_edges for {function, arity} <- IO.ANSI.__info__(:functions),
+                  function not in [:enabled?, :format, :format_fragment, :syntax_colors],
+                  do: {{IO.ANSI, function, arity}, {:io, :_style_ansi_text, 2}}
+
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field) or gets it passed in as an argument
   # (e.g. the exception module elixir_errors:raise/3 is given), so static IR
@@ -372,6 +380,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
+    {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
+    {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
+    {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
     {{:lists, :filter, 2}, {:erlang, :error, 1}},
     {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
     {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
@@ -785,8 +796,10 @@ defmodule Hologram.Compiler.CallGraph do
   Erlang functions depending on other Erlang functions, dynamic dispatch
   where the callee module is read from data (e.g. a struct's calendar field),
   edges needed by client-runtime mechanisms (e.g. error message derivation),
-  and an edge from each ported Erlang function that calls callbacks to the
-  callback call vertex (see `callback_call_vertex/0`).
+  edges from the functions of IO.ANSI that return escape codes to the port that
+  shows them in the browser's console, and an edge from each ported Erlang
+  function that calls callbacks to the callback call vertex (see
+  `callback_call_vertex/0`).
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
@@ -797,6 +810,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     update_graph(pid, fn graph ->
       graph
+      |> Digraph.add_edges(@ansi_edges)
       |> Digraph.add_edges(client_runtime_edges)
       |> Digraph.add_edges(@dynamic_dispatch_edges)
       |> Digraph.add_edges(@erlang_mfa_edges)

@@ -731,7 +731,129 @@ describe("StandardDevices", () => {
     });
   });
 
+  describe("ANSI codes", () => {
+    // What the console call for the line gets.
+    function print(text) {
+      calls = [];
+      StandardDevices.write("user", `${text}\n`);
+      assert.strictEqual(calls.length, 1);
+
+      return calls[0].slice(1);
+    }
+
+    it("keeps the style over a line end and for the next prints", () => {
+      assert.deepStrictEqual(print("\x1b[31ma\nb"), [
+        "%ca\nb",
+        "color: #cd3131",
+      ]);
+
+      assert.deepStrictEqual(print("5%"), ["%c5%%", "color: #cd3131"]);
+
+      calls = [];
+      StandardDevices.write("standard_error", "c\n");
+
+      assert.deepStrictEqual(calls, [["error", "%cc", "color: #cd3131"]]);
+      assert.deepStrictEqual(print("\x1b[0md"), ["d"]);
+      assert.deepStrictEqual(print("e"), ["e"]);
+    });
+
+    it("joins a code that is written in pieces", () => {
+      StandardDevices.write("user", "\x1b[3");
+      assert.deepStrictEqual(print("1ma"), ["%ca", "color: #cd3131"]);
+    });
+
+    it("prints an unfinished line with its style", () => {
+      StandardDevices.write("user", "\x1b[31ma");
+      clock.runAll();
+
+      assert.deepStrictEqual(calls, [["log", "%ca", "color: #cd3131"]]);
+    });
+
+    it("prints an unfinished line only when it has text", () => {
+      StandardDevices.write("user", "\x1b[31ma\n\x1b[0m");
+      clock.runAll();
+      assert.strictEqual(calls.length, 1);
+
+      // The style is still changed.
+      assert.deepStrictEqual(print("b"), ["b"]);
+    });
+
+    it("carries the style of a held line with no text to the other device", () => {
+      StandardDevices.write("user", "\x1b[31m");
+      StandardDevices.write("standard_error", "a\n");
+
+      assert.deepStrictEqual(calls, [["error", "%ca", "color: #cd3131"]]);
+    });
+
+    it("prints a finished line that has only codes", () => {
+      assert.deepStrictEqual(print("\x1b[31m"), [""]);
+    });
+
+    it("escapes percent signs only where they count", () => {
+      assert.deepStrictEqual(print("5% %c\x1b[31m%%"), [
+        "5%% %%c%c%%%%",
+        "color: #cd3131",
+      ]);
+
+      assert.deepStrictEqual(print("\x1b[0m5% %c"), ["5% %c"]);
+      assert.deepStrictEqual(print("\x1b[0m5%%"), ["%c5%%%%", ""]);
+    });
+
+    describe("without the port that styles them", () => {
+      let ioModule;
+
+      beforeEach(() => {
+        ioModule = globalThis.Erlang_Io;
+        globalThis.Erlang_Io = {};
+      });
+
+      afterEach(() => {
+        globalThis.Erlang_Io = ioModule;
+      });
+
+      it("prints the text as it is, codes included", () => {
+        assert.deepStrictEqual(print("5% \x1b[31ma\x1b[2J"), [
+          "5% \x1b[31ma\x1b[2J",
+        ]);
+
+        assert.deepStrictEqual(print("b"), ["b"]);
+      });
+
+      it("prints the text as it is when no function of :io is defined", () => {
+        delete globalThis.Erlang_Io;
+        assert.deepStrictEqual(print("\x1b[31ma"), ["\x1b[31ma"]);
+      });
+
+      it("doesn't call a missing function of a module proxy", () => {
+        delete globalThis.Erlang_Io;
+        Interpreter.maybeInitModuleProxy("io", "Erlang_Io", "erlang");
+
+        assert.deepStrictEqual(print("\x1b[31ma"), ["\x1b[31ma"]);
+      });
+
+      it("keeps two percent signs", () => {
+        assert.deepStrictEqual(print("\x1b[31m5%%"), ["%c\x1b[31m5%%%%", ""]);
+      });
+
+      it("styles the text once the port is loaded", () => {
+        print("\x1b[31ma");
+        globalThis.Erlang_Io = ioModule;
+
+        assert.deepStrictEqual(print("b\x1b[31mc"), ["b%cc", "color: #cd3131"]);
+      });
+    });
+  });
+
   describe("reset()", () => {
+    it("drops the style", () => {
+      StandardDevices.write("user", "\x1b[31ma\n");
+      StandardDevices.reset();
+      calls = [];
+      StandardDevices.write("user", "b\n");
+
+      assert.deepStrictEqual(calls, [["log", "b"]]);
+    });
+
     it("drops the held line, the terminal and the group leader", () => {
       StandardDevices.write("user", "a");
       StandardDevices.reset();
@@ -759,16 +881,26 @@ describe("StandardDevices", () => {
     it("gets the text as it is and at once, in place of the console", () => {
       StandardDevices.terminal = terminal;
 
-      StandardDevices.write("user", "a\nb");
+      StandardDevices.write("user", "a\n\x1b[31mb\x1b[2J%");
       StandardDevices.write("standard_error", "c\n");
       clock.runAll();
 
       assert.deepStrictEqual(terminal.write.args, [
-        ["a\nb", "user"],
+        ["a\n\x1b[31mb\x1b[2J%", "user"],
         ["c\n", "standard_error"],
       ]);
 
       assert.deepStrictEqual(calls, []);
+    });
+
+    it("leaves no style for the console", () => {
+      StandardDevices.write("user", "\x1b[31ma\n");
+      StandardDevices.terminal = terminal;
+      StandardDevices.terminal = null;
+      calls = [];
+      StandardDevices.write("user", "b\n");
+
+      assert.deepStrictEqual(calls, [["log", "b"]]);
     });
 
     it("is set after the held line is printed", () => {
@@ -794,6 +926,17 @@ describe("StandardDevices", () => {
       ]);
 
       assert.strictEqual(clock.countTimers(), 0);
+    });
+
+    // Chrome shows "%%" as "%" even when it's the only argument.
+    it("prints two percent signs in a row through a format string", () => {
+      StandardDevices.write("user", "5%% %c %\n");
+      StandardDevices.write("user", "5% %c %\n");
+
+      assert.deepStrictEqual(calls, [
+        ["log", "%c5%%%% %%c %%", ""],
+        ["log", "5% %c %"],
+      ]);
     });
 
     it("prints an empty line", () => {
