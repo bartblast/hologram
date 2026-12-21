@@ -252,6 +252,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
   # The function an anonymous function or a comprehension of a BEAM file was written in, or the
   # given function when it's neither.
+  # sobelow_skip ["DOS.StringToAtom"]
   defp enclosing_function({module, name, _arity} = function) do
     case Regex.run(@nested_function_regex, Atom.to_string(name)) do
       [_name, enclosing_name, enclosing_arity] ->
