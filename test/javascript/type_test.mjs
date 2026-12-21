@@ -1872,6 +1872,61 @@ describe("Type", () => {
     it("BigInt shift", () => {
       assert.strictEqual(Type.integerBsl(5, -(2n ** 60n)), 0);
     });
+
+    // The tests near the BEAM's integer size limit compare inside isTrue, so a failure doesn't
+    // print a million-digit integer.
+
+    it("largest power of 2 below the integer size limit", () => {
+      const result = Type.integerBsl(1, 4_194_239);
+
+      assert.isTrue(result > 0n);
+      assert.equal(result.toString(2).length, 4_194_240);
+    });
+
+    it("1 shifted to the integer size limit", () => {
+      assert.isTrue(Type.integerBsl(1, 4_194_240) === null);
+    });
+
+    it("-1 shifted to just below the integer size limit", () => {
+      assert.isTrue(Type.integerBsl(-1, 4_194_239) === -(2n ** 4_194_239n));
+    });
+
+    it("-1 shifted to the integer size limit", () => {
+      assert.isTrue(Type.integerBsl(-1, 4_194_240) === null);
+    });
+
+    it("positive number with a huge BigInt shift", () => {
+      assert.isTrue(Type.integerBsl(1, 2n ** 64n) === null);
+    });
+
+    it("negative number with a huge BigInt shift", () => {
+      assert.isTrue(Type.integerBsl(-1, 2n ** 64n) === null);
+    });
+
+    it("zero with a huge BigInt shift", () => {
+      assert.strictEqual(Type.integerBsl(0, 2n ** 64n), 0);
+    });
+
+    it("negative number with a huge negative BigInt shift", () => {
+      assert.strictEqual(Type.integerBsl(-1, -(2n ** 64n)), -1);
+    });
+
+    it("BigInt near the integer size limit", () => {
+      const integer = Type.integerBsl(1, 4_194_239);
+
+      assert.isTrue(Type.integerBsl(integer, 0) === integer);
+      assert.isTrue(Type.integerBsl(integer, 1) === null);
+      assert.isTrue(Type.integerBsl(2n ** 4_194_238n, 1) === integer);
+    });
+
+    it("BigInt of many bits shifted to the integer size limit", () => {
+      const shift = 4_194_176;
+      const result = Type.integerBsl(2n ** 64n - 1n, shift);
+
+      assert.isTrue(result === (2n ** 64n - 1n) << BigInt(shift));
+      assert.isTrue(Type.integerBsl(2n ** 64n, shift) === null);
+      assert.isTrue(Type.integerBsl(-(2n ** 64n), shift) === null);
+    });
   });
 
   describe("integerBsr()", () => {
@@ -1990,6 +2045,22 @@ describe("Type", () => {
           );
         }
       }
+    });
+
+    it("positive number with a huge negative BigInt shift", () => {
+      assert.isTrue(Type.integerBsr(1, -(2n ** 64n)) === null);
+    });
+
+    it("negative shift to the integer size limit", () => {
+      assert.isTrue(Type.integerBsr(1, -4_194_240) === null);
+    });
+
+    it("zero with a huge negative BigInt shift", () => {
+      assert.strictEqual(Type.integerBsr(0, -(2n ** 64n)), 0);
+    });
+
+    it("negative number with a huge BigInt shift", () => {
+      assert.strictEqual(Type.integerBsr(-1, 2n ** 64n), -1);
     });
   });
 

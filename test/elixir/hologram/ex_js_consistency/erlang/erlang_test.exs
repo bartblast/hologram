@@ -5118,6 +5118,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.bsl(-9_007_199_254_740_992, 1) == -18_014_398_509_481_984
     end
 
+    # Shifted back, so a failure doesn't print a million-digit integer. The shift is wrapped, since
+    # the compiler would build the integer itself otherwise.
+    test "result just below the integer size limit" do
+      shift = wrap_term(4_194_239)
+
+      result = :erlang.bsl(1, shift)
+
+      assert :erlang.bsl(result, -shift) == 1
+    end
+
+    test "zero with a huge shift" do
+      assert :erlang.bsl(0, wrap_term(2 ** 64)) == 0
+    end
+
+    test "-1 with a huge negative shift" do
+      assert :erlang.bsl(-1, wrap_term(-(2 ** 64))) == -1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bsl, [1, 4_194_240]}
+    end
+
+    test "raises SystemLimitError if the shift is huge" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bsl, [1, 2 ** 64]}
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bsl(1.0, 2)",
@@ -5141,6 +5171,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :bsl, [1.0, 2], @erts_info}
+    end
+
+    test "error frame carries args and error_info if the result is too large" do
+      shift = wrap_term(2 ** 64)
+
+      top_frame =
+        try do
+          :erlang.bsl(1, shift)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :bsl, [1, 2 ** 64], @erts_info}
     end
   end
 
@@ -5189,6 +5232,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.bsr(-18_014_398_509_481_984, 1) == -9_007_199_254_740_992
     end
 
+    # Shifted back, so a failure doesn't print a million-digit integer. The shift is wrapped, since
+    # the compiler would build the integer itself otherwise.
+    test "result just below the integer size limit" do
+      shift = wrap_term(-4_194_239)
+
+      result = :erlang.bsr(1, shift)
+
+      assert :erlang.bsr(result, -shift) == 1
+    end
+
+    test "zero with a huge negative shift" do
+      assert :erlang.bsr(0, wrap_term(-(2 ** 64))) == 0
+    end
+
+    test "-1 with a huge shift" do
+      assert :erlang.bsr(-1, wrap_term(2 ** 64)) == -1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bsr, [1, -4_194_240]}
+    end
+
+    test "raises SystemLimitError if the negative shift is huge" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bsr, [1, -(2 ** 64)]}
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bsr(1.0, 2)",
@@ -5212,6 +5285,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :bsr, [1.0, 2], @erts_info}
+    end
+
+    test "error frame carries args and error_info if the result is too large" do
+      shift = wrap_term(-(2 ** 64))
+
+      top_frame =
+        try do
+          :erlang.bsr(1, shift)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :bsr, [1, -(2 ** 64)], @erts_info}
     end
   end
 

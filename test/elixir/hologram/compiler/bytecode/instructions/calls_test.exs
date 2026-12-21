@@ -2882,6 +2882,43 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       )
     end
 
+    # The functions take the shift as an argument, since the compiler would build the integers itself
+    # otherwise. No call returns an integer near the limit, which would be slow to pass around.
+    test "shifts near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_calls_integer_limit).
+      -export([b/1, c/1, g/1, l/2, r/2]).
+      b(S) -> (1 bsl S) bsr S.
+      c(S) -> try 1 bsl S of _ -> ok catch error:R -> R end.
+      g(S) when 1 bsl S > 0 -> yes; g(_) -> no.
+      l(X, S) -> X bsl S.
+      r(X, S) -> X bsr S.
+      """
+
+      huge = Integer.pow(2, 64)
+
+      calls =
+        for(name <- [:c, :g], shift <- [4_194_239, 4_194_240, huge, -huge], do: {name, [shift]}) ++
+          [
+            {:b, [4_194_239]},
+            {:b, [4_194_240]},
+            {:l, [1, 4_194_240]},
+            {:l, [1, huge]},
+            {:l, [1, -huge]},
+            {:l, [-1, huge]},
+            {:l, [-1, -huge]},
+            {:l, [0, huge]},
+            {:r, [1, -4_194_240]},
+            {:r, [1, huge]},
+            {:r, [1, -huge]},
+            {:r, [-1, huge]},
+            {:r, [-1, -huge]},
+            {:r, [0, -huge]}
+          ]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
     test "node/1 in a guard", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_guard_node).

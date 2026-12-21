@@ -10263,6 +10263,46 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2n ** 53n + 2n));
     });
 
+    // Shifted back, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const result = testedFun(Type.integer(1), Type.integer(4_194_239));
+
+      assert.deepStrictEqual(
+        testedFun(result, Type.integer(-4_194_239)),
+        Type.integer(1),
+      );
+    });
+
+    it("zero with a huge shift", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(0), Type.integer(2n ** 64n)),
+        Type.integer(0),
+      );
+    });
+
+    it("-1 with a huge negative shift", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-1), Type.integer(-(2n ** 64n))),
+        Type.integer(-1),
+      );
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Type.integer(4_194_240)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the shift is huge", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Type.integer(2n ** 64n)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(Type.float(1.0), Type.integer(2)),
@@ -10290,6 +10330,23 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("bsl", Type.list([Type.float(1.0), Type.integer(2)])),
+      ]);
+    });
+
+    it("error frame carries args and error_info if the result is too large", () => {
+      let caught;
+
+      try {
+        testedFun(Type.integer(1), Type.integer(2n ** 64n));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "bsl",
+          Type.list([Type.integer(1), Type.integer(2n ** 64n)]),
+        ),
       ]);
     });
   });
@@ -10372,6 +10429,46 @@ describe("Erlang", () => {
       assert.deepStrictEqual(result, Type.integer(2 ** 52));
     });
 
+    // Shifted back, so a failure doesn't print a million-digit integer.
+    it("result just below the integer size limit", () => {
+      const result = testedFun(Type.integer(1), Type.integer(-4_194_239));
+
+      assert.deepStrictEqual(
+        testedFun(result, Type.integer(4_194_239)),
+        Type.integer(1),
+      );
+    });
+
+    it("zero with a huge negative shift", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(0), Type.integer(-(2n ** 64n))),
+        Type.integer(0),
+      );
+    });
+
+    it("-1 with a huge shift", () => {
+      assert.deepStrictEqual(
+        testedFun(Type.integer(-1), Type.integer(2n ** 64n)),
+        Type.integer(-1),
+      );
+    });
+
+    it("raises SystemLimitError if the result is at the integer size limit", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Type.integer(-4_194_240)),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
+    it("raises SystemLimitError if the negative shift is huge", () => {
+      assertBoxedError(
+        () => testedFun(Type.integer(1), Type.integer(-(2n ** 64n))),
+        "SystemLimitError",
+        "a system limit has been reached",
+      );
+    });
+
     it("raises ArithmeticError if the first argument is not an integer", () => {
       assertBoxedError(
         () => testedFun(Type.float(1.0), Type.integer(2)),
@@ -10399,6 +10496,23 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("bsr", Type.list([Type.float(1.0), Type.integer(2)])),
+      ]);
+    });
+
+    it("error frame carries args and error_info if the result is too large", () => {
+      let caught;
+
+      try {
+        testedFun(Type.integer(1), Type.integer(-(2n ** 64n)));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "bsr",
+          Type.list([Type.integer(1), Type.integer(-(2n ** 64n))]),
+        ),
       ]);
     });
   });

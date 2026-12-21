@@ -3519,7 +3519,17 @@ const Erlang = {
     }
 
     // A negative shift shifts the other way, like bsr/2 with the positive shift
-    return Type.integerBsl(integer, shift);
+    const result = Type.integerBsl(integer, shift);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bsl", [
+        integer,
+        shift,
+      ]);
+    }
+
+    return result;
   },
   // End bsl/2
   // Deps: []
@@ -3531,7 +3541,17 @@ const Erlang = {
     }
 
     // A negative shift shifts the other way, like bsl/2 with the positive shift
-    return Type.integerBsr(integer, shift);
+    const result = Type.integerBsr(integer, shift);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bsr", [
+        integer,
+        shift,
+      ]);
+    }
+
+    return result;
   },
   // End bsr/2
   // Deps: []
