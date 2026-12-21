@@ -120,6 +120,21 @@ describe("EtsTable", () => {
     assert.strictEqual(unnamedTable.id, options.reference);
   });
 
+  it("isStorable()", () => {
+    const table = buildTable("set", 2);
+
+    assert.isTrue(table.isStorable(tuple([a, b])));
+    assert.isTrue(table.isStorable(tuple([a, b, c])));
+    assert.isFalse(table.isStorable(tuple([a])));
+    assert.isFalse(table.isStorable(tuple([])));
+    assert.isFalse(table.isStorable(a));
+    assert.isFalse(table.isStorable(Type.list([a, b])));
+
+    for (const keypos of [0, -1]) {
+      assert.isFalse(buildTable("set", keypos).isStorable(tuple([a, b])));
+    }
+  });
+
   it("keyOf()", () => {
     const object = tuple([a, b, c]);
 

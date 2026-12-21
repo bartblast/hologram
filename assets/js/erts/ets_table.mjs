@@ -124,6 +124,17 @@ export default class EtsTable {
     }
   }
 
+  // Returns whether the term is a tuple with an element at keypos. A keypos below 1, which a very high
+  // one is cut to, is in no tuple. On the BEAM a keypos of 0 crashes the VM when an object is inserted,
+  // so there's nothing to match.
+  isStorable(term) {
+    return (
+      Type.isTuple(term) &&
+      this.keypos >= 1 &&
+      Type.tupleSize(term) >= this.keypos
+    );
+  }
+
   keyOf(object) {
     return Type.tupleGet(object, this.keypos - 1);
   }

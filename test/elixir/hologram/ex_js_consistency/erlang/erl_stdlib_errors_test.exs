@@ -701,6 +701,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "ets insert_new: formatted as insert" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {objects, cause, expected} <- [
+            {{1}, :none, %{}},
+            {{}, :none, %{2 => "is an empty tuple"}},
+            {[{1}, :a], :none, %{2 => "not a non-empty tuple or a list of non-empty tuples"}},
+            {[{1}], :id, %{1 => id_message}},
+            {:a, :id, %{1 => id_message, 2 => "not a tuple"}}
+          ] do
+        stacktrace = [{:ets, :insert_new, [:my_table, objects], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets lookup: access cause" do
       stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:access)}]
 
@@ -2000,6 +2016,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                    build_function_clause_error_msg(":erl_stdlib_errors.format_objects/2", [
                      [:my_table | :a],
                      :id
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets insert_new frame carries an arity" do
+      stacktrace = [{:ets, :insert_new, 2, @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_objects/2", [
+                     2,
+                     :none
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end

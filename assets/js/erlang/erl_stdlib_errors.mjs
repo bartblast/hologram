@@ -500,7 +500,7 @@ const Erlang_Erl_Stdlib_Errors = {
       return "not_tuple";
     };
 
-    if (funName === "insert") {
+    if (funName === "insert" || funName === "insert_new") {
       // OTP's clause head is [_, Term | _], and the last of the args of an improper list is its
       // tail.
       const minLength = Type.isProperList(argsOrArity) ? 2 : 3;

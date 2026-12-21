@@ -837,15 +837,8 @@ const Erlang_Ets = {
       raiseBadarg(table);
     }
 
-    // A keypos below 1, which a very high one is cut to, is in no tuple. On the BEAM a keypos of 0
-    // crashes the VM here, so there's nothing to match.
-    const isStorable = (term) =>
-      Type.isTuple(term) &&
-      table.keypos >= 1 &&
-      Type.tupleSize(term) >= table.keypos;
-
     if (!Type.isList(objectOrObjects)) {
-      if (!isStorable(objectOrObjects)) {
+      if (!table.isStorable(objectOrObjects)) {
         raiseBadarg();
       }
 
@@ -861,7 +854,7 @@ const Erlang_Ets = {
     const objects = Type.listToArray(objectOrObjects);
 
     // All are checked before any is stored, because either all of them are inserted or none.
-    if (!objects.every(isStorable)) {
+    if (!objects.every((object) => table.isStorable(object))) {
       raiseBadarg();
     }
 
@@ -872,6 +865,52 @@ const Erlang_Ets = {
     return Type.boolean(true);
   },
   // End insert/2
+  // Deps: []
+
+  // Start insert_new/2
+  "insert_new/2": (tableId, objectOrObjects) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "insert_new",
+        [tableId, objectOrObjects],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (Type.isList(objectOrObjects) && !Type.isProperList(objectOrObjects)) {
+      raiseBadarg();
+    }
+
+    const objects = Type.isList(objectOrObjects)
+      ? Type.listToArray(objectOrObjects)
+      : [objectOrObjects];
+
+    // A bad object raises even when the key of another one is taken.
+    if (!objects.every((object) => table.isStorable(object))) {
+      raiseBadarg();
+    }
+
+    // All keys are checked before any object is stored, because either all of them are inserted or
+    // none, and because a key repeated in the list isn't a taken one.
+    if (objects.some((object) => table.has(table.keyOf(object)))) {
+      return Type.boolean(false);
+    }
+
+    for (const object of objects) {
+      table.insert(object);
+    }
+
+    return Type.boolean(true);
+  },
+  // End insert_new/2
   // Deps: []
 
   // Start last/1

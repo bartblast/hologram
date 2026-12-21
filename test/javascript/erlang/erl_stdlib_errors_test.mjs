@@ -1731,6 +1731,44 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("ets insert_new: formatted as insert", () => {
+      const object = Type.tuple([Type.integer(1)]);
+      const idFragment = [
+        Type.integer(1),
+        Type.bitstring(
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      ];
+      const objectsFragment = (text) => [Type.integer(2), Type.bitstring(text)];
+
+      for (const [objects, cause, expected] of [
+        [object, "none", []],
+        [Type.tuple([]), "none", [objectsFragment("is an empty tuple")]],
+        [
+          Type.list([object, Type.atom("a")]),
+          "none",
+          [
+            objectsFragment(
+              "not a non-empty tuple or a list of non-empty tuples",
+            ),
+          ],
+        ],
+        [Type.list([object]), "id", [idFragment]],
+        [Type.atom("a"), "id", [idFragment, objectsFragment("not a tuple")]],
+      ]) {
+        const stacktrace = etsStacktrace(
+          "insert_new",
+          Type.list([Type.atom("my_table"), objects]),
+          cause,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map(expected),
+        );
+      }
+    });
+
     it("ets lookup: access cause", () => {
       const stacktrace = etsStacktrace(
         "lookup",
@@ -4681,6 +4719,20 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_objects/2", [
           args,
           Type.atom("id"),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError when the ets insert_new frame carries an arity", () => {
+      const args = Type.integer(2);
+
+      assertBoxedError(
+        () =>
+          format_error(Type.atom("badarg"), etsStacktrace("insert_new", args)),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_objects/2", [
+          args,
+          Type.atom("none"),
         ]),
       );
     });
