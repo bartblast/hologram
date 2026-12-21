@@ -205,7 +205,7 @@ const NODE_SPECS = [
   ],
 ];
 
-// Reads parsed regexes (RegexParser's AST) from the compact JSON text that
+// Reads parsed regexes (RegexParser's AST) from the compact JSON that
 // RegexAstEncoder writes. A node is [tag, ...fields] with trailing nulls
 // dropped, and literals are strings that merge with their neighbours.
 // Hologram.Regex.AstFormat writes the same text from the Elixir parser's AST,
@@ -214,10 +214,11 @@ export default class RegexAstFormat {
   static FIELD_KINDS = {BOOL, LIST, NODE, VALUE};
   static NODE_SPECS = NODE_SPECS;
 
-  // Throws when the text is not a parsed regex. Field values written as is
-  // aren't checked.
-  static decode(text) {
-    return RegexAstFormat.#decodeNode(JSON.parse(text));
+  // Takes the value the JSON text parses to, since a regex can arrive as part
+  // of a bigger JSON text. Throws when the value is not a parsed regex. Field
+  // values written as is aren't checked.
+  static decode(encoded) {
+    return RegexAstFormat.#decodeNode(encoded);
   }
 
   static #decodeFields(encoded) {

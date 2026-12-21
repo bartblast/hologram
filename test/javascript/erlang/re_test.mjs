@@ -1455,8 +1455,8 @@ describe("Erlang_Re", () => {
   describe("with no regex engine loaded", () => {
     const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
 
-    // A pattern from the server, compiled on first use
-    const uncompiledPattern = Type.tuple([
+    // A pattern from the server, built on first use
+    const unbuiltPattern = Type.tuple([
       Type.atom("re_pattern"),
       Type.integer(0),
       Type.integer(0),
@@ -1479,11 +1479,11 @@ describe("Erlang_Re", () => {
 
       ERTS.regexPatternRegistry.clear();
 
-      ERTS.regexPatternRegistry.put(ref, () => {
-        const result = Erlang_Re["compile/2"](Type.bitstring("a"), Type.list());
-
-        return ERTS.regexPatternRegistry.lookupByTerm(Type.tupleGet(result, 1));
-      });
+      ERTS.regexPatternRegistry.putUnbuilt(
+        ref,
+        () => ERTS.regex.entryFromParsed(Type.list(), "a"),
+        "a",
+      );
     });
 
     afterEach(() => {
@@ -1535,21 +1535,21 @@ describe("Erlang_Re", () => {
       assertMissingEngine(() => Erlang_Re["import/1"](exported));
     });
 
-    it("inspect/2 raises the missing engine's error on a pattern not compiled yet", () => {
+    it("inspect/2 raises the missing engine's error on a pattern not built yet", () => {
       assertMissingEngine(() =>
-        Erlang_Re["inspect/2"](uncompiledPattern, Type.atom("namelist")),
+        Erlang_Re["inspect/2"](unbuiltPattern, Type.atom("namelist")),
       );
     });
 
-    it("run/2 raises the missing engine's error on a pattern not compiled yet", () => {
+    it("run/2 raises the missing engine's error on a pattern not built yet", () => {
       assertMissingEngine(() =>
-        Erlang_Re["run/2"](Type.bitstring("a"), uncompiledPattern),
+        Erlang_Re["run/2"](Type.bitstring("a"), unbuiltPattern),
       );
     });
 
-    it("run/3 raises the missing engine's error on a pattern not compiled yet", () => {
+    it("run/3 raises the missing engine's error on a pattern not built yet", () => {
       assertMissingEngine(() =>
-        Erlang_Re["run/3"](Type.bitstring("a"), uncompiledPattern, Type.list()),
+        Erlang_Re["run/3"](Type.bitstring("a"), unbuiltPattern, Type.list()),
       );
     });
 
@@ -1563,9 +1563,9 @@ describe("Erlang_Re", () => {
       );
     });
 
-    it("run/3 matches a pattern that failed to compile once the engine is loaded", () => {
+    it("run/3 matches a pattern that failed to build once the engine is loaded", () => {
       const run = () =>
-        Erlang_Re["run/3"](Type.bitstring("a"), uncompiledPattern, Type.list());
+        Erlang_Re["run/3"](Type.bitstring("a"), unbuiltPattern, Type.list());
 
       assertMissingEngine(run);
 

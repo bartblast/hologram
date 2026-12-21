@@ -13,6 +13,7 @@ import {
 import Bitstring from "../../../../assets/js/bitstring.mjs";
 import Erlang_Re from "../../../../assets/js/erlang/re.mjs";
 import ERTS from "../../../../assets/js/erts.mjs";
+import HologramRuntimeError from "../../../../assets/js/errors/runtime_error.mjs";
 import RegexCompiler from "../../../../assets/js/erts/regex/regex_compiler.mjs";
 import RegexEngine from "../../../../assets/js/erts/regex/regex_engine.mjs";
 import RegexParser from "../../../../assets/js/erts/regex/regex_parser.mjs";
@@ -217,11 +218,11 @@ describe("RegexEngine", () => {
 
   describe("entryFromParsed()", () => {
     const parsedOf = (source, opts = {}) =>
-      RegexCompiler.encodeAst(RegexParser.parse(source, opts));
+      JSON.parse(RegexCompiler.encodeAst(RegexParser.parse(source, opts)));
 
     // What :re.compile/2 registers for the same source and options, without
-    // the source, which the parsed form doesn't hold
-    const entryFromSource = (options, source) => {
+    // the source, which the parsed form doesn't hold, and with the parsed form
+    const entryFromSource = (options, source, parsed) => {
       const result = Erlang_Re["compile/2"](Type.bitstring(source), options);
 
       const {compiled, ...rest} = ERTS.regexPatternRegistry.lookupByTerm(
@@ -230,7 +231,7 @@ describe("RegexEngine", () => {
 
       const {source: _source, ...compiledRest} = compiled;
 
-      return {...rest, compiled: compiledRest};
+      return {...rest, compiled: compiledRest, parsed: parsed};
     };
 
     it("builds the entry that compiling the source does", () => {
@@ -241,39 +242,44 @@ describe("RegexEngine", () => {
         Type.tuple([Type.atom("newline"), Type.atom("crlf")]),
       ]);
 
+      const parsed = parsedOf("(?<x>a)+b");
+
       assert.deepStrictEqual(
-        RegexEngine.entryFromParsed(options, parsedOf("(?<x>a)+b")),
-        entryFromSource(options, "(?<x>a)+b"),
+        RegexEngine.entryFromParsed(options, parsed),
+        entryFromSource(options, "(?<x>a)+b", parsed),
       );
     });
 
     it("builds an entry on the interpreter route", () => {
-      const entry = RegexEngine.entryFromParsed(Type.list(), parsedOf("a\\Kb"));
+      const parsed = parsedOf("a\\Kb");
+      const entry = RegexEngine.entryFromParsed(Type.list(), parsed);
 
-      assert.deepStrictEqual(entry, entryFromSource(Type.list(), "a\\Kb"));
+      assert.deepStrictEqual(
+        entry,
+        entryFromSource(Type.list(), "a\\Kb", parsed),
+      );
       assert.equal(entry.compiled.strategy, "interpreted");
     });
 
     it("uses UTF mode with the unicode option", () => {
       const options = Type.list([Type.atom("unicode")]);
 
-      const entry = RegexEngine.entryFromParsed(
-        options,
-        parsedOf("é", {unicode: true}),
-      );
+      const parsed = parsedOf("é", {unicode: true});
+      const entry = RegexEngine.entryFromParsed(options, parsed);
 
-      assert.deepStrictEqual(entry, entryFromSource(options, "é"));
+      assert.deepStrictEqual(entry, entryFromSource(options, "é", parsed));
       assert.isTrue(entry.unicode);
       assert.isTrue(entry.unicodeOption);
     });
 
     it("uses UTF mode with a UTF start option verb", () => {
-      const entry = RegexEngine.entryFromParsed(
-        Type.list(),
-        parsedOf("(*UTF)é", {unicode: true}),
-      );
+      const parsed = parsedOf("(*UTF)é", {unicode: true});
+      const entry = RegexEngine.entryFromParsed(Type.list(), parsed);
 
-      assert.deepStrictEqual(entry, entryFromSource(Type.list(), "(*UTF)é"));
+      assert.deepStrictEqual(
+        entry,
+        entryFromSource(Type.list(), "(*UTF)é", parsed),
+      );
       assert.isTrue(entry.unicode);
       assert.isFalse(entry.unicodeOption);
     });
@@ -308,8 +314,8 @@ describe("RegexEngine", () => {
       );
     });
 
-    it("returns null on a text that is not a parsed pattern", () => {
-      assert.isNull(RegexEngine.entryFromParsed(Type.list(), "[99]"));
+    it("returns null on a value that is not a parsed pattern", () => {
+      assert.isNull(RegexEngine.entryFromParsed(Type.list(), [99]));
     });
 
     it("doesn't hide a failure to compile a parsed pattern", () => {
@@ -331,6 +337,63 @@ describe("RegexEngine", () => {
       assert.isNull(
         RegexEngine.entryFromParsed(Type.atom("caseless"), parsedOf("a")),
       );
+    });
+  });
+
+  describe("entryFromSource()", () => {
+    const entryFromSource = (source, ...options) =>
+      RegexEngine.entryFromSource(
+        Type.list(options.map((option) => Type.atom(option))),
+        Type.bitstring(source),
+      );
+
+    it("builds the entry that :re.compile/2 does", () => {
+      const options = Type.list([Type.atom("caseless"), Type.atom("unicode")]);
+      const source = Type.bitstring("(é)+b");
+      const result = Erlang_Re["compile/2"](source, options);
+
+      assert.deepStrictEqual(
+        RegexEngine.entryFromSource(options, source),
+        ERTS.regexPatternRegistry.lookupByTerm(Type.tupleGet(result, 1)),
+      );
+    });
+
+    it("ignores the export option", () => {
+      assert.deepStrictEqual(
+        entryFromSource("a", "export"),
+        entryFromSource("a"),
+      );
+    });
+
+    it("returns null on a source that doesn't compile", () => {
+      assert.isNull(entryFromSource("a("));
+    });
+
+    it("returns null on a source that is not a binary", () => {
+      assert.isNull(RegexEngine.entryFromSource(Type.list(), Type.atom("abc")));
+    });
+
+    it("returns null on an invalid option", () => {
+      assert.isNull(entryFromSource("a", "bad"));
+    });
+
+    it("returns null on the unicode and never_utf options together", () => {
+      assert.isNull(entryFromSource("a", "unicode", "never_utf"));
+    });
+
+    it("raises when the regex compiler is not loaded", () => {
+      const originalCompiler = ERTS.regexCompiler;
+      ERTS.regexCompiler = null;
+
+      try {
+        assert.throws(
+          () => entryFromSource("a"),
+          HologramRuntimeError,
+          "The regex compiler is not loaded",
+        );
+      } finally {
+        ERTS.regexCompiler = originalCompiler;
+      }
     });
   });
 

@@ -210,10 +210,15 @@ const Erlang_Re = {
 
       if (codeText === null) raiseNotExported();
 
-      const entry = ERTS.regex.entryFromParsed(
-        options,
-        codeText.slice("S2RP".length),
-      );
+      let parsed;
+
+      try {
+        parsed = JSON.parse(codeText.slice("S2RP".length));
+      } catch {
+        raiseNotExported();
+      }
+
+      const entry = ERTS.regex.entryFromParsed(options, parsed);
 
       if (entry === null) raiseNotExported();
 
@@ -225,26 +230,11 @@ const Erlang_Re = {
     // A server's form, whose code only PCRE2 can read, so the pattern is
     // compiled from its source. This calls the compiler itself, not
     // compile/2, so that importing a static regex doesn't make a page load it.
-    const parsedOptions = ERTS.regex.parseCompileOptions(options);
-
-    if (parsedOptions === null || !Type.isBinary(source)) raiseNotExported();
-
-    const engineOpts = parsedOptions.engineOpts;
-
-    if (parsedOptions.unicodeOption) {
-      // compile/2 refuses the two options together
-      if (engineOpts.never_utf) raiseNotExported();
-
-      engineOpts.unicode = true;
-    }
-
-    const compiled = ERTS.regexCompiler.compileBinary(source, engineOpts);
+    const entry = ERTS.regex.entryFromSource(options, source);
 
     // Only a tampered source fails to compile, since the exported one has
     // already compiled
-    if (compiled.error) raiseNotExported();
-
-    const entry = ERTS.regex.buildEntry(parsedOptions, compiled);
+    if (entry === null) raiseNotExported();
 
     ERTS.regexPatternRegistry.putImport(key, {entry, exportedPattern});
 

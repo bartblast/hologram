@@ -3339,6 +3339,48 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    describe("with a compiled pattern that can't be built", () => {
+      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [301, 2, 3]);
+
+      const rePattern = Type.tuple([
+        Type.atom("re_pattern"),
+        Type.integer(0),
+        Type.integer(0),
+        Type.integer(0),
+        ref,
+      ]);
+
+      beforeEach(() => {
+        ERTS.regexPatternRegistry.putUnbuilt(ref, () => {
+          throw new Error("built");
+        });
+      });
+
+      it("re inspect/2: names only the item", () => {
+        const stacktrace = reStacktrace(
+          "inspect",
+          Type.list([rePattern, Type.atom("bad")]),
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(2), Type.bitstring("not a valid item")]]),
+        );
+      });
+
+      it("re replace/3: names only the subject", () => {
+        const stacktrace = reStacktrace(
+          "replace",
+          Type.list([Type.atom("abc"), rePattern, Type.bitstring("x")]),
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+        );
+      });
+    });
+
     it("re compile/2: non-iodata pattern with badopt cause", () => {
       const stacktrace = reStacktrace(
         "compile",

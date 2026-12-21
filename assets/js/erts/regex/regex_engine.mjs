@@ -156,10 +156,11 @@ export default class RegexEngine {
     return compiled;
   }
 
-  // Builds the pattern registry entry of a parsed pattern, given as the text
-  // RegexAstFormat reads, and its boxed :re compile options, where :export is
-  // ignored. Returns null when the options are not a proper list of valid
-  // compile options, or when the text is not a parsed pattern.
+  // Builds the pattern registry entry of a parsed pattern, given as the JSON
+  // value RegexAstFormat reads, and its boxed :re compile options, where
+  // :export is ignored. The entry keeps the JSON value, for the serializer.
+  // Returns null when the options are not a proper list of valid compile
+  // options, or when the value is not a parsed pattern.
   static entryFromParsed(options, parsed) {
     const parsedOptions = $.parseCompileOptions(options);
 
@@ -168,7 +169,7 @@ export default class RegexEngine {
     let ast;
 
     // Only around the decoding, so that a failure to compile a parsed pattern
-    // isn't taken for a bad text
+    // isn't taken for a bad value
     try {
       ast = RegexAstFormat.decode(parsed);
     } catch {
@@ -184,7 +185,33 @@ export default class RegexEngine {
       opts.unicode = true;
     }
 
-    return $.buildEntry(parsedOptions, $.compileAst(ast, opts));
+    return {
+      ...$.buildEntry(parsedOptions, $.compileAst(ast, opts)),
+      parsed: parsed,
+    };
+  }
+
+  // Builds the pattern registry entry of a pattern given as its boxed source
+  // and :re compile options, where :export is ignored. Raises when the regex
+  // compiler is not loaded. Returns null when :re.compile/2 would refuse the
+  // source or the options.
+  static entryFromSource(options, source) {
+    const parsedOptions = $.parseCompileOptions(options);
+
+    if (parsedOptions === null || !Type.isBinary(source)) return null;
+
+    const opts = parsedOptions.engineOpts;
+
+    if (parsedOptions.unicodeOption) {
+      // :re.compile/2 refuses the two options together
+      if (opts.never_utf) return null;
+
+      opts.unicode = true;
+    }
+
+    const compiled = ERTS.regexCompiler.compileBinary(source, opts);
+
+    return compiled.error ? null : $.buildEntry(parsedOptions, compiled);
   }
 
   // Matches a compiled entry against a subject string, scanning forward from

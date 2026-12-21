@@ -32,8 +32,8 @@ defmodule Hologram.Regex do
 
   def to_client_pattern({:re_exported_pattern, _header, source, opts, _code} = exported) do
     with true <- importable?(exported),
-         {:ok, ast} <- Parser.parse(source, opts) do
-      code = "S2RP" <> AstFormat.encode(ast)
+         {:ok, parsed} <- to_parsed_json(source, opts) do
+      code = "S2RP" <> parsed
 
       # Laid out like Erlang's own header: the magic bytes, the checksum of the code and the
       # version. No Erlang uses version zero, so :re.import/1 compiles the source again
@@ -46,14 +46,37 @@ defmodule Hologram.Regex do
     end
   end
 
-  # The import checks the header and the code, and the compilation the source and the options, which
-  # the import ignores when the code is one the server can read. The parser takes only a pattern
-  # that compiles.
+  @doc """
+  Returns the parsed form of a regex, given as `:re.compile/2` takes it, as the JSON text the client
+  builds the regex from.
+
+  Returns `:error` when the regex doesn't compile, or when it uses a construct the parser doesn't
+  handle.
+  """
+  @spec to_parsed_json(any, any) :: {:ok, String.t()} | :error
+  def to_parsed_json(source, opts) do
+    # The parser takes only a pattern that compiles.
+    with true <- compiles?(source, opts),
+         {:ok, ast} <- Parser.parse(source, opts) do
+      {:ok, AstFormat.encode(ast)}
+    else
+      _unparsable -> :error
+    end
+  end
+
   # sobelow_skip ["DOS.Regex"]
-  defp importable?({:re_exported_pattern, _header, source, opts, _code} = exported) do
+  defp compiles?(source, opts) do
+    is_binary(source) and match?({:ok, _compiled}, :re.compile(source, opts))
+  rescue
+    ArgumentError -> false
+  end
+
+  # Checks the header and the code. The import ignores the source and the options when the code is
+  # one the server can read.
+  defp importable?(exported) do
     :re.import(exported)
 
-    is_binary(source) and match?({:ok, _compiled}, :re.compile(source, opts))
+    true
   rescue
     ArgumentError -> false
   end

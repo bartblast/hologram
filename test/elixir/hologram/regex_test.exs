@@ -78,4 +78,21 @@ defmodule Hologram.RegexTest do
       assert :re.run("xAÉ\r\n", re_pattern) == {:match, [{1, 3}, {1, 1}]}
     end
   end
+
+  describe "to_parsed_json/2" do
+    test "gives the parsed regex as JSON" do
+      assert to_parsed_json("é+", [:unicode]) == {:ok, ~s'[2,1,null,0,"é"]'}
+    end
+
+    test "returns :error when the parser doesn't handle a construct" do
+      assert to_parsed_json("a(?C1)b", []) == :error
+    end
+
+    test "returns :error for a regex that doesn't compile" do
+      assert to_parsed_json("(", []) == :error
+      assert to_parsed_json("a", [:bad]) == :error
+      assert to_parsed_json("a", :bad) == :error
+      assert to_parsed_json(:bad, []) == :error
+    end
+  end
 end

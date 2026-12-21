@@ -36,7 +36,7 @@ const PATTERNS = JSON.parse(
 
 function assertFormat(ast, text) {
   assert.equal(RegexAstEncoder.encode(ast), text);
-  assert.deepStrictEqual(RegexAstFormat.decode(text), ast);
+  assert.deepStrictEqual(RegexAstFormat.decode(JSON.parse(text)), ast);
 }
 
 describe("RegexAstFormat", () => {
@@ -476,9 +476,8 @@ describe("RegexAstFormat", () => {
     });
   });
 
-  describe("decoding a text that is not a parsed regex", () => {
+  describe("decoding a value that is not a parsed regex", () => {
     const texts = {
-      "a text that is not JSON": "[",
       null: "null",
       "a number": "5",
       "an unknown tag": "[99]",
@@ -491,7 +490,7 @@ describe("RegexAstFormat", () => {
 
     for (const [name, text] of Object.entries(texts)) {
       it(`throws on ${name}`, () => {
-        assert.throws(() => RegexAstFormat.decode(text));
+        assert.throws(() => RegexAstFormat.decode(JSON.parse(text)));
       });
     }
   });
@@ -516,7 +515,7 @@ describe("RegexAstFormat", () => {
       parsedCount++;
 
       assert.deepStrictEqual(
-        RegexAstFormat.decode(RegexAstEncoder.encode(ast)),
+        RegexAstFormat.decode(JSON.parse(RegexAstEncoder.encode(ast))),
         ast,
         `${source} ${options}`,
       );

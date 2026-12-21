@@ -902,9 +902,9 @@ const Erlang_Erl_Stdlib_Errors = {
         // non-compiled regular expression. The registry lookup is used
         // instead of the raising port - this runs inside message
         // derivation, so a raise here would derive its own message and
-        // recurse.
+        // recurse. It doesn't build the pattern, which can raise too.
         const reError =
-          ERTS.regexPatternRegistry.lookupByTerm(args[0]) === null
+          ERTS.regexPatternRegistry.peekByTerm(args[0]) === null
             ? "not_compiled_regexp"
             : "";
 
@@ -1248,9 +1248,10 @@ const Erlang_Erl_Stdlib_Errors = {
   // compiled regular expressions. The registry lookup covers the compiled
   // case instead of the raising run probe - this runs inside message
   // derivation, so a raise here would derive its own message and recurse.
+  // It doesn't build the pattern, which can raise too.
   // Start _must_be_regexp/1
   "_must_be_regexp/1": (term) => {
-    if (ERTS.regexPatternRegistry.lookupByTerm(term) !== null) {
+    if (ERTS.regexPatternRegistry.peekByTerm(term) !== null) {
       return "";
     }
 

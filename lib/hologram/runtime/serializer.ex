@@ -52,7 +52,8 @@ defmodule Hologram.Runtime.Serializer do
   Values of attributes declared server_only never reach the output, as with `serialize/1`.
 
   An exported regex, which a regex with the E modifier holds as its pattern, is written in the
-  client's form (see `Hologram.Regex.to_client_pattern/1`).
+  client's form (see `Hologram.Regex.to_client_pattern/1`). Any other regex is written with its
+  parsed form under the "p" key of its map, which is left out when the parser doesn't handle it.
 
   A bitstring that is a valid string is written as the string itself, any other one as hex. The JSON is
   written directly as iodata rather than built as a tree of maps for an encoder to walk, so a
@@ -205,6 +206,16 @@ defmodule Hologram.Runtime.Serializer do
     end
   end
 
+  defp serialize_map(map, target) do
+    [~s'{"t":"m","d":[', serialize_map_entries(map, target), "]}"]
+  end
+
+  defp serialize_map_entries(map, target) do
+    map
+    |> Map.to_list()
+    |> Enum.map_intersperse(",", &serialize_map_entry(&1, target))
+  end
+
   defp serialize_map_entry({key, value}, target) do
     ["[", serialize_term(key, target), ",", serialize_term(value, target), "]"]
   end
@@ -240,6 +251,23 @@ defmodule Hologram.Runtime.Serializer do
 
   defp serialize_term(%Regex{} = regex, :storage) do
     serialize_term({:regex, Regex.source(regex), Regex.opts(regex)}, :storage)
+  end
+
+  defp serialize_term(
+         %Regex{
+           opts: opts,
+           re_pattern: {:re_pattern, _captures, _unicode, _crlf, _ref},
+           source: source
+         } = regex,
+         :client
+       ) do
+    case HologramRegex.to_parsed_json(source, opts) do
+      {:ok, parsed} ->
+        [~s'{"t":"m","d":[', serialize_map_entries(regex, :client), ~s'],"p":', parsed, "}"]
+
+      :error ->
+        serialize_map(regex, :client)
+    end
   end
 
   defp serialize_term(term, target) when is_atom(term) do
@@ -282,14 +310,7 @@ defmodule Hologram.Runtime.Serializer do
     [~s'{"t":"', tag, ~s'","d":[', serialized_items, "]}"]
   end
 
-  defp serialize_term(term, target) when is_map(term) do
-    serialized_entries =
-      term
-      |> Map.to_list()
-      |> Enum.map_intersperse(",", &serialize_map_entry(&1, target))
-
-    [~s'{"t":"m","d":[', serialized_entries, "]}"]
-  end
+  defp serialize_term(term, target) when is_map(term), do: serialize_map(term, target)
 
   defp serialize_term(term, _target) when is_pid(term) do
     serialize_identifier("p", term, Encoder.pid_fields(term))

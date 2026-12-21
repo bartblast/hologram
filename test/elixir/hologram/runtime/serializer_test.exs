@@ -35,13 +35,13 @@ defmodule Hologram.Runtime.SerializerTest do
       :erlang.term_to_binary(term_2, [:deterministic, minor_version: 2])
   end
 
-  defp sort_map_entries(%{"t" => "m", "d" => entries}) do
+  defp sort_map_entries(%{"t" => "m", "d" => entries} = map) do
     sorted_entries =
       entries
       |> Enum.map(&sort_map_entries/1)
       |> Enum.sort()
 
-    %{"t" => "m", "d" => sorted_entries}
+    %{map | "d" => sorted_entries}
   end
 
   defp sort_map_entries(%{"t" => type, "d" => items}) do
@@ -267,15 +267,49 @@ defmodule Hologram.Runtime.SerializerTest do
                    ["aopts", %{"t" => "l", "d" => ["acaseless"]}],
                    ["are_pattern", serialized_re_pattern],
                    ["asource", "sab"]
-                 ]
+                 ],
+                 "p" => "ab"
                }
              ]
+    end
+
+    test "Regex struct nested in a term" do
+      assert %{"d" => [%{"p" => parsed}]} =
+               [~r/a(b+)/]
+               |> serialize!()
+               |> Jason.decode!()
+               |> List.last()
+
+      assert parsed == [0, ["a", [26, 1, nil, [2, 1, nil, 0, "b"]]]]
+    end
+
+    test "Regex struct whose pattern the parser doesn't handle" do
+      assert [4, %{"t" => "m", "d" => entries} = serialized] =
+               ~r/a(?C1)b/
+               |> serialize!()
+               |> Jason.decode!()
+
+      assert ["asource", "sa(?C1)b"] in entries
+      refute Map.has_key?(serialized, "p")
+    end
+
+    test "Regex struct without its source or options" do
+      for key <- [:opts, :source] do
+        assert [4, %{"t" => "m", "d" => entries} = serialized] =
+                 ~r/ab/
+                 |> Map.delete(key)
+                 |> serialize!()
+                 |> Jason.decode!()
+
+        assert length(entries) == 3
+        refute Map.has_key?(serialized, "p")
+      end
     end
 
     test "Regex struct with the E modifier" do
       regex = ~r/ab/iE
 
-      assert [4, %{"t" => "m", "d" => entries}] =
+      assert [4, %{"t" => "m", "d" => entries} = serialized] =
                regex
                |> serialize!()
                |> Jason.decode!()
@@ -285,6 +319,7 @@ defmodule Hologram.Runtime.SerializerTest do
                |> serialize!()
                |> Jason.decode!()
 
+      refute Map.has_key?(serialized, "p")
       assert ["are_pattern", serialized_pattern] in entries
       assert List.last(serialized_pattern["d"]) == ~s'sS2RP"ab"'
     end
