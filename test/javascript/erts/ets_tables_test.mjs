@@ -317,6 +317,21 @@ describe("EtsTables", () => {
       assert.strictEqual(EtsTables.deletedIds.size, 0);
     });
 
+    it("takes the table out of the fixed ones of each process", () => {
+      const table = create();
+      const otherTable = create();
+      EtsTables.fix(table);
+      EtsTables.fix(otherTable);
+      runInProcess(() => EtsTables.fix(table));
+
+      EtsTables.delete(table);
+
+      assert.deepStrictEqual(
+        [...EtsTables.fixed],
+        [[ERTS.INIT_PID, new Set([otherTable])]],
+      );
+    });
+
     it("a table of another process", () => {
       const {result: table} = runInProcess(() => create());
       EtsTables.delete(table);
@@ -448,6 +463,47 @@ describe("EtsTables", () => {
     });
   });
 
+  describe("fix(), unfix() and releaseFixedBy()", () => {
+    it("count the fixations of each process", () => {
+      const table = create();
+      EtsTables.fix(table);
+      EtsTables.fix(table);
+
+      const {process} = runInProcess(() => EtsTables.fix(table));
+
+      assert.deepStrictEqual(
+        [...table.fixations],
+        [
+          [ERTS.INIT_PID, 2],
+          [process.pid, 1],
+        ],
+      );
+
+      EtsTables.unfix(table);
+      assert.strictEqual(table.fixations.get(ERTS.INIT_PID), 1);
+      assert.isTrue(EtsTables.fixed.get(ERTS.INIT_PID).has(table));
+
+      EtsTables.unfix(table);
+      EtsTables.unfix(table);
+      assert.deepStrictEqual([...table.fixations], [[process.pid, 1]]);
+      assert.deepStrictEqual([...EtsTables.fixed.keys()], [process.pid]);
+      assert.isNotNull(table.deletedKeys);
+
+      EtsTables.releaseFixedBy(process.pid);
+      assert.strictEqual(table.fixations.size, 0);
+      assert.strictEqual(EtsTables.fixed.size, 0);
+      assert.isNull(table.deletedKeys);
+    });
+
+    it("an ordered set keeps no deleted keys", () => {
+      const table = create({type: "ordered_set"});
+      EtsTables.fix(table);
+
+      assert.strictEqual(table.fixations.size, 1);
+      assert.isNull(table.deletedKeys);
+    });
+  });
+
   describe("rename()", () => {
     const newName = Type.atom("new_name");
 
@@ -493,9 +549,11 @@ describe("EtsTables", () => {
 
     const unnamedTable = create();
     const namedTable = createNamed();
+    EtsTables.fix(namedTable);
 
     EtsTables.reset();
 
+    assert.strictEqual(EtsTables.fixed.size, 0);
     assert.strictEqual(EtsTables.owned.size, 0);
     assert.strictEqual(EtsTables.find(deletedTable.id, "read"), "type");
     assert.strictEqual(EtsTables.find(unnamedTable.id, "read"), "type");
@@ -542,6 +600,17 @@ describe("EtsTables", () => {
       EtsTables.delete(table);
 
       assert.strictEqual(EtsTables.find(myTable, "write"), "id");
+    });
+
+    it("the root process fixes the tables", () => {
+      const table = create();
+
+      EtsTables.fix(table);
+      assert.deepStrictEqual([...table.fixations], [[ERTS.INIT_PID, 1]]);
+
+      EtsTables.unfix(table);
+      assert.strictEqual(table.fixations.size, 0);
+      assert.strictEqual(EtsTables.fixed.size, 0);
     });
 
     it("only the root process can be an heir", () => {

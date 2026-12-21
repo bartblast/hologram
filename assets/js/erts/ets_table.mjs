@@ -4,8 +4,9 @@ import HashMap from "../persistent_map/hash_map.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
-// One ETS table: its settings and the objects (tuples) stored in it. It knows nothing about
-// processes or access rights, and its callers check that an object has at least keypos elements.
+// One ETS table: its settings, the objects (tuples) stored in it and its fixations. It doesn't know
+// which process is running and doesn't check access rights, and its callers check that an object has
+// at least keypos elements.
 //
 // Fields:
 // - type: "set", "ordered_set", "bag" or "duplicate_bag".
@@ -22,6 +23,11 @@ import Type from "../type.mjs";
 // - chunks: for an ordered_set, the objects sorted by key, where keys that are == are the same key,
 //   cut into arrays of 1 to MAX_CHUNK_SIZE objects. An insert into one long array would move half of
 //   it on average, which is too slow for large tables. Null in the other types.
+// - fixations: how many times each process has fixed the table, by the process's own PID object. Only
+//   the processes that have it fixed are there.
+// - deletedKeys: for every type but ordered_set, a HashMap with the keys deleted while the table is
+//   fixed, so that a walk can go on from them. A key that comes back can stay there. Null while the
+//   table isn't fixed, and always in an ordered_set, where a walk goes on from any key.
 export default class EtsTable {
   // Made public to make tests easier
   static MAX_CHUNK_SIZE = 512;
@@ -49,6 +55,9 @@ export default class EtsTable {
     const isOrdered = type === "ordered_set";
     this.objects = isOrdered ? null : HashMap.EMPTY;
     this.chunks = isOrdered ? [] : null;
+
+    this.fixations = new Map();
+    this.deletedKeys = null;
   }
 
   // The term :ets.new/2 returns for the table: a named table's name and the reference otherwise.
@@ -61,7 +70,7 @@ export default class EtsTable {
     if (this.type === "ordered_set") {
       this.#deleteOrdered(key);
     } else {
-      this.objects = HashMap.delete(this.objects, key);
+      this.#deleteHashed(key);
     }
   }
 
@@ -74,12 +83,23 @@ export default class EtsTable {
       : this.#hashStep(HashMap.first(this.objects));
   }
 
+  // Adds a fixation of the process with the given PID, which must be its own PID object.
+  fix(pid) {
+    this.fixations.set(pid, (this.fixations.get(pid) ?? 0) + 1);
+
+    if (this.type !== "ordered_set") {
+      this.deletedKeys ??= HashMap.EMPTY;
+    }
+  }
+
   // Returns whether a walk can go on from the given key. As on the BEAM, an ordered_set takes any key
-  // but the atom that ends a walk, and the other types take only the keys they have.
+  // but the atom that ends a walk, and the other types take only the keys they have and, while the
+  // table is fixed, the ones deleted since.
   hasPlace(key) {
     return this.type === "ordered_set"
       ? !Interpreter.isStrictlyEqual(key, Type.atom("$end_of_table"))
-      : HashMap.has(this.objects, key);
+      : HashMap.has(this.objects, key) ||
+          (this.deletedKeys !== null && HashMap.has(this.deletedKeys, key));
   }
 
   insert(object) {
@@ -155,6 +175,15 @@ export default class EtsTable {
     );
   }
 
+  // Drops all fixations of the process with the given PID.
+  releaseFixations(pid) {
+    this.fixations.delete(pid);
+
+    if (this.fixations.size === 0) {
+      this.deletedKeys = null;
+    }
+  }
+
   // Returns a new JS array of the objects in the slot with the given index, which must be from 0 to
   // slotCount() - 1. The slots of an ordered_set have one object each, in key order. In the other
   // types a key's hash alone gives its slot, so an object stays in its slot when others come or go.
@@ -181,6 +210,28 @@ export default class EtsTable {
     return this.type === "ordered_set"
       ? this.chunks.reduce((count, chunk) => count + chunk.length, 0)
       : HashMap.BUCKET_COUNT;
+  }
+
+  // Drops one fixation of the process with the given PID, if it has any.
+  unfix(pid) {
+    const count = this.fixations.get(pid) ?? 0;
+
+    if (count > 1) {
+      this.fixations.set(pid, count - 1);
+    } else {
+      this.releaseFixations(pid);
+    }
+  }
+
+  #deleteHashed(key) {
+    const objects = HashMap.delete(this.objects, key);
+
+    // The same map comes back when the key isn't there.
+    if (this.deletedKeys !== null && objects !== this.objects) {
+      this.deletedKeys = HashMap.put(this.deletedKeys, key, true);
+    }
+
+    this.objects = objects;
   }
 
   #deleteOrdered(key) {

@@ -5,9 +5,10 @@ import EtsTable from "./ets_table.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
-// All the ETS tables of the client: finding one by its name or reference, which process owns it and
-// who may use it. The objects in a table are EtsTable's job, and checking the arguments and raising
-// the errors is the ports' (erlang/ets.mjs), which reach this through ERTS.etsTables.
+// All the ETS tables of the client: finding one by its name or reference, which process owns it,
+// who may use it and which processes have it fixed. The objects in a table are EtsTable's job, and
+// checking the arguments and raising the errors is the ports' (erlang/ets.mjs), which reach this
+// through ERTS.etsTables.
 //
 // The scheduler is reached only as ERTS.scheduler, which is null in a build without pausable
 // execution. There, all code runs as the root process, which then owns every table.
@@ -21,6 +22,9 @@ const named = new Map();
 // The tables of each process that has any, by the process's own PID object.
 const owned = new Map();
 
+// The tables each process has fixed, by the process's own PID object.
+const fixed = new Map();
+
 // The references of deleted tables by their map key, held weakly. The BEAM has a different error
 // for the reference of a deleted table than for one that was never a table's, and it forgets the
 // deleted table's once nothing holds it or a copy of it. An entry goes when its reference is
@@ -31,14 +35,14 @@ const deletedIdsCleanup = new FinalizationRegistry((key) => {
   deletedIds.delete(key);
 });
 
-// Puts the table among the tables of its owner.
-function addToOwner(table) {
-  const ownerTables = owned.get(table.owner);
+// Puts the table among the tables that the index (owned or fixed) has for the process.
+function addToIndex(index, pid, table) {
+  const tables = index.get(pid);
 
-  if (ownerTables === undefined) {
-    owned.set(table.owner, new Set([table]));
+  if (tables === undefined) {
+    index.set(pid, new Set([table]));
   } else {
-    ownerTables.add(table);
+    tables.add(table);
   }
 }
 
@@ -63,19 +67,19 @@ function isLive(pid) {
     : ERTS.scheduler.lookup(pid) !== null;
 }
 
-// Takes the table out of the tables of its owner.
-function removeFromOwner(table) {
-  const ownerTables = owned.get(table.owner);
-  ownerTables.delete(table);
+// Takes the table out of the tables that the index (owned or fixed) has for the process.
+function removeFromIndex(index, pid, table) {
+  const tables = index.get(pid);
 
-  if (ownerTables.size === 0) {
-    owned.delete(table.owner);
+  if (tables?.delete(table) && tables.size === 0) {
+    index.delete(pid);
   }
 }
 
 export default class EtsTables {
   // Made public to make tests easier
   static deletedIds = deletedIds;
+  static fixed = fixed;
   static owned = owned;
 
   // Returns a JS array of the ids of all tables, whoever may use them, in the order they were made.
@@ -130,7 +134,7 @@ export default class EtsTables {
       named.set(Type.atomToString(name), table);
     }
 
-    addToOwner(table);
+    addToIndex(owned, table.owner, table);
 
     return table;
   }
@@ -148,7 +152,11 @@ export default class EtsTables {
       named.delete(Type.atomToString(name));
     }
 
-    removeFromOwner(table);
+    removeFromIndex(owned, table.owner, table);
+
+    for (const pid of table.fixations.keys()) {
+      removeFromIndex(fixed, pid, table);
+    }
   }
 
   // Returns the table with the given id when the current process may do the operation ("read" or
@@ -180,6 +188,24 @@ export default class EtsTables {
     return isAccessible(table, operation) ? table : "access";
   }
 
+  // Fixes the table for the current process, on top of the fixations it has already. While a table is
+  // fixed, a walk can go on from a key deleted since.
+  static fix(table) {
+    const pid = currentPid();
+
+    table.fix(pid);
+    addToIndex(fixed, pid, table);
+  }
+
+  // For the scheduler: drops all fixations of a process that ended, given its own PID object.
+  static releaseFixedBy(pid) {
+    for (const table of fixed.get(pid) ?? []) {
+      table.releaseFixations(pid);
+    }
+
+    fixed.delete(pid);
+  }
+
   // For the scheduler: lets go of the tables of a process that ended, given its own PID object. The
   // process must be out of the process table, so one that is its own heir counts as ended. A table
   // goes to its heir when that process is alive, and is deleted otherwise. The heir gets a message
@@ -196,11 +222,11 @@ export default class EtsTables {
         continue;
       }
 
-      removeFromOwner(table);
+      removeFromIndex(owned, table.owner, table);
 
       // Not heir.pid, which can be a copy, while owners are compared by identity.
       table.owner = heirProcess.pid;
-      addToOwner(table);
+      addToIndex(owned, table.owner, table);
 
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       const data = heir.data;
@@ -239,7 +265,18 @@ export default class EtsTables {
     byReference.clear();
     named.clear();
     owned.clear();
+    fixed.clear();
     deletedIds.clear();
+  }
+
+  // Drops one fixation of the current process. Does nothing when the process has none.
+  static unfix(table) {
+    const pid = currentPid();
+    table.unfix(pid);
+
+    if (!table.fixations.has(pid)) {
+      removeFromIndex(fixed, pid, table);
+    }
   }
 
   // Returns the table with the given name atom, whoever may use it, or null when there's none.

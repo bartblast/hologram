@@ -22,6 +22,13 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   @table_name :hologram_ets_test
   @table_types [:bag, :duplicate_bag, :ordered_set, :set]
 
+  # Checks that a walk can't go on from the key :a.
+  defp assert_no_place(table) do
+    assert_error ArgumentError,
+                 build_argument_error_msg(2, "not a key that exists in the table"),
+                 {:ets, :next, [table, :a]}
+  end
+
   # The lists of objects in all the slots, from 0 to the end of the table.
   defp all_slots(table) do
     0
@@ -33,6 +40,14 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   # The write_concurrency option with a fixed number of locks.
   defp fixed_locks(count) do
     {:write_concurrency, {:debug_hash_fixed_number_of_locks, count}}
+  end
+
+  # A public table with the object {:a}.
+  defp new_filled_table(type) do
+    table = new_table([type, :public])
+    :ets.insert(table, {:a})
+
+    table
   end
 
   defp new_table(options \\ []) do
@@ -65,6 +80,18 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     options
     |> new_table()
     |> :ets.info(item)
+  end
+
+  # The keys of a walk from the given one that deletes each key before it goes on.
+  defp walk_and_delete(_table, :"$end_of_table"), do: []
+
+  defp walk_and_delete(table, key) do
+    :ets.delete(table, key)
+
+    assert :ets.lookup(table, key) == []
+    assert :ets.first(table) == :ets.next(table, key)
+
+    [key | walk_and_delete(table, :ets.next(table, key))]
   end
 
   # What a step function returns for a step to the given key.
@@ -1477,6 +1504,120 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(1, message),
                      {:ets, :rename, [table, @new_name]}
+      end
+    end
+  end
+
+  describe "safe_fixtable/2" do
+    test "a walk goes on from each key it deletes" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, Enum.flat_map(0..99, &[{&1, :a}, {&1, :b}]))
+
+        assert :ets.safe_fixtable(table, true) == true
+
+        keys = walk_and_delete(table, :ets.first(table))
+
+        assert Enum.sort(keys) == Enum.to_list(0..99)
+        assert :ets.safe_fixtable(table, false) == true
+      end
+    end
+
+    test "a deleted key put back" do
+      for type <- @table_types do
+        table = new_filled_table(type)
+        :ets.safe_fixtable(table, true)
+        :ets.delete(table, :a)
+        :ets.insert(table, {:a, :b})
+
+        assert :ets.first(table) == :a
+        assert :ets.next(table, :a) == :"$end_of_table"
+        assert :ets.lookup(table, :a) == [{:a, :b}]
+      end
+    end
+
+    test "only a key deleted while the table is fixed keeps its place" do
+      for type <- [:bag, :duplicate_bag, :set] do
+        table = new_filled_table(type)
+        :ets.delete(table, :a)
+        :ets.safe_fixtable(table, true)
+        :ets.safe_fixtable(table, true)
+        :ets.delete(table, :a)
+        assert_no_place(table)
+
+        :ets.insert(table, {:a})
+        :ets.delete(table, :a)
+
+        :ets.safe_fixtable(table, false)
+
+        for {fun, _start_fun} <- @step_functions do
+          assert apply(:ets, fun, [table, :a]) == :"$end_of_table"
+        end
+
+        :ets.safe_fixtable(table, false)
+        assert_no_place(table)
+      end
+    end
+
+    test "unfixing by a process that has no fixation does nothing" do
+      table = new_filled_table(:set)
+      assert :ets.safe_fixtable(table, false) == true
+
+      :ets.safe_fixtable(table, true)
+      :ets.delete(table, :a)
+
+      {_pid, result} = run_in_process(fn -> :ets.safe_fixtable(table, false) end)
+
+      assert result == true
+      assert :ets.next(table, :a) == :"$end_of_table"
+    end
+
+    test "a process that ends lets go of the table" do
+      table = new_filled_table(:set)
+
+      {pid, _result} =
+        run_in_process(fn ->
+          :ets.safe_fixtable(table, true)
+          :ets.safe_fixtable(table, true)
+        end)
+
+      :ets.delete(table, :a)
+      assert :ets.next(table, :a) == :"$end_of_table"
+
+      Process.unlink(pid)
+      ref = Process.monitor(pid)
+      Process.exit(pid, :kill)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+
+      assert_no_place(table)
+    end
+
+    test "raises ArgumentError if the second argument isn't a boolean" do
+      for arg <- [:a, 1, nil] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a boolean value"),
+                     {:ets, :safe_fixtable, [new_table(), arg]}
+      end
+    end
+
+    # The second argument is wrong too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :safe_fixtable, [table, 1]}
       end
     end
   end

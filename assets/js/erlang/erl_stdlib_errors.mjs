@@ -38,6 +38,7 @@ const Erlang_Erl_Stdlib_Errors = {
     const texts = {
       bad_binary_list: "not a flat list of binaries",
       bad_binary_pattern: "not a valid pattern",
+      bad_boolean: "not a boolean value",
       bad_char: "not a valid character",
       bad_char_data: "not valid character data (an iodata term)",
       bad_encoding: "not a valid encoding",
@@ -550,6 +551,12 @@ const Erlang_Erl_Stdlib_Errors = {
       return tableError === "" && nameError === ""
         ? ["", "name_already_exists"]
         : [tableError, nameError];
+    }
+
+    if (funName === "safe_fixtable") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_boolean"] : [tableError];
     }
 
     if (funName === "slot") {

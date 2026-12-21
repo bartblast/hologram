@@ -958,6 +958,7 @@ export default class Scheduler {
           process.mailbox = null;
           processTable.delete(process.id);
           ERTS.etsTables.releaseOwnedBy(process.pid);
+          ERTS.etsTables.releaseFixedBy(process.pid);
         }
       }
     } finally {

@@ -1269,6 +1269,39 @@ const Erlang_Ets = {
   // End rename/2
   // Deps: []
 
+  // Start safe_fixtable/2
+  "safe_fixtable/2": (tableId, isFixed) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "safe_fixtable",
+        [tableId, isFixed],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!Type.isBoolean(isFixed)) {
+      raiseBadarg();
+    }
+
+    if (Type.isTrue(isFixed)) {
+      ERTS.etsTables.fix(table);
+    } else {
+      ERTS.etsTables.unfix(table);
+    }
+
+    return Type.boolean(true);
+  },
+  // End safe_fixtable/2
+  // Deps: []
+
   // Start slot/2
   "slot/2": (tableId, index) => {
     const raiseBadarg = (cause) =>

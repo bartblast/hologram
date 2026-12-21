@@ -870,20 +870,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets slot: out of range" do
-      for args <- [[:my_table, -1], 2] do
-        stacktrace = [{:ets, :slot, args, @error_info}]
+    test "ets safe_fixtable and slot: a bad second argument, or only the table for a table cause" do
+      args = [:my_table, -1]
+      id_message = "the table identifier does not refer to an existing ETS table"
 
-        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+      for {fun, message} <- [safe_fixtable: "not a boolean value", slot: "out of range"],
+          {args_or_arity, error_info, expected} <- [
+            {args, @error_info, %{2 => message}},
+            {2, @error_info, %{2 => message}},
+            {args, ets_error_info(:id), %{1 => id_message}}
+          ] do
+        stacktrace = [{:ets, fun, args_or_arity, error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
       end
-    end
-
-    test "ets slot: id cause" do
-      stacktrace = [{:ets, :slot, [:my_table, -1], ets_error_info(:id)}]
-
-      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
-               1 => "the table identifier does not refer to an existing ETS table"
-             }
     end
 
     test "ets whereis: bad table name, whatever the cause and arguments" do

@@ -32,7 +32,9 @@ describe("Erlang_Ets", () => {
   const ets_last_lookup = Erlang_Ets["last_lookup/1"];
   const ets_lookup = Erlang_Ets["lookup/2"];
   const ets_new = Erlang_Ets["new/2"];
+  const ets_next = Erlang_Ets["next/2"];
   const ets_rename = Erlang_Ets["rename/2"];
+  const ets_safe_fixtable = Erlang_Ets["safe_fixtable/2"];
   const ets_slot = Erlang_Ets["slot/2"];
   const ets_whereis = Erlang_Ets["whereis/1"];
 
@@ -1849,6 +1851,170 @@ describe("Erlang_Ets", () => {
       ]) {
         assertBoxedError(
           () => ets_rename(table, newName),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("safe_fixtable/2", () => {
+    const isFalse = Type.boolean(false);
+    const isTrue = Type.boolean(true);
+
+    // A public table with the object {:a}.
+    function newFilledTable(type) {
+      const table = newTable([atom(type), atom("public")]);
+      ets_insert(table, tuple([a]));
+
+      return table;
+    }
+
+    function assertNoPlace(table) {
+      assertBoxedError(
+        () => ets_next(table, a),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a key that exists in the table"),
+      );
+    }
+
+    it("a walk goes on from each key it deletes", () => {
+      const keys = Array.from({length: 100}, (_item, i) => integer(i));
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(
+          table,
+          Type.list(keys.flatMap((key) => [tuple([key, a]), tuple([key, b])])),
+        );
+
+        assert.deepStrictEqual(ets_safe_fixtable(table, isTrue), isTrue);
+
+        const walked = [];
+        let key = ets_first(table);
+
+        while (!Interpreter.isStrictlyEqual(key, endOfTable)) {
+          walked.push(key);
+          ets_delete_2(table, key);
+
+          assert.deepStrictEqual(ets_lookup(table, key), Type.list());
+          assert.deepStrictEqual(ets_first(table), ets_next(table, key));
+
+          key = ets_next(table, key);
+        }
+
+        assert.sameDeepMembers(walked, keys);
+        assert.deepStrictEqual(ets_safe_fixtable(table, isFalse), isTrue);
+      }
+    });
+
+    it("a deleted key put back", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newFilledTable(type);
+        ets_safe_fixtable(table, isTrue);
+        ets_delete_2(table, a);
+        ets_insert(table, tuple([a, b]));
+
+        assert.deepStrictEqual(ets_first(table), a);
+        assert.deepStrictEqual(ets_next(table, a), endOfTable);
+        assert.deepStrictEqual(
+          ets_lookup(table, a),
+          Type.list([tuple([a, b])]),
+        );
+      }
+    });
+
+    it("only a key deleted while the table is fixed keeps its place", () => {
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newFilledTable(type);
+        ets_delete_2(table, a);
+        ets_safe_fixtable(table, isTrue);
+        ets_safe_fixtable(table, isTrue);
+        ets_delete_2(table, a);
+        assertNoPlace(table);
+
+        ets_insert(table, tuple([a]));
+        ets_delete_2(table, a);
+
+        ets_safe_fixtable(table, isFalse);
+
+        for (const name of ["next", "next_lookup", "prev", "prev_lookup"]) {
+          assert.deepStrictEqual(Erlang_Ets[`${name}/2`](table, a), endOfTable);
+        }
+
+        ets_safe_fixtable(table, isFalse);
+        assertNoPlace(table);
+      }
+    });
+
+    it("unfixing by a process that has no fixation does nothing", () => {
+      const table = newFilledTable("set");
+      assert.deepStrictEqual(ets_safe_fixtable(table, isFalse), isTrue);
+
+      ets_safe_fixtable(table, isTrue);
+      ets_delete_2(table, a);
+
+      const {result} = runInProcess(() => ets_safe_fixtable(table, isFalse));
+
+      assert.deepStrictEqual(result, isTrue);
+      assert.deepStrictEqual(ets_next(table, a), endOfTable);
+    });
+
+    it("a process that ends lets go of the table", () => {
+      const table = newFilledTable("set");
+
+      const {process} = runInProcess(() => {
+        ets_safe_fixtable(table, isTrue);
+        ets_safe_fixtable(table, isTrue);
+      });
+
+      ets_delete_2(table, a);
+      assert.deepStrictEqual(ets_next(table, a), endOfTable);
+
+      process.next = () => Scheduler.state.stack.pop();
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assertNoPlace(table);
+    });
+
+    it("raises ArgumentError if the second argument isn't a boolean", () => {
+      for (const arg of [a, integer(1), atom("nil")]) {
+        assertBoxedError(
+          () => ets_safe_fixtable(newTable(), arg),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a boolean value"),
+        );
+      }
+    });
+
+    // The second argument is wrong too, but only the table is reported.
+    it("raises ArgumentError if the table can't be read", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_safe_fixtable(table, integer(1)),
           "ArgumentError",
           buildArgumentErrorMsg(1, message),
         );

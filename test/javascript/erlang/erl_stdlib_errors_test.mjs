@@ -2125,43 +2125,34 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    it("ets slot: out of range", () => {
-      for (const args of [
-        Type.list([Type.atom("my_table"), Type.integer(-1)]),
-        Type.integer(2),
+    it("ets safe_fixtable and slot: a bad second argument, or only the table for a table cause", () => {
+      const args = Type.list([Type.atom("my_table"), Type.integer(-1)]);
+
+      for (const [fun, message] of [
+        ["safe_fixtable", "not a boolean value"],
+        ["slot", "out of range"],
       ]) {
-        const result = format_error(
-          Type.atom("badarg"),
-          etsStacktrace("slot", args),
-        );
-
-        assert.deepStrictEqual(
-          result,
-          Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
-        );
-      }
-    });
-
-    it("ets slot: id cause", () => {
-      const stacktrace = etsStacktrace(
-        "slot",
-        Type.list([Type.atom("my_table"), Type.integer(-1)]),
-        "id",
-      );
-
-      const result = format_error(Type.atom("badarg"), stacktrace);
-
-      assert.deepStrictEqual(
-        result,
-        Type.map([
+        for (const [argsOrArity, cause, position, expected] of [
+          [args, null, 2, message],
+          [Type.integer(2), null, 2, message],
           [
-            Type.integer(1),
-            Type.bitstring(
-              "the table identifier does not refer to an existing ETS table",
-            ),
+            args,
+            "id",
+            1,
+            "the table identifier does not refer to an existing ETS table",
           ],
-        ]),
-      );
+        ]) {
+          const result = format_error(
+            Type.atom("badarg"),
+            etsStacktrace(fun, argsOrArity, cause),
+          );
+
+          assert.deepStrictEqual(
+            result,
+            Type.map([[Type.integer(position), Type.bitstring(expected)]]),
+          );
+        }
+      }
     });
 
     it("ets whereis: bad table name, whatever the cause and arguments", () => {

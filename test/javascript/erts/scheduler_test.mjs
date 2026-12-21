@@ -3503,6 +3503,31 @@ describe("Scheduler", () => {
       assert.strictEqual(EtsTables.owned.size, 0);
     });
 
+    it("drops the fixations of a process that ended, also of its own table that went to the heir", () => {
+      const rootTable = createTable();
+      let ownTable;
+
+      Scheduler.spawn(() => {
+        ownTable = createTable({heir: {pid: ERTS.INIT_PID, data: null}});
+        EtsTables.fix(rootTable);
+        EtsTables.fix(ownTable);
+        EtsTables.fix(createTable());
+
+        return identity;
+      }, []);
+
+      EtsTables.fix(rootTable);
+      Scheduler.run();
+
+      assert.strictEqual(ownTable.owner, ERTS.INIT_PID);
+      assert.strictEqual(ownTable.fixations.size, 0);
+      assert.deepStrictEqual([...rootTable.fixations], [[ERTS.INIT_PID, 1]]);
+      assert.deepStrictEqual(
+        [...EtsTables.fixed],
+        [[ERTS.INIT_PID, new Set([rootTable])]],
+      );
+    });
+
     it("deletes the table of a process that is its own heir", () => {
       let table;
 
