@@ -6656,6 +6656,31 @@ describe("Erlang", () => {
         assertBoxedStrictEqual(result, Type.integer(2n ** 2048n));
       });
 
+      it("decodes LARGE_BIG_EXT with the most digit bytes the BEAM takes", () => {
+        // 524280 bytes (0x0007fff8)
+        const bytes = new Uint8Array(7 + 524_280).fill(0xff);
+        bytes.set([131, 111, 0, 7, 0xff, 0xf8, 1]);
+
+        const result = binary_to_term(Bitstring.fromBytes(bytes));
+
+        // isTrue keeps the huge integer out of the failure message.
+        assert.isTrue(Type.integerToBigInt(result) === 1n - (1n << 4_194_240n));
+      });
+
+      it("raises ArgumentError for LARGE_BIG_EXT with more digit bytes than the BEAM takes", () => {
+        // 524281 bytes (0x0007fff9), all zeros
+        const bytes = new Uint8Array(7 + 524_281);
+        bytes.set([131, 111, 0, 7, 0xff, 0xf9, 0]);
+
+        const binary = Bitstring.fromBytes(bytes);
+
+        assertBoxedError(
+          () => binary_to_term(binary),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid external representation of a term"),
+        );
+      });
+
       it("raises ArgumentError for INTEGER_EXT boundary - value truncated", () => {
         // INTEGER_EXT (98) but only 2 bytes instead of 4
         const binary = Bitstring.fromBytes([131, 98, 0, 0]);

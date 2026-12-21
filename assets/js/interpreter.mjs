@@ -4760,6 +4760,11 @@ export default class Interpreter {
         const decodedChunk =
           decodedFloat ?? Bitstring.decodeSegmentChunk(segment, chunk);
 
+        // An integer too big for the BEAM never matches.
+        if (decodedChunk === null) {
+          return $.#handleMatchFail(right, raiseMatchError);
+        }
+
         // A variable already bound in this pattern fails the match when the
         // chunk gives it a different value.
         const result = Interpreter.matchOperator(

@@ -2766,12 +2766,18 @@ const Erlang = {
       const n = dataView.getUint32(offset);
       const sign = dataView.getUint8(offset + 4);
 
-      if (offset + 5 + n > bytes.length) raiseInvalid();
+      // The BEAM's integers have at most 524280 bytes. It counts the bytes, not
+      // the value, so zero bytes at the top are refused too.
+      if (n > 524_280 || offset + 5 + n > bytes.length) raiseInvalid();
 
-      let value = 0n;
-      for (let i = n - 1; i >= 0; i--) {
-        value = (value << 8n) | BigInt(bytes[offset + 5 + i]);
-      }
+      // Shifting byte by byte would be quadratic in the byte count.
+      let value = Type.integerToBigInt(
+        Bitstring.toInteger(
+          Bitstring.fromBytes(bytes.subarray(offset + 5, offset + 5 + n)),
+          "unsigned",
+          "little",
+        ),
+      );
 
       if (sign !== 0) {
         value = -value;

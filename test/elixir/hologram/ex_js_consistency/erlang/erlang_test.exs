@@ -3250,6 +3250,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.binary_to_term(binary) == large_int
     end
 
+    test "decodes LARGE_BIG_EXT with the most digit bytes the BEAM takes" do
+      digits = :binary.copy(<<255>>, 524_280)
+      integer = :erlang.binary_to_term(<<131, 111, 524_280::32, 1, digits::binary>>)
+
+      # Shifted back, so a failure doesn't print a huge integer.
+      assert :erlang.bsr(integer, wrap_term(4_194_239)) == -2
+    end
+
+    test "raises ArgumentError for LARGE_BIG_EXT with more digit bytes than the BEAM takes" do
+      digits = :binary.copy(<<0>>, 524_281)
+      binary = <<131, 111, 524_281::32, 0, digits::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
+    end
+
     test "raises ArgumentError for INTEGER_EXT boundary - value truncated" do
       # INTEGER_EXT (98) but only 2 bytes instead of 4
       binary = <<131, 98, 0, 0>>
