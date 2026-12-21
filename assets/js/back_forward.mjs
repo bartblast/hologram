@@ -1,6 +1,7 @@
 "use strict";
 
 import App from "./app.mjs";
+import BootState from "./boot_state.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
@@ -155,11 +156,9 @@ export default class BackForward {
     // page may never render, so the browser loads the entry it is on afresh, which is a normal
     // load and can't come back here (see #reloadEntry).
     const bootState =
-      Hologram.bootState === "pending"
-        ? await new Promise((resolve) =>
-            Hologram.bootStateWaiters.push(resolve),
-          )
-        : Hologram.bootState;
+      BootState.state === "pending"
+        ? await BootState.whenSettled()
+        : BootState.state;
 
     if (bootState === "failed") {
       $.#reloadEntry(event.isFoundByAddress);
@@ -1390,8 +1389,7 @@ export default class BackForward {
   //   the snapshot doesn't hold which code of that page decided, so the requested page is asked for
   //   again, which also runs its middleware with its current code.
   static #refusalOf(pageSnapshot, {isDocumentLoad, pageDigest, url}) {
-    const isAddressSettled =
-      !isDocumentLoad || Hologram.bootStateWaiters.length === 0;
+    const isAddressSettled = !isDocumentLoad || BootState.waiters.length === 0;
 
     if (url !== null && isAddressSettled && $.entryUrl() !== url) {
       return "address";

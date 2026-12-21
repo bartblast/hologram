@@ -6,6 +6,7 @@ import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
+import BootState from "./boot_state.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
@@ -65,19 +66,6 @@ export default class Hologram {
   // A redirect can point at a page that redirects again, so a cycle would fetch forever without a
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
-
-  // Made public to make tests easier
-  // How the start of the document went: "pending" until the first render finishes, "rendered"
-  // from then on, "failed" when a step of the start raised before that - the setup in run(), the
-  // mount or the first render - or one of the document's own scripts failed (see ScriptRegistry).
-  // A render that finishes later moves "failed" to "rendered". A popstate waits for the start to
-  // settle (see BackForward.handlePopstateEvent).
-  static bootState = "pending";
-
-  // Made public to make tests easier
-  // The callbacks waiting for the start to settle, called with the state it settled in and
-  // dropped then.
-  static bootStateWaiters = [];
 
   // Made public to make tests easier
   // The hold on the dispatches of a click that ran a $click_outside binding, or null while there is
@@ -1267,11 +1255,11 @@ export default class Hologram {
       // loses focus - dispatches into the queue, which holds until the render is done.
       Renderer.settleFocus(isBootRender);
 
-      if ($.bootState !== "rendered") {
-        $.#settleBoot("rendered");
+      if (BootState.state !== "rendered") {
+        BootState.settle("rendered");
       }
     } catch (error) {
-      $.#failBoot();
+      BootState.fail();
       throw error;
     } finally {
       // A template expression is app code and can raise, so the flag is cleared on the way out
@@ -1322,7 +1310,7 @@ export default class Hologram {
       try {
         await $.#setUp();
       } catch (error) {
-        $.#failBoot();
+        BootState.fail();
         throw error;
       }
 
@@ -1348,7 +1336,7 @@ export default class Hologram {
     // When one of the document's own scripts fails the mount never comes (see #init), and the start
     // has failed.
     ScriptRegistry.whenLoaded($.initialScriptDigests()).catch(() =>
-      $.#failBoot(),
+      BootState.fail(),
     );
 
     const pageSnapshot = $.#documentSnapshot;
@@ -1816,15 +1804,6 @@ export default class Hologram {
   static #ensureDomNodeHasHologramId(eventNode) {
     if (typeof eventNode.__hologramId__ === "undefined") {
       eventNode.__hologramId__ = Utils.uuidv7();
-    }
-  }
-
-  // Settles the start of the document as failed, unless it has settled already (see bootState).
-  // Called by the start's steps when they raise, which are also run by later navigations, where
-  // the start has settled.
-  static #failBoot() {
-    if ($.bootState === "pending") {
-      $.#settleBoot("failed");
     }
   }
 
@@ -2627,7 +2606,7 @@ export default class Hologram {
         Hologram.#mountPage(isPageModuleRegistered);
       } catch (error) {
         Hologram.dataLayer?.reconnectIfFollowed();
-        $.#failBoot();
+        BootState.fail();
 
         if (error instanceof HologramBoxedError) {
           error.name = error.type;
@@ -2772,15 +2751,6 @@ export default class Hologram {
         $.loadAfresh(navigation, pagePath, historyEntryId !== null);
       },
     );
-  }
-
-  // Puts the start of the document in the given state, and tells the popstates waiting for it.
-  static #settleBoot(state) {
-    $.bootState = state;
-
-    const waiters = $.bootStateWaiters;
-    $.bootStateWaiters = [];
-    waiters.forEach((waiter) => waiter(state));
   }
 
   // Puts the page the server described on screen, before any of that page's own code has arrived.

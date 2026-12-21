@@ -16,6 +16,7 @@ import {
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
+import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
@@ -230,7 +231,7 @@ describe("BackForward", () => {
       registryEpoch = Hologram.registryEpoch;
 
       IdentityTracker.init("1.tag-1");
-      Hologram.bootState = "rendered";
+      BootState.state = "rendered";
       Hologram.virtualDocument = {sel: "html", data: {}, children: []};
 
       loadDocument({
@@ -289,7 +290,7 @@ describe("BackForward", () => {
 
       BackForward.historyId = originalHistoryId;
       globalThis.Hologram.config.liveReload = false;
-      Hologram.bootState = "pending";
+      BootState.state = "pending";
       Hologram.deadEpochs.clear();
       Hologram.domEpoch = 0;
       Hologram.loadingPageModule = null;
@@ -628,14 +629,14 @@ describe("BackForward", () => {
     // otherwise: a popstate before it waits for it.
     beforeEach(() => {
       IdentityTracker.init("1.tag-1");
-      Hologram.bootState = "rendered";
+      BootState.state = "rendered";
       Hologram.virtualDocument = {sel: "html", data: {}, children: []};
     });
 
     afterEach(() => {
       clearIdentityTracker();
-      Hologram.bootState = "pending";
-      Hologram.bootStateWaiters = [];
+      BootState.state = "pending";
+      BootState.waiters = [];
       Hologram.pageIdentityPeriod = null;
       Hologram.virtualDocument = null;
     });
@@ -973,7 +974,7 @@ describe("BackForward", () => {
       const fetchStub = sinon.stub(Client, "fetchPageDigest");
       const reloadStub = sinon.stub(BrowserLocation, "reload");
 
-      Hologram.bootState = "pending";
+      BootState.state = "pending";
 
       try {
         const firstPopstate = BackForward.handlePopstateEvent({
@@ -984,9 +985,9 @@ describe("BackForward", () => {
           state: "history-superseded-second",
         });
 
-        Hologram.bootState = "rendered";
-        Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
-        Hologram.bootStateWaiters = [];
+        BootState.state = "rendered";
+        BootState.waiters.forEach((waiter) => waiter("rendered"));
+        BootState.waiters = [];
 
         await Promise.all([firstPopstate, secondPopstate]);
 
@@ -1999,7 +2000,7 @@ describe("BackForward", () => {
       });
 
       it("tags the entry once the first render settles, when the browser returned to it before", async () => {
-        Hologram.bootState = "pending";
+        BootState.state = "pending";
         BackForward.historyId = "history-untagged-page-3";
         listEntry("key-untagged-3", "history-untagged-page-3");
         stubCurrentEntry("key-untagged-3");
@@ -2008,9 +2009,9 @@ describe("BackForward", () => {
 
         sinon.assert.notCalled(replaceStateStub);
 
-        Hologram.bootState = "rendered";
-        Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
-        Hologram.bootStateWaiters = [];
+        BootState.state = "rendered";
+        BootState.waiters.forEach((waiter) => waiter("rendered"));
+        BootState.waiters = [];
 
         await popstate;
 
@@ -2063,15 +2064,15 @@ describe("BackForward", () => {
           },
         };
 
-        Hologram.bootState = "pending";
+        BootState.state = "pending";
 
         const popstate = BackForward.handlePopstateEvent({
           state: "history-untagged-old-5",
         });
 
-        Hologram.bootState = "rendered";
-        Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
-        Hologram.bootStateWaiters = [];
+        BootState.state = "rendered";
+        BootState.waiters.forEach((waiter) => waiter("rendered"));
+        BootState.waiters = [];
 
         await popstate;
 
@@ -2089,7 +2090,7 @@ describe("BackForward", () => {
         BackForward.historyId = "history-untagged-link-8";
         seedSnapshot("history-untagged-old-8");
         stubCurrentEntry("key-untagged-8");
-        Hologram.bootState = "pending";
+        BootState.state = "pending";
 
         const popstate = BackForward.handlePopstateEvent({
           state: "history-untagged-old-8",
@@ -2097,9 +2098,9 @@ describe("BackForward", () => {
 
         stubCurrentEntry("key-pushed-8");
 
-        Hologram.bootState = "rendered";
-        Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
-        Hologram.bootStateWaiters = [];
+        BootState.state = "rendered";
+        BootState.waiters.forEach((waiter) => waiter("rendered"));
+        BootState.waiters = [];
 
         await popstate;
 
@@ -2114,7 +2115,7 @@ describe("BackForward", () => {
 
         BackForward.historyId = "history-untagged-link-9";
         seedSnapshot("history-untagged-old-9");
-        Hologram.bootState = "pending";
+        BootState.state = "pending";
 
         try {
           const popstate = BackForward.handlePopstateEvent({
@@ -2128,9 +2129,9 @@ describe("BackForward", () => {
             "/untagged-pushed-9",
           );
 
-          Hologram.bootState = "rendered";
-          Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
-          Hologram.bootStateWaiters = [];
+          BootState.state = "rendered";
+          BootState.waiters.forEach((waiter) => waiter("rendered"));
+          BootState.waiters = [];
 
           await popstate;
 
@@ -2147,7 +2148,7 @@ describe("BackForward", () => {
       it("drops the entry when its path changed while the popstate waited for the first render", async () => {
         const originalUrl = window.location.href;
 
-        Hologram.bootState = "pending";
+        BootState.state = "pending";
         BackForward.historyId = "history-untagged-link-7";
         listEntry("key-untagged-7", "history-untagged-page-7");
         stubCurrentEntry("key-untagged-7");
@@ -2164,9 +2165,9 @@ describe("BackForward", () => {
             "/untagged-replaced-7",
           );
 
-          Hologram.bootState = "rendered";
-          Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
-          Hologram.bootStateWaiters = [];
+          BootState.state = "rendered";
+          BootState.waiters.forEach((waiter) => waiter("rendered"));
+          BootState.waiters = [];
 
           await popstate;
 
@@ -2188,7 +2189,7 @@ describe("BackForward", () => {
       it("drops the entry without tagging it when its state changed while the popstate waited for the first render", async () => {
         const originalState = history.state;
 
-        Hologram.bootState = "pending";
+        BootState.state = "pending";
         BackForward.historyId = "history-untagged-link-10";
         listEntry("key-untagged-10", "history-untagged-page-10");
         stubCurrentEntry("key-untagged-10");
@@ -2200,9 +2201,9 @@ describe("BackForward", () => {
 
           replaceStateStub.wrappedMethod.call(history, "app-state-10", "");
 
-          Hologram.bootState = "rendered";
-          Hologram.bootStateWaiters.forEach((waiter) => waiter("rendered"));
-          Hologram.bootStateWaiters = [];
+          BootState.state = "rendered";
+          BootState.waiters.forEach((waiter) => waiter("rendered"));
+          BootState.waiters = [];
 
           await popstate;
 
@@ -3234,7 +3235,7 @@ describe("BackForward", () => {
         reloadStub;
 
       beforeEach(() => {
-        Hologram.bootState = "pending";
+        BootState.state = "pending";
         Hologram.virtualDocument = null;
         instanceId = App.instanceId;
         originalHistoryId = BackForward.historyId;
@@ -3362,7 +3363,7 @@ describe("BackForward", () => {
       });
 
       it("reloads the entry at once when the start failed", async () => {
-        Hologram.bootState = "failed";
+        BootState.state = "failed";
         seedSnapshot("history-before-first-render-3", IdentityTracker.period);
         const navigationCount = Hologram.navigationCount;
 
@@ -3378,7 +3379,7 @@ describe("BackForward", () => {
       // Without the note the reload would be checked again, and a script's push taken for a press
       // would load the page over and over.
       it("reloads the entry with a note that the reload is no move when the start failed and the press was found by address", async () => {
-        Hologram.bootState = "failed";
+        BootState.state = "failed";
 
         const replaceLocationStub = sinon.stub(BrowserLocation, "replace");
 
@@ -4527,7 +4528,7 @@ describe("BackForward", () => {
       sessionStorage.clear();
       delete globalThis.navigation;
       history.replaceState(null, null);
-      Hologram.bootState = "pending";
+      BootState.state = "pending";
       BackForward.historyId = originalHistoryId;
       BackForward.untaggedEntries = new Map();
       Hologram.domEpoch = 0;
@@ -4782,7 +4783,7 @@ describe("BackForward", () => {
 
     describe("page on the entry the browser went to before the runtime started", () => {
       beforeEach(() => {
-        Hologram.bootState = "rendered";
+        BootState.state = "rendered";
       });
 
       const goBackAndForward = async (documentState) => {
@@ -5025,7 +5026,7 @@ describe("BackForward", () => {
 
     it("takes the address bar's URL again once the popstate has come", async () => {
       const originalHistoryId = BackForward.historyId;
-      Hologram.bootState = "rendered";
+      BootState.state = "rendered";
       BackForward.historyId = "history-entry-change";
 
       try {
@@ -5040,7 +5041,7 @@ describe("BackForward", () => {
 
         assert.equal(BackForward.pageUrl, ownUrl());
       } finally {
-        Hologram.bootState = "pending";
+        BootState.state = "pending";
         BackForward.historyId = originalHistoryId;
       }
     });
@@ -5674,7 +5675,7 @@ describe("BackForward", () => {
 
       afterEach(() => {
         history.replaceState(originalState, "", originalUrl);
-        Hologram.bootStateWaiters = [];
+        BootState.waiters = [];
       });
 
       it("restores the snapshot only once they are in", async () => {
@@ -5706,7 +5707,7 @@ describe("BackForward", () => {
 
         const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
 
-        Hologram.bootStateWaiters = [() => null];
+        BootState.waiters = [() => null];
 
         announce();
         await restoring;
@@ -5720,7 +5721,7 @@ describe("BackForward", () => {
         const restoring = BackForward.restoreStartSnapshot(pageSnapshot);
 
         history.replaceState(originalState, "", "/other-page");
-        Hologram.bootStateWaiters = [() => null];
+        BootState.waiters = [() => null];
 
         announce();
         await restoring;
@@ -5734,7 +5735,7 @@ describe("BackForward", () => {
     let getEntriesByTypeStub, reloadStub, removeEventListenerStub;
 
     beforeEach(() => {
-      Hologram.bootState = "pending";
+      BootState.state = "pending";
       reloadStub = sinon.stub(BrowserLocation, "reload");
       removeEventListenerStub = sinon.stub(window, "removeEventListener");
 
@@ -5753,8 +5754,8 @@ describe("BackForward", () => {
       delete globalThis.Hologram._documentEntry;
       delete globalThis.Hologram._pendingPopstate;
       delete globalThis.Hologram._recordPopstate;
-      Hologram.bootState = "pending";
-      Hologram.bootStateWaiters = [];
+      BootState.state = "pending";
+      BootState.waiters = [];
       history.replaceState(null, null);
       sessionStorage.removeItem("hologram_reload_note");
     });
@@ -5813,7 +5814,7 @@ describe("BackForward", () => {
       assert.notProperty(globalThis.Hologram, "_documentEntry");
       assert.notProperty(globalThis.Hologram, "_pendingPopstate");
       assert.notProperty(globalThis.Hologram, "_recordPopstate");
-      assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+      assert.deepStrictEqual(BootState.waiters, []);
     });
 
     // A popstate in a document loaded from history, before the runtime listens, has taken the
@@ -5830,11 +5831,11 @@ describe("BackForward", () => {
         state: "history-document-entry",
       });
 
-      assert.equal(Hologram.bootStateWaiters.length, 1);
+      assert.equal(BootState.waiters.length, 1);
       sinon.assert.notCalled(reloadStub);
 
       // A failed start is the settled state whose handling needs nothing else stubbed.
-      Hologram.bootStateWaiters[0]("failed");
+      BootState.waiters[0]("failed");
       await waitForEventLoop();
 
       sinon.assert.calledOnce(reloadStub);
@@ -5858,7 +5859,7 @@ describe("BackForward", () => {
         state: "history-document-entry",
       });
 
-      assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+      assert.deepStrictEqual(BootState.waiters, []);
     });
 
     // The document's entry had no id, so it is known only as the one the browser left.
@@ -5921,7 +5922,7 @@ describe("BackForward", () => {
         state: "history-current-entry",
       });
 
-      assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+      assert.deepStrictEqual(BootState.waiters, []);
     });
 
     // The browser names the entry it loaded the document for, and entries are told apart by key.
@@ -6063,7 +6064,7 @@ describe("BackForward", () => {
           BackForward.initHistoryId(documentEntry);
 
           handlePopstateEventStub.restore();
-          Hologram.bootState = "rendered";
+          BootState.state = "rendered";
           history.replaceState(null, "", "/my-rewritten-path");
           globalThis.navigation.currentEntry = {key: "key-document-entry"};
 

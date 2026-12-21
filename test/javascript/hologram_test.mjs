@@ -25,6 +25,7 @@ import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import Batches from "../../assets/js/batches.mjs";
+import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
@@ -5145,13 +5146,13 @@ describe("Hologram", () => {
         .callsFake((url) => assignedUrls.push(url));
 
       fetchPageStub = sinon.stub(Client, "fetchPage");
-      Hologram.bootState = "rendered";
+      BootState.state = "rendered";
     });
 
     afterEach(() => {
       Client.fetchPage.restore();
       assignStub.restore();
-      Hologram.bootState = "pending";
+      BootState.state = "pending";
 
       // A navigation opens a transition window and only a mount closes it, which these tests
       // never reach - so it is closed here rather than left open for whatever runs next. The
@@ -10550,8 +10551,8 @@ describe("Hologram", () => {
       Hologram.isPageShown = false;
       Hologram.isRendering = false;
       Hologram.virtualDocument = null;
-      Hologram.bootState = "pending";
-      Hologram.bootStateWaiters = [];
+      BootState.state = "pending";
+      BootState.waiters = [];
       ElementRefRegistry.clear();
       Renderer.isPageArrival = false;
       Renderer.listenerBindings = [];
@@ -10644,50 +10645,50 @@ describe("Hologram", () => {
         const waiter1 = sinon.spy();
         const waiter2 = sinon.spy();
 
-        Hologram.bootStateWaiters = [waiter1, waiter2];
+        BootState.waiters = [waiter1, waiter2];
 
         Hologram.render();
 
-        assert.equal(Hologram.bootState, "rendered");
+        assert.equal(BootState.state, "rendered");
         sinon.assert.calledOnceWithExactly(waiter1, "rendered");
         sinon.assert.calledOnceWithExactly(waiter2, "rendered");
         sinon.assert.callOrder(patchStub, waiter1, waiter2);
-        assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+        assert.deepStrictEqual(BootState.waiters, []);
       });
 
       it("is failed when the first render raises, which calls the callbacks waiting for it with it and drops them", () => {
         stubRenderAndPatch().throws(new Error("my patch error"));
         const waiter = sinon.spy();
 
-        Hologram.bootStateWaiters = [waiter];
+        BootState.waiters = [waiter];
 
         assert.throws(() => Hologram.render(), "my patch error");
 
-        assert.equal(Hologram.bootState, "failed");
+        assert.equal(BootState.state, "failed");
         sinon.assert.calledOnceWithExactly(waiter, "failed");
-        assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+        assert.deepStrictEqual(BootState.waiters, []);
       });
 
       it("stays rendered when a later render raises", () => {
         stubRenderAndPatch().throws(new Error("my patch error"));
 
-        Hologram.bootState = "rendered";
+        BootState.state = "rendered";
         Hologram.virtualDocument = {sel: "html", data: {}, children: []};
 
         assert.throws(() => Hologram.render(), "my patch error");
 
-        assert.equal(Hologram.bootState, "rendered");
+        assert.equal(BootState.state, "rendered");
       });
 
       it("moves from failed to rendered when a later render finishes", () => {
         stubRenderAndPatch();
 
-        Hologram.bootState = "failed";
+        BootState.state = "failed";
         Hologram.virtualDocument = {sel: "html", data: {}, children: []};
 
         Hologram.render();
 
-        assert.equal(Hologram.bootState, "rendered");
+        assert.equal(BootState.state, "rendered");
       });
     });
 
@@ -11736,8 +11737,8 @@ describe("Hologram", () => {
       App.instanceId = originalInstanceId;
       AssetPathRegistry.entries = assetPathEntries;
       ComponentRegistry.clear();
-      Hologram.bootState = "pending";
-      Hologram.bootStateWaiters = [];
+      BootState.state = "pending";
+      BootState.waiters = [];
       Hologram.domEpoch = 0;
       BackForward.historyId = originalHistoryId;
       Hologram.isMounting = false;
@@ -11838,11 +11839,11 @@ describe("Hologram", () => {
       const error = new Error("my setup error");
       sandbox.stub(ScriptRegistry, "whenLoaded").throws(error);
       const waiter = sinon.spy();
-      Hologram.bootStateWaiters = [waiter];
+      BootState.waiters = [waiter];
 
       const unhandledRejections = await runDocumentRaising();
 
-      assert.equal(Hologram.bootState, "failed");
+      assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
       assert.include(unhandledRejections, error);
     });
@@ -11851,11 +11852,11 @@ describe("Hologram", () => {
       const error = new Error("my mount error");
       sandbox.stub(Hologram, "queueActionsFromServerInits").throws(error);
       const waiter = sinon.spy();
-      Hologram.bootStateWaiters = [waiter];
+      BootState.waiters = [waiter];
 
       const unhandledRejections = await runDocumentRaising();
 
-      assert.equal(Hologram.bootState, "failed");
+      assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
       assert.include(unhandledRejections, error);
     });
@@ -11863,7 +11864,7 @@ describe("Hologram", () => {
     it("fails the start when one of the document's own scripts fails", async () => {
       globalThis.Hologram.pendingScripts = [];
       const waiter = sinon.spy();
-      Hologram.bootStateWaiters = [waiter];
+      BootState.waiters = [waiter];
 
       // What the start requires when the document starts, which happens once per file.
       MountGate.require(["document-error-page"]);
@@ -11876,7 +11877,7 @@ describe("Hologram", () => {
       errorsRaisedLater(() => ScriptRegistry.markFailed("document-error-page"));
       await waitForEventLoop();
 
-      assert.equal(Hologram.bootState, "failed");
+      assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
     });
   });
