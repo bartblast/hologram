@@ -9,6 +9,7 @@ import {
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
+import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import KeyHash from "../../assets/js/persistent_map/key_hash.mjs";
@@ -1141,6 +1142,143 @@ describe("Bitstring", () => {
           new Uint8Array([1, 2, 3]),
         );
       });
+    });
+  });
+
+  describe("buildInGuard()", () => {
+    const atomA = Type.atom("a");
+
+    const segment = (type, value, size = null, unit = 1, index = 1) => [
+      type,
+      index,
+      unit,
+      false,
+      value,
+      size,
+    ];
+
+    const byte = Type.integer(8);
+
+    beforeEach(() => {
+      CallStack.reset();
+    });
+
+    it("returns the built bitstring", () => {
+      assertBoxedStrictEqual(
+        Bitstring.buildInGuard([
+          segment("integer", Type.integer(1), byte),
+          segment("binary", Bitstring.fromBytes([2, 3]), null, 8, 2),
+        ]),
+        Bitstring.fromBytes([1, 2, 3]),
+      );
+    });
+
+    // One case for each check build() raises on, in the order build() makes them.
+    const failures = {
+      "a size that isn't an integer": [
+        segment("integer", Type.integer(1), atomA),
+      ],
+      "a negative size": [
+        segment("integer", Type.integer(1), Type.integer(-1)),
+      ],
+      "a size past the BEAM's limit": [
+        segment("integer", Type.integer(1), Type.integer(2n ** 59n)),
+      ],
+      "a whole binary that isn't a bitstring": [
+        segment("binary", atomA, null, 8),
+      ],
+      "a utf8 code point that isn't one": [
+        segment("utf8", Type.integer(0xd800)),
+      ],
+      "an append value that isn't a bitstring": [
+        segment("append", atomA, null, 8),
+      ],
+      "an append value that isn't whole units": [
+        segment("append", Bitstring.fromBits([1, 0, 1]), null, 8),
+      ],
+      "a size past the browser's limit": [
+        segment("integer", Type.integer(1), Type.integer(2n ** 35n + 1n)),
+      ],
+      "a whole binary that isn't whole units": [
+        segment("binary", Bitstring.fromBits([1, 0, 1]), null, 8),
+      ],
+      "a sized binary that isn't a bitstring": [segment("binary", atomA, byte)],
+      "a sized binary that is too short": [
+        segment("binary", Bitstring.fromBytes([1]), Type.integer(2), 8),
+      ],
+      "a float of an invalid size": [segment("float", Type.float(1.0), byte)],
+      "a float that isn't a number": [
+        segment("float", atomA, Type.integer(64)),
+      ],
+      "an integer too big for a float": [
+        segment("float", Type.integer(2n ** 1100n), Type.integer(64)),
+      ],
+      "an integer that isn't one": [segment("integer", atomA, byte)],
+      "a utf16 code point that isn't one": [
+        segment("utf16", Type.integer(0xd800)),
+      ],
+    };
+
+    for (const [name, segments] of Object.entries(failures)) {
+      it(`returns null for ${name}, building no error`, () => {
+        const original = Interpreter.raiseBitstringConstructionError;
+
+        Interpreter.raiseBitstringConstructionError = () => {
+          throw new Error("built an error");
+        };
+
+        try {
+          assert.isNull(Bitstring.buildInGuard(segments));
+        } finally {
+          Interpreter.raiseBitstringConstructionError = original;
+        }
+
+        assert.throws(
+          () => Bitstring.build(segments),
+          HologramBoxedError,
+          null,
+          "build() raises for the same segments",
+        );
+      });
+    }
+
+    it("lets a later build() raise the full error after a failure", () => {
+      const segments = [segment("integer", atomA, byte)];
+
+      Bitstring.buildInGuard(segments);
+
+      let caught;
+
+      try {
+        Bitstring.build(segments);
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.instanceOf(caught, HologramBoxedError);
+      assertBoxedStrictEqual(caught.value, Type.atom("badarg"));
+
+      assertBoxedStrictEqual(
+        Type.mapGet(caught.stacktrace[0].errorInfo, Type.atom("cause")),
+        Type.tuple([
+          Type.integer(1),
+          Type.atom("integer"),
+          Type.atom("type"),
+          atomA,
+        ]),
+      );
+    });
+
+    it("lets a JS error that isn't boxed escape, and resets after it", () => {
+      assert.throws(
+        () => Bitstring.buildInGuard([segment("binary", null, null, 8)]),
+        TypeError,
+      );
+
+      assert.throws(
+        () => Bitstring.build([segment("integer", atomA, byte)]),
+        HologramBoxedError,
+      );
     });
   });
 
@@ -12819,6 +12957,24 @@ describe("Bitstring", () => {
     it("bigint that is not a valid code point", () => {
       // Max Unicode code point value is 1,114,112
       assert.isFalse(Bitstring.validateCodePoint(1114113n));
+    });
+
+    it("negative integer", () => {
+      assert.isFalse(Bitstring.validateCodePoint(-1));
+    });
+
+    it("largest code point", () => {
+      // 0x10FFFF = 1114111
+      assert.isTrue(Bitstring.validateCodePoint(1114111));
+    });
+
+    it("integer past the largest code point", () => {
+      // 0x110000 = 1114112
+      assert.isFalse(Bitstring.validateCodePoint(1114112));
+    });
+
+    it("float", () => {
+      assert.isFalse(Bitstring.validateCodePoint(97.5));
     });
 
     it("not an integer or a bigint", () => {

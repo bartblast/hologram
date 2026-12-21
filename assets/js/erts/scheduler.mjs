@@ -76,6 +76,12 @@ import Type from "../type.mjs";
 //    mustn't push before a call that may raise in the same block, since its saved values would stay
 //    on the stack. It asks funEntry(), applyFunEntry() or applyEntry() for the entry block first,
 //    then either pushes and returns the entry, or, with null, makes the plain call.
+// 10. erlang:yield/0 and erlang:hibernate/3 are implemented in C on the BEAM, and can pause the
+//    process. Their entry blocks are Scheduler.yield and Scheduler.hibernate, which compiled code
+//    returns like the entry block of a compiled function. As on the BEAM, a tail call of one leaves
+//    the caller's frame: the function doesn't call dropFrame(). Code that can't pause calls the
+//    ports instead. Scheduler.hibernate never returns to its caller: it empties the stack down to
+//    the exit block.
 //
 // An error no continuation catches fails its process, with the thrown value as the process's error.
 // So does, at once, any other thrown value, like a JS error, and anything thrown by a block that has
@@ -330,9 +336,12 @@ function loadEntry(fun, args, env = []) {
   return entry;
 }
 
-// The loadEntry() of the function the module's proxy has under the name, or null when it has none.
-// The proxy gives a stub with an entry of its own for a function it doesn't have, so it's asked
-// first. erlang:apply/2,3 are plain functions that call their target, so the entry is the target's.
+// The entry block for a call of the module's function with the name (a JS string) and the args, with
+// the args loaded into x[0..], or null when the function can't pause or the module's proxy doesn't
+// have it. The proxy gives a stub with an entry of its own for a function it doesn't have, so it's
+// asked first. erlang:apply/2,3 are plain functions that call their target, so the entry is the
+// target's. The ports of erlang:hibernate/3 and erlang:yield/0 have no entry of their own, so the
+// entry is the scheduler's.
 function namedFunctionEntry(module, name, args) {
   if (name === "apply" && Type.atomToString(module) === "erlang") {
     switch (args.length) {
@@ -347,9 +356,21 @@ function namedFunctionEntry(module, name, args) {
   const moduleProxy = Interpreter.moduleProxy(module);
   const key = `${name}/${args.length}`;
 
-  return moduleProxy !== undefined && key in moduleProxy
-    ? loadEntry(moduleProxy[key], args)
-    : null;
+  if (moduleProxy === undefined || !(key in moduleProxy)) {
+    return null;
+  }
+
+  if (Type.atomToString(module) === "erlang") {
+    switch (key) {
+      case "hibernate/3":
+        return loadEntry({entry: Scheduler.hibernate}, args);
+
+      case "yield/0":
+        return Scheduler.yield;
+    }
+  }
+
+  return loadEntry(moduleProxy[key], args);
 }
 
 // Runs when the deadline of the process's current receive passes.
@@ -476,7 +497,8 @@ export default class Scheduler {
 
   // For blocks: the entry block for a call of erlang:apply/3 with the given terms, with the args
   // loaded into x[0..], or null, with nothing changed, when the function can't pause, doesn't exist
-  // or the terms are invalid. Never raises.
+  // or the terms are invalid. The entry blocks of erlang:hibernate/3 and erlang:yield/0 are
+  // Scheduler.hibernate and Scheduler.yield. Never raises.
   static applyEntry(module, name, argsList) {
     if (
       !Type.isAtom(module) ||
@@ -678,6 +700,34 @@ export default class Scheduler {
     return Interpreter.canCallFun(fun, args)
       ? callableFunEntry(fun, args)
       : null;
+  }
+
+  // The entry block of erlang:hibernate/3: drops all the running process's calls, the ones that catch
+  // errors included, and calls the given function once a message is in the mailbox, which can be at
+  // once. The message stays there. The process ends when the function returns. Bad args raise in the
+  // caller.
+  static hibernate(stack) {
+    const [module, name, argsList] = state.x;
+
+    if (
+      !Type.isAtom(module) ||
+      !Type.isAtom(name) ||
+      !Type.isProperList(argsList)
+    ) {
+      // The port raises the badarg.
+      return finishPlainCall(Erlang["hibernate/3"](module, name, argsList));
+    }
+
+    stack.length = 0;
+    stack.push(exitBlock);
+    CallStack.reset();
+
+    const next = () => Scheduler.apply(module, name, argsList);
+
+    // Every receive ends with the cursor at the first message, so this finds any message there is.
+    return Scheduler.peekMessage() === undefined
+      ? Scheduler.waitForMessage(next)
+      : next();
   }
 
   // Whether the PID is of this client, so of a process that lives, ended or never existed here.
@@ -1033,5 +1083,14 @@ export default class Scheduler {
     process.timeoutNext = timeoutNext;
 
     return Scheduler.pause(next);
+  }
+
+  // The entry block of erlang:yield/0: puts the running process behind the ones that are ready to
+  // run, and returns true to the continuation on the stack when its turn comes again.
+  static yield(stack) {
+    Scheduler.pause(stack.pop());
+    Scheduler.resume(state.process, [Type.boolean(true)]);
+
+    return null;
   }
 }

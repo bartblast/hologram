@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.GuardChecks
   alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Encoder
 
@@ -26,6 +27,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
   # The float register ops, which aren't erlang functions, and their JS operators.
   @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
+
+  # The functions that the BEAM implements in C and that can pause the process, with the names of
+  # the scheduler's blocks for them, which pausable code enters instead of calling the ports.
+  @scheduler_blocks %{{:erlang, :hibernate, 3} => "hibernate", {:erlang, :yield, 0} => "yield"}
 
   # The BIFs computed in place when both operands are small integers. erlc swaps the operands of >
   # and =<, so it emits only these two comparisons.
@@ -115,6 +120,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
       when arity in [2, 3],
       do: encode_apply(context, erlang_apply(context, arity))
 
+  def encode(
+        {:call_ext, _arity, {:extfunc, module, name, arity}},
+        %Context{mode: :pausable} = context
+      )
+      when is_map_key(@scheduler_blocks, {module, name, arity}) do
+    mfa = {module, name, arity}
+    split_call(context, mfa, scheduler_entry(context, mfa))
+  end
+
   def encode({:call_ext, _arity, {:extfunc, module, name, arity}}, context) do
     mfa = {module, name, arity}
 
@@ -133,6 +147,18 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode({:call_ext_only, _arity, {:extfunc, :erlang, :apply, arity}}, context)
       when arity in [2, 3],
       do: encode_tail_apply(context, erlang_apply(context, arity))
+
+  # The BEAM keeps the caller's frame for a function it implements in C, so the frame isn't dropped.
+  def encode(
+        {:call_ext_only, _arity, {:extfunc, module, name, arity}},
+        %Context{mode: :pausable} = context
+      )
+      when is_map_key(@scheduler_blocks, {module, name, arity}) do
+    mfa = {module, name, arity}
+    {entry_js, entry_context} = scheduler_entry(context, mfa)
+    {args_js, new_context} = pass_args(entry_context, mfa)
+    {[Context.location_js(context), args_js, "return #{entry_js};"], new_context}
+  end
 
   def encode({:call_ext_only, _arity, {:extfunc, module, name, arity}}, context) do
     mfa = {module, name, arity}
@@ -292,21 +318,54 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     {"#{external_function(context, module, name, arity)}.entry", Context.put_call(context, mfa)}
   end
 
+  # The port is recorded, so it ships too: calls through apply or a fun look for it.
+  defp scheduler_entry(context, mfa),
+    do: {"$.#{@scheduler_blocks[mfa]}", Context.put_call(context, mfa)}
+
   defp encode_bif(name, {:f, 0}, args, dst, context) do
-    {target, target_context} = bif_target(context, name, args)
-    {dst, new_context} = Context.operand(target_context, dst)
-    {[Context.location_js(context), dst, " = ", target, ";"], new_context}
+    {assignment, new_context} = bif_assignment(context, name, args, dst)
+    {[Context.location_js(context), assignment], new_context}
   end
 
-  # A boxed error means the guard failed. Any other JS error is a bug or a function that isn't
-  # ported yet and keeps propagating. Nothing escapes, so no location is written.
+  # A guard BIF whose arguments have a check (see GuardChecks) jumps to the fail label when the
+  # check fails, so the error the call would raise is never built. Without a check, or after one
+  # that doesn't rule out every raise, a boxed error from the call means the guard failed. Any
+  # other JS error is a bug or a function that isn't ported yet and keeps propagating. No boxed
+  # error escapes, so no location is written.
   defp encode_bif(name, {:f, label}, args, dst, context) do
-    {target, target_context} = bif_target(context, name, args)
-    {dst, dst_context} = Context.operand(target_context, dst)
-    {jump, new_context} = Context.jump(dst_context, label)
+    case GuardChecks.check(context, name, args) do
+      {:exact, check, check_context} ->
+        {assignment, assignment_context} = bif_assignment(check_context, name, args, dst)
+        {jump, new_context} = Context.jump(assignment_context, label)
+        {["if (!(", check, ")) ", jump, "\n", assignment], new_context}
 
-    {"try { #{dst} = #{target}; } catch (error) { " <>
-       "if (!(error instanceof HologramBoxedError)) throw error; #{jump} }", new_context}
+      {:never_raises, check_context} ->
+        bif_assignment(check_context, name, args, dst)
+
+      {:always_raises, check_context} ->
+        Context.jump(check_context, label)
+
+      {:partial, check, check_context} ->
+        {assignment, assignment_context} = bif_assignment(check_context, name, args, dst)
+        {jump, new_context} = Context.jump(assignment_context, label)
+        {["if (!(", check, ")) ", jump, "\n", guard_try_js(assignment, jump)], new_context}
+
+      :none ->
+        {assignment, assignment_context} = bif_assignment(context, name, args, dst)
+        {jump, new_context} = Context.jump(assignment_context, label)
+        {guard_try_js(assignment, jump), new_context}
+    end
+  end
+
+  defp guard_try_js(assignment, jump) do
+    catch_js = "if (!(error instanceof HologramBoxedError)) throw error; "
+    ["try { ", assignment, " } catch (error) { ", catch_js, jump, " }"]
+  end
+
+  defp bif_assignment(context, name, args, dst) do
+    {target, target_context} = bif_target(context, name, args)
+    {dst, new_context} = Context.operand(target_context, dst)
+    {[dst, " = ", target, ";"], new_context}
   end
 
   # error/1 always throws, so nothing follows the raise. It's called from the function itself, so
@@ -496,8 +555,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     do: "Interpreter.applySync(#{module}, #{name}, #{args_list})"
 
   defp external_target(context, module, name, arity) do
-    {args, args_context} = args(context, arity)
     mfa = {module, name, arity}
+    {args, args_context} = external_args(context, mfa)
     new_context = put_external_call(args_context, mfa)
 
     call =
@@ -512,6 +571,14 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
 
     {call, new_context}
   end
+
+  # The port of erlang:error/1,2,3 takes the function that raises as an extra argument.
+  defp external_args(context, {:erlang, :error, arity}) when arity in 1..3 do
+    {args, new_context} = args(context, arity)
+    {"#{args}, #{Context.raiser_js(context)}", new_context}
+  end
+
+  defp external_args(context, {_module, _name, arity}), do: args(context, arity)
 
   defp external_function(context, module, name, arity) do
     class = Encoder.encode_module_ref(module, context.module)

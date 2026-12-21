@@ -143,6 +143,19 @@ function buildCallerFrame() {
   };
 }
 
+// The raising frame that the raiser ["my_module", "my_fun", 2] gives.
+function buildRaiserFrame() {
+  return {
+    module: "my_module",
+    moduleIsAtom: true,
+    function: "my_fun",
+    arityOrArgs: 2,
+    file: null,
+    line: null,
+    errorInfo: null,
+  };
+}
+
 // A frame of the caller of a port, hidden as a tail call to it hides it.
 function buildFrame(module, functionName, hidden = false) {
   return {
@@ -11967,6 +11980,20 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("names the raising frame after the raiser when the call stack is empty", () => {
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), ["my_module", "my_fun", 2]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildRaiserFrame()]);
+    });
   });
 
   describe("error/2", () => {
@@ -11997,6 +12024,24 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         {...buildCallerFrame(), arityOrArgs: args},
+      ]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("names the raising frame after the raiser when the call stack is empty", () => {
+      const args = Type.list([Type.integer(1), Type.integer(2)]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), args, ["my_module", "my_fun", 2]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildRaiserFrame(), arityOrArgs: args},
       ]);
     });
   });
@@ -12292,6 +12337,66 @@ describe("Erlang", () => {
           errorInfo: null,
         },
       ]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("names the raising frame after the raiser when the call stack is empty", () => {
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, emptyOptions, [
+          "my_module",
+          "my_fun",
+          2,
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildRaiserFrame()]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("replaces the raiser's arity with args given as a list", () => {
+      const args = Type.list([Type.integer(1), Type.integer(2)]);
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), args, emptyOptions, [
+          "my_module",
+          "my_fun",
+          2,
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...buildRaiserFrame(), arityOrArgs: args},
+      ]);
+    });
+
+    // Client-only test with no Elixir consistency twin - the raiser is an extra
+    // argument that only compiled code passes.
+    it("prefers the caller frame over the raiser", () => {
+      CallStack.push(buildCallerFrame());
+
+      let caught;
+
+      try {
+        error(Type.atom("my_reason"), noArgs, emptyOptions, [
+          "my_module",
+          "my_fun",
+          2,
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [buildCallerFrame()]);
     });
 
     it("leaves a caller that a tail call hid out of the trace", () => {
@@ -15069,6 +15174,105 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("hd", Type.list([Type.atom("abc")])),
       ]);
+    });
+  });
+
+  describe("hibernate/3", () => {
+    const hibernate = Erlang["hibernate/3"];
+
+    const module = Type.alias(
+      "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+    );
+
+    const fun = Type.atom("fun_0");
+
+    it("raises ArgumentError if the first argument is not an atom", () => {
+      assertBoxedError(
+        () => hibernate(integer123, fun, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not an atom", () => {
+      assertBoxedError(
+        () => hibernate(module, integer123, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not an atom"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a list", () => {
+      assertBoxedError(
+        () => hibernate(module, fun, integer123),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the third argument is not a proper list", () => {
+      assertBoxedError(
+        () =>
+          hibernate(
+            module,
+            Type.atom("fun_2"),
+            Type.improperList([integer1, integer2]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError that reports all the invalid arguments", () => {
+      assertBoxedError(
+        () => hibernate(integer1, integer2, integer3),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([
+          [1, "not an atom"],
+          [2, "not an atom"],
+          [3, "not a list"],
+        ]),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.atom("m"), Type.atom("f"), Type.atom("bad")];
+      let caught;
+
+      try {
+        hibernate(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("hibernate", Type.list(args)),
+      ]);
+    });
+
+    // Client-only: on the BEAM the process sleeps, or runs the function when a message is waiting.
+    it("throws for valid arguments, also when a message is waiting", () => {
+      const assertThrows = () =>
+        assert.throw(
+          () => hibernate(module, fun, Type.list()),
+          HologramInterpreterError,
+          ":erlang.hibernate/3 can't make the process sleep here, because it was called from code that can't pause",
+        );
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        assertThrows();
+
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        assertThrows();
+
+        assert.deepStrictEqual(Scheduler.current().mailbox, [atomA]);
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
     });
   });
 
@@ -27259,6 +27463,14 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("xor", Type.list([Type.integer(1), Type.boolean(true)])),
       ]);
+    });
+  });
+
+  describe("yield/0", () => {
+    const yield0 = Erlang["yield/0"];
+
+    it("returns true", () => {
+      assertBoxedTrue(yield0());
     });
   });
 });

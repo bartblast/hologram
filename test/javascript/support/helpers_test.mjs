@@ -15,6 +15,8 @@ import {
   defineRuntimeGlobals,
 } from "./helpers.mjs";
 
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
+import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 import {defineModule1Fixture} from "./fixtures/router/helpers/module_1.mjs";
@@ -596,5 +598,81 @@ describe("buildUndefinedFunctionErrorMsg", () => {
       "function Aaa.Bbb.my_fun/2 is undefined (module Aaa.Bbb is not available). Make sure the module name is correct and has been specified in full (or that an alias has been defined)";
 
     assert.equal(result, expected);
+  });
+});
+
+describe("Exception.normalize/3 stub", () => {
+  const stacktrace = Type.list([
+    Type.tuple([
+      Type.atom("my_module"),
+      Type.atom("my_fun"),
+      Type.list([Type.integer(1)]),
+      Type.keywordList([
+        [
+          Type.atom("error_info"),
+          Type.map([[Type.atom("module"), Type.atom("my_formatter")]]),
+        ],
+      ]),
+    ]),
+  ]);
+
+  const normalize = () =>
+    globalThis.Elixir_Exception["normalize/3"](
+      Type.atom("error"),
+      Type.atom("badarg"),
+      stacktrace,
+    );
+
+  afterEach(() => {
+    delete globalThis.Erlang_My_Formatter;
+  });
+
+  it("uses the details the formatter gives", () => {
+    globalThis.Erlang_My_Formatter = {
+      "format_error/2": () =>
+        Type.map([[Type.integer(1), Type.bitstring("my detail")]]),
+    };
+
+    assert.deepStrictEqual(
+      normalize(),
+      Type.errorStruct(
+        "ArgumentError",
+        buildMultiArgumentErrorMsg([[1, "my detail"]]),
+      ),
+    );
+  });
+
+  it("gives no details when the formatter raises a boxed error", () => {
+    globalThis.Erlang_My_Formatter = {
+      "format_error/2": () =>
+        Interpreter.raiseArgumentError("my formatter error"),
+    };
+
+    assert.deepStrictEqual(
+      normalize(),
+      Type.errorStruct("ArgumentError", "argument error"),
+    );
+  });
+
+  it("lets a throw of the formatter through", () => {
+    const thrown = new HologramBoxedError(Type.atom("x"), Type.atom("throw"));
+
+    globalThis.Erlang_My_Formatter = {
+      "format_error/2": () => {
+        throw thrown;
+      },
+    };
+
+    assert.throw(normalize, thrown);
+  });
+
+  it("lets a JS error of the formatter through", () => {
+    globalThis.Erlang_My_Formatter = {
+      "format_error/2": () => {
+        throw new TypeError("my JS error");
+      },
+    };
+
+    assert.throw(normalize, TypeError, "my JS error");
   });
 });

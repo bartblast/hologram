@@ -36,4 +36,25 @@ defmodule Hologram.ExJsConsistency.Erlang.InitTest do
       assert :init.get_argument(1) == :error
     end
   end
+
+  describe "get_arguments/0" do
+    # The client answers the three flags get_argument/1 answers, with its hardcoded
+    # values, whereas the server answers every flag it was started with.
+    test "returns the flags get_argument/1 answers" do
+      args = :init.get_arguments()
+
+      flags =
+        args
+        |> Keyword.keys()
+        |> Enum.filter(&(&1 in [:root, :progname, :home]))
+
+      assert flags == [:root, :progname, :home]
+
+      assert Keyword.fetch!(args, :progname) == [~c"erl"]
+      assert [root_path] = Keyword.fetch!(args, :root)
+      assert is_list(root_path)
+      assert [home_path] = Keyword.fetch!(args, :home)
+      assert is_list(home_path)
+    end
+  end
 end

@@ -3769,21 +3769,25 @@ const Erlang = {
   // Deps: []
 
   // Start error/1
-  "error/1": (reason) => {
-    Erlang["error/3"](reason, Type.atom("none"), Type.list());
+  "error/1": (reason, raiser = null) => {
+    Erlang["error/3"](reason, Type.atom("none"), Type.list(), raiser);
   },
   // End error/1
   // Deps: [:erlang.error/3]
 
   // Start error/2
-  "error/2": (reason, args) => {
-    Erlang["error/3"](reason, args, Type.list());
+  "error/2": (reason, args, raiser = null) => {
+    Erlang["error/3"](reason, args, Type.list(), raiser);
   },
   // End error/2
   // Deps: [:erlang.error/3]
 
+  // Compiled code passes the function that raises as raiser, a
+  // [module, function, arity] array with the atom texts of the module and the
+  // function. It names the raising frame when there is no caller frame, which is
+  // the case with stacktraces off.
   // Start error/3
-  "error/3": (reason, args, options) => {
+  "error/3": (reason, args, options, raiser = null) => {
     // Options that are not a list and options other than {:error_info, map}
     // are ignored, mirroring the BEAM.
     let errorInfo = null;
@@ -3817,7 +3821,17 @@ const Erlang = {
       ++callerIndex;
     }
 
-    const callerFrame = frames[callerIndex] ?? null;
+    // A caller frame wins over the raiser, as it also has the file and line.
+    const callerFrame =
+      frames[callerIndex] ??
+      (raiser === null
+        ? null
+        : {
+            module: raiser[0],
+            moduleIsAtom: true,
+            function: raiser[1],
+            arityOrArgs: raiser[2],
+          });
 
     // The raising frame is attached unconditionally - message derivation
     // reads args and error_info from it in every environment. It is a copy,
@@ -3829,8 +3843,8 @@ const Erlang = {
       function: callerFrame?.function ?? null,
       // A list (proper or improper) replaces the caller's arity, any other
       // term (including :none) keeps it, mirroring the BEAM. With no caller
-      // frame the arity is 0, as Elixir's message derivation takes the length
-      // of anything that isn't an integer.
+      // frame and no raiser the arity is 0, as Elixir's message derivation
+      // takes the length of anything that isn't an integer.
       arityOrArgs: Type.isList(args) ? args : (callerFrame?.arityOrArgs ?? 0),
       file: callerFrame?.file ?? null,
       line: callerFrame?.line ?? null,
@@ -4382,6 +4396,23 @@ const Erlang = {
     return Type.listHead(list);
   },
   // End hd/1
+  // Deps: []
+
+  // Start hibernate/3
+  // For code that can't pause, where the process can't sleep. It throws also when a message is
+  // waiting, since the port can't drop the JS calls above it, as running the function would need.
+  "hibernate/3": (module, fun, args) => {
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      Interpreter.raiseBifError("badarg", "erlang", "hibernate", [
+        module,
+        fun,
+        args,
+      ]);
+    }
+
+    Interpreter.raiseHibernateWouldWait();
+  },
+  // End hibernate/3
   // Deps: []
 
   // Start insert_element/3
@@ -6944,6 +6975,15 @@ const Erlang = {
     return Type.boolean(Type.atomToString(left) != Type.atomToString(right));
   },
   // End xor/2
+  // Deps: []
+
+  // Code that can pause doesn't call this port: it lets the other processes run (see
+  // Scheduler.yield). Plain code can't stop in the middle, so it goes on at once.
+  // Start yield/0
+  "yield/0": () => {
+    return Type.boolean(true);
+  },
+  // End yield/0
   // Deps: []
 };
 

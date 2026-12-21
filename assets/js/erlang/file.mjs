@@ -58,6 +58,13 @@ const Erlang_File = {
   // End _is_path/1
   // Deps: []
 
+  // Start get_cwd/0
+  // The browser has no file system yet, so it has no working directory either.
+  // TODO: give the client's working directory, once it has a file system (#1532).
+  "get_cwd/0": () => Type.tuple([Type.atom("error"), Type.atom("enoent")]),
+  // End get_cwd/0
+  // Deps: []
+
   // Start native_name_encoding/0
   "native_name_encoding/0": () => Type.atom("utf8"),
   // End native_name_encoding/0

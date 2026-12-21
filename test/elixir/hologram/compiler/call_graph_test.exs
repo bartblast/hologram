@@ -555,6 +555,22 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds edges to exception/1 of the exceptions elixir_errors raises", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      assert has_edge?(
+               call_graph,
+               {:elixir_errors, :compile_error, 3},
+               {CompileError, :exception, 1}
+             )
+
+      for module <- [MismatchedDelimiterError, SyntaxError, TokenMissingError] do
+        assert has_edge?(call_graph, {:elixir_errors, :parse_error, 5}, {module, :exception, 1})
+      end
+    end
+
     test "adds an edge from each async ported Erlang function to the callback call vertex", %{
       empty_call_graph: call_graph
     } do
@@ -1367,6 +1383,9 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = build(call_graph, argument_error_ir)
 
       assert result == call_graph
+
+      assert has_vertex?(call_graph, {ArgumentError, :exception, 1})
+      assert has_edge?(call_graph, ArgumentError, {ArgumentError, :exception, 1})
 
       assert has_vertex?(call_graph, {ArgumentError, :message, 1})
       assert has_edge?(call_graph, ArgumentError, {ArgumentError, :message, 1})
@@ -2449,6 +2468,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       build_beam_module(call_graph, :heart, CompiledErlang.info(:heart, @erlang_js_dir), nil)
 
       assert has_edge?(call_graph, {:heart, :start, 0}, {:heart, :init, 2})
+    end
+
+    test "adds an edge to the function a spelled-out hibernate/3 names",
+         %{empty_call_graph: call_graph} do
+      build_beam_module(
+        call_graph,
+        :proc_lib,
+        CompiledErlang.info(:proc_lib, @erlang_js_dir),
+        nil
+      )
+
+      assert has_edge?(call_graph, {:proc_lib, :hibernate, 3}, {:proc_lib, :wake_up, 3})
     end
 
     test "adds an edge to each module a function names by its alias atom",
@@ -5612,13 +5643,18 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {"elixir/io.mjs", "erlang.iolist_to_binary/1"} in calls
       assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
 
-      # The scheduler calls erlang:apply/2 only for a compiled block that calls it, and that call is an
-      # edge of the graph, so the port ships with the block.
-      called_for_blocks = {"erts/scheduler.mjs", "erlang.apply/2"}
-      assert called_for_blocks in calls
+      # The scheduler calls erlang:apply/2 and erlang:hibernate/3 only for a compiled block that calls
+      # them, and that call is an edge of the graph, so the port ships with the block. A hibernate/3
+      # called by a name known only at run time reaches the scheduler only when its port is there.
+      called_for_blocks = [
+        {"erts/scheduler.mjs", "erlang.apply/2"},
+        {"erts/scheduler.mjs", "erlang.hibernate/3"}
+      ]
+
+      assert called_for_blocks -- calls == []
 
       assert Enum.reject(calls, fn {_path, mfa} = call ->
-               call == called_for_blocks or MapSet.member?(entry_mfas, mfa)
+               call in called_for_blocks or MapSet.member?(entry_mfas, mfa)
              end) == []
     end
   end
