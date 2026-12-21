@@ -8,8 +8,18 @@ defmodule Hologram.Test.StdlibSuite do
 
   @compile_script_path Path.join(__DIR__, "stdlib_compile.exs")
 
-  @enforce_keys [:kind, :modules, :beam_dir, :cases]
-  defstruct [:kind, :modules, :beam_dir, :cases]
+  # The functions Common Test calls around the suite, its groups and its cases, all optional.
+  @otp_callbacks [
+    init_per_suite: 1,
+    end_per_suite: 1,
+    init_per_group: 2,
+    end_per_group: 2,
+    init_per_testcase: 2,
+    end_per_testcase: 2
+  ]
+
+  @enforce_keys [:kind, :modules, :beam_dir, :cases, :callbacks]
+  defstruct [:kind, :modules, :beam_dir, :cases, :callbacks]
 
   # A place where a group is used. A group that is used twice has two ids.
   @type group :: %{id: pos_integer, name: atom}
@@ -18,12 +28,14 @@ defmodule Hologram.Test.StdlibSuite do
   @type suite_case :: %{module: module, name: atom, groups: [group]}
 
   # The modules include the ones without cases, like the helpers of an ExUnit test file. The cases
-  # are in source order, or in the order of all/0 for a Common Test suite.
+  # are in source order, or in the order of all/0 for a Common Test suite. The callbacks are the ones
+  # of Common Test the suite's module exports. An ExUnit test file has none.
   @type t :: %__MODULE__{
           kind: :elixir | :otp,
           modules: [module],
           beam_dir: Path.t(),
-          cases: [suite_case]
+          cases: [suite_case],
+          callbacks: [{atom, arity}]
         }
 
   @doc """
@@ -53,11 +65,17 @@ defmodule Hologram.Test.StdlibSuite do
 
     cases =
       for module <- modules,
-          exports?(module, :__ex_unit__),
+          exports?(module, :__ex_unit__, 0),
           test <- module.__ex_unit__().tests,
           do: %{module: module, name: test.name, groups: []}
 
-    %__MODULE__{kind: :elixir, modules: modules, beam_dir: beam_dir, cases: cases}
+    %__MODULE__{
+      kind: :elixir,
+      modules: modules,
+      beam_dir: beam_dir,
+      cases: cases,
+      callbacks: []
+    }
   end
 
   @doc """
@@ -99,11 +117,20 @@ defmodule Hologram.Test.StdlibSuite do
 
     Code.prepend_path(beam_dir)
 
-    groups = if exports?(module, :groups), do: module.groups(), else: []
+    groups = if exports?(module, :groups, 0), do: module.groups(), else: []
 
     {cases, _next_id} = list_cases(module.all(), %{groups: groups, module: module, path: []}, 1)
 
-    %__MODULE__{kind: :otp, modules: [module], beam_dir: beam_dir, cases: cases}
+    callbacks =
+      Enum.filter(@otp_callbacks, fn {name, arity} -> exports?(module, name, arity) end)
+
+    %__MODULE__{
+      kind: :otp,
+      modules: [module],
+      beam_dir: beam_dir,
+      cases: cases,
+      callbacks: callbacks
+    }
   end
 
   @doc """
@@ -130,9 +157,9 @@ defmodule Hologram.Test.StdlibSuite do
     |> Path.expand()
   end
 
-  defp exports?(module, function) do
+  defp exports?(module, function, arity) do
     Code.ensure_loaded!(module)
-    function_exported?(module, function, 0)
+    function_exported?(module, function, arity)
   end
 
   defp format_errors(errors) do

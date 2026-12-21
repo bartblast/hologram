@@ -14,7 +14,12 @@ import MemoryStorage from "../../../assets/js/memory_storage.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
-import {callResult, resultJson} from "./bytecode_runner.mjs";
+import {
+  callRaw,
+  callResult,
+  encodeOutcome,
+  resultJson,
+} from "./bytecode_runner.mjs";
 
 // The classes a script's define function takes, the ones the Hologram class hands to it.
 export const deps = {
@@ -29,18 +34,79 @@ export const deps = {
   Utils,
 };
 
-// Calls the case with the given arg and returns its result as JSON, in the format of
-// Hologram.Test.BytecodeRunner. Awaited, since a case can be compiled as async. The cases of a suite
-// share the page, while on the BEAM each runs in a new process, so the process dictionary is cleared
-// first.
-export async function runCase(module, name, arg) {
+// Whether init_per_testcase returned a config, which is a proper list of tuples. typeOf comes first,
+// since it takes a value that isn't a term too, like one a broken port returns.
+function isConfig(value) {
+  return (
+    Type.typeOf(value) === "list" &&
+    Type.isProperList(value) &&
+    Type.listToArray(value).every((item) => Type.isTuple(item))
+  );
+}
+
+// Runs the case as Common Test does, between the case callbacks among the given ones, which are the
+// suite's callbacks as "name/arity". init_per_testcase gets the given arg, and the case and
+// end_per_testcase get the config it returned, or the arg without the callback.
+//
+// Returns a JSON object with a key for each step that has something to tell, with the step's result
+// as JSON in the format of Hologram.Test.BytecodeRunner:
+// - init: only when it didn't return a config. The other steps don't run then.
+// - case: whenever it ran.
+// - end: only when it raised, or returned {fail, _} or a value that isn't a term.
+//
+// The steps are awaited, since they can be compiled as async.
+export async function runCase(module, name, arg, callbacks) {
+  // The cases of a suite share the page and its root process, while on the BEAM each runs in a new
+  // process, whose dictionary and tables go with it. The tables are dropped without giving them to
+  // their heirs, since an heir can be the root process itself.
   ERTS.processDictionary.clear();
+  ERTS.etsTables.reset();
 
   const moduleProxy =
     globalThis[Interpreter.moduleJsName(module)] ??
     Interpreter.missingModule(module);
 
-  return resultJson(await callResult(moduleProxy, name, [arg], true));
+  const nameAtom = Type.atom(name);
+  const results = {};
+  let config = arg;
+
+  if (callbacks.includes("init_per_testcase/2")) {
+    const outcome = await callRaw(
+      moduleProxy,
+      "init_per_testcase",
+      [nameAtom, config],
+      true,
+    );
+
+    if ("thrown" in outcome || !isConfig(outcome.returned)) {
+      results.init = resultJson(encodeOutcome(outcome));
+      return JSON.stringify(results);
+    }
+
+    config = outcome.returned;
+  }
+
+  results.case = resultJson(
+    await callResult(moduleProxy, name, [config], true),
+  );
+
+  if (callbacks.includes("end_per_testcase/2")) {
+    const outcome = await callRaw(
+      moduleProxy,
+      "end_per_testcase",
+      [nameAtom, config],
+      true,
+    );
+
+    const result = encodeOutcome(outcome);
+
+    // Checked first, since isRecordTuple can throw on a value that isn't a term.
+    if (!("ok" in result) || Type.isRecordTuple(outcome.returned, "fail", 2)) {
+      results.end = resultJson(result);
+    }
+  }
+
+  return JSON.stringify(results);
 }
 
 // Does what the runtime script and Hologram.run() do for the functions of a page, without mounting

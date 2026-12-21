@@ -26,8 +26,8 @@ defmodule Hologram.Test.StdlibPage do
 
   @doc """
   Builds the page into the given dir and returns its file name. On the page,
-  `runCase(module, name)`, with both names as strings, runs a case and returns a promise of its
-  result as JSON, in the format of `Hologram.Test.BytecodeRunner`.
+  `runCase(module, name)`, with both names as strings, runs a case with the suite's callbacks around
+  it and returns a promise of the results as JSON (see `runCase` in stdlib_page.mjs).
   """
   @spec build!(StdlibSuite.t(), Path.t()) :: String.t()
   def build!(suite, static_dir) do
@@ -100,8 +100,13 @@ defmodule Hologram.Test.StdlibPage do
       |> Enum.map(&{@case_entry, {&1.module, &1.name, 1}})
       |> Enum.uniq()
 
+    callback_edges =
+      for module <- suite.modules,
+          {name, arity} <- suite.callbacks,
+          do: {@case_entry, {module, name, arity}}
+
     call_graph
-    |> CallGraph.add_edges(case_edges)
+    |> CallGraph.add_edges(case_edges ++ callback_edges)
     |> CallGraph.add_non_discoverable_edges()
 
     no_diff = %{added_modules: [], edited_modules: [], removed_modules: []}
@@ -139,7 +144,7 @@ defmodule Hologram.Test.StdlibPage do
 
     clause_heads_js = Compiler.render_manually_ported_clause_heads(ir_plt, [])
 
-    {functions_js, runner_js(suite.kind, clause_heads_js <> "\n\n" <> suite_js, app_versions)}
+    {functions_js, runner_js(suite, clause_heads_js <> "\n\n" <> suite_js, app_versions)}
   end
 
   defp build_module_info_plt(suite, suite_modules, sup) do
@@ -174,7 +179,9 @@ defmodule Hologram.Test.StdlibPage do
   end
 
   # The config has stacktraces on, since the BEAM always has them and OTP suites match on them.
-  defp runner_js(kind, definitions_js, app_versions) do
+  defp runner_js(suite, definitions_js, app_versions) do
+    callbacks = Enum.map(suite.callbacks, fn {name, arity} -> "#{name}/#{arity}" end)
+
     start_opts = %{
       appVersions: Map.new(app_versions),
       config: %{stacktraces: true},
@@ -202,7 +209,8 @@ defmodule Hologram.Test.StdlibPage do
 
     #{definitions_js}
 
-    globalThis.runCase = (module, name) => runCase(module, name, #{case_arg_js(kind)});
+    globalThis.runCase = (module, name) =>
+      runCase(module, name, #{case_arg_js(suite.kind)}, #{Jason.encode!(callbacks)});
     """
   end
 

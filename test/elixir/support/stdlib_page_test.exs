@@ -13,7 +13,7 @@ defmodule Hologram.Test.StdlibPageTest do
   @moduletag :tmp_dir
 
   describe "build!/2" do
-    test "defines an OTP suite's cases and what they call", %{tmp_dir: tmp_dir} do
+    test "defines an OTP suite's cases, its callbacks and what they call", %{tmp_dir: tmp_dir} do
       suite =
         @fixtures_dir
         |> Path.join("stdlib/fixture_SUITE.erl")
@@ -23,7 +23,9 @@ defmodule Hologram.Test.StdlibPageTest do
 
       {functions_js, _runner_js} = build_and_read_scripts(suite, tmp_dir)
 
-      for {module, name, arity} <- [{:fixture_SUITE, :helper, 0} | case_mfas(suite)] do
+      for {module, name, arity} <-
+            [{:fixture_SUITE, :helper, 0} | case_mfas(suite)] ++
+              callback_mfas(suite) do
         assert defined_in_minified?(functions_js, "defineErlangFunction", module, name, arity)
       end
     end
@@ -49,41 +51,122 @@ defmodule Hologram.Test.StdlibPageTest do
     end
   end
 
-  test "runCase() starts each case with an empty process dictionary", %{tmp_dir: tmp_dir} do
-    source = """
-    -module(stdlib_page_test_identity).
-    -export([id/1]).
-    id(X) -> X.
-    """
+  describe "runCase()" do
+    test "calls the case with the given arg when there are no callbacks", %{tmp_dir: tmp_dir} do
+      assert run_cases(tmp_dir, [:my_case], [], "my_case: (arg) => arg") == [
+               %{"case" => {:ok, [my_arg: 1]}}
+             ]
+    end
 
-    page_url = BytecodeRunner.import_url("test/javascript/support/stdlib_page.mjs")
+    test "gives the config init_per_testcase returned to the case and to end_per_testcase",
+         %{tmp_dir: tmp_dir} do
+      functions_js = """
+      init_per_testcase: (name, config) => Type.list([Type.tuple([name, config])]),
+      end_per_testcase: (name, config) => Type.tuple([Type.atom("fail"), Type.list([name, config])]),
+      my_case: (config) => config,
+      """
 
-    # The case returns whether the dictionary was empty, and leaves a key in it.
-    setup_js = """
-    const {runCase} = await import("#{page_url}");
+      callbacks = [init_per_testcase: 2, end_per_testcase: 2]
+      config = [my_case: [my_arg: 1]]
 
-    Interpreter.defineErlangFunction("stdlib_page_test_suite", "my_case", 1, (_config) => {
-      const isEmpty = ERTS.processDictionary.entries().length === 0;
-      ERTS.processDictionary.put(Type.atom("my_key"), Type.integer(1));
+      assert run_cases(tmp_dir, [:my_case], callbacks, functions_js) == [
+               %{"case" => {:ok, config}, "end" => {:ok, {:fail, [:my_case, config]}}}
+             ]
+    end
 
-      return Type.boolean(isEmpty);
-    });
+    test "runs neither the case nor end_per_testcase when init_per_testcase gives no config",
+         %{tmp_dir: tmp_dir} do
+      functions_js = """
+      init_per_testcase: (name, _config) => {
+        if (name === Type.atom("no_term")) return undefined;
+        if (name === Type.atom("improper")) return Type.improperList([Type.tuple([]), Type.tuple([])]);
+        return name;
+      },
+      end_per_testcase: (name, _config) => Type.tuple([Type.atom("fail"), name]),
+      no_term: (_config) => Type.atom("ran"),
+      improper: (_config) => Type.atom("ran"),
+      no_list: (_config) => Type.atom("ran"),
+      """
 
-    const results = [];
+      callbacks = [init_per_testcase: 2, end_per_testcase: 2]
 
-    for (let i = 0; i < 2; ++i) {
-      results.push(await runCase("stdlib_page_test_suite", "my_case", Type.list()));
-    }
-    """
+      assert run_cases(tmp_dir, [:no_term, :improper, :no_list], callbacks, functions_js) == [
+               %{"init" => {:crash, "Error: not a term: undefined"}},
+               %{"init" => {:ok, [{} | {}]}},
+               %{"init" => {:ok, :no_list}}
+             ]
+    end
 
-    results_js = "Type.list(results.map((result) => Type.bitstring(result)))"
+    test "reports an end_per_testcase that returns a value that isn't a term", %{tmp_dir: tmp_dir} do
+      functions_js = """
+      end_per_testcase: (name, _config) =>
+        name === Type.atom("no_term") ? undefined : Type.tuple([undefined, name]),
+      no_term: (_config) => Type.atom("ran"),
+      in_tuple: (_config) => Type.atom("ran"),
+      """
 
-    assert [{:ok, [result, result]}] =
-             source
-             |> BytecodeRunner.compile_erlang()
-             |> BytecodeRunner.run_js([{:id, [{:js, results_js}]}], tmp_dir, setup_js: setup_js)
+      answer = %{"case" => {:ok, :ran}, "end" => {:crash, "Error: not a term: undefined"}}
 
-    assert BytecodeRunner.decode_js_result(result) == {:ok, true}
+      assert run_cases(tmp_dir, [:no_term, :in_tuple], [end_per_testcase: 2], functions_js) ==
+               [answer, answer]
+    end
+
+    test "reports a callback that is missing on the page", %{tmp_dir: tmp_dir} do
+      functions_js = """
+      my_case: (_config) => Type.atom("ran"),
+      """
+
+      assert [%{"init" => {:error, :error, :undef, _init_stacktrace}} = answer] =
+               run_cases(tmp_dir, [:my_case], [init_per_testcase: 2], functions_js)
+
+      assert Map.keys(answer) == ["init"]
+
+      assert [%{"case" => {:ok, :ran}, "end" => {:error, :error, :undef, _end_stacktrace}}] =
+               run_cases(tmp_dir, [:my_case], [end_per_testcase: 2], functions_js)
+    end
+
+    test "keeps the process dictionary and the tables from init_per_testcase to end_per_testcase, and drops them before the next case",
+         %{tmp_dir: tmp_dir} do
+      # Each step returns or puts in the config whether the state was there before it. One of the
+      # tables has the root process as its heir.
+      functions_js = """
+      init_per_testcase: (_name, _config) => {
+        const before = state();
+
+        ERTS.processDictionary.put(Type.atom("my_key"), Type.integer(1));
+        createTable("my_table", null);
+        createTable("my_inherited_table", {pid: ERTS.INIT_PID, data: Type.atom("my_data")});
+
+        return Type.list([Type.tuple([Type.atom("init"), before])]);
+      },
+      end_per_testcase: (_name, _config) => Type.tuple([Type.atom("fail"), state()]),
+      my_case: (config) => Type.list([...Type.listToArray(config), Type.tuple([Type.atom("case"), state()])]),
+      """
+
+      helpers_js = """
+      const createTable = (name, heir) =>
+        ERTS.etsTables.create({
+          heir,
+          isNamed: true,
+          keypos: 1,
+          name: Type.atom(name),
+          protection: "protected",
+          type: "set",
+        });
+
+      const state = () =>
+        Type.tuple([
+          Type.integer(ERTS.processDictionary.entries().length),
+          Type.integer(ERTS.etsTables.all().length),
+        ]);
+      """
+
+      callbacks = [init_per_testcase: 2, end_per_testcase: 2]
+      answer = %{"case" => {:ok, [init: {0, 0}, case: {1, 2}]}, "end" => {:ok, {:fail, {1, 2}}}}
+
+      assert run_cases(tmp_dir, [:my_case, :my_case], callbacks, functions_js, helpers_js) ==
+               [answer, answer]
+    end
   end
 
   defp beam_dir(tmp_dir), do: Path.join(tmp_dir, "beams")
@@ -114,6 +197,52 @@ defmodule Hologram.Test.StdlibPageTest do
     {functions_js, runner_js}
   end
 
+  defp callback_mfas(suite),
+    do: for({name, arity} <- suite.callbacks, do: {:fixture_SUITE, name, arity})
+
   defp case_mfas(suite),
     do: for(suite_case <- suite.cases, do: {suite_case.module, suite_case.name, 1})
+
+  # Runs the cases one after another with runCase(), giving each the config [my_arg: 1], and returns
+  # the decoded steps of their answers. The suite's functions are the entries of a JS object.
+  defp run_cases(tmp_dir, names, callbacks, functions_js, helpers_js \\ "") do
+    source = """
+    -module(stdlib_page_test_identity).
+    -export([id/1]).
+    id(X) -> X.
+    """
+
+    page_url = BytecodeRunner.import_url("test/javascript/support/stdlib_page.mjs")
+    callbacks_js = Jason.encode!(for {name, arity} <- callbacks, do: "#{name}/#{arity}")
+
+    setup_js = """
+    const {runCase} = await import("#{page_url}");
+
+    #{helpers_js}
+
+    for (const [name, fun] of Object.entries({#{functions_js}})) {
+      Interpreter.defineErlangFunction("stdlib_page_test_suite", name, fun.length, fun);
+    }
+
+    const arg = Type.list([Type.tuple([Type.atom("my_arg"), Type.integer(1)])]);
+    const answers = [];
+
+    for (const name of #{Jason.encode!(names)}) {
+      answers.push(await runCase("stdlib_page_test_suite", name, arg, #{callbacks_js}));
+    }
+    """
+
+    answers_js = "Type.list(answers.map((answer) => Type.bitstring(answer)))"
+
+    assert [{:ok, answers}] =
+             source
+             |> BytecodeRunner.compile_erlang()
+             |> BytecodeRunner.run_js([{:id, [{:js, answers_js}]}], tmp_dir, setup_js: setup_js)
+
+    for answer <- answers do
+      answer
+      |> Jason.decode!()
+      |> Map.new(fn {step, result} -> {step, BytecodeRunner.decode_js_result(result)} end)
+    end
+  end
 end

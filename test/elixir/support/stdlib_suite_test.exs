@@ -43,7 +43,8 @@ defmodule Hologram.Test.StdlibSuiteTest do
                  %{module: SecondByName, name: :"test block described", groups: []},
                  %{module: SecondByName, name: :"test failing", groups: []},
                  %{module: FirstByName, name: :"test in the other module", groups: []}
-               ]
+               ],
+               callbacks: []
              }
     end
 
@@ -130,6 +131,14 @@ defmodule Hologram.Test.StdlibSuiteTest do
                  fixture_case(:first, [second_flat]),
                  fixture_case(:in_top_no_props, [%{id: 6, name: :top_no_props}]),
                  fixture_case(:in_overridden, [overridden, %{id: 8, name: :nested}])
+               ],
+               callbacks: [
+                 init_per_suite: 1,
+                 end_per_suite: 1,
+                 init_per_group: 2,
+                 end_per_group: 2,
+                 init_per_testcase: 2,
+                 end_per_testcase: 2
                ]
              }
     end
@@ -148,6 +157,22 @@ defmodule Hologram.Test.StdlibSuiteTest do
       suite_case = fixture_case(:my_case, [%{id: 1, name: :my_group}])
 
       assert %{cases: [^suite_case, ^suite_case]} = compile_otp!(path, beam_dir)
+    end
+
+    test "gives only the callbacks the suite exports", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "fixture_SUITE.erl")
+
+      # Common Test doesn't call the ones with another arity.
+      File.write!(path, """
+      -module(fixture_SUITE).
+      -export([all/0, end_per_testcase/1, end_per_testcase/2, init_per_testcase/3]).
+      all() -> [].
+      end_per_testcase(_Config) -> ok.
+      end_per_testcase(_Name, _Config) -> ok.
+      init_per_testcase(_Name, _Config, _Other) -> ok.
+      """)
+
+      assert %{callbacks: [end_per_testcase: 2]} = compile_otp!(path, beam_dir)
     end
 
     test "puts the module on the code path", %{beam_dir: beam_dir} do

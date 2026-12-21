@@ -51,9 +51,53 @@ defmodule Hologram.Test.StdlibRunnerTest do
              |> File.exists?()
     end
 
+    test "calls init_per_testcase and end_per_testcase around each case", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/callbacks_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert statuses == [
+               case_gets_config: :passed,
+               end_gets_config:
+                 {:failed, "end_per_testcase returned {:fail, [case_name: :end_gets_config]}"},
+               init_returns_skip: {:skipped, ~c"returned"},
+               init_returns_skipped: {:skipped, ~c"returned"},
+               init_throws_skip: {:skipped, ~c"thrown"},
+               init_exits_with_skip: {:skipped, ~c"exited"},
+               init_skips_and_saves: {:skipped, ~c"saved"},
+               init_raises:
+                 {:failed, "init_per_testcase failed: ** (ArgumentError) argument error"},
+               init_raises_skip:
+                 {:failed,
+                  "init_per_testcase failed: ** (ErlangError) Erlang error: {:skip, ~c\"raised\"}"},
+               init_throws: {:failed, "init_per_testcase failed: ** (throw) :my_reason"},
+               init_returns_failure: {:failed, "init_per_testcase returned {:fail, :my_reason}"},
+               init_returns_no_list: {:failed, "init_per_testcase returned :ok"},
+               init_returns_other_items: {:failed, "init_per_testcase returned [:my_item]"},
+               skips: {:skipped, ~c"case"},
+               skips_and_end_raises:
+                 {:failed, "end_per_testcase failed: ** (ArgumentError) argument error"},
+               skips_and_end_returns_failure:
+                 {:failed, "end_per_testcase returned {:fail, :my_reason}"},
+               end_raises:
+                 {:failed, "end_per_testcase failed: ** (ArgumentError) argument error"},
+               end_throws_skip:
+                 {:failed, "end_per_testcase failed: ** (throw) {:skip, ~c\"thrown\"}"},
+               end_returns_failure: {:failed, "end_per_testcase returned {:fail, :my_reason}"},
+               end_returns_other_value: :passed,
+               fails_and_end_raises: {:failed, "** (exit) :case_reason"},
+               fails_and_end_returns_failure:
+                 {:failed, "end_per_testcase returned {:fail, :my_reason}"}
+             ]
+    end
+
     test "reports a case that hangs only in its first browser", %{tmp_dir: tmp_dir} do
       page_path = Path.join(tmp_dir, "page.html")
-      answer = ~s/Promise.resolve('{"ok": {"atom": "ok"}}')/
+
+      answer =
+        ~s/Promise.resolve(JSON.stringify({case: JSON.stringify({ok: {atom: "ok"}})}))/
 
       write_page(page_path, "name === 'hangs_once' ? new Promise(() => {}) : #{answer}")
 
@@ -78,7 +122,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
           }
         ],
         kind: :otp,
-        modules: [:my_suite]
+        modules: [:my_suite],
+        callbacks: []
       }
 
       {results, output} =
@@ -116,7 +161,8 @@ defmodule Hologram.Test.StdlibRunnerTest do
         beam_dir: tmp_dir,
         cases: [%{module: :my_suite, name: :my_case, groups: []}],
         kind: :otp,
-        modules: [:my_suite]
+        modules: [:my_suite],
+        callbacks: []
       }
 
       # ChromeDriver refuses the timeout, once the page is loaded.

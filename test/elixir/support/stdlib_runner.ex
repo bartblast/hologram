@@ -143,7 +143,11 @@ defmodule Hologram.Test.StdlibRunner do
       {:ok, json} ->
         if first_error, do: report_recovery(suite_case, first_error, log_dir)
 
-        status = status(kind, BytecodeRunner.decode_js_result(json))
+        status =
+          json
+          |> decode_answer()
+          |> status(kind)
+
         {result(suite_case, status, time_ms), browser}
 
       {:error, message} when is_nil(first_error) ->
@@ -152,6 +156,14 @@ defmodule Hologram.Test.StdlibRunner do
       {:error, message} ->
         {result(suite_case, {:failed, message}, time_ms), restart_browser(browser)}
     end
+  end
+
+  # Returns the result of each step the answer has: "init", "case" and "end" (see runCase in
+  # stdlib_page.mjs).
+  defp decode_answer(json) do
+    json
+    |> Jason.decode!()
+    |> Map.new(fn {step, result} -> {step, BytecodeRunner.decode_js_result(result)} end)
   end
 
   # Reports like BrowserSession does, whose function for it is private and part of the library. CI
@@ -271,23 +283,72 @@ defmodule Hologram.Test.StdlibRunner do
     %{case_timeout: case_timeout, os_pid: os_pid, session: session, url: url}
   end
 
+  # Why the callback's result makes the case fail.
+  defp callback_failure(name, {:ok, value}), do: {:failed, "#{name} returned #{inspect(value)}"}
+
+  defp callback_failure(name, result) do
+    {:failed, message} = plain_status(result)
+    {:failed, "#{name} failed: #{message}"}
+  end
+
+  # What Common Test makes of what init_per_testcase gave instead of a config, except that it skips
+  # the case for anything but {fail, _}, which would hide an error of the client.
+  defp init_status({:ok, {:skip_and_save, reason, _config}}), do: {:skipped, reason}
+
+  defp init_status(result) do
+    case skip_reason(result) do
+      {:ok, reason} -> {:skipped, reason}
+      :error -> callback_failure("init_per_testcase", result)
+    end
+  end
+
+  defp plain_status({:ok, _value}), do: :passed
+
+  defp plain_status({:crash, message}), do: {:failed, message}
+
+  defp plain_status({:error, error_kind, value, stacktrace}),
+    do: {:failed, failure_message(error_kind, value, stacktrace)}
+
+  # The reason of a skip that is returned, thrown or exited with.
+  defp skip_reason({:ok, {tag, reason}}) when tag in [:skip, :skipped], do: {:ok, reason}
+
+  defp skip_reason({:error, error_kind, {tag, reason}, _stacktrace})
+       when error_kind in [:exit, :throw] and tag in [:skip, :skipped],
+       do: {:ok, reason}
+
+  defp skip_reason(_result), do: :error
+
+  # What Common Test makes of the results of a case's steps, except that it only warns when
+  # end_per_testcase raises. That fails a case that had passed or been skipped, while a case that
+  # failed keeps its own message. A returned {fail, _} takes the place of any status.
+  defp status(%{"init" => result}, _kind), do: init_status(result)
+
+  defp status(%{"case" => case_result, "end" => end_result}, kind) do
+    case_status = step_status(kind, case_result)
+
+    if match?({:failed, _message}, case_status) and not match?({:ok, _value}, end_result),
+      do: case_status,
+      else: callback_failure("end_per_testcase", end_result)
+  end
+
+  defp status(%{"case" => result}, kind), do: step_status(kind, result)
+
   # What Common Test makes of a case's result: it can skip or fail by what it returns, and skip by
   # what it throws or exits with. Any other return value passes.
-  defp status(:otp, {:ok, {tag, reason}}) when tag in [:skip, :skipped], do: {:skipped, reason}
+  defp step_status(:otp, result) do
+    case {skip_reason(result), result} do
+      {{:ok, reason}, _result} ->
+        {:skipped, reason}
 
-  defp status(:otp, {:ok, {tag, _reason} = value}) when tag in [:EXIT, :fail, :failed],
-    do: {:failed, "returned #{inspect(value)}"}
+      {:error, {:ok, {tag, _reason} = value}} when tag in [:EXIT, :fail, :failed] ->
+        {:failed, "returned #{inspect(value)}"}
 
-  defp status(:otp, {:error, error_kind, {tag, reason}, _stacktrace})
-       when error_kind in [:exit, :throw] and tag in [:skip, :skipped],
-       do: {:skipped, reason}
+      _other ->
+        plain_status(result)
+    end
+  end
 
-  defp status(_kind, {:ok, _value}), do: :passed
-
-  defp status(_kind, {:crash, message}), do: {:failed, message}
-
-  defp status(_kind, {:error, error_kind, value, stacktrace}),
-    do: {:failed, failure_message(error_kind, value, stacktrace)}
+  defp step_status(:elixir, result), do: plain_status(result)
 
   defp failure_message(kind, value, stacktrace) do
     case Exception.normalize(kind, value, stacktrace) do
