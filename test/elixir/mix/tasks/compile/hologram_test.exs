@@ -8556,6 +8556,19 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert {@reflection_schema, :__changeset__, 0} in mfas
     end
 
+    # Only the function erlc inlined into the one the page's action calls spells the atom.
+    test "a page's data layer reads what erlc inlined in a module compiled from its BEAM file", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
+      Application.put_env(:hologram, :bytecode_elixir_modules, [DynamicCallGateModule3])
+
+      start_cold(opts)
+      run(opts)
+
+      assert :other in cache_state().data_layer.pages[Module18].atoms
+    end
+
     test "keeps what the runtime's dynamic calls open with the runtime state", %{opts: opts} do
       run(opts)
 

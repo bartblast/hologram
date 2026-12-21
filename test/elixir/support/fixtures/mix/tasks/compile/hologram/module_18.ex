@@ -22,9 +22,13 @@ defmodule Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18 do
     ~HOLO""
   end
 
-  # The function calls __changeset__/0 on the module in state, through a function erlc inlines.
+  # Both calls call __changeset__/0 on the module in state, through functions erlc inlines.
   @impl Page
   def action(:reflect, _params, component) do
     put_state(component, :result, Module3.through_inlined(component))
+  end
+
+  def action(:reflect_through_two, _params, component) do
+    put_state(component, :result, Module3.through_two_inlined(component))
   end
 end

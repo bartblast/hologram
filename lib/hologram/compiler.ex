@@ -492,6 +492,9 @@ defmodule Hologram.Compiler do
   see `build_missing_ir!/2`); a caller the IR PLT does not hold after that is skipped, as
   `validate_prop_usages/2` skips one.
 
+  In a module the call graph built from its BEAM file, every function is read: there the graph can
+  name an anonymous function, or a function the asking one was inlined into, as the caller.
+
   ## Options
 
     * `:modules` - the modules whose callers are read, for a compile that validated the rest
@@ -515,7 +518,9 @@ defmodule Hologram.Compiler do
 
     build_caller_ir!(callers, CallGraph.module_info_plt(call_graph), ir_plt)
 
-    Enum.flat_map(callers, &caller_operation_asks(&1, ir_plt))
+    callers
+    |> put_beam_module_functions(call_graph.beam_elixir_modules, ir_plt)
+    |> Enum.flat_map(&caller_operation_asks(&1, ir_plt))
   end
 
   @doc """
@@ -1011,14 +1016,27 @@ defmodule Hologram.Compiler do
   written in one piece in such a function does name its root, its own type included. The
   implementations of the types a page holds only through rows are read by `fold_held_impls/5`.
 
+  ## Options
+
+    * `:beam_elixir_modules` - the Elixir modules the call graph built from their BEAM files, whose
+      functions are read with the ones they call in their module, since the graph lacks the calls
+      erlc inlined (default: none).
+
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/build_kept_page_reach_4/README.md
   """
-  @spec build_kept_page_reach([{module, page_reach}], [module], PLT.t(), PLT.t()) :: %{
+  @spec build_kept_page_reach([{module, page_reach}], [module], PLT.t(), PLT.t(), T.opts()) :: %{
           module => kept_page_reach
         }
-  def build_kept_page_reach(reach_by_page, permission_checking_pages, module_info_plt, ir_plt) do
+  def build_kept_page_reach(
+        reach_by_page,
+        permission_checking_pages,
+        module_info_plt,
+        ir_plt,
+        opts \\ []
+      ) do
     checking_pages = MapSet.new(permission_checking_pages)
-    read_by_mfa = read_by_mfa(reach_by_page, module_info_plt, ir_plt)
+    beam_elixir_modules = Keyword.get_lazy(opts, :beam_elixir_modules, &MapSet.new/0)
+    read_by_mfa = read_by_mfa(reach_by_page, module_info_plt, ir_plt, beam_elixir_modules)
     read_of = &Map.get(read_by_mfa, &1, %{atoms: MapSet.new(), chains: [], names: MapSet.new()})
 
     Map.new(reach_by_page, fn {page_module, reach} ->
@@ -1080,7 +1098,7 @@ defmodule Hologram.Compiler do
     read_by_mfa =
       mfas_by_key
       |> Enum.map(fn {key, mfas} -> {key, %{mfas: mfas}} end)
-      |> read_by_mfa(module_info_plt, ir_plt)
+      |> read_by_mfa(module_info_plt, ir_plt, call_graph.beam_elixir_modules)
 
     Map.new(mfas_by_key, fn {key, mfas} ->
       reads =
@@ -3839,7 +3857,11 @@ defmodule Hologram.Compiler do
   # pages reach it. The IR of their modules is built into the PLT first, in one go. Module aliases
   # are kept apart from the atoms: they name modules, and no relationship or derived field. An
   # implementation's own type is left out of its modules.
-  defp read_by_mfa(reach_by_page, module_info_plt, ir_plt) do
+  #
+  # A function of a module built from its BEAM file is read with every function it calls in its
+  # module, directly or through another: the graph lacks the calls erlc inlined, so those functions
+  # can be missing from the reach. A graph built from the IR reaches all of them.
+  defp read_by_mfa(reach_by_page, module_info_plt, ir_plt, beam_elixir_modules) do
     lib_dirs = lib_dirs()
 
     mfas_by_module =
@@ -3864,26 +3886,119 @@ defmodule Hologram.Compiler do
       # and derived field they declare. A component's or a page's hold what the app wrote, its prop
       # and state defaults among them, so they are read like the rest of its code. A protocol's and
       # an implementation's dispatch functions are generated whole, and spell every implementing
-      # type and their own option and error keys.
+      # type and their own option and error keys. The functions they call are still read.
       declares_model? =
         Reflection.entity?(module, module_info_plt) or
           Reflection.ecto_schema?(module, module_info_plt)
 
-      module_mfas
-      |> Enum.reject(fn {_module, function, _arity} = mfa ->
+      skipped? = fn {_module, function, _arity} = mfa ->
         (declares_model? and generated?(function)) or
           CallGraph.protocol_metadata_mfa?(mfa, module_info_plt)
-      end)
-      |> Enum.map(fn {_module, function, arity} = mfa ->
-        {_visibility, clauses} = Map.get(funs, {function, arity}, {:public, []})
+      end
 
-        {mfa, read_function(clauses, mfa, own_type)}
+      callees =
+        if MapSet.member?(beam_elixir_modules, module),
+          do: ir_local_callees(ir_plt, module),
+          else: %{}
+
+      read_mfas_by_mfa =
+        module_mfas
+        |> Enum.map(&{&1, with_callees([&1], callees)})
+        |> Enum.map(fn {mfa, mfas} -> {mfa, Enum.reject(mfas, skipped?)} end)
+        |> Enum.reject(fn {_mfa, read_mfas} -> read_mfas == [] end)
+
+      reads =
+        read_mfas_by_mfa
+        |> Enum.flat_map(fn {_mfa, read_mfas} -> read_mfas end)
+        |> Enum.uniq()
+        |> Map.new(fn {_module, function, arity} = mfa ->
+          {_visibility, clauses} = Map.get(funs, {function, arity}, {:public, []})
+
+          {mfa, read_function(clauses, mfa, own_type)}
+        end)
+
+      Enum.map(read_mfas_by_mfa, fn {mfa, read_mfas} ->
+        {mfa, merge_reads(Enum.map(read_mfas, &Map.fetch!(reads, &1)))}
       end)
     end)
     |> Map.new()
   end
 
-  # What the given function's clauses write: see read_by_mfa/3.
+  # The functions each function of the given module calls with a local call in its IR.
+  defp ir_local_callees(ir_plt, module) do
+    callers_by_callee =
+      ir_plt
+      |> module_function_defs(module)
+      |> CallGraph.ir_local_callers()
+
+    for {{name, arity}, callers} <- callers_by_callee,
+        {caller_name, caller_arity} <- Enum.uniq(callers),
+        reduce: %{} do
+      acc ->
+        callee = {module, name, arity}
+        Map.update(acc, {module, caller_name, caller_arity}, [callee], &[callee | &1])
+    end
+  end
+
+  defp merge_reads([read]), do: read
+
+  defp merge_reads(reads) do
+    Enum.reduce(reads, fn read, acc ->
+      %{
+        atoms: MapSet.union(acc.atoms, read.atoms),
+        chains: acc.chains ++ read.chains,
+        names: MapSet.union(acc.names, read.names)
+      }
+    end)
+  end
+
+  # The function definitions of the module the IR PLT holds, or none for a module it doesn't hold.
+  defp module_function_defs(ir_plt, module) do
+    case PLT.get(ir_plt, module) do
+      {:ok, module_def} ->
+        for %IR.FunctionDefinition{} = expr <- module_def.body.expressions, do: expr
+
+      :error ->
+        []
+    end
+  end
+
+  # The given callers, with every function of a caller's module in place of the caller when the
+  # module was built from its BEAM file, sorted.
+  defp put_beam_module_functions(callers, beam_elixir_modules, ir_plt) do
+    {beam_callers, ir_callers} =
+      Enum.split_with(callers, fn {module, _function, _arity} ->
+        MapSet.member?(beam_elixir_modules, module)
+      end)
+
+    beam_modules = MapSet.new(beam_callers, fn {module, _function, _arity} -> module end)
+
+    beam_functions =
+      for module <- beam_modules,
+          function_def <- module_function_defs(ir_plt, module),
+          uniq: true do
+        {module, function_def.name, function_def.arity}
+      end
+
+    Enum.sort(ir_callers ++ beam_functions)
+  end
+
+  # The given functions with every function they call, directly or through another.
+  defp with_callees(functions, callees),
+    do: with_callees(functions, callees, MapSet.new(functions))
+
+  defp with_callees([], _callees, visited), do: Enum.sort(visited)
+
+  defp with_callees([function | functions], callees, visited) do
+    new_functions =
+      callees
+      |> Map.get(function, [])
+      |> Enum.reject(&MapSet.member?(visited, &1))
+
+    with_callees(new_functions ++ functions, callees, Enum.into(new_functions, visited))
+  end
+
+  # What the given function's clauses write: see read_by_mfa/4.
   defp read_function(clauses, mfa, own_type) do
     spelled = collect_atoms(clauses, MapSet.new())
 

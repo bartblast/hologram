@@ -1886,7 +1886,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     base_reach_by_page =
       listed_reach
-      |> Compiler.build_kept_page_reach(permission_checking_pages, module_info_plt, ir_plt)
+      |> Compiler.build_kept_page_reach(permission_checking_pages, module_info_plt, ir_plt,
+        beam_elixir_modules: call_graph.beam_elixir_modules
+      )
       |> then(&Map.merge(context.kept_page_reach, &1))
 
     # Everything below counts the implementations of the types a page holds through rows. What's

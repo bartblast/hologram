@@ -192,6 +192,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.Module48
   alias Hologram.Test.Fixtures.Compiler.Module49
   alias Hologram.Test.Fixtures.Compiler.Module51
+  alias Hologram.Test.Fixtures.Compiler.Module52
   alias Hologram.Test.Fixtures.Compiler.Module8
   alias Hologram.Test.Fixtures.Compiler.Module9
 
@@ -1746,6 +1747,31 @@ defmodule Hologram.CompilerTest do
       assert operation_asks(graph, PLT.start()) == []
     end
 
+    # The graph of a BEAM-built module names the anonymous function f/2 calls can?/3 in, and g/2 as
+    # the caller when erlc inlined ask/2 into it.
+    test "reads every function of a BEAM-built module that has a caller" do
+      plt =
+        asker_plt(~S"""
+        defmodule Hologram.Test.Fixtures.Compiler.OperationAsker do
+          def g(user, entity), do: ask(user, entity)
+          def f(user, entities), do: Enum.map(entities, fn entity -> Hologram.Auth.can?(user, :nope, entity) end)
+          defp ask(user, entity), do: Hologram.Auth.can?(user, :editr, entity)
+        end
+        """)
+
+      edges = [
+        {:"-f/2-fun-0-", 2, {Hologram.Auth, :can?, 3}},
+        {:g, 2, {Hologram.Auth, :can?, 3}}
+      ]
+
+      graph = %{asker_graph(edges) | beam_elixir_modules: MapSet.new([@asker])}
+
+      assert operation_asks(graph, plt) == [
+               %{line: 4, mfa: {@asker, :ask, 2}, operation: :editr},
+               %{line: 3, mfa: {@asker, :f, 2}, operation: :nope}
+             ]
+    end
+
     test "reads a fixture page's template through the project's own graph", %{
       call_graph: call_graph,
       ir_plt: ir_plt
@@ -2713,6 +2739,25 @@ defmodule Hologram.CompilerTest do
 
       assert ImplEntity2 in result.key.names
       assert [%{root: ImplEntity2}] = result.key.query_chains
+    end
+
+    test "reads the functions erlc inlined in a BEAM-built module", %{
+      module_info_plt: module_info_plt
+    } do
+      call_graph =
+        CallGraph.start(
+          beam_elixir_modules: MapSet.new([Module52]),
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      result = read_impl_mfas(%{key: [{Module52, :my_fun_1, 1}]}, call_graph, PLT.start())
+
+      assert :first_helper in result.key.atoms
+      assert :second_helper in result.key.atoms
+      assert Entity2 in result.key.names
+      assert [%{root: Entity2}] = result.key.query_chains
     end
 
     test "tells code that checks permissions", %{call_graph: call_graph, ir_plt: ir_plt} do
@@ -6327,6 +6372,77 @@ defmodule Hologram.CompilerTest do
                build_kept_page_reach([{Module1, reach}], [], module_info_plt, PLT.start())
 
       assert :secrets in atoms
+    end
+
+    test "keeps what the functions erlc inlined in a BEAM-built module write", %{
+      module_info_plt: module_info_plt
+    } do
+      info = %{digest: 1, mtime: 1, size: 1, page?: false, component?: false}
+      module_info_plt = PLT.put(module_info_plt, Module52, info)
+      ir_plt = PLT.start()
+
+      # The reach a page gets from a graph of the module built with or without its BEAM file.
+      kept_reach = fn beam_elixir_modules, build ->
+        call_graph =
+          CallGraph.start(
+            beam_elixir_modules: beam_elixir_modules,
+            erlang_info_plt: PLT.start(),
+            erlang_js_dir: @erlang_js_dir
+          )
+
+        build.(call_graph)
+
+        mfas =
+          for {Module52, _function, _arity} = mfa <-
+                call_graph
+                |> CallGraph.get_graph()
+                |> Digraph.reachable([{Module52, :my_fun_1, 1}]) do
+            mfa
+          end
+
+        opts = [beam_elixir_modules: beam_elixir_modules]
+        reach = [{Module1, %{mfas: mfas, types: []}}]
+
+        {mfas, build_kept_page_reach(reach, [], module_info_plt, ir_plt, opts)}
+      end
+
+      {ir_mfas, ir_reach} =
+        kept_reach.(MapSet.new(), fn call_graph ->
+          build_missing_ir!(ir_plt, [Module52])
+          CallGraph.build_for_module(call_graph, ir_plt, Module52)
+        end)
+
+      {beam_mfas, beam_reach} =
+        [Module52]
+        |> MapSet.new()
+        |> kept_reach.(&patch_erlang_modules!(&1, ir_plt, [Module52]))
+
+      assert {Module52, :my_fun_2, 1} in ir_mfas
+      refute {Module52, :my_fun_2, 1} in beam_mfas
+
+      assert beam_reach == ir_reach
+
+      assert %{Module1 => %{atoms: atoms, query_chains: [_chain]}} = beam_reach
+      assert :first_helper in atoms
+      assert :second_helper in atoms
+      refute :unrelated in atoms
+    end
+
+    # An entity type's generated functions aren't read, but what they call is.
+    test "keeps what the functions erlc inlined in a generated function write", %{
+      module_info_plt: module_info_plt
+    } do
+      info = %{digest: 1, mtime: 1, size: 1, page?: false, component?: false, entity?: true}
+      module_info_plt = PLT.put(module_info_plt, Module52, info)
+
+      reach = %{mfas: [{Module52, :__my_fun_5__, 1}], types: []}
+      opts = [beam_elixir_modules: MapSet.new([Module52])]
+
+      assert %{Module1 => %{atoms: atoms}} =
+               build_kept_page_reach([{Module1, reach}], [], module_info_plt, PLT.start(), opts)
+
+      assert :first_helper in atoms
+      refute :generated in atoms
     end
 
     test "answers for every page it was given", %{module_info_plt: module_info_plt} do
