@@ -9,6 +9,7 @@ defmodule Hologram.Runtime.Serializer do
   alias Hologram.Entity
   alias Hologram.NativeRecord
   alias Hologram.Reflection
+  alias Hologram.Regex, as: HologramRegex
   alias Hologram.Runtime.Deserializer
 
   @delimiter Deserializer.delimiter()
@@ -49,6 +50,9 @@ defmodule Hologram.Runtime.Serializer do
   capture.
 
   Values of attributes declared server_only never reach the output, as with `serialize/1`.
+
+  An exported regex, which a regex with the E modifier holds as its pattern, is written in the
+  client's form (see `Hologram.Regex.to_client_pattern/1`).
 
   A bitstring that is a valid string is written as the string itself, any other one as hex. The JSON is
   written directly as iodata rather than built as a tree of maps for an encoder to walk, so a
@@ -323,9 +327,17 @@ defmodule Hologram.Runtime.Serializer do
     serialize_reference(term)
   end
 
-  defp serialize_term(term, target) when is_tuple(term) do
+  defp serialize_term({:re_exported_pattern, _header, _source, _opts, _code} = term, :client) do
+    term
+    |> HologramRegex.to_client_pattern()
+    |> serialize_tuple(:client)
+  end
+
+  defp serialize_term(term, target) when is_tuple(term), do: serialize_tuple(term, target)
+
+  defp serialize_tuple(tuple, target) do
     serialized_items =
-      term
+      tuple
       |> Tuple.to_list()
       |> Enum.map_intersperse(",", &serialize_term(&1, target))
 

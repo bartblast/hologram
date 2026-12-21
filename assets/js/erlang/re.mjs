@@ -223,42 +223,35 @@ const Erlang_Re = {
     }
 
     // A server's form, whose code only PCRE2 can read, so the pattern is
-    // compiled from its source.
-    const compileOptions = Type.list(
-      Array.from(Type.listItems(options)).filter(
-        (option) =>
-          !(Type.isAtom(option) && Type.atomToString(option) === "export"),
-      ),
-    );
+    // compiled from its source. This calls the compiler itself, not
+    // compile/2, so that importing a static regex doesn't make a page load it.
+    const parsedOptions = ERTS.regex.parseCompileOptions(options);
 
-    let result;
+    if (parsedOptions === null || !Type.isBinary(source)) raiseNotExported();
 
-    try {
-      result = Erlang_Re["compile/2"](source, compileOptions);
-    } catch (error) {
-      if (error.struct) raiseNotExported();
-      throw error;
+    const engineOpts = parsedOptions.engineOpts;
+
+    if (parsedOptions.unicodeOption) {
+      // compile/2 refuses the two options together
+      if (engineOpts.never_utf) raiseNotExported();
+
+      engineOpts.unicode = true;
     }
 
-    // A compile error tuple can only come from a tampered source, since the
-    // exported source has already compiled successfully
-    if (
-      !Interpreter.isStrictlyEqual(Type.tupleGet(result, 0), Type.atom("ok"))
-    ) {
-      raiseNotExported();
-    }
+    const compiled = ERTS.regexCompiler.compileBinary(source, engineOpts);
 
-    const pattern = Type.tupleGet(result, 1);
+    // Only a tampered source fails to compile, since the exported one has
+    // already compiled
+    if (compiled.error) raiseNotExported();
 
-    ERTS.regexPatternRegistry.putImport(key, {
-      entry: ERTS.regexPatternRegistry.lookupByTerm(pattern),
-      exportedPattern: exportedPattern,
-    });
+    const entry = ERTS.regex.buildEntry(parsedOptions, compiled);
 
-    return pattern;
+    ERTS.regexPatternRegistry.putImport(key, {entry, exportedPattern});
+
+    return registerEntry(entry);
   },
   // End import/1
-  // Deps: [:erlang.make_ref/0, :re.compile/2]
+  // Deps: [:erlang.make_ref/0]
 
   // Start inspect/2
   "inspect/2": (compiledPattern, item) => {

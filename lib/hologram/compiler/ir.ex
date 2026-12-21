@@ -8,6 +8,7 @@ defmodule Hologram.Compiler.IR do
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.Transformer
+  alias Hologram.Regex, as: HologramRegex
 
   # `%Context{}` literals carry the struct's `MapSet.new()` default, which newer Dialyzer
   # reads as a concrete MapSet and won't unify with the opaque `MapSet.t()` in the specs of
@@ -652,7 +653,7 @@ defmodule Hologram.Compiler.IR do
   end
 
   # sobelow_skip ["DOS.Regex"]
-  def for_term!(%Regex{} = term) do
+  def for_term!(%Regex{re_pattern: {:re_pattern, _captures, _unicode, _crlf, _ref}} = term) do
     # A compiled pattern exists only inside the runtime that compiled it, so
     # the client rebuilds it through the same pathway as regex literals: an
     # exported pattern imported with :re.import/1, which registers the
@@ -688,14 +689,14 @@ defmodule Hologram.Compiler.IR do
     %IR.MapType{data: data}
   end
 
-  def for_term!(term) when is_tuple(term) do
-    data =
-      term
-      |> Tuple.to_list()
-      |> Enum.map(&for_term!/1)
-
-    %IR.TupleType{data: data}
+  # What a regex with the E modifier holds as its pattern
+  def for_term!({:re_exported_pattern, _header, _source, _opts, _code} = term) do
+    term
+    |> HologramRegex.to_client_pattern()
+    |> for_tuple!()
   end
+
+  def for_term!(term) when is_tuple(term), do: for_tuple!(term)
 
   # atom, float, integer, pid, port, reference
   def for_term!(term) do
@@ -754,6 +755,15 @@ defmodule Hologram.Compiler.IR do
   defp for_list_cells!([], acc), do: {Enum.reverse(acc), nil}
 
   defp for_list_cells!(tail, acc), do: {Enum.reverse(acc), for_term!(tail)}
+
+  defp for_tuple!(tuple) do
+    data =
+      tuple
+      |> Tuple.to_list()
+      |> Enum.map(&for_term!/1)
+
+    %IR.TupleType{data: data}
+  end
 
   defp build_function_capture_ir(function_capture, module, function) do
     function_capture

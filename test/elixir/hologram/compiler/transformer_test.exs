@@ -7323,6 +7323,36 @@ defmodule Hologram.Compiler.TransformerTest do
                ]
              }
     end
+
+    test "exported regex" do
+      {:ok, exported} = :re.compile("(a)b", [:export, {:newline, :crlf}])
+
+      assert %IR.TupleType{
+               data: [
+                 %IR.AtomType{value: :re_exported_pattern},
+                 _header,
+                 %IR.StringType{value: "(a)b"},
+                 _opts,
+                 %IR.StringType{value: ~s'S2RP[0,[[26,1,null,"a"],"b"]]'}
+               ]
+             } = result = transform(Macro.escape(exported), %Context{})
+
+      assert result == IR.for_term!(exported)
+    end
+
+    test "tuple of an exported regex's shape, with variables" do
+      ast = ast("{:re_exported_pattern, header, source, opts, code}")
+
+      assert %IR.TupleType{
+               data: [
+                 %IR.AtomType{value: :re_exported_pattern},
+                 %IR.Variable{name: :header},
+                 %IR.Variable{name: :source},
+                 %IR.Variable{name: :opts},
+                 %IR.Variable{name: :code}
+               ]
+             } = transform(ast, %Context{})
+    end
   end
 
   describe "variable" do

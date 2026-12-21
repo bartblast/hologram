@@ -29,6 +29,42 @@ defmodule Hologram.RegexTest do
       assert to_client_pattern(exported) == exported
     end
 
+    test "puts the parsed regex of a pattern with a UTF verb" do
+      {:ok, exported} = :re.compile("(*UTF)é", [:export])
+
+      assert {:re_exported_pattern, _header, "(*UTF)é", [:export], code} =
+               to_client_pattern(exported)
+
+      assert code == ~s'S2RP[0,[[25,"UTF"],"é"]]'
+    end
+
+    test "returns a pattern in the client's form unchanged, also with another regex's source" do
+      {:ok, exported} = :re.compile("ab", [:export])
+      client_pattern = to_client_pattern(exported)
+      tampered = put_elem(client_pattern, 2, "cd")
+
+      assert to_client_pattern(client_pattern) == client_pattern
+      assert to_client_pattern(tampered) == tampered
+    end
+
+    test "returns a tuple that isn't a valid exported pattern unchanged" do
+      {:ok, exported} = :re.compile("ab", [:export])
+
+      tampered_patterns = [
+        put_elem(exported, 1, "header"),
+        put_elem(exported, 2, "("),
+        put_elem(exported, 2, ~c"ab"),
+        put_elem(exported, 3, [:bad]),
+        put_elem(exported, 3, :bad),
+        put_elem(exported, 4, "S2RP"),
+        {:re_exported_pattern, 1, 2, 3, 4}
+      ]
+
+      for tampered <- tampered_patterns do
+        assert to_client_pattern(tampered) == tampered
+      end
+    end
+
     test "gives a pattern the server imports with its options" do
       {:ok, exported} =
         :re.compile("(a)é$", [:export, :caseless, :unicode, {:newline, :crlf}])

@@ -5581,7 +5581,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "excludes the functions of :re", %{full_call_graph: call_graph, pattern_makers: result} do
-      assert has_edge?(call_graph, {:re, :import, 1}, {:re, :compile, 2})
+      assert has_edge?(call_graph, {:re, :compile, 1}, {:re, :compile, 2})
 
       refute Enum.any?(result, &match?({:re, _function, _arity}, &1))
     end

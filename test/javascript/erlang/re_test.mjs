@@ -659,6 +659,16 @@ describe("Erlang_Re", () => {
       );
     });
 
+    it("raises ArgumentError on exported pattern", () => {
+      const exported = exportPattern("ab");
+
+      assertBoxedError(
+        () => compileWithOpts(exported, []),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an iodata term"),
+      );
+    });
+
     it("raises ArgumentError on non-binary bitstring pattern", () => {
       assertBoxedError(
         () => compileWithOpts(Type.bitstring([1]), []),
@@ -1074,6 +1084,56 @@ describe("Erlang_Re", () => {
           [1, 1],
         ],
       );
+    });
+
+    it("imports another node's pattern without the export option", () => {
+      const rePattern = importPattern(
+        buildExported("(a)b", [Type.atom("caseless")]),
+      );
+
+      assertRePattern(rePattern, 1, 0, 0);
+
+      assertMatchResult(
+        Erlang_Re["run/3"](Type.bitstring("xAB"), rePattern, Type.list()),
+        [
+          [1, 2],
+          [1, 1],
+        ],
+      );
+    });
+
+    it("imports another node's pattern with a UTF pattern verb", () => {
+      const rePattern = importPattern(
+        buildExported("(*UTF)^.$", [Type.atom("export")]),
+      );
+
+      assertRePattern(rePattern, 0, 0, 0);
+
+      assertMatchResult(
+        Erlang_Re["run/3"](Type.bitstring("é"), rePattern, Type.list()),
+        [[0, 2]],
+      );
+    });
+
+    it("raises ArgumentError on another node's pattern that doesn't compile", () => {
+      const exported = buildExported("ab", [Type.atom("export")]);
+
+      const tamperedPatterns = [
+        buildExported("(", [Type.atom("export")]),
+        buildExported("ab", [Type.atom("bad")]),
+        buildExported("ab", [Type.atom("global")]),
+        buildExported("ab", [Type.atom("unicode"), Type.atom("never_utf")]),
+        Type.tuple(Type.tupleToArray(exported).with(2, Type.charlist("ab"))),
+        Type.tuple(Type.tupleToArray(exported).with(3, Type.atom("bad"))),
+      ];
+
+      for (const tampered of tamperedPatterns) {
+        assertBoxedError(
+          () => importPattern(tampered),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not an exported regular expression"),
+        );
+      }
     });
 
     describe("client-only behaviour", () => {
@@ -1652,6 +1712,16 @@ describe("Erlang_Re", () => {
     it("raises ArgumentError on non-tuple pattern", () => {
       assertBoxedError(
         () => inspect(Type.atom("foo"), Type.atom("namelist")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a compiled regular expression"),
+      );
+    });
+
+    it("raises ArgumentError on exported pattern", () => {
+      const exported = exportPattern("ab");
+
+      assertBoxedError(
+        () => inspect(exported, Type.atom("namelist")),
         "ArgumentError",
         buildArgumentErrorMsg(1, "not a compiled regular expression"),
       );
@@ -3582,6 +3652,14 @@ describe("Erlang_Re", () => {
     it("raises ArgumentError on non-iodata pattern", () => {
       assertRunError(
         () => run(Type.bitstring("x"), Type.atom("foo")),
+        2,
+        "neither an iodata term nor a compiled regular expression",
+      );
+    });
+
+    it("raises ArgumentError on exported pattern", () => {
+      assertRunError(
+        () => run(Type.bitstring("ab"), exportPattern("ab")),
         2,
         "neither an iodata term nor a compiled regular expression",
       );
