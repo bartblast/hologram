@@ -78,6 +78,35 @@ describe("EtsTables", () => {
     assert.strictEqual(ERTS.etsTables, EtsTables);
   });
 
+  describe("all()", () => {
+    it("no tables", () => {
+      assert.deepStrictEqual(EtsTables.all(), []);
+    });
+
+    it("the ids of all tables, in the order they were made", () => {
+      const table1 = create();
+      const {result: table2} = runInProcess(() =>
+        create({protection: "private"}),
+      );
+      const table3 = createNamed();
+      const deletedTable = create();
+      EtsTables.delete(deletedTable);
+      const table4 = create();
+
+      assert.deepStrictEqual(EtsTables.all(), [
+        table1.reference,
+        table2.reference,
+        myTable,
+        table4.reference,
+      ]);
+
+      // A rename doesn't change a table's place.
+      const newName = Type.atom("new_name");
+      EtsTables.rename(table3, newName);
+      assert.strictEqual(EtsTables.all()[2], newName);
+    });
+  });
+
   describe("canonicalReference()", () => {
     it("a copy of a table's reference", () => {
       const table = create();
@@ -85,6 +114,15 @@ describe("EtsTables", () => {
       assert.strictEqual(
         EtsTables.canonicalReference(copyReference(table.id)),
         table.id,
+      );
+    });
+
+    it("a copy of a named table's reference", () => {
+      const table = createNamed();
+
+      assert.strictEqual(
+        EtsTables.canonicalReference(copyReference(table.reference)),
+        table.reference,
       );
     });
 
@@ -158,6 +196,7 @@ describe("EtsTables", () => {
 
       assert.instanceOf(table, EtsTable);
       assert.strictEqual(table.id, myTable);
+      assert.isTrue(Type.isReference(table.reference));
       assert.isTrue(table.isNamed);
       assert.strictEqual(table.keypos, 2);
       assert.strictEqual(table.protection, "private");
@@ -231,6 +270,17 @@ describe("EtsTables", () => {
       assert.strictEqual(EtsTables.find(myTable, "read"), table);
     });
 
+    it("keeps the reference of a named table known as a deleted one", () => {
+      const table = createNamed();
+      EtsTables.delete(table);
+
+      assert.strictEqual(EtsTables.find(table.reference, "read"), "id");
+
+      // A new table with the same name has a reference of its own.
+      createNamed();
+      assert.strictEqual(EtsTables.find(table.reference, "read"), "id");
+    });
+
     it("keeps the owner's other tables", () => {
       const table1 = create();
       const table2 = create();
@@ -267,6 +317,21 @@ describe("EtsTables", () => {
       assert.strictEqual(EtsTables.deletedIds.size, 0);
     });
 
+    it("takes the table out of the fixed ones of each process", () => {
+      const table = create();
+      const otherTable = create();
+      EtsTables.fix(table);
+      EtsTables.fix(otherTable);
+      runInProcess(() => EtsTables.fix(table));
+
+      EtsTables.delete(table);
+
+      assert.deepStrictEqual(
+        [...EtsTables.fixed],
+        [[ERTS.INIT_PID, new Set([otherTable])]],
+      );
+    });
+
     it("a table of another process", () => {
       const {result: table} = runInProcess(() => create());
       EtsTables.delete(table);
@@ -288,6 +353,16 @@ describe("EtsTables", () => {
       assert.strictEqual(EtsTables.find(table.id, "read"), table);
       assert.strictEqual(
         EtsTables.find(copyReference(table.id), "read"),
+        table,
+      );
+    });
+
+    it("a named table by reference and by an equal copy of it", () => {
+      const table = createNamed();
+
+      assert.strictEqual(EtsTables.find(table.reference, "read"), table);
+      assert.strictEqual(
+        EtsTables.find(copyReference(table.reference), "read"),
         table,
       );
     });
@@ -388,20 +463,127 @@ describe("EtsTables", () => {
     });
   });
 
+  describe("fix(), unfix() and releaseFixedBy()", () => {
+    it("count the fixations of each process", () => {
+      const table = create();
+      EtsTables.fix(table);
+      EtsTables.fix(table);
+
+      const {process} = runInProcess(() => EtsTables.fix(table));
+
+      assert.deepStrictEqual(
+        [...table.fixations],
+        [
+          [ERTS.INIT_PID, 2],
+          [process.pid, 1],
+        ],
+      );
+
+      EtsTables.unfix(table);
+      assert.strictEqual(table.fixations.get(ERTS.INIT_PID), 1);
+      assert.isTrue(EtsTables.fixed.get(ERTS.INIT_PID).has(table));
+
+      EtsTables.unfix(table);
+      EtsTables.unfix(table);
+      assert.deepStrictEqual([...table.fixations], [[process.pid, 1]]);
+      assert.deepStrictEqual([...EtsTables.fixed.keys()], [process.pid]);
+      assert.isNotNull(table.deletedKeys);
+
+      EtsTables.releaseFixedBy(process.pid);
+      assert.strictEqual(table.fixations.size, 0);
+      assert.strictEqual(EtsTables.fixed.size, 0);
+      assert.isNull(table.deletedKeys);
+    });
+
+    it("an ordered set keeps no deleted keys", () => {
+      const table = create({type: "ordered_set"});
+      EtsTables.fix(table);
+
+      assert.strictEqual(table.fixations.size, 1);
+      assert.isNull(table.deletedKeys);
+    });
+  });
+
+  describe("rename()", () => {
+    const newName = Type.atom("new_name");
+
+    it("named table", () => {
+      const table = createNamed();
+      const reference = table.reference;
+
+      assert.isTrue(EtsTables.rename(table, newName));
+
+      assert.strictEqual(table.id, newName);
+      assert.strictEqual(table.reference, reference);
+      assert.strictEqual(EtsTables.whereis(newName), table);
+      assert.isNull(EtsTables.whereis(myTable));
+    });
+
+    it("unnamed table, whatever the name is", () => {
+      const namedTable = createNamed();
+      const table = create({name: newName});
+
+      assert.isTrue(EtsTables.rename(table, myTable));
+
+      assert.strictEqual(table.name, myTable);
+      assert.strictEqual(table.id, table.reference);
+      assert.strictEqual(EtsTables.whereis(myTable), namedTable);
+    });
+
+    it("returns false when the name is taken, also by the table itself", () => {
+      const table = createNamed();
+      const otherTable = createNamed({name: newName});
+
+      assert.isFalse(EtsTables.rename(table, newName));
+      assert.isFalse(EtsTables.rename(table, myTable));
+
+      assert.strictEqual(table.name, myTable);
+      assert.strictEqual(EtsTables.whereis(myTable), table);
+      assert.strictEqual(EtsTables.whereis(newName), otherTable);
+    });
+  });
+
   it("reset()", () => {
     const deletedTable = create();
     EtsTables.delete(deletedTable);
 
     const unnamedTable = create();
-    createNamed();
+    const namedTable = createNamed();
+    EtsTables.fix(namedTable);
 
     EtsTables.reset();
 
+    assert.strictEqual(EtsTables.fixed.size, 0);
     assert.strictEqual(EtsTables.owned.size, 0);
     assert.strictEqual(EtsTables.find(deletedTable.id, "read"), "type");
     assert.strictEqual(EtsTables.find(unnamedTable.id, "read"), "type");
+    assert.strictEqual(EtsTables.find(namedTable.reference, "read"), "type");
     assert.strictEqual(EtsTables.find(myTable, "read"), "id");
     assert.isNotNull(createNamed());
+  });
+
+  describe("whereis()", () => {
+    it("a named table", () => {
+      const table = createNamed();
+      assert.strictEqual(EtsTables.whereis(Type.atom("my_table")), table);
+    });
+
+    it("a private table of another process", () => {
+      const {result: table} = runInProcess(() =>
+        createNamed({protection: "private"}),
+      );
+
+      assert.strictEqual(EtsTables.whereis(myTable), table);
+    });
+
+    it("a name with no table", () => {
+      // An unnamed table doesn't take its name.
+      create();
+      assert.isNull(EtsTables.whereis(myTable));
+
+      EtsTables.delete(createNamed());
+      assert.isNull(EtsTables.whereis(myTable));
+    });
   });
 
   describe("in a build without the scheduler", () => {
@@ -418,6 +600,17 @@ describe("EtsTables", () => {
       EtsTables.delete(table);
 
       assert.strictEqual(EtsTables.find(myTable, "write"), "id");
+    });
+
+    it("the root process fixes the tables", () => {
+      const table = create();
+
+      EtsTables.fix(table);
+      assert.deepStrictEqual([...table.fixations], [[ERTS.INIT_PID, 1]]);
+
+      EtsTables.unfix(table);
+      assert.strictEqual(table.fixations.size, 0);
+      assert.strictEqual(EtsTables.fixed.size, 0);
     });
 
     it("only the root process can be an heir", () => {

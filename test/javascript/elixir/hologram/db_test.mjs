@@ -1984,7 +1984,18 @@ describe("Elixir_Hologram_DB", () => {
         }),
         constraints: {
           code: {
-            format: {opts: Type.list([]), source: "^\\S+$"},
+            format: {
+              opts: Type.list([]),
+              parsed: [
+                0,
+                [
+                  [8, 0],
+                  [2, 1, null, 0, [5, "s", 1]],
+                  [8, 1],
+                ],
+              ],
+              source: "^\\S+$",
+            },
             optional: true,
           },
           held_at: {optional: true},

@@ -20986,6 +20986,26 @@ describe("Erlang", () => {
         ),
       ]);
 
+    // A text is a string, taken as UTF-8, or an array of bytes. It's cut at 99 bytes, even in the
+    // middle of a character.
+    const termErrorResult = (...texts) =>
+      Type.tuple([
+        Type.atom("error"),
+        Type.list(
+          texts.map((text) => {
+            const bytes =
+              typeof text === "string"
+                ? Array.from(new TextEncoder().encode(text))
+                : text;
+
+            return Type.tuple([
+              Type.atom("error"),
+              Type.list(bytes.slice(0, 99).map((byte) => Type.integer(byte))),
+            ]);
+          }),
+        ),
+      ]);
+
     const okResult = (result) =>
       Type.tuple([atomOk, result, Type.list(), Type.list()]);
 
@@ -21822,6 +21842,367 @@ describe("Erlang", () => {
         }
       });
 
+      const neitherError = (printedTerm) =>
+        `${printedTerm} is neither a function call, nor a tuple (tuples are written {{ ... }}).`;
+
+      const constError = (printedTerm) =>
+        `Special form 'const' called with more than one argument in ${printedTerm}.`;
+
+      const constName = Type.atom("const");
+
+      // A malformed tuple, {N}
+      const malformed = (number) => Type.tuple([Type.integer(number)]);
+
+      it("returns an error for a malformed tuple or const in a guard or a body", () => {
+        const rows = [
+          [Type.tuple(), neitherError("{}")],
+          [malformed(1), neitherError("{1}")],
+          [Type.tuple([var1, atomX]), neitherError("{'$1',x}")],
+          [Type.tuple([malformed(1), integer2]), neitherError("{{1},2}")],
+          [Type.tuple([constName]), constError("{const}")],
+          [Type.tuple([constName, atomA, atomB]), constError("{const,a,b}")],
+        ];
+
+        for (const [expression, error] of rows) {
+          const expected = termErrorResult(error);
+
+          assertBoxedStrictEqual(run([expression], [atomOk]), expected);
+          assertBoxedStrictEqual(run([], [expression]), expected);
+        }
+      });
+
+      it("returns the errors for malformed tuples in the order the parts are compiled", () => {
+        const neitherErrors = (...numbers) =>
+          numbers.map((number) => neitherError(`{${number}}`));
+
+        const rows = [
+          [
+            [],
+            [
+              tupleExpr(
+                var1,
+                Type.list([malformed(1)]),
+                Type.map([[var1, malformed(2)]]),
+              ),
+            ],
+            neitherErrors(2, 1),
+          ],
+          [
+            [],
+            [
+              Type.map([
+                [malformed(1), malformed(2)],
+                [Type.improperList([malformed(3), malformed(4)]), malformed(5)],
+              ]),
+            ],
+            neitherErrors(5, 2, 3, 4, 1),
+          ],
+          [
+            [malformed(1), Type.tuple([constName])],
+            [malformed(2), malformed(3)],
+            [
+              neitherError("{1}"),
+              constError("{const}"),
+              ...neitherErrors(2, 3),
+            ],
+          ],
+          [
+            [],
+            [tupleExpr(var3, malformed(1), var4)],
+            [
+              "Variable $4 is unbound.",
+              neitherError("{1}"),
+              "Variable $3 is unbound.",
+            ],
+          ],
+        ];
+
+        for (const [guards, body, errors] of rows) {
+          assertBoxedStrictEqual(run(guards, body), termErrorResult(...errors));
+        }
+      });
+
+      it("returns the error for a malformed tuple in an improper list of expressions", () => {
+        const body = Type.improperList([malformed(1), malformed(2)]);
+        const spec = Type.list([clause(atomA, Type.list(), body)]);
+
+        assertBoxedStrictEqual(
+          match_spec_test(atomA, spec, atomTable),
+          termErrorResult(
+            neitherError("{1}"),
+            "Match expression is not a proper list.",
+          ),
+        );
+      });
+
+      it("doesn't compile the clauses after one with a malformed tuple", () => {
+        const spec = Type.list([
+          clause(atomB, Type.list(), Type.list([malformed(1)])),
+          clause(atomA, Type.list(), Type.list([malformed(2)])),
+        ]);
+
+        assertBoxedStrictEqual(
+          match_spec_test(atomA, spec, atomTable),
+          termErrorResult(neitherError("{1}")),
+        );
+      });
+
+      it("renumbers the variables in a printed term when a head has $25", () => {
+        const var25 = Type.atom("$25");
+        const var26 = Type.atom("$26");
+
+        const body = Type.list([
+          Type.tuple([constName, var25, atomX]),
+          var26,
+          Type.tuple([var26, integer1]),
+        ]);
+
+        const spec = Type.list([
+          clause(Type.tuple([var25]), Type.list(), body),
+        ]);
+
+        assertBoxedStrictEqual(
+          match_spec_test(atomA, spec, atomTable),
+          termErrorResult(
+            constError("{const,'$0',x}"),
+            "Variable $26 is unbound.",
+            neitherError("{'$1',1}"),
+          ),
+        );
+      });
+
+      it("doesn't count a variable that is a clause's whole guards or body when renumbering", () => {
+        const var25 = Type.atom("$25");
+        const head = Type.tuple([var25]);
+
+        const expressions = Type.list([Type.tuple([constName, var25, atomX])]);
+        const error = constError("{const,'$0',x}");
+
+        const rows = [
+          [
+            [clause(head, expressions, var3)],
+            [error, "Body clause does not return anything."],
+          ],
+          [
+            [clause(head, var3, expressions)],
+            ["Match expression is not a list.", error],
+          ],
+          [
+            [
+              clause(head, Type.list(), expressions),
+              clause(atomA, Type.list(), var3),
+            ],
+            [error],
+          ],
+        ];
+
+        for (const [clauses, errors] of rows) {
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, Type.list(clauses), atomTable),
+            termErrorResult(...errors),
+          );
+        }
+      });
+
+      it("cuts an error with a printed term at 99 bytes", () => {
+        const wrapTuple = (nested) => Type.tuple([nested]);
+
+        const longTuple = Type.tuple(new Array(200).fill(integer1));
+
+        const rows = [
+          [
+            Type.integer(123456789012345678901234567890n),
+            "{1,123456789012345678901234567890} is neither a function call, nor a tuple (tuples are written {{ .",
+          ],
+          [longTuple, "{1,{" + "1,".repeat(47) + "1"],
+          [nestTerm(integer1, wrapTuple, 200), "{1," + "{".repeat(96)],
+        ];
+
+        for (const [printed, expected] of rows) {
+          assert.equal(expected.length, 99);
+
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            errorResult(expected),
+          );
+        }
+
+        // The last byte is the first of the two bytes of an "é".
+        const atomTuple = Type.tuple([Type.atom("é".repeat(50))]);
+
+        const bytes = [
+          ...new TextEncoder().encode("{1,{" + "é".repeat(47)),
+          0xc3,
+        ];
+
+        assertBoxedStrictEqual(
+          run([], [Type.tuple([integer1, atomTuple])]),
+          Type.tuple([
+            Type.atom("error"),
+            Type.list([
+              Type.tuple([
+                Type.atom("error"),
+                Type.list(bytes.map((byte) => Type.integer(byte))),
+              ]),
+            ]),
+          ]),
+        );
+      });
+
+      it("prints integers and atoms in errors", () => {
+        const rows = [
+          [Type.integer(-5), "-5"],
+          [
+            Type.integer(123456789012345678901234567890n),
+            "123456789012345678901234567890",
+          ],
+          [Type.atom("a_B1"), "a_B1"],
+          [Type.atom("if"), "if"],
+          [Type.atom("ß"), "ß"],
+          [Type.atom("aéÀ"), "aéÀ"],
+          [Type.atom(""), "''"],
+          [Type.atom("Elixir.Enum"), "'Elixir.Enum'"],
+          [Type.atom("_a"), "'_a'"],
+          [Type.atom("1a"), "'1a'"],
+          [Type.atom("À"), "'À'"],
+          [Type.atom("÷"), "'÷'"],
+          [Type.atom("a@b"), "'a@b'"],
+          [Type.atom("a b"), "'a b'"],
+          [Type.atom("a÷"), "'a÷'"],
+          [Type.atom("a×"), "'a×'"],
+          [Type.atom("aª"), "'aª'"],
+          [Type.atom("ał"), "'ał'"],
+          [Type.atom("a😀"), "'a😀'"],
+          [Type.atom("it's\\"), "'it\\'s\\\\'"],
+          [Type.atom("\n\f\t\r\b\v"), "'\\n\\f\\t\\r\\b\\v'"],
+          [Type.atom("\u0000\u001f"), "'\\000\\037'"],
+          [Type.atom("\u007f"), "'\u007f'"],
+          [Type.atom("\u0080\u009f\u00a0"), "'\\200\\237\u00a0'"],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
+      it("prints lists and maps in errors", () => {
+        const integers = (...numbers) =>
+          Type.list(numbers.map((number) => Type.integer(number)));
+
+        const repeat = (number, count) => new Array(count).fill(number);
+        const wrapList = (nested) => Type.list([nested]);
+        const wrapMap = (nested) => Type.map([[integer1, nested]]);
+
+        const rows = [
+          [Type.list(), "[]"],
+          [Type.map(), "#{}"],
+          [Type.charlist("it's a~"), `"it's a~"`],
+          [
+            integers(34, 10, 9, 13, 92, 160, 255),
+            [34, 92, 34, 92, 110, 9, 13, 92, 160, 255, 34],
+          ],
+          [integers(31), "[31]"],
+          [integers(127), "[127]"],
+          [integers(97, 159), "[97,159]"],
+          [integers(97, 256), "[97,256]"],
+          [Type.list([Type.integer(97), atomB]), "[97,b]"],
+          [Type.improperList([integer1, integer2]), "[1|2]"],
+          [Type.improperList([Type.integer(97), Type.integer(98)]), "[97|98]"],
+          [Type.improperList([integer1, integer2, atomA]), "[1,2|a]"],
+          [integers(1, 97, 98), "[1,97,98]"],
+          [Type.list([atomA, Type.charlist("bc"), Type.list()]), '[a,"bc",[]]'],
+          [
+            Type.map([
+              [atomA, integers(1)],
+              [integer1, integer2],
+              [Type.tuple([integer1]), Type.charlist("ab")],
+            ]),
+            '#{1=>2,a=>[1],{1}=>"ab"}',
+          ],
+          [
+            Type.map([[Type.map(), Type.map([[Type.list(), Type.tuple()]])]]),
+            "#{#{}=>#{[]=>{}}}",
+          ],
+          // Cut at 99 bytes. The whole list is checked for being a string, also past the cut.
+          [integers(...repeat(97, 200)), '"' + "a".repeat(200)],
+          [integers(...repeat(255, 200)), [34, ...repeat(255, 200)]],
+          [integers(...repeat(97, 94), 34, 97), '"' + "a".repeat(94) + '\\"a'],
+          [integers(...repeat(97, 200), 1, 1), "[" + "97,".repeat(200)],
+          [
+            Type.improperList([...repeat(97, 200), atomB]),
+            "[" + "97,".repeat(200),
+          ],
+          [integers(...repeat(1, 200)), "[" + "1,".repeat(200)],
+          [nestTerm(integer1, wrapList, 200), "[".repeat(200)],
+          [nestTerm(integer1, wrapMap, 200), "#{1=>".repeat(200)],
+        ];
+
+        const encode = (text) => Array.from(new TextEncoder().encode(text));
+
+        for (const [printed, text] of rows) {
+          const printedBytes = typeof text === "string" ? encode(text) : text;
+          const [prefix, suffix] = neitherError("{1,|}").split("|");
+
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult([
+              ...encode(prefix),
+              ...printedBytes,
+              ...encode(suffix),
+            ]),
+          );
+        }
+      });
+
+      it("renumbers the variables in a printed map when a head has $25", () => {
+        const [var25, var26, var30, var4294967297] = [
+          "$25",
+          "$26",
+          "$30",
+          "$4294967297",
+        ].map((name) => Type.atom(name));
+
+        const rows = [
+          [[[var25, var30]], "#{'$0'=>'$2'}"],
+          // The keys keep the order they had before.
+          [
+            [
+              [Type.tuple([var25]), integer1],
+              [Type.tuple([var3]), integer2],
+            ],
+            "#{{'$1'}=>1,{'$0'}=>2}",
+          ],
+          // Both keys are variable 1, whose number wraps in the second one.
+          [
+            [
+              [Type.tuple([var1]), integer1],
+              [Type.tuple([var4294967297]), integer2],
+            ],
+            "#{{'$0'}=>1,{'$0'}=>2}",
+          ],
+        ];
+
+        for (const [entries, text] of rows) {
+          const printed = Type.tuple([integer1, Type.map(entries)]);
+          const body = Type.list([var26, printed]);
+
+          const spec = Type.list([
+            clause(Type.tuple([var25]), Type.list(), body),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, spec, atomTable),
+            termErrorResult(
+              "Variable $26 is unbound.",
+              neitherError(`{1,${text}}`),
+            ),
+          );
+        }
+      });
+
       it("builds nested tuples and lists", () => {
         const wrapList = (nested) => Type.list([nested]);
         const wrapTuple = (nested) => Type.tuple([nested]);
@@ -21885,7 +22266,7 @@ describe("Erlang", () => {
     });
 
     // The server answers these, so they can't be mirrored by the consistency tests. A bare tuple
-    // like {is_atom, a} is a function call, and one like {1} is malformed.
+    // like {is_atom, a} is a function call.
     describe("what Hologram doesn't implement yet", () => {
       it("throws for the trace dialect", () => {
         const spec = Type.list([
@@ -21904,9 +22285,6 @@ describe("Erlang", () => {
       const callsMessage =
         "function calls in match specification guards and bodies are not yet implemented in Hologram";
 
-      const malformedTuplesMessage =
-        "errors for malformed tuples in match specification guards and bodies are not yet implemented in Hologram";
-
       const assertThrows = (guards, body, message) => {
         const spec = Type.list([clause(atomA, guards, body)]);
 
@@ -21917,35 +22295,20 @@ describe("Erlang", () => {
         );
       };
 
-      it("throws for a function call or a malformed tuple in a body", () => {
+      it("throws for a function call in a body", () => {
         const malformedTuple = Type.tuple([integer1]);
 
-        const rows = [
-          [call, callsMessage],
-          [Type.list([atomA, call]), callsMessage],
-          [Type.improperList([atomA, call]), callsMessage],
-          [malformedTuple, malformedTuplesMessage],
-          [Type.tuple(), malformedTuplesMessage],
-          [Type.tuple([var1, atomX]), malformedTuplesMessage],
-          [
-            Type.tuple([Type.tuple([integer1]), integer2]),
-            malformedTuplesMessage,
-          ],
-          // The last element is compiled first.
-          [
-            Type.tuple([Type.tuple([call, malformedTuple])]),
-            malformedTuplesMessage,
-          ],
-          [Type.map([[atomA, call]]), callsMessage],
-          [Type.tuple([Type.atom("const")]), malformedTuplesMessage],
-          [
-            Type.tuple([Type.atom("const"), atomA, atomB]),
-            malformedTuplesMessage,
-          ],
+        const expressions = [
+          call,
+          Type.list([atomA, call]),
+          Type.improperList([atomA, call]),
+          // The malformed tuple is compiled first, and its error doesn't end the clause.
+          Type.tuple([Type.tuple([call, malformedTuple])]),
+          Type.map([[atomA, call]]),
         ];
 
-        for (const [expression, message] of rows) {
-          assertThrows(Type.list(), Type.list([expression]), message);
+        for (const expression of expressions) {
+          assertThrows(Type.list(), Type.list([expression]), callsMessage);
         }
       });
 

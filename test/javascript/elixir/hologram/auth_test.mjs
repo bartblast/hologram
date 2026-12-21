@@ -3910,7 +3910,18 @@ describe("Elixir_Hologram_Auth", () => {
         defineUpdate("update:title", newIs("title", "==", value));
 
         globalThis.Hologram.sync.model[DOCUMENT].constraints.title = {
-          format: {opts: Type.list([]), source: "^\\S+$"},
+          format: {
+            opts: Type.list([]),
+            parsed: [
+              0,
+              [
+                [8, 0],
+                [2, 1, null, 0, [5, "s", 1]],
+                [8, 1],
+              ],
+            ],
+            source: "^\\S+$",
+          },
           optional: true,
         };
 
@@ -4303,7 +4314,13 @@ describe("Elixir_Hologram_Auth", () => {
       });
 
       it("stays undecided for a value only a format refuses", () => {
-        defineStamped({format: {opts: Type.list([]), source: "^x$"}});
+        defineStamped({
+          format: {
+            opts: Type.list([]),
+            parsed: [0, [[8, 0], "x", [8, 1]]],
+            source: "^x$",
+          },
+        });
 
         assert.deepStrictEqual(asksTitle("no"), Type.boolean(false));
       });

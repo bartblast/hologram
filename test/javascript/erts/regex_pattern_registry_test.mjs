@@ -54,14 +54,18 @@ describe("RegexPatternRegistry", () => {
     });
   });
 
-  describe("get(), pattern put as a function", () => {
+  describe("get(), pattern put in its parsed form", () => {
     it("builds the pattern once, on the first call", () => {
       let buildCount = 0;
 
-      RegexPatternRegistry.put(ref1, () => {
-        buildCount++;
-        return "pattern_dummy";
-      });
+      RegexPatternRegistry.putUnbuilt(
+        ref1,
+        () => {
+          buildCount++;
+          return "pattern_dummy";
+        },
+        "ab",
+      );
 
       assert.equal(buildCount, 0);
 
@@ -74,13 +78,17 @@ describe("RegexPatternRegistry", () => {
     it("builds the pattern on the next call when the first one raised", () => {
       let buildCount = 0;
 
-      RegexPatternRegistry.put(ref1, () => {
-        buildCount++;
+      RegexPatternRegistry.putUnbuilt(
+        ref1,
+        () => {
+          buildCount++;
 
-        if (buildCount === 1) throw new Error("my message");
+          if (buildCount === 1) throw new Error("my message");
 
-        return "pattern_dummy";
-      });
+          return "pattern_dummy";
+        },
+        "ab",
+      );
 
       assert.throw(() => RegexPatternRegistry.get(ref1), Error, "my message");
       assert.equal(RegexPatternRegistry.get(ref1), "pattern_dummy");
@@ -155,10 +163,14 @@ describe("RegexPatternRegistry", () => {
       assert.isFalse(RegexPatternRegistry.has(ref2));
     });
 
-    it("doesn't build a pattern put as a function", () => {
-      RegexPatternRegistry.put(ref1, () => {
-        throw new Error("built");
-      });
+    it("doesn't build a pattern put in its parsed form", () => {
+      RegexPatternRegistry.putUnbuilt(
+        ref1,
+        () => {
+          throw new Error("built");
+        },
+        "ab",
+      );
 
       assert.isTrue(RegexPatternRegistry.has(ref1));
     });
@@ -207,6 +219,71 @@ describe("RegexPatternRegistry", () => {
 
     it("returns null for a non-tuple term", () => {
       assert.isNull(RegexPatternRegistry.lookupByTerm(Type.atom("abc")));
+    });
+  });
+
+  describe("peek()", () => {
+    it("returns the pattern stored under the ref", () => {
+      RegexPatternRegistry.put(ref1, "pattern_dummy");
+
+      assert.equal(RegexPatternRegistry.peek(ref1), "pattern_dummy");
+    });
+
+    it("returns the parsed form of a pattern that isn't built yet, without building it", () => {
+      RegexPatternRegistry.putUnbuilt(
+        ref1,
+        () => {
+          throw new Error("built");
+        },
+        "ab",
+      );
+
+      assert.equal(RegexPatternRegistry.peek(ref1).parsed, "ab");
+    });
+
+    it("returns null for an unknown ref", () => {
+      assert.isNull(RegexPatternRegistry.peek(ref1));
+    });
+  });
+
+  describe("peekByTerm()", () => {
+    const buildTuple = (tag, ref) =>
+      Type.tuple([
+        Type.atom(tag),
+        Type.integer(0),
+        Type.integer(0),
+        Type.integer(0),
+        ref,
+      ]);
+
+    it("returns what is stored for a pattern that isn't built yet, without building it", () => {
+      RegexPatternRegistry.putUnbuilt(
+        ref1,
+        () => {
+          throw new Error("built");
+        },
+        "ab",
+      );
+
+      const result = RegexPatternRegistry.peekByTerm(
+        buildTuple("re_pattern", ref1),
+      );
+
+      assert.equal(result.parsed, "ab");
+    });
+
+    it("returns null for an unknown ref", () => {
+      assert.isNull(
+        RegexPatternRegistry.peekByTerm(buildTuple("re_pattern", ref1)),
+      );
+    });
+
+    it("returns null for a tuple with another tag", () => {
+      RegexPatternRegistry.put(ref1, "pattern_dummy");
+
+      assert.isNull(
+        RegexPatternRegistry.peekByTerm(buildTuple("other_tag", ref1)),
+      );
     });
   });
 
