@@ -10034,6 +10034,358 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "match_spec_test/3" do
+    test "returns an error if the spec is not a list" do
+      assert :erlang.match_spec_test(:a, :x, :table) ==
+               {:error, [{:error, ~c"Match programs are not in a list."}]}
+    end
+
+    test "returns an error if the spec is an empty list" do
+      assert :erlang.match_spec_test(:a, [], :table) ==
+               {:error, [{:error, ~c"Match programs are not in a list."}]}
+    end
+
+    test "returns an error if the spec is not a proper list" do
+      spec = [{:a, [], [:ok]} | :y]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match programs are not in a proper list."}]}
+    end
+
+    test "returns an error if a clause is not a tuple of arity 3" do
+      spec = [{:a, [], [:ok]}, {:a, :b}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match program part is not a tuple of arity 3."}]}
+    end
+
+    test "returns an error if the guards are not a list" do
+      spec = [{:a, :x, [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match expression is not a list."}]}
+    end
+
+    test "returns an error if the guards are not a proper list" do
+      spec = [{:a, [true | :x], [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match expression is not a proper list."}]}
+    end
+
+    test "returns an error if the body is not a proper list" do
+      spec = [{:a, [], [:ok | :x]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match expression is not a proper list."}]}
+    end
+
+    test "returns an error if the body is an empty list" do
+      spec = [{:a, [], []}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Body clause does not return anything."}]}
+    end
+
+    test "returns an error if the body is not a list" do
+      spec = [{:a, [], :x}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Body clause does not return anything."}]}
+    end
+
+    test "returns the errors of one clause in order" do
+      spec = [{:a, :x, :y}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error,
+                [
+                  {:error, ~c"Match expression is not a list."},
+                  {:error, ~c"Body clause does not return anything."}
+                ]}
+    end
+
+    test "returns only the errors of the first clause that has errors" do
+      spec = [{:a, [], :x}, {:b, :y, []}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Body clause does not return anything."}]}
+    end
+
+    test "returns the body result if the term matches a constant head" do
+      assert :erlang.match_spec_test(:a, [{:a, [], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if the term doesn't match a constant head" do
+      assert :erlang.match_spec_test(:b, [{:a, [], [:ok]}], :table) == {:ok, false, [], []}
+    end
+
+    test "matches a term that is not a tuple against an underscore head" do
+      assert :erlang.match_spec_test([:a], [{:_, [], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns the body result if the guard is true" do
+      assert :erlang.match_spec_test(:a, [{:a, [true], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if the guard is false" do
+      assert :erlang.match_spec_test(:a, [{:a, [false], [:ok]}], :table) ==
+               {:ok, false, [], []}
+    end
+
+    test "returns the last expression of a body with several" do
+      spec = [{:a, [], [:x, 1, "b"]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) == {:ok, "b", [], []}
+    end
+
+    test "binds the variables of a tuple head" do
+      spec = [{{:"$1", :_, :b}, [], [:"$1"]}]
+
+      assert :erlang.match_spec_test({:a, :x, :b}, spec, :table) == {:ok, :a, [], []}
+    end
+
+    test "returns false if the term is a tuple of another size than the head" do
+      spec = [{{:"$1"}, [], [:ok]}]
+
+      assert :erlang.match_spec_test({:a, :b}, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "matches a list head" do
+      spec = [{[:"$1", :"$2"], [], [:"$$"]}]
+
+      assert :erlang.match_spec_test([:a, :b], spec, :table) == {:ok, [:a, :b], [], []}
+    end
+
+    test "matches an improper list head" do
+      spec = [{[:"$1" | :"$2"], [], [:"$$"]}]
+
+      assert :erlang.match_spec_test([:a, :b | :c], spec, :table) ==
+               {:ok, [:a, [:b | :c]], [], []}
+    end
+
+    test "doesn't match an integer head against a float" do
+      assert :erlang.match_spec_test(1.0, [{1, [], [:ok]}], :table) == {:ok, false, [], []}
+    end
+
+    test "matches a map head against a map with more keys" do
+      spec = [{%{a: :"$1"}, [], [:"$1"]}]
+
+      assert :erlang.match_spec_test(%{a: 1, b: 2}, spec, :table) == {:ok, 1, [], []}
+    end
+
+    test "matches an empty map head against any map" do
+      assert :erlang.match_spec_test(%{a: 1}, [{%{}, [], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if the term lacks a key of the map head" do
+      spec = [{%{c: :_}, [], [:ok]}]
+
+      assert :erlang.match_spec_test(%{a: 1}, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "doesn't match a float key of a map head against an integer key" do
+      spec = [{%{1.0 => :"$1"}, [], [:"$1"]}]
+
+      assert :erlang.match_spec_test(%{1 => :a}, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "returns an error if a key of a map head is a variable" do
+      spec = [{%{:"$1" => :a}, [], [:ok]}]
+
+      assert :erlang.match_spec_test(%{1 => :a}, spec, :table) ==
+               {:error, [{:error, ~c"Variable found in map key."}]}
+    end
+
+    test "returns an error if a key of a map head is an underscore" do
+      spec = [{%{:_ => :a}, [], [:ok]}]
+
+      assert :erlang.match_spec_test(%{1 => :a}, spec, :table) ==
+               {:error, [{:error, ~c"Underscore found in map key."}]}
+    end
+
+    test "matches a variable nested in a key of a map head as an atom" do
+      spec = [{%{{:a, :"$1"} => :"$2"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test(%{{:a, :"$1"} => 1}, spec, :table) == {:ok, [1], [], []}
+    end
+
+    test "returns the error of the last container of a head first" do
+      spec = [{{%{:"$1" => 1}, %{:_ => 2}}, [], [:ok]}]
+
+      assert :erlang.match_spec_test({%{}, %{}}, spec, :table) ==
+               {:error, [{:error, ~c"Underscore found in map key."}]}
+    end
+
+    test "matches a repeated variable against equal terms" do
+      spec = [{{:"$1", :"$1"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({1, 1}, spec, :table) == {:ok, [1], [], []}
+    end
+
+    test "doesn't match a repeated variable against different terms" do
+      spec = [{{:"$1", :"$1"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({1, 1.0}, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "binds variable $0" do
+      assert :erlang.match_spec_test(:x, [{:"$0", [], [:"$0"]}], :table) == {:ok, :x, [], []}
+    end
+
+    test "matches a dollar atom with a leading zero as an atom" do
+      assert :erlang.match_spec_test(:x, [{:"$01", [], [:ok]}], :table) == {:ok, false, [], []}
+    end
+
+    test "binds the variable with the largest number" do
+      spec = [{:"$2147483647", [], [:"$2147483647"]}]
+
+      assert :erlang.match_spec_test(:x, spec, :table) == {:ok, :x, [], []}
+    end
+
+    test "matches a dollar atom with a number past the largest as an atom" do
+      spec = [{:"$2147483648", [], [:ok]}]
+
+      assert :erlang.match_spec_test(:x, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "reads a variable number past 32 bits as its wrapped value" do
+      spec = [{{:"$1", :"$4294967297"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({:a, :a}, spec, :table) == {:ok, [:a], [], []}
+    end
+
+    test "returns the values of the variables in the order of their numbers" do
+      spec = [{{:"$3", :"$1", :"$2"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({1, :a, [:x]}, spec, :table) ==
+               {:ok, [:a, [:x], 1], [], []}
+    end
+
+    test "returns the whole term for $_" do
+      spec = [{:"$1", [], [:"$_"]}]
+
+      assert :erlang.match_spec_test({:a, :b}, spec, :table) == {:ok, {:a, :b}, [], []}
+    end
+
+    test "returns the body result if a bound variable guard is true" do
+      spec = [{:"$1", [:"$1"], [:ok]}]
+
+      assert :erlang.match_spec_test(true, spec, :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if a bound variable guard is not true" do
+      spec = [{:"$1", [:"$1"], [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "returns the unbound variable errors of the guards and the body in order" do
+      spec = [{:"$1", [:"$2", :"$3"], [:"$4"]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error,
+                [
+                  {:error, ~c"Variable $2 is unbound."},
+                  {:error, ~c"Variable $3 is unbound."},
+                  {:error, ~c"Variable $4 is unbound."}
+                ]}
+    end
+
+    test "returns an unbound variable error before the error of the list tail" do
+      spec = [{:"$1", [:"$2" | :x], [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error,
+                [
+                  {:error, ~c"Variable $2 is unbound."},
+                  {:error, ~c"Match expression is not a proper list."}
+                ]}
+    end
+
+    test "renumbers the variables in map keys when a head has a variable numbered 25 or more" do
+      spec = [{{%{{:a, :"$30"} => 1}, :"$30"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$0"} => 1}, 2}, spec, :table) ==
+               {:ok, [2], [], []}
+    end
+
+    test "doesn't match the variables in map keys by their old numbers after renumbering" do
+      spec = [{{%{{:a, :"$30"} => 1}, :"$30"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$30"} => 1}, 2}, spec, :table) ==
+               {:ok, false, [], []}
+    end
+
+    test "renumbers the variables in map keys of clauses before the one that has a variable numbered 25 or more" do
+      spec = [{{%{{:a, :"$1"} => 1}}, [], [:ok]}, {{:"$30"}, [], [:x]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$1"} => 1}}, spec, :table) == {:ok, :x, [], []}
+    end
+
+    test "keeps the order of the variables after renumbering" do
+      spec = [{{:"$30", :"$1"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, [2, 1], [], []}
+    end
+
+    test "returns an unbound variable error with the old number after renumbering" do
+      spec = [{{:"$30", :"$1"}, [], [:"$101"]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+               {:error, [{:error, ~c"Variable $101 is unbound."}]}
+    end
+
+    test "renumbers the variables that are only in map keys too" do
+      spec = [{{%{{:a, :"$5"} => 1}, :"$30"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$0"} => 1}, 2}, spec, :table) ==
+               {:ok, [2], [], []}
+    end
+
+    test "doesn't renumber the variables when the largest in a head is $24" do
+      spec = [{{%{{:a, :"$24"} => 1}, :"$24"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$24"} => 1}, 2}, spec, :table) ==
+               {:ok, [2], [], []}
+    end
+
+    test "renumbers the variables when a head has $25" do
+      spec = [{{%{{:a, :"$25"} => 1}, :"$25"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$0"} => 1}, 2}, spec, :table) ==
+               {:ok, [2], [], []}
+    end
+
+    test "needs as many keys in the term as in a map head whose keys are the same after renumbering" do
+      head = {%{{:a, :"$1"} => :"$2", {:a, :"$4294967297"} => :"$3"}, :"$30"}
+      spec = [{head, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$0"} => 1}, 2}, spec, :table) ==
+               {:ok, false, [], []}
+    end
+
+    test "matches a deeply nested head" do
+      nest = &nest_deeply(&1, fn term -> [%{a: {term}} | 1] end, div(@deep_nesting, 3))
+      spec = [{nest.(:"$1"), [], [:"$1"]}]
+      term = nest.(2)
+
+      assert :erlang.match_spec_test(term, spec, :table) == {:ok, 2, [], []}
+    end
+
+    test "raises ArgumentError if the third argument is not a valid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid type for match spec"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :x]}
+    end
+
+    test "raises ArgumentError if the type is trace and the term is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :trace]}
+    end
+  end
+
   describe "max/2" do
     test "returns the first term when it is larger" do
       left = wrap_term(2)

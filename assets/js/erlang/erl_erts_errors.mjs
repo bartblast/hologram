@@ -960,6 +960,25 @@ const Erlang_Erl_Erts_Errors = {
         return Type.isMap(args[1]) ? ["not present in map"] : ["", "not_map"];
       }
 
+      case "match_spec_test": {
+        if (args?.length !== 3) {
+          return [];
+        }
+
+        const type = Type.isAtom(args[2]) ? Type.atomToString(args[2]) : null;
+
+        if (type === "trace") {
+          return ["not_list"];
+        }
+
+        // OTP notes that this one can't happen.
+        if (type === "table") {
+          return ["not_tuple"];
+        }
+
+        return ["", "", "invalid type for match spec"];
+      }
+
       case "md5":
         return args?.length === 1 ? ["not_iodata"] : [];
 
