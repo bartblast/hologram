@@ -79,6 +79,26 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   @tmp_dir Reflection.tmp_dir()
 
+  # The graph Compiler.build_bundle_call_graph!/1 builds for an app with no pages, grown from a copy
+  # of the shared graph, so that the project's module info PLT and graph aren't built again.
+  defp bundle_call_graph_fixture(full_call_graph, ir_plt) do
+    module_info_plt = full_call_graph.module_info_plt
+
+    call_graph =
+      start(
+        erlang_info_plt: PLT.start(),
+        erlang_js_dir: @erlang_js_dir,
+        graph: get_graph(full_call_graph),
+        module_info_plt: module_info_plt,
+        modules: modules(full_call_graph)
+      )
+
+    broadcast_callers = PLT.keys(module_info_plt, %{broadcast_caller?: true})
+    Compiler.build_reach!(call_graph, ir_plt, narrow_diff_fixture(broadcast_callers, [], []))
+
+    call_graph
+  end
+
   defp call_without_copying_graph(fun) do
     test_pid = self()
 
@@ -507,7 +527,19 @@ defmodule Hologram.Compiler.CallGraphTest do
     full_call_graph = Compiler.build_call_graph(ir_plt, module_info_plt)
     runtime_mfas = CallGraph.list_runtime_mfas(full_call_graph)
 
+    # Listed here rather than in the test that reads them: a test has a 60 s limit, which a busy
+    # machine can reach, while setup_all has none.
+    bundle_call_graph = bundle_call_graph_fixture(full_call_graph, ir_plt)
+    bundle_pattern_makers = list_pattern_makers(bundle_call_graph)
+
+    bundle_runtime_mfas =
+      bundle_call_graph
+      |> remove_manually_ported_mfas()
+      |> list_runtime_mfas()
+
     [
+      bundle_pattern_makers: bundle_pattern_makers,
+      bundle_runtime_mfas: bundle_runtime_mfas,
       full_call_graph: full_call_graph,
       ir_plt: ir_plt,
       module_info_plt: module_info_plt,
@@ -5740,16 +5772,10 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute Enum.any?(engine_mfas, &match?({:re, _function, _arity}, &1))
     end
 
-    test "includes none of the runtime's functions in an app with no pages", %{ir_plt: ir_plt} do
-      call_graph = Compiler.build_bundle_call_graph!(ir_plt)
-      pattern_makers = list_pattern_makers(call_graph)
-
-      runtime_mfas =
-        call_graph
-        |> clone()
-        |> remove_manually_ported_mfas()
-        |> list_runtime_mfas()
-
+    test "includes none of the runtime's functions in an app with no pages", %{
+      bundle_pattern_makers: pattern_makers,
+      bundle_runtime_mfas: runtime_mfas
+    } do
       # Without it, the runtime would run no regex and the check below would prove nothing.
       assert {Regex, :safe_run, 3} in runtime_mfas
 
