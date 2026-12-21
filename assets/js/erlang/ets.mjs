@@ -1,6 +1,7 @@
 "use strict";
 
 import ERTS from "../erts.mjs";
+import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -11,6 +12,513 @@ import Type from "../type.mjs";
 // The tables live in ERTS.etsTables. The ports check the arguments and raise the errors.
 
 const Erlang_Ets = {
+  // Start _ms_compile/1
+  "_ms_compile/1": (spec) => {
+    // Compiles a match specification in the table dialect, the way OTP's db_match_set_lint() and
+    // db_match_compile() in erl_db_util.c do. Returns {errors}, each error text as an array of
+    // bytes, in the order the BEAM lists them, or {program}, whose run(term) gives the result of
+    // the first clause that matches the term, or undefined when none does. The spec is checked and
+    // compiled once, so running the program only matches against what's compiled here: a head
+    // becomes a flat list of steps, run in a loop, so neither compiling nor matching recurses.
+    // Throws HologramInterpreterError for a clause that holds what Hologram can't compile yet.
+
+    const errors = [];
+
+    const addError = (text) =>
+      errors.push(Array.from(ERTS.utf8Encoder.encode(text)));
+
+    if (!Type.isList(spec) || Type.isEmptyList(spec)) {
+      addError("Match programs are not in a list.");
+      return {errors};
+    }
+
+    if (!Type.isProperList(spec)) {
+      addError("Match programs are not in a proper list.");
+      return {errors};
+    }
+
+    const clauses = Type.listToArray(spec);
+
+    // The BEAM checks the shape of every clause before it compiles any.
+    for (const clause of clauses) {
+      if (!Type.isTuple(clause) || Type.tupleSize(clause) !== 3) {
+        addError("Match program part is not a tuple of arity 3.");
+        return {errors};
+      }
+    }
+
+    const isComposite = (term) =>
+      Type.isTuple(term) ||
+      Type.isMap(term) ||
+      (Type.isList(term) && !Type.isEmptyList(term));
+
+    // The terms nested directly in a term, or null for one that holds none.
+    const childrenOf = (term) => {
+      if (Type.isTuple(term)) {
+        return Type.tupleToArray(term);
+      }
+
+      if (Type.isMap(term)) {
+        return Type.mapEntries(term).flat();
+      }
+
+      if (Type.isList(term) && !Type.isEmptyList(term)) {
+        return Type.listToArray(term);
+      }
+
+      return null;
+    };
+
+    // The number of a variable, or -1 for a term that isn't one, as db_is_variable() gives it: a
+    // '$' followed by decimal digits with no leading zero, read into a signed 32-bit number that
+    // wraps, so '$4294967297' is '$1' and '$2147483648' is a plain atom.
+    const variableNumber = (term) => {
+      if (!Type.isAtom(term)) {
+        return -1;
+      }
+
+      const name = Type.atomToString(term);
+
+      if (name.length < 2 || name[0] !== "$") {
+        return -1;
+      }
+
+      if (name[1] === "0") {
+        return name.length === 2 ? 0 : -1;
+      }
+
+      let number = 0;
+
+      for (let i = 1; i < name.length; ++i) {
+        if (name[i] < "0" || name[i] > "9") {
+          return -1;
+        }
+
+        number = (Math.imul(number, 10) + (name.charCodeAt(i) - 48)) | 0;
+      }
+
+      return number;
+    };
+
+    const isAtomNamed = (term, name) =>
+      Type.isAtom(term) && Type.atomToString(term) === name;
+
+    // When a head holds a variable numbered 25 or more, the BEAM numbers every variable-shaped atom
+    // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
+    // (match_compact()). That keeps the order of the variables, so the client binds them by their
+    // own numbers, and only the variable-shaped atoms a head matches as they are, those in map
+    // keys, change. Gives each variable number in the spec its new atom.
+    const renumberVariables = () => {
+      const numbers = new Set();
+      const stack = [...clauses];
+
+      while (stack.length > 0) {
+        const term = stack.pop();
+        const children = childrenOf(term);
+
+        if (children !== null) {
+          for (const child of children) {
+            stack.push(child);
+          }
+        } else if (variableNumber(term) >= 0) {
+          numbers.add(variableNumber(term));
+        }
+      }
+
+      const sorted = [...numbers].sort((number1, number2) => number1 - number2);
+
+      return new Map(
+        sorted.map((number, rank) => [number, Type.atom("$" + rank)]),
+      );
+    };
+
+    // Rebuilds the term with its variable-shaped atoms renamed.
+    const renameVariables = (root, renamed) => {
+      const renameLeaf = (term) => renamed.get(variableNumber(term)) ?? term;
+
+      const build = (term, items) => {
+        if (Type.isTuple(term)) {
+          return Type.tuple(items);
+        }
+
+        if (Type.isMap(term)) {
+          const pairs = [];
+
+          for (let i = 0; i < items.length; i += 2) {
+            pairs.push([items[i], items[i + 1]]);
+          }
+
+          return Type.map(pairs);
+        }
+
+        return Type.isProperList(term)
+          ? Type.list(items)
+          : Type.improperList(items);
+      };
+
+      const rootChildren = childrenOf(root);
+
+      if (rootChildren === null) {
+        return renameLeaf(root);
+      }
+
+      const stack = [{term: root, children: rootChildren, index: 0, items: []}];
+
+      for (;;) {
+        const frame = stack.at(-1);
+
+        if (frame.index === frame.children.length) {
+          const built = build(frame.term, frame.items);
+          stack.pop();
+
+          if (stack.length === 0) {
+            return built;
+          }
+
+          stack.at(-1).items.push(built);
+          continue;
+        }
+
+        const child = frame.children[frame.index++];
+        const children = childrenOf(child);
+
+        if (children === null) {
+          frame.items.push(renameLeaf(child));
+        } else {
+          stack.push({term: child, children, index: 0, items: []});
+        }
+      }
+    };
+
+    // compileHead() gives it when the spec has to be compiled again with its variables renumbered.
+    const RESTART = Symbol("restart");
+
+    // Compiles a head into steps, in the order the BEAM's head walk takes the parts: a container's
+    // nested terms first to last, those that are containers themselves put aside on a stack and
+    // taken last first once the container is done, and a list's tail right after its head. Each
+    // step takes the state of a match, {current, stack, bindings}, and returns false when the term
+    // doesn't match. Gives {steps}, {error} or RESTART, and adds the head's variables to the given
+    // set.
+    const compileHead = (head, renamed, boundNumbers) => {
+      const steps = [];
+      const pending = [];
+
+      // Gives what to do with a nested term that a step reads, or null when there's nothing to do.
+      const compileNested = (term) => {
+        if (isComposite(term)) {
+          pending.push(term);
+
+          return (value, state) => {
+            state.stack.push(value);
+            return true;
+          };
+        }
+
+        if (isAtomNamed(term, "_")) {
+          return null;
+        }
+
+        const number = variableNumber(term);
+
+        if (number < 0) {
+          return (value) => Interpreter.isStrictlyEqual(value, term);
+        }
+
+        if (number >= 25 && renamed === null) {
+          return RESTART;
+        }
+
+        if (boundNumbers.has(number)) {
+          return (value, state) =>
+            Interpreter.isStrictlyEqual(value, state.bindings.get(number));
+        }
+
+        boundNumbers.add(number);
+
+        return (value, state) => {
+          state.bindings.set(number, value);
+          return true;
+        };
+      };
+
+      let term = head;
+
+      for (;;) {
+        if (Type.isTuple(term)) {
+          const size = Type.tupleSize(term);
+
+          steps.push(
+            (state) =>
+              Type.isTuple(state.current) &&
+              Type.tupleSize(state.current) === size,
+          );
+
+          for (let index = 0; index < size; ++index) {
+            const action = compileNested(Type.tupleGet(term, index));
+
+            if (action === RESTART) {
+              return RESTART;
+            }
+
+            if (action !== null) {
+              steps.push((state) =>
+                action(Type.tupleGet(state.current, index), state),
+              );
+            }
+          }
+        } else if (Type.isMap(term)) {
+          // The term needs at least as many keys as the head, as on the BEAM, even when two keys
+          // of the head turn into the same key once the variables are renumbered.
+          const size = Type.mapSize(term);
+
+          steps.push(
+            (state) =>
+              Type.isMap(state.current) && Type.mapSize(state.current) >= size,
+          );
+
+          for (const [key, value] of Type.mapEntries(term)) {
+            if (variableNumber(key) >= 0) {
+              return {error: "Variable found in map key."};
+            }
+
+            if (isAtomNamed(key, "_")) {
+              return {error: "Underscore found in map key."};
+            }
+
+            const action = compileNested(value);
+
+            if (action === RESTART) {
+              return RESTART;
+            }
+
+            // Keys match exactly, as map keys do: 1.0 doesn't find 1.
+            const matchedKey =
+              renamed === null ? key : renameVariables(key, renamed);
+
+            steps.push((state) => {
+              const found = Type.mapGet(state.current, matchedKey);
+
+              return (
+                found !== undefined && (action === null || action(found, state))
+              );
+            });
+          }
+        } else if (Type.isList(term) && !Type.isEmptyList(term)) {
+          steps.push(
+            (state) =>
+              Type.isList(state.current) && !Type.isEmptyList(state.current),
+          );
+
+          const action = compileNested(Type.listHead(term));
+
+          if (action === RESTART) {
+            return RESTART;
+          }
+
+          if (action !== null) {
+            steps.push((state) => action(Type.listHead(state.current), state));
+          }
+
+          steps.push((state) => {
+            state.current = Type.listTail(state.current);
+            return true;
+          });
+
+          term = Type.listTail(term);
+          continue;
+        } else {
+          const action = compileNested(term);
+
+          if (action === RESTART) {
+            return RESTART;
+          }
+
+          if (action !== null) {
+            steps.push((state) => action(state.current, state));
+          }
+        }
+
+        if (pending.length === 0) {
+          return {steps};
+        }
+
+        term = pending.pop();
+
+        steps.push((state) => {
+          state.current = state.stack.pop();
+          return true;
+        });
+      }
+    };
+
+    // Compiles the clauses, or gives RESTART to compile them again with the variables renumbered.
+    const compileClauses = (renamed) => {
+      const compiledClauses = [];
+
+      for (const clause of clauses) {
+        const [head, guards, body] = Type.tupleToArray(clause);
+
+        // What the clause holds that Hologram can't compile yet. It's thrown after the clause
+        // compiled, even when the clause has errors, since the part Hologram can't read can hold
+        // errors of its own, or end the clause before the errors found here.
+        let unsupported = null;
+
+        const boundNumbers = new Set();
+        const compiledHead = compileHead(head, renamed, boundNumbers);
+
+        if (compiledHead === RESTART) {
+          return RESTART;
+        }
+
+        // A head error ends the clause, and the BEAM compiles no clause after it.
+        if (compiledHead.error) {
+          addError(compiledHead.error);
+          return {errors};
+        }
+
+        // The head's variables in the order of their numbers, the order '$$' lists their values in.
+        const sortedNumbers = [...boundNumbers].sort(
+          (number1, number2) => number1 - number2,
+        );
+
+        const compileExpression = (expression) => {
+          if (isComposite(expression)) {
+            unsupported ??=
+              "tuples, lists and maps in match specification guards and bodies are not yet implemented in Hologram";
+
+            return () => expression;
+          }
+
+          const number = variableNumber(expression);
+
+          if (number >= 0) {
+            if (!boundNumbers.has(number)) {
+              addError(`Variable $${number} is unbound.`);
+            }
+
+            return (term, bindings) => bindings.get(number);
+          }
+
+          if (isAtomNamed(expression, "$_")) {
+            return (term) => term;
+          }
+
+          if (isAtomNamed(expression, "$$")) {
+            return (term, bindings) =>
+              Type.list(sortedNumbers.map((number) => bindings.get(number)));
+          }
+
+          return () => expression;
+        };
+
+        // Mirrors compile_guard_expr(): an error doesn't end the clause.
+        const compileExpressions = (expressions) => {
+          if (Type.isEmptyList(expressions)) {
+            return [];
+          }
+
+          if (!Type.isList(expressions)) {
+            addError("Match expression is not a list.");
+            return [];
+          }
+
+          const compiled = [];
+
+          let headsLeft =
+            Type.listLength(expressions) -
+            (Type.isProperList(expressions) ? 0 : 1);
+
+          for (const item of Type.listItems(expressions)) {
+            if (headsLeft-- === 0) {
+              addError("Match expression is not a proper list.");
+              break;
+            }
+
+            compiled.push(compileExpression(item));
+          }
+
+          return compiled;
+        };
+
+        const compiledGuards = compileExpressions(guards);
+
+        let compiledBody = null;
+
+        if (!Type.isList(body) || Type.isEmptyList(body)) {
+          addError("Body clause does not return anything.");
+        } else {
+          compiledBody = compileExpressions(body);
+        }
+
+        if (unsupported !== null) {
+          throw new HologramInterpreterError(unsupported);
+        }
+
+        // The BEAM compiles no clause after one with errors.
+        if (errors.length > 0) {
+          return {errors};
+        }
+
+        compiledClauses.push({
+          headSteps: compiledHead.steps,
+          compiledGuards,
+          compiledBody,
+        });
+      }
+
+      return compiledClauses;
+    };
+
+    let compiledClauses = compileClauses(null);
+
+    if (compiledClauses === RESTART) {
+      compiledClauses = compileClauses(renumberVariables());
+    }
+
+    if (compiledClauses.errors) {
+      return compiledClauses;
+    }
+
+    const matchesHead = (headSteps, term, bindings) => {
+      const state = {current: term, stack: [], bindings};
+
+      for (const step of headSteps) {
+        if (!step(state)) {
+          return false;
+        }
+      }
+
+      return true;
+    };
+
+    const run = (term) => {
+      for (const {headSteps, compiledGuards, compiledBody} of compiledClauses) {
+        const bindings = new Map();
+
+        if (
+          !matchesHead(headSteps, term, bindings) ||
+          !compiledGuards.every((guard) => Type.isTrue(guard(term, bindings)))
+        ) {
+          continue;
+        }
+
+        let result;
+
+        for (const expression of compiledBody) {
+          result = expression(term, bindings);
+        }
+
+        return result;
+      }
+
+      return undefined;
+    };
+
+    return {program: {run}};
+  },
+  // End _ms_compile/1
+  // Deps: []
+
   // Start delete/1
   "delete/1": (tableId) => {
     const table = ERTS.etsTables.find(tableId, "write");

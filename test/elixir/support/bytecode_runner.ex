@@ -185,6 +185,8 @@ defmodule Hologram.Test.BytecodeRunner do
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
+    * `:ported` - `{module, function, arity}` functions of the other modules to leave out of their
+      compiled JS, so the runtime's hand ports of them run, as in a build (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
       sets them (default: `false`)
@@ -305,7 +307,15 @@ defmodule Hologram.Test.BytecodeRunner do
       )
 
     main_js = Bytecode.compile(beam_file, families, main_opts)
-    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families, other_opts))
+    ported = Keyword.get(opts, :ported, [])
+
+    other_js =
+      Enum.map(other_beam_files, fn other_beam_file ->
+        skip =
+          for {module, name, arity} <- ported, module == other_beam_file.module, do: {name, arity}
+
+        Bytecode.compile(other_beam_file, families, [{:skip, MapSet.new(skip)} | other_opts])
+      end)
 
     made_fun_js
     |> Enum.concat([main_js | other_js])
@@ -337,10 +347,13 @@ defmodule Hologram.Test.BytecodeRunner do
     MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
   end
 
-  # A skipped function is a JS port, which isn't pausable.
+  # A skipped or ported function is a JS port, which isn't pausable.
   defp pausable_mfas(:all, [%BeamFile{module: main_module} | _rest] = beam_files, opts) do
     async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
-    skipped = Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end)
+
+    skipped =
+      Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end) ++
+        Keyword.get(opts, :ported, [])
 
     for %BeamFile{module: module} = beam_file <- beam_files,
         lookups = UnicodeTables.lookups(beam_file),
@@ -629,6 +642,75 @@ defmodule Hologram.Test.BytecodeRunner do
           )
       end
     end)
+  end
+
+  @doc """
+  Returns the calls that test functions comparing their arg exactly with an atom, `[]`, or a small
+  tuple like `{:num, 0}`, `{:num, 9_007_199_254_740_992}`, `{:ok, nil}`, `{:ok, []}`, `{}` or
+  `{127, 0, 0, 1}`: each 1-arity function with each of these terms and with terms that differ from
+  them slightly, like a float in place of the integer or one element more.
+  """
+  # One of the terms is an improper list on purpose.
+  @dialyzer {:no_improper_lists, exact_constant_calls: 1}
+  @spec exact_constant_calls([atom]) :: [call]
+  def exact_constant_calls(names) do
+    second_elements = [
+      0,
+      0.0,
+      -0.0,
+      1,
+      9_007_199_254_740_991,
+      9_007_199_254_740_992,
+      9_007_199_254_740_993,
+      -9_007_199_254_740_991,
+      -9_007_199_254_740_992,
+      -9_007_199_254_740_993,
+      9_007_199_254_740_992.0,
+      nil,
+      [],
+      [0],
+      {},
+      "nil",
+      %{}
+    ]
+
+    tuples = for tag <- [:num, :ok], element <- second_elements, do: {tag, element}
+
+    others = [
+      {},
+      {:num},
+      {:ok},
+      {:num, 0, 0},
+      {:ok, nil, nil},
+      {:ok, [], []},
+      {0, :num},
+      {127, 0, 0, 1},
+      {128, 0, 0, 1},
+      {127, 1, 0, 1},
+      {127, 0, 1, 1},
+      {127, 0, 0, 2},
+      {127, 0, 0},
+      {127, 0, 0, 1, 0},
+      [],
+      [:num, 0],
+      [:ok, nil],
+      [:ok | nil],
+      :a,
+      :b,
+      :num,
+      :ok,
+      nil,
+      "a",
+      "",
+      %{},
+      %{a: 1},
+      0,
+      1,
+      1.0,
+      9_007_199_254_740_992
+    ]
+
+    for name <- names, term <- tuples ++ others, do: {name, [term]}
   end
 
   @doc """

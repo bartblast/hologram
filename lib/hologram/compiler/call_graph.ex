@@ -16,7 +16,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The agent holds the graph, the modules whose definitions were built into it (see modules/1), and
   # what the walk that grows it reached (see build_reach/3). The Erlang info PLT holds the entry (see
-  # Hologram.Compiler.CompiledErlang.info/2) of every Erlang module the walk reached. With no such
+  # Hologram.Compiler.CompiledErlang.info/3) of every Erlang module the walk reached. With no such
   # PLT the walk asks for no Erlang module. The Elixir modules in beam_elixir_modules are built
   # from their BEAM files like Erlang modules, with entries in the Erlang info PLT, rather than from
   # their IR.
@@ -309,6 +309,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
     {{:erlang, :localtime_to_universaltime, 2}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :map_get, 2}, {:maps, :get, 2}},
+    {{:erlang, :match_spec_test, 3}, {:ets, :_ms_compile, 1}},
     {{:erlang, :md5, 1}, {:erlang, :iolist_to_binary, 1}},
     {{:erlang, :md5, 1}, {:erlang, :md5_final, 1}},
     {{:erlang, :md5, 1}, {:erlang, :md5_init, 0}},
@@ -382,6 +383,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:os, :system_time, 1}, {:erlang, :_is_valid_time_unit, 1}},
     {{:os, :system_time, 1}, {:os, :system_time, 0}},
     {{:os, :timestamp, 0}, {:os, :system_time, 0}},
+    {{:rand, :uniform, 0}, {:rand, :uniform_s, 1}},
+    {{:rand, :uniform, 1}, {:rand, :uniform_s, 2}},
     {{:re, :compile, 1}, {:re, :compile, 2}},
     {{:re, :compile, 2}, {:erlang, :iolist_to_binary, 1}},
     {{:re, :compile, 2}, {:erlang, :make_ref, 0}},
@@ -1051,8 +1054,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Builds a module into the call graph from its BEAM file: adds the edges of every compiled function,
-  according to the module's info (see `Hologram.Compiler.CompiledErlang.info/2`). A skipped
-  function gets none: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or raises.
+  according to the module's info (see `Hologram.Compiler.CompiledErlang.info/3`). A skipped
+  function gets none: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or raises. A
+  manually ported Elixir function is listed as compiled too, so it gets them, as in the IR build.
 
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
@@ -2109,7 +2113,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Replaces the edges of the changed Erlang modules with those of their new infos, given by module
-  (see `Hologram.Compiler.CompiledErlang.info/2`), and puts the infos into the call graph's Erlang
+  (see `Hologram.Compiler.CompiledErlang.info/3`), and puts the infos into the call graph's Erlang
   info PLT. The BEAM-built Elixir modules (see start/1) among them are changed Erlang modules too,
   built with their definition IR from the given IR PLT when it holds it (see build_beam_module/4).
 
@@ -2441,7 +2445,7 @@ defmodule Hologram.Compiler.CallGraph do
   ## Options
 
     * `:erlang_info_plt` - the PLT of the infos of the Erlang modules the graph reaches (see
-      `Hologram.Compiler.CompiledErlang.info/2`); defaults to none, under which the graph isn't
+      `Hologram.Compiler.CompiledErlang.info/3`); defaults to none, under which the graph isn't
       grown by Erlang modules.
     * `:beam_elixir_modules` - the Elixir modules built into the graph from their BEAM files, like
       Erlang modules, rather than from their IR (see `build_beam_module/4`); defaults to none.
@@ -2709,9 +2713,9 @@ defmodule Hologram.Compiler.CallGraph do
   # the IR's local calls: a caller whose compiled code has no local call of it. A caller that erlc
   # inlined away too is followed to its own callers. Each IR function is followed once per search,
   # so that the search ends and callers shared by several branches aren't walked again. A caller
-  # that calls it only from a closure, or that is skipped, is taken too: that adds nothing to a
-  # reach, since the closure's edge leads to the function anyway and a skipped function has no
-  # edges.
+  # that calls it only from a closure, or that isn't compiled, is taken too: that adds nothing to a
+  # reach, since the closure's edge leads to the function anyway and a function that isn't compiled
+  # has no edges.
   defp beam_dynamic_call_hosts(function, info, ir_callers) do
     beam_dynamic_call_hosts([function], info, ir_callers, MapSet.new([function]), [])
   end

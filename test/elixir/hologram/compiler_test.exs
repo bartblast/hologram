@@ -3,7 +3,7 @@ defmodule Hologram.CompilerTest do
   use Hologram.DB
 
   import Hologram.Compiler
-  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
+  import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_js: 4]
 
   require Hologram.NativeRecord
 
@@ -19,6 +19,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Compiler.Encoder
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.DB.Mapper
   alias Hologram.Entity.Derived
@@ -60,6 +61,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page8, as: ImplPage8
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Page9, as: ImplPage9
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol, as: ImplProtocol
+  alias Hologram.Test.Fixtures.Compiler.ImplReach.Protocol2, as: ImplProtocol2
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct1, as: ImplStruct1
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Struct2, as: ImplStruct2
   alias Hologram.Test.Fixtures.Compiler.Module50, as: StructLiterals
@@ -575,17 +577,29 @@ defmodule Hologram.CompilerTest do
     |> List.flatten()
   end
 
-  # The functions of the given Erlang module that the script defines, sorted.
-  defp defined_erlang_functions(js, module) do
-    ~r/Interpreter\.defineErlangFunction\("#{module}", "([^"]+)", (\d+),/
+  # The plain functions of the given Erlang module that the script defines, sorted.
+  defp defined_erlang_functions(js, module),
+    do: functions_defined_with(js, "defineErlangFunction", module)
+
+  # The pausable functions of the given Erlang module that the script defines, sorted.
+  defp defined_pausable_functions(js, module),
+    do: functions_defined_with(js, "definePausableFunction", module)
+
+  defp functions_defined_with(js, define, module) do
+    ~r/Interpreter\.#{define}\("#{module}", "([^"]+)", (\d+),/
     |> Regex.scan(js, capture: :all_but_first)
     |> Enum.map(&Enum.join(&1, "/"))
     |> Enum.sort()
   end
 
-  # An Erlang info PLT holding the given modules.
+  # An info PLT of the given modules, for rendering them from their BEAM files.
   defp erlang_info_plt(modules) do
-    PLT.put(PLT.start(), Enum.map(modules, &{&1, CompiledErlang.info(&1, @erlang_js_dir)}))
+    consolidated_beams = CompiledErlang.consolidated_beams(modules)
+
+    infos =
+      Enum.map(modules, &{&1, CompiledErlang.info(&1, @erlang_js_dir, consolidated_beams)})
+
+    PLT.put(PLT.start(), infos)
   end
 
   # The atoms anywhere in the given term that are named like implementations of the given protocol.
@@ -5315,6 +5329,270 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_page_js/5, Elixir modules rendered from their BEAM files" do
+    setup %{ir_plt: ir_plt, module_info_plt: module_info_plt} do
+      # Renders a page script of the given functions, with the infos of the given Elixir modules.
+      # The :mfa_sets option replaces the empty sets.
+      render = fn mfas, modules, opts ->
+        {mfa_sets, opts} = Keyword.pop(opts, :mfa_sets, @mfa_sets)
+
+        build_page_js(
+          mfas,
+          ir_plt,
+          PLT.start(),
+          mfa_sets,
+          [
+            erlang_info_plt: erlang_info_plt(modules),
+            js_dir: @js_dir,
+            module_info_plt: module_info_plt
+          ] ++ opts
+        )
+      end
+
+      [render: render]
+    end
+
+    test "holds the functions of such a module once, and the other modules from their IR", %{
+      render: render
+    } do
+      mfas = [{CallGraphModule45, :my_fun_2, 1}, {CallGraphModule46, :my_fun, 1}]
+      result = render.(mfas, [CallGraphModule45], [])
+
+      module_45 = inspect(CallGraphModule45)
+      module_46 = inspect(CallGraphModule46)
+
+      assert defined_erlang_functions(result, CallGraphModule45) == ["my_fun_2/1"]
+      refute result =~ ~s/Interpreter.defineElixirFunction("#{module_45}"/
+
+      assert result =~ ~s/Interpreter.defineElixirFunction("#{module_46}", "my_fun", 1,/
+      assert defined_erlang_functions(result, CallGraphModule46) == []
+    end
+
+    test "leaves out a manually ported function and calls it through the module proxy", %{
+      render: render
+    } do
+      mfas = [{String, :capitalize, 2}, {String, :downcase, 2}]
+      result = render.(mfas, [String], [])
+
+      assert "capitalize/2" in defined_erlang_functions(result, String)
+      assert result =~ ~s/Elixir_String["downcase\/2"](/
+
+      refute "downcase/2" in defined_erlang_functions(result, String)
+      refute result =~ "defineNotImplementedErlangFunction"
+      refute result =~ ~s/Interpreter.defineElixirFunction("String"/
+    end
+
+    @tag :tmp_dir
+    test "holds a stub of a function that can't be compiled", %{render: render, tmp_dir: tmp_dir} do
+      module = __MODULE__.BeamRenderedStub
+
+      write_elixir_module(
+        """
+        defmodule #{inspect(module)} do
+          def run(x), do: {x, wait()}
+
+          def wait do
+            receive do
+              x -> x
+            end
+          end
+        end
+        """,
+        module,
+        tmp_dir
+      )
+
+      result = render.([{module, :run, 1}, {module, :wait, 0}], [module], [])
+
+      assert defined_erlang_functions(result, module) == ["run/1"]
+      assert result =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
+      refute result =~ "defineElixirFunction"
+    end
+
+    test "holds nothing for a function the module doesn't define", %{render: render} do
+      mfas = [{CallGraphModule46, :my_fun, 1}, {CallGraphModule46, :undefined, 0}]
+      result = render.(mfas, [CallGraphModule46], [])
+
+      assert defined_erlang_functions(result, CallGraphModule46) == ["my_fun/1"]
+      refute result =~ ~s/"undefined"/
+    end
+
+    test "holds nothing for a module whose BEAM file is gone", %{render: render} do
+      module = __MODULE__.BeamRenderedMissing
+      result = render.([{module, :run, 0}], [module], [])
+
+      refute result =~ inspect(module)
+    end
+
+    test "registers the JS bindings and the metadata of such a module", %{render: render} do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+      Application.put_env(:hologram, :client_stacktraces, true)
+
+      module_metadata = %{Module18 => %{app: :my_app, file: "lib/my_file.ex"}}
+
+      result =
+        render.([{Module18, :my_fun, 0}], [Module18], module_metadata: module_metadata)
+
+      module_name = inspect(Module18)
+
+      assert defined_erlang_functions(result, Module18) == ["my_fun/0"]
+      assert result =~ ~s/import { export_1a as $1 } from/
+      assert result =~ ~s/Interpreter.registerJsBindings({"#{module_name}": {"alias_1a": $1}});/
+
+      assert result =~
+               ~s/ERTS.registerModuleMetadata({"#{module_name}": {app: "my_app", file: "lib\/my_file.ex"}});/
+    end
+
+    # The definitions a page script leaves for the runtime, to run in a script that has the runtime's
+    # classes in its scope. The script's wrapper has CRLF line endings on a Windows checkout.
+    defp page_defs_js(page_js) do
+      [_before, rest] = String.split(page_js, "} = deps;", parts: 2)
+      [defs_js, _after] = String.split(rest, ~r/\r?\n  \}\),\r?\n\}\);/, parts: 2)
+
+      defs_js
+    end
+
+    @tag :tmp_dir
+    test "keeps only a bundle's own implementations in a protocol two bundles share", %{
+      module_info_plt: module_info_plt,
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      any_impl = FallbackProtocol.Any
+      integer_impl = FallbackProtocol.Integer
+
+      protocol_mfas = [
+        {FallbackProtocol, :impl_for, 1},
+        {FallbackProtocol, :impl_for!, 1},
+        {FallbackProtocol, :run, 1},
+        {FallbackProtocol, :struct_impl_for, 1}
+      ]
+
+      compiled_erlang_plt = PLT.start()
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_protocol_caller).
+        -export([run/1]).
+        run(X) -> {'#{FallbackProtocol}':impl_for(X), '#{FallbackProtocol}':run(X)}.
+        """)
+
+      bundles = [{[any_impl], any_impl}, {[any_impl, integer_impl], integer_impl}]
+
+      for {impls, impl_for_integer} <- bundles do
+        mfas = protocol_mfas ++ Enum.map(impls, &{&1, :run, 1})
+        js = render.(mfas, [FallbackProtocol], compiled_erlang_plt: compiled_erlang_plt)
+
+        ir_impls =
+          FallbackProtocol
+          |> IR.for_module()
+          |> prune_module_def(
+            protocol_mfas,
+            MapSet.new([FallbackProtocol | impls]),
+            module_info_plt
+          )
+          |> impl_atoms(FallbackProtocol)
+
+        assert [protocol_js] = erlang_iifes(js)
+
+        compiled_impls =
+          for impl <- [any_impl, integer_impl],
+              protocol_js =~ ~s/"#{impl}"/,
+              into: MapSet.new(),
+              do: impl
+
+        assert compiled_impls == MapSet.new(impls)
+        assert compiled_impls == ir_impls
+
+        assert run_js(caller, [run: [5], run: [:a]], tmp_dir, setup_js: page_defs_js(js)) == [
+                 {:ok, {impl_for_integer, 5}},
+                 {:ok, {any_impl, :a}}
+               ]
+      end
+
+      # A bundle with a protocol function alone calls the dispatcher of the bundle that has it.
+      run_js = render.([{FallbackProtocol, :run, 1}], [FallbackProtocol], [])
+      assert defined_erlang_functions(run_js, FallbackProtocol) == ["run/1"]
+
+      full_mfas = protocol_mfas ++ [{any_impl, :run, 1}, {integer_impl, :run, 1}]
+      full_js = render.(full_mfas, [FallbackProtocol], [])
+      setup_js = page_defs_js(full_js) <> page_defs_js(run_js)
+
+      assert run_js(caller, [run: [5]], tmp_dir, setup_js: setup_js) == [
+               {:ok, {integer_impl, 5}}
+             ]
+    end
+
+    # The functions of the given modules that can pause, as a build lists them.
+    defp pausable_mfas(modules) do
+      modules
+      |> erlang_info_plt()
+      |> PausableFunctions.list(MapSet.new())
+    end
+
+    for {protocol, function, arity} = mfa <- [
+          {Enumerable, :slice, 1},
+          {String.Chars, :to_string, 1}
+        ] do
+      test "enters the dispatcher another bundle has from pausable #{Exception.format_mfa(protocol, function, arity)}",
+           %{render: render} do
+        {protocol, function, arity} = mfa = unquote(Macro.escape(mfa))
+        mfa_sets = %{@mfa_sets | pausable_mfas: pausable_mfas([protocol])}
+        js = render.([mfa], [protocol], mfa_sets: mfa_sets)
+
+        assert defined_pausable_functions(js, protocol) == ["#{function}/#{arity}"]
+        assert defined_erlang_functions(js, protocol) == []
+
+        class_name = Encoder.encode_as_class_name(protocol)
+        assert js =~ ~s/return #{class_name}["impl_for!\/1"].entry;/
+      end
+    end
+
+    @tag :tmp_dir
+    test "runs a pausable protocol function with the dispatcher another bundle has", %{
+      render: render,
+      tmp_dir: tmp_dir
+    } do
+      atom_impl = ImplProtocol2.Atom
+      modules = [ImplProtocol2, atom_impl]
+      pausable_mfas = pausable_mfas(modules)
+      opts = [mfa_sets: %{@mfa_sets | pausable_mfas: pausable_mfas}]
+
+      run_js = render.([{ImplProtocol2, :run, 1}], modules, opts)
+      assert defined_pausable_functions(run_js, ImplProtocol2) == ["run/1"]
+
+      dispatcher_mfas = [
+        {ImplProtocol2, :impl_for, 1},
+        {ImplProtocol2, :impl_for!, 1},
+        {ImplProtocol2, :struct_impl_for, 1},
+        {atom_impl, :run, 1}
+      ]
+
+      dispatcher_js = render.(dispatcher_mfas, modules, opts)
+      assert "impl_for!/1" in defined_pausable_functions(dispatcher_js, ImplProtocol2)
+      refute "run/1" in defined_pausable_functions(dispatcher_js, ImplProtocol2)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_pausable_protocol_caller).
+        -export([run/1]).
+        run(X) -> {ran, '#{ImplProtocol2}':run(X)}.
+        """)
+
+      caller_mfa = {:compiler_test_pausable_protocol_caller, :run, 1}
+
+      # The dispatcher raises for a value with no implementation, building the error first.
+      assert run_js(caller, [run: [:a], run: [5]], tmp_dir,
+               missing: [{Protocol.UndefinedError, :exception, 1}],
+               pausable: [caller_mfa | MapSet.to_list(pausable_mfas)],
+               setup_js: page_defs_js(run_js) <> page_defs_js(dispatcher_js)
+             ) == [
+               {:ok, {:ran, :a}},
+               {:missing, {Protocol.UndefinedError, :exception, 1}}
+             ]
+    end
+  end
+
   describe "build_chunk_reach!/4" do
     setup %{module_info_plt: module_info_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
@@ -6384,6 +6662,21 @@ defmodule Hologram.CompilerTest do
       assert PLT.member?(call_graph.erlang_info_plt, CallGraphModule45)
       assert PLT.member?(ir_plt, CallGraphModule45)
       assert CallGraphModule45 in CallGraph.modules(call_graph)
+    end
+
+    test "builds a protocol from its consolidated BEAM file while its dir is off the code path",
+         %{
+           build_reach: build_reach
+         } do
+      {_own_beam_path, consolidated_beam_path} =
+        load_protocol_from_own_beam(FallbackProtocol, off_code_path: true)
+
+      {call_graph, _ir_plt} = build_reach.([FallbackProtocol], [{FallbackProtocol, :run, 1}])
+
+      info = PLT.get!(call_graph.erlang_info_plt, FallbackProtocol)
+
+      assert info.beam_path == consolidated_beam_path
+      assert list_changed_erlang_modules(call_graph) == []
     end
 
     test "gives a module in the set the dynamic calls of its IR", %{build_reach: build_reach} do
@@ -9416,7 +9709,7 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "encode_reachable_functions/5" do
+  describe "encode_reachable_functions/6" do
     setup do
       # A PLT per test, so one test's cache can never stand in for another's encoding.
       [encode_plt: PLT.start()]
@@ -9477,6 +9770,55 @@ defmodule Hologram.CompilerTest do
       )
 
       assert PLT.size(encode_plt) == 0
+    end
+
+    test "skips Elixir modules rendered from their BEAM files", %{
+      encode_plt: encode_plt,
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt
+    } do
+      mfas = [{CallGraphModule45, :my_fun_2, 1}, {CallGraphModule46, :my_fun, 1}]
+
+      encode_reachable_functions(
+        mfas,
+        ir_plt,
+        encode_plt,
+        @mfa_sets,
+        module_info_plt,
+        erlang_info_plt([CallGraphModule45])
+      )
+
+      assert PLT.keys(encode_plt) == [{CallGraphModule46, :my_fun, 1}]
+    end
+
+    @tag :tmp_dir
+    test "skips the modules rendered from their BEAM files in every entry file", %{
+      ir_plt: ir_plt,
+      module_info_plt: module_info_plt,
+      tmp_dir: tmp_dir
+    } do
+      mfas = [{CallGraphModule45, :my_fun_2, 1}, {CallGraphModule46, :my_fun, 1}]
+      chunks = %{MapSet.new([Module24]) => mfas}
+
+      opts = [
+        erlang_info_plt: erlang_info_plt([CallGraphModule45]),
+        js_dir: @js_dir,
+        module_info_plt: module_info_plt,
+        tmp_dir: tmp_dir
+      ]
+
+      builds = [
+        &create_page_entry_files([{Module24, mfas}], ir_plt, &1, @mfa_sets, MapSet.new(), opts),
+        &create_chunk_entry_files(chunks, ir_plt, &1, @mfa_sets, opts),
+        &fold_chunks(chunks, ir_plt, &1, @mfa_sets, opts)
+      ]
+
+      for build <- builds do
+        encode_plt = PLT.start()
+        build.(encode_plt)
+
+        assert PLT.keys(encode_plt) == [{CallGraphModule46, :my_fun, 1}]
+      end
     end
 
     test "skips functions already in the PLT", %{
@@ -12900,6 +13242,23 @@ defmodule Hologram.CompilerTest do
 
       assert PLT.member?(ir_plt, CallGraphModule47)
       assert CallGraph.has_edge?(call_graph, {CallGraphModule47, :my_fun_1, 1}, dynamic_call)
+    end
+
+    test "reads a BEAM-built protocol's consolidated BEAM file while its dir is off the code path" do
+      {_own_beam_path, consolidated_beam_path} =
+        load_protocol_from_own_beam(FallbackProtocol, off_code_path: true)
+
+      call_graph =
+        CallGraph.start(
+          beam_elixir_modules: MapSet.new([FallbackProtocol]),
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir
+        )
+
+      patch_erlang_modules!(call_graph, PLT.start(), [FallbackProtocol])
+
+      info = PLT.get!(call_graph.erlang_info_plt, FallbackProtocol)
+      assert info.beam_path == consolidated_beam_path
     end
 
     test "builds no IR of a BEAM-built Elixir module whose BEAM file is gone" do

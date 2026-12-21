@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Blocks
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.ExactComparisons
   alias Hologram.Compiler.Bytecode.GuardChecks
   alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Encoder
@@ -21,9 +22,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     :init_yregs,
     :test_heap
   ]
-
-  # The JS operator each exact comparison with an integer literal is done with.
-  @exact_ops %{"=:=": "===", "=/=": "!=="}
 
   # The float register ops, which aren't erlang functions, and their JS operators.
   @float_ops %{fadd: "+", fdiv: "/", fmul: "*", fsub: "-"}
@@ -73,6 +71,19 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   def encode(:return, context) do
     {x0, new_context} = Context.register(context, {:x, 0})
     {Context.return_js(new_context, x0), new_context}
+  end
+
+  # A function that calls itself pushes its frame and jumps to its own entry, without the bounce
+  # through the scheduler loop (see Blocks.split_self_call/3).
+  def encode(
+        {:call, _arity, {module, name, arity} = mfa},
+        %Context{self_calls?: true, module: module, function: name, arity: arity} = context
+      ) do
+    {args_js, args_context} = pass_args(context, mfa)
+    function_js = Context.local_function(context, mfa)
+    call_context = Context.put_call(args_context, {:local, {name, arity}})
+    {js, new_context} = Blocks.split_self_call(call_context, function_js, args_js)
+    {[Context.location_js(context), js], new_context}
   end
 
   def encode({:call, _arity, mfa}, context) do
@@ -377,17 +388,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
     end
   end
 
-  # An integer term is a JS number or a BigInt, depending only on its value, and every other term is
-  # an object, so === with the literal's JS is exact and no general call is needed.
-  defp bif_target(context, name, [operand, {:integer, value}])
-       when is_map_key(@exact_ops, name) do
-    {js, new_context} = Context.operand(context, operand)
-    {"Type.boolean(#{js} #{@exact_ops[name]} #{SmallIntegers.literal(value)})", new_context}
+  defp bif_target(context, name, args) when name in [:"=:=", :"=/="] do
+    case ExactComparisons.condition(context, args, name == :"=/=") do
+      {:ok, js, new_context} -> {"Type.boolean(#{js})", new_context}
+      :error -> general_bif_target(context, name, args)
+    end
   end
-
-  defp bif_target(context, name, [{:integer, _value} = literal, operand])
-       when is_map_key(@exact_ops, name),
-       do: bif_target(context, name, [operand, literal])
 
   defp bif_target(context, name, [_left, _right] = args) when name in @in_place_bifs,
     do: in_place_bif_target(context, name, args)
@@ -449,10 +455,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Calls do
   defp operands(context, operands),
     do: Enum.map_reduce(operands, context, &Context.operand(&2, &1))
 
-  # A local function left out of the output (implemented in C or skipped) has no JS name, so it's
-  # called through the module proxy, like an external function. In waiting mode, a function of the
-  # async set is awaited, and so is the waiting copy of a function that has one in the output. Any
-  # other compiled function never returns a promise, so its plain version is called unawaited.
+  # A local function left out of the output (implemented in C, skipped or in another bundle) has no
+  # JS name, so it's called through the module proxy, like an external function. In waiting mode, a
+  # function of the async set is awaited, and so is the waiting copy of a function that has one in
+  # the output. Any other compiled function never returns a promise, so its plain version is called
+  # unawaited.
   defp local_target(context, {module, name, arity} = mfa) do
     if Map.has_key?(context.functions, {name, arity}) do
       {args, args_context} = args(context, arity)

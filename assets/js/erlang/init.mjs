@@ -13,6 +13,7 @@ const Erlang_Init = {
   // - :root returns {:ok, [[~c"/"]]}
   // - Any other flag returns :error
   // get_arguments/0 returns the same three flags, in the order the BEAM lists them.
+  // Hand-ported, not compiled: OTP's version asks the init process, which the client doesn't run (#2640).
   // Start get_argument/1
   "get_argument/1": (flag) => {
     if (!Type.isAtom(flag)) {

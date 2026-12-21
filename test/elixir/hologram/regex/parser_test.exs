@@ -1,0 +1,817 @@
+defmodule Hologram.Regex.ParserTest do
+  use Hologram.Test.BasicCase, async: true
+
+  import Hologram.Regex.Parser
+
+  defp lit(code_point), do: {:literal, code_point}
+
+  defp concat(items), do: {:concatenation, items}
+
+  defp quantifier(min, max, mode, item), do: {:quantifier, min, max, mode, item}
+
+  test "a lone item" do
+    assert parse("a", []) == {:ok, lit(?a)}
+  end
+
+  test "a concatenation" do
+    assert parse("ab", []) == {:ok, concat([lit(?a), lit(?b)])}
+  end
+
+  test "an empty pattern" do
+    assert parse("", []) == {:ok, concat([])}
+  end
+
+  test "an alternation with an empty branch" do
+    assert parse("a|", []) == {:ok, {:alternation, [lit(?a), concat([])]}}
+  end
+
+  test "dot and anchors" do
+    assert parse("^.$", []) ==
+             {:ok, concat([{:anchor, "lineStart"}, {:dot}, {:anchor, "lineEnd"}])}
+  end
+
+  describe "start options" do
+    test "alone" do
+      assert parse("(*UCP)", []) == {:ok, concat([{:start_option, "UCP", nil}])}
+    end
+
+    test "before items" do
+      assert parse("(*CR)(*LIMIT_MATCH=10)ab", []) ==
+               {:ok,
+                concat([
+                  {:start_option, "CR", nil},
+                  {:start_option, "LIMIT_MATCH", 10},
+                  lit(?a),
+                  lit(?b)
+                ])}
+    end
+
+    test "before one item" do
+      assert parse("(*UCP)a", []) == {:ok, concat([{:start_option, "UCP", nil}, lit(?a)])}
+    end
+  end
+
+  describe "quantifiers" do
+    test "greedy" do
+      assert parse("a*", []) == {:ok, quantifier(0, nil, "greedy", lit(?a))}
+    end
+
+    # The client's parser doesn't skip the \E, so the ? quantifies a quantifier
+    test "a quantifier after \\E after a quantifier" do
+      assert parse("a*\\E?", []) == :error
+    end
+
+    test "lazy" do
+      assert parse("a+?", []) == {:ok, quantifier(1, nil, "lazy", lit(?a))}
+    end
+
+    test "possessive" do
+      assert parse("a?+", []) == {:ok, quantifier(0, 1, "possessive", lit(?a))}
+    end
+
+    test "{n,m}" do
+      assert parse("a{2,3}", []) == {:ok, quantifier(2, 3, "greedy", lit(?a))}
+    end
+
+    test "{n}" do
+      assert parse("a{2}", []) == {:ok, quantifier(2, 2, "greedy", lit(?a))}
+    end
+
+    test "{n,}" do
+      assert parse("a{2,}", []) == {:ok, quantifier(2, nil, "greedy", lit(?a))}
+    end
+
+    test "{,m} with spaces" do
+      assert parse("a{ , 3 }", []) == {:ok, quantifier(0, 3, "greedy", lit(?a))}
+    end
+
+    test "a { that isn't a quantifier" do
+      assert parse("a{x}", []) == {:ok, concat([lit(?a), lit(?{), lit(?x), lit(?})])}
+    end
+
+    test "applies to the last item only" do
+      assert parse("ab+", []) == {:ok, concat([lit(?a), quantifier(1, nil, "greedy", lit(?b))])}
+    end
+  end
+
+  describe "groups" do
+    test "nested capturing groups" do
+      assert parse("((a))(b)", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, nil, {:group, 2, nil, lit(?a)}},
+                  {:group, 3, nil, lit(?b)}
+                ])}
+    end
+
+    test "non-capturing group" do
+      assert parse("(?:a)", []) == {:ok, {:non_capturing_group, lit(?a)}}
+    end
+
+    test "atomic group" do
+      assert parse("(?>a)", []) == {:ok, {:atomic_group, lit(?a)}}
+    end
+
+    test "no_auto_capture" do
+      assert parse("(a)", [:no_auto_capture]) == {:ok, {:non_capturing_group, lit(?a)}}
+    end
+
+    test "a quantified group" do
+      assert parse("(a)*", []) == {:ok, quantifier(0, nil, "greedy", {:group, 1, nil, lit(?a)})}
+    end
+  end
+
+  test "a comment between an item and its quantifier" do
+    assert parse("a(?#c)+", []) == {:ok, quantifier(1, nil, "greedy", lit(?a))}
+  end
+
+  test "\\Q...\\E with a quantifier after it" do
+    assert parse("\\Qa.\\E+", []) ==
+             {:ok, concat([lit(?a), quantifier(1, nil, "greedy", lit(?.))])}
+  end
+
+  test "a lone \\E" do
+    assert parse("a\\Eb", []) == {:ok, concat([lit(?a), lit(?b)])}
+  end
+
+  describe "extended" do
+    test "whitespace and a # comment" do
+      assert parse("a b # c\nd", [:extended]) == {:ok, concat([lit(?a), lit(?b), lit(?d)])}
+    end
+
+    test "whitespace between a quantifier and its mode" do
+      assert parse("a+ ?", [:extended]) == {:ok, quantifier(1, nil, "lazy", lit(?a))}
+    end
+
+    test "whitespace kept without the option" do
+      assert parse("a b", []) == {:ok, concat([lit(?a), lit(?\s), lit(?b)])}
+    end
+  end
+
+  describe "escapes" do
+    test "char escapes" do
+      assert parse("\\a\\e\\f\\n\\r\\t", []) ==
+               {:ok, concat([lit(7), lit(27), lit(12), lit(10), lit(13), lit(9)])}
+    end
+
+    test "\\cA" do
+      assert parse("\\cA", []) == {:ok, lit(1)}
+    end
+
+    test "\\c with a lowercase letter" do
+      assert parse("\\ca", []) == {:ok, lit(1)}
+    end
+
+    test "\\x41" do
+      assert parse("\\x41", []) == {:ok, lit(?A)}
+    end
+
+    test "\\x with one hex digit" do
+      assert parse("\\x9g", []) == {:ok, concat([lit(9), lit(?g)])}
+    end
+
+    test "\\x{1F600} with unicode" do
+      assert parse("\\x{1F600}", [:unicode]) == {:ok, lit(0x1F600)}
+    end
+
+    test "\\101" do
+      assert parse("\\101", []) == {:ok, lit(?A)}
+    end
+
+    test "\\0 followed by octal digits" do
+      assert parse("\\0101", []) == {:ok, concat([lit(?\b), lit(?1)])}
+    end
+
+    test "\\o{101}" do
+      assert parse("\\o{101}", []) == {:ok, lit(?A)}
+    end
+
+    test "\\1 after a group" do
+      assert parse("(a)\\1", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:backreference, 1, nil}])}
+    end
+
+    test "\\1 before its group" do
+      assert parse("\\1(a)", []) ==
+               {:ok, concat([{:backreference, 1, nil}, {:group, 1, nil, lit(?a)}])}
+    end
+
+    test "\\12 with fewer groups is an octal escape" do
+      assert parse("(a)\\12", []) == {:ok, concat([{:group, 1, nil, lit(?a)}, lit(?\n)])}
+    end
+
+    test "\\1234 with fewer groups is an octal escape plus a literal digit" do
+      assert parse("(a)\\1234", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, lit(?S), lit(?4)])}
+    end
+
+    test "\\12 with enough groups is a backreference" do
+      pattern = String.duplicate("(a)", 12) <> "\\12"
+
+      assert {:ok, {:concatenation, items}} = parse(pattern, [])
+      assert List.last(items) == {:backreference, 12, nil}
+    end
+
+    test "\\8 is a backreference" do
+      pattern = String.duplicate("(a)", 8) <> "\\8"
+
+      assert {:ok, {:concatenation, items}} = parse(pattern, [])
+      assert List.last(items) == {:backreference, 8, nil}
+    end
+
+    test "\\N" do
+      assert parse("\\N", []) == {:ok, {:not_newline}}
+    end
+
+    test "\\N{U+41}" do
+      assert parse("\\N{U+41}", [:unicode]) == {:ok, lit(?A)}
+    end
+
+    # The client's parser refuses a brace after \N unless it's \N{U+...}, so this stays a gap
+    test "\\N with a brace quantifier" do
+      assert parse("\\N{2}", []) == :error
+    end
+
+    test "\\pL" do
+      assert parse("\\pL", []) == {:ok, {:unicode_property, "L", false}}
+    end
+
+    test "\\p{^L}" do
+      assert parse("\\p{^L}", []) == {:ok, {:unicode_property, "L", true}}
+    end
+
+    test "\\P{Lu}" do
+      assert parse("\\P{Lu}", []) == {:ok, {:unicode_property, "Lu", true}}
+    end
+
+    test "\\P{^Lu}" do
+      assert parse("\\P{^Lu}", []) == {:ok, {:unicode_property, "Lu", false}}
+    end
+
+    test "\\d and \\D" do
+      assert parse("\\d\\D", []) ==
+               {:ok, concat([{:shorthand, "d", false}, {:shorthand, "d", true}])}
+    end
+
+    test "anchor escapes" do
+      assert parse("\\A\\B\\G\\Z\\b\\z", []) ==
+               {:ok,
+                concat([
+                  {:anchor, "subjectStart"},
+                  {:anchor, "nonWordBoundary"},
+                  {:anchor, "matchStart"},
+                  {:anchor, "subjectEndBeforeFinalNewline"},
+                  {:anchor, "wordBoundary"},
+                  {:anchor, "subjectEnd"}
+                ])}
+    end
+
+    test "\\R \\X \\C \\K" do
+      assert parse("\\R\\X\\C\\K", []) ==
+               {:ok,
+                concat([
+                  {:newline_sequence},
+                  {:grapheme_cluster},
+                  {:single_byte},
+                  {:match_start_reset}
+                ])}
+    end
+
+    test "an escaped literal" do
+      assert parse("\\.", []) == {:ok, lit(?.)}
+    end
+
+    test "an escaped non-ASCII char with unicode" do
+      assert parse("\\é", [:unicode]) == {:ok, lit(?é)}
+    end
+
+    test "a quantified escape" do
+      assert parse("\\d+", []) == {:ok, quantifier(1, nil, "greedy", {:shorthand, "d", false})}
+    end
+
+    test "an escaped space in extended mode" do
+      assert parse("a\\ b", [:extended]) == {:ok, concat([lit(?a), lit(?\s), lit(?b)])}
+    end
+  end
+
+  describe "character classes" do
+    test "[abc]" do
+      assert parse("[abc]", []) == {:ok, {:class, false, [lit(?a), lit(?b), lit(?c)]}}
+    end
+
+    test "[^a]" do
+      assert parse("[^a]", []) == {:ok, {:class, true, [lit(?a)]}}
+    end
+
+    test "[]a]" do
+      assert parse("[]a]", []) == {:ok, {:class, false, [lit(?]), lit(?a)]}}
+    end
+
+    test "[a-z]" do
+      assert parse("[a-z]", []) == {:ok, {:class, false, [{:range, ?a, ?z}]}}
+    end
+
+    test "[a-]" do
+      assert parse("[a-]", []) == {:ok, {:class, false, [lit(?a), lit(?-)]}}
+    end
+
+    test "[\\d-] where - is literal before ]" do
+      assert parse("[\\d-]", []) == {:ok, {:class, false, [{:shorthand, "d", false}, lit(?-)]}}
+    end
+
+    test "[\\w]" do
+      assert parse("[\\w]", []) == {:ok, {:class, false, [{:shorthand, "w", false}]}}
+    end
+
+    test "[\\W]" do
+      assert parse("[\\W]", []) == {:ok, {:class, false, [{:shorthand, "w", true}]}}
+    end
+
+    test "[\\p{L}]" do
+      assert parse("[\\p{L}]", []) == {:ok, {:class, false, [{:unicode_property, "L", false}]}}
+    end
+
+    test "[\\P{^L}]" do
+      assert parse("[\\P{^L}]", []) == {:ok, {:class, false, [{:unicode_property, "L", false}]}}
+    end
+
+    test "[[:alpha:]]" do
+      assert parse("[[:alpha:]]", []) == {:ok, {:class, false, [{:posix_class, "alpha", false}]}}
+    end
+
+    test "[[:^digit:]]" do
+      assert parse("[[:^digit:]]", []) == {:ok, {:class, false, [{:posix_class, "digit", true}]}}
+    end
+
+    test "[ that doesn't start a POSIX class" do
+      assert parse("[[:a]", []) == {:ok, {:class, false, [lit(?[), lit(?:), lit(?a)]}}
+    end
+
+    test "[\\x41-\\x5A]" do
+      assert parse("[\\x41-\\x5A]", []) == {:ok, {:class, false, [{:range, ?A, ?Z}]}}
+    end
+
+    test "[\\b]" do
+      assert parse("[\\b]", []) == {:ok, {:class, false, [lit(8)]}}
+    end
+
+    test "class-only escapes" do
+      assert parse("[\\8\\g\\k\\12]", []) ==
+               {:ok, {:class, false, [lit(?8), lit(?g), lit(?k), lit(0o12)]}}
+    end
+
+    test "[\\Qa-z\\E]" do
+      assert parse("[\\Qa-z\\E]", []) == {:ok, {:class, false, [lit(?a), lit(?-), lit(?z)]}}
+    end
+
+    test "a range ending in a quote" do
+      assert parse("[a-\\Qz\\E]", []) == {:ok, {:class, false, [{:range, ?a, ?z}]}}
+    end
+
+    test "a quoted backslash" do
+      assert parse("[\\Q\\\\E]", []) == {:ok, {:class, false, [lit(?\\)]}}
+    end
+
+    test "] first after an empty quote" do
+      assert parse("[\\Q\\E]]", []) == {:ok, {:class, false, [lit(?])]}}
+    end
+
+    test "an astral range with unicode" do
+      assert parse("[😀-😎]", [:unicode]) == {:ok, {:class, false, [{:range, 0x1F600, 0x1F60E}]}}
+    end
+
+    test "spaces in a class in extended mode" do
+      assert parse("[a b]", [:extended]) == {:ok, {:class, false, [lit(?a), lit(?\s), lit(?b)]}}
+    end
+
+    test "a quantified class" do
+      assert parse("[a]+", []) == {:ok, quantifier(1, nil, "greedy", {:class, false, [lit(?a)]})}
+    end
+  end
+
+  describe "named groups" do
+    test "angle brackets" do
+      assert parse("(?<n>a)", []) == {:ok, {:group, 1, "n", lit(?a)}}
+    end
+
+    test "quotes" do
+      assert parse("(?'n'a)", []) == {:ok, {:group, 1, "n", lit(?a)}}
+    end
+
+    test "Python syntax" do
+      assert parse("(?P<n>a)", []) == {:ok, {:group, 1, "n", lit(?a)}}
+    end
+
+    test "a non-ASCII name with unicode" do
+      assert parse("(?<é1_>a)", [:unicode]) == {:ok, {:group, 1, "é1_", lit(?a)}}
+    end
+
+    test "numbered after an unnamed group" do
+      assert parse("(a)(?<n>b)", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:group, 2, "n", lit(?b)}])}
+    end
+  end
+
+  describe "options" do
+    test "an option setting" do
+      assert parse("(?i)a", []) == {:ok, concat([{:option_setting, false, "i", ""}, lit(?a)])}
+    end
+
+    test "an option group" do
+      assert parse("(?i:a)", []) == {:ok, {:option_group, false, "i", "", lit(?a)}}
+    end
+
+    test "set and unset letters" do
+      assert parse("(?aDi-sm)", []) == {:ok, {:option_setting, false, "aDi", "sm"}}
+    end
+
+    test "extended up to the end of the enclosing group" do
+      assert parse("((?x) a b) c", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, nil, concat([{:option_setting, false, "x", ""}, lit(?a), lit(?b)])},
+                  lit(?\s),
+                  lit(?c)
+                ])}
+    end
+
+    test "extended inside an option group only" do
+      assert parse("(?x: a) b", []) ==
+               {:ok, concat([{:option_group, false, "x", "", lit(?a)}, lit(?\s), lit(?b)])}
+    end
+
+    test "a reset" do
+      assert parse("(?^) a", [:extended]) ==
+               {:ok, concat([{:option_setting, true, "", ""}, lit(?\s), lit(?a)])}
+    end
+
+    test "a reset with letters" do
+      assert parse("(?^i:a)", []) == {:ok, {:option_group, true, "i", "", lit(?a)}}
+    end
+
+    test "unsetting extended" do
+      assert parse("(?-x) a", [:extended]) ==
+               {:ok, concat([{:option_setting, false, "", "x"}, lit(?\s), lit(?a)])}
+    end
+
+    test "extended_more skips spaces and tabs in a class" do
+      assert parse("(?xx)[a b\t]", []) ==
+               {:ok,
+                concat([
+                  {:option_setting, false, "xx", ""},
+                  {:class, false, [lit(?a), lit(?b)]}
+                ])}
+    end
+
+    test "a space before a first ] with extended_more" do
+      assert parse("(?xx)[ ]]", []) ==
+               {:ok, concat([{:option_setting, false, "xx", ""}, {:class, false, [lit(?])]}])}
+    end
+
+    # The client's parser reads the space as the range end, so the range runs backwards
+    test "a space after a range dash with extended_more" do
+      assert parse("(?xx)[a- b]", []) == :error
+    end
+
+    test "a single x keeps spaces in a class" do
+      assert parse("(?x)[a b]", []) ==
+               {:ok,
+                concat([
+                  {:option_setting, false, "x", ""},
+                  {:class, false, [lit(?a), lit(?\s), lit(?b)]}
+                ])}
+    end
+
+    test "no_auto_capture" do
+      assert parse("(?n)(a)", []) ==
+               {:ok, concat([{:option_setting, false, "n", ""}, {:non_capturing_group, lit(?a)}])}
+    end
+
+    test "unsetting no_auto_capture" do
+      assert parse("(?-n)(a)", [:no_auto_capture]) ==
+               {:ok, concat([{:option_setting, false, "", "n"}, {:group, 1, nil, lit(?a)}])}
+    end
+  end
+
+  describe "lookarounds" do
+    test "positive lookahead" do
+      assert parse("(?=a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a)}}
+    end
+
+    test "negative lookahead" do
+      assert parse("(?!a)", []) == {:ok, {:lookaround, "ahead", true, true, lit(?a)}}
+    end
+
+    test "non-atomic positive lookahead" do
+      assert parse("(?*a)", []) == {:ok, {:lookaround, "ahead", false, false, lit(?a)}}
+    end
+
+    test "positive lookbehind" do
+      assert parse("(?<=a)", []) == {:ok, {:lookaround, "behind", false, true, lit(?a)}}
+    end
+
+    test "negative lookbehind" do
+      assert parse("(?<!a)", []) == {:ok, {:lookaround, "behind", true, true, lit(?a)}}
+    end
+
+    test "non-atomic positive lookbehind" do
+      assert parse("(?<*a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a)}}
+    end
+  end
+
+  describe "alpha assertions" do
+    test "a lookaround" do
+      assert parse("(*pla:a)", []) == {:ok, {:lookaround, "ahead", false, true, lit(?a)}}
+    end
+
+    test "a non-atomic lookbehind" do
+      assert parse("(*naplb:a)", []) == {:ok, {:lookaround, "behind", false, false, lit(?a)}}
+    end
+
+    test "an atomic group" do
+      assert parse("(*atomic:a)", []) == {:ok, {:atomic_group, lit(?a)}}
+    end
+
+    test "a script run" do
+      assert parse("(*sr:ab)", []) == {:ok, {:script_run, false, concat([lit(?a), lit(?b)])}}
+    end
+
+    test "an atomic script run" do
+      assert parse("(*asr:ab)", []) == {:ok, {:script_run, true, concat([lit(?a), lit(?b)])}}
+    end
+  end
+
+  describe "branch reset groups" do
+    test "numbering" do
+      assert parse("(?|(a)|(b))(c)", []) ==
+               {:ok,
+                concat([
+                  {:branch_reset_group,
+                   {:alternation, [{:group, 1, nil, lit(?a)}, {:group, 1, nil, lit(?b)}]}},
+                  {:group, 2, nil, lit(?c)}
+                ])}
+    end
+
+    test "numbering after the branch with the most groups" do
+      assert parse("(?|(a)(b)|(c))(d)", []) ==
+               {:ok,
+                concat([
+                  {:branch_reset_group,
+                   {:alternation,
+                    [
+                      concat([{:group, 1, nil, lit(?a)}, {:group, 2, nil, lit(?b)}]),
+                      {:group, 1, nil, lit(?c)}
+                    ]}},
+                  {:group, 3, nil, lit(?d)}
+                ])}
+    end
+
+    test "one branch" do
+      assert parse("(?|a)", []) == {:ok, {:branch_reset_group, lit(?a)}}
+    end
+  end
+
+  describe "references" do
+    test "\\g with a number" do
+      assert parse("(a)\\g1", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:backreference, 1, nil}])}
+    end
+
+    test "\\g with a braced relative number" do
+      assert parse("(a)(b)\\g{-1}", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, nil, lit(?a)},
+                  {:group, 2, nil, lit(?b)},
+                  {:backreference, 2, nil}
+                ])}
+    end
+
+    test "\\g with a braced forward relative number" do
+      assert parse("\\g{+1}(a)", []) ==
+               {:ok, concat([{:backreference, 1, nil}, {:group, 1, nil, lit(?a)}])}
+    end
+
+    test "\\g with a braced number" do
+      assert parse("(a)\\g{1}", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:backreference, 1, nil}])}
+    end
+
+    test "\\g with a braced name" do
+      assert parse("(?<n>a)\\g{n}", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
+    end
+
+    test "\\g with an angle-bracketed number" do
+      assert parse("(a)\\g<1>", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+    end
+
+    test "\\g with an angle-bracketed relative number" do
+      assert parse("(a)\\g<-1>", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+    end
+
+    test "\\g with a quoted name" do
+      assert parse("(?<n>a)\\g'n'", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:subroutine, nil, "n"}])}
+    end
+
+    test "\\k with an angle-bracketed name" do
+      assert parse("(?<n>a)\\k<n>", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
+    end
+
+    test "\\k with a braced name" do
+      assert parse("(?<n>a)\\k{n}", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
+    end
+
+    test "(?P=name)" do
+      assert parse("(?P<n>a)(?P=n)", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
+    end
+
+    test "(?P>name)" do
+      assert parse("(?P<n>a)(?P>n)", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:subroutine, nil, "n"}])}
+    end
+
+    test "(?&name)" do
+      assert parse("(?<n>a)(?&n)", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:subroutine, nil, "n"}])}
+    end
+
+    test "(?R)" do
+      assert parse("a(?R)?", []) ==
+               {:ok, concat([lit(?a), quantifier(0, 1, "greedy", {:subroutine, 0, nil})])}
+    end
+
+    test "a numbered subroutine call" do
+      assert parse("(a)(?1)", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+    end
+
+    test "a forward relative subroutine call" do
+      assert parse("(?+1)(a)", []) ==
+               {:ok, concat([{:subroutine, 1, nil}, {:group, 1, nil, lit(?a)}])}
+    end
+
+    test "a backward relative subroutine call" do
+      assert parse("(a)(?-1)", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
+    end
+  end
+
+  describe "conditionals" do
+    test "on a group number" do
+      assert parse("(a)(?(1)b|c)", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, nil, lit(?a)},
+                  {:conditional, {:group_condition, 1, nil}, lit(?b), lit(?c)}
+                ])}
+    end
+
+    test "on a relative group number" do
+      assert parse("(a)(?(-1)b)", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, nil, lit(?a)},
+                  {:conditional, {:group_condition, 1, nil}, lit(?b), nil}
+                ])}
+    end
+
+    test "on a bare name" do
+      assert parse("(?<n>a)(?(n)b)", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, "n", lit(?a)},
+                  {:conditional, {:group_condition, nil, "n"}, lit(?b), nil}
+                ])}
+    end
+
+    test "on an angle-bracketed name" do
+      assert parse("(?<n>a)(?(<n>)b)", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, "n", lit(?a)},
+                  {:conditional, {:group_condition, nil, "n"}, lit(?b), nil}
+                ])}
+    end
+
+    test "on a recursion" do
+      assert parse("(?(R)a|b)", []) ==
+               {:ok, {:conditional, {:recursion_condition, nil, nil}, lit(?a), lit(?b)}}
+    end
+
+    test "on a numbered recursion" do
+      assert parse("(a(?(R1)b))", []) ==
+               {:ok,
+                {:group, 1, nil,
+                 concat([lit(?a), {:conditional, {:recursion_condition, 1, nil}, lit(?b), nil}])}}
+    end
+
+    test "on a named recursion" do
+      assert parse("(?<n>a(?(R&n)b))", []) ==
+               {:ok,
+                {:group, 1, "n",
+                 concat([lit(?a), {:conditional, {:recursion_condition, nil, "n"}, lit(?b), nil}])}}
+    end
+
+    test "DEFINE" do
+      assert parse("(?(DEFINE)(?<n>a))", []) ==
+               {:ok, {:conditional, {:define_condition}, {:group, 1, "n", lit(?a)}, nil}}
+    end
+
+    test "on a version" do
+      assert parse("(?(VERSION>=10.4)a|b)", []) ==
+               {:ok, {:conditional, {:version_condition, true, 10, 4}, lit(?a), lit(?b)}}
+    end
+
+    test "on an exact version without a minor number" do
+      assert parse("(?(VERSION=10)a)", []) ==
+               {:ok, {:conditional, {:version_condition, false, 10, 0}, lit(?a), nil}}
+    end
+
+    test "on an assertion" do
+      assert parse("(?(?=a)ab|c)", []) ==
+               {:ok,
+                {:conditional,
+                 {:assertion_condition, {:lookaround, "ahead", false, true, lit(?a)}},
+                 concat([lit(?a), lit(?b)]), lit(?c)}}
+    end
+
+    test "an empty no branch" do
+      assert parse("(a)(?(1)b|)", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, nil, lit(?a)},
+                  {:conditional, {:group_condition, 1, nil}, lit(?b), concat([])}
+                ])}
+    end
+  end
+
+  describe "verbs" do
+    test "(*ACCEPT)" do
+      assert parse("a(*ACCEPT)", []) == {:ok, concat([lit(?a), {:verb, "accept", nil}])}
+    end
+
+    test "(*F)" do
+      assert parse("a(*F)", []) == {:ok, concat([lit(?a), {:verb, "fail", nil}])}
+    end
+
+    test "(*MARK:name)" do
+      assert parse("(*MARK:x)a", []) == {:ok, concat([{:verb, "mark", "x"}, lit(?a)])}
+    end
+
+    test "(*:name)" do
+      assert parse("(*:x)a", []) == {:ok, concat([{:verb, "mark", "x"}, lit(?a)])}
+    end
+
+    test "(*PRUNE:name)" do
+      assert parse("a(*PRUNE:x)b", []) ==
+               {:ok, concat([lit(?a), {:verb, "prune", "x"}, lit(?b)])}
+    end
+
+    test "(*SKIP)" do
+      assert parse("a(*SKIP)b", []) == {:ok, concat([lit(?a), {:verb, "skip", nil}, lit(?b)])}
+    end
+
+    test "(*THEN:name)" do
+      assert parse("a(*THEN:x)b", []) ==
+               {:ok, concat([lit(?a), {:verb, "then", "x"}, lit(?b)])}
+    end
+
+    test "(*COMMIT)" do
+      assert parse("a(*COMMIT)b", []) ==
+               {:ok, concat([lit(?a), {:verb, "commit", nil}, lit(?b)])}
+    end
+  end
+
+  describe "input" do
+    test "a non-ASCII char in byte mode" do
+      assert parse("é", []) == {:ok, concat([lit(0xC3), lit(0xA9)])}
+    end
+
+    test "a non-ASCII char with unicode" do
+      assert parse("é", [:unicode]) == {:ok, lit(?é)}
+    end
+
+    test "a UTF verb switches to code points" do
+      assert parse("(*UTF)é", []) == {:ok, concat([{:start_option, "UTF", nil}, lit(?é)])}
+    end
+
+    test "a UTF verb with never_utf" do
+      assert parse("(*UTF)a", [:never_utf]) == :error
+    end
+
+    test "invalid UTF-8 after a UTF verb" do
+      assert parse(<<"(*UTF)", 0xFF>>, []) == :error
+    end
+  end
+
+  test "a callout" do
+    assert parse("a(?C1)b", []) == :error
+  end
+end

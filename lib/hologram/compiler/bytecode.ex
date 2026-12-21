@@ -31,14 +31,20 @@ defmodule Hologram.Compiler.Bytecode do
   like a plain one: the call runs its blocks to the end and returns the result, so it can't wait.
 
   A call to a function of the set, other than a tail call, is a split call: it ends the block, and
-  the function goes on in another block after it. This goes for a call to itself too. The block
-  writes the args to `X`, pushes the y registers of the stack frame, then `p` and the label to go on
-  at after the call, and returns the callee's entry block. The number of y registers comes from
-  `Hologram.Compiler.Bytecode.FrameSizes`. The case after the split call, its resume label, has a
-  number above the labels of the bytecode, and pops the y registers. A return writes the result to
-  `X[0]` and returns what it pops from the stack, the caller's label, which makes the scheduler pop
-  the caller's `p` and run it at that label. A tail call to a function of the set returns the
-  callee's entry and pushes nothing, and a tail call of a function to itself stays a jump.
+  the function goes on in another block after it. The block writes the args to `X`, pushes the y
+  registers of the stack frame, then `p` and the label to go on at after the call, and returns the
+  callee's entry block. The number of y registers comes from
+  `Hologram.Compiler.Bytecode.FrameSizes`. A function without a `try` or a `catch` that calls itself
+  pushes the same, then jumps to its own entry label instead, with the args already in their
+  registers. With client stacktraces compiled in, it jumps only when its entry block is `p`, since
+  the traced entry block gives the call a frame of its own. The case after the split call, its
+  resume label, has a number above the labels of the bytecode, and pops the y registers. A return
+  writes the result to `X[0]` and returns what it pops from the stack, the caller's label, which
+  makes the scheduler pop the caller's `p` and run it at that label. In a function that calls
+  itself, a return first checks whether the caller under the label is its own `p`, and then pops it
+  and goes on at the label in place, with the result in `x0`. A tail call to a function of the set
+  returns the callee's entry and pushes nothing, and a tail call of a function to itself stays a
+  jump.
 
   A call to `erlang:yield/0` or `erlang:hibernate/3`, which the BEAM implements in C and which can
   pause the process, is a split call too, with the scheduler's own block `$.yield` or `$.hibernate`
@@ -108,7 +114,8 @@ defmodule Hologram.Compiler.Bytecode do
        `Context.put_alias/2`, which records the Elixir module an Elixir-named module's code names
        by its alias atom,
     8. return a result with `Context.return_js/2`, as a function in pausable mode returns by
-       writing it to `X[0]` and returning `S.pop()`. `return` alone stands only before a call that
+       writing it to `X[0]` and returning `S.pop()`, or, when it calls itself, by going on in place
+       when the caller is the function itself. `return` alone stands only before a call that
        always raises.
   """
 
@@ -145,7 +152,10 @@ defmodule Hologram.Compiler.Bytecode do
       define are ignored.
     * `:skip` - functions to leave out, like the hand-ported ones, even when they are in
       `:functions` or compiled code calls them, which it then does through the module proxy
-      (default: none)
+      (default: none). They have no compiled version anywhere, so none can be in the pausable set.
+    * `:external` - functions another bundle has the compiled versions of (default: none). They are
+      left out and called like the ones in `:skip`, but they may be in the pausable set: a pausable
+      function then enters the version the other bundle has through the module proxy.
     * `:async_mfas` - the build's async set, the functions that wait for what they call (default:
       none). A function of the module in it is compiled in waiting mode as its only version: an
       async JS function that awaits the functions of the set it calls, the waiting versions of
@@ -172,6 +182,7 @@ defmodule Hologram.Compiler.Bytecode do
   @spec compile(BeamFile.t(), [module],
           functions: MapSet.t({atom, arity}),
           skip: MapSet.t({atom, arity}),
+          external: MapSet.t({atom, arity}),
           async_mfas: MapSet.t(mfa),
           copy_mfas: MapSet.t(mfa),
           pausable_mfas: MapSet.t(mfa),
@@ -184,7 +195,8 @@ defmodule Hologram.Compiler.Bytecode do
       beam_file
       |> new_context(opts)
       |> check_pausable_functions!(beam_file, opts[:skip] || MapSet.new())
-      |> skip_functions(opts[:skip])
+      |> drop_functions(opts[:skip])
+      |> drop_functions(opts[:external])
       |> keep_needed_functions(opts[:functions], beam_file, table)
 
     {functions_js, context} =
@@ -280,15 +292,16 @@ defmodule Hologram.Compiler.Bytecode do
     }
   end
 
-  defp skip_functions(module_context, nil), do: module_context
+  defp drop_functions(module_context, nil), do: module_context
 
-  defp skip_functions(module_context, skip) do
-    %{module_context | functions: Map.drop(module_context.functions, MapSet.to_list(skip))}
+  defp drop_functions(module_context, dropped) do
+    %{module_context | functions: Map.drop(module_context.functions, MapSet.to_list(dropped))}
   end
 
   # Callers read the same sets and enter or call a function by them, so compiling one of these in
-  # another mode, or leaving it out, would break its callers. Checked for every function of the
-  # module, BIFs included, since one left out of the output can still have callers.
+  # another mode, or skipping it, would break its callers. Checked for every function of the module,
+  # BIFs included, since one left out of the output can still have callers. An external function is
+  # fine, since the bundle that has it compiles it by the same sets.
   defp check_pausable_functions!(%Context{module: module} = module_context, beam_file, skip) do
     for %{name: name, arity: arity} <- beam_file.functions,
         Context.pausable?(module_context, {module, name, arity}),
