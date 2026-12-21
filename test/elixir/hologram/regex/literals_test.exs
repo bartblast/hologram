@@ -100,7 +100,9 @@ defmodule Hologram.Regex.LiteralsTest do
 
         results = run(Enum.map(functions, &{&1, []}), build, tmp_dir)
 
-        for {function, {:ok, client_pattern}} <- Enum.zip(functions, results) do
+        for {function, result} <- Enum.zip(functions, results) do
+          assert {:ok, client_pattern} = result
+
           exported = apply(Module1, function, [])
 
           assert client_pattern == HologramRegex.to_client_pattern(exported)
