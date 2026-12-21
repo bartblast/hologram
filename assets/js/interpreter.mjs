@@ -114,45 +114,62 @@ export default class Interpreter {
   // module's atom text (see missingModule()).
   static #missingModules = new Map();
 
-  // The handler of every module proxy, including a missing module's (see missingModule()).
-  static #moduleProxyHandler = {
-    get(target, functionArityStr) {
-      if (functionArityStr in target) {
-        return target[functionArityStr];
-      }
+  // The prototype of every module proxy, including a missing module's (see missingModule()). A
+  // function that exists is the module proxy's own property, so it's read without this handler,
+  // which only a missing key reaches. All modules share it, since the module proxy the key was read
+  // from comes as the receiver.
+  static #moduleProxyPrototype = new Proxy(
+    {},
+    {
+      get(target, functionArityStr, moduleProxy) {
+        if (functionArityStr in target) {
+          return target[functionArityStr];
+        }
 
-      const key = String(functionArityStr);
-      const separatorIndex = key.lastIndexOf("/");
+        // Tools that print or inspect a module proxy read symbols like Symbol.toStringTag from it.
+        if (typeof functionArityStr === "symbol") {
+          return undefined;
+        }
 
-      // A missing function raises when it's called, not when it's read, so the raise carries the
-      // args, which are evaluated before it, as on the BEAM. A waiting call names the function the
-      // way the plain call does.
-      if (separatorIndex >= 0 && /^\d+$/.test(key.slice(separatorIndex + 1))) {
-        const functionName = key
-          .slice(0, separatorIndex)
-          .replace(/@async$/, "");
+        const separatorIndex = functionArityStr.lastIndexOf("/");
 
-        const raiseUndefined = (...args) =>
-          Interpreter.raiseUndefinedFunctionError(
-            target.__exModule__,
-            functionName,
-            args,
-          );
+        // A missing function raises when it's called, not when it's read, so the raise carries the
+        // args, which are evaluated before it, as on the BEAM. A waiting call names the function the
+        // way the plain call does.
+        if (
+          separatorIndex >= 0 &&
+          /^\d+$/.test(functionArityStr.slice(separatorIndex + 1))
+        ) {
+          const functionName = functionArityStr
+            .slice(0, separatorIndex)
+            .replace(/@async$/, "");
 
-        // Pausable code enters a function through its entry block, with the args in the registers
-        // (see definePausableFunction()).
-        const arity = Number(key.slice(separatorIndex + 1));
+          const raiseUndefined = (...args) =>
+            Interpreter.raiseUndefinedFunctionError(
+              moduleProxy.__exModule__,
+              functionName,
+              args,
+            );
 
-        raiseUndefined.entry = () =>
-          raiseUndefined(...Interpreter.scheduler().state.x.slice(0, arity));
+          // Pausable code enters a function through its entry block, with the args in the registers
+          // (see definePausableFunction()).
+          const arity = Number(functionArityStr.slice(separatorIndex + 1));
 
-        return raiseUndefined;
-      }
+          raiseUndefined.entry = () =>
+            raiseUndefined(...Interpreter.scheduler().state.x.slice(0, arity));
 
-      // Any other key names no function, so there are no args to carry.
-      Interpreter.raiseUndefinedFunctionError(target.__exModule__, key, []);
+          return raiseUndefined;
+        }
+
+        // Any other key names no function, so there are no args to carry.
+        Interpreter.raiseUndefinedFunctionError(
+          moduleProxy.__exModule__,
+          functionArityStr,
+          [],
+        );
+      },
     },
-  };
+  );
 
   // The native record definitions compiled modules register, as a Map of module atom text to a Map
   // of record name atom text to entry (see defineNativeRecord()). Nested rather than keyed by one
@@ -786,7 +803,7 @@ export default class Interpreter {
 
     const asyncFunctionArityStr = `${functionNameStr}@async/${arity}`;
 
-    return asyncFunctionArityStr in moduleProxy
+    return Object.hasOwn(moduleProxy, asyncFunctionArityStr)
       ? moduleProxy[asyncFunctionArityStr](...argsArray)
       : moduleProxy[functionArityStr](...argsArray);
   }
@@ -1459,7 +1476,7 @@ export default class Interpreter {
       const functionNameStr = Type.atomToString(right);
       const asyncFunctionArityStr = `${functionNameStr}@async/0`;
 
-      return asyncFunctionArityStr in moduleProxy
+      return Object.hasOwn(moduleProxy, asyncFunctionArityStr)
         ? moduleProxy[asyncFunctionArityStr]()
         : moduleProxy[`${functionNameStr}/0`]();
     }
@@ -1811,7 +1828,7 @@ export default class Interpreter {
     moduleType = "elixir",
   ) {
     if (!globalThis[moduleJsName]) {
-      const moduleProxy = new Proxy({}, Interpreter.#moduleProxyHandler);
+      const moduleProxy = Object.create(Interpreter.#moduleProxyPrototype);
 
       globalThis[moduleJsName] = moduleProxy;
 
@@ -1835,10 +1852,8 @@ export default class Interpreter {
     let moduleProxy = Interpreter.#missingModules.get(moduleAtomText);
 
     if (!moduleProxy) {
-      moduleProxy = new Proxy(
-        {__exModule__: Type.atom(moduleAtomText)},
-        Interpreter.#moduleProxyHandler,
-      );
+      moduleProxy = Object.create(Interpreter.#moduleProxyPrototype);
+      moduleProxy.__exModule__ = Type.atom(moduleAtomText);
 
       Interpreter.#missingModules.set(moduleAtomText, moduleProxy);
     }
@@ -2646,11 +2661,12 @@ export default class Interpreter {
 
   // Returns the function waiting code calls for an Erlang function that may have a waiting copy:
   // the copy when the module has one, else the function itself, or the function that raises
-  // UndefinedFunctionError when it's called for a missing one.
+  // UndefinedFunctionError when it's called for a missing one. It asks for an own key, since a
+  // missed "in" would go on to the module proxy's prototype, which is slower.
   static waitingFunction(moduleProxy, functionName, arity) {
     const copyKey = `${functionName}@async/${arity}`;
 
-    return copyKey in moduleProxy
+    return Object.hasOwn(moduleProxy, copyKey)
       ? moduleProxy[copyKey]
       : moduleProxy[`${functionName}/${arity}`];
   }

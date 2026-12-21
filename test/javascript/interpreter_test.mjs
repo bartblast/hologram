@@ -26,6 +26,8 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import {types} from "node:util";
+
 import {defineModule1Fixture as defineInterpreterModule1Fixture} from "./support/fixtures/ex_js_consistency/interpreter/module_1.mjs";
 import {defineModule1Fixture as defineMatchOperatorModule1Fixture} from "./support/fixtures/ex_js_consistency/match_operator/module_1.mjs";
 
@@ -18302,6 +18304,15 @@ describe("Interpreter", () => {
           new Set(["my_defined_fun/3"]),
         );
       });
+
+      it("makes an object that isn't a Proxy itself", () => {
+        Interpreter.maybeInitModuleProxy(
+          "MyModuleExName",
+          "Elixir_MyModuleExName",
+        );
+
+        assert.isFalse(types.isProxy(globalThis.Elixir_MyModuleExName));
+      });
     });
 
     describe("Erlang module", () => {
@@ -18384,6 +18395,26 @@ describe("Interpreter", () => {
           new Set(["my_defined_fun/3"]),
         );
       });
+
+      it("makes an object that isn't a Proxy itself", () => {
+        Interpreter.maybeInitModuleProxy(
+          "my_module",
+          "Erlang_My_Module",
+          "erlang",
+        );
+
+        assert.isFalse(types.isProxy(globalThis.Erlang_My_Module));
+      });
+    });
+
+    it("gives undefined for a symbol key", () => {
+      Interpreter.maybeInitModuleProxy(
+        "my_module",
+        "Erlang_My_Module",
+        "erlang",
+      );
+
+      assert.isUndefined(globalThis.Erlang_My_Module[Symbol.toStringTag]);
     });
 
     describe("a missing function", () => {
@@ -18499,6 +18530,58 @@ describe("Interpreter", () => {
             ]),
           ]),
         );
+      });
+
+      it("raises undef with the name of the module it was read from", () => {
+        Interpreter.maybeInitModuleProxy(
+          "MyModuleExName",
+          "Elixir_MyModuleExName",
+        );
+
+        assertBoxedError(
+          () => globalThis.Erlang_My_Module["my_undefined_fun/0"](),
+          "UndefinedFunctionError",
+          buildUndefinedFunctionErrorMsg(
+            Type.atom("my_module"),
+            "my_undefined_fun",
+            0,
+          ),
+        );
+
+        assertBoxedError(
+          () => globalThis.Elixir_MyModuleExName["my_undefined_fun/0"](),
+          "UndefinedFunctionError",
+          buildUndefinedFunctionErrorMsg(
+            Type.alias("MyModuleExName"),
+            "my_undefined_fun",
+            0,
+          ),
+        );
+      });
+
+      it("is called on the next read once it's defined", () => {
+        const moduleProxy = globalThis.Erlang_My_Module;
+        const call = () => moduleProxy["my_fun/0"]();
+
+        assertBoxedError(
+          call,
+          "UndefinedFunctionError",
+          buildUndefinedFunctionErrorMsg(Type.atom("my_module"), "my_fun", 0),
+        );
+
+        moduleProxy["my_fun/0"] = () => "version 1";
+        assert.equal(call(), "version 1");
+
+        moduleProxy["my_fun/0"] = () => "version 2";
+        assert.equal(call(), "version 2");
+      });
+
+      it("isn't in the module proxy until it's defined", () => {
+        const moduleProxy = globalThis.Erlang_My_Module;
+        assert.isFalse("my_fun/0" in moduleProxy);
+
+        moduleProxy["my_fun/0"] = () => "result";
+        assert.isTrue("my_fun/0" in moduleProxy);
       });
     });
   });
@@ -18626,6 +18709,28 @@ describe("Interpreter", () => {
         Interpreter.missingModule("nomod"),
         Interpreter.missingModule("nomod"),
       );
+    });
+
+    it("gives way to a module defined after it was used", () => {
+      const call = () =>
+        (globalThis.Erlang_Nomod ?? Interpreter.missingModule("nomod"))[
+          "my_fun/0"
+        ]();
+
+      assertBoxedError(
+        call,
+        "UndefinedFunctionError",
+        "function :nomod.my_fun/0 is undefined (module :nomod is not available)",
+      );
+
+      Interpreter.maybeInitModuleProxy("nomod", "Erlang_Nomod", "erlang");
+      globalThis.Erlang_Nomod["my_fun/0"] = () => "result";
+
+      try {
+        assert.equal(call(), "result");
+      } finally {
+        delete globalThis.Erlang_Nomod;
+      }
     });
 
     it("leaves the module absent", () => {
