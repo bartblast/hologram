@@ -404,6 +404,54 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     end
   end
 
+  test "Integer", %{tmp_dir: tmp_dir} do
+    assert_runs_like_beam_in_both_compilers(Integer, tmp_dir,
+      other_modules: [:erlang],
+      skipped: [
+        # every call that returns a value reaches Kernel.**/2, which this test's runtime doesn't load
+        pow: 2
+      ]
+    )
+  end
+
+  test "Keyword", %{tmp_dir: tmp_dir} do
+    assert_runs_like_beam_in_both_compilers(Keyword, tmp_dir,
+      other_modules: [:lists, :maps, Enum, Enumerable, Enumerable.List]
+    )
+  end
+
+  test "Tuple", %{tmp_dir: tmp_dir} do
+    assert_runs_like_beam_in_both_compilers(Tuple, tmp_dir, other_modules: [:erlang])
+  end
+
+  # Runs the Elixir module compiled from its bytecode, then from its IR, with the same options.
+  defp assert_runs_like_beam_in_both_compilers(module, tmp_dir, opts) do
+    functions = opts[:only] || module.module_info(:exports) -- [module_info: 0, module_info: 1]
+
+    # A macro runs at compile time, so the IR compiler's JS has none.
+    only =
+      Enum.reject(functions, fn {name, _arity} ->
+        name
+        |> Atom.to_string()
+        |> String.starts_with?("MACRO-")
+      end)
+
+    opts = Keyword.put(opts, :only, only)
+    assert_module_runs_like_beam(module, tmp_dir, opts)
+
+    # Elixir makes __info__/1 when it compiles the module, so it isn't in the IR.
+    ir_known =
+      opts
+      |> Keyword.get(:known, %{})
+      |> Map.put({:__info__, 1}, "by design")
+
+    assert_module_runs_like_beam(
+      module,
+      tmp_dir,
+      [compiler: :ir] ++ Keyword.put(opts, :known, ir_known)
+    )
+  end
+
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see
   # :listed in BytecodeRunner.run_js/4). Returns the plain run.
   defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do

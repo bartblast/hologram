@@ -19,7 +19,7 @@ defmodule Hologram.Test.DifferentialTest do
   badmatch(X) -> erlang:error({badmatch, X}).
   case_clause(X) -> erlang:error({case_clause, X}).
   try_clause(X) -> erlang:error({try_clause, X}).
-  with_clause(X) -> erlang:error({with_clause, X}).
+  with_clause(X) -> erlang:error({else_clause, X}).
   badmap(X) -> erlang:error({badmap, X}).
   badfun(X) -> erlang:error({badfun, X}).
   badarity(X) -> erlang:error({badarity, {X, [1]}}).
@@ -139,6 +139,59 @@ defmodule Hologram.Test.DifferentialTest do
     js = {:error, :error, :function_clause, [{:lists, :nth, 1, []}]}
 
     assert {:different, _beam, _js} = compare(beam, js)
+  end
+
+  describe "function_clause with the :ignore_made_up_names option" do
+    @made_up_beam {:error, :error, :function_clause,
+                   [{:my_module, :"-map/2-inlined-0-", [1], []}]}
+
+    test "of a made-up function matches one of another function with the same args" do
+      js = {:error, :error, :function_clause, [{:my_module, :"-map/2-fun-0-", [1], []}]}
+
+      assert compare(@made_up_beam, js, ignore_made_up_names: true) == :same
+
+      assert {:different, _beam, {:error, :error, {:function_clause, _module, name, [1]}}} =
+               compare(@made_up_beam, js)
+
+      assert name == :"-map/2-fun-0-"
+    end
+
+    test "of a made-up function matches one of another function with the same arity and no args" do
+      js = {:error, :error, :function_clause, [{:my_module, :map, 1, []}]}
+
+      assert compare(@made_up_beam, js, ignore_made_up_names: true) == :same
+    end
+
+    test "of a made-up function is different with other args or another module" do
+      for {module, args} <- [{:my_module, [2]}, {:my_module, 2}, {:other_module, [1]}] do
+        js = {:error, :error, :function_clause, [{module, :map, args, []}]}
+
+        assert compare(@made_up_beam, js, ignore_made_up_names: true) ==
+                 {:different,
+                  {:error, :error, {:function_clause, :my_module, :"-map/2-inlined-0-", [1]}},
+                  {:error, :error, {:function_clause, module, :map, args}}}
+      end
+    end
+
+    test "of a real function is different from one of another function" do
+      beam = {:error, :error, :function_clause, [{:my_module, :map, [1], []}]}
+      js = {:error, :error, :function_clause, [{:my_module, :"-map/2-fun-0-", [1], []}]}
+
+      assert {:different, _beam, _js} = compare(beam, js, ignore_made_up_names: true)
+    end
+  end
+
+  test "an exception struct raised on both sides compares whole" do
+    beam = {:error, :error, %ArgumentError{message: "a"}, []}
+    other = {:error, :error, %ArgumentError{message: "b"}, []}
+
+    assert compare(beam, beam) == :same
+
+    assert compare(beam, other) ==
+             {:different, {:error, :error, %ArgumentError{message: "a"}},
+              {:error, :error, %ArgumentError{message: "b"}}}
+
+    assert compare({:error, :error, :badarg, []}, other) == :same
   end
 
   test "function_clause with a different arity is different" do
@@ -721,6 +774,167 @@ defmodule Hologram.Test.DifferentialTest do
     assert {{:f, [1]}, {:ok, 1}, {:ok, :pausable}} in pausable_run.different
   end
 
+  describe "a module run with the :compiler option" do
+    setup do
+      module = random_module()
+
+      [{^module, binary}] =
+        Code.compile_string("""
+        defmodule #{inspect(module)} do
+          @compile :debug_info
+
+          @spec double(integer) :: integer
+          def double(x), do: x * 2
+
+          @spec collect([integer]) :: map
+          def collect(list), do: for(x <- list, into: %{}, do: {x, x})
+
+          @spec first({integer}) :: integer
+          def first(tuple), do: elem(tuple, 0)
+
+          @spec no_cond_clause(integer) :: :ok
+          def no_cond_clause(x) do
+            cond do
+              x == :a -> :ok
+            end
+          end
+
+          @spec no_else_clause(integer) :: :ok
+          def no_else_clause(x) do
+            with :a <- x do
+              :ok
+            else
+              :b -> :ok
+            end
+          end
+        end
+        """)
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      [binary: binary, module: module]
+    end
+
+    # Elixir makes __info__/1 when it compiles the module, so only the BEAM file has it.
+    test "runs the JS of the given compiler", %{binary: binary, tmp_dir: tmp_dir} do
+      opts = [only: [__info__: 1, double: 1]]
+
+      for bytecode_opts <- [opts, [{:compiler, :bytecode} | opts]] do
+        bytecode_run = run_module(binary, tmp_dir, bytecode_opts)
+
+        assert bytecode_run.passed > 0
+        assert bytecode_run.different == []
+      end
+
+      ir_run = run_module(binary, tmp_dir, [{:compiler, :ir} | opts])
+
+      assert ir_run.passed > 0
+      assert ir_run.different != []
+
+      assert Enum.all?(
+               ir_run.different,
+               &match?({{:__info__, [_arg]}, _beam, {:error, :error, {:undef, _, _, 1}}}, &1)
+             )
+    end
+
+    # The JS runtime calls Enum.to_list/1 for the comprehension, and Elixir inlines Kernel.elem/2.
+    test "counts a call the BEAM file's imports lack as missing", %{
+      binary: binary,
+      tmp_dir: tmp_dir
+    } do
+      {:ok, {_module, [imports: imports]}} = :beam_lib.chunks(binary, [:imports])
+
+      for {function, args, missing} <- [
+            {{:collect, 1}, [[1]], {Enum, :to_list, 1}},
+            {{:first, 1}, [{1}], {Kernel, :elem, 2}}
+          ] do
+        assert missing not in imports
+
+        run =
+          run_module(binary, tmp_dir,
+            calls: 0,
+            compiler: :ir,
+            only: [function],
+            args: %{function => [args]}
+          )
+
+        assert run.different == []
+        assert run.skipped_calls == %{{:missing, missing} => 1}
+      end
+    end
+
+    test "matches a cond and a with no clause of which matched", %{
+      binary: binary,
+      tmp_dir: tmp_dir
+    } do
+      run =
+        run_module(binary, tmp_dir,
+          calls: 0,
+          compiler: :ir,
+          only: [no_cond_clause: 1, no_else_clause: 1],
+          args: %{{:no_cond_clause, 1} => [[1]], {:no_else_clause, 1} => [[1]]}
+        )
+
+      assert run.different == []
+      assert run.passed == 2
+    end
+
+    test "names the compiler in the failure message", %{
+      binary: binary,
+      module: module,
+      tmp_dir: tmp_dir
+    } do
+      setup_js = """
+      Interpreter.defineElixirFunction("#{inspect(module)}", "double", 1, "public", [
+        {params: (_context) => [Type.variablePattern("x")], guards: [], body: (_context) => Type.atom("planted")},
+      ]);
+      """
+
+      opts = [only: [double: 1], seed: 7, setup_js: setup_js]
+
+      for {compiler_opts, text} <- [
+            {[], "compiled from bytecode with seed 7"},
+            {[pausable: :all], "compiled from bytecode as pausable code with seed 7"},
+            {[compiler: :ir], "compiled from IR with seed 7"}
+          ] do
+        error =
+          assert_raise ExUnit.AssertionError, fn ->
+            assert_module_runs_like_beam(binary, tmp_dir, compiler_opts ++ opts)
+          end
+
+        assert error.message =~ "#{inspect(module)} #{text}"
+      end
+    end
+
+    test "raises for an Erlang module with the IR compiler", %{tmp_dir: tmp_dir} do
+      assert_raise ArgumentError,
+                   "compiler: :ir takes only Elixir modules, got: :differential_test_run",
+                   fn -> run_module(run_binary(), tmp_dir, compiler: :ir) end
+    end
+
+    test "raises for the bytecode compiler's options with the IR compiler", %{
+      binary: binary,
+      tmp_dir: tmp_dir
+    } do
+      assert_raise ArgumentError, ":pausable can't be given with compiler: :ir", fn ->
+        run_module(binary, tmp_dir, compiler: :ir, pausable: :all)
+      end
+
+      assert_raise ArgumentError, ":families can't be given with compiler: :ir", fn ->
+        run_module(binary, tmp_dir, compiler: :ir, families: families())
+      end
+    end
+
+    test "raises for an unknown compiler", %{binary: binary, tmp_dir: tmp_dir} do
+      assert_raise ArgumentError, ":compiler must be :bytecode or :ir, got: :beam", fn ->
+        run_module(binary, tmp_dir, compiler: :beam)
+      end
+    end
+  end
+
   # grow/1 builds a list of 24 M words in a few hundred ms, so it's dropped by the heap limit, not
   # the time limit, which it would finish under.
   test "a module run drops a BEAM call past the heap limit", %{tmp_dir: tmp_dir} do
@@ -786,7 +1000,7 @@ defmodule Hologram.Test.DifferentialTest do
         )
       end
 
-    assert error.message =~ ":differential_test_run with seed 7"
+    assert error.message =~ ":differential_test_run compiled from bytecode with seed 7"
     assert error.message =~ "rev(["
     assert error.message =~ "JS:   {:ok, :planted}"
   end
