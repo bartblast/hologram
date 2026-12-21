@@ -5845,6 +5845,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "with info, returns true if it took the monitor away" do
       pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
       ref = :erlang.monitor(:process, pid)
 
       assert :erlang.demonitor(ref, [:info]) === true
@@ -5895,6 +5896,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "with flush, takes nothing out when it took the monitor away" do
       pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
       ref = :erlang.monitor(:process, pid)
 
       send(self(), {:z, ref, 1, 2, 3})
@@ -5916,6 +5918,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "works in a spawned process" do
       target = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(target, :kill) end)
       test_pid = self()
 
       spawn(fn ->
@@ -5952,6 +5955,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "raises ArgumentError if an option is invalid, and takes no monitor away" do
       pid = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
       ref = :erlang.monitor(:process, pid)
 
       for option <- [:a, {:info, true}, "info"] do
@@ -6766,6 +6770,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
           send(test_pid, :ready)
           forward_messages(test_pid)
         end)
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
 
       assert_receive :ready
       pid
@@ -15982,6 +15988,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "takes the link away from both ends" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(pid, :kill) end)
 
       assert :erlang.unlink(pid) === true
       assert {:links, []} == Process.info(self(), :links)
@@ -15990,6 +15997,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
     test "returns true for a process it isn't linked to, itself, a process that has ended, a process of another node and a port, also of the client's node from another creation" do
       waiting = spawn(fn -> Process.sleep(:infinity) end)
+      on_exit(fn -> Process.exit(waiting, :kill) end)
       {ended, monitor} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^monitor, :process, ^ended, :normal}
 
