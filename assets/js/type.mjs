@@ -130,8 +130,9 @@ export default class Type {
   // asyncClauses is the waiting body a closure built in waiting code carries, which
   // Interpreter.asyncCallAnonymousFunction() runs, while JavaScript and the ports run clauses.
   // frameArity is the arity in the function's stacktrace frame, where the BEAM also counts the
-  // outer variables the function uses. It is null for a function called right where it's written,
-  // whose body runs without a frame of its own.
+  // outer variables the function uses. It is null for a function whose body runs without a frame of
+  // its own: one called right where it's written with only simple args, or with any args when it's
+  // a capture whose module is in a variable.
   static anonymousFunction(
     arity,
     clauses,
