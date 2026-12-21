@@ -59,7 +59,9 @@ const Erlang_Ets = {
       Type.isMap(term) ||
       (Type.isList(term) && !Type.isEmptyList(term));
 
-    // The terms nested directly in a term, or null for one that holds none.
+    // The terms nested directly in a term, or null for one that holds none. A native record holds its
+    // module, name and field names too, since the BEAM renumbers the variable-shaped atoms in them.
+    // A fun holds none, since the BEAM leaves the ones in its env as they are.
     const childrenOf = (term) => {
       if (Type.isTuple(term)) {
         return Type.tupleToArray(term);
@@ -71,6 +73,15 @@ const Erlang_Ets = {
 
       if (Type.isList(term) && !Type.isEmptyList(term)) {
         return Type.listToArray(term);
+      }
+
+      if (Type.isNativeRecord(term)) {
+        return [
+          Type.nativeRecordModule(term),
+          Type.nativeRecordName(term),
+          ...Type.nativeRecordFieldNames(term),
+          ...Type.nativeRecordValues(term),
+        ];
       }
 
       return null;
@@ -114,9 +125,9 @@ const Erlang_Ets = {
     // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
     // (match_compact()). That keeps the order of the variables, so the client binds them by their
     // own numbers, and only the variable-shaped atoms taken as they are, those in a head's map
-    // keys, in {const, T} and in the terms the errors print, change. An atom that is the whole
-    // guards or body of a clause isn't counted, since dmc_one_term() never puts it in the buffer
-    // that match_compact() scans. Gives each variable number in the spec its new atom.
+    // keys, in native records, in {const, T} and in the terms the errors print, change. An atom that
+    // is the whole guards or body of a clause isn't counted, since dmc_one_term() never puts it in
+    // the buffer that match_compact() scans. Gives each variable number in the spec its new atom.
     const renumberVariables = () => {
       const numbers = new Set();
 
@@ -149,8 +160,16 @@ const Erlang_Ets = {
     const renameLeaf = (term, renamed) =>
       renamed.get(variableNumber(term)) ?? term;
 
-    // Rebuilds the term with its variable-shaped atoms renamed.
+    // Rebuilds the term with its variable-shaped atoms renamed, those in a native record's module,
+    // name and field names included. Gives the term as it is when renamed is null.
     const renameVariables = (root, renamed) => {
+      if (renamed === null) {
+        return root;
+      }
+
+      // The BEAM renames the module, name and field names of a native record in place, which leaves a
+      // record that is == to a new one with the same parts but not =:=, so the two don't match in a
+      // head. The one built here is =:= to the new one, and matches it.
       const build = (term, items) => {
         if (Type.isTuple(term)) {
           return Type.tuple(items);
@@ -164,6 +183,20 @@ const Erlang_Ets = {
           }
 
           return Type.map(pairs);
+        }
+
+        if (Type.isNativeRecord(term)) {
+          const [module, name, ...fields] = items;
+          const fieldCount = fields.length / 2;
+
+          const definition = Type.sharedNativeRecordDefinition(
+            module,
+            name,
+            Type.nativeRecordIsExported(term),
+            fields.slice(0, fieldCount),
+          );
+
+          return Type.nativeRecord(definition, fields.slice(fieldCount));
         }
 
         return Type.isProperList(term)
@@ -236,7 +269,10 @@ const Erlang_Ets = {
         const number = variableNumber(term);
 
         if (number < 0) {
-          return (value) => Interpreter.isStrictlyEqual(value, term);
+          // Only a native record has anything to rename here. It's compared as a whole.
+          const matchedTerm = renameVariables(term, renamed);
+
+          return (value) => Interpreter.isStrictlyEqual(value, matchedTerm);
         }
 
         if (number >= 25 && renamed === null) {
@@ -307,8 +343,7 @@ const Erlang_Ets = {
             }
 
             // Keys match exactly, as map keys do: 1.0 doesn't find 1.
-            const matchedKey =
-              renamed === null ? key : renameVariables(key, renamed);
+            const matchedKey = renameVariables(key, renamed);
 
             steps.push((state) => {
               const found = Type.mapGet(state.current, matchedKey);
@@ -533,7 +568,11 @@ const Erlang_Ets = {
             return {op: "allBindings", numbers: sortedNumbers};
           }
 
-          return {op: "constant", constant: expression};
+          // Only a native record has anything to rename here.
+          return {
+            op: "constant",
+            constant: renameVariables(expression, renamed),
+          };
         };
 
         // Compiles an expression into instructions that push values on a stack and build containers
@@ -584,10 +623,7 @@ const Erlang_Ets = {
                 // The BEAM renumbers the variable-shaped atoms in a constant too.
                 instructions.push({
                   op: "constant",
-                  constant:
-                    renamed === null
-                      ? constant
-                      : renameVariables(constant, renamed),
+                  constant: renameVariables(constant, renamed),
                 });
               } else if (
                 first !== null &&
@@ -770,8 +806,7 @@ const Erlang_Ets = {
     // erl_printf_term.c, and returns the text's first maxByteCount bytes as an array. The term is
     // walked with a stack, so its depth doesn't matter. Every atom prints as the one renameAtom
     // gives for it. PIDs, ports, references and funs have the server's form, but the client's own
-    // numbers. Native records don't print as on the server yet, they print as Interpreter.inspect()
-    // gives them.
+    // numbers.
 
     const ESCAPES = {
       "'": "\\'",
@@ -978,6 +1013,30 @@ const Erlang_Ets = {
       pushParts(["#{", ...parts, "}"]);
     };
 
+    // The fields print in declaration order. The server prints them in the order of its atom table,
+    // which the client can't see.
+    const pushNativeRecord = (record) => {
+      const values = Type.nativeRecordValues(record);
+
+      const parts = Type.nativeRecordFieldNames(record)
+        .slice(0, maxByteCount)
+        .flatMap((fieldName, index) =>
+          index === 0
+            ? [fieldName, "=", values[index]]
+            : [",", fieldName, "=", values[index]],
+        );
+
+      pushParts([
+        "#",
+        Type.nativeRecordModule(record),
+        ":",
+        Type.nativeRecordName(record),
+        "{",
+        ...parts,
+        "}",
+      ]);
+    };
+
     const pushTuple = (tuple) => {
       const parts = Type.tupleToArray(tuple)
         .slice(0, maxByteCount)
@@ -1022,6 +1081,11 @@ const Erlang_Ets = {
         continue;
       }
 
+      if (Type.isNativeRecord(item)) {
+        pushNativeRecord(item);
+        continue;
+      }
+
       if (Type.isList(item)) {
         if (isPrintableString(item)) {
           printString(item);
@@ -1050,10 +1114,9 @@ const Erlang_Ets = {
         text = printPort(item);
       } else if (Type.isReference(item)) {
         text = printReference(item);
-      } else if (Type.isAnonymousFunction(item)) {
-        text = printFun(item);
       } else {
-        text = Interpreter.inspect(item);
+        // Funs are the only kind left.
+        text = printFun(item);
       }
 
       bytes.push(

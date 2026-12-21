@@ -11826,6 +11826,97 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "prints native records in errors" do
+        inner = Hologram.NativeRecord.from_parts(:nr, :q, true, x: {1.5, "a"})
+
+        rows = [
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: 1), "#nr:p{x=1}"},
+          {Hologram.NativeRecord.from_parts(:nr, :p, false, x: 1), "#nr:p{x=1}"},
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, []), "#nr:p{}"},
+          {Hologram.NativeRecord.from_parts(:A, :if1, true, "X y": :a), "#'A':if1{'X y'=a}"},
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: inner),
+           ~s'#nr:p{x=#nr:q{x={1.500000e+00,<<"a">>}}}'},
+          # Cut at 99 bytes.
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: List.duplicate(:a, 200)),
+           "#nr:p{x=[#{Enum.map_join(1..200, ",", fn _i -> "a" end)}]}"}
+        ]
+
+        for {printed, text} <- rows do
+          assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                   term_error_result([neither_error("{1,#{text}}")])
+        end
+      end
+
+      test "renumbers the variables in a printed native record when a head has $25" do
+        rows = [
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: {:"$3", :"$25"}),
+           "#nr:p{x={'$0','$1'}}"},
+          {Hologram.NativeRecord.from_parts(:"$3", :"$25", true, "$26": 1), "#'$0':'$1'{'$2'=1}"}
+        ]
+
+        for {printed, text} <- rows do
+          spec = [{{:"$3", :"$25"}, [], [{1, printed}]}]
+
+          assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+                   term_error_result([neither_error("{1,#{text}}")])
+        end
+      end
+
+      test "renumbers the variables in a native record in a body when a head has $25" do
+        record = Hologram.NativeRecord.from_parts(:nr, :p, false, x: {:"$3", :"$25"})
+        renamed = Hologram.NativeRecord.from_parts(:nr, :p, false, x: {:"$0", :"$1"})
+
+        rows = [
+          {{:const, record}, renamed},
+          {{:const, {:a, record}}, {:a, renamed}},
+          {record, renamed},
+          {{{record, :"$25"}}, {renamed, 2}}
+        ]
+
+        for {body, expected} <- rows do
+          spec = [{{:"$3", :"$25"}, [], [body]}]
+
+          assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+        end
+      end
+
+      test "renumbers the variables in the module, name and field names of a native record" do
+        record = Hologram.NativeRecord.from_parts(:"$3", :"$25", true, "$26": 1)
+        renamed = Hologram.NativeRecord.from_parts(:"$0", :"$1", true, "$2": 1)
+        spec = [{{:"$3", :"$25"}, [], [{:const, record}]}]
+
+        # The server renames these names in place, and the record it gives is == to a new one, but
+        # not === to it.
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, renamed, [], []}
+      end
+
+      test "renumbers the variables in a native record in a head when the head has $25" do
+        build_record = &Hologram.NativeRecord.from_parts(:nr, :p, true, x: &1, y: &2)
+        original = build_record.(:"$3", :"$25")
+        renamed = build_record.(:"$0", :"$1")
+
+        spec = [{{:"$25", original}, [], [:"$25"]}]
+        assert :erlang.match_spec_test({1, renamed}, spec, :table) == {:ok, 1, [], []}
+        assert :erlang.match_spec_test({1, original}, spec, :table) == {:ok, false, [], []}
+
+        key_spec = [{{:"$25", %{original => 2}}, [], [:"$25"]}]
+        assert :erlang.match_spec_test({1, %{renamed => 2}}, key_spec, :table) == {:ok, 1, [], []}
+
+        assert :erlang.match_spec_test({1, %{original => 2}}, key_spec, :table) ==
+                 {:ok, false, [], []}
+      end
+
+      test "doesn't renumber the variables when $25 is only inside a native record in a head" do
+        record = Hologram.NativeRecord.from_parts(:nr, :p, true, x: :"$25")
+        spec = [{{:"$1", record}, [], [{:const, {:"$1", :"$25"}}]}]
+
+        assert :erlang.match_spec_test({1, record}, spec, :table) ==
+                 {:ok, {:"$1", :"$25"}, [], []}
+      end
+    end
+
     test "builds nested tuples and lists" do
       rows = [
         {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},

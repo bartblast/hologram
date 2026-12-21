@@ -22202,6 +22202,179 @@ describe("Erlang", () => {
         }
       });
 
+      describe("native records", () => {
+        const var0 = Type.atom("$0");
+        const var25 = Type.atom("$25");
+
+        const buildRecord = (fields, opts = {}) =>
+          nativeRecordFixture(Object.values(fields), {
+            name: "p",
+            fieldNames: Object.keys(fields),
+            ...opts,
+          });
+
+        const run25 = (body) =>
+          match_spec_test(
+            term,
+            Type.list([
+              clause(Type.tuple([var3, var25]), Type.list(), Type.list([body])),
+            ]),
+            atomTable,
+          );
+
+        it("prints native records in errors", () => {
+          const inner = buildRecord(
+            {x: Type.tuple([Type.float(1.5), Type.bitstring("a")])},
+            {name: "q"},
+          );
+
+          const rows = [
+            [buildRecord({x: integer1}), "#nr:p{x=1}"],
+            [buildRecord({x: integer1}, {isExported: false}), "#nr:p{x=1}"],
+            [buildRecord({}), "#nr:p{}"],
+            [
+              buildRecord({"X y": atomA}, {module: "A", name: "if1"}),
+              "#'A':if1{'X y'=a}",
+            ],
+            [
+              buildRecord({x: inner}),
+              '#nr:p{x=#nr:q{x={1.500000e+00,<<"a">>}}}',
+            ],
+            // Cut at 99 bytes.
+            [
+              buildRecord({x: Type.list(new Array(200).fill(atomA))}),
+              `#nr:p{x=[${new Array(200).fill("a").join(",")}]}`,
+            ],
+          ];
+
+          for (const [printed, text] of rows) {
+            assertBoxedStrictEqual(
+              run([], [Type.tuple([integer1, printed])]),
+              termErrorResult(neitherError(`{1,${text}}`)),
+            );
+          }
+        });
+
+        it("renumbers the variables in a printed native record when a head has $25", () => {
+          const rows = [
+            [
+              buildRecord({x: Type.tuple([var3, var25])}),
+              "#nr:p{x={'$0','$1'}}",
+            ],
+            [
+              buildRecord({$26: integer1}, {module: "$3", name: "$25"}),
+              "#'$0':'$1'{'$2'=1}",
+            ],
+          ];
+
+          for (const [printed, text] of rows) {
+            assertBoxedStrictEqual(
+              run25(Type.tuple([integer1, printed])),
+              termErrorResult(neitherError(`{1,${text}}`)),
+            );
+          }
+        });
+
+        it("renumbers the variables in a native record in a body when a head has $25", () => {
+          const opts = {isExported: false};
+          const record = buildRecord({x: Type.tuple([var3, var25])}, opts);
+          const renamed = buildRecord({x: Type.tuple([var0, var1])}, opts);
+
+          const rows = [
+            [constExpr(record), renamed],
+            [
+              constExpr(Type.tuple([atomA, record])),
+              Type.tuple([atomA, renamed]),
+            ],
+            [record, renamed],
+            [tupleExpr(record, var25), Type.tuple([renamed, integer2])],
+          ];
+
+          for (const [body, expected] of rows) {
+            assertBoxedStrictEqual(run25(body), okResult(expected));
+          }
+        });
+
+        it("renumbers the variables in the module, name and field names of a native record", () => {
+          const record = buildRecord(
+            {$26: integer1},
+            {module: "$3", name: "$25"},
+          );
+
+          const renamed = buildRecord(
+            {$2: integer1},
+            {module: "$0", name: "$1"},
+          );
+
+          assertBoxedStrictEqual(run25(constExpr(record)), okResult(renamed));
+        });
+
+        it("renumbers the variables in a native record in a head when the head has $25", () => {
+          const original = buildRecord({x: var3, y: var25});
+          const renamed = buildRecord({x: var0, y: var1});
+
+          const wrappers = [
+            (record) => record,
+            (record) => Type.map([[record, integer2]]),
+          ];
+
+          for (const wrap of wrappers) {
+            const head25 = Type.tuple([var25, wrap(original)]);
+
+            const spec = Type.list([
+              clause(head25, Type.list(), Type.list([var25])),
+            ]);
+
+            assertBoxedStrictEqual(
+              match_spec_test(
+                Type.tuple([integer1, wrap(renamed)]),
+                spec,
+                atomTable,
+              ),
+              okResult(integer1),
+            );
+
+            assertBoxedStrictEqual(
+              match_spec_test(
+                Type.tuple([integer1, wrap(original)]),
+                spec,
+                atomTable,
+              ),
+              okResult(Type.boolean(false)),
+            );
+          }
+        });
+
+        it("doesn't renumber the variables when $25 is only inside a native record in a head", () => {
+          const record = buildRecord({x: var25});
+          const constant = Type.tuple([var1, var25]);
+
+          const spec = Type.list([
+            clause(
+              Type.tuple([var1, record]),
+              Type.list(),
+              Type.list([constExpr(constant)]),
+            ),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(Type.tuple([integer1, record]), spec, atomTable),
+            okResult(constant),
+          );
+        });
+
+        // The server prints the fields in the order of its atom table, so this can't be mirrored by
+        // the consistency tests.
+        it("prints the fields of a native record in declaration order", () => {
+          const printed = buildRecord({y: integer1, x: integer2});
+
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError("{1,#nr:p{y=1,x=2}}")),
+          );
+        });
+      });
+
       it("builds nested tuples and lists", () => {
         const wrapList = (nested) => Type.list([nested]);
         const wrapTuple = (nested) => Type.tuple([nested]);
