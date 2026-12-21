@@ -5,25 +5,25 @@ import EtsTable from "./ets_table.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
-// All the ETS tables of the client: finding one by what :ets.new/2 returned for it, which process
-// owns it and who may use it. The objects in a table are EtsTable's job, and checking the arguments
-// and raising the errors is the ports' (erlang/ets.mjs), which reach this through ERTS.etsTables.
+// All the ETS tables of the client: finding one by its name or reference, which process owns it and
+// who may use it. The objects in a table are EtsTable's job, and checking the arguments and raising
+// the errors is the ports' (erlang/ets.mjs), which reach this through ERTS.etsTables.
 //
 // The scheduler is reached only as ERTS.scheduler, which is null in a build without pausable
 // execution. There, all code runs as the root process, which then owns every table.
 
+// All tables by the map key of their reference.
+const byReference = new Map();
+
 // The named tables by their name's text.
 const named = new Map();
-
-// The unnamed tables by the map key of their reference.
-const unnamed = new Map();
 
 // The tables of each process that has any, by the process's own PID object.
 const owned = new Map();
 
-// The references of deleted unnamed tables by their map key, held weakly. The BEAM has a different
-// error for the reference of a deleted table than for one that was never a table's, and it forgets
-// the deleted table's once nothing holds it or a copy of it. An entry goes when its reference is
+// The references of deleted tables by their map key, held weakly. The BEAM has a different error
+// for the reference of a deleted table than for one that was never a table's, and it forgets the
+// deleted table's once nothing holds it or a copy of it. An entry goes when its reference is
 // collected, and a held copy is that same object, see canonicalReference().
 const deletedIds = new Map();
 
@@ -85,7 +85,7 @@ export default class EtsTables {
     // Every decoded reference comes through here, and most pages have no tables. A reference of
     // another node is never a table's, and encoding it would add its node to the node table.
     if (
-      (unnamed.size === 0 && deletedIds.size === 0) ||
+      (byReference.size === 0 && deletedIds.size === 0) ||
       reference.node !== ERTS.nodeTable.CLIENT_NODE ||
       reference.creation !== 0
     ) {
@@ -94,7 +94,11 @@ export default class EtsTables {
 
     const key = Type.encodeMapKey(reference);
 
-    return unnamed.get(key)?.id ?? deletedIds.get(key)?.deref() ?? reference;
+    return (
+      byReference.get(key)?.reference ??
+      deletedIds.get(key)?.deref() ??
+      reference
+    );
   }
 
   // Makes an empty table owned by the current process and returns it, or returns null when the name
@@ -108,19 +112,17 @@ export default class EtsTables {
       return null;
     }
 
-    const id = isNamed ? name : ERTS.uniqueReference();
-
     const table = new EtsTable({
       ...options,
       heir: heir !== null && isLive(heir.pid) ? heir : null,
-      id,
       owner: currentPid(),
+      reference: ERTS.uniqueReference(),
     });
+
+    byReference.set(Type.encodeMapKey(table.reference), table);
 
     if (isNamed) {
       named.set(Type.atomToString(name), table);
-    } else {
-      unnamed.set(Type.encodeMapKey(id), table);
     }
 
     addToOwner(table);
@@ -130,13 +132,15 @@ export default class EtsTables {
 
   // Drops a table that create() or find() returned and that wasn't dropped yet.
   static delete(table) {
-    if (table.isNamed) {
-      named.delete(Type.atomToString(table.id));
-    } else {
-      const key = Type.encodeMapKey(table.id);
-      unnamed.delete(key);
-      deletedIds.set(key, new WeakRef(table.id));
-      deletedIdsCleanup.register(table.id, key);
+    const {isNamed, name, reference} = table;
+    const key = Type.encodeMapKey(reference);
+
+    byReference.delete(key);
+    deletedIds.set(key, new WeakRef(reference));
+    deletedIdsCleanup.register(reference, key);
+
+    if (isNamed) {
+      named.delete(Type.atomToString(name));
     }
 
     removeFromOwner(table);
@@ -158,7 +162,7 @@ export default class EtsTables {
       }
     } else if (Type.isReference(id)) {
       const key = Type.encodeMapKey(id);
-      table = unnamed.get(key);
+      table = byReference.get(key);
 
       if (table === undefined) {
         // The entry can outlive its reference for a while, so having one isn't enough.
@@ -207,10 +211,15 @@ export default class EtsTables {
 
   // Drops all tables and forgets the deleted ones.
   static reset() {
+    byReference.clear();
     named.clear();
-    unnamed.clear();
     owned.clear();
     deletedIds.clear();
+  }
+
+  // Returns the table with the given name atom, whoever may use it, or null when there's none.
+  static whereis(name) {
+    return named.get(Type.atomToString(name)) ?? null;
   }
 }
 

@@ -1980,6 +1980,26 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("ets whereis: bad table name, whatever the cause and arguments", () => {
+      for (const stacktrace of [
+        etsStacktrace("whereis", Type.list([Type.integer(1)])),
+        etsStacktrace("whereis", Type.list([Type.integer(1)]), "id"),
+        etsStacktrace("whereis", Type.integer(1)),
+      ]) {
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(
+          result,
+          Type.map([
+            [
+              Type.integer(1),
+              Type.bitstring("invalid table name (must be an atom)"),
+            ],
+          ]),
+        );
+      }
+    });
+
     it("ets unknown functions are formatted by their cause", () => {
       const stacktrace = etsStacktrace(
         "my_fun",

@@ -46,6 +46,7 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_iterator: "not a valid iterator",
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
+      bad_table_name: "invalid table name (must be an atom)",
       bitstring: "is a bitstring (expected a binary)",
       domain_error: "is outside the domain for this function",
       empty_binary: "a zero-sized binary is not allowed",
@@ -529,6 +530,10 @@ const Erlang_Erl_Stdlib_Errors = {
       return causeName === "already_exists"
         ? ["name_already_exists", ""]
         : ["", "bad_options"];
+    }
+
+    if (funName === "whereis") {
+      return ["bad_table_name"];
     }
 
     return [formatCause()];

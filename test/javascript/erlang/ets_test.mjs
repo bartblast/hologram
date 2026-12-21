@@ -26,6 +26,7 @@ describe("Erlang_Ets", () => {
   const ets_insert = Erlang_Ets["insert/2"];
   const ets_lookup = Erlang_Ets["lookup/2"];
   const ets_new = Erlang_Ets["new/2"];
+  const ets_whereis = Erlang_Ets["whereis/1"];
 
   const TABLE_TYPES = ["bag", "duplicate_bag", "ordered_set", "set"];
 
@@ -1008,6 +1009,89 @@ describe("Erlang_Ets", () => {
           () => newTable([option]),
           "ArgumentError",
           buildArgumentErrorMsg(2, "invalid options"),
+        );
+      }
+    });
+  });
+
+  describe("whereis/1", () => {
+    it("returns the same reference of a named table each time", () => {
+      newTable([namedTable]);
+      const result = ets_whereis(tableName);
+
+      assert.isTrue(Type.isReference(result));
+      assert.deepStrictEqual(ets_whereis(tableName), result);
+    });
+
+    it("private table of another process", () => {
+      runInProcess(() => newTable([namedTable, atom("private")]));
+
+      assert.isTrue(Type.isReference(ets_whereis(tableName)));
+    });
+
+    it("name with no table", () => {
+      // An unnamed table doesn't take its name.
+      newTable();
+
+      assert.deepStrictEqual(ets_whereis(tableName), atom("undefined"));
+    });
+
+    it("name of a deleted table", () => {
+      newTable([namedTable]);
+      ets_delete_1(tableName);
+
+      assert.deepStrictEqual(ets_whereis(tableName), atom("undefined"));
+    });
+
+    it("a new table with the same name has another reference", () => {
+      newTable([namedTable]);
+      const oldReference = ets_whereis(tableName);
+      ets_delete_1(tableName);
+      newTable([namedTable]);
+
+      assert.notDeepEqual(ets_whereis(tableName), oldReference);
+    });
+
+    it("the reference works as the table's id", () => {
+      newTable([namedTable]);
+      const reference = ets_whereis(tableName);
+
+      assertBoxedTrue(ets_insert(reference, tuple([a, integer(1)])));
+
+      const objects = Type.list([tuple([a, integer(1)])]);
+      assert.deepStrictEqual(ets_lookup(reference, a), objects);
+      assert.deepStrictEqual(ets_lookup(tableName, a), objects);
+
+      assertBoxedTrue(ets_delete_1(reference));
+      assert.deepStrictEqual(ets_whereis(tableName), atom("undefined"));
+    });
+
+    it("the reference of a deleted table is known as one", () => {
+      newTable([namedTable]);
+      const reference = ets_whereis(tableName);
+      ets_delete_1(tableName);
+
+      assertBoxedError(
+        () => ets_lookup(reference, a),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if the argument isn't an atom", () => {
+      for (const name of [
+        integer(1),
+        Type.bitstring("hologram_ets_test"),
+        ERTS.uniqueReference(),
+        newTable(),
+      ]) {
+        assertBoxedError(
+          () => ets_whereis(name),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid table name (must be an atom)"),
         );
       }
     });

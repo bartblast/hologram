@@ -11,7 +11,8 @@ import Type from "../type.mjs";
 // - type: "set", "ordered_set", "bag" or "duplicate_bag".
 // - keypos: the 1-based position of the key in an object, a JS number.
 // - protection: "public", "protected" or "private".
-// - id: the term :ets.new/2 returned, the name of a named table and a reference otherwise.
+// - name: the name atom given to :ets.new/2. Only a named table can be found by it.
+// - reference: the table's own reference, which a named table has too.
 // - isNamed: whether the table is a named one.
 // - owner: the PID term of the process that owns it.
 // - heir: null, or {pid, data}, where data is null when the heir gets no message.
@@ -25,12 +26,22 @@ export default class EtsTable {
   // Made public to make tests easier
   static MAX_CHUNK_SIZE = 512;
 
-  // eslint-disable-next-line hologram/no-term-field-access -- not a term
-  constructor({heir, id, isNamed, keypos, owner, protection, type}) {
+  constructor({
+    heir,
+    isNamed,
+    keypos,
+    name,
+    owner,
+    protection,
+    reference,
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    type,
+  }) {
     this.type = type;
     this.keypos = keypos;
     this.protection = protection;
-    this.id = id;
+    this.name = name;
+    this.reference = reference;
     this.isNamed = isNamed;
     this.owner = owner;
     this.heir = heir;
@@ -38,6 +49,11 @@ export default class EtsTable {
     const isOrdered = type === "ordered_set";
     this.objects = isOrdered ? null : HashMap.EMPTY;
     this.chunks = isOrdered ? [] : null;
+  }
+
+  // The term :ets.new/2 returns for the table: a named table's name and the reference otherwise.
+  get id() {
+    return this.isNamed ? this.name : this.reference;
   }
 
   // Deletes all objects with the given key.

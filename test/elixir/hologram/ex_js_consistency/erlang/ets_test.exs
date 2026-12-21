@@ -792,4 +792,76 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       end
     end
   end
+
+  describe "whereis/1" do
+    test "returns the same reference of a named table each time" do
+      new_table([:named_table])
+      result = :ets.whereis(@table_name)
+
+      assert is_reference(result)
+      assert :ets.whereis(@table_name) == result
+    end
+
+    test "private table of another process" do
+      run_in_process(fn -> new_table([:named_table, :private]) end)
+
+      assert is_reference(:ets.whereis(@table_name))
+    end
+
+    test "name with no table" do
+      # An unnamed table doesn't take its name.
+      new_table()
+
+      assert :ets.whereis(@table_name) == :undefined
+    end
+
+    test "name of a deleted table" do
+      new_table([:named_table])
+      :ets.delete(@table_name)
+
+      assert :ets.whereis(@table_name) == :undefined
+    end
+
+    test "a new table with the same name has another reference" do
+      new_table([:named_table])
+      old_reference = :ets.whereis(@table_name)
+      :ets.delete(@table_name)
+      new_table([:named_table])
+
+      assert :ets.whereis(@table_name) != old_reference
+    end
+
+    test "the reference works as the table's id" do
+      new_table([:named_table])
+      reference = :ets.whereis(@table_name)
+
+      assert :ets.insert(reference, {:a, 1}) == true
+      assert :ets.lookup(reference, :a) == [{:a, 1}]
+      assert :ets.lookup(@table_name, :a) == [{:a, 1}]
+
+      assert :ets.delete(reference) == true
+      assert :ets.whereis(@table_name) == :undefined
+    end
+
+    test "the reference of a deleted table is known as one" do
+      new_table([:named_table])
+      reference = :ets.whereis(@table_name)
+      :ets.delete(@table_name)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the table identifier does not refer to an existing ETS table"
+                   ),
+                   {:ets, :lookup, [reference, :a]}
+    end
+
+    test "raises ArgumentError if the argument isn't an atom" do
+      for name <- [1, "hologram_ets_test", make_ref(), new_table()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid table name (must be an atom)"),
+                     {:ets, :whereis, [name]}
+      end
+    end
+  end
 end

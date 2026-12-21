@@ -22,11 +22,12 @@ const ALL_TYPES = ["set", "ordered_set", "bag", "duplicate_bag"];
 function buildTable(type, keypos = 1) {
   return new EtsTable({
     heir: null,
-    id: atom("my_table"),
     isNamed: true,
     keypos,
+    name: atom("my_table"),
     owner: ERTS.INIT_PID,
     protection: "protected",
+    reference: ERTS.uniqueReference(),
     type,
   });
 }
@@ -59,27 +60,48 @@ function shuffledRange(count) {
 describe("EtsTable", () => {
   it("constructor", () => {
     const heir = {pid: ERTS.INIT_PID, data: a};
-    const id = atom("my_table");
+    const name = atom("my_table");
+    const reference = ERTS.uniqueReference();
 
     const table = new EtsTable({
       heir,
-      id,
       isNamed: true,
       keypos: 2,
+      name,
       owner: ERTS.INIT_PID,
       protection: "private",
+      reference,
       type: "bag",
     });
 
     assert.strictEqual(table.heir, heir);
-    assert.strictEqual(table.id, id);
     assert.isTrue(table.isNamed);
     assert.strictEqual(table.keypos, 2);
+    assert.strictEqual(table.name, name);
     assert.strictEqual(table.owner, ERTS.INIT_PID);
     assert.strictEqual(table.protection, "private");
+    assert.strictEqual(table.reference, reference);
 
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.strictEqual(table.type, "bag");
+  });
+
+  it("id", () => {
+    const options = {
+      heir: null,
+      keypos: 1,
+      name: a,
+      owner: ERTS.INIT_PID,
+      protection: "protected",
+      reference: ERTS.uniqueReference(),
+      type: "set",
+    };
+
+    const namedTable = new EtsTable({...options, isNamed: true});
+    const unnamedTable = new EtsTable({...options, isNamed: false});
+
+    assert.strictEqual(namedTable.id, a);
+    assert.strictEqual(unnamedTable.id, options.reference);
   });
 
   it("keyOf()", () => {

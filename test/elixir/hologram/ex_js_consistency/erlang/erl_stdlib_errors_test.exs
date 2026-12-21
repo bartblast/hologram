@@ -809,6 +809,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "ets whereis: bad table name, whatever the cause and arguments" do
+      for stacktrace <- [
+            [{:ets, :whereis, [1], @error_info}],
+            [{:ets, :whereis, [1], ets_error_info(:id)}],
+            [{:ets, :whereis, 1, @error_info}]
+          ] do
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "invalid table name (must be an atom)"
+               }
+      end
+    end
+
     test "ets unknown functions are formatted by their cause" do
       stacktrace = [{:ets, :my_fun, [:my_table, :a], ets_error_info(:id)}]
 

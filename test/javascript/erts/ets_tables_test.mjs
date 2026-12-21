@@ -88,6 +88,15 @@ describe("EtsTables", () => {
       );
     });
 
+    it("a copy of a named table's reference", () => {
+      const table = createNamed();
+
+      assert.strictEqual(
+        EtsTables.canonicalReference(copyReference(table.reference)),
+        table.reference,
+      );
+    });
+
     it("a copy of a deleted table's reference, while the original is held", async () => {
       const ref = create().id;
       EtsTables.delete(EtsTables.find(ref, "write"));
@@ -158,6 +167,7 @@ describe("EtsTables", () => {
 
       assert.instanceOf(table, EtsTable);
       assert.strictEqual(table.id, myTable);
+      assert.isTrue(Type.isReference(table.reference));
       assert.isTrue(table.isNamed);
       assert.strictEqual(table.keypos, 2);
       assert.strictEqual(table.protection, "private");
@@ -231,6 +241,17 @@ describe("EtsTables", () => {
       assert.strictEqual(EtsTables.find(myTable, "read"), table);
     });
 
+    it("keeps the reference of a named table known as a deleted one", () => {
+      const table = createNamed();
+      EtsTables.delete(table);
+
+      assert.strictEqual(EtsTables.find(table.reference, "read"), "id");
+
+      // A new table with the same name has a reference of its own.
+      createNamed();
+      assert.strictEqual(EtsTables.find(table.reference, "read"), "id");
+    });
+
     it("keeps the owner's other tables", () => {
       const table1 = create();
       const table2 = create();
@@ -288,6 +309,16 @@ describe("EtsTables", () => {
       assert.strictEqual(EtsTables.find(table.id, "read"), table);
       assert.strictEqual(
         EtsTables.find(copyReference(table.id), "read"),
+        table,
+      );
+    });
+
+    it("a named table by reference and by an equal copy of it", () => {
+      const table = createNamed();
+
+      assert.strictEqual(EtsTables.find(table.reference, "read"), table);
+      assert.strictEqual(
+        EtsTables.find(copyReference(table.reference), "read"),
         table,
       );
     });
@@ -393,15 +424,40 @@ describe("EtsTables", () => {
     EtsTables.delete(deletedTable);
 
     const unnamedTable = create();
-    createNamed();
+    const namedTable = createNamed();
 
     EtsTables.reset();
 
     assert.strictEqual(EtsTables.owned.size, 0);
     assert.strictEqual(EtsTables.find(deletedTable.id, "read"), "type");
     assert.strictEqual(EtsTables.find(unnamedTable.id, "read"), "type");
+    assert.strictEqual(EtsTables.find(namedTable.reference, "read"), "type");
     assert.strictEqual(EtsTables.find(myTable, "read"), "id");
     assert.isNotNull(createNamed());
+  });
+
+  describe("whereis()", () => {
+    it("a named table", () => {
+      const table = createNamed();
+      assert.strictEqual(EtsTables.whereis(Type.atom("my_table")), table);
+    });
+
+    it("a private table of another process", () => {
+      const {result: table} = runInProcess(() =>
+        createNamed({protection: "private"}),
+      );
+
+      assert.strictEqual(EtsTables.whereis(myTable), table);
+    });
+
+    it("a name with no table", () => {
+      // An unnamed table doesn't take its name.
+      create();
+      assert.isNull(EtsTables.whereis(myTable));
+
+      EtsTables.delete(createNamed());
+      assert.isNull(EtsTables.whereis(myTable));
+    });
   });
 
   describe("in a build without the scheduler", () => {

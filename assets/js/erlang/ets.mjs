@@ -1028,6 +1028,17 @@ const Erlang_Ets = {
   },
   // End new/2
   // Deps: []
+
+  // Start whereis/1
+  "whereis/1": (name) => {
+    if (!Type.isAtom(name)) {
+      Interpreter.raiseBifError("badarg", "ets", "whereis", [name]);
+    }
+
+    return ERTS.etsTables.whereis(name)?.reference ?? Type.atom("undefined");
+  },
+  // End whereis/1
+  // Deps: []
 };
 
 export default Erlang_Ets;
