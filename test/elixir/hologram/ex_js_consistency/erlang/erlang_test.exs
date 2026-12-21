@@ -10481,6 +10481,110 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.match_spec_test(term, spec, :table) == {:ok, 2, [], []}
     end
 
+    test "builds the terms of a body" do
+      # A map with the keys from 1 to 40, each its own value but for the key 7
+      identity_map = Map.new(1..40, &{&1, &1})
+      big_map = &Map.put(identity_map, 7, &1)
+
+      big_map_with_key = fn key, value ->
+        value
+        |> big_map.()
+        |> Map.put(key, value)
+      end
+
+      rows = [
+        {[{{:"$1", :"$2"}}], {1, 2}},
+        {[{{:"$1", {{:"$2", {{:"$1"}}}}}}], {1, {2, {1}}}},
+        {[{{}}], {}},
+        {[[:"$1", :"$2"]], [1, 2]},
+        {[[:"$1" | :"$2"]], [1 | 2]},
+        # The tail's value is a list, so the built list is a proper one.
+        {[[:"$1" | :"$$"]], [1, 1, 2]},
+        {[List.duplicate(:"$1", 500)], List.duplicate(1, 500)},
+        {[{{:"$_", :"$$"}}], {{1, 2}, [1, 2]}},
+        {[[:"$_", :"$$"]], [{1, 2}, [1, 2]]},
+        {[{{:a, [1 | 2]}}], {:a, [1 | 2]}},
+        {[[:a, {{:b}}]], [:a, {:b}]},
+        {[{{:a, :"$1", :b, [:x, :"$2", :y]}}], {:a, 1, :b, [:x, 2, :y]}},
+        {[:"$1", {{:"$1"}}, [:"$2"]], [2]},
+        {[%{:a => :"$1", 3 => :"$2"}], %{:a => 1, 3 => 2}},
+        {[%{:"$1" => :"$2"}], %{1 => 2}},
+        {[%{}], %{}},
+        {[%{a: {{1}}}], %{a: {1}}},
+        {[{{:a, %{b: :"$1"}}}], {:a, %{b: 1}}},
+        {[%{{{:"$1"}} => {{:"$2"}}}], %{{1} => {2}}},
+        {[big_map.(:"$2")], big_map.(2)},
+        {[big_map_with_key.({{:"$1"}}, :"$2")], big_map_with_key.({1}, 2)},
+        {[{:const, {{3}}}], {{3}}},
+        {[{:const, :"$1"}], :"$1"},
+        {[{:const, {1}}], {1}},
+        {[[{{3}}, {:const, {{:a}}}]], [{3}, {{:a}}]},
+        {[{{:"$1", {:const, :"$2"}}}], {1, :"$2"}}
+      ]
+
+      for {body, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], body}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "fails the clause for a guard that builds a term other than true" do
+      for guard <- [{{true}}, [true], %{true => true}, {:const, :x}] do
+        spec = [{{:"$1", :"$2"}, [guard], [:ok]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, false, [], []}
+      end
+    end
+
+    test "passes a guard that is the constant true" do
+      spec = [{{:"$1", :"$2"}, [{:const, true}], [:ok]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, :ok, [], []}
+    end
+
+    test "renumbers the variables in a constant when a head has $25" do
+      spec = [{{:"$25"}, [], [{:const, :"$25"}]}]
+
+      assert :erlang.match_spec_test({1}, spec, :table) == {:ok, :"$0", [], []}
+    end
+
+    test "returns the unbound variable errors in the order the parts are compiled" do
+      # The keys from 1 to 40 and one key that is a variable
+      big_map_with_variable_key =
+        1..40
+        |> Map.new(&{&1, &1})
+        |> Map.put(:"$3", :"$4")
+
+      rows = [
+        {[], [{{:"$1", [:"$2", :"$3"], :"$4"}}], [4, 2, 3, 1]},
+        {[], [{{:"$1", [:"$2", :"$3" | :"$4"], :"$5"}}], [5, 2, 3, 4, 1]},
+        {[[:"$2"]], [{{:"$3", :"$1"}}], [2, 1, 3]},
+        {[], [%{:"$3" => :"$4"}], [4, 3]},
+        {[], [%{{{:"$1"}} => :"$2", [:"$3"] => :"$4"}], [4, 2, 3, 1]},
+        {[], [big_map_with_variable_key], [3, 4]}
+      ]
+
+      for {guards, body, numbers} <- rows do
+        errors = Enum.map(numbers, &{:error, ~c"Variable $#{&1} is unbound."})
+
+        assert :erlang.match_spec_test(:a, [{:a, guards, body}], :table) == {:error, errors}
+      end
+    end
+
+    test "builds nested tuples and lists" do
+      rows = [
+        {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
+        {nest_deeply(:"$1", &[&1], 500), nest_deeply(1, &[&1], 500)}
+      ]
+
+      for {body, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [body]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
     test "raises ArgumentError if the third argument is not a valid type" do
       assert_error ArgumentError,
                    build_argument_error_msg(3, "invalid type for match spec"),
