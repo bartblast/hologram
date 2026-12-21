@@ -36,10 +36,12 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # jumps? whether the function jumps to one of its labels, catch the JS of the function's catch
   # block, or nil, calls what the function's code calls or refers to, and error_info_formatters the
   # formatters its literals name in an error_info option, which it calls when it raises through
-  # erlang:error/3. names_modules? says whether the module is Elixir-named, which makes the alias
-  # atoms it names calls. stacktraces? says whether the code writes source locations, for client
-  # stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are compiled to
-  # calls on the client's StringUnicode class (see Hologram.Compiler.Bytecode.UnicodeTables).
+  # erlang:error/3 (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds those named in the maps
+  # it builds at runtime). names_modules? says whether the module is Elixir-named, which makes the
+  # alias atoms it names calls. stacktraces? says whether the code writes source locations, for
+  # client stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are
+  # compiled to calls on the client's StringUnicode class (see
+  # Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
           async_mfas: MapSet.t(mfa),

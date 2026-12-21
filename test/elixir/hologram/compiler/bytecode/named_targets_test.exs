@@ -117,4 +117,12 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
              {Process, :hibernate, 3}
            ]
   end
+
+  test "no_writes/0" do
+    result = no_writes()
+
+    assert :test_heap in result
+    assert :line in result
+    refute :move in result
+  end
 end

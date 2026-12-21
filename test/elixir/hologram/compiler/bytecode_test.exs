@@ -1209,8 +1209,23 @@ defmodule Hologram.Compiler.BytecodeTest do
                {:named, 1} => [{:erlang, :error, 3}, {:m, :fmt, 2}],
                {:default, 1} => [{:calls_test, :format_error, 2}, {:erlang, :error, 3}],
                {:non_atom, 1} => [{:erlang, :error, 3}],
-               {:runtime_map, 1} => [{:erlang, :error, 3}],
+               {:runtime_map, 1} => [{:calls_test, :format_error, 2}, {:erlang, :error, 3}],
                {:no_error_call, 0} => []
+             }
+    end
+
+    test "error_info formatter named by a map built at runtime" do
+      assert calls("""
+             -export([named/1, runtime_module/2, no_error_call/1]).
+             named(X) ->
+               ErrorInfo = \#{cause => X, module => m, function => fmt},
+               erlang:error(badarg, [X], [{error_info, ErrorInfo}]).
+             runtime_module(X, M) -> erlang:error(badarg, [X], [{error_info, \#{module => M}}]).
+             no_error_call(X) -> [{error_info, \#{cause => X}}].
+             """) == %{
+               {:named, 1} => [{:erlang, :error, 3}, {:m, :fmt, 2}],
+               {:runtime_module, 2} => [{:erlang, :error, 3}],
+               {:no_error_call, 1} => []
              }
     end
 
@@ -1232,6 +1247,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
       assert MapSet.member?(calls[{:named_formatter, 1}], {:my_formatter_module, :fmt, 2})
       assert MapSet.member?(calls[{:default_formatter, 1}], {Module1, :format_error, 2})
+      assert MapSet.member?(calls[{:runtime_map_formatter, 1}], {:my_formatter_module, :fmt, 2})
     end
 
     test "Elixir modules an Elixir module names by their alias atoms" do

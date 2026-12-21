@@ -67,6 +67,13 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   @spec naming_mfas() :: [mfa]
   def naming_mfas, do: @naming_mfas
 
+  @doc """
+  Returns the names of the instructions that write no register, for the scans that keep what each
+  register holds.
+  """
+  @spec no_writes() :: [atom]
+  def no_writes, do: @no_writes
+
   defp scan(instruction, known)
        when elem(instruction, 0) in @call_opcodes and elem(instruction, 2) in @naming_extfuncs,
        do: {target(known), %{}}
