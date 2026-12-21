@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
+  alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.NativeRecord
   alias Hologram.Test.BytecodeRunner
@@ -165,6 +166,12 @@ defmodule Hologram.Compiler.BytecodeTest do
 
   defp function(body), do: %{@g | body: body}
 
+  defp label_numbers(js, regex) do
+    regex
+    |> Regex.scan(js, capture: :all_but_first)
+    |> Enum.map(fn [number] -> String.to_integer(number) end)
+  end
+
   test "lays out a module" do
     assert compile(@beam_file, @families) ==
              normalize_newlines("""
@@ -189,18 +196,18 @@ defmodule Hologram.Compiler.BytecodeTest do
              });
              const f1 = Interpreter.defineErlangFunction("m", "safe", 1, (x0) => {
              let h;
-             let label = 7;
+             let label = 2;
              body: for (;;) try {
              switch (label) {
-             case 7:
+             case 2:
              h = 1;
              throw x0;
-             case 8:
+             case 3:
              x0 = c3;
              return x0;
              }
              } catch (error) {
-             {label = 8; continue body;}
+             {label = 3; continue body;}
              }
              });
              const f2 = Interpreter.defineErlangFunction("m", "f", 0, () => {
@@ -605,6 +612,66 @@ defmodule Hologram.Compiler.BytecodeTest do
                }, false);
                })();
                """)
+    end
+
+    # Between them the functions have every place that writes a label: a jump, a handler, a resume
+    # label, the waits for a message and for a timeout, and the label after a plain fun call.
+    test "numbers the labels of a later function like those of the first one" do
+      body = """
+      (F, X) ->
+        Y = try F(id(X)) catch _:_ -> raised end,
+        receive
+          {Y, Z} when is_atom(Z) -> Z
+        after X ->
+          receive {last, Z} -> {id(Z), Y} end
+        end.
+      """
+
+      source = """
+      -module(labels_test).
+      -export([first/2, second/2]).
+      first#{body}
+      second#{body}
+      id(X) -> X.
+      """
+
+      mfas =
+        MapSet.new([
+          {:labels_test, :first, 2},
+          {:labels_test, :second, 2},
+          {:labels_test, :id, 1}
+        ])
+
+      js =
+        source
+        |> read_source()
+        |> compile(Enum.uniq([Receives | families()]),
+          pausable_mfas: mfas,
+          stacktraces?: false
+        )
+
+      [_constants, first, second | _others] = String.split(js, ~r/^const f\d = /m)
+
+      assert second == String.replace(first, ~s/"first"/, ~s/"second"/)
+
+      assert first =~ "function p(S, label = 2, thrown) {"
+      assert first =~ "\ncase 2:\n"
+      assert first =~ ~r/handler = \d+;/
+      assert first =~ ~r/S\.push\(.*p, \d+\);/
+      assert first =~ ~r/waitForMessage\(\d+\);/
+      assert first =~ ~r/waitForMessage\(\d+, timeout, \d+\);/
+
+      # Every label the code goes to has a case, and every case is at or above the entry label.
+      cases = label_numbers(first, ~r/^case (\d+):/m)
+
+      targets =
+        label_numbers(first, ~r/(?:label|handler) = (\d+)/) ++
+          label_numbers(first, ~r/p, (\d+)\);/) ++
+          label_numbers(first, ~r/waitForMessage\((\d+)/) ++
+          label_numbers(first, ~r/timeout, (\d+)\)/)
+
+      assert Enum.all?(targets, &(&1 in cases))
+      assert Enum.min(cases) == 2
     end
 
     test "gives the same output for an empty set and for a set of other modules' functions" do

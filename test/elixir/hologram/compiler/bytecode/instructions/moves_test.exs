@@ -760,7 +760,15 @@ defmodule Hologram.Compiler.Bytecode.Instructions.MovesTest do
     test "swap", %{tmp_dir: tmp_dir} do
       first = %{function([{:swap, {:x, 0}, {:x, 1}}], 2) | name: :first}
       moved = [{:swap, {:x, 0}, {:x, 1}}, {:move, {:x, 1}, {:x, 0}}]
-      second = %{function(moved, 2) | name: :second, entry: 5, fail: 4}
+
+      second = %{
+        name: :second,
+        arity: 2,
+        entry: 5,
+        fail: 4,
+        location: nil,
+        body: moved ++ [{:label, 6}, :return]
+      }
 
       assert run_js(
                beam_file(:moves_test_swap, [first, second]),

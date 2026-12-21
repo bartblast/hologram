@@ -310,12 +310,40 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
       assert {"{label = 2; continue body;}", %{jumps?: true}} = jump(context, 2)
     end
 
+    test "to a label of a later function gives its number in the function", %{context: context} do
+      later = %{@other_function | body: [{:label, 8}, :return]}
+
+      assert {"{label = 4; continue body;}", _context} = jump(for_function(context, later), 8)
+    end
+
     test "to label 0 or a label outside the function raises ArgumentError", %{context: context} do
       for label <- [0, 6] do
         assert_raise ArgumentError, ~s/no label #{label} in :"m\\"n"."a'b"\/2/, fn ->
           jump(context, label)
         end
       end
+    end
+  end
+
+  describe "label_js/2" do
+    test "numbers the labels of the module's first function as the BEAM does", %{
+      context: context
+    } do
+      assert Enum.map([1, 2, 4], &label_js(context, &1)) == ["1", "2", "4"]
+    end
+
+    test "numbers the labels of a later function like those of the first", %{context: context} do
+      later_context = for_function(context, @other_function)
+
+      assert Enum.map([5, 6, 8], &label_js(later_context, &1)) == ["1", "2", "4"]
+    end
+
+    test "raises ArgumentError for a label below the func_info label", %{context: context} do
+      later_context = for_function(context, @other_function)
+
+      assert_raise ArgumentError,
+                   ~s/label 4 is below the func_info label 5 in :"m\\"n".g\/0/,
+                   fn -> label_js(later_context, 4) end
     end
   end
 

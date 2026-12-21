@@ -85,7 +85,7 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
       jump_js,
       "\n",
       restore_js,
-      "\ncase #{label}:"
+      "\ncase #{Context.label_js(new_context, label)}:"
     ]
 
     {js, new_context}
@@ -109,9 +109,10 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   @spec wait(Context.t(), pos_integer) :: {iodata, Context.t()}
   def wait(context, loop_label) do
     {saved, saved_context} = saved(context, "the receive")
-    {label, message_js, new_context} = message_case(saved_context, saved, loop_label)
+    {label_js, message_js, new_context} = message_case(saved_context, saved, loop_label)
 
-    {[push_for_wait_js(saved), " return $.waitForMessage(#{label});\n", message_js], new_context}
+    {[push_for_wait_js(saved), " return $.waitForMessage(#{label_js});\n", message_js],
+     new_context}
   end
 
   @doc """
@@ -132,29 +133,31 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
     kept_timeout = if x_register?(src), do: [timeout], else: []
     saved = frame ++ kept_timeout
 
-    {label, message_js, message_context} = message_case(saved_context, saved, loop_label)
+    {label_js, message_js, message_context} = message_case(saved_context, saved, loop_label)
     {timeout_label, new_context} = Context.new_label(message_context)
+    timeout_label_js = Context.label_js(new_context, timeout_label)
 
     js = [
       "{const timeout = Interpreter.receiveTimeout(#{timeout});\n",
       push_for_wait_js(saved),
-      " return $.waitForMessage(#{label}, timeout, #{timeout_label});}\n",
+      " return $.waitForMessage(#{label_js}, timeout, #{timeout_label_js});}\n",
       message_js,
-      "\ncase #{timeout_label}:",
+      "\ncase #{timeout_label_js}:",
       restore_js(saved)
     ]
 
     {js, new_context}
   end
 
-  # The case a waiting function goes on at when a message arrives, which jumps back to the receive.
-  # The scheduler is given the label itself, as the next block to run. It isn't a resume label,
-  # because no callee raises into the function while it waits.
+  # The case a waiting function goes on at when a message arrives, which jumps back to the receive,
+  # with the JS of its label. The scheduler is given the label itself, as the next block to run. It
+  # isn't a resume label, because no callee raises into the function while it waits.
   defp message_case(context, saved, loop_label) do
     {label, label_context} = Context.new_label(context)
     {jump_js, new_context} = Context.jump(label_context, loop_label)
+    label_js = Context.label_js(new_context, label)
 
-    {label, ["case #{label}:", restore_js(saved), "\n", jump_js], new_context}
+    {label_js, ["case #{label_js}:", restore_js(saved), "\n", jump_js], new_context}
   end
 
   defp push_for_wait_js(saved), do: ["S.push(", Enum.map(saved, &[&1, ", "]), "p);"]
@@ -170,15 +173,16 @@ defmodule Hologram.Compiler.Bytecode.Blocks do
   # plain call.
   defp split(context, callee) do
     {label, label_context} = Context.resume_label(context)
+    label_js = Context.label_js(label_context, label)
 
     {saved, saved_context} = saved(label_context, callee)
     rethrow_js = if context.catches?, do: "\nif (thrown !== undefined) throw thrown;", else: []
 
     {_x0, new_context} = Context.register(saved_context, {:x, 0})
 
-    push_js = ["S.push(", Enum.map(saved, &[&1, ", "]), "p, #{label});"]
+    push_js = ["S.push(", Enum.map(saved, &[&1, ", "]), "p, #{label_js});"]
 
-    {push_js, ["case #{label}:", restore_js(saved), rethrow_js], new_context}
+    {push_js, ["case #{label_js}:", restore_js(saved), rethrow_js], new_context}
   end
 
   # The JS locals the function needs after it leaves the current block, in the order they're pushed.

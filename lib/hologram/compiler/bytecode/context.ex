@@ -386,10 +386,27 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   def jump(%Context{labels: labels} = context, label) do
     if MapSet.member?(labels, label) do
-      {"{label = #{label}; continue body;}", %{context | jumps?: true}}
+      {"{label = #{label_js(context, label)}; continue body;}", %{context | jumps?: true}}
     else
       raise ArgumentError, "no label #{label} in #{function_label(context)}"
     end
+  end
+
+  @doc """
+  Returns the number the output has for the given label of the current function.
+
+  BEAM labels run through the whole module, so the output numbers them as if the function were the
+  module's first: its func_info label is 1, its entry label 2, and so on. That makes similar
+  functions the same text, which compresses better. The context itself keeps the BEAM's labels.
+  Raises `ArgumentError` for a label below the func_info label, which erlc never gives.
+  """
+  @spec label_js(t, pos_integer) :: String.t()
+  def label_js(%Context{fail: fail}, label) when label >= fail,
+    do: Integer.to_string(label - fail + 1)
+
+  def label_js(%Context{fail: fail} = context, label) do
+    raise ArgumentError,
+          "label #{label} is below the func_info label #{fail} in #{function_label(context)}"
   end
 
   @doc """

@@ -14,9 +14,11 @@ defmodule Hologram.Compiler.Bytecode do
   positions, which aren't terms and never reach user code. A function without labels, jumps or a
   catch block is straight code. Any other function runs a labeled loop around a switch on `label`,
   one case per label, consecutive cases falling through like BEAM code, wrapped in `try` when it has
-  a catch block. The table lookups of `:unicode_util` are the exception: each one is a call on the
-  module's instance of the `StringUnicode` class, `unicode`, declared after the constants (see
-  `Hologram.Compiler.Bytecode.UnicodeTables`).
+  a catch block. BEAM labels run through the whole module, but the output numbers each function's
+  labels as if it were the module's first, from its entry label 2 on, so similar functions give the
+  same text, which compresses better. The table lookups of `:unicode_util` aren't compiled from their
+  code: each one is a call on the module's instance of the `StringUnicode` class, `unicode`, declared
+  after the constants (see `Hologram.Compiler.Bytecode.UnicodeTables`).
 
   ## Pausable functions
 
@@ -90,7 +92,7 @@ defmodule Hologram.Compiler.Bytecode do
     2. wrap any temporary declaration in its own `{ ... }` block, since all cases of a switch
        share one scope,
     3. jump only through `Context.jump/2` (`continue body;` also works from inside the family's
-       own loop),
+       own loop), and write any other label with `Context.label_js/2`,
     4. never fall through after a jump or a return,
     5. write the current location (`context.location`) onto the function's frame with
        `Context.location_js/1` before a call or a raise, since frames are registered without a
@@ -500,11 +502,12 @@ defmodule Hologram.Compiler.Bytecode do
   # its callee raised.
   defp pausable_function_js(function, context, js_name, body_js, exported?) do
     catches? = context.catches? and context.resume_labels != []
+    entry_label = Context.label_js(context, context.entry)
 
     params =
       cond do
-        catches? -> "S, label = #{context.entry}, thrown"
-        loop?(function, context) -> "S, label = #{context.entry}"
+        catches? -> "S, label = #{entry_label}, thrown"
+        loop?(function, context) -> "S, label = #{entry_label}"
         true -> "S"
       end
 
@@ -597,7 +600,8 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp replace_hibernate_body(function, _module), do: function
 
-  defp compile_instruction({:label, label}, context, _table), do: {"case #{label}:\n", context}
+  defp compile_instruction({:label, label}, context, _table),
+    do: {"case #{Context.label_js(context, label)}:\n", context}
 
   defp compile_instruction({:line, [{:location, file, line}]}, context, _table),
     do: {[], %{context | location: {file, line}}}
@@ -764,7 +768,8 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   defp loop_js(context, body_js) do
-    switch_js = ["switch (label) {\ncase #{context.entry}:\n", body_js, "}\n"]
+    entry_label = Context.label_js(context, context.entry)
+    switch_js = ["switch (label) {\ncase #{entry_label}:\n", body_js, "}\n"]
 
     loop_js =
       if context.catch do
@@ -776,7 +781,7 @@ defmodule Hologram.Compiler.Bytecode do
     # In pausable mode the label to start at is a param.
     if context.mode == :pausable,
       do: loop_js,
-      else: ["let label = #{context.entry};\n", loop_js]
+      else: ["let label = #{entry_label};\n", loop_js]
   end
 
   defp encode_atom(atom) do
