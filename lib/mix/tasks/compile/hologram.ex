@@ -652,10 +652,17 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       copy_changed_modules = copy_changed_modules(cache.encoding_inputs, async_copy_mfas)
 
+      # Read from the same graph as the async MFAs, which still has every function that calls one.
+      async_changed_modules =
+        async_changed_modules(cache.encoding_inputs, call_graph, async_mfas)
+
       # The modules whose JavaScript can differ from what the kept bundles hold, which the bundle
-      # keep checks below read.
+      # keep checks below read. The edit's reach stops at protocol functions, so it misses the
+      # functions that start or stop waiting for a task through a protocol, and the waiting code
+      # that calls them (see async_changed_modules/3).
       bundle_reaching_modules =
         reaching_modules
+        |> MapSet.union(async_changed_modules)
         |> MapSet.union(copy_changed_modules)
         |> MapSet.union(built_in_impl_protocols(new_impls, new_module_info_plt))
 
@@ -2693,6 +2700,33 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
+  # The modules of the functions that entered or left the async MFAs since the kept encoding inputs,
+  # and of the waiting functions that call one of them directly: waiting code calls a function that
+  # waits differently from one that doesn't, so its JavaScript changes too. A caller that doesn't
+  # wait calls the plain version either way. With the async MFAs unchanged the graph isn't read.
+  # With no kept inputs, all the async MFAs' modules.
+  defp async_changed_modules(%{async_mfas: kept_async_mfas}, call_graph, async_mfas) do
+    changed_mfas =
+      kept_async_mfas
+      |> MapSet.symmetric_difference(async_mfas)
+      |> MapSet.to_list()
+
+    waiting_callers =
+      if changed_mfas == [] do
+        []
+      else
+        call_graph
+        |> CallGraph.list_callers(changed_mfas)
+        |> Enum.filter(&MapSet.member?(async_mfas, &1))
+      end
+
+    MapSet.new(changed_mfas ++ waiting_callers, fn {module, _function, _arity} -> module end)
+  end
+
+  defp async_changed_modules(_kept_inputs, _call_graph, async_mfas) do
+    MapSet.new(async_mfas, fn {module, _function, _arity} -> module end)
+  end
+
   # The modules of the functions that entered or left the copy MFAs since the kept encoding inputs,
   # all the copy MFAs' modules when none are kept. A function's copy is part of its module's
   # encoding, so only these modules' encodings change with the copy MFAs, which is why the copy
@@ -2852,10 +2886,13 @@ defmodule Mix.Tasks.Compile.Hologram do
   # calls, directly or not, changes whether that one can pause or waits for a task. When no protocol
   # call is between them, its own module and its callers' reach that edit too, so their bundles are
   # rebuilt with the ones the edit reaches (see CallGraph.list_modules_reaching/2). That walk stops
-  # at protocol functions, so when an edited implementation starts or stops waiting for a task, the
-  # bundles with the functions that reach it only through the protocol can be kept with code compiled
-  # for the old set. Turning the setting on or off rebuilds every bundle (see
-  # Hologram.Compiler.build_bundle_inputs/1).
+  # at protocol functions, but a protocol's dispatcher always counts as able to pause, so through a
+  # protocol the set changes only as functions start or stop waiting for a task, and the bundles
+  # with those are rebuilt too (see async_changed_modules/3). Turning the setting on or off rebuilds
+  # every bundle (see Hologram.Compiler.build_bundle_inputs/1).
+  # TODO: in #2300, check that a dispatcher still counts as able to pause. One compiled from its
+  # BEAM file does only because impl_for!/1 calls Protocol.UndefinedError.exception/1, a function
+  # with no compiled Erlang version, which can stop holding when every module compiles from bytecode.
   defp list_pausable_mfas(erlang_info_plt, async_mfas) do
     if Hologram.pausable_execution?(),
       do: PausableFunctions.list(erlang_info_plt, async_mfas),

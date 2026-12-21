@@ -118,6 +118,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @incremental_ebin_dir Path.join(@incremental_app_dir, "ebin")
   @incremental_manifest_path Path.join([@incremental_app_dir, ".mix", "compile.elixir"])
 
+  @waiting_protocol_impl Module.concat(
+                           IncrementalBuild.WaitingProtocol,
+                           IncrementalBuild.Struct1
+                         )
+
   @compile_fixtures_dir Path.join([@fixtures_dir, "mix", "tasks", "compile", "hologram"])
 
   # A function's JavaScript is produced by one call of this, however it is reached.
@@ -1134,6 +1139,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
     File.read!(page_state.bundle_info.static_bundle_path)
   end
 
+  # Adds the MFA to the kept async MFAs, as if it waited for a task in an earlier compile.
+  defp put_kept_async_mfa(mfa) do
+    %{encoding_inputs: encoding_inputs} = cache_state()
+    async_mfas = MapSet.put(encoding_inputs.async_mfas, mfa)
+    Cache.put_encoding_inputs(%{encoding_inputs | async_mfas: async_mfas})
+  end
+
   # Adds the MFA to the kept copy MFAs, as if an earlier compile had listed a copy of it.
   defp put_kept_copy_mfa(mfa) do
     %{encoding_inputs: encoding_inputs} = cache_state()
@@ -2119,6 +2131,65 @@ defmodule Mix.Tasks.Compile.HologramTest do
       def to_string(_struct), do: "#{text}"
     end
     """
+  end
+
+  # A page whose action runs the given code. Its params and the component are in scope.
+  defp waiting_page_source(text_code) do
+    """
+    defmodule Hologram.Test.IncrementalBuild.WaitingPage do
+      use Hologram.Page
+
+      alias Hologram.Test.IncrementalBuild
+
+      route "/hologram-test-incremental-build-waitingpage"
+
+      layout IncrementalBuild.Layout
+
+      def template do
+        ~HOLO"waiting"
+      end
+
+      def action(:show, params, component) do
+        put_state(component, :text, #{text_code})
+      end
+    end
+    """
+  end
+
+  defp waiting_protocol_source do
+    """
+    defprotocol Hologram.Test.IncrementalBuild.WaitingProtocol do
+      def text(value, task)
+    end
+    """
+  end
+
+  defp waiting_protocol_impl_source(text_code) do
+    """
+    defimpl Hologram.Test.IncrementalBuild.WaitingProtocol,
+      for: Hologram.Test.IncrementalBuild.Struct1 do
+      def text(_struct, task), do: #{text_code}
+    end
+    """
+  end
+
+  # Adds a protocol, its implementation for a struct no page names, which doesn't wait for a task,
+  # and a page whose action runs the given code, to the fake app.
+  defp write_waiting_sources(page_text_code) do
+    on_exit(fn ->
+      Enum.each(
+        [IncrementalBuild.WaitingPage, @waiting_protocol_impl, IncrementalBuild.WaitingProtocol],
+        &unload/1
+      )
+    end)
+
+    edit_incremental_source(IncrementalBuild.WaitingProtocol, waiting_protocol_source())
+    edit_waiting_protocol_impl("{:plain, task}")
+    edit_incremental_source(IncrementalBuild.WaitingPage, waiting_page_source(page_text_code))
+  end
+
+  defp edit_waiting_protocol_impl(text_code) do
+    edit_incremental_source(@waiting_protocol_impl, waiting_protocol_impl_source(text_code))
   end
 
   # Compiles the module's source into the fake app, as a Mix compile after an edit does. The module
@@ -5346,6 +5417,27 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # rebuilds one bundle (see the test below).
       assert count_built_bundles(fn -> run(opts) end) == 2
 
+      test_page_bundles(opts)
+    end
+
+    test "changed async MFAs rebuild the bundles that hold a module of theirs only", %{
+      opts: opts
+    } do
+      run(opts)
+
+      put_kept_async_mfa({@copy_page, :waiting, 0})
+      fake_edit(Module1)
+
+      {record_built, recorded_built} = record_calls()
+      run(Keyword.put(opts, :bundles_built, record_built))
+
+      # The edited page and the page whose async MFAs changed.
+      built_entries =
+        recorded_built.()
+        |> List.flatten()
+        |> Enum.sort()
+
+      assert built_entries == Enum.sort([@copy_page, Module1])
       test_page_bundles(opts)
     end
 
@@ -9143,6 +9235,75 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       differences = list_differences(:running_vm, built_bundles, record, build_from_scratch(opts))
       assert Enum.reject(differences, fn {_name, items} -> items == [] end) == []
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after a protocol implementation starts or stops waiting for a task",
+         %{opts: opts} do
+      write_waiting_sources("IncrementalBuild.WaitingProtocol.text(params.value, params.task)")
+
+      build_from_scratch(opts)
+
+      # The second edit changes the body of an implementation that keeps waiting.
+      impl_codes = ["Task.await(task)", "{:edited, Task.await(task)}", "{:plain, task}"]
+
+      records =
+        Enum.map(impl_codes, fn impl_code ->
+          edit_waiting_protocol_impl(impl_code)
+          build_incrementally(opts)
+        end)
+
+      page_and_chunk = [
+        {:page, IncrementalBuild.WaitingPage},
+        {:chunk, [IncrementalBuild.Struct1]}
+      ]
+
+      assert Enum.map(records, & &1.built) == [
+               expected_built(page_and_chunk),
+               expected_built([{:chunk, [IncrementalBuild.Struct1]}]),
+               expected_built(page_and_chunk)
+             ]
+
+      changed_bundles =
+        impl_codes
+        |> Enum.zip(records)
+        |> Enum.map(fn {impl_code, record} ->
+          edit_waiting_protocol_impl(impl_code)
+          list_changed_bundles(record, build_from_scratch(opts))
+        end)
+
+      assert changed_bundles == [[], [], []]
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after waiting code's direct callee starts waiting for a task",
+         %{opts: opts} do
+      write_waiting_sources(
+        "{Task.await(params.task), IncrementalBuild.WaitingProtocol.text(params.value, params.task)}"
+      )
+
+      # The runtime bundle holds the protocol then, so the page's own modules don't have it.
+      edit_incremental_source(
+        IncrementalBuild.BroadcastComponent,
+        broadcast_component_source(
+          "{Hologram.Test.IncrementalBuild.WaitingProtocol.text(:value, :task)}"
+        )
+      )
+
+      initial_record = build_from_scratch(opts)
+      protocol_mfa = {IncrementalBuild.WaitingProtocol, :text, 2}
+      page = {:page, IncrementalBuild.WaitingPage}
+
+      assert protocol_mfa in initial_record.mfas_by_bundle.runtime
+      refute protocol_mfa in initial_record.mfas_by_bundle[page]
+
+      edit_waiting_protocol_impl("Task.await(task)")
+      record = build_incrementally(opts)
+
+      {_built_count, built_entries} = record.built
+      assert IncrementalBuild.WaitingPage in built_entries
+
+      assert list_changed_bundles(record, build_from_scratch(opts)) == []
     end
   end
 end
