@@ -3,6 +3,9 @@
 defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
   alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module2
 
+  # Module2 has no build/1: the fixture's calls are read, never run.
+  @dialyzer {:no_missing_calls, make_fun_on_literal_module: 0}
+
   def apply_on_literal_module(schema), do: apply(Module2, :build, [schema])
 
   def apply_on_literal_module_with_variable_args(args), do: apply(Module2, :build, args)

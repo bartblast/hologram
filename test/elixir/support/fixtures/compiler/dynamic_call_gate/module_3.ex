@@ -11,6 +11,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
             inlined_calling_indirectly: 2,
             inlined_calling_inlined: 1}
 
+  # hibernate/3 never returns.
+  @dialyzer {:no_return, hibernating_with_literal: 0, hibernating_with_state_value: 1}
+
   # Calls __changeset__/0 on its parameter.
   def build(module), do: module.__changeset__()
 
