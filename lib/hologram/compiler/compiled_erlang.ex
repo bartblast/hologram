@@ -42,6 +42,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode,
     BeamFile,
     Bytecode.Blocks,
+    Bytecode.CallGroups,
     Bytecode.Constant,
     Context,
     Bytecode.ErlangForms,
