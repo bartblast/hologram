@@ -60,7 +60,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
       assert compile(body, {~c"m.erl", 3}) =~
                ~s/const c0 = Type.atom("m");\n/ <>
                  ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
-                 ~s/x0 = Type.compiledFunction(c0, "g", 3, 0, 123, [], f1);\nreturn x0;\n});\n/
+                 ~s/return Type.compiledFunction(c0, "g", 3, 0, 123, [], f1);\n});\n/
     end
 
     test "make_fun3 with env from x and y registers and a constant" do
@@ -86,7 +86,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         ])
         |> Bytecode.compile(@families)
 
-      assert js =~ ~s/\nx0 = Type.compiledFunction(c0, "-f\/0-fun-0-", 1, 0, 7, [], f1);\n/
+      assert js =~ ~s/\nreturn Type.compiledFunction(c0, "-f\/0-fun-0-", 1, 0, 7, [], f1);\n/
     end
 
     # erlang:is_builtin/3 holds for erts_debug:copy_shared/2, so it has no JS name.
@@ -103,7 +103,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         |> Bytecode.compile(@families)
 
       assert js =~
-               ~s/\nx0 = Type.compiledFunction(c0, "copy_shared", 2, 0, 7, [], / <>
+               ~s/\nreturn Type.compiledFunction(c0, "copy_shared", 2, 0, 7, [], / <>
                  ~s/(...args) => Erlang_Erts_Debug["copy_shared\/2"](...args));\n/
 
       assert registrations(js) == [
@@ -157,7 +157,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
       assert js =~
                ~s/\nx0 = Type.compiledFunction(c0, "g", 2, 0, 123, [c2], f1, c1);\n/ <>
-                 ~s/x0 = Type.compiledFunction(c0, "g", 2, 0, 123, [c2], f1, c1);\n/
+                 ~s/return Type.compiledFunction(c0, "g", 2, 0, 123, [c2], f1, c1);\n/
 
       assert registrations(js) == [
                ~s/Interpreter.defineCompiledLambda("m", "g", 3, 0, 123, f1, c1);/
@@ -166,7 +166,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
     test "call_fun takes the fun from the register after the args" do
       assert compile([{:call_fun, 2}, :return]) =~
-               ~s/(x0) => {\nlet x1, x2;\nx0 = Interpreter.callFun(x2, [x0, x1]);\nreturn x0;\n/
+               ~s/(x0) => {\nlet x1, x2;\nreturn Interpreter.callFun(x2, [x0, x1]);\n/
     end
 
     test "call_fun of arity 0 records x0" do
@@ -175,7 +175,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         |> beam_file([function(:f, 0, 2, [{:call_fun, 0}, :return])])
         |> Bytecode.compile(@families)
 
-      assert js =~ ~s/"f", 0, () => {\nlet x0;\nx0 = Interpreter.callFun(x0, []);\n/
+      assert js =~ ~s/"f", 0, () => {\nlet x0;\nreturn Interpreter.callFun(x0, []);\n/
     end
 
     test "call_fun2 with each tag kind" do
@@ -183,13 +183,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         body = [{:call_fun2, tag, 1, {:tr, {:x, 1}, {:t_fun, 1, :any, :any}}}, :return]
 
         assert compile(body) =~
-                 ~s/(x0) => {\nlet x1;\nx0 = Interpreter.callFun(x1, [x0]);\nreturn x0;\n/
+                 ~s/(x0) => {\nlet x1;\nreturn Interpreter.callFun(x1, [x0]);\n/
       end
     end
 
     test "call_fun2 with the fun in a y register" do
       assert compile([{:call_fun2, {:atom, :safe}, 1, {:y, 0}}, :return]) =~
-               ~s/\nx0 = Interpreter.callFun(y0, [x0]);\n/
+               ~s/\nreturn Interpreter.callFun(y0, [x0]);\n/
     end
 
     test "a fun call writes the location first when it is set" do
@@ -264,11 +264,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
 
       assert js =~
                ~s/const f0 = Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\n/ <>
-                 ~s/x0 = Type.compiledFunction(c0, "g", 3, 0, 123, [], f1);\n/
+                 ~s/return Type.compiledFunction(c0, "g", 3, 0, 123, [], f1);\n/
 
       assert js =~
                ~s/const w0 = Interpreter.defineErlangFunctionCopy("m", "f", 1, async (x0) => {\n/ <>
-                 ~s/x0 = Type.compiledFunction(c0, "g", 3, 0, 123, [], f1, null, null, w1);\n/
+                 ~s/return Type.compiledFunction(c0, "g", 3, 0, 123, [], f1, null, null, w1);\n/
 
       assert registrations(js) == [
                ~s/Interpreter.defineCompiledLambda("m", "g", 3, 0, 123, f1);/
@@ -287,7 +287,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         )
 
       assert js =~
-               ~s/async (x0) => {\nx0 = Type.compiledFunction(c0, "g", 3, 0, 123, [], f1, null, null, w1);\n/
+               ~s/async (x0) => {\nreturn Type.compiledFunction(c0, "g", 3, 0, 123, [], f1, null, null, w1);\n/
     end
 
     test "make_fun3 in waiting code carries no waiting lambda for a lambda without a copy" do
@@ -298,7 +298,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         |> beam_file([function(:f, 1, 2, body), function(:g, 3, 4, [:return])])
         |> Bytecode.compile(@families, async_mfas: MapSet.new([{:m, :f, 1}]))
 
-      assert js =~ ~s/x0 = Type.compiledFunction(c0, "g", 3, 0, 123, [], f1);\n/
+      assert js =~ ~s/return Type.compiledFunction(c0, "g", 3, 0, 123, [], f1);\n/
     end
 
     test "make_fun3 in waiting code looks up the waiting version of a left-out lambda function" do
@@ -313,11 +313,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.FunsTest do
         )
 
       assert js =~
-               ~s/(x0) => {\nx0 = Type.compiledFunction(c0, "g", 3, 0, 123, [], / <>
+               ~s/(x0) => {\nreturn Type.compiledFunction(c0, "g", 3, 0, 123, [], / <>
                  ~s/(...args) => Erlang_M["g\/3"](...args));\n/
 
       assert js =~
-               ~s/async (x0) => {\nx0 = Type.compiledFunction(c0, "g", 3, 0, 123, [], / <>
+               ~s/async (x0) => {\nreturn Type.compiledFunction(c0, "g", 3, 0, 123, [], / <>
                  ~s/(...args) => Erlang_M["g\/3"](...args), null, null, / <>
                  ~s/(...args) => Interpreter.waitingFunction(Erlang_M, "g", 3)(...args));\n/
     end

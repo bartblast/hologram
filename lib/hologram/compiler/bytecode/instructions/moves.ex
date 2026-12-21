@@ -207,12 +207,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
   defp switch(context, discriminant, pairs, fail, encode_value) do
     {cases, cases_context} =
       Enum.map_reduce(pairs, context, fn [{tag, value}, {:f, label}], acc ->
-        {jump, jump_acc} = Context.jump(acc, label)
+        {jump, jump_acc} = Context.jump_statements(acc, label)
         new_acc = if tag == :atom, do: Context.put_alias(jump_acc, value), else: jump_acc
         {"case #{encode_value.(value)}: #{jump}\n", new_acc}
       end)
 
-    {fail_jump, new_context} = Context.jump(cases_context, fail)
+    {fail_jump, new_context} = Context.jump_statements(cases_context, fail)
     {["switch (", discriminant, ") {\n", cases, "default: ", fail_jump, "\n}"], new_context}
   end
 

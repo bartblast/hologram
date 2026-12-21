@@ -89,7 +89,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "call to another local function" do
       assert compile([{:call, 1, {:m, :g, 1}}, :return]) =~
-               "(x0) => {\nx0 = f1(x0);\nreturn x0;\n});\n"
+               "(x0) => {\nreturn f1(x0);\n});\n"
     end
 
     test "call_last and call_only to another local function mark the frame" do
@@ -108,7 +108,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families)
 
-      assert js =~ "\"f\", 0, () => {\nlet x0;\nx0 = f1();\nreturn x0;\n});\n"
+      assert js =~ "\"f\", 0, () => {\nlet x0;\nreturn f1();\n});\n"
     end
 
     test "a call with several args records them" do
@@ -120,7 +120,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families)
 
-      assert js =~ "\"f\", 0, () => {\nlet x0, x1, x2;\nx0 = f1(x0, x1, x2);\n"
+      assert js =~ "\"f\", 0, () => {\nlet x0, x1, x2;\nreturn f1(x0, x1, x2);\n"
     end
 
     test "a self tail call jumps to the entry label" do
@@ -162,7 +162,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families)
 
-      assert js =~ ~s/\nx0 = Erlang_Erts_Debug["copy_shared\/2"](x0, x1);\n/
+      assert js =~ ~s/\nreturn Erlang_Erts_Debug["copy_shared\/2"](x0, x1);\n/
     end
 
     test "a local tail call to a function the BEAM implements in C keeps the frame" do
@@ -201,12 +201,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert compile(body) =~
                ~s/(x0) => {\nInterpreter.setFrameLocation("m.erl", 3);\nx0 = f1(x0);\n/ <>
-                 "x0 = f1(x0);\nreturn x0;\n});\n"
+                 "return f1(x0);\n});\n"
     end
 
     test "call_ext" do
       assert compile([{:call_ext, 1, {:extfunc, :lists, :reverse, 1}}, :return]) =~
-               ~s/(x0) => {\nx0 = (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\nreturn x0;\n});\n/
+               ~s/(x0) => {\nreturn (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["reverse\/1"](x0);\n});\n/
     end
 
     test "call_ext_last and call_ext_only" do
@@ -227,7 +227,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "an external call to a function whose name needs escaping, with several args" do
       assert compile([{:call_ext, 2, {:extfunc, :erlang, :"=:=", 2}}, :return]) =~
-               ~s/(x0) => {\nlet x1;\nx0 = Erlang["=:=\/2"](x0, x1);\n/
+               ~s/(x0) => {\nlet x1;\nreturn Erlang["=:=\/2"](x0, x1);\n/
     end
 
     test "an external call of arity 0 passes no args and records x0" do
@@ -238,7 +238,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families)
 
-      assert js =~ ~s/"f", 0, () => {\nlet x0;\nx0 = Erlang["self\/0"]();\nreturn x0;\n});\n/
+      assert js =~ ~s/"f", 0, () => {\nlet x0;\nreturn Erlang["self\/0"]();\n});\n/
     end
 
     test "an external call writes the location first when it is set" do
@@ -267,7 +267,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "calls to erlang:yield/0 call the port" do
       assert compile([{:call_ext, 0, {:extfunc, :erlang, :yield, 0}}, :return]) =~
-               ~s/\nx0 = Erlang["yield\/0"]();\nreturn x0;\n/
+               ~s/\nreturn Erlang["yield\/0"]();\n/
 
       assert compile([{:call_ext_only, 0, {:extfunc, :erlang, :yield, 0}}]) =~
                ~s/(x0) => {\nreturn Erlang["yield\/0"]();\n});\n/
@@ -286,7 +286,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         mfa = {:extfunc, :erlang, :error, arity}
 
         assert compile([{:call_ext, arity, mfa}, :return]) =~
-                 ~s/\nx0 = Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
 
         for instruction <- [{:call_ext_last, arity, mfa, 2}, {:call_ext_only, arity, mfa}] do
           assert compile([instruction]) =~
@@ -322,7 +322,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "an external call to erlang:apply/3 raises for a promise" do
       assert compile([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
-               ~s/\nx0 = Interpreter.applySync(x0, x1, x2);\n/
+               ~s/\nreturn Interpreter.applySync(x0, x1, x2);\n/
     end
 
     test "apply" do
@@ -344,7 +344,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "apply with no args" do
       assert compile([{:apply, 0}, :return]) =~
-               ~s/\nx0 = Interpreter.applySync(x0, x1, Type.list([]));\n/
+               ~s/\nreturn Interpreter.applySync(x0, x1, Type.list([]));\n/
     end
 
     test "frame instructions leave no output and no blank line" do
@@ -374,7 +374,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "bif0 writes no location" do
       assert compile([{:bif, :node, :nofail, [], {:x, 0}}, :return], {~c"m.erl", 5}) =~
-               ~s/(x0) => {\nx0 = Erlang["node\/0"]();\nreturn x0;\n});\n/
+               ~s/(x0) => {\nreturn Erlang["node\/0"]();\n});\n/
     end
 
     test "bif in a body writes the location first" do
@@ -387,7 +387,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "bif in a body without a location" do
       assert compile([{:bif, :length, {:f, 0}, [{:x, 0}], {:x, 0}}, :return]) =~
-               ~s/(x0) => {\nx0 = Erlang["length\/1"](x0);\nreturn x0;\n});\n/
+               ~s/(x0) => {\nreturn Erlang["length\/1"](x0);\n});\n/
     end
 
     test "bif with a fail label jumps there when its arguments fail the check" do
@@ -559,13 +559,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
       assert compile(body) =~
                "\nif (!(Type.isProperList(x0))) " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/ <>
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0]);\n/ <>
                  ~s/x0 = Erlang["length\/1"](x0);\n/
     end
 
     test "bif whose name needs escaping" do
       body = [{:bif, :"=:=", {:f, 0}, [{:x, 0}, {:literal, "a"}], {:x, 0}}, :return]
-      assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
+      assert compile(body) =~ ~s/\nreturn Erlang["=:=\/2"](x0, c0);\n/
     end
 
     test "exact comparison bifs with an integer literal compare in place" do
@@ -578,7 +578,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           ] do
         js = compile([{:bif, name, {:f, 0}, args, {:x, 0}}, :return])
 
-        assert js =~ "\nx0 = Type.boolean(#{left} #{op} #{right});\nreturn x0;\n"
+        assert js =~ "\nreturn Type.boolean(#{left} #{op} #{right});\n"
         refute js =~ "const c0"
       end
     end
@@ -586,7 +586,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "exact comparison bifs with an atom compare in place" do
       for {name, op} <- ["=:=": "===", "=/=": "!=="] do
         assert compile([{:bif, name, {:f, 0}, [{:x, 0}, {:atom, :a}], {:x, 0}}, :return]) =~
-                 "\nx0 = Type.boolean(x0 #{op} c0);\nreturn x0;\n"
+                 "\nreturn Type.boolean(x0 #{op} c0);\n"
       end
     end
 
@@ -602,7 +602,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {:"=/=", {:literal, {:num, 0}}, "!(#{tuple_check})"}
           ] do
         assert compile([{:bif, name, {:f, 0}, [{:x, 0}, constant], {:x, 0}}, :return]) =~
-                 "\nx0 = Type.boolean(#{condition});\nreturn x0;\n"
+                 "\nreturn Type.boolean(#{condition});\n"
       end
     end
 
@@ -645,7 +645,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       for {name, key} <- [<: ~S(\u{3C}/2), >=: ~S(>=/2)],
           literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
         assert compile([{:bif, name, {:f, 0}, [{:x, 0}, literal], {:x, 0}}, :return]) =~
-                 ~s/\nx0 = Erlang["#{key}"](x0, c0);\n/
+                 ~s/\nreturn Erlang["#{key}"](x0, c0);\n/
       end
     end
 
@@ -662,8 +662,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         result = "#{left} #{name} #{right}"
 
         assert js =~
-                 "\nx0 = #{check} && Number.isSafeInteger(#{result}) ? #{result} : " <>
-                   ~s/Erlang["#{name}\/2"](#{left}, #{right});\nreturn x0;\n/
+                 "\nreturn #{check} && Number.isSafeInteger(#{result}) ? #{result} : " <>
+                   ~s/Erlang["#{name}\/2"](#{left}, #{right});\n/
 
         refute js =~ "const c0"
       end
@@ -691,13 +691,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     test "gc_bif + and - with a literal that isn't a small integer keep the call" do
       for name <- [:+, :-], literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
         body = [{:gc_bif, name, {:f, 0}, 1, [{:x, 0}, literal], {:x, 0}}, :return]
-        assert compile(body) =~ ~s/\nx0 = Erlang["#{name}\/2"](x0, c0);\n/
+        assert compile(body) =~ ~s/\nreturn Erlang["#{name}\/2"](x0, c0);\n/
       end
     end
 
     test "gc_bif unary - keeps the call" do
       body = [{:gc_bif, :-, {:f, 0}, 1, [{:x, 0}], {:x, 0}}, :return]
-      assert compile(body) =~ ~s/\nx0 = Erlang["-\/1"](x0);\n/
+      assert compile(body) =~ ~s/\nreturn Erlang["-\/1"](x0);\n/
     end
 
     test "gc_bif * computes small integers in place" do
@@ -712,8 +712,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         result = "#{left} * #{right}"
 
         assert js =~
-                 "\nx0 = #{check} && Number.isSafeInteger(#{result}) ? #{result} + 0 : " <>
-                   ~s/Erlang["*\/2"](#{left}, #{right});\nreturn x0;\n/
+                 "\nreturn #{check} && Number.isSafeInteger(#{result}) ? #{result} + 0 : " <>
+                   ~s/Erlang["*\/2"](#{left}, #{right});\n/
 
         refute js =~ "const c0"
       end
@@ -730,8 +730,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         js = compile(body)
 
         assert js =~
-                 ~s/\nx0 = typeof #{reg} === "number" ? #{result} : / <>
-                   ~s/Erlang["#{name}\/2"](#{reg}, #{divisor});\nreturn x0;\n/
+                 ~s/\nreturn typeof #{reg} === "number" ? #{result} : / <>
+                   ~s/Erlang["#{name}\/2"](#{reg}, #{divisor});\n/
 
         refute js =~ "const c0"
       end
@@ -828,7 +828,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       for name <- [:*, :div, :rem],
           literal <- [{:integer, 9_007_199_254_740_992}, {:float, 1.5}] do
         body = [{:gc_bif, name, {:f, 0}, 1, [{:x, 0}, literal], {:x, 0}}, :return]
-        assert compile(body) =~ ~s/\nx0 = Erlang["#{name}\/2"](x0, c0);\n/
+        assert compile(body) =~ ~s/\nreturn Erlang["#{name}\/2"](x0, c0);\n/
       end
     end
 
@@ -840,13 +840,13 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
             {[{:x, 0}, {:integer, 0}], "x0, c0"}
           ] do
         body = [{:gc_bif, name, {:f, 0}, 2, args, {:x, 0}}, :return]
-        assert compile(body) =~ ~s/\nx0 = Erlang["#{name}\/2"](#{args_js});\n/
+        assert compile(body) =~ ~s/\nreturn Erlang["#{name}\/2"](#{args_js});\n/
       end
     end
 
     test "fmove from an fr register to an x register boxes the number" do
       body = [{:fmove, {:fr, 0}, {:x, 0}}, :return]
-      assert compile(body) =~ ~s/(x0) => {\nlet fr0;\nx0 = Type.float(fr0);\nreturn x0;\n/
+      assert compile(body) =~ ~s/(x0) => {\nlet fr0;\nreturn Type.float(fr0);\n/
     end
 
     test "fmove from an fr register to a y register" do
@@ -924,7 +924,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "awaits a local function in the async set" do
       assert compile_waiting([{:call, 1, {:m, :g, 1}}, :return], [{:m, :g, 1}]) =~
-               "async (x0) => {\nx0 = (await f1(x0));\nreturn x0;\n});\n"
+               "async (x0) => {\nreturn (await f1(x0));\n});\n"
     end
 
     test "a local tail call to a function in the async set marks the frame and awaits it" do
@@ -947,34 +947,34 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "a local function left out of the output is called through the module proxy" do
       assert compile_waiting([{:call, 1, {:m, :g, 1}}, :return], [], skip: MapSet.new(g: 1)) =~
-               ~s/\nx0 = (await Interpreter.waitingFunction(Erlang_M, "g", 1)(x0));\n/
+               ~s/\nreturn (await Interpreter.waitingFunction(Erlang_M, "g", 1)(x0));\n/
     end
 
     test "awaits a remote function in the async set" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, :aaa, :bbb, 1}}, :return], [
                {:aaa, :bbb, 1}
              ]) =~
-               ~s/\nx0 = (await (globalThis.Erlang_Aaa ?? Interpreter.missingModule("aaa"))["bbb\/1"](x0));\n/
+               ~s/\nreturn (await (globalThis.Erlang_Aaa ?? Interpreter.missingModule("aaa"))["bbb\/1"](x0));\n/
     end
 
     test "awaits the waiting version of a remote Elixir function" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, :"Elixir.Aaa.Bbb", :ccc, 1}}, :return]) =~
-               ~s/\nx0 = (await (globalThis.Elixir_Aaa_Bbb ?? Interpreter.missingModule("Elixir.Aaa.Bbb"))["ccc@async\/1"](x0));\n/
+               ~s/\nreturn (await (globalThis.Elixir_Aaa_Bbb ?? Interpreter.missingModule("Elixir.Aaa.Bbb"))["ccc@async\/1"](x0));\n/
     end
 
     test "awaits the async port of an Erlang function" do
       assert compile_waiting([{:call_ext, 2, {:extfunc, :lists, :map, 2}}, :return]) =~
-               ~s/\nx0 = (await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["map@async\/2"](x0, x1));\n/
+               ~s/\nreturn (await (globalThis.Erlang_Lists ?? Interpreter.missingModule("lists"))["map@async\/2"](x0, x1));\n/
     end
 
     test "awaits an Erlang function's waiting version, looked up at run time" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, :lists, :reverse, 1}}, :return]) =~
-               ~s/\nx0 = (await Interpreter.waitingFunction((globalThis.Erlang_Lists ?? Interpreter.missingModule("lists")), "reverse", 1)(x0));\n/
+               ~s/\nreturn (await Interpreter.waitingFunction((globalThis.Erlang_Lists ?? Interpreter.missingModule("lists")), "reverse", 1)(x0));\n/
     end
 
     test "calls an :erlang function the plain way" do
       assert compile_waiting([{:call_ext, 1, {:extfunc, :erlang, :atom_to_list, 1}}, :return]) =~
-               ~s/\nx0 = Erlang["atom_to_list\/1"](x0);\n/
+               ~s/\nreturn Erlang["atom_to_list\/1"](x0);\n/
     end
 
     test "a call to erlang:error/1,2,3 passes the function that raises" do
@@ -982,7 +982,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         mfa = {:extfunc, :erlang, :error, arity}
 
         assert compile_waiting([{:call_ext, arity, mfa}, :return]) =~
-                 ~s/\nx0 = Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
+                 ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
 
         assert compile_waiting([{:call_ext_only, arity, mfa}]) =~
                  ~s/\nreturn Erlang["error\/#{arity}"](#{args}, ["m", "f", 1]);\n/
@@ -1002,7 +1002,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "apply and apply_last await asyncApply" do
       assert compile_waiting([{:apply, 1}, :return]) =~
-               ~s/\nx0 = (await Interpreter.asyncApply(x1, x2, Type.list([x0])));\n/
+               ~s/\nreturn (await Interpreter.asyncApply(x1, x2, Type.list([x0])));\n/
 
       assert compile_waiting([{:apply_last, 1, 2}]) =~
                ~s/\nInterpreter.markTailCall();\n/ <>
@@ -1011,7 +1011,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "an external call to erlang:apply/3 awaits asyncApply" do
       assert compile_waiting([{:call_ext, 3, {:extfunc, :erlang, :apply, 3}}, :return]) =~
-               ~s/\nx0 = (await Interpreter.asyncApply(x0, x1, x2));\n/
+               ~s/\nreturn (await Interpreter.asyncApply(x0, x1, x2));\n/
 
       for instruction <- [
             {:call_ext_last, 3, {:extfunc, :erlang, :apply, 3}, 1},
@@ -1024,7 +1024,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
     test "an external call to erlang:apply/2 awaits its async port" do
       assert compile_waiting([{:call_ext, 2, {:extfunc, :erlang, :apply, 2}}, :return]) =~
-               ~s/\nx0 = (await Erlang["apply@async\/2"](x0, x1));\n/
+               ~s/\nreturn (await Erlang["apply@async\/2"](x0, x1));\n/
     end
 
     test "awaits a local function's waiting copy" do
@@ -1051,7 +1051,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
         ])
         |> Bytecode.compile(@families, copy_mfas: MapSet.new([{:m, :g, 1}]))
 
-      assert js =~ ~s/Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\nx0 = f1(x0);\n/
+      assert js =~ ~s/Interpreter.defineErlangFunction("m", "f", 1, (x0) => {\nreturn f1(x0);\n/
     end
 
     test "a copy calls a local copy, a local async function and a plain local the right way" do

@@ -20067,6 +20067,20 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
       assert.deepStrictEqual(caught.stacktrace, [raisingFrame]);
     });
+
+    it("has no file or line when they aren't given", () => {
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClause("Elixir.MyModule", "my_fun", args);
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...raisingFrame, file: null, line: null},
+      ]);
+    });
   });
 
   describe("raiseFunctionClauseError()", () => {

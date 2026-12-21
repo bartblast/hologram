@@ -52,7 +52,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
     test "is_record with the fail label at the func_info label raises function_clause" do
       assert compile([{:test, :is_record, {:f, 1}, {:x, 0}}]) =~
                "\nif (!Type.isNativeRecord(x0)) " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0]);\n/
     end
 
     test "is_record_accessible external" do
@@ -103,7 +103,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
                {:test, :get_record_field, {:f, 1}, {:x, 0}, {:atom, :point}, {:atom, :x}, {:x, 1}}
              ]) =~
                "\nif (v === undefined) " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0]);\n/
     end
 
     test "get_record_elements with one field" do
@@ -132,7 +132,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
 
     test "get_record_elements with the fail label at the func_info label raises function_clause" do
       js = compile([{:get_record_elements, {:f, 1}, {:x, 0}, {:list, [{:atom, :x}, {:x, 1}]}}])
-      raise_js = ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+      raise_js = ~s/return Interpreter.raiseFunctionClause("m", "f", [x0]);\n/
 
       assert js =~ "\nif (!Type.isNativeRecord(x0)) " <> raise_js
       assert js =~ "\nif (v0 === undefined) " <> raise_js

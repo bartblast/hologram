@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.BytecodeTest do
 
   import Hologram.Test.BytecodeRunner,
     only: [
+      assert_runs_like_beam: 3,
       compile_erlang: 1,
       instruction_keys: 1,
       run_beam_with_stacktrace: 2,
@@ -86,6 +87,16 @@ defmodule Hologram.Compiler.BytecodeTest do
       {name, new_context} = Context.operand(context, reg)
       {"throw #{name};", new_context}
     end
+  end
+
+  defmodule ConditionalX0 do
+    @moduledoc false
+
+    @spec instructions() :: [atom | {atom, atom}]
+    def instructions, do: [:conditional_x0]
+
+    @spec encode(BeamFile.instruction(), Context.t()) :: {iodata, Context.t()}
+    def encode(_instruction, context), do: {"if (x0 === null)\nx0 = 1;", context}
   end
 
   defmodule AnyTest do
@@ -176,7 +187,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     assert compile(@beam_file, @families) ==
              normalize_newlines("""
              (() => {
-             const c0 = Type.integer(3n), c1 = Type.integer(1n), c2 = Type.integer(10n), c3 = Type.atom("caught");
+             const c0 = 3, c1 = 1, c2 = 10, c3 = Type.atom("caught");
              const f0 = Interpreter.defineErlangFunction("m", "count", 1, (x0) => {
              let x1;
              let label = 2;
@@ -189,8 +200,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              case 4:
              x1 = x0;
              case 5:
-             x0 = x1 + c2;
-             return x0;
+             return x1 + c2;
              }
              }
              });
@@ -203,8 +213,7 @@ defmodule Hologram.Compiler.BytecodeTest do
              h = 1;
              throw x0;
              case 3:
-             x0 = c3;
-             return x0;
+             return c3;
              }
              } catch (error) {
              {label = 3; continue body;}
@@ -212,13 +221,11 @@ defmodule Hologram.Compiler.BytecodeTest do
              });
              const f2 = Interpreter.defineErlangFunction("m", "f", 0, () => {
              let x0;
-             x0 = f3();
-             return x0;
+             return f3();
              });
              const f3 = Interpreter.defineErlangFunction("m", "g", 0, () => {
              let x0;
-             x0 = c3;
-             return x0;
+             return c3;
              }, false);
              })();
              """)
@@ -229,13 +236,120 @@ defmodule Hologram.Compiler.BytecodeTest do
     path = Path.join(tmp_dir, "module.mjs")
 
     File.write!(path, """
-    const Type = {atom: (name) => name, integer: (n) => n};
+    const Type = {atom: (name) => name};
     const Interpreter = {defineErlangFunction: (m, f, a, fn) => (globalThis[`${f}/${a}`] = fn)};
     #{compile(@beam_file, @families)}
-    console.log(JSON.stringify([String(globalThis["count/1"](0n)), globalThis["safe/1"]("boom"), globalThis["f/0"]()]));
+    console.log(JSON.stringify([String(globalThis["count/1"](0)), globalThis["safe/1"]("boom"), globalThis["f/0"]()]));
     """)
 
     assert System.cmd("node", [path]) == {~s'["13","caught","caught"]\n', 0}
+  end
+
+  describe "a return after x0 is set" do
+    @f_mfas MapSet.new([{:m, :f, 1}])
+
+    defp compile_f(body, opts \\ []) do
+      f = %{name: :f, arity: 1, entry: 2, fail: 1, location: nil, body: body}
+      g = %{name: :g, arity: 1, entry: 11, fail: 10, location: nil, body: [:return]}
+
+      compile(
+        %BeamFile{module: :m, exports: MapSet.new(f: 1), functions: [f, g]},
+        families(),
+        opts
+      )
+    end
+
+    test "returns the expression" do
+      js = compile_f([{:call, 1, {:m, :g, 1}}, :return])
+
+      assert js =~ "(x0) => {\nreturn f1(x0);\n});\n"
+    end
+
+    test "returns the expression past instructions with no JS" do
+      body = [
+        {:call, 1, {:m, :g, 1}},
+        {:line, [{:location, ~c"m.erl", 5}]},
+        {:executable_line, 5, 1},
+        {:deallocate, 0},
+        :return
+      ]
+
+      assert compile_f(body) =~ "(x0) => {\nreturn f1(x0);\n});\n"
+    end
+
+    test "returns the expression in waiting mode" do
+      body = [{:call, 1, {:m, :g, 1}}, :return]
+      async_js = compile_f(body, async_mfas: MapSet.put(@f_mfas, {:m, :g, 1}))
+      copy_js = compile_f(body, copy_mfas: MapSet.put(@f_mfas, {:m, :g, 1}))
+
+      assert async_js =~ "async (x0) => {\nreturn (await f1(x0));\n});\n"
+      assert copy_js =~ "async (x0) => {\nreturn (await w1(x0));\n});\n"
+    end
+
+    test "returns only the last of several expressions" do
+      body = [{:call, 1, {:m, :g, 1}}, {:call, 1, {:m, :g, 1}}, :return]
+
+      assert compile_f(body) =~ "(x0) => {\nx0 = f1(x0);\nreturn f1(x0);\n});\n"
+    end
+
+    test "keeps x0 when a label stands before the return" do
+      body = [{:move, {:atom, :a}, {:x, 0}}, {:label, 3}, :return]
+
+      assert compile_f(body) =~ "\nx0 = c0;\ncase 3:\nreturn x0;\n"
+    end
+
+    test "keeps x0 when the last statement sets another register" do
+      body = [{:move, {:atom, :a}, {:x, 0}}, {:move, {:atom, :b}, {:x, 1}}, :return]
+
+      assert compile_f(body) =~ "\nx0 = c0;\nx1 = c1;\nreturn x0;\n"
+    end
+
+    test "keeps x0 when the instruction has another statement before it" do
+      body = [{:line, [{:location, ~c"m.erl", 5}]}, {:call, 1, {:m, :g, 1}}, :return]
+
+      assert compile_f(body) =~
+               ~s/\nInterpreter.setFrameLocation("m.erl", 5);\nx0 = f1(x0);\nreturn x0;\n/
+
+      assert compile_f(body, stacktraces?: false) =~ "(x0) => {\nreturn f1(x0);\n});\n"
+    end
+
+    test "keeps x0 when the instruction sets it under a condition" do
+      # An unbraced if stands on the line before x0 is set.
+      body = [{:conditional_x0}, :return]
+      f = %{name: :f, arity: 1, entry: 2, fail: 1, location: nil, body: body}
+      beam_file = %BeamFile{module: :m, exports: MapSet.new(f: 1), functions: [f]}
+
+      assert compile(beam_file, [ConditionalX0 | families()]) =~
+               "\nif (x0 === null)\nx0 = 1;\nreturn x0;\n"
+    end
+
+    test "keeps x0 when its expression holds a semicolon" do
+      body = [{:call_ext, 1, {:extfunc, :lists, :"a;b", 1}}, :return]
+
+      assert compile_f(body) =~ ~s/["a;b\/1"](x0);\nreturn x0;\n/
+    end
+
+    test "keeps x0 in pausable mode" do
+      body = [{:call, 1, {:m, :g, 1}}, :return]
+
+      assert compile_f(body, pausable_mfas: @f_mfas) =~
+               "\nx0 = f1(x0);\nX[0] = x0; return S.pop();\n"
+    end
+
+    @tag :tmp_dir
+    test "returned expressions run like on the BEAM", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(return_test).
+      -export([f/1, g/1]).
+      f(X) -> try h(X) catch error:R -> {caught, R} end.
+      g(X) -> case X of a -> self(), b; b -> 9007199254740992; _ -> -5 end.
+      h(X) -> hd(X).
+      """
+
+      calls = [{:f, [[1]]}, {:f, [:a]}, {:g, [:a]}, {:g, [:b]}, {:g, [:c]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
   end
 
   test "skips BIF stubs" do
@@ -276,7 +390,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     beam_file = %{@beam_file | functions: [function(body)]}
 
     assert compile(beam_file, [AnyTest, Basic]) =~
-             "if (!(x0 < x1)) return Interpreter.raiseFunctionClause(\"m\", \"g\", [], null, null);\n// any test\n"
+             "if (!(x0 < x1)) return Interpreter.raiseFunctionClause(\"m\", \"g\", []);\n// any test\n"
   end
 
   describe "compile/3 with :functions, :skip and :external" do
@@ -416,7 +530,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert compile(beam_file, @families, functions: MapSet.new()) ==
                normalize_newlines("""
                (() => {
-               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x")], [Type.integer(0n)]);
+               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x")], [0]);
                })();
                """)
     end
@@ -901,7 +1015,7 @@ defmodule Hologram.Compiler.BytecodeTest do
       js = compile_locations(stacktraces?: false)
 
       assert js =~
-               ~s/Interpreter.raiseFunctionClause("location_test", "local", [x0], null, null);/
+               ~s/Interpreter.raiseFunctionClause("location_test", "local", [x0]);/
 
       assert location_marks(js) == []
     end
@@ -1513,11 +1627,10 @@ defmodule Hologram.Compiler.BytecodeTest do
                normalize_newlines("""
                (() => {
                const c0 = Type.atom("caught");
-               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x"), Type.atom("y")], [Type.integer(0n), undefined]);
+               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x"), Type.atom("y")], [0, undefined]);
                const f0 = Interpreter.defineErlangFunction("m", "g", 0, () => {
                let x0;
-               x0 = c0;
-               return x0;
+               return c0;
                }, false);
                })();
                """)
@@ -1554,8 +1667,8 @@ defmodule Hologram.Compiler.BytecodeTest do
       assert compile(beam_file, @families) ==
                normalize_newlines("""
                (() => {
-               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x"), Type.atom("y")], [Type.integer(0n), undefined]);
-               Interpreter.defineNativeRecord("m", "a b", true, [Type.atom("the \\"f\\"")], [Type.tuple([Type.integer(1n), Type.bitstring("s")])]);
+               Interpreter.defineNativeRecord("m", "point", true, [Type.atom("x"), Type.atom("y")], [0, undefined]);
+               Interpreter.defineNativeRecord("m", "a b", true, [Type.atom("the \\"f\\"")], [Type.tuple([1, Type.bitstring("s")])]);
                })();
                """)
     end

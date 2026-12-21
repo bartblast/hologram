@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.Constant do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
   alias Hologram.NativeRecord
@@ -19,7 +20,7 @@ defmodule Hologram.Compiler.Bytecode.Constant do
   @spec encode(term) :: String.t()
   def encode(term)
 
-  def encode(term) when is_integer(term), do: "Type.integer(#{term}n)"
+  def encode(term) when is_integer(term), do: SmallIntegers.literal(term)
 
   # The short form keeps -0.0 and reads back as the same double.
   def encode(term) when is_float(term) do

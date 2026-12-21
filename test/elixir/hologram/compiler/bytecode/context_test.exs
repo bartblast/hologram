@@ -198,9 +198,9 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
       assert context.constants == %{
                :ok => {"c0", ~s/Type.atom("ok")/},
-               1 => {"c1", "Type.integer(1n)"},
+               1 => {"c1", "1"},
                1.0 => {"c2", "Type.float(1.0)"},
-               {1} => {"c3", "Type.tuple([Type.integer(1n)])"},
+               {1} => {"c3", "Type.tuple([1])"},
                [] => {"c4", "Type.list([])"}
              }
 
@@ -284,7 +284,7 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
     test "to the fail label of a function with arity 0 and no head location",
          %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "g", [], null, null);/, _context} =
+      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "g", []);/, _context} =
                jump(for_function(context, @other_function), 5)
     end
 
@@ -301,8 +301,8 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
     test "to the fail label with client stacktraces off gives no file or line",
          %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1], null, null);/,
-              _context} = jump(%{context | stacktraces?: false}, 1)
+      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1]);/, _context} =
+               jump(%{context | stacktraces?: false}, 1)
     end
 
     test "to a body label or the entry", %{context: context} do
@@ -322,6 +322,16 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
           jump(context, label)
         end
       end
+    end
+  end
+
+  describe "jump_statements/2" do
+    test "gives a jump without braces", %{context: context} do
+      assert {"label = 4; continue body;", %{jumps?: true}} = jump_statements(context, 4)
+    end
+
+    test "gives the raise of function_clause for the fail label", %{context: context} do
+      assert jump_statements(context, 1) == jump(context, 1)
     end
   end
 

@@ -247,7 +247,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CollectionsTest do
     test "get_map_elements with the fail label at the func_info label raises function_clause" do
       assert compile([{:get_map_elements, {:f, 1}, {:x, 0}, {:list, [{:atom, :a}, {:x, 1}]}}]) =~
                "\nif (v0 === undefined) " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0]);\n/
     end
 
     test "has_map_fields with one key" do

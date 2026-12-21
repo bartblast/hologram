@@ -365,28 +365,44 @@ defmodule Hologram.Compiler.Bytecode.Context do
   function: a family handles `{:f, 0}` itself.
   """
   @spec jump(t, non_neg_integer) :: {String.t(), t}
-  def jump(%Context{fail: label} = context, label) do
+  def jump(%Context{fail: fail} = context, label) do
+    {js, new_context} = jump_statements(context, label)
+    if label == fail, do: {js, new_context}, else: {"{#{js}}", new_context}
+  end
+
+  @doc """
+  Returns the statements of `jump/2` without the braces around them, for a place that takes several
+  statements, like a clause of a JS switch.
+  """
+  @spec jump_statements(t, non_neg_integer) :: {String.t(), t}
+  def jump_statements(%Context{fail: label} = context, label) do
     # The x registers hold the arguments at every jump to the func_info label.
     args = Enum.map_join(0..(context.arity - 1)//1, ", ", &"x#{&1}")
 
-    {file_js, line_js} =
+    location_js =
       case context do
-        %{stacktraces?: false} -> {"null", "null"}
-        %{head_location: nil} -> {"null", "null"}
-        %{head_location: location} -> encode_location(context, location)
+        %{stacktraces?: false} ->
+          ""
+
+        %{head_location: nil} ->
+          ""
+
+        %{head_location: location} ->
+          {file_js, line_js} = encode_location(context, location)
+          ", #{file_js}, #{line_js}"
       end
 
     js =
       "return Interpreter.raiseFunctionClause(" <>
         "#{encode_name(context.module)}, #{encode_name(context.function)}, " <>
-        "[#{args}], #{file_js}, #{line_js});"
+        "[#{args}]#{location_js});"
 
     {js, context}
   end
 
-  def jump(%Context{labels: labels} = context, label) do
+  def jump_statements(%Context{labels: labels} = context, label) do
     if MapSet.member?(labels, label) do
-      {"{label = #{label_js(context, label)}; continue body;}", %{context | jumps?: true}}
+      {"label = #{label_js(context, label)}; continue body;", %{context | jumps?: true}}
     else
       raise ArgumentError, "no label #{label} in #{function_label(context)}"
     end

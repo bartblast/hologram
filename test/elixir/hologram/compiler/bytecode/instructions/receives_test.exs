@@ -74,7 +74,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     test "recv_marker_reserve" do
       js = compile([{:recv_marker_reserve, {:y, 0}}])
 
-      assert js =~ "\nconst c0 = Type.integer(0n);\n"
+      assert js =~ "\nconst c0 = 0;\n"
       assert js =~ "\nlet y0;\n"
       assert js =~ "\ny0 = c0;\n"
     end
@@ -128,7 +128,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     test "wait_timeout with a constant" do
       js = compile([{:wait_timeout, {:f, 3}, {:integer, 5}}])
 
-      assert js =~ "\nconst c0 = Type.integer(5n);\n"
+      assert js =~ "\nconst c0 = 5;\n"
       assert js =~ "\nInterpreter.receiveWaitTimeout(c0);\n"
     end
 
@@ -279,7 +279,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
           :timeout
         ])
 
-      assert js =~ "\nconst c0 = Type.integer(5n);\n"
+      assert js =~ "\nconst c0 = 5;\n"
 
       assert js =~
                normalize_newlines("""

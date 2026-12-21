@@ -2158,8 +2158,15 @@ export default class Interpreter {
   // args with the file and line of the function head. That frame stands in
   // place of the function's own, which its wrapper pushed (with stacktraces off
   // there is no frame, and the trace holds only the raising one). The module is
-  // the atom text the wrapper registers, like "lists" or "Elixir.Foo".
-  static raiseFunctionClause(module, functionName, args, file, line) {
+  // the atom text the wrapper registers, like "lists" or "Elixir.Foo". The file
+  // and line are left out when they aren't known or client stacktraces are off.
+  static raiseFunctionClause(
+    module,
+    functionName,
+    args,
+    file = null,
+    line = null,
+  ) {
     const error = new HologramBoxedError(Type.atom("function_clause"));
 
     const raisingFrame = {

@@ -91,8 +91,9 @@ defmodule Hologram.Compiler.Bytecode do
        constants, local functions and the runtime globals,
     2. wrap any temporary declaration in its own `{ ... }` block, since all cases of a switch
        share one scope,
-    3. jump only through `Context.jump/2` (`continue body;` also works from inside the family's
-       own loop), and write any other label with `Context.label_js/2`,
+    3. jump only through `Context.jump/2`, or `Context.jump_statements/2` where several statements
+       fit without braces, like in a clause of a JS switch (`continue body;` also works from inside
+       the family's own loop), and write any other label with `Context.label_js/2`,
     4. never fall through after a jump or a return,
     5. write the current location (`context.location`) onto the function's frame with
        `Context.location_js/1` before a call or a raise, since frames are registered without a
@@ -118,7 +119,9 @@ defmodule Hologram.Compiler.Bytecode do
     8. return a result with `Context.return_js/2`, as a function in pausable mode returns by
        writing it to `X[0]` and returning `S.pop()`, or, when it calls itself, by going on in place
        when the caller is the function itself. `return` alone stands only before a call that
-       always raises.
+       always raises. When the `return` instruction follows statements that are only
+       `x0 = <expression>;`, the output returns the expression itself, so what comes after `x0 = `
+       has to be one expression, with no comma outside brackets.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -540,16 +543,47 @@ defmodule Hologram.Compiler.Bytecode do
   defp compile_body(function, function_context, table) do
     body = fold_fun_tail_calls(function.body)
 
-    {body_js, context} =
+    {reversed_body_js, context} =
       body
       |> with_frame_sizes(function_context)
-      |> Enum.map_reduce(function_context, fn {instruction, frame_size}, context ->
-        compile_instruction(instruction, %{context | frame_size: frame_size}, table)
+      |> Enum.reduce({[], function_context}, fn {instruction, frame_size}, {body_js, context} ->
+        {js, new_context} =
+          compile_instruction(instruction, %{context | frame_size: frame_size}, table)
+
+        {put_js(body_js, instruction, js, new_context), new_context}
       end)
+
+    body_js = Enum.reverse(reversed_body_js)
 
     code_js = if loop?(function, context), do: loop_js(context, body_js), else: body_js
 
     {[declarations_js(context), code_js], context}
+  end
+
+  # Puts an instruction's JS before the JS of the instructions that precede it. An instruction with
+  # no JS, like deallocate or line, leaves nothing, so it can stand between an x0 = <expression>;
+  # and the return that takes the expression. A label always has JS, so a return that code can jump
+  # to keeps reading x0. Pausable code returns through X[0] and keeps x0 too.
+  defp put_js(body_js, _instruction, [], _context), do: body_js
+
+  defp put_js([previous_js | rest] = body_js, :return, js, %Context{mode: mode} = context)
+       when mode != :pausable do
+    case x0_value(previous_js) do
+      nil -> [js | body_js]
+      value_js -> [[Context.return_js(context, value_js), "\n"] | rest]
+    end
+  end
+
+  defp put_js(body_js, _instruction, js, _context), do: [js | body_js]
+
+  # The expression an instruction's JS sets x0 to, or nil when the JS isn't that one statement alone.
+  # A semicolon in a string counts as the end of a statement too, which only leaves the code as it
+  # is.
+  defp x0_value(js) do
+    case Regex.run(~r/\Ax0 = ([^;\n]+);\n\z/, IO.iodata_to_binary(js)) do
+      [_js, value_js] -> value_js
+      nil -> nil
+    end
   end
 
   # Whether the function's code is in the loop and switch over labels.
