@@ -44,6 +44,7 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_endianness: "must be 'big' or 'little'",
       bad_hex_case: "not 'uppercase' or 'lowercase'",
       bad_iterator: "not a valid iterator",
+      bad_key: "not a key that exists in the table",
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
       bad_table_name: "invalid table name (must be an atom)",
@@ -530,6 +531,12 @@ const Erlang_Erl_Stdlib_Errors = {
       return causeName === "already_exists"
         ? ["name_already_exists", ""]
         : ["", "bad_options"];
+    }
+
+    if (["next", "next_lookup", "prev", "prev_lookup"].includes(funName)) {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_key"] : [tableError];
     }
 
     if (

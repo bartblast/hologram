@@ -1126,6 +1126,122 @@ const Erlang_Ets = {
   // End new/2
   // Deps: []
 
+  // Start next/2
+  "next/2": (tableId, key) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "next",
+        [tableId, key],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.hasPlace(key)) {
+      raiseBadarg();
+    }
+
+    return table.next(key)?.key ?? Type.atom("$end_of_table");
+  },
+  // End next/2
+  // Deps: []
+
+  // Start next_lookup/2
+  "next_lookup/2": (tableId, key) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "next_lookup",
+        [tableId, key],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.hasPlace(key)) {
+      raiseBadarg();
+    }
+
+    const step = table.next(key);
+
+    return step
+      ? Type.tuple([step.key, Type.list(step.objects)])
+      : Type.atom("$end_of_table");
+  },
+  // End next_lookup/2
+  // Deps: []
+
+  // Start prev/2
+  "prev/2": (tableId, key) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "prev",
+        [tableId, key],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.hasPlace(key)) {
+      raiseBadarg();
+    }
+
+    return table.prev(key)?.key ?? Type.atom("$end_of_table");
+  },
+  // End prev/2
+  // Deps: []
+
+  // Start prev_lookup/2
+  "prev_lookup/2": (tableId, key) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "prev_lookup",
+        [tableId, key],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!table.hasPlace(key)) {
+      raiseBadarg();
+    }
+
+    const step = table.prev(key);
+
+    return step
+      ? Type.tuple([step.key, Type.list(step.objects)])
+      : Type.atom("$end_of_table");
+  },
+  // End prev_lookup/2
+  // Deps: []
+
   // Start rename/2
   "rename/2": (tableId, name) => {
     const raiseBadarg = (cause) =>

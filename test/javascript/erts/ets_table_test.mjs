@@ -336,6 +336,42 @@ describe("EtsTable", () => {
     });
   }
 
+  for (const type of ["set", "bag", "duplicate_bag"]) {
+    it(`${type} has a place only for the keys in it`, () => {
+      const table = buildTable(type);
+      const endOfTable = atom("$end_of_table");
+      insertAll(table, [
+        tuple([a]),
+        ...equalKeys().map(([key]) => tuple([key])),
+      ]);
+
+      for (const [key, equalKey] of equalKeys()) {
+        assert.isTrue(table.hasPlace(key));
+        assert.isFalse(table.hasPlace(equalKey));
+      }
+
+      assert.isFalse(table.hasPlace(endOfTable));
+
+      table.insert(tuple([endOfTable]));
+      table.delete(a);
+
+      assert.isTrue(table.hasPlace(endOfTable));
+      assert.isFalse(table.hasPlace(a));
+    });
+  }
+
+  it("ordered_set has a place for every key but the atom that ends a walk", () => {
+    const table = buildTable("ordered_set");
+    const endOfTable = atom("$end_of_table");
+
+    assert.isTrue(table.hasPlace(a));
+    assert.isTrue(table.hasPlace(Type.bitstring("$end_of_table")));
+    assert.isFalse(table.hasPlace(endOfTable));
+
+    table.insert(tuple([endOfTable]));
+    assert.isFalse(table.hasPlace(endOfTable));
+  });
+
   it("set replaces the object with the same key", () => {
     const table = buildTable("set");
     insertAll(table, [tuple([a, integer(1)]), tuple([a, integer(2), b])]);

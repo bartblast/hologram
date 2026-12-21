@@ -10,6 +10,15 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   @moduletag :consistency
 
   @new_name :hologram_ets_test_renamed
+
+  # The functions that step from a key, with the ones that start their walks.
+  @step_functions [
+    next: :first,
+    next_lookup: :first_lookup,
+    prev: :last,
+    prev_lookup: :last_lookup
+  ]
+
   @table_name :hologram_ets_test
   @table_types [:bag, :duplicate_bag, :ordered_set, :set]
 
@@ -48,6 +57,22 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     options
     |> new_table()
     |> :ets.info(item)
+  end
+
+  # What a step function returns for a step to the given key.
+  defp step_result(fun, key, objects) when fun in [:next_lookup, :prev_lookup], do: {key, objects}
+  defp step_result(_fun, key, _objects), do: key
+
+  # The results of a whole walk, the one of the starting function included.
+  defp walk(table, fun, start_fun) do
+    first_result = apply(:ets, start_fun, [table])
+
+    first_result
+    |> Stream.iterate(fn
+      {key, _objects} -> apply(:ets, fun, [table, key])
+      key -> apply(:ets, fun, [table, key])
+    end)
+    |> Enum.take_while(&(&1 != :"$end_of_table"))
   end
 
   # The JavaScript tests compare the whole list, here the VM has other tables too.
@@ -1190,6 +1215,136 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid options"),
                      {:ets, :new, [@table_name, [option]]}
+      end
+    end
+  end
+
+  describe "next/2, next_lookup/2, prev/2 and prev_lookup/2" do
+    test "a whole walk gives every key once" do
+      for type <- @table_types, {fun, start_fun} <- @step_functions do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, Enum.map(0..99, &{:a, &1}))
+
+        results = walk(table, fun, start_fun)
+        expected = Enum.map(0..99, &step_result(fun, &1, [{:a, &1}]))
+
+        cond do
+          type != :ordered_set -> assert Enum.sort(results) == expected
+          start_fun in [:last, :last_lookup] -> assert results == Enum.reverse(expected)
+          true -> assert results == expected
+        end
+      end
+    end
+
+    test "several objects with a key" do
+      objects = [{:a, 3}, {:a, 1}, {:a, 2}]
+
+      for type <- [:bag, :duplicate_bag], {fun, start_fun} <- @step_functions do
+        table = new_table([type])
+        :ets.insert(table, [{:b} | objects])
+
+        results = walk(table, fun, start_fun)
+
+        assert Enum.sort(results) == [
+                 step_result(fun, :a, objects),
+                 step_result(fun, :b, [{:b}])
+               ]
+      end
+    end
+
+    test "missing key in an ordered set" do
+      table = new_table([:ordered_set])
+      empty_table = new_table([:ordered_set])
+      :ets.insert(table, [{1}, {3}])
+
+      for {fun, _start_fun} <- @step_functions do
+        next? = fun in [:next, :next_lookup]
+        one = step_result(fun, 1, [{1}])
+        three = step_result(fun, 3, [{3}])
+
+        for {key, expected} <- [
+              {0, if(next?, do: one, else: :"$end_of_table")},
+              {2, if(next?, do: three, else: one)},
+              {:a, if(next?, do: :"$end_of_table", else: three)}
+            ] do
+          assert apply(:ets, fun, [table, key]) == expected
+          assert apply(:ets, fun, [empty_table, key]) == :"$end_of_table"
+        end
+      end
+    end
+
+    test "1.0 as the key in an ordered set with 1" do
+      table = new_table([:ordered_set])
+      :ets.insert(table, [{0}, {1}, {2}])
+
+      for {fun, _start_fun} <- @step_functions do
+        key = if fun in [:next, :next_lookup], do: 2, else: 0
+
+        assert apply(:ets, fun, [table, 1.0]) === step_result(fun, key, [{key}])
+      end
+    end
+
+    test ":$end_of_table as a stored key in a table that isn't an ordered set" do
+      for type <- [:bag, :duplicate_bag, :set], {fun, _start_fun} <- @step_functions do
+        table = new_table([type])
+        :ets.insert(table, {:"$end_of_table"})
+
+        assert apply(:ets, fun, [table, :"$end_of_table"]) == :"$end_of_table"
+      end
+    end
+
+    test "table of another process that isn't private" do
+      for protection <- [:protected, :public] do
+        {_pid, table} =
+          run_in_process(fn ->
+            new_table_id = new_table([protection])
+            :ets.insert(new_table_id, {:a})
+
+            new_table_id
+          end)
+
+        for {fun, _start_fun} <- @step_functions do
+          assert apply(:ets, fun, [table, :a]) == :"$end_of_table"
+        end
+      end
+    end
+
+    test "raises ArgumentError if the table doesn't take the key" do
+      hash_cases =
+        for type <- [:bag, :duplicate_bag, :set], key <- [:a, 1.0, :"$end_of_table"] do
+          {type, key}
+        end
+
+      for {type, key} <- [{:ordered_set, :"$end_of_table"} | hash_cases],
+          {fun, _start_fun} <- @step_functions do
+        table = new_table([type])
+        :ets.insert(table, {1})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a key that exists in the table"),
+                     {:ets, fun, [table, key]}
+      end
+    end
+
+    # The key is missing too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          {fun, _start_fun} <- @step_functions do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, fun, [table, :a]}
       end
     end
   end

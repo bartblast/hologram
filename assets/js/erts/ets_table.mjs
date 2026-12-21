@@ -74,6 +74,14 @@ export default class EtsTable {
       : this.#hashStep(HashMap.first(this.objects));
   }
 
+  // Returns whether a walk can go on from the given key. As on the BEAM, an ordered_set takes any key
+  // but the atom that ends a walk, and the other types take only the keys they have.
+  hasPlace(key) {
+    return this.type === "ordered_set"
+      ? !Interpreter.isStrictlyEqual(key, Type.atom("$end_of_table"))
+      : HashMap.has(this.objects, key);
+  }
+
   insert(object) {
     switch (this.type) {
       case "set":

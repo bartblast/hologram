@@ -1515,6 +1515,202 @@ describe("Erlang_Ets", () => {
     });
   });
 
+  describe("next/2, next_lookup/2, prev/2 and prev_lookup/2", () => {
+    const FUNCTIONS = [
+      {name: "next", startName: "first"},
+      {name: "next_lookup", startName: "first_lookup"},
+      {name: "prev", startName: "last"},
+      {name: "prev_lookup", startName: "last_lookup"},
+    ];
+
+    const isLookup = (name) => name.endsWith("_lookup");
+    const step = (name, table, key) => Erlang_Ets[`${name}/2`](table, key);
+
+    // What the function returns for a step to the given key.
+    function stepResult(name, key, objects = [tuple([key])]) {
+      return isLookup(name) ? tuple([key, Type.list(objects)]) : key;
+    }
+
+    // The results of a whole walk, the one of the starting function included.
+    function walk({name, startName}, table) {
+      const results = [];
+      let result = Erlang_Ets[`${startName}/1`](table);
+
+      while (!Interpreter.isStrictlyEqual(result, endOfTable)) {
+        results.push(result);
+        // No table here has more keys, so a walk that never ends fails instead of hanging.
+        assert.isAtMost(results.length, 100);
+
+        const key = isLookup(name) ? Type.tupleGet(result, 0) : result;
+        result = step(name, table, key);
+      }
+
+      return results;
+    }
+
+    it("a whole walk gives every key once", () => {
+      const keys = Array.from({length: 100}, (_item, i) => integer(i));
+      const objects = keys.map((key) => tuple([a, key]));
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, Type.list(objects));
+
+        for (const fun of FUNCTIONS) {
+          const results = walk(fun, table);
+          const expected = keys.map((key, i) =>
+            stepResult(fun.name, key, [objects[i]]),
+          );
+
+          if (type !== "ordered_set") {
+            assert.sameDeepMembers(results, expected);
+          } else if (fun.startName.startsWith("last")) {
+            assert.deepStrictEqual(results, expected.reverse());
+          } else {
+            assert.deepStrictEqual(results, expected);
+          }
+        }
+      }
+    });
+
+    it("several objects with a key", () => {
+      const objects = [3, 1, 2].map((value) => tuple([a, integer(value)]));
+
+      for (const type of ["bag", "duplicate_bag"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list([tuple([b]), ...objects]));
+
+        for (const fun of FUNCTIONS) {
+          assert.sameDeepMembers(walk(fun, table), [
+            stepResult(fun.name, a, objects),
+            stepResult(fun.name, b),
+          ]);
+        }
+      }
+    });
+
+    it("missing key in an ordered set", () => {
+      const table = newTable([atom("ordered_set")]);
+      const emptyTable = newTable([atom("ordered_set")]);
+      ets_insert(table, Type.list([tuple([integer(1)]), tuple([integer(3)])]));
+
+      for (const {name} of FUNCTIONS) {
+        const isNext = name.startsWith("next");
+        const one = stepResult(name, integer(1));
+        const three = stepResult(name, integer(3));
+
+        for (const [key, expected] of [
+          [integer(0), isNext ? one : endOfTable],
+          [integer(2), isNext ? three : one],
+          [a, isNext ? endOfTable : three],
+        ]) {
+          assert.deepStrictEqual(step(name, table, key), expected);
+          assert.deepStrictEqual(step(name, emptyTable, key), endOfTable);
+        }
+      }
+    });
+
+    it("1.0 as the key in an ordered set with 1", () => {
+      const table = newTable([atom("ordered_set")]);
+      const keys = [integer(0), integer(1), integer(2)];
+      ets_insert(table, Type.list(keys.map((key) => tuple([key]))));
+
+      for (const {name} of FUNCTIONS) {
+        assert.deepStrictEqual(
+          step(name, table, float(1.0)),
+          stepResult(name, integer(name.startsWith("next") ? 2 : 0)),
+        );
+      }
+    });
+
+    it(":$end_of_table as a stored key in a table that isn't an ordered set", () => {
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([endOfTable]));
+
+        for (const {name} of FUNCTIONS) {
+          assert.deepStrictEqual(step(name, table, endOfTable), endOfTable);
+        }
+      }
+    });
+
+    it("table of another process that isn't private", () => {
+      for (const protection of ["protected", "public"]) {
+        const {result: table} = runInProcess(() => {
+          const newTableId = newTable([atom(protection)]);
+          ets_insert(newTableId, tuple([a]));
+
+          return newTableId;
+        });
+
+        for (const {name} of FUNCTIONS) {
+          assert.deepStrictEqual(step(name, table, a), endOfTable);
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table doesn't take the key", () => {
+      const cases = [[atom("ordered_set"), endOfTable]];
+
+      for (const type of ["bag", "duplicate_bag", "set"]) {
+        for (const key of [a, float(1.0), endOfTable]) {
+          cases.push([atom(type), key]);
+        }
+      }
+
+      for (const [type, key] of cases) {
+        const table = newTable([type]);
+        ets_insert(table, tuple([integer(1)]));
+
+        for (const {name} of FUNCTIONS) {
+          assertBoxedError(
+            () => step(name, table, key),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "not a key that exists in the table"),
+          );
+        }
+      }
+    });
+
+    // The key is missing too, but only the table is reported.
+    it("raises ArgumentError if the table can't be read", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const {name} of FUNCTIONS) {
+          assertBoxedError(
+            () => step(name, table, a),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, message),
+          );
+        }
+      }
+    });
+  });
+
   describe("rename/2", () => {
     const object = tuple([a, integer(1)]);
 

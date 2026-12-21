@@ -809,6 +809,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "ets next, next_lookup, prev and prev_lookup: bad key" do
+      for fun <- [:next, :next_lookup, :prev, :prev_lookup], args <- [[:my_table, :a], 2] do
+        stacktrace = [{:ets, fun, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 2 => "not a key that exists in the table"
+               }
+      end
+    end
+
+    test "ets next, next_lookup, prev and prev_lookup: id cause" do
+      for fun <- [:next, :next_lookup, :prev, :prev_lookup] do
+        stacktrace = [{:ets, fun, [:my_table, :a], ets_error_info(:id)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "the table identifier does not refer to an existing ETS table"
+               }
+      end
+    end
+
     test "ets rename: name already exists" do
       stacktrace = [{:ets, :rename, [:my_table, :a], @error_info}]
 

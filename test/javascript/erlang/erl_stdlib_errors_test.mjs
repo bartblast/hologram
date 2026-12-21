@@ -1980,6 +1980,54 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("ets next, next_lookup, prev and prev_lookup: bad key", () => {
+      for (const name of ["next", "next_lookup", "prev", "prev_lookup"]) {
+        for (const args of [
+          Type.list([Type.atom("my_table"), Type.atom("a")]),
+          Type.integer(2),
+        ]) {
+          const result = format_error(
+            Type.atom("badarg"),
+            etsStacktrace(name, args),
+          );
+
+          assert.deepStrictEqual(
+            result,
+            Type.map([
+              [
+                Type.integer(2),
+                Type.bitstring("not a key that exists in the table"),
+              ],
+            ]),
+          );
+        }
+      }
+    });
+
+    it("ets next, next_lookup, prev and prev_lookup: id cause", () => {
+      for (const name of ["next", "next_lookup", "prev", "prev_lookup"]) {
+        const stacktrace = etsStacktrace(
+          name,
+          Type.list([Type.atom("my_table"), Type.atom("a")]),
+          "id",
+        );
+
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(
+          result,
+          Type.map([
+            [
+              Type.integer(1),
+              Type.bitstring(
+                "the table identifier does not refer to an existing ETS table",
+              ),
+            ],
+          ]),
+        );
+      }
+    });
+
     it("ets rename: name already exists", () => {
       const stacktrace = etsStacktrace(
         "rename",
