@@ -1295,6 +1295,122 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  # Each case runs with 3 and with 4 args, since the functions differ only for a missing key.
+  describe "lookup_element/3 and lookup_element/4" do
+    test "gives the element, or a list of them in a bag" do
+      for {type, objects, expected} <- [
+            {:bag, [{:a, 2}, {:a, 1, 3}, {:a, 2}], [2, 1]},
+            {:duplicate_bag, [{:a, 2}, {:a, 1, 3}, {:a, 2}], [2, 1, 2]},
+            {:ordered_set, [{:a, 2}], 2},
+            {:set, [{:a, 2}], 2}
+          ],
+          rest <- [[], [:my_default]] do
+        table = new_table([type])
+        :ets.insert(table, [{:b, 4} | objects])
+
+        assert apply(:ets, :lookup_element, [table, :a, 2 | rest]) == expected
+
+        # The BEAM cuts the position to 32 bits.
+        assert apply(:ets, :lookup_element, [table, :a, 2 ** 32 + 2 | rest]) == expected
+      end
+    end
+
+    test "the key's own position" do
+      for {type, expected} <- [bag: [1], duplicate_bag: [1], ordered_set: 1, set: 1] do
+        table = new_table([type, {:keypos, 2}])
+        :ets.insert(table, {:a, 1})
+
+        assert :ets.lookup_element(table, 1, 2) === expected
+        assert :ets.lookup_element(table, 1, 2, :my_default) === expected
+      end
+    end
+
+    test "missing key" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, {:b, 1})
+
+        # The default comes back even when no object could have the position.
+        for position <- [1, 3, 2 ** 31, 2 ** 59 - 1] do
+          assert :ets.lookup_element(table, :a, position, :my_default) == :my_default
+
+          assert_error ArgumentError,
+                       build_argument_error_msg(2, "not a key that exists in the table"),
+                       {:ets, :lookup_element, [table, :a, position]}
+        end
+      end
+    end
+
+    test "raises ArgumentError if the position is bad, whether the key is there or not" do
+      for type <- @table_types,
+          {position, message} <- [
+            {0, "out of range"},
+            {-1, "out of range"},
+            {-(2 ** 70), "out of range"},
+            {2.0, "not an integer"},
+            {:b, "not an integer"},
+            {2 ** 59, "position is greater than the size of the object"},
+            {2 ** 70, "position is greater than the size of the object"}
+          ],
+          key <- [:a, :b],
+          rest <- [[], [:my_default]] do
+        table = new_table([type])
+        :ets.insert(table, {:a, 1})
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:ets, :lookup_element, [table, key, position | rest]}
+      end
+    end
+
+    # A position of 2 ** 32 is cut to 0, which crashes the VM, so only the JavaScript test has it.
+    test "raises ArgumentError if an object with the key doesn't have the position" do
+      for {type, objects} <- [
+            {:bag, [{:a, 1, 2}, {:a, 1}]},
+            {:duplicate_bag, [{:a, 1, 2}, {:a, 1}]},
+            {:ordered_set, [{:a, 1}]},
+            {:set, [{:a, 1}]}
+          ],
+          position <- [3, 2 ** 31, 2 ** 32 + 3, 2 ** 59 - 1],
+          rest <- [[], [:my_default]] do
+        table = new_table([type])
+        :ets.insert(table, objects)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       3,
+                       "position is greater than the size of the object"
+                     ),
+                     {:ets, :lookup_element, [table, :a, position | rest]}
+      end
+    end
+
+    test "raises ArgumentError if the table can't be read" do
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          rest <- [[], [:my_default]] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :lookup_element, [table, :a, 1 | rest]}
+
+        assert_error ArgumentError,
+                     build_multi_argument_error_msg([{1, message}, {3, "out of range"}]),
+                     {:ets, :lookup_element, [table, :a, 0 | rest]}
+      end
+    end
+  end
+
   describe "member/2" do
     test "tells whether the table has an object with the key" do
       for type <- @table_types do

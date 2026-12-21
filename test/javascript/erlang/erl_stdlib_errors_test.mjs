@@ -1937,6 +1937,93 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("ets lookup_element: the table's cause, a missing key and a bad position", () => {
+      const a = Type.atom("a");
+      const b = Type.atom("b");
+      const table = Type.atom("my_table");
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+      const keyMessage = "not a key that exists in the table";
+      const sizeMessage = "position is greater than the size of the object";
+
+      for (const [position, cause, expected] of [
+        [Type.integer(1), "none", [[3, sizeMessage]]],
+        [Type.integer(0), "none", [[3, "out of range"]]],
+        [b, "none", [[3, "not an integer"]]],
+        [Type.integer(1), "badkey", [[2, keyMessage]]],
+        [
+          Type.integer(0),
+          "badkey",
+          [
+            [2, keyMessage],
+            [3, "out of range"],
+          ],
+        ],
+        [Type.integer(1), "id", [[1, idMessage]]],
+        [
+          b,
+          "id",
+          [
+            [1, idMessage],
+            [3, "not an integer"],
+          ],
+        ],
+      ]) {
+        for (const rest of [[], [Type.atom("my_default")]]) {
+          const args = Type.list([table, a, position, ...rest]);
+
+          assert.deepStrictEqual(
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace("lookup_element", args, cause),
+            ),
+            Type.map(
+              expected.map(([index, message]) => [
+                Type.integer(index),
+                Type.bitstring(message),
+              ]),
+            ),
+          );
+        }
+      }
+    });
+
+    it("ets lookup_element: other arguments are formatted by the cause alone", () => {
+      const a = Type.atom("a");
+      const table = Type.atom("my_table");
+      const [zero, one, two] = [0, 1, 2].map((value) => Type.integer(value));
+
+      for (const args of [
+        Type.integer(3),
+        Type.list([table, a]),
+        Type.improperList([table, a, zero]),
+        Type.list([table, a, zero, one, two]),
+      ]) {
+        for (const [cause, expected] of [
+          ["none", []],
+          [
+            "id",
+            [
+              [
+                one,
+                Type.bitstring(
+                  "the table identifier does not refer to an existing ETS table",
+                ),
+              ],
+            ],
+          ],
+        ]) {
+          assert.deepStrictEqual(
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace("lookup_element", args, cause),
+            ),
+            Type.map(expected),
+          );
+        }
+      }
+    });
+
     it("ets new: name already exists", () => {
       const stacktrace = etsStacktrace(
         "new",

@@ -783,6 +783,40 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "ets lookup_element: the table's cause, a missing key and a bad position" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      key_message = "not a key that exists in the table"
+      size_message = "position is greater than the size of the object"
+
+      for {position, cause, expected} <- [
+            {1, :none, %{3 => size_message}},
+            {0, :none, %{3 => "out of range"}},
+            {:b, :none, %{3 => "not an integer"}},
+            {1, :badkey, %{2 => key_message}},
+            {0, :badkey, %{2 => key_message, 3 => "out of range"}},
+            {1, :id, %{1 => id_message}},
+            {:b, :id, %{1 => id_message, 3 => "not an integer"}}
+          ],
+          rest <- [[], [:my_default]] do
+        args = [:my_table, :a, position | rest]
+        stacktrace = [{:ets, :lookup_element, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets lookup_element: other arguments are formatted by the cause alone" do
+      for args <- [3, [:my_table, :a], [:my_table, :a | 0], [:my_table, :a, 0, 1, 2]],
+          {cause, expected} <- [
+            none: %{},
+            id: %{1 => "the table identifier does not refer to an existing ETS table"}
+          ] do
+        stacktrace = [{:ets, :lookup_element, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets new: name already exists" do
       stacktrace = [{:ets, :new, [:my_table, []], ets_error_info(:already_exists)}]
 

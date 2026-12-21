@@ -12,6 +12,61 @@ import Type from "../type.mjs";
 // The tables live in ERTS.etsTables. The ports check the arguments and raise the errors.
 
 const Erlang_Ets = {
+  // Start _lookup_element/1
+  "_lookup_element/1": (args) => {
+    // Takes the args of lookup_element/3 or lookup_element/4.
+
+    // The highest position the BEAM takes, 2^59 - 1
+    const MAX_POSITION = 576460752303423487n;
+
+    const [tableId, key, position, defaultValue] = args;
+
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "lookup_element",
+        args,
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "read");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    if (!Type.isInteger(position) || position < 1 || position > MAX_POSITION) {
+      raiseBadarg();
+    }
+
+    const objects = table.lookup(key);
+
+    if (objects.length === 0) {
+      return args.length === 4 ? defaultValue : raiseBadarg("badkey");
+    }
+
+    // The BEAM keeps it as a signed 32-bit integer, so it can end up as 0 or negative.
+    const index = Number(BigInt.asIntN(32, Type.integerToBigInt(position))) - 1;
+
+    if (
+      index < 0 ||
+      objects.some((object) => index >= Type.tupleSize(object))
+    ) {
+      raiseBadarg();
+    }
+
+    const elements = objects.map((object) => Type.tupleGet(object, index));
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    return table.type === "bag" || table.type === "duplicate_bag"
+      ? Type.list(elements)
+      : elements[0];
+  },
+  // End _lookup_element/1
+  // Deps: []
+
   // Start _ms_compile/1
   "_ms_compile/1": (spec) => {
     // Compiles a match specification in the table dialect, the way OTP's db_match_set_lint() and
@@ -1005,6 +1060,18 @@ const Erlang_Ets = {
   },
   // End lookup/2
   // Deps: []
+
+  // Start lookup_element/3
+  "lookup_element/3": (tableId, key, position) =>
+    Erlang_Ets["_lookup_element/1"]([tableId, key, position]),
+  // End lookup_element/3
+  // Deps: [:ets._lookup_element/1]
+
+  // Start lookup_element/4
+  "lookup_element/4": (tableId, key, position, defaultValue) =>
+    Erlang_Ets["_lookup_element/1"]([tableId, key, position, defaultValue]),
+  // End lookup_element/4
+  // Deps: [:ets._lookup_element/1]
 
   // Start member/2
   "member/2": (tableId, key) => {

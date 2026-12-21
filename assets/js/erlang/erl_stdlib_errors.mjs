@@ -431,7 +431,8 @@ const Erlang_Erl_Stdlib_Errors = {
   // Deps: [:erl_stdlib_errors._expand_error/1]
 
   // Mirrors OTP's private format_ets_error/3 and its format_cause/2,
-  // format_object/2, format_objects/2 and format_tuple/1 helpers.
+  // format_non_negative_integer/1, format_object/2, format_objects/2 and
+  // format_tuple/1 helpers.
   // The cause is the boxed atom from the frame's error_info map (:none when
   // absent). A function without a clause of its own here is formatted by its
   // cause alone, like in OTP's catch-all clause. The clauses for functions
@@ -501,6 +502,15 @@ const Erlang_Erl_Stdlib_Errors = {
       return formatTuple(objects);
     };
 
+    // Mirrors OTP's format_non_negative_integer/1, which takes no 0 despite its name.
+    const formatPosition = (term) => {
+      if (!Type.isInteger(term)) {
+        return "not_integer";
+      }
+
+      return Type.integerToBigInt(term) < 1n ? "range" : "";
+    };
+
     // Raises unless the args match [_, Term | _], the clause head of OTP's format_object/2 and
     // format_objects/2.
     const requireSecondArg = (helperName) => {
@@ -527,6 +537,24 @@ const Erlang_Erl_Stdlib_Errors = {
       requireSecondArg("format_objects");
 
       return [formatCause(), formatObjects(args[1])];
+    }
+
+    // With 4 args the last one is the default, which OTP leaves out.
+    if (
+      funName === "lookup_element" &&
+      (args?.length === 3 || args?.length === 4) &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+      const positionError = formatPosition(args[2]);
+
+      if (causeName === "badkey") {
+        return [tableError, "bad_key", positionError];
+      }
+
+      return tableError === "" && positionError === ""
+        ? ["", "", "position is greater than the size of the object"]
+        : [tableError, "", positionError];
     }
 
     if (

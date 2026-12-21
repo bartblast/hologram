@@ -34,6 +34,8 @@ describe("Erlang_Ets", () => {
   const ets_last = Erlang_Ets["last/1"];
   const ets_last_lookup = Erlang_Ets["last_lookup/1"];
   const ets_lookup = Erlang_Ets["lookup/2"];
+  const ets_lookup_element_3 = Erlang_Ets["lookup_element/3"];
+  const ets_lookup_element_4 = Erlang_Ets["lookup_element/4"];
   const ets_member = Erlang_Ets["member/2"];
   const ets_new = Erlang_Ets["new/2"];
   const ets_next = Erlang_Ets["next/2"];
@@ -1588,6 +1590,202 @@ describe("Erlang_Ets", () => {
         "ArgumentError",
         buildArgumentErrorMsg(1, "not an atom or a table identifier"),
       );
+    });
+  });
+
+  // Each case runs with 3 and with 4 args, since the functions differ only for a missing key.
+  describe("lookup_element/3 and lookup_element/4", () => {
+    const myDefault = atom("my_default");
+
+    const VARIANTS = [
+      ets_lookup_element_3,
+      (table, key, position) =>
+        ets_lookup_element_4(table, key, position, myDefault),
+    ];
+
+    it("gives the element, or a list of them in a bag", () => {
+      const [one, two, three, four] = [1, 2, 3, 4].map((value) =>
+        integer(value),
+      );
+      const bagObjects = [
+        tuple([a, two]),
+        tuple([a, one, three]),
+        tuple([a, two]),
+      ];
+
+      for (const [type, objects, expected] of [
+        ["bag", bagObjects, Type.list([two, one])],
+        ["duplicate_bag", bagObjects, Type.list([two, one, two])],
+        ["ordered_set", [tuple([a, two])], two],
+        ["set", [tuple([a, two])], two],
+      ]) {
+        for (const lookupElement of VARIANTS) {
+          const table = newTable([atom(type)]);
+          ets_insert(table, Type.list([tuple([b, four]), ...objects]));
+
+          assert.deepStrictEqual(lookupElement(table, a, two), expected);
+
+          // The BEAM cuts the position to 32 bits.
+          assert.deepStrictEqual(
+            lookupElement(table, a, integer(2n ** 32n + 2n)),
+            expected,
+          );
+        }
+      }
+    });
+
+    it("the key's own position", () => {
+      const key = integer(1);
+
+      for (const [type, expected] of [
+        ["bag", Type.list([key])],
+        ["duplicate_bag", Type.list([key])],
+        ["ordered_set", key],
+        ["set", key],
+      ]) {
+        const table = newTable([
+          atom(type),
+          tuple([atom("keypos"), integer(2)]),
+        ]);
+        ets_insert(table, tuple([a, key]));
+
+        for (const lookupElement of VARIANTS) {
+          assert.deepStrictEqual(
+            lookupElement(table, key, integer(2)),
+            expected,
+          );
+        }
+      }
+    });
+
+    it("missing key", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([b, integer(1)]));
+
+        // The default comes back even when no object could have the position.
+        for (const value of [1n, 3n, 2n ** 31n, 2n ** 59n - 1n]) {
+          const position = integer(value);
+
+          assert.deepStrictEqual(
+            ets_lookup_element_4(table, a, position, myDefault),
+            myDefault,
+          );
+
+          assertBoxedError(
+            () => ets_lookup_element_3(table, a, position),
+            "ArgumentError",
+            buildArgumentErrorMsg(2, "not a key that exists in the table"),
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if the position is bad, whether the key is there or not", () => {
+      const sizeMessage = "position is greater than the size of the object";
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, tuple([a, integer(1)]));
+
+        for (const [position, message] of [
+          [integer(0), "out of range"],
+          [integer(-1), "out of range"],
+          [integer(-(2n ** 70n)), "out of range"],
+          [float(2.0), "not an integer"],
+          [b, "not an integer"],
+          [integer(2n ** 59n), sizeMessage],
+          [integer(2n ** 70n), sizeMessage],
+        ]) {
+          for (const key of [a, b]) {
+            for (const lookupElement of VARIANTS) {
+              assertBoxedError(
+                () => lookupElement(table, key, position),
+                "ArgumentError",
+                buildArgumentErrorMsg(3, message),
+              );
+            }
+          }
+        }
+      }
+    });
+
+    // A position of 2 ** 32 is cut to 0, which crashes the VM, so the Elixir test doesn't have it.
+    it("raises ArgumentError if an object with the key doesn't have the position", () => {
+      const small = tuple([a, integer(1)]);
+      const large = tuple([a, integer(1), integer(2)]);
+
+      for (const [type, objects] of [
+        ["bag", [large, small]],
+        ["duplicate_bag", [large, small]],
+        ["ordered_set", [small]],
+        ["set", [small]],
+      ]) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list(objects));
+
+        for (const position of [
+          3n,
+          2n ** 31n,
+          2n ** 32n,
+          2n ** 32n + 3n,
+          2n ** 59n - 1n,
+        ]) {
+          for (const lookupElement of VARIANTS) {
+            assertBoxedError(
+              () => lookupElement(table, a, integer(position)),
+              "ArgumentError",
+              buildArgumentErrorMsg(
+                3,
+                "position is greater than the size of the object",
+              ),
+            );
+          }
+        }
+      }
+    });
+
+    it("raises ArgumentError if the table can't be read", () => {
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const [table, message] of [
+        [
+          privateTable,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ],
+        [
+          tableName,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [
+          deletedTable,
+          "the table identifier does not refer to an existing ETS table",
+        ],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const lookupElement of VARIANTS) {
+          assertBoxedError(
+            () => lookupElement(table, a, integer(1)),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, message),
+          );
+
+          assertBoxedError(
+            () => lookupElement(table, a, integer(0)),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([
+              [1, message],
+              [3, "out of range"],
+            ]),
+          );
+        }
+      }
     });
   });
 
