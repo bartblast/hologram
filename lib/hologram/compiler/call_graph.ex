@@ -696,6 +696,11 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :merge, 2},
       {:maps, :put, 3}
     ],
+    standard_devices_class: [
+      # Interpreter.applySync, for the requests that name a function to call.
+      {:erlang, :apply, 3},
+      {:unicode, :characters_to_binary, 2}
+    ],
     type_class: [
       {:maps, :is_key, 2}
     ]

@@ -10,6 +10,7 @@ import OsEnv from "./erts/os_env.mjs";
 import ProcessDictionary from "./erts/process_dictionary.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
+import StandardDevices from "./erts/standard_devices.mjs";
 import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
@@ -129,6 +130,13 @@ export default class ERTS {
   // functions reach it here through Interpreter.scheduler(). Not imported in this file, which would
   // put it in every build.
   static scheduler = null;
+
+  // The standard output devices, user and standard_error.
+  // Lazy getter for the same reason as regex: standard devices -> interpreter -> erts is a module
+  // cycle.
+  static get standardDevices() {
+    return StandardDevices;
+  }
 
   // The class the compiled table lookups of :unicode_util call, see StringUnicode.
   // Lazy getter for the same reason as regex: string unicode -> type -> erts is a module cycle.
