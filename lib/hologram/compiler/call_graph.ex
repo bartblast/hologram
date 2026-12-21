@@ -202,6 +202,9 @@ defmodule Hologram.Compiler.CallGraph do
       {{ErlangError, :normalize, 2}, {:erl_stdlib_errors, :format_error, 2}},
       {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}},
       {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
+    ],
+    server_reports: [
+      {{:logger, :_format_gen_server_reason, 1}, {Exception, :format_exit, 1}}
     ]
   ]
 
@@ -393,6 +396,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysort, 2}, {:erlang, :element, 2}},
+    {{:logger, :_format_gen_server_terminate, 1}, {:logger, :_format_gen_server_reason, 1}},
+    {{:logger, :_format_message, 2}, {:io_lib, :format, 2}},
+    {{:logger, :_format_message, 2}, {:logger, :_format_gen_server_terminate, 1}},
+    {{:logger, :_format_message, 2}, {:unicode, :characters_to_binary, 2}},
+    {{:logger, :log_allowed, 4}, {:erlang, :get, 1}},
+    {{:logger, :log_allowed, 4}, {:logger, :_format_message, 2}},
     {{:maps, :_iterator_entries, 1}, {:erts_internal, :map_next, 3}},
     {{:maps, :map, 2}, {:maps, :_iterator_entries, 1}},
     {{:maps, :take, 2}, {:maps, :remove, 2}},

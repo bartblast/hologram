@@ -1710,6 +1710,12 @@ export default class Interpreter {
     );
   }
 
+  // Whether a thrown value is the exit signal that ends the running process, which a port that
+  // catches everything has to let through. The code of a port can't name the ProcessExit class.
+  static isProcessExit(error) {
+    return ProcessExit.is(error);
+  }
+
   static isStrictlyEqual(left, right) {
     return left === right || areEqual(left, right, $._isStrictlyEqualStep);
   }

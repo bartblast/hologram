@@ -548,6 +548,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_non_discoverable_edges(call_graph)
 
       assert has_edge?(call_graph, {Exception, :blame, 3}, {FunctionClauseError, :blame, 2})
+
+      assert has_edge?(
+               call_graph,
+               {:logger, :_format_gen_server_reason, 1},
+               {Exception, :format_exit, 1}
+             )
     end
 
     test "adds @dynamic_dispatch_edges to the call graph", %{empty_call_graph: call_graph} do

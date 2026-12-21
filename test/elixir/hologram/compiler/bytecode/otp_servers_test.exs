@@ -1,5 +1,7 @@
 defmodule Hologram.Compiler.Bytecode.OtpServersTest do
   use Hologram.Test.BasicCase, async: true
+
+  import ExUnit.CaptureLog
   import Hologram.Test.BytecodeRunner
 
   alias Hologram.Compiler.CompiledErlang
@@ -7,35 +9,128 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
+  @otp_modules [
+    :application,
+    :epp,
+    :erl_features,
+    :erl_scan,
+    :erlang,
+    :error_logger,
+    :gen,
+    :gen_server,
+    :io_lib,
+    :io_lib_format,
+    :io_lib_pretty,
+    :lists,
+    :logger,
+    :logger_config,
+    :maps,
+    :proc_lib,
+    :sys,
+    :unicode
+  ]
+
   @moduletag :tmp_dir
 
   # OTP's own modules run compiled, with the hand ports of their functions, as in a build. Only in
   # pausable mode, since a spawned process doesn't run during a plain call.
   defp assert_waits_with_otp_like_beam(source, calls, tmp_dir) do
+    binary = compile_erlang(source)
+    js_results = run_js_with_otp(binary, calls, tmp_dir)
+
+    assert js_results == run_beam(binary, calls)
+
+    js_results
+  end
+
+  defp run_js_with_otp(binary, calls, tmp_dir, opts \\ []) do
     other_modules =
-      for module <- [:erlang, :gen, :gen_server, :proc_lib, :sys] do
+      for module <- @otp_modules do
         {^module, binary, _file} = :code.get_object_code(module)
         binary
       end
 
     ported =
-      for module <- [:erlang, :erts_internal],
+      for module <- [:erts_internal | @otp_modules],
           {name, arity} <- CompiledErlang.hand_ported_functions(module, @erlang_js_dir) do
         {module, name, arity}
       end
 
-    binary = compile_erlang(source)
+    run_js(
+      binary,
+      calls,
+      tmp_dir,
+      [other_modules: other_modules, pausable: :all, ported: ported] ++ opts
+    )
+  end
 
-    js_results =
-      run_js(binary, calls, tmp_dir,
-        other_modules: other_modules,
-        pausable: :all,
-        ported: ported
-      )
+  # Runs the calls on the client, then returns their results and the lines printed to the browser
+  # console, each as {console_method, text}.
+  defp run_js_with_console(binary, calls, tmp_dir, opts \\ []) do
+    setup_js = """
+    const printed = [];
 
-    assert js_results == run_beam(binary, calls)
+    for (const method of ["debug", "error", "info", "warn"]) {
+      console[method] = (text) => printed.push([method, text]);
+    }
 
-    js_results
+    Interpreter.defineErlangFunction("bytecode_runner_js", "printed", 0, () =>
+      Type.list(
+        printed.map(([method, text]) =>
+          Type.tuple([Type.atom(method), Type.bitstring(text)]),
+        ),
+      ),
+    );
+    """
+
+    opts = Keyword.update(opts, :setup_js, setup_js, &(&1 <> "\n" <> setup_js))
+    all_calls = Enum.concat(calls, printed: [])
+    results = run_js_with_otp(binary, all_calls, tmp_dir, opts)
+    {call_results, [{:ok, printed}]} = Enum.split(results, -1)
+
+    {call_results, printed}
+  end
+
+  describe "logger" do
+    test "prints messages in every form", %{tmp_dir: tmp_dir} do
+      source = ~S"""
+      -module(otp_servers_test_logger).
+      -export([f/0, format_report/1, format_report/2, printed/0]).
+      printed() -> bytecode_runner_js:printed().
+      f() ->
+        [
+          logger:error("my string"),
+          logger:error("~p and ~ts", [{a, "b"}, <<"c">>]),
+          logger:error(fun(X) -> {"lazy ~p", [X]} end, 1),
+          logger:error(#{a => 1}),
+          logger:error(#{a => 1}, #{report_cb => fun otp_servers_test_logger:format_report/1}),
+          logger:error(#{a => 2}, #{report_cb => fun otp_servers_test_logger:format_report/2}),
+          logger:error("left out", #{domain => [otp, sasl]}),
+          logger:error("~p", [a, b]),
+          error_logger:warning_msg("my ~p", [warning])
+        ].
+      format_report(#{a := A}) -> {"one ~p", [A]}.
+      format_report(#{a := A}, #{single_line := false}) -> io_lib:format("two ~p", [A]).
+      """
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console([f: []], tmp_dir)
+
+      assert results == [ok: List.duplicate(:ok, 9)]
+
+      assert printed == [
+               error: "[error] my string",
+               error: ~s'[error] {a,"b"} and c',
+               error: "[error] lazy 1",
+               error: "[error] [a: 1]",
+               error: "[error] one 1",
+               error: "[error] two 2",
+               error: ~s'[error] {~c"~p", [:a, :b]}',
+               warn: "[warning] my warning"
+             ]
+    end
   end
 
   describe "proc_lib" do
@@ -152,6 +247,93 @@ defmodule Hologram.Compiler.Bytecode.OtpServersTest do
       assert assert_waits_with_otp_like_beam(source, [f: []], tmp_dir) == [
                ok: [:from_cast, :from_info, :from_init, :init]
              ]
+    end
+
+    test "a crashing server keeps its exit reason and prints its report", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_crash).
+      -behaviour(gen_server).
+      -export([crash/0, stop/0, printed/0, init/1, handle_call/3, handle_cast/2]).
+      printed() -> bytecode_runner_js:printed().
+      crash() -> run(crash).
+      stop() -> run(stop).
+      run(Msg) ->
+        {ok, Pid} = gen_server:start({local, otp_servers_test_crash}, otp_servers_test_crash, my_state, []),
+        Ref = monitor(process, Pid),
+        gen_server:cast(Pid, Msg),
+        receive
+          {'DOWN', Ref, process, Pid, {Reason, [{M, F, _, _} | _]}} -> {crashed, Reason, M, F};
+          {'DOWN', Ref, process, Pid, Reason} -> {stopped, Reason}
+        end.
+      init(State) -> {ok, State}.
+      handle_call(_Request, _From, State) -> {reply, ok, State}.
+      handle_cast(crash, State) -> {noreply, State + 1};
+      handle_cast(stop, State) -> {stop, my_reason, State}.
+      """
+
+      binary = compile_erlang(source)
+      calls = [crash: [], stop: []]
+
+      {results, printed} = run_js_with_console(binary, calls, tmp_dir)
+
+      # The server prints its reports to the log.
+      {beam_results, _log} = with_log(fn -> run_beam(binary, calls) end)
+      assert results == beam_results
+
+      assert [
+               ok: {:crashed, :badarith, _module, _function},
+               ok: {:stopped, :my_reason}
+             ] = results
+
+      assert [error: crash_report, error: stop_report] = printed
+
+      assert crash_report ==
+               "[error] GenServer :otp_servers_test_crash terminating\n" <>
+                 "** (ArithmeticError) bad argument in arithmetic expression\n" <>
+                 "    :erlang.\"+\"(:my_state, 1)\n" <>
+                 "Last message: {:\"$gen_cast\", :crash}\nState: :my_state"
+
+      assert stop_report ==
+               "[error] GenServer :otp_servers_test_crash terminating\n** (stop) :my_reason\n" <>
+                 "Last message: {:\"$gen_cast\", :stop}\nState: :my_state"
+    end
+
+    # The report runs Elixir's own Exception.format_exit/1 here.
+    test "a server that stops prints its reason as the server does", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_servers_test_stop_reason).
+      -behaviour(gen_server).
+      -export([f/1, printed/0, init/1, handle_call/3, handle_cast/2]).
+      printed() -> bytecode_runner_js:printed().
+      f(Reason) ->
+        {ok, Pid} = gen_server:start(otp_servers_test_stop_reason, nil, []),
+        Ref = monitor(process, Pid),
+        gen_server:cast(Pid, {stop, Reason}),
+        receive {'DOWN', Ref, process, Pid, Result} -> Result end.
+      init(State) -> {ok, State}.
+      handle_call(_Request, _From, State) -> {reply, ok, State}.
+      handle_cast({stop, Reason}, State) -> {stop, Reason, State}.
+      """
+
+      reasons = [:noproc, {:bad_cast, :my_message}, {:bad_return_value, :oops}]
+
+      {results, printed} =
+        source
+        |> compile_erlang()
+        |> run_js_with_console(Enum.map(reasons, &{:f, [&1]}), tmp_dir,
+          setup_js: ir_js([Exception])
+        )
+
+      assert results == Enum.map(reasons, &{:ok, &1})
+
+      printed_reasons =
+        for {:error, text} <- printed do
+          [_title, rest] = String.split(text, " terminating\n", parts: 2)
+          [reason, _message] = String.split(rest, "\nLast message: ", parts: 2)
+          reason
+        end
+
+      assert printed_reasons == Enum.map(reasons, &"** (stop) #{Exception.format_exit(&1)}")
     end
   end
 end
