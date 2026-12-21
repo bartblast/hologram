@@ -8,7 +8,8 @@
     map_each/2,
     map_through_lambda/2,
     multiplier/1,
-    run/1
+    run/1,
+    shift_guard_clause/1
 ]).
 
 -record(order, {items, total = 0}).
@@ -44,6 +45,11 @@ run(Items) ->
     Multiply = fun(Item) -> Item * Factor end,
     Order = add_items(Items, Multiply, #order{items = []}),
     {Order#order.total, lists:reverse(Order#order.items)}.
+
+shift_guard_clause(Shift) when 1 bsl Shift > 0 ->
+    guard_held;
+shift_guard_clause(_Shift) ->
+    fallback.
 
 add_items([], _Transform, Order) ->
     Order;

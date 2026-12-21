@@ -32,6 +32,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     nest_deeply(leaf, &[1, [1, &1, 2] | <<2>>], div(@deep_nesting, 2))
   end
 
+  # Ends a linked process and waits until it's gone, so its registered name is free for other tests.
+  defp end_process(pid) do
+    monitor = Process.monitor(pid)
+    Process.unlink(pid)
+    Process.exit(pid, :kill)
+
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+  end
+
   # Gives the reason the process that the spawner starts ends with. The process is traced from its
   # start, since it can end before a monitor is set, which then gives only :noproc.
   defp exit_reason_of_spawned(spawner) do
@@ -57,6 +66,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     reason
   end
 
+  # The largest integer below the BEAM's integer size limit. The shift is wrapped, since the compiler
+  # would build the integer itself otherwise.
+  defp max_integer do
+    power = :erlang.bsl(1, wrap_term(4_194_239))
+
+    power - 1 + power
+  end
+
   defp nest_deeply(leaf, wrapper, depth \\ @deep_nesting) do
     Enum.reduce(1..depth, leaf, fn _index, term -> wrapper.(term) end)
   end
@@ -69,6 +86,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     :erlang.binary_to_term(
       <<131, 88, 119, byte_size(name), name::binary, 1::32, 0::32, creation::32>>
     )
+  end
+
+  # Registers a new process under the name, then ends it with the reason and waits until it's gone.
+  defp register_ended_process(name, reason) do
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        receive do
+          :stop -> exit(reason)
+        end
+      end)
+
+    :erlang.register(name, pid)
+    send(pid, :stop)
+
+    assert_receive {:DOWN, ^monitor, :process, ^pid, ^reason}
   end
 
   # A port of another node
@@ -116,6 +148,30 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.*(n, 1.0) === 1.329_227_995_784_916_2e36
     end
 
+    # Divided back, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      left = :erlang.bsl(1, wrap_term(4_194_175)) - 1
+      right = Integer.pow(2, 64) + 1
+
+      result = :erlang.*(left, right)
+
+      assert div(result, left) == right
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      half = :erlang.bsl(1, wrap_term(2_097_120))
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :*, [half, half]}
+    end
+
+    test "raises SystemLimitError if repeated squaring gets past the integer size limit" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {Integer, :pow, [3, 3_000_000]}
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a * 1",
@@ -161,6 +217,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :*, [:a, 1], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer.
+    test "error frame carries args and error_info if the result is too large" do
+      half = :erlang.bsl(1, wrap_term(2_097_120))
+
+      {module, function, args, info} =
+        try do
+          :erlang.*(half, half)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :*, @erts_info}
+
+      same_args? = args == [half, half]
+      assert same_args?
     end
   end
 
@@ -239,6 +312,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.+(0.0, n) === 1.329_227_995_784_916_2e36
     end
 
+    # Subtracted back, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      integer = max_integer() - 1
+
+      result = :erlang.+(integer, 1)
+
+      assert result - integer == 1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      max = max_integer()
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :+, [max, 1]}
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a + 1",
@@ -276,6 +366,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :+, [:a, 1], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer.
+    test "error frame carries args and error_info if the result is too large" do
+      max = max_integer()
+
+      {module, function, args, info} =
+        try do
+          :erlang.+(max, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :+, @erts_info}
+
+      same_args? = args == [max, 1]
+      assert same_args?
     end
   end
 
@@ -405,6 +512,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.-(n, 0.0) === 1.329_227_995_784_916_2e36
     end
 
+    # Subtracted from the operand, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      integer = 1 - max_integer()
+
+      result = :erlang.-(integer, 1)
+
+      assert integer - result == 1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      min = -max_integer()
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :-, [min, 1]}
+    end
+
     test "raises ArithmeticError if the first argument is not a number" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: :a - 1",
@@ -442,6 +566,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :-, [:a, 1], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer.
+    test "error frame carries args and error_info if the result is too large" do
+      min = -max_integer()
+
+      {module, function, args, info} =
+        try do
+          :erlang.-(min, 1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :-, @erts_info}
+
+      same_args? = args == [min, 1]
+      assert same_args?
     end
   end
 
@@ -2580,6 +2721,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                -1_006_518_773_863_120_376
     end
 
+    # Subtracted from the operand, so a failure doesn't print a million-digit integer. A result at
+    # the limit has only a JS test, since the BEAM gives a broken term for it instead of raising.
+    test "result just below the integer size limit" do
+      integer = 2 - max_integer()
+
+      result = :erlang.band(integer, -2)
+
+      assert integer - result == 1
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.band(5.0, 3)",
@@ -3121,6 +3272,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       binary = :erlang.term_to_binary(large_int)
 
       assert :erlang.binary_to_term(binary) == large_int
+    end
+
+    test "decodes LARGE_BIG_EXT with the most digit bytes the BEAM takes" do
+      digits = :binary.copy(<<255>>, 524_280)
+      integer = :erlang.binary_to_term(<<131, 111, 524_280::32, 1, digits::binary>>)
+
+      # Shifted back, so a failure doesn't print a huge integer.
+      assert :erlang.bsr(integer, wrap_term(4_194_239)) == -2
+    end
+
+    test "raises ArgumentError for LARGE_BIG_EXT with more digit bytes than the BEAM takes" do
+      digits = :binary.copy(<<0>>, 524_281)
+      binary = <<131, 111, 524_281::32, 0, digits::binary>>
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid external representation of a term"),
+                   {:erlang, :binary_to_term, [binary]}
     end
 
     test "raises ArgumentError for INTEGER_EXT boundary - value truncated" do
@@ -4973,6 +5141,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.bnot(-9_007_199_254_740_992) == 9_007_199_254_740_991
     end
 
+    # Added to the operand, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      integer = max_integer() - 1
+
+      result = :erlang.bnot(integer)
+
+      assert result + integer == -1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      max = max_integer()
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bnot, [max]}
+    end
+
     test "raises ArithmeticError if the argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bnot(2.0)",
@@ -4990,6 +5175,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :bnot, [2.0], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer.
+    test "error frame carries args and error_info if the result is too large" do
+      max = max_integer()
+
+      {module, function, args, info} =
+        try do
+          :erlang.bnot(max)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :bnot, @erts_info}
+
+      same_args? = args == [max]
+      assert same_args?
     end
   end
 
@@ -5118,6 +5320,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.bsl(-9_007_199_254_740_992, 1) == -18_014_398_509_481_984
     end
 
+    # Shifted back, so a failure doesn't print a million-digit integer. The shift is wrapped, since
+    # the compiler would build the integer itself otherwise.
+    test "result just below the integer size limit" do
+      shift = wrap_term(4_194_239)
+
+      result = :erlang.bsl(1, shift)
+
+      assert :erlang.bsl(result, -shift) == 1
+    end
+
+    test "zero with a huge shift" do
+      assert :erlang.bsl(0, wrap_term(2 ** 64)) == 0
+    end
+
+    test "-1 with a huge negative shift" do
+      assert :erlang.bsl(-1, wrap_term(-(2 ** 64))) == -1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bsl, [1, 4_194_240]}
+    end
+
+    test "raises SystemLimitError if the shift is huge" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bsl, [1, 2 ** 64]}
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bsl(1.0, 2)",
@@ -5141,6 +5373,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :bsl, [1.0, 2], @erts_info}
+    end
+
+    test "error frame carries args and error_info if the result is too large" do
+      shift = wrap_term(2 ** 64)
+
+      top_frame =
+        try do
+          :erlang.bsl(1, shift)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :bsl, [1, 2 ** 64], @erts_info}
     end
   end
 
@@ -5189,6 +5434,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.bsr(-18_014_398_509_481_984, 1) == -9_007_199_254_740_992
     end
 
+    # Shifted back, so a failure doesn't print a million-digit integer. The shift is wrapped, since
+    # the compiler would build the integer itself otherwise.
+    test "result just below the integer size limit" do
+      shift = wrap_term(-4_194_239)
+
+      result = :erlang.bsr(1, shift)
+
+      assert :erlang.bsr(result, -shift) == 1
+    end
+
+    test "zero with a huge negative shift" do
+      assert :erlang.bsr(0, wrap_term(-(2 ** 64))) == 0
+    end
+
+    test "-1 with a huge shift" do
+      assert :erlang.bsr(-1, wrap_term(2 ** 64)) == -1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bsr, [1, -4_194_240]}
+    end
+
+    test "raises SystemLimitError if the negative shift is huge" do
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bsr, [1, -(2 ** 64)]}
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bsr(1.0, 2)",
@@ -5212,6 +5487,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :bsr, [1.0, 2], @erts_info}
+    end
+
+    test "error frame carries args and error_info if the result is too large" do
+      shift = wrap_term(-(2 ** 64))
+
+      top_frame =
+        try do
+          :erlang.bsr(1, shift)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :bsr, [1, -(2 ** 64)], @erts_info}
     end
   end
 
@@ -5274,6 +5562,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                969_918_091_177_188_725
     end
 
+    # Added to the operand, so a failure doesn't print a million-digit integer.
+    test "result just below the integer size limit" do
+      integer = max_integer() - 1
+
+      result = :erlang.bxor(integer, -1)
+
+      assert result + integer == -1
+    end
+
+    test "raises SystemLimitError if the result is at the integer size limit" do
+      max = max_integer()
+
+      assert_error SystemLimitError,
+                   "a system limit has been reached",
+                   {:erlang, :bxor, [max, -1]}
+    end
+
     test "raises ArithmeticError if the first argument is not an integer" do
       assert_error ArithmeticError,
                    "bad argument in arithmetic expression: Bitwise.bxor(5.0, 3)",
@@ -5297,6 +5602,24 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :bxor, [5.0, 3], @erts_info}
+    end
+
+    # Compared outside the assert, so a failure doesn't print a million-digit integer. The operand is
+    # wrapped, since the compiler drops the try around bxor/2 when it knows both operands are integers.
+    test "error frame carries args and error_info if the result is too large" do
+      max = wrap_term(max_integer())
+
+      {module, function, args, info} =
+        try do
+          :erlang.bxor(max, -1)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert {module, function, info} == {:erlang, :bxor, @erts_info}
+
+      same_args? = args == [max, -1]
+      assert same_args?
     end
   end
 
@@ -8554,6 +8877,114 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # is_integer/3 is new in OTP 29.
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "is_integer/3" do
+      test "integer in range" do
+        assert :erlang.is_integer(5, 1, 10) == true
+      end
+
+      test "integer equal to the lower bound" do
+        assert :erlang.is_integer(1, 1, 10) == true
+      end
+
+      test "integer equal to the upper bound" do
+        assert :erlang.is_integer(10, 1, 10) == true
+      end
+
+      test "integer below the lower bound" do
+        assert :erlang.is_integer(0, 1, 10) == false
+      end
+
+      test "integer above the upper bound" do
+        assert :erlang.is_integer(11, 1, 10) == false
+      end
+
+      test "float in range" do
+        assert :erlang.is_integer(5.0, 1, 10) == false
+      end
+
+      test "non-number" do
+        assert :erlang.is_integer(:abc, 1, 10) == false
+      end
+
+      test "lower bound above the upper bound" do
+        assert :erlang.is_integer(5, 10, 1) == false
+      end
+
+      test "big integers in range" do
+        term = 2 ** 70
+        upper = 2 ** 71
+
+        assert :erlang.is_integer(term, 1, upper) == true
+      end
+
+      test "big integer above a big upper bound" do
+        upper = 2 ** 71
+        term = upper + 1
+
+        assert :erlang.is_integer(term, 1, upper) == false
+      end
+
+      test "small integer between big bounds" do
+        upper = 2 ** 70
+        lower = -upper
+
+        assert :erlang.is_integer(0, lower, upper) == true
+      end
+
+      test "integers next to each other beyond 2^53" do
+        bound = 2 ** 60
+        term = bound + 1
+
+        assert :erlang.is_integer(term, bound, bound) == false
+      end
+
+      test "raises ArgumentError when the lower bound is not an integer" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [5, :a, 10]}
+      end
+
+      test "raises ArgumentError when the lower bound is a float" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [5, 1.0, 10]}
+      end
+
+      test "raises ArgumentError when the upper bound is not an integer" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [5, 1, :a]}
+      end
+
+      test "raises ArgumentError for a bad bound when the term is not an integer" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [:a, :a, 10]}
+      end
+
+      test "raises ArgumentError for a bad upper bound when the lower bound is above it" do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an integer"),
+                     {:erlang, :is_integer, [5, 10, :a]}
+      end
+
+      test "error frame carries args and error_info" do
+        upper = wrap_term(:a)
+
+        top_frame =
+          try do
+            :erlang.is_integer(5, 1, upper)
+          rescue
+            _error -> hd(wrap_term(__STACKTRACE__))
+          end
+
+        assert top_frame == {:erlang, :is_integer, [5, 1, :a], @erts_info}
+      end
+    end
+  end
+
   describe "is_list/1" do
     test "list" do
       assert :erlang.is_list([1, 2]) == true
@@ -9994,6 +10425,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :make_tuple, [2.0, :a]}
     end
 
+    test "raises ArgumentError when arity is one past the max tuple size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :make_tuple, [16_777_216, :a]}
+    end
+
+    test "raises ArgumentError when arity is past the max JavaScript array length" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :make_tuple, [10_000_000_000_000, :a]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:a)
 
@@ -10031,6 +10474,462 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_error BadMapError,
                    build_bad_map_error_msg(:abc),
                    {:erlang, :map_size, [:abc]}
+    end
+  end
+
+  describe "match_spec_test/3" do
+    test "returns an error if the spec is not a list" do
+      assert :erlang.match_spec_test(:a, :x, :table) ==
+               {:error, [{:error, ~c"Match programs are not in a list."}]}
+    end
+
+    test "returns an error if the spec is an empty list" do
+      assert :erlang.match_spec_test(:a, [], :table) ==
+               {:error, [{:error, ~c"Match programs are not in a list."}]}
+    end
+
+    test "returns an error if the spec is not a proper list" do
+      spec = [{:a, [], [:ok]} | :y]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match programs are not in a proper list."}]}
+    end
+
+    test "returns an error if a clause is not a tuple of arity 3" do
+      spec = [{:a, [], [:ok]}, {:a, :b}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match program part is not a tuple of arity 3."}]}
+    end
+
+    test "returns an error if the guards are not a list" do
+      spec = [{:a, :x, [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match expression is not a list."}]}
+    end
+
+    test "returns an error if the guards are not a proper list" do
+      spec = [{:a, [true | :x], [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match expression is not a proper list."}]}
+    end
+
+    test "returns an error if the body is not a proper list" do
+      spec = [{:a, [], [:ok | :x]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Match expression is not a proper list."}]}
+    end
+
+    test "returns an error if the body is an empty list" do
+      spec = [{:a, [], []}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Body clause does not return anything."}]}
+    end
+
+    test "returns an error if the body is not a list" do
+      spec = [{:a, [], :x}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Body clause does not return anything."}]}
+    end
+
+    test "returns the errors of one clause in order" do
+      spec = [{:a, :x, :y}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error,
+                [
+                  {:error, ~c"Match expression is not a list."},
+                  {:error, ~c"Body clause does not return anything."}
+                ]}
+    end
+
+    test "returns only the errors of the first clause that has errors" do
+      spec = [{:a, [], :x}, {:b, :y, []}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error, [{:error, ~c"Body clause does not return anything."}]}
+    end
+
+    test "returns the body result if the term matches a constant head" do
+      assert :erlang.match_spec_test(:a, [{:a, [], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if the term doesn't match a constant head" do
+      assert :erlang.match_spec_test(:b, [{:a, [], [:ok]}], :table) == {:ok, false, [], []}
+    end
+
+    test "matches a term that is not a tuple against an underscore head" do
+      assert :erlang.match_spec_test([:a], [{:_, [], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns the body result if the guard is true" do
+      assert :erlang.match_spec_test(:a, [{:a, [true], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if the guard is false" do
+      assert :erlang.match_spec_test(:a, [{:a, [false], [:ok]}], :table) ==
+               {:ok, false, [], []}
+    end
+
+    test "returns the last expression of a body with several" do
+      spec = [{:a, [], [:x, 1, "b"]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) == {:ok, "b", [], []}
+    end
+
+    test "binds the variables of a tuple head" do
+      spec = [{{:"$1", :_, :b}, [], [:"$1"]}]
+
+      assert :erlang.match_spec_test({:a, :x, :b}, spec, :table) == {:ok, :a, [], []}
+    end
+
+    test "returns false if the term is a tuple of another size than the head" do
+      spec = [{{:"$1"}, [], [:ok]}]
+
+      assert :erlang.match_spec_test({:a, :b}, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "matches a list head" do
+      spec = [{[:"$1", :"$2"], [], [:"$$"]}]
+
+      assert :erlang.match_spec_test([:a, :b], spec, :table) == {:ok, [:a, :b], [], []}
+    end
+
+    test "matches an improper list head" do
+      spec = [{[:"$1" | :"$2"], [], [:"$$"]}]
+
+      assert :erlang.match_spec_test([:a, :b | :c], spec, :table) ==
+               {:ok, [:a, [:b | :c]], [], []}
+    end
+
+    test "doesn't match an integer head against a float" do
+      assert :erlang.match_spec_test(1.0, [{1, [], [:ok]}], :table) == {:ok, false, [], []}
+    end
+
+    test "matches a map head against a map with more keys" do
+      spec = [{%{a: :"$1"}, [], [:"$1"]}]
+
+      assert :erlang.match_spec_test(%{a: 1, b: 2}, spec, :table) == {:ok, 1, [], []}
+    end
+
+    test "matches an empty map head against any map" do
+      assert :erlang.match_spec_test(%{a: 1}, [{%{}, [], [:ok]}], :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if the term lacks a key of the map head" do
+      spec = [{%{c: :_}, [], [:ok]}]
+
+      assert :erlang.match_spec_test(%{a: 1}, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "doesn't match a float key of a map head against an integer key" do
+      spec = [{%{1.0 => :"$1"}, [], [:"$1"]}]
+
+      assert :erlang.match_spec_test(%{1 => :a}, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "returns an error if a key of a map head is a variable" do
+      spec = [{%{:"$1" => :a}, [], [:ok]}]
+
+      assert :erlang.match_spec_test(%{1 => :a}, spec, :table) ==
+               {:error, [{:error, ~c"Variable found in map key."}]}
+    end
+
+    test "returns an error if a key of a map head is an underscore" do
+      spec = [{%{:_ => :a}, [], [:ok]}]
+
+      assert :erlang.match_spec_test(%{1 => :a}, spec, :table) ==
+               {:error, [{:error, ~c"Underscore found in map key."}]}
+    end
+
+    test "matches a variable nested in a key of a map head as an atom" do
+      spec = [{%{{:a, :"$1"} => :"$2"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test(%{{:a, :"$1"} => 1}, spec, :table) == {:ok, [1], [], []}
+    end
+
+    test "returns the error of the last container of a head first" do
+      spec = [{{%{:"$1" => 1}, %{:_ => 2}}, [], [:ok]}]
+
+      assert :erlang.match_spec_test({%{}, %{}}, spec, :table) ==
+               {:error, [{:error, ~c"Underscore found in map key."}]}
+    end
+
+    test "matches a repeated variable against equal terms" do
+      spec = [{{:"$1", :"$1"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({1, 1}, spec, :table) == {:ok, [1], [], []}
+    end
+
+    test "doesn't match a repeated variable against different terms" do
+      spec = [{{:"$1", :"$1"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({1, 1.0}, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "binds variable $0" do
+      assert :erlang.match_spec_test(:x, [{:"$0", [], [:"$0"]}], :table) == {:ok, :x, [], []}
+    end
+
+    test "matches a dollar atom with a leading zero as an atom" do
+      assert :erlang.match_spec_test(:x, [{:"$01", [], [:ok]}], :table) == {:ok, false, [], []}
+    end
+
+    test "binds the variable with the largest number" do
+      spec = [{:"$2147483647", [], [:"$2147483647"]}]
+
+      assert :erlang.match_spec_test(:x, spec, :table) == {:ok, :x, [], []}
+    end
+
+    test "matches a dollar atom with a number past the largest as an atom" do
+      spec = [{:"$2147483648", [], [:ok]}]
+
+      assert :erlang.match_spec_test(:x, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "reads a variable number past 32 bits as its wrapped value" do
+      spec = [{{:"$1", :"$4294967297"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({:a, :a}, spec, :table) == {:ok, [:a], [], []}
+    end
+
+    test "returns the values of the variables in the order of their numbers" do
+      spec = [{{:"$3", :"$1", :"$2"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({1, :a, [:x]}, spec, :table) ==
+               {:ok, [:a, [:x], 1], [], []}
+    end
+
+    test "returns the whole term for $_" do
+      spec = [{:"$1", [], [:"$_"]}]
+
+      assert :erlang.match_spec_test({:a, :b}, spec, :table) == {:ok, {:a, :b}, [], []}
+    end
+
+    test "returns the body result if a bound variable guard is true" do
+      spec = [{:"$1", [:"$1"], [:ok]}]
+
+      assert :erlang.match_spec_test(true, spec, :table) == {:ok, :ok, [], []}
+    end
+
+    test "returns false if a bound variable guard is not true" do
+      spec = [{:"$1", [:"$1"], [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) == {:ok, false, [], []}
+    end
+
+    test "returns the unbound variable errors of the guards and the body in order" do
+      spec = [{:"$1", [:"$2", :"$3"], [:"$4"]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error,
+                [
+                  {:error, ~c"Variable $2 is unbound."},
+                  {:error, ~c"Variable $3 is unbound."},
+                  {:error, ~c"Variable $4 is unbound."}
+                ]}
+    end
+
+    test "returns an unbound variable error before the error of the list tail" do
+      spec = [{:"$1", [:"$2" | :x], [:ok]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               {:error,
+                [
+                  {:error, ~c"Variable $2 is unbound."},
+                  {:error, ~c"Match expression is not a proper list."}
+                ]}
+    end
+
+    test "renumbers the variables in map keys when a head has a variable numbered 25 or more" do
+      spec = [{{%{{:a, :"$30"} => 1}, :"$30"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$0"} => 1}, 2}, spec, :table) ==
+               {:ok, [2], [], []}
+    end
+
+    test "doesn't match the variables in map keys by their old numbers after renumbering" do
+      spec = [{{%{{:a, :"$30"} => 1}, :"$30"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$30"} => 1}, 2}, spec, :table) ==
+               {:ok, false, [], []}
+    end
+
+    test "renumbers the variables in map keys of clauses before the one that has a variable numbered 25 or more" do
+      spec = [{{%{{:a, :"$1"} => 1}}, [], [:ok]}, {{:"$30"}, [], [:x]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$1"} => 1}}, spec, :table) == {:ok, :x, [], []}
+    end
+
+    test "keeps the order of the variables after renumbering" do
+      spec = [{{:"$30", :"$1"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, [2, 1], [], []}
+    end
+
+    test "returns an unbound variable error with the old number after renumbering" do
+      spec = [{{:"$30", :"$1"}, [], [:"$101"]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+               {:error, [{:error, ~c"Variable $101 is unbound."}]}
+    end
+
+    test "renumbers the variables that are only in map keys too" do
+      spec = [{{%{{:a, :"$5"} => 1}, :"$30"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$0"} => 1}, 2}, spec, :table) ==
+               {:ok, [2], [], []}
+    end
+
+    test "doesn't renumber the variables when the largest in a head is $24" do
+      spec = [{{%{{:a, :"$24"} => 1}, :"$24"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$24"} => 1}, 2}, spec, :table) ==
+               {:ok, [2], [], []}
+    end
+
+    test "renumbers the variables when a head has $25" do
+      spec = [{{%{{:a, :"$25"} => 1}, :"$25"}, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$0"} => 1}, 2}, spec, :table) ==
+               {:ok, [2], [], []}
+    end
+
+    test "needs as many keys in the term as in a map head whose keys are the same after renumbering" do
+      head = {%{{:a, :"$1"} => :"$2", {:a, :"$4294967297"} => :"$3"}, :"$30"}
+      spec = [{head, [], [:"$$"]}]
+
+      assert :erlang.match_spec_test({%{{:a, :"$0"} => 1}, 2}, spec, :table) ==
+               {:ok, false, [], []}
+    end
+
+    test "matches a deeply nested head" do
+      nest = &nest_deeply(&1, fn term -> [%{a: {term}} | 1] end, div(@deep_nesting, 3))
+      spec = [{nest.(:"$1"), [], [:"$1"]}]
+      term = nest.(2)
+
+      assert :erlang.match_spec_test(term, spec, :table) == {:ok, 2, [], []}
+    end
+
+    test "builds the terms of a body" do
+      # A map with the keys from 1 to 40, each its own value but for the key 7
+      identity_map = Map.new(1..40, &{&1, &1})
+      big_map = &Map.put(identity_map, 7, &1)
+
+      big_map_with_key = fn key, value ->
+        value
+        |> big_map.()
+        |> Map.put(key, value)
+      end
+
+      rows = [
+        {[{{:"$1", :"$2"}}], {1, 2}},
+        {[{{:"$1", {{:"$2", {{:"$1"}}}}}}], {1, {2, {1}}}},
+        {[{{}}], {}},
+        {[[:"$1", :"$2"]], [1, 2]},
+        {[[:"$1" | :"$2"]], [1 | 2]},
+        # The tail's value is a list, so the built list is a proper one.
+        {[[:"$1" | :"$$"]], [1, 1, 2]},
+        {[List.duplicate(:"$1", 500)], List.duplicate(1, 500)},
+        {[{{:"$_", :"$$"}}], {{1, 2}, [1, 2]}},
+        {[[:"$_", :"$$"]], [{1, 2}, [1, 2]]},
+        {[{{:a, [1 | 2]}}], {:a, [1 | 2]}},
+        {[[:a, {{:b}}]], [:a, {:b}]},
+        {[{{:a, :"$1", :b, [:x, :"$2", :y]}}], {:a, 1, :b, [:x, 2, :y]}},
+        {[:"$1", {{:"$1"}}, [:"$2"]], [2]},
+        {[%{:a => :"$1", 3 => :"$2"}], %{:a => 1, 3 => 2}},
+        {[%{:"$1" => :"$2"}], %{1 => 2}},
+        {[%{}], %{}},
+        {[%{a: {{1}}}], %{a: {1}}},
+        {[{{:a, %{b: :"$1"}}}], {:a, %{b: 1}}},
+        {[%{{{:"$1"}} => {{:"$2"}}}], %{{1} => {2}}},
+        {[big_map.(:"$2")], big_map.(2)},
+        {[big_map_with_key.({{:"$1"}}, :"$2")], big_map_with_key.({1}, 2)},
+        {[{:const, {{3}}}], {{3}}},
+        {[{:const, :"$1"}], :"$1"},
+        {[{:const, {1}}], {1}},
+        {[[{{3}}, {:const, {{:a}}}]], [{3}, {{:a}}]},
+        {[{{:"$1", {:const, :"$2"}}}], {1, :"$2"}}
+      ]
+
+      for {body, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], body}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "fails the clause for a guard that builds a term other than true" do
+      for guard <- [{{true}}, [true], %{true => true}, {:const, :x}] do
+        spec = [{{:"$1", :"$2"}, [guard], [:ok]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, false, [], []}
+      end
+    end
+
+    test "passes a guard that is the constant true" do
+      spec = [{{:"$1", :"$2"}, [{:const, true}], [:ok]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, :ok, [], []}
+    end
+
+    test "renumbers the variables in a constant when a head has $25" do
+      spec = [{{:"$25"}, [], [{:const, :"$25"}]}]
+
+      assert :erlang.match_spec_test({1}, spec, :table) == {:ok, :"$0", [], []}
+    end
+
+    test "returns the unbound variable errors in the order the parts are compiled" do
+      # The keys from 1 to 40 and one key that is a variable
+      big_map_with_variable_key =
+        1..40
+        |> Map.new(&{&1, &1})
+        |> Map.put(:"$3", :"$4")
+
+      rows = [
+        {[], [{{:"$1", [:"$2", :"$3"], :"$4"}}], [4, 2, 3, 1]},
+        {[], [{{:"$1", [:"$2", :"$3" | :"$4"], :"$5"}}], [5, 2, 3, 4, 1]},
+        {[[:"$2"]], [{{:"$3", :"$1"}}], [2, 1, 3]},
+        {[], [%{:"$3" => :"$4"}], [4, 3]},
+        {[], [%{{{:"$1"}} => :"$2", [:"$3"] => :"$4"}], [4, 2, 3, 1]},
+        {[], [big_map_with_variable_key], [3, 4]}
+      ]
+
+      for {guards, body, numbers} <- rows do
+        errors = Enum.map(numbers, &{:error, ~c"Variable $#{&1} is unbound."})
+
+        assert :erlang.match_spec_test(:a, [{:a, guards, body}], :table) == {:error, errors}
+      end
+    end
+
+    test "builds nested tuples and lists" do
+      rows = [
+        {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
+        {nest_deeply(:"$1", &[&1], 500), nest_deeply(1, &[&1], 500)}
+      ]
+
+      for {body, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [body]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "raises ArgumentError if the third argument is not a valid type" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid type for match spec"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :x]}
+    end
+
+    test "raises ArgumentError if the type is trace and the term is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :match_spec_test, [:a, [{:a, [], [:ok]}], :trace]}
     end
   end
 
@@ -12938,6 +13837,251 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "register/2" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    @name_in_use_msg build_argument_error_msg(1, "name is in use")
+
+    defp ended_pid do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      pid
+    end
+
+    defp register_error_frame(name, pid_or_port) do
+      :erlang.register(name, pid_or_port)
+    rescue
+      _error -> hd(wrap_term(__STACKTRACE__))
+    end
+
+    test "registers the process itself and returns true" do
+      assert :erlang.register(:my_name_to_register_1, self()) == true
+      assert :erlang.whereis(:my_name_to_register_1) == self()
+    end
+
+    test "registers another process and returns true" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.register(:my_name_to_register_2, pid) == true
+      assert :erlang.whereis(:my_name_to_register_2) == pid
+
+      end_process(pid)
+    end
+
+    test "takes nil, true and false as names" do
+      for name <- [nil, true, false] do
+        assert :erlang.register(name, self()) == true
+        assert :erlang.whereis(name) == self()
+
+        :erlang.unregister(name)
+      end
+    end
+
+    test "gives a process a new name after its name is unregistered" do
+      :erlang.register(:my_name_to_register_3, self())
+      :erlang.unregister(:my_name_to_register_3)
+
+      assert :erlang.register(:my_name_to_register_4, self()) == true
+      assert :erlang.whereis(:my_name_to_register_4) == self()
+    end
+
+    test "takes the name of an ended process" do
+      register_ended_process(:my_name_to_register_5, :normal)
+
+      assert :erlang.register(:my_name_to_register_5, self()) == true
+      assert :erlang.whereis(:my_name_to_register_5) == self()
+    end
+
+    test "raises ArgumentError if the name is not an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :register, [1, self()]}
+    end
+
+    test "raises ArgumentError if the name is undefined" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "'undefined' is not a valid name"),
+                   {:erlang, :register, [:undefined, self()]}
+    end
+
+    test "raises ArgumentError if the second argument is not a PID or a port" do
+      for arg <- [1, :my_name_to_register_6] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a pid or port"),
+                     {:erlang, :register, [:my_name_to_register_6, arg]}
+      end
+    end
+
+    test "raises ArgumentError if the PID is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a local pid"),
+                   {:erlang, :register, [:my_name_to_register_6, remote_pid()]}
+    end
+
+    test "raises ArgumentError if the port is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a local port"),
+                   {:erlang, :register, [:my_name_to_register_6, remote_port()]}
+    end
+
+    # The BEAM blames the name here, since the node is the local one.
+    test "raises ArgumentError if the PID is of another creation of the local node" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert_error ArgumentError,
+                   @name_in_use_msg,
+                   {:erlang, :register, [:my_name_to_register_6, pid]}
+    end
+
+    # The BEAM blames the name here, since the port is a local one.
+    test "raises ArgumentError if the port is closed" do
+      assert_error ArgumentError,
+                   @name_in_use_msg,
+                   {:erlang, :register, [:my_name_to_register_6, closed_port()]}
+    end
+
+    test "raises ArgumentError that reports both invalid arguments" do
+      expected_msg =
+        build_multi_argument_error_msg([{1, "not an atom"}, {2, "not a pid or port"}])
+
+      assert_error ArgumentError, expected_msg, {:erlang, :register, [1, 2]}
+    end
+
+    test "raises ArgumentError if the process has ended" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "the pid does not refer to an existing process"),
+                   {:erlang, :register, [:my_name_to_register_6, ended_pid()]}
+    end
+
+    test "raises ArgumentError if the process already has a name" do
+      :erlang.register(:my_name_to_register_7, self())
+
+      for name <- [:my_name_to_register_7, :my_name_to_register_6] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "this process or port already has a name"),
+                     {:erlang, :register, [name, self()]}
+      end
+
+      assert :erlang.whereis(:my_name_to_register_7) == self()
+      assert :erlang.whereis(:my_name_to_register_6) == :undefined
+    end
+
+    test "raises ArgumentError if another process has the name" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_register_8, pid)
+
+      assert_error ArgumentError,
+                   @name_in_use_msg,
+                   {:erlang, :register, [:my_name_to_register_8, self()]}
+
+      assert :erlang.whereis(:my_name_to_register_8) == pid
+
+      end_process(pid)
+    end
+
+    test "blames the name if it's invalid and the process has ended" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "'undefined' is not a valid name"),
+                   {:erlang, :register, [:undefined, ended_pid()]}
+    end
+
+    test "blames the ended process if the name is taken too" do
+      :erlang.register(:my_name_to_register_9, self())
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "the pid does not refer to an existing process"),
+                   {:erlang, :register, [:my_name_to_register_9, ended_pid()]}
+    end
+
+    test "blames the process that has a name if the name is taken too" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_register_10, pid)
+      :erlang.register(:my_name_to_register_11, self())
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "this process or port already has a name"),
+                   {:erlang, :register, [:my_name_to_register_10, self()]}
+
+      end_process(pid)
+    end
+
+    test "error frame carries args and error_info with the none cause for invalid arguments" do
+      assert register_error_frame(1, 2) ==
+               {:erlang, :register, [1, 2],
+                [error_info: %{cause: :none, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info with the notalive cause for an ended process" do
+      pid = ended_pid()
+
+      assert register_error_frame(:my_name_to_register_6, pid) ==
+               {:erlang, :register, [:my_name_to_register_6, pid],
+                [error_info: %{cause: :notalive, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info with the registered_name cause for a process that has a name" do
+      :erlang.register(:my_name_to_register_12, self())
+
+      assert register_error_frame(:my_name_to_register_6, self()) ==
+               {:erlang, :register, [:my_name_to_register_6, self()],
+                [error_info: %{cause: :registered_name, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries args and error_info with the none cause for a taken name" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_register_13, pid)
+
+      assert register_error_frame(:my_name_to_register_13, self()) ==
+               {:erlang, :register, [:my_name_to_register_13, self()],
+                [error_info: %{cause: :none, module: :erl_erts_errors}]}
+
+      end_process(pid)
+    end
+  end
+
+  describe "registered/0" do
+    # The client-only tests have no counterpart here:
+    # "returns an empty list when no process has a name"
+    # "returns an empty list when the build doesn't ship the scheduler"
+
+    test "returns the names of all processes that have one" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_registered_name_1, self())
+      :erlang.register(:my_registered_name_2, pid)
+
+      result = :erlang.registered()
+
+      assert :my_registered_name_1 in result
+      assert :my_registered_name_2 in result
+
+      end_process(pid)
+    end
+
+    test "includes nil as a name" do
+      :erlang.register(nil, self())
+
+      assert nil in :erlang.registered()
+
+      # The test process can outlive the test for a moment, and other tests take the same name.
+      :erlang.unregister(nil)
+    end
+
+    test "leaves out an unregistered name" do
+      :erlang.register(:my_registered_name_3, self())
+      :erlang.unregister(:my_registered_name_3)
+
+      refute :my_registered_name_3 in :erlang.registered()
+    end
+
+    test "leaves out the name of an ended process" do
+      register_ended_process(:my_registered_name_4, :normal)
+
+      refute :my_registered_name_4 in :erlang.registered()
+    end
+  end
+
   describe "rem/2" do
     test "returns remainder of positive integers" do
       assert :erlang.rem(10, 3) === 1
@@ -13168,6 +14312,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_receive {:woken_with, @message}
     end
 
+    test "sends to a registered name" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_send_to_1, pid)
+
+      assert :erlang.send(:my_name_to_send_to_1, @message) === @message
+      assert Process.info(pid, :messages) == {:messages, [@message]}
+      refute_received @message
+
+      end_process(pid)
+    end
+
+    test "sends to the name of the process itself" do
+      :erlang.register(:my_name_to_send_to_2, self())
+
+      assert :erlang.send(:my_name_to_send_to_2, @message) === @message
+      assert_received @message
+    end
+
+    test "sends to a registered name on the local node" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_send_to_3, pid)
+
+      assert :erlang.send({:my_name_to_send_to_3, node()}, @message) === @message
+      assert Process.info(pid, :messages) == {:messages, [@message]}
+      refute_received @message
+
+      end_process(pid)
+    end
+
     test "drops a message to an ended process" do
       {pid, monitor} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
@@ -13201,10 +14374,47 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute_received @message
     end
 
+    test "drops a message to a name on another node if the name is registered on the local one" do
+      :erlang.register(:my_name_to_send_to_4, self())
+
+      assert :erlang.send({:my_name_to_send_to_4, :my_node@my_host}, @message) === @message
+      refute_received @message
+    end
+
+    test "drops a message to undefined on the local node" do
+      assert :erlang.send({:undefined, node()}, @message) === @message
+      refute_received @message
+    end
+
     test "raises ArgumentError if the destination is an unregistered name" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid destination"),
                    {:erlang, :send, [:my_unregistered_name, @message]}
+    end
+
+    test "raises ArgumentError if the name of the destination is no longer registered" do
+      :erlang.register(:my_name_to_send_to_5, self())
+      :erlang.unregister(:my_name_to_send_to_5)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:my_name_to_send_to_5, @message]}
+
+      refute_received @message
+    end
+
+    test "raises ArgumentError if the destination is the name of an ended process" do
+      register_ended_process(:my_name_to_send_to_6, :normal)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:my_name_to_send_to_6, @message]}
+    end
+
+    test "raises ArgumentError if the destination is undefined" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [:undefined, @message]}
     end
 
     test "raises ArgumentError if the destination is an integer" do
@@ -13304,6 +14514,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert is_reference(ref)
       assert :erlang.read_timer(ref) == false
+    end
+
+    test "sends to a registered name" do
+      :erlang.register(:my_name_to_send_after_to, self())
+      :erlang.send_after(10, :my_name_to_send_after_to, @message)
+
+      assert_receive @message, 5_000
     end
 
     test "sets a timer for an unregistered name, and drops the message" do
@@ -13926,6 +15143,13 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                System.convert_time_unit(100, :millisecond, :native)
     end
 
+    test "sends to a registered name" do
+      :erlang.register(:my_name_to_start_timer_to, self())
+      ref = :erlang.start_timer(10, :my_name_to_start_timer_to, @message)
+
+      assert_receive {:timeout, ^ref, @message}, 5_000
+    end
+
     test "raises ArgumentError if the time is invalid" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "out of range"),
@@ -14015,6 +15239,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert is_list(result)
       assert Enum.all?(result, &(&1 in ?0..?9))
       assert List.to_integer(result) <= 29
+    end
+
+    test "returns the word size" do
+      assert :erlang.system_info(:wordsize) == 8
     end
 
     test "raises ArgumentError on non-atom item" do
@@ -14850,6 +16078,165 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :universaltime_to_posixtime, [:a], @erts_info}
+    end
+  end
+
+  describe "unregister/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "returns true and frees the name" do
+      :erlang.register(:my_name_to_unregister_1, self())
+
+      assert :erlang.unregister(:my_name_to_unregister_1) == true
+      assert :erlang.whereis(:my_name_to_unregister_1) == :undefined
+    end
+
+    test "frees the name of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_unregister_2, pid)
+
+      assert :erlang.unregister(:my_name_to_unregister_2) == true
+      assert :erlang.whereis(:my_name_to_unregister_2) == :undefined
+
+      end_process(pid)
+    end
+
+    test "frees nil as a name" do
+      :erlang.register(nil, self())
+
+      assert :erlang.unregister(nil) == true
+      assert :erlang.whereis(nil) == :undefined
+    end
+
+    test "lets the process get a new name" do
+      :erlang.register(:my_name_to_unregister_3, self())
+      :erlang.unregister(:my_name_to_unregister_3)
+      :erlang.register(:my_new_name, self())
+
+      assert :erlang.whereis(:my_name_to_unregister_3) == :undefined
+      assert :erlang.whereis(:my_new_name) == self()
+    end
+
+    test "raises ArgumentError if nobody has the name" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unregister, [:my_unused_name]}
+    end
+
+    test "raises ArgumentError if the name is already unregistered" do
+      :erlang.register(:my_name_to_unregister_4, self())
+      :erlang.unregister(:my_name_to_unregister_4)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unregister, [:my_name_to_unregister_4]}
+    end
+
+    test "raises ArgumentError if the process with the name has ended" do
+      register_ended_process(:my_name_to_unregister_5, :normal)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unregister, [:my_name_to_unregister_5]}
+    end
+
+    test "raises ArgumentError if the name is undefined" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :unregister, [:undefined]}
+    end
+
+    test "raises ArgumentError if the argument is not an atom" do
+      for arg <- [1, self()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a pid"),
+                     {:erlang, :unregister, [arg]}
+      end
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.unregister(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :unregister, [1], @erts_info}
+    end
+  end
+
+  describe "whereis/1" do
+    # The client-only tests have no counterpart here:
+    # "returns undefined when the build doesn't ship the scheduler"
+    # "raises ArgumentError for a non-atom also when the build doesn't ship the scheduler"
+
+    test "returns the PID of the process itself" do
+      :erlang.register(:my_name_to_find_1, self())
+
+      assert :erlang.whereis(:my_name_to_find_1) == self()
+    end
+
+    test "returns the PID of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_find_2, pid)
+
+      assert :erlang.whereis(:my_name_to_find_2) == pid
+
+      end_process(pid)
+    end
+
+    test "finds a process named nil, true or false" do
+      for name <- [nil, true, false] do
+        :erlang.register(name, self())
+        assert :erlang.whereis(name) == self()
+
+        :erlang.unregister(name)
+      end
+    end
+
+    test "returns undefined if nobody has the name" do
+      assert :erlang.whereis(:my_unused_name) == :undefined
+    end
+
+    test "returns undefined for undefined" do
+      assert :erlang.whereis(:undefined) == :undefined
+    end
+
+    test "returns undefined if the process with the name has finished" do
+      register_ended_process(:my_name_to_find_3, :normal)
+
+      assert :erlang.whereis(:my_name_to_find_3) == :undefined
+    end
+
+    test "returns undefined if the process with the name has crashed" do
+      register_ended_process(:my_name_to_find_4, :my_reason)
+
+      assert :erlang.whereis(:my_name_to_find_4) == :undefined
+    end
+
+    test "raises ArgumentError if the argument is not an atom" do
+      for arg <- [1, self()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not an atom"),
+                     {:erlang, :whereis, [arg]}
+      end
+    end
+
+    test "error frame carries args and error_info without a cause" do
+      arg = wrap_term(1)
+
+      top_frame =
+        try do
+          :erlang.whereis(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :whereis, [1], @erts_info}
     end
   end
 

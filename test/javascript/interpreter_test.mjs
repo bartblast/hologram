@@ -26,6 +26,8 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import {types} from "node:util";
+
 import {defineModule1Fixture as defineInterpreterModule1Fixture} from "./support/fixtures/ex_js_consistency/interpreter/module_1.mjs";
 import {defineModule1Fixture as defineMatchOperatorModule1Fixture} from "./support/fixtures/ex_js_consistency/match_operator/module_1.mjs";
 
@@ -14608,6 +14610,97 @@ describe("Interpreter", () => {
         );
       });
 
+      describe("integer segment wider than the BEAM's integers", () => {
+        const matchValue = (right, signedness) => {
+          const left = Type.bitstringPattern([
+            Type.bitstringSegment(Type.variablePattern("value"), {
+              type: "integer",
+              size: Type.integer(4_194_241),
+              signedness,
+            }),
+          ]);
+
+          return Interpreter.matchOperator(right, left, context, false);
+        };
+
+        // <<value::size(4_194_241)>> = <<0::1, -1::size(4_194_240)>>
+        it("value that fits", () => {
+          const bytes = new Uint8Array(524_281).fill(0xff);
+          bytes[0] = 0x7f;
+
+          const right = Bitstring.fromBytes(bytes, 1);
+
+          assert.isTrue(matchValue(right, "unsigned") === right);
+
+          // eslint-disable-next-line hologram/no-term-field-access -- not a term
+          const matched = Type.integerToBigInt(context.vars.__matched__.value);
+
+          // isTrue keeps the huge integer out of the failure message.
+          assert.isTrue(matched === (1n << 4_194_240n) - 1n);
+        });
+
+        // <<value::size(4_194_241)>> = <<-1::size(4_194_241)>>
+        it("unsigned value past the limit", () => {
+          const right = Bitstring.fromBytes(
+            new Uint8Array(524_281).fill(0xff),
+            1,
+          );
+
+          assert.isTrue(matchValue(right, "unsigned") === false);
+        });
+
+        // <<value::signed-size(4_194_241)>> = <<1::1, 0::size(4_194_240)>>
+        it("signed value past the limit", () => {
+          const bytes = new Uint8Array(524_281);
+          bytes[0] = 0x80;
+
+          const right = Bitstring.fromBytes(bytes, 1);
+
+          assert.isTrue(matchValue(right, "signed") === false);
+        });
+
+        const matchBeforeRest = (value) => {
+          const bytes = new Uint8Array(524_283).fill(0xff);
+          bytes[524_281] = 1;
+          bytes[524_282] = 2;
+
+          const right = Bitstring.fromBytes(bytes);
+
+          const left = Type.bitstringPattern([
+            Type.bitstringSegment(value, {
+              type: "integer",
+              size: Type.integer(4_194_248),
+            }),
+            Type.bitstringSegment(Type.variablePattern("r"), {type: "binary"}),
+          ]);
+
+          const result = Interpreter.matchOperator(right, left, context, false);
+
+          return {right, result};
+        };
+
+        // The compiler gives a variable that's never read, with or without the underscore, a match
+        // placeholder, so a variable pattern stands for one that's read.
+        // <<_h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
+        it("value past the limit, read variable with a leading underscore", () => {
+          const {result} = matchBeforeRest(Type.variablePattern("_h"));
+
+          assert.isTrue(result === false);
+        });
+
+        // <<h::size(4_194_248), r::binary>> = <<-1::size(4_194_248), 1, 2>>
+        it("value past the limit, unused variable", () => {
+          const {right, result} = matchBeforeRest(Type.matchPlaceholder());
+
+          assert.isTrue(result === right);
+
+          assert.deepStrictEqual(
+            Bitstring.toBytes(context.vars.__matched__.r),
+            new Uint8Array([1, 2]),
+          );
+        });
+      });
+
       // <<_value::float-size(64)>> = <<0x7FF0000000000000::64>>
       it("float segment with infinity bits at 64 bits", () => {
         const right = Type.bitstring([
@@ -19229,6 +19322,15 @@ describe("Interpreter", () => {
           new Set(["my_defined_fun/3"]),
         );
       });
+
+      it("makes an object that isn't a Proxy itself", () => {
+        Interpreter.maybeInitModuleProxy(
+          "MyModuleExName",
+          "Elixir_MyModuleExName",
+        );
+
+        assert.isFalse(types.isProxy(globalThis.Elixir_MyModuleExName));
+      });
     });
 
     describe("Erlang module", () => {
@@ -19311,6 +19413,26 @@ describe("Interpreter", () => {
           new Set(["my_defined_fun/3"]),
         );
       });
+
+      it("makes an object that isn't a Proxy itself", () => {
+        Interpreter.maybeInitModuleProxy(
+          "my_module",
+          "Erlang_My_Module",
+          "erlang",
+        );
+
+        assert.isFalse(types.isProxy(globalThis.Erlang_My_Module));
+      });
+    });
+
+    it("gives undefined for a symbol key", () => {
+      Interpreter.maybeInitModuleProxy(
+        "my_module",
+        "Erlang_My_Module",
+        "erlang",
+      );
+
+      assert.isUndefined(globalThis.Erlang_My_Module[Symbol.toStringTag]);
     });
 
     describe("a missing function", () => {
@@ -19426,6 +19548,58 @@ describe("Interpreter", () => {
             ]),
           ]),
         );
+      });
+
+      it("raises undef with the name of the module it was read from", () => {
+        Interpreter.maybeInitModuleProxy(
+          "MyModuleExName",
+          "Elixir_MyModuleExName",
+        );
+
+        assertBoxedError(
+          () => globalThis.Erlang_My_Module["my_undefined_fun/0"](),
+          "UndefinedFunctionError",
+          buildUndefinedFunctionErrorMsg(
+            Type.atom("my_module"),
+            "my_undefined_fun",
+            0,
+          ),
+        );
+
+        assertBoxedError(
+          () => globalThis.Elixir_MyModuleExName["my_undefined_fun/0"](),
+          "UndefinedFunctionError",
+          buildUndefinedFunctionErrorMsg(
+            Type.alias("MyModuleExName"),
+            "my_undefined_fun",
+            0,
+          ),
+        );
+      });
+
+      it("is called on the next read once it's defined", () => {
+        const moduleProxy = globalThis.Erlang_My_Module;
+        const call = () => moduleProxy["my_fun/0"]();
+
+        assertBoxedError(
+          call,
+          "UndefinedFunctionError",
+          buildUndefinedFunctionErrorMsg(Type.atom("my_module"), "my_fun", 0),
+        );
+
+        moduleProxy["my_fun/0"] = () => "version 1";
+        assert.equal(call(), "version 1");
+
+        moduleProxy["my_fun/0"] = () => "version 2";
+        assert.equal(call(), "version 2");
+      });
+
+      it("isn't in the module proxy until it's defined", () => {
+        const moduleProxy = globalThis.Erlang_My_Module;
+        assert.isFalse("my_fun/0" in moduleProxy);
+
+        moduleProxy["my_fun/0"] = () => "result";
+        assert.isTrue("my_fun/0" in moduleProxy);
       });
     });
   });
@@ -19553,6 +19727,28 @@ describe("Interpreter", () => {
         Interpreter.missingModule("nomod"),
         Interpreter.missingModule("nomod"),
       );
+    });
+
+    it("gives way to a module defined after it was used", () => {
+      const call = () =>
+        (globalThis.Erlang_Nomod ?? Interpreter.missingModule("nomod"))[
+          "my_fun/0"
+        ]();
+
+      assertBoxedError(
+        call,
+        "UndefinedFunctionError",
+        "function :nomod.my_fun/0 is undefined (module :nomod is not available)",
+      );
+
+      Interpreter.maybeInitModuleProxy("nomod", "Erlang_Nomod", "erlang");
+      globalThis.Erlang_Nomod["my_fun/0"] = () => "result";
+
+      try {
+        assert.equal(call(), "result");
+      } finally {
+        delete globalThis.Erlang_Nomod;
+      }
     });
 
     it("leaves the module absent", () => {

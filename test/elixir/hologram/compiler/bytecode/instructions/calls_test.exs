@@ -564,7 +564,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     test "bif whose name needs escaping" do
-      body = [{:bif, :"=:=", {:f, 0}, [{:x, 0}, {:atom, :a}], {:x, 0}}, :return]
+      body = [{:bif, :"=:=", {:f, 0}, [{:x, 0}, {:literal, "a"}], {:x, 0}}, :return]
       assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
     end
 
@@ -580,6 +580,29 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
         assert js =~ "\nx0 = Type.boolean(#{left} #{op} #{right});\nreturn x0;\n"
         refute js =~ "const c0"
+      end
+    end
+
+    test "exact comparison bifs with an atom compare in place" do
+      for {name, op} <- ["=:=": "===", "=/=": "!=="] do
+        assert compile([{:bif, name, {:f, 0}, [{:x, 0}, {:atom, :a}], {:x, 0}}, :return]) =~
+                 "\nx0 = Type.boolean(x0 #{op} c0);\nreturn x0;\n"
+      end
+    end
+
+    test "exact comparison bifs with an empty list or a small tuple compare in place" do
+      tuple_check =
+        "Type.isTuple(x0) && Type.tupleSize(x0) === 2 && " <>
+          "Type.tupleGet(x0, 0) === c0 && Type.tupleGet(x0, 1) === 0"
+
+      for {name, constant, condition} <- [
+            {:"=:=", nil, "Type.isEmptyList(x0)"},
+            {:"=/=", nil, "!Type.isEmptyList(x0)"},
+            {:"=:=", {:literal, {:num, 0}}, tuple_check},
+            {:"=/=", {:literal, {:num, 0}}, "!(#{tuple_check})"}
+          ] do
+        assert compile([{:bif, name, {:f, 0}, [{:x, 0}, constant], {:x, 0}}, :return]) =~
+                 "\nx0 = Type.boolean(#{condition});\nreturn x0;\n"
       end
     end
 
@@ -1268,6 +1291,91 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       refute js =~ "dropFrame"
     end
 
+    test "a call to itself pushes the frame and jumps to the entry, and its returns go on in place" do
+      body = [
+        {:allocate, 1, 1},
+        {:move, {:x, 0}, {:y, 0}},
+        {:call, 1, {:m, :f, 1}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      beam_file =
+        beam_file(:m, [function(:f, 1, 2, body, {~c"m.erl", 5}), function(:g, 1, 4, [:return])])
+
+      compile = fn stacktraces? ->
+        Bytecode.compile(beam_file, @families,
+          pausable_mfas: MapSet.new([{:m, :f, 1}]),
+          stacktraces?: stacktraces?
+        )
+      end
+
+      return_js =
+        "{ const l = S.pop(); if (S[S.length - 1] === p) { S.pop(); label = l; continue body; } " <>
+          "X[0] = x0; return l; }"
+
+      assert compile.(false) =~
+               normalize_newlines("""
+               case 2:
+               y0 = x0;
+               S.push(y0, p, 3); {label = 2; continue body;}
+               case 3:
+               y0 = S.pop();
+               #{return_js}
+               }
+               """)
+
+      assert compile.(true) =~
+               normalize_newlines("""
+               case 2:
+               y0 = x0;
+               Interpreter.setFrameLocation("m.erl", 5);
+               S.push(y0, p, 3); if (f0.entry === p) {label = 2; continue body;} X[0] = x0; return f0.entry;
+               case 3:
+               y0 = S.pop();
+               #{return_js}
+               }
+               """)
+    end
+
+    test "a return of a tail call's result in a function that calls itself goes on in place" do
+      body = [{:call, 1, {:m, :f, 1}}, {:call_only, 1, {:m, :g, 1}}]
+
+      assert compile_pausable(body) =~
+               "x0 = f1(x0); { const l = S.pop(); if (S[S.length - 1] === p) { S.pop(); " <>
+                 "label = l; continue body; } X[0] = x0; return l; }"
+    end
+
+    test "a function that doesn't call itself, or does with a try, returns through the loop" do
+      try_body = [
+        {:allocate, 1, 1},
+        {:try, {:y, 0}, {:f, 2}},
+        {:call, 1, {:m, :f, 1}},
+        {:try_end, {:y, 0}},
+        {:deallocate, 1},
+        :return
+      ]
+
+      families = [Instructions.Exceptions | @families]
+
+      for {body, pausable_mfas} <- [
+            {[{:call, 1, {:m, :g, 1}}, :return], [{:m, :g, 1}]},
+            {[{:call_ext, 1, {:extfunc, :m, :f, 1}}, :return], []},
+            {try_body, []}
+          ] do
+        js =
+          :m
+          |> beam_file([function(:f, 1, 2, body), function(:g, 1, 4, [:return])])
+          |> Bytecode.compile(families,
+            pausable_mfas: MapSet.new([{:m, :f, 1} | pausable_mfas])
+          )
+
+        assert js =~ "X[0] = x0; return S.pop();"
+        refute js =~ "const l"
+        refute js =~ "f0.entry === p"
+      end
+    end
+
     test "apply ends the block and goes on at the resume label" do
       body = [
         {:allocate, 2, 3},
@@ -1526,8 +1634,108 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       binary = compile_erlang(source)
       calls = [{:sum, [100_000]}]
 
-      # Plain functions run out of the JS stack here, so only the pausable ones run.
-      assert run_js(binary, calls, tmp_dir, pausable: :all) == [{:ok, 5_000_050_000}]
+      # Plain functions run out of the JS stack here, so only the pausable ones run. Both forms of
+      # the call to itself, the jump and the one that checks the entry first, run on the stack.
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: stacktraces?) ==
+                 [{:ok, 5_000_050_000}]
+      end
+    end
+
+    test "body recursion with two calls to itself", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_fib).
+      -export([fib/1]).
+      fib(N) when N < 2 -> N;
+      fib(N) -> fib(N - 1) + fib(N - 2).
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:fib, [0]}, {:fib, [1]}, {:fib, [15]}]
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: stacktraces?) ==
+                 run_beam(binary, calls)
+      end
+    end
+
+    test "a function that calls itself pauses deep down and goes on", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_self_wait).
+      -export([message/1, timeout/1]).
+      message(N) ->
+          Parent = self(),
+          spawn(fun() -> Parent ! {go, N} end),
+          down(N).
+      timeout(N) -> wait(N).
+      down(0) -> receive {go, N} -> [N] end;
+      down(N) -> [N | down(N - 1)].
+      wait(0) -> receive never -> never after 5 -> [done] end;
+      wait(N) -> [N | wait(N - 1)].
+      """
+
+      binary = compile_erlang(source)
+      calls = [{:message, [3]}, {:timeout, [3]}]
+
+      for stacktraces? <- [false, true] do
+        assert run_js(binary, calls, tmp_dir, pausable: :all, stacktraces?: stacktraces?) ==
+                 run_beam(binary, calls)
+      end
+    end
+
+    test "calls to itself mixed with calls between functions", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_self_mutual).
+      -export([f/1, remote/1, remote/2]).
+      f(0) -> [];
+      f(N) when N rem 3 =:= 0 -> [N | g(N - 1)];
+      f(N) -> [N | f(N - 1)].
+      g(N) -> {g, f(N)}.
+      remote(N) -> remote(N, fun remote/2).
+      remote(0, _F) -> [];
+      remote(N, F) when N rem 3 =:= 0 -> [N | calls_test_pausable_self_mutual:remote(N - 1, F)];
+      remote(N, F) when N rem 3 =:= 1 -> [N | F(N - 1, F)];
+      remote(N, F) -> [N | remote(N - 1, F)].
+      """
+
+      # The fun comes in as an arg of an exported function, so erlc can't make its call a local one.
+      binary = compile_erlang(source)
+      assert_keys(binary, [:call_fun])
+      calls = [{:f, [10]}, {:remote, [10]}, {:remote, [300]}]
+
+      for stacktraces? <- [false, true] do
+        assert_runs_like_beam(source, calls, tmp_dir, stacktraces?: stacktraces?)
+      end
+    end
+
+    test "errors under a function that calls itself", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_self_errors).
+      -export([caught/1, through/2]).
+      caught(0) -> error(deep);
+      caught(N) -> try [N | caught(N - 1)] catch error:deep -> {caught, N} end.
+      through(N, X) -> try down(N, X) catch error:Reason -> {caught, Reason} end.
+      down(0, X) -> check(X);
+      down(N, X) -> [N | down(N - 1, X)].
+      check(ok) -> [];
+      check(X) -> error(X).
+      """
+
+      # down/2 can return, so erlc keeps its call to itself a call. through(0, bad) checks the
+      # return order: the label a pop before the result would lose is the one right above the
+      # catching function.
+      calls = [{:caught, [3]}, {:through, [0, :bad]}, {:through, [3, :bad]}, {:through, [3, :ok]}]
+
+      pausable =
+        for f <- [caught: 1, through: 2, down: 2],
+            do: Tuple.insert_at(f, 0, :calls_test_pausable_self_errors)
+
+      for stacktraces? <- [false, true] do
+        assert_runs_like_beam(source, calls, tmp_dir,
+          pausable: pausable,
+          stacktraces?: stacktraces?
+        )
+      end
     end
 
     test "mutual tail calls 100,000 long", %{tmp_dir: tmp_dir} do
@@ -2043,6 +2251,27 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
              ) == [{:ok, {{1, [g: 9, f: 4]}}}, {:ok, {{2, [g: 9, f: 4]}}}]
     end
 
+    test "stacktraces hold a frame for each call of a function to itself", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_pausable_self_frames).
+      -export([f/1]).
+      f(0) ->
+          bytecode_runner_js:frames();
+      f(N) ->
+          [N | f(N - 1)].
+      """
+
+      # The base case calls frames/0 as a tail call, which drops its own frame.
+      setup_js = frames_js(:calls_test_pausable_self_frames)
+
+      assert run_js(compile_erlang(source), [{:f, [3]}], tmp_dir,
+               stacktraces: true,
+               stacktraces?: true,
+               setup_js: setup_js,
+               pausable: :all
+             ) == [{:ok, [3, 2, 1, f: 6, f: 6, f: 6]}]
+    end
+
     # via/2 leaves the stack when it enters or calls the function, and no other frame does.
     test "stacktraces leave out callers that made a tail call through apply", %{tmp_dir: tmp_dir} do
       source = """
@@ -2539,6 +2768,38 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_runs_like_beam(source, ordering_calls([], names), tmp_dir)
     end
 
+    test "exact comparisons with an atom, [] or a small tuple in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_exact_constants).
+      -export([eq_atom/1, eq_nil/1, eq_zero/1, eq_big/1, eq_nil_atom/1, eq_empty_list/1, eq_empty/1, eq_ip/1]).
+      -export([ne_atom/1, ne_nil/1, ne_zero/1, ne_big/1, ne_nil_atom/1, ne_empty_list/1, ne_empty/1, ne_ip/1]).
+      eq_atom(X) -> a =:= X.
+      eq_nil(X) -> X =:= [].
+      eq_zero(X) -> X =:= {num, 0}.
+      eq_big(X) -> X =:= {num, 9007199254740992}.
+      eq_nil_atom(X) -> X =:= {ok, nil}.
+      eq_empty_list(X) -> X =:= {ok, []}.
+      eq_empty(X) -> X =:= {}.
+      eq_ip(X) -> X =:= {127, 0, 0, 1}.
+      ne_atom(X) -> X =/= a.
+      ne_nil(X) -> X =/= [].
+      ne_zero(X) -> X =/= {num, 0}.
+      ne_big(X) -> X =/= {num, 9007199254740992}.
+      ne_nil_atom(X) -> X =/= {ok, nil}.
+      ne_empty_list(X) -> X =/= {ok, []}.
+      ne_empty(X) -> X =/= {}.
+      ne_ip(X) -> X =/= {127, 0, 0, 1}.
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :"=:="}, {:bif, :"=/="}])
+
+      names =
+        [:eq_atom, :eq_nil, :eq_zero, :eq_big, :eq_nil_atom, :eq_empty_list, :eq_empty, :eq_ip] ++
+          [:ne_atom, :ne_nil, :ne_zero, :ne_big, :ne_nil_atom, :ne_empty_list, :ne_empty, :ne_ip]
+
+      assert_runs_like_beam(source, exact_constant_calls(names), tmp_dir)
+    end
+
     test "ordering comparisons in bodies", %{tmp_dir: tmp_dir} do
       source = """
       -module(calls_test_order).
@@ -2880,6 +3141,217 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       assert_runs_like_beam(@guard_bif_source, @failing_guard_bif_calls, tmp_dir,
         setup_js: setup_js
       )
+    end
+
+    # The functions take the shift as an argument, since the compiler would build the integers itself
+    # otherwise. No call returns an integer near the limit, which would be slow to pass around.
+    test "shifts near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_calls_integer_limit).
+      -export([b/1, c/1, g/1, l/2, r/2]).
+      b(S) -> (1 bsl S) bsr S.
+      c(S) -> try 1 bsl S of _ -> ok catch error:R -> R end.
+      g(S) when 1 bsl S > 0 -> yes; g(_) -> no.
+      l(X, S) -> X bsl S.
+      r(X, S) -> X bsr S.
+      """
+
+      huge = Integer.pow(2, 64)
+
+      calls =
+        for(name <- [:c, :g], shift <- [4_194_239, 4_194_240, huge, -huge], do: {name, [shift]}) ++
+          [
+            {:b, [4_194_239]},
+            {:b, [4_194_240]},
+            {:l, [1, 4_194_240]},
+            {:l, [1, huge]},
+            {:l, [1, -huge]},
+            {:l, [-1, huge]},
+            {:l, [-1, -huge]},
+            {:l, [0, huge]},
+            {:r, [1, -4_194_240]},
+            {:r, [1, huge]},
+            {:r, [1, -huge]},
+            {:r, [-1, huge]},
+            {:r, [-1, -huge]},
+            {:r, [0, -huge]}
+          ]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # The functions build the big integers from a shift and return something small, like the ones for
+    # the shifts above. They catch the errors, whose args would be slow to pass around too.
+    test "arithmetic near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_calls_arithmetic_limit).
+      -export([a/2, ag/2, m/2, mg/2, p/2, s/2, sg/2]).
+      a(S, Y) -> M = max(S), try M + Y of R -> R - M catch error:E -> E end.
+      ag(S, Y) -> add_guard(max(S), Y).
+      m(S, Y) -> X = max(S), try X * Y of R -> R div X catch error:E -> E end.
+      mg(S, Y) -> multiply_guard(max(S), Y).
+      p(X, N) -> try pow(X, N) of _ -> ok catch error:E -> E end.
+      s(S, Y) -> M = -max(S), try M - Y of R -> R - M catch error:E -> E end.
+      sg(S, Y) -> subtract_guard(-max(S), Y).
+      add_guard(X, Y) when X + Y > 0 -> yes; add_guard(_, _) -> no.
+      max(S) -> P = 1 bsl (S - 1), P - 1 + P.
+      multiply_guard(X, Y) when X * Y > 0 -> yes; multiply_guard(_, _) -> no.
+      pow(X, 1) -> X;
+      pow(X, N) when N rem 2 =:= 0 -> pow(X * X, N div 2);
+      pow(X, N) -> X * pow(X * X, N div 2).
+      subtract_guard(X, Y) when X - Y < 0 -> yes; subtract_guard(_, _) -> no.
+      """
+
+      # max(S) is 2^S - 1, so with this factor the product fits for 4_194_175 bits, not for one more
+      factor = Integer.pow(2, 64) + 1
+
+      calls =
+        for(name <- [:a, :ag, :s, :sg], other <- [-1, 0, 1], do: {name, [4_194_240, other]}) ++
+          for(
+            name <- [:m, :mg],
+            args <- [[4_194_175, factor], [4_194_176, factor], [4_194_240, 1], [4_194_240, 2]],
+            do: {name, args}
+          ) ++ [{:p, [3, 1000]}, {:p, [3, 3_000_000]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # The functions with a guard are exported, so the Erlang compiler can't tell that they only get
+    # integers, and the guard BIFs keep their fail labels. xk/1 checks the type itself, which drops the
+    # label, so there the error escapes the guard on the BEAM too.
+    @bitwise_limit_source """
+    -module(bytecode_calls_bitwise_limit).
+    -export([a/2, ag/2, and_guard/2, n/2, ng/2, not_guard/1, x/3, xg/3, xk/2, xl/2,
+             xor_guard/2, xor_literal_guard/1]).
+    a(S, Y) -> M = -max(S), try M band Y of R -> R - M catch error:E -> E end.
+    ag(S, T) -> and_guard(-max(S), -(1 bsl T)).
+    n(S, Sign) -> M = Sign * max(S), try bnot M of R -> R + M catch error:E -> E end.
+    ng(S, Sign) -> not_guard(Sign * max(S)).
+    x(S, Sign, Y) -> M = Sign * max(S), try M bxor Y of R -> (R bxor Y) - M catch error:E -> E end.
+    xg(S, Sign, Y) -> xor_guard(Sign * max(S), Y).
+    xk(S, Sign) -> try xor_known_guard(Sign * max(S)) catch error:E -> E end.
+    xl(S, Sign) -> xor_literal_guard(Sign * max(S)).
+    and_guard(X, Y) when X band Y < 0 -> yes; and_guard(_, _) -> no.
+    max(S) -> P = 1 bsl (S - 1), P - 1 + P.
+    not_guard(X) when bnot X =/= 0 -> yes; not_guard(_) -> no.
+    xor_guard(X, Y) when X bxor Y =/= 0 -> yes; xor_guard(_, _) -> no.
+    xor_known_guard(X) when is_integer(X), X bxor -1 =/= 0 -> yes; xor_known_guard(_) -> no.
+    xor_literal_guard(X) when X bxor -1 =/= 0 -> yes; xor_literal_guard(_) -> no.
+    """
+
+    # The functions build the big integers from a shift and return something small, like the ones for
+    # the shifts above.
+    test "bitwise operators near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      bodies =
+        @bitwise_limit_source
+        |> compile_erlang()
+        |> BeamFile.read()
+        |> Map.get(:functions)
+        |> Map.new(&{&1.name, &1.body})
+
+      for {name, bif} <- [
+            and_guard: :band,
+            not_guard: :bnot,
+            xor_guard: :bxor,
+            xor_literal_guard: :bxor
+          ] do
+        assert Enum.any?(bodies[name], &guard_bif?(&1, bif)), "no guard #{bif} in #{name}"
+      end
+
+      refute Enum.any?(bodies.xor_known_guard, &guard_bif?(&1, :bxor))
+
+      sizes = [4_194_239, 4_194_240]
+
+      calls =
+        for(
+          name <- [:n, :ng, :xk, :xl],
+          size <- sizes,
+          sign <- [1, -1],
+          do: {name, [size, sign]}
+        ) ++
+          for(
+            name <- [:x, :xg],
+            size <- sizes,
+            sign <- [1, -1],
+            other <- [-1, 0, 1],
+            do: {name, [size, sign, other]}
+          ) ++
+          [{:a, [4_194_240, -1]}, {:ag, [4_194_240, 0]}, {:ag, [4_194_239, 4_194_238]}]
+
+      assert_runs_like_beam(@bitwise_limit_source, calls, tmp_dir, stacktraces: true)
+    end
+
+    # Not compared with the BEAM, where band/2 gives a broken term here instead of raising. The guard
+    # fails there too.
+    test "band/2 past the integer size limit in a guard", %{tmp_dir: tmp_dir} do
+      binary = compile_erlang(@bitwise_limit_source)
+
+      assert run_js(binary, [{:ag, [4_194_240, 4_194_239]}], tmp_dir) == [{:ok, :no}]
+    end
+
+    # The parsing functions are compiled from the BEAM's own erlang module, cut down to them, except
+    # big_binary_to_int/2, which has a hand port. The calls build the texts themselves and return
+    # something small, like the ones for the shifts above.
+    @tag timeout: 180_000
+    test "parsing integers near and past the integer size limit", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(bytecode_calls_parse_limit).
+      -export([decimal/2, repeated/6]).
+      decimal(Kind, Last) ->
+        P = 1 bsl (4194240 - id(1)),
+        Max = P - 1 + P,
+        Text = integer_to_binary(Max),
+        Start = binary:part(Text, 0, byte_size(Text) - 1),
+        try parse(Kind, <<Start/binary, Last>>, 10) of
+          R -> R =:= Max
+        catch
+          error:E:Stack -> caught(E, Stack)
+        end.
+      repeated(Kind, Prefix, Char, Count, Suffix, Base) ->
+        Text = <<Prefix/binary, (binary:copy(Char, Count))/binary, Suffix/binary>>,
+        try parse(Kind, Text, Base) of
+          R -> R rem 1000003
+        catch
+          error:E:Stack -> caught(E, Stack)
+        end.
+      caught(Reason, [{Module, Name, Args, _} | _]) -> {Reason, Module, Name, length(Args)}.
+      id(X) -> X.
+      parse(binary, Text, 10) -> binary_to_integer(Text);
+      parse(binary, Text, Base) -> binary_to_integer(Text, Base);
+      parse(list, Text, 10) -> list_to_integer(binary_to_list(Text));
+      parse(list, Text, Base) -> list_to_integer(binary_to_list(Text), Base).
+      """
+
+      # The decimal digits of the biggest integer end with 5
+      calls =
+        for kind <- [:binary, :list],
+            call <- [
+              {:decimal, [kind, ?5]},
+              {:decimal, [kind, ?6]},
+              {:repeated, [kind, "-1", "0", 1_048_560, "", 16]},
+              {:repeated, [kind, "1", "0", 1_048_560, "x", 16]},
+              {:repeated, [kind, "", "1", 1_262_610, "x", 10]},
+              {:repeated, [kind, "", "1", 1_262_611, "x", 10]}
+            ],
+            do: call
+
+      {:erlang, erlang_binary, _file} = :code.get_object_code(:erlang)
+      erlang_beam_file = BeamFile.read(erlang_binary)
+
+      names = [:badarg_with_info, :binary_to_integer, :error_with_info, :list_to_integer]
+      functions = Enum.filter(erlang_beam_file.functions, &(&1.name in names))
+
+      binary = compile_erlang(source)
+
+      js_results =
+        run_js(binary, calls, tmp_dir,
+          other_modules: [%{erlang_beam_file | functions: functions}],
+          stacktraces: true,
+          timeout: 120_000
+        )
+
+      # The BEAM runs its own erlang module, which it can't load again
+      assert js_results == run_beam(binary, calls)
     end
 
     test "node/1 in a guard", %{tmp_dir: tmp_dir} do

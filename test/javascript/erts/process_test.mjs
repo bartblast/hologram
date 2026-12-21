@@ -31,6 +31,7 @@ describe("Process", () => {
     assert.isNull(process.receiveTimer);
     assert.isNull(process.timeoutNext);
     assert.isNull(process.timers);
+    assert.isNull(process.registeredName);
     assert.deepStrictEqual(process.frames, []);
     assert.isNull(process.dictionary);
   });

@@ -24,19 +24,23 @@ defmodule Hologram.Compiler.Bytecode.Context do
   # the current instruction (see Hologram.Compiler.Bytecode.FrameSizes), and resume_labels holds
   # the labels the function goes on at after its split calls, newest first. catches? says whether
   # the function has a try or a catch anywhere, which its split calls and waits have to know
-  # before the code reaches it. functions maps each compiled function to its JS name. constants
-  # maps each interned term to its JS name and encoding, and constant_order lists the terms newest
-  # first. lambdas maps each lambda the compiled functions make a fun of to its JS. location is
-  # the {file, line} of the last line instruction, or nil, and head_location the line of the
-  # function head (its func_info), or nil. registers holds the registers the function uses, locals
-  # the other function-local JS variables, labels the labels a jump can target, last_label the
-  # highest label the function has, jumps? whether the function jumps to one of its labels, catch
-  # the JS of the function's catch block, or nil, calls what the function's code calls or refers
-  # to, and error_info_formatters the formatters its literals name in an error_info option, which
-  # it calls when it raises through erlang:error/3. names_modules? says whether the module is
-  # Elixir-named, which makes the alias atoms it names calls. stacktraces? says whether the code
-  # writes source locations, for client stacktraces. unicode_lookups holds the table lookups
-  # of :unicode_util, which are compiled to calls on the client's StringUnicode class (see
+  # before the code reaches it. self_calls? says whether a function compiled in pausable mode
+  # without a try or a catch calls itself in a non-tail call, which then pushes its frame and jumps
+  # to its entry, and whose returns go on in place when the caller on the stack is the function
+  # itself. functions maps each compiled function to its JS name. constants maps each interned term
+  # to its JS name and encoding, and constant_order lists the terms newest first. lambdas maps each
+  # lambda the compiled functions make a fun of to its JS. location is the {file, line} of the last
+  # line instruction, or nil, and head_location the line of the function head (its func_info), or
+  # nil. registers holds the registers the function uses, locals the other function-local JS
+  # variables, labels the labels a jump can target, last_label the highest label the function has,
+  # jumps? whether the function jumps to one of its labels, catch the JS of the function's catch
+  # block, or nil, calls what the function's code calls or refers to, and error_info_formatters the
+  # formatters its literals name in an error_info option, which it calls when it raises through
+  # erlang:error/3 (Hologram.Compiler.Bytecode.ErrorInfoFormatters finds those named in the maps
+  # it builds at runtime). names_modules? says whether the module is Elixir-named, which makes the
+  # alias atoms it names calls. stacktraces? says whether the code writes source locations, for
+  # client stacktraces. unicode_lookups holds the table lookups of :unicode_util, which are
+  # compiled to calls on the client's StringUnicode class (see
   # Hologram.Compiler.Bytecode.UnicodeTables).
   @type t :: %Context{
           arity: arity | nil,
@@ -67,6 +71,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
           pausable_mfas: MapSet.t(mfa),
           registers: MapSet.t(register),
           resume_labels: [pos_integer],
+          self_calls?: boolean,
           stacktraces?: boolean,
           unicode_lookups: MapSet.t({atom, arity})
         }
@@ -116,6 +121,7 @@ defmodule Hologram.Compiler.Bytecode.Context do
             pausable_mfas: nil,
             registers: nil,
             resume_labels: [],
+            self_calls?: false,
             stacktraces?: true,
             unicode_lookups: nil
 
@@ -166,12 +172,14 @@ defmodule Hologram.Compiler.Bytecode.Context do
     labels =
       for {:label, label} <- function.body, into: MapSet.new([function.entry]), do: label
 
+    catches? = Enum.any?(function.body, &catches?/1)
+
     %{
       context
       | arity: function.arity,
         calls: MapSet.new(),
         catch: nil,
-        catches?: Enum.any?(function.body, &catches?/1),
+        catches?: catches?,
         entry: function.entry,
         error_info_formatters: MapSet.new(),
         fail: function.fail,
@@ -185,7 +193,8 @@ defmodule Hologram.Compiler.Bytecode.Context do
         location: function.location,
         mode: mode,
         registers: MapSet.new(),
-        resume_labels: []
+        resume_labels: [],
+        self_calls?: mode == :pausable and not catches? and self_calls?(context.module, function)
     }
   end
 
@@ -424,9 +433,22 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   @doc """
   Returns the statements that return the given result from the current function. A pausable function
-  returns by leaving its result in X[0] and going on with the label its caller put on the stack.
+  returns by leaving its result in X[0] and going on with the label its caller put on the stack. One
+  that calls itself (see `self_calls?`) first checks whether the function under that label is itself,
+  and then goes on at the label in place, with the result in x0. The result is computed before
+  anything is popped, so a call in it that raises leaves the caller's label on the stack.
   """
   @spec return_js(t, iodata) :: iodata
+  def return_js(%Context{mode: :pausable, self_calls?: true}, result) do
+    set_js = if IO.iodata_to_binary(result) == "x0", do: [], else: ["x0 = ", result, "; "]
+
+    [
+      set_js,
+      "{ const l = S.pop(); if (S[S.length - 1] === p) { S.pop(); label = l; continue body; } ",
+      "X[0] = x0; return l; }"
+    ]
+  end
+
   def return_js(%Context{mode: :pausable}, result), do: ["X[0] = ", result, "; return S.pop();"]
 
   def return_js(_context, result), do: ["return ", result, ";"]
@@ -472,6 +494,11 @@ defmodule Hologram.Compiler.Bytecode.Context do
 
   defp catches?(_instruction), do: false
 
+  # Only non-tail local calls count: a tail call to itself already jumps, and an external call to
+  # the module's own function stays a remote call, as on the BEAM.
+  defp self_calls?(module, %{name: name, arity: arity, body: body}),
+    do: Enum.any?(body, &match?({:call, _arity, {^module, ^name, ^arity}}, &1))
+
   # A module compiled without a source file has the file [], which the BEAM names
   # "<module>.erl" in its stacktraces.
   defp encode_location(%Context{module: module}, {file, line}) do
@@ -492,14 +519,17 @@ defmodule Hologram.Compiler.Bytecode.Context do
   end
 
   # An error_info option of erlang:error/3, like the IR rule of Hologram.Compiler.CallGraph.
-  defp put_term_calls([{:error_info, %{} = error_info} = head | tail], context) do
+  # erlc makes the tuple a literal of its own when an option after it holds a runtime value.
+  defp put_term_calls({:error_info, %{} = error_info} = term, context) do
     new_context =
       case error_info_formatter(error_info, context.module) do
         nil -> context
         mfa -> %{context | error_info_formatters: MapSet.put(context.error_info_formatters, mfa)}
       end
 
-    put_term_calls(tail, put_term_calls(head, new_context))
+    term
+    |> Tuple.to_list()
+    |> put_term_calls(new_context)
   end
 
   # A list may be improper.

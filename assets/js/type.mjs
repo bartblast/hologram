@@ -29,6 +29,14 @@ const TERM_TYPES = new Set([
 const MIN_SAFE_BIGINT = BigInt(Number.MIN_SAFE_INTEGER);
 const MAX_SAFE_BIGINT = BigInt(Number.MAX_SAFE_INTEGER);
 
+// The BEAM's integers are below 2^MAX_INTEGER_BITS in magnitude (65,535 words of 64 bits).
+const MAX_INTEGER_BITS = 4_194_240;
+
+// 2^MAX_INTEGER_BITS and its negation, the closest integers past the limit. They take 512 KB each,
+// so Type.isPastIntegerLimit() builds them on the first integer that needs them.
+let positiveIntegerLimit = null;
+let negativeIntegerLimit = null;
+
 // A float term. It keeps a type field, like ListCell, so Type.typeOf reads every term's type
 // the same way, and a value field, the JS number (negative zero keeps its sign).
 class Float {
@@ -468,6 +476,9 @@ export default class Type {
   // and return an integer term. Two numbers stay on number arithmetic while the result is a safe
   // integer: if the true result is safe, the number operation computes it exactly, and if it isn't,
   // the rounded result is at least 2^53 in magnitude and fails the check, so BigInt redoes it.
+  // integerAdd, integerBand, integerBnot, integerBsl, integerBsr, integerBxor, integerMultiply and
+  // integerSubtract return null when the result is past the BEAM's integer size limit, and the
+  // caller raises system_limit.
 
   static integerAbs(integer) {
     if (typeof integer === "number") {
@@ -486,7 +497,7 @@ export default class Type {
       }
     }
 
-    return Type.#integerFromBigInt(BigInt(left) + BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) + BigInt(right));
   }
 
   // JS number bitwise operators work on 32-bit signed integers, so two numbers take them only
@@ -496,7 +507,7 @@ export default class Type {
       return left & right;
     }
 
-    return Type.#integerFromBigInt(BigInt(left) & BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) & BigInt(right));
   }
 
   static integerBnot(integer) {
@@ -509,7 +520,7 @@ export default class Type {
       }
     }
 
-    return Type.#integerFromBigInt(~BigInt(integer));
+    return Type.#integerWithinLimitFromBigInt(~BigInt(integer));
   }
 
   static integerBor(left, right) {
@@ -566,7 +577,7 @@ export default class Type {
       return left ^ right;
     }
 
-    return Type.#integerFromBigInt(BigInt(left) ^ BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) ^ BigInt(right));
   }
 
   // Truncates toward zero, like Erlang's div. The divisor must not be zero (callers check).
@@ -588,7 +599,7 @@ export default class Type {
       }
     }
 
-    return Type.#integerFromBigInt(BigInt(left) * BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) * BigInt(right));
   }
 
   static integerNegate(integer) {
@@ -618,7 +629,7 @@ export default class Type {
       }
     }
 
-    return Type.#integerFromBigInt(BigInt(left) - BigInt(right));
+    return Type.#integerWithinLimitFromBigInt(BigInt(left) - BigInt(right));
   }
 
   // Returns the integer as a BigInt, for BigInt arithmetic.
@@ -795,6 +806,21 @@ export default class Type {
 
   static isNumber(term) {
     return Type.isInteger(term) || Type.isFloat(term);
+  }
+
+  // Whether a BigInt is too big for the BEAM. The conversion to a number is cheap and gives an
+  // infinity only from about 2^1024, so smaller values never build the limits.
+  static isPastIntegerLimit(value) {
+    if (Number.isFinite(Number(value))) {
+      return false;
+    }
+
+    if (positiveIntegerLimit === null) {
+      positiveIntegerLimit = 1n << BigInt(MAX_INTEGER_BITS);
+      negativeIntegerLimit = -positiveIntegerLimit;
+    }
+
+    return value >= positiveIntegerLimit || value <= negativeIntegerLimit;
   }
 
   static isPid(term) {
@@ -1497,16 +1523,31 @@ export default class Type {
       : value;
   }
 
-  // Shifts left by shift bits, or right when shift is negative, on BigInts.
+  // Shifts left by shift bits, or right when shift is negative, on BigInts. Returns null when the
+  // result is past the BEAM's integer size limit.
   static #integerShiftAsBigInt(integer, shift) {
-    const integerValue = BigInt(integer);
-    const shiftValue = BigInt(shift);
+    if (shift < 0) {
+      return Type.#integerFromBigInt(BigInt(integer) >> BigInt(-shift));
+    }
 
-    return Type.#integerFromBigInt(
-      shiftValue < 0n
-        ? integerValue >> -shiftValue
-        : integerValue << shiftValue,
-    );
+    if (integer === 0) {
+      return 0;
+    }
+
+    // The result is at least 2^shift in magnitude. Shifting this far could throw a RangeError.
+    if (shift >= MAX_INTEGER_BITS) {
+      return null;
+    }
+
+    return Type.#integerWithinLimitFromBigInt(BigInt(integer) << BigInt(shift));
+  }
+
+  // Like Type.#integerFromBigInt(), but returns null when the value is past the BEAM's integer size
+  // limit.
+  static #integerWithinLimitFromBigInt(value) {
+    return Type.isPastIntegerLimit(value)
+      ? null
+      : Type.#integerFromBigInt(value);
   }
 
   // Whether the term is of a kind that can hold other terms, so it can be nested deeply.

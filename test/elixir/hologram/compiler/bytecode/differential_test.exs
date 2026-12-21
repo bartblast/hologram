@@ -189,6 +189,159 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     assert_runs_like_beam_in_both_modes(:queue, tmp_dir, other_modules: [:lists])
   end
 
+  # The run compiles uniform/0 and uniform/1 from bytecode too, over their hand ports, so the
+  # ports run in the next test.
+  test ":rand", %{tmp_dir: tmp_dir} do
+    exports = :rand.module_info(:exports) -- [module_info: 0, module_info: 1]
+    otp_29? = String.to_integer(System.otp_release()) >= 29
+
+    # OTP 28's generated states make normal_s/1 and normal_s/3 shift past the BEAM's integer size
+    # limit, which crashes on the client (#2694). The next test covers them.
+    left_out = if otp_29?, do: [], else: [normal_s: 1, normal_s: 3]
+
+    # each draws from a default seed, which comes from the time and the pid
+    default_seeded =
+      [
+        bytes: 1,
+        jump: 0,
+        mwc59_seed: 0,
+        normal: 0,
+        normal: 2,
+        uniform: 0,
+        uniform: 1,
+        uniform_real: 0
+      ] ++ if(otp_29?, do: [shuffle: 1], else: [seed: 1, seed_s: 1])
+
+    assert_runs_like_beam_in_both_modes(:rand, tmp_dir,
+      # format_jumpconst58/1 prints through io:format/2
+      only: exports -- [{:format_jumpconst58, 1} | left_out],
+      known: Map.new(default_seeded, &{&1, "by design"}),
+      other_modules: [:io_lib, :io_lib_format, :lists, :maps],
+      # the generator can't make args for these from OTP 29's types, which take a state: the next
+      # test covers them
+      skipped:
+        otp_29_only(
+          bytes_s: 2,
+          export_seed_s: 1,
+          jump: 1,
+          normal_s: 1,
+          normal_s: 3,
+          seed: 1,
+          seed_s: 1,
+          shuffle_s: 2,
+          uniform_real_s: 1,
+          uniform_s: 1,
+          uniform_s: 2
+        )
+    )
+  end
+
+  # Runs the hand ports of uniform/0 and uniform/1 on a seeded state, which they draw from with the
+  # compiled uniform_s/1 and uniform_s/2, and the functions the :rand test can't make args for.
+  test ":rand with a seed", %{tmp_dir: tmp_dir} do
+    otp_29? = String.to_integer(System.otp_release()) >= 29
+
+    {shuffle_export, shuffle_function, shuffle_s} =
+      if otp_29? do
+        {
+          "shuffle_1/0, ",
+          "shuffle_1() -> rand:seed(exsss, 42), rand:shuffle(lists:seq(1, 10)).",
+          "{L, S8} = rand:shuffle_s([1, 2, 3, 4, 5], S7),"
+        }
+      else
+        {"", "", "{L, S8} = {[], S7},"}
+      end
+
+    # undefined_seed/0: the atom undefined under rand_seed counts as no seed, so both draws come from
+    # the default seed and only their type and range can be compared.
+    source = """
+    -module(rand_with_seed).
+    -export([uniform_0/0, uniform_1/0, uniform_real_0/0, normal_0/0, bytes_1/0, #{shuffle_export}
+             jump_0/0, export_seed_0/0, seed_1/0, algorithm/1, states/0, uniform_error/1,
+             undefined_seed/0]).
+
+    uniform_0() -> rand:seed(exsss, 42), [rand:uniform(), rand:uniform(), rand:uniform()].
+
+    uniform_1() -> rand:seed(exsss, 42), [rand:uniform(100), rand:uniform(1 bsl 70)].
+
+    uniform_real_0() -> rand:seed(exsss, 42), rand:uniform_real().
+
+    normal_0() -> rand:seed(exsss, 42), rand:normal().
+
+    bytes_1() -> rand:seed(exsss, 42), rand:bytes(3).
+
+    #{shuffle_function}
+
+    jump_0() -> rand:seed(exsss, 42), rand:jump(), rand:uniform().
+
+    export_seed_0() -> rand:seed(exsss, 42), _ = rand:uniform(), rand:export_seed().
+
+    seed_1() -> rand:seed(rand:export_seed_s(rand:seed_s(exsss, 5))), rand:uniform(1000).
+
+    algorithm(Alg) -> rand:seed(Alg, 42), {rand:uniform(1000), rand:uniform()}.
+
+    states() ->
+        S0 = rand:seed_s(exsss, 7),
+        {X, S1} = rand:uniform_s(10, S0),
+        {Y, S2} = rand:uniform_s(S1),
+        {Z, S3} = rand:uniform_real_s(S2),
+        {N, S4} = rand:normal_s(S3),
+        {M, S5} = rand:normal_s(10, 2, S4),
+        {B, S6} = rand:bytes_s(2, S5),
+        S7 = rand:jump(S6),
+        #{shuffle_s}
+        {[X, Y, Z, N, M, B, L], rand:export_seed_s(S8)}.
+
+    uniform_error(N) -> rand:seed(exsss, 42), rand:uniform(N).
+
+    undefined_seed() ->
+        put(rand_seed, undefined),
+        X = rand:uniform(),
+        Y = rand:uniform(10),
+        {is_float(X) andalso X >= 0.0 andalso X < 1.0, is_integer(Y) andalso Y >= 1 andalso Y =< 10}.
+    """
+
+    algorithms = [
+      :exrop,
+      :exs1024s,
+      :exro928ss,
+      :exsp,
+      :exs64,
+      :exsplus,
+      :exs1024,
+      :dummy,
+      :default
+    ]
+
+    calls =
+      [
+        uniform_0: [],
+        uniform_1: [],
+        uniform_real_0: [],
+        normal_0: [],
+        bytes_1: [],
+        jump_0: [],
+        export_seed_0: [],
+        seed_1: [],
+        states: [],
+        undefined_seed: []
+      ] ++
+        if(otp_29?, do: [shuffle_1: []], else: []) ++
+        Enum.map(algorithms, &{:algorithm, [&1]}) ++
+        Enum.map([0, -5, 5.5, :abc], &{:uniform_error, [&1]})
+
+    other_modules =
+      Enum.map([:rand, :lists, :maps], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:rand, :uniform, 0}, {:rand, :uniform, 1}]
+    )
+  end
+
   test ":unicode_util", %{tmp_dir: tmp_dir} do
     assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir, other_modules: [:lists])
   end
@@ -402,6 +555,54 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         other_modules: [:lists, :unicode_util]
       )
     end
+  end
+
+  test "Integer", %{tmp_dir: tmp_dir} do
+    assert_runs_like_beam_in_both_compilers(Integer, tmp_dir,
+      other_modules: [:erlang],
+      skipped: [
+        # every call that returns a value reaches Kernel.**/2, which this test's runtime doesn't load
+        pow: 2
+      ]
+    )
+  end
+
+  test "Keyword", %{tmp_dir: tmp_dir} do
+    assert_runs_like_beam_in_both_compilers(Keyword, tmp_dir,
+      other_modules: [:lists, :maps, Enum, Enumerable, Enumerable.List]
+    )
+  end
+
+  test "Tuple", %{tmp_dir: tmp_dir} do
+    assert_runs_like_beam_in_both_compilers(Tuple, tmp_dir, other_modules: [:erlang])
+  end
+
+  # Runs the Elixir module compiled from its bytecode, then from its IR, with the same options.
+  defp assert_runs_like_beam_in_both_compilers(module, tmp_dir, opts) do
+    functions = opts[:only] || module.module_info(:exports) -- [module_info: 0, module_info: 1]
+
+    # A macro runs at compile time, so the IR compiler's JS has none.
+    only =
+      Enum.reject(functions, fn {name, _arity} ->
+        name
+        |> Atom.to_string()
+        |> String.starts_with?("MACRO-")
+      end)
+
+    opts = Keyword.put(opts, :only, only)
+    assert_module_runs_like_beam(module, tmp_dir, opts)
+
+    # Elixir makes __info__/1 when it compiles the module, so it isn't in the IR.
+    ir_known =
+      opts
+      |> Keyword.get(:known, %{})
+      |> Map.put({:__info__, 1}, "by design")
+
+    assert_module_runs_like_beam(
+      module,
+      tmp_dir,
+      [compiler: :ir] ++ Keyword.put(opts, :known, ir_known)
+    )
   end
 
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see

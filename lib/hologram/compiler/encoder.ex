@@ -48,6 +48,11 @@ defmodule Hologram.Compiler.Encoder do
   # it, and the place that needs one is deep inside that code.
   @literal_sets_key {__MODULE__, :literal_sets}
 
+  # The function clauses whose variables were counted, each with the ones that occur in it once,
+  # latest first, kept in the process dictionary: a clause is encoded again for its waiting copy,
+  # and counting walks the whole clause.
+  @unused_variables_key {__MODULE__, :unused_variables}
+
   # Number.MAX_SAFE_INTEGER, the largest integer a JavaScript Number holds exactly.
   @max_safe_integer 9_007_199_254_740_991
 
@@ -245,6 +250,7 @@ defmodule Hologram.Compiler.Encoder do
       {plain_js, with_copy_js}
     after
       Process.delete(@literal_sets_key)
+      Process.delete(@unused_variables_key)
     end
   end
 
@@ -484,7 +490,14 @@ defmodule Hologram.Compiler.Encoder do
         %IR.BitstringSegment{value: value, modifiers: modifiers},
         context
       ) do
-    value_str = encode_ir(value, context)
+    value_ir =
+      if unused_integer_segment?(value, modifiers, context) do
+        %IR.MatchPlaceholder{}
+      else
+        value
+      end
+
+    value_str = encode_ir(value_ir, context)
     encode_bitstring_segment(value_str, modifiers, context)
   end
 
@@ -614,6 +627,10 @@ defmodule Hologram.Compiler.Encoder do
 
   def encode_ir(%IR.FloatType{value: value}, _context) do
     encode_primitive_type(:float, value, false)
+  end
+
+  def encode_ir(%IR.FunctionClause{} = clause, %{clause: nil} = context) do
+    encode_ir(clause, %{context | clause: clause})
   end
 
   def encode_ir(%IR.FunctionClause{} = clause, context) do
@@ -1156,6 +1173,31 @@ defmodule Hologram.Compiler.Encoder do
     if inline_collectable?(comprehension.collectable), do: arity, else: arity + 1
   end
 
+  # Adds the occurrences of each versioned variable in the given IR to the given counts.
+  defp count_variables(%IR.Variable{version: nil}, counts), do: counts
+
+  defp count_variables(%IR.Variable{name: name, version: version}, counts) do
+    Map.update(counts, {name, version}, 1, &(&1 + 1))
+  end
+
+  defp count_variables(ir, counts) when is_list(ir) do
+    Enum.reduce(ir, counts, &count_variables/2)
+  end
+
+  defp count_variables(ir, counts) when is_map(ir) do
+    ir
+    |> Map.values()
+    |> count_variables(counts)
+  end
+
+  defp count_variables(ir, counts) when is_tuple(ir) do
+    ir
+    |> Tuple.to_list()
+    |> count_variables(counts)
+  end
+
+  defp count_variables(_ir, counts), do: counts
+
   # Whether the given IR is a capture of a function in a module held in a variable, like
   # &mod.my_fun/1. The BEAM never shows such a capture, whatever args it's called with. Its params
   # are named $1, $2 and so on, as in any & function, so one that calls a function of its own
@@ -1486,8 +1528,9 @@ defmodule Hologram.Compiler.Encoder do
   end
 
   defp encode_clause_head(%IR.FunctionClause{} = clause, context) do
-    params_array = encode_as_array(clause.params, %{context | pattern?: true})
-    guard_context = %{context | guard?: true}
+    clause_context = %{context | clause: clause}
+    params_array = encode_as_array(clause.params, %{clause_context | pattern?: true})
+    guard_context = %{clause_context | guard?: true}
 
     properties =
       Enum.reject(
@@ -2249,6 +2292,44 @@ defmodule Hologram.Compiler.Encoder do
 
   defp struct_literal?(_ir), do: false
 
+  # Whether the given bitstring segment is an integer one in a pattern, whose variable is never
+  # read. The BEAM doesn't build the integer of such a segment, so one past its integer size limit
+  # still matches, and the segment is encoded like one with `_`. A variable's version is unique in a
+  # function clause, nested functions included, so a variable that occurs in the outermost clause
+  # once is only bound. A variable read only by code the Erlang compiler drops, like `_ = {x, 1}`,
+  # still counts as read here, so an integer past the limit fails the match, unlike on the BEAM.
+  defp unused_integer_segment?(
+         %IR.Variable{name: name, version: version},
+         modifiers,
+         %Context{clause: %IR.FunctionClause{} = clause, pattern?: true}
+       )
+       when version != nil do
+    modifiers[:type] == :integer and
+      clause
+      |> unused_variables()
+      |> MapSet.member?({name, version})
+  end
+
+  defp unused_integer_segment?(_value, _modifiers, _context), do: false
+
+  # The variables that occur in the given function clause once, as {name, version} tuples.
+  defp unused_variables(clause) do
+    counted_clauses = Process.get(@unused_variables_key, [])
+
+    case List.keyfind(counted_clauses, clause, 0) do
+      {_clause, variables} ->
+        variables
+
+      nil ->
+        variables =
+          for {variable, 1} <- count_variables(clause, %{}), into: MapSet.new(), do: variable
+
+        Process.put(@unused_variables_key, [{clause, variables} | counted_clauses])
+
+        variables
+    end
+  end
+
   # Whether waiting code calls the given function through its waiting version, keyed
   # "<fun>@async/<arity>": every Elixir function but the manually ported ones has one (its waiting
   # copy, or else an alias of the function itself), and so do the Erlang functions that have an
@@ -2272,6 +2353,7 @@ defmodule Hologram.Compiler.Encoder do
     |> declare_literal_sets(context)
   after
     Process.delete(@literal_sets_key)
+    Process.delete(@unused_variables_key)
   end
 
   # Puts the declarations of the literal sets collected so far in front of the given statement, in

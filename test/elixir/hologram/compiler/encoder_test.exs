@@ -1276,6 +1276,187 @@ defmodule Hologram.Compiler.EncoderTest do
     end
   end
 
+  describe "bitstring segment, variable in a pattern" do
+    defp clause_ir(segments, body_exprs) do
+      %IR.FunctionClause{
+        params: [%IR.BitstringType{segments: segments}],
+        guards: [],
+        body: %IR.Block{expressions: body_exprs}
+      }
+    end
+
+    defp segment_ir(value, modifiers \\ [type: :integer]) do
+      %IR.BitstringSegment{value: value, modifiers: modifiers}
+    end
+
+    @x %IR.Variable{name: :x, version: 0}
+    @x_js ~s/Type.bitstringSegment(Type.variablePattern("x_0"), {type: "integer"})/
+    @placeholder_js ~s/Type.bitstringSegment(Type.matchPlaceholder(), {type: "integer"})/
+
+    test "never read" do
+      # (<<x>>) do :ok end
+      js =
+        [segment_ir(@x)]
+        |> clause_ir([%IR.AtomType{value: :ok}])
+        |> encode_ir()
+
+      assert js =~ "Type.bitstringPattern([#{@placeholder_js}])"
+    end
+
+    test "never read, in a nested anonymous function" do
+      # () do fn <<x>> -> :ok end end
+      fun = %IR.AnonymousFunctionType{
+        arity: 1,
+        clauses: [clause_ir([segment_ir(@x)], [%IR.AtomType{value: :ok}])]
+      }
+
+      clause = %IR.FunctionClause{
+        params: [],
+        guards: [],
+        body: %IR.Block{expressions: [fun]}
+      }
+
+      assert encode_ir(clause) =~ "Type.bitstringPattern([#{@placeholder_js}])"
+    end
+
+    test "never read, while another version of it is" do
+      # (<<x>>) do x = 1; x end, where the second x has a version of its own
+      other_x = %IR.Variable{name: :x, version: 1}
+      match = %IR.MatchOperator{left: other_x, right: %IR.IntegerType{value: 1}}
+      js = encode_ir(clause_ir([segment_ir(@x)], [match, other_x]))
+
+      assert js =~ "Type.bitstringPattern([#{@placeholder_js}])"
+    end
+
+    test "never read, in the function's waiting copy too" do
+      clauses = [clause_ir([segment_ir(@x)], [%IR.AtomType{value: :ok}])]
+
+      context = %Context{
+        module: Aaa.Bbb,
+        async_copy_mfas: MapSet.new([{Aaa.Bbb, :fun_1, 1}])
+      }
+
+      js = encode_elixir_function("Aaa.Bbb", :fun_1, 1, :public, clauses, context)
+
+      assert length(String.split(js, "Type.bitstringPattern([#{@placeholder_js}])")) == 3
+    end
+
+    test "read in the body" do
+      # (<<x>>) do x end
+      js = encode_ir(clause_ir([segment_ir(@x)], [@x]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}])"
+    end
+
+    test "read only in the body, clause heads encoded alone" do
+      # (<<x>>) do x end
+      clause = %{
+        clause_ir([segment_ir(@x)], [@x])
+        | line: 1,
+          blame: %{params: ["<<x>>"], guards: []}
+      }
+
+      js =
+        encode_elixir_function_clause_heads("Aaa.Bbb", :my_fun, 1, :public, [clause], %Context{
+          module: Aaa.Bbb
+        })
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}])"
+    end
+
+    test "read only in a nested anonymous function" do
+      # (<<x>>) do fn -> x end end
+      fun = %IR.AnonymousFunctionType{
+        arity: 0,
+        clauses: [
+          %IR.FunctionClause{params: [], guards: [], body: %IR.Block{expressions: [@x]}}
+        ]
+      }
+
+      js = encode_ir(clause_ir([segment_ir(@x)], [fun]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}])"
+    end
+
+    test "read as the size of a later segment" do
+      # (<<x, _::binary-size(x)>>) do :ok end
+      rest = segment_ir(%IR.MatchPlaceholder{}, type: :binary, size: @x)
+      js = encode_ir(clause_ir([segment_ir(@x), rest], [%IR.AtomType{value: :ok}]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}, "
+    end
+
+    test "bound twice" do
+      # (<<x, x>>) do :ok end
+      js = encode_ir(clause_ir([segment_ir(@x), segment_ir(@x)], [%IR.AtomType{value: :ok}]))
+
+      assert js =~ "Type.bitstringPattern([#{@x_js}, #{@x_js}])"
+    end
+
+    test "without a version" do
+      # (<<x>>) do :ok end
+      js =
+        [segment_ir(%IR.Variable{name: :x})]
+        |> clause_ir([%IR.AtomType{value: :ok}])
+        |> encode_ir()
+
+      assert js =~
+               ~s/Type.bitstringPattern([Type.bitstringSegment(Type.variablePattern("x"), {type: "integer"})])/
+    end
+
+    test "never read, in a segment that isn't an integer one" do
+      # (<<x::binary>>) do :ok end
+      js = encode_ir(clause_ir([segment_ir(@x, type: :binary)], [%IR.AtomType{value: :ok}]))
+
+      assert js =~
+               ~s/Type.bitstringPattern([Type.bitstringSegment(Type.variablePattern("x_0"), {type: "binary"})])/
+    end
+
+    test "in a compiled module" do
+      source = """
+      defmodule Hologram.Compiler.EncoderTest.UnusedVariables do
+        @compile :debug_info
+
+        def case_unused(b), do: (case b do <<x, r::binary>> -> r end)
+        def case_read(b), do: (case b do <<x, r::binary>> -> {x, r} end)
+        def rebound(<<x, r::binary>>), do: (x = r; x)
+        def read_in_fn(<<x, _r::binary>>), do: fn -> x end
+      end
+      """
+
+      {[{module, binary}], _diagnostics} =
+        Code.with_diagnostics(fn -> Code.compile_string(source) end)
+
+      on_exit(fn ->
+        :code.purge(module)
+        :code.delete(module)
+      end)
+
+      functions =
+        module
+        |> IR.for_module(binary)
+        |> IR.aggregate_module_funs()
+
+      placeholder? =
+        Map.new(functions, fn {{function, arity}, {visibility, clauses}} ->
+          context = %Context{module: module}
+          js = encode_elixir_function("Aaa", function, arity, visibility, clauses, context)
+
+          {function, js =~ @placeholder_js}
+        end)
+
+      assert %{case_unused: true, case_read: false, rebound: true, read_in_fn: false} =
+               placeholder?
+    end
+
+    test "outside a function clause" do
+      # <<x>>
+      ir = %IR.BitstringType{segments: [segment_ir(@x)]}
+
+      assert encode_ir(ir, %Context{pattern?: true}) == "Type.bitstringPattern([#{@x_js}])"
+    end
+  end
+
   describe "block" do
     test "empty" do
       # do
@@ -3198,7 +3379,14 @@ defmodule Hologram.Compiler.EncoderTest do
         normalize_newlines("""
         Interpreter.defineErlangFunction("erlang", "+", 2, (left, right) => {
             if (Type.isInteger(left) && Type.isInteger(right)) {
-              return Type.integerAdd(left, right);
+              const result = Type.integerAdd(left, right);
+
+              // The result is past the BEAM's integer size limit
+              if (result === null) {
+                Interpreter.raiseBifError("system_limit", "erlang", "+", [left, right]);
+              }
+
+              return result;
             }
 
             if (!Type.isNumber(left) || !Type.isNumber(right)) {

@@ -7304,23 +7304,23 @@ defmodule Hologram.Compiler do
   # with such a name, so its dispatcher names no implementation.
   #
   # The exported dispatch functions of a protocol that the bundle doesn't list are in another bundle,
-  # with the implementations that one ships. They are skipped, so that they're called through the
-  # module proxy, as code rendered from IR calls them, and don't replace the other bundle's. Without
-  # impl_for/1 nothing is pruned: the Erlang compiler works out what a pruned dispatcher can return
-  # and hard-codes it in the functions that call it.
+  # with the implementations that one ships. They are returned as the external functions, none for
+  # any other module, so that they're called through the module proxy, as code rendered from IR
+  # calls them, and don't replace the other bundle's. Without impl_for/1 nothing is pruned: the
+  # Erlang compiler works out what a pruned dispatcher can return and hard-codes it in the functions
+  # that call it.
   defp prepare_dispatch({module, source, functions}, reachable_modules, module_info_plt) do
     if Reflection.alias?(module) and Reflection.protocol?(module, module_info_plt) do
-      unlisted = [impl_for: 1, impl_for!: 1] -- functions
+      external = MapSet.new([impl_for: 1, impl_for!: 1] -- functions)
 
       dropped_impls =
         if {:impl_for, 1} in functions,
           do: dropped_protocol_impls(module, reachable_modules, module_info_plt),
           else: MapSet.new()
 
-      skipped = MapSet.union(source.skipped, MapSet.new(unlisted))
-      {module, %{source | skipped: skipped}, functions, dropped_impls}
+      {module, source, functions, external, dropped_impls}
     else
-      {module, source, functions, MapSet.new()}
+      {module, source, functions, MapSet.new(), MapSet.new()}
     end
   end
 
@@ -7340,11 +7340,12 @@ defmodule Hologram.Compiler do
   # since a page's copy can call a local function the page holds only because another bundle owns it.
   # A build passes a PLT to keep the read BEAM files and the JS in, since many bundles hold the same
   # functions. A protocol's dispatcher names no implementation among the given dropped ones, which
-  # differ from bundle to bundle, so they are a part of the keys. The MFA sets and the client
+  # differ from bundle to bundle, so they are a part of the keys. The external functions follow from
+  # the listed ones (see prepare_dispatch/3), which are in the JS's key. The MFA sets and the client
   # stacktraces option aren't part of the JS's key, because they're fixed for one build, the PLT's
   # lifetime.
   defp render_compiled_erlang_module(
-         {module, source, functions, dropped_impls},
+         {module, source, functions, external, dropped_impls},
          mfa_sets,
          compiled_erlang_plt
        ) do
@@ -7360,6 +7361,7 @@ defmodule Hologram.Compiler do
       |> Bytecode.compile(Bytecode.families(),
         async_mfas: mfa_sets.async_mfas,
         copy_mfas: mfa_sets.copy_mfas,
+        external: external,
         functions: MapSet.new(functions),
         pausable_mfas: mfa_sets.pausable_mfas,
         skip: source.skipped,

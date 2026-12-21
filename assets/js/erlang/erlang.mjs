@@ -1,6 +1,8 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang_Erts_Internal from "../erlang/erts_internal.mjs";
+import Erlang_Ets from "../erlang/ets.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Os from "../erlang/os.mjs";
 import Erlang_Zlib from "../erlang/zlib.mjs";
@@ -1681,7 +1683,14 @@ const Erlang = {
   // Start */2
   "*/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
-      return Type.integerMultiply(left, right);
+      const result = Type.integerMultiply(left, right);
+
+      // The result is past the BEAM's integer size limit
+      if (result === null) {
+        Interpreter.raiseBifError("system_limit", "erlang", "*", [left, right]);
+      }
+
+      return result;
     }
 
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -1710,7 +1719,14 @@ const Erlang = {
   // Start +/2
   "+/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
-      return Type.integerAdd(left, right);
+      const result = Type.integerAdd(left, right);
+
+      // The result is past the BEAM's integer size limit
+      if (result === null) {
+        Interpreter.raiseBifError("system_limit", "erlang", "+", [left, right]);
+      }
+
+      return result;
     }
 
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -1790,7 +1806,14 @@ const Erlang = {
   // Start -/2
   "-/2": (left, right) => {
     if (Type.isInteger(left) && Type.isInteger(right)) {
-      return Type.integerSubtract(left, right);
+      const result = Type.integerSubtract(left, right);
+
+      // The result is past the BEAM's integer size limit
+      if (result === null) {
+        Interpreter.raiseBifError("system_limit", "erlang", "-", [left, right]);
+      }
+
+      return result;
     }
 
     if (!Type.isNumber(left) || !Type.isNumber(right)) {
@@ -2219,10 +2242,35 @@ const Erlang = {
       ]);
     }
 
-    return Type.integerBand(integer1, integer2);
+    const result = Type.integerBand(integer1, integer2);
+
+    // The result is past the BEAM's integer size limit, which takes two negative integers. The BEAM
+    // doesn't raise here, it returns a broken term that isn't an integer and fails guards. The
+    // client has no such term, so it raises like the other operators.
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "band", [
+        integer1,
+        integer2,
+      ]);
+    }
+
+    return result;
   },
   // End band/2
   // Deps: []
+
+  // Private in OTP. The functions that turn a text into an integer call it when erts_internal returns
+  // big. The OTP code combines the digits with a recursion too deep for the JS stack.
+  // Start big_binary_to_int/2
+  "big_binary_to_int/2": (binary, base) => {
+    const result = Erlang_Erts_Internal["binary_to_integer/2"](binary, base);
+
+    return Type.isAtom(result) && Type.atomToString(result) === "big"
+      ? Type.atom("system_limit")
+      : result;
+  },
+  // End big_binary_to_int/2
+  // Deps: [:erts_internal.binary_to_integer/2]
 
   // Start binary_part/3
   "binary_part/3": (subject, start, length) => {
@@ -2719,12 +2767,18 @@ const Erlang = {
       const n = dataView.getUint32(offset);
       const sign = dataView.getUint8(offset + 4);
 
-      if (offset + 5 + n > bytes.length) raiseInvalid();
+      // The BEAM's integers have at most 524280 bytes. It counts the bytes, not
+      // the value, so zero bytes at the top are refused too.
+      if (n > 524_280 || offset + 5 + n > bytes.length) raiseInvalid();
 
-      let value = 0n;
-      for (let i = n - 1; i >= 0; i--) {
-        value = (value << 8n) | BigInt(bytes[offset + 5 + i]);
-      }
+      // Shifting byte by byte would be quadratic in the byte count.
+      let value = Type.integerToBigInt(
+        Bitstring.toInteger(
+          Bitstring.fromBytes(bytes.subarray(offset + 5, offset + 5 + n)),
+          "unsigned",
+          "little",
+        ),
+      );
 
       if (sign !== 0) {
         value = -value;
@@ -3493,7 +3547,14 @@ const Erlang = {
       Interpreter.raiseBifError("badarith", "erlang", "bnot", [integer]);
     }
 
-    return Type.integerBnot(integer);
+    const result = Type.integerBnot(integer);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bnot", [integer]);
+    }
+
+    return result;
   },
   // End bnot/1
   // Deps: []
@@ -3519,7 +3580,17 @@ const Erlang = {
     }
 
     // A negative shift shifts the other way, like bsr/2 with the positive shift
-    return Type.integerBsl(integer, shift);
+    const result = Type.integerBsl(integer, shift);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bsl", [
+        integer,
+        shift,
+      ]);
+    }
+
+    return result;
   },
   // End bsl/2
   // Deps: []
@@ -3531,7 +3602,17 @@ const Erlang = {
     }
 
     // A negative shift shifts the other way, like bsl/2 with the positive shift
-    return Type.integerBsr(integer, shift);
+    const result = Type.integerBsr(integer, shift);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bsr", [
+        integer,
+        shift,
+      ]);
+    }
+
+    return result;
   },
   // End bsr/2
   // Deps: []
@@ -3545,7 +3626,17 @@ const Erlang = {
       ]);
     }
 
-    return Type.integerBxor(integer1, integer2);
+    const result = Type.integerBxor(integer1, integer2);
+
+    // The result is past the BEAM's integer size limit
+    if (result === null) {
+      Interpreter.raiseBifError("system_limit", "erlang", "bxor", [
+        integer1,
+        integer2,
+      ]);
+    }
+
+    return result;
   },
   // End bxor/2
   // Deps: []
@@ -4697,6 +4788,22 @@ const Erlang = {
   // End is_integer/1
   // Deps: []
 
+  // Start is_integer/3
+  "is_integer/3": (term, lower, upper) => {
+    if (!Type.isInteger(lower) || !Type.isInteger(upper)) {
+      Interpreter.raiseBifError("badarg", "erlang", "is_integer", [
+        term,
+        lower,
+        upper,
+      ]);
+    }
+
+    // Integers are numbers or BigInts, and <= compares the two exactly, mixed too.
+    return Type.boolean(Type.isInteger(term) && lower <= term && term <= upper);
+  },
+  // End is_integer/3
+  // Deps: []
+
   // Start is_list/1
   "is_list/1": (term) => {
     return Type.boolean(Type.isList(term));
@@ -5438,8 +5545,15 @@ const Erlang = {
 
   // Start make_tuple/2
   "make_tuple/2": (arity, value) => {
+    // The max tuple size on the BEAM
+    const MAX_ARITY = 16_777_215n;
+
     // The Erlang implementation says that the index is out of range even when it is not an integer
-    if (!Type.isInteger(arity) || Type.integerToBigInt(arity) < 0n) {
+    if (
+      !Type.isInteger(arity) ||
+      Type.integerToBigInt(arity) < 0n ||
+      Type.integerToBigInt(arity) > MAX_ARITY
+    ) {
       Interpreter.raiseBifError("badarg", "erlang", "make_tuple", [
         arity,
         value,
@@ -5470,6 +5584,54 @@ const Erlang = {
   },
   // End map_size/1
   // Deps: []
+
+  // Start match_spec_test/3
+  "match_spec_test/3": (term, spec, type) => {
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "match_spec_test", [
+        term,
+        spec,
+        type,
+      ]);
+
+    if (Type.isAtom(type) && Type.atomToString(type) === "trace") {
+      if (!Type.isList(term)) {
+        raiseBadarg();
+      }
+
+      throw new HologramInterpreterError(
+        "erlang:match_spec_test/3 with the trace dialect is not yet implemented in Hologram",
+      );
+    }
+
+    if (!Type.isAtom(type) || Type.atomToString(type) !== "table") {
+      raiseBadarg();
+    }
+
+    const compiled = Erlang_Ets["_ms_compile/1"](spec);
+
+    if (compiled.errors) {
+      const errors = compiled.errors.map((bytes) =>
+        Type.tuple([
+          Type.atom("error"),
+          Type.list(bytes.map((byte) => Type.integer(byte))),
+        ]),
+      );
+
+      return Type.tuple([Type.atom("error"), Type.list(errors)]);
+    }
+
+    const result = compiled.program.run(term);
+
+    return Type.tuple([
+      Type.atom("ok"),
+      result === undefined ? Type.boolean(false) : result,
+      Type.list(),
+      Type.list(),
+    ]);
+  },
+  // End match_spec_test/3
+  // Deps: [:ets._ms_compile/1]
 
   // Start max/2
   "max/2": (term1, term2) => {
@@ -6274,6 +6436,59 @@ const Erlang = {
   // End ref_to_list/1
   // Deps: []
 
+  // Start register/2
+  "register/2": (name, pidOrPort) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "register",
+        [name, pidOrPort],
+        undefined,
+        cause,
+      );
+
+    // The client has no live ports, so a port is always an error.
+    if (
+      !Type.isAtom(name) ||
+      Type.atomToString(name) === "undefined" ||
+      !Type.isPid(pidOrPort) ||
+      !scheduler.isLocalPid(pidOrPort)
+    ) {
+      raiseBadarg("none");
+    }
+
+    const process = scheduler.lookup(pidOrPort);
+
+    if (process === null) {
+      raiseBadarg("notalive");
+    }
+
+    if (process.registeredName !== null) {
+      raiseBadarg("registered_name");
+    }
+
+    if (scheduler.lookupName(name) !== null) {
+      raiseBadarg("none");
+    }
+
+    scheduler.register(name, process);
+
+    return Type.boolean(true);
+  },
+  // End register/2
+  // Deps: []
+
+  // A build without pausable execution has no scheduler, so no process has a name.
+  // Start registered/0
+  "registered/0": () => {
+    return Type.list(ERTS.scheduler?.registeredNames() ?? []);
+  },
+  // End registered/0
+  // Deps: []
+
   // Start rem/2
   "rem/2": (integer1, integer2) => {
     if (
@@ -6314,8 +6529,9 @@ const Erlang = {
   // Deps: []
 
   // Start self/0
+  // A build without pausable execution has no scheduler and runs everything in the root process.
   "self/0": () => {
-    return Interpreter.scheduler().current().pid;
+    return ERTS.scheduler?.current().pid ?? ERTS.INIT_PID;
   },
   // End self/0
   // Deps: []
@@ -6329,15 +6545,28 @@ const Erlang = {
       return message;
     }
 
-    // The client has no live ports, aliases or registered names, and the BEAM drops a message sent
-    // to a dead port or alias, or to a {name, node} tuple whose name isn't registered.
+    if (Type.isAtom(dest) && scheduler.sendToName(dest, message)) {
+      return message;
+    }
+
     if (
-      Type.isReference(dest) ||
-      Type.isPort(dest) ||
-      (Type.isTuple(dest) &&
-        Type.tupleSize(dest) === 2 &&
-        Type.tupleToArray(dest).every(Type.isAtom))
+      Type.isTuple(dest) &&
+      Type.tupleSize(dest) === 2 &&
+      Type.tupleToArray(dest).every(Type.isAtom)
     ) {
+      const [name, node] = Type.tupleToArray(dest);
+
+      // The BEAM drops a message to a name nobody has here. The client isn't connected to other
+      // nodes, so a message to a name on one of them is dropped too.
+      if (Type.atomToString(node) === ERTS.nodeTable.CLIENT_NODE) {
+        scheduler.sendToName(name, message);
+      }
+
+      return message;
+    }
+
+    // The client has no live ports or aliases, and the BEAM drops a message sent to a dead one.
+    if (Type.isReference(dest) || Type.isPort(dest)) {
       return message;
     }
 
@@ -6561,6 +6790,10 @@ const Erlang = {
         // The newest Erlang/OTP release the client runtime emulates
         case "otp_release":
           return Type.charlist("29");
+
+        // In bytes. The client emulates a 64-bit BEAM.
+        case "wordsize":
+          return Type.integer(8);
       }
 
       throw new HologramInterpreterError(
@@ -6965,6 +7198,31 @@ const Erlang = {
   },
   // End universaltime_to_posixtime/1
   // Deps: [:erlang._parse_datetime/2]
+
+  // Start unregister/1
+  "unregister/1": (name) => {
+    const scheduler = Interpreter.scheduler();
+
+    if (!Type.isAtom(name) || !scheduler.unregister(name)) {
+      Interpreter.raiseBifError("badarg", "erlang", "unregister", [name]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End unregister/1
+  // Deps: []
+
+  // A build without pausable execution has no scheduler, so no process has a name.
+  // Start whereis/1
+  "whereis/1": (name) => {
+    if (!Type.isAtom(name)) {
+      Interpreter.raiseBifError("badarg", "erlang", "whereis", [name]);
+    }
+
+    return ERTS.scheduler?.lookupName(name)?.pid ?? Type.atom("undefined");
+  },
+  // End whereis/1
+  // Deps: []
 
   // Start xor/2
   "xor/2": (left, right) => {

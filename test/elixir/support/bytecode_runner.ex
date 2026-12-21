@@ -181,10 +181,15 @@ defmodule Hologram.Test.BytecodeRunner do
       `{:"f@async", [1]}`, calls the waiting copy of f. The result of a call to a function of the
       async set or to a copy is awaited, so it gives the value the function waits for. Any other
       function returning a promise crashes its call
+    * `:main_js` - JS used for the main module in place of compiling it, like the one `ir_js/2` gives
+      (default: compile it). The options for the main module's compile don't change it, so it's the
+      same in every run, but `:async_mfas` still decides which calls are awaited
     * `:stacktraces?` - the option of `Hologram.Compiler.Bytecode.compile/3`, for the main module
       and the other modules (default: `true`). `:stacktraces` turns on the runtime's own
     * `:other_modules` - BEAM binaries, or read BEAM files, of modules the main module calls,
       compiled with the same families and put before the main module's JS (default: none)
+    * `:ported` - `{module, function, arity}` functions of the other modules to leave out of their
+      compiled JS, so the runtime's hand ports of them run, as in a build (default: none)
     * `:setup_js` - JS statements run after the module's JS and before the calls (default: none)
     * `:stacktraces` - whether client stacktraces are on, from before the modules' JS, as an app
       sets them (default: `false`)
@@ -304,8 +309,16 @@ defmodule Hologram.Test.BytecodeRunner do
         &Bytecode.compile(&1, @families, other_opts)
       )
 
-    main_js = Bytecode.compile(beam_file, families, main_opts)
-    other_js = Enum.map(other_beam_files, &Bytecode.compile(&1, families, other_opts))
+    main_js = opts[:main_js] || Bytecode.compile(beam_file, families, main_opts)
+    ported = Keyword.get(opts, :ported, [])
+
+    other_js =
+      Enum.map(other_beam_files, fn other_beam_file ->
+        skip =
+          for {module, name, arity} <- ported, module == other_beam_file.module, do: {name, arity}
+
+        Bytecode.compile(other_beam_file, families, [{:skip, MapSet.new(skip)} | other_opts])
+      end)
 
     made_fun_js
     |> Enum.concat([main_js | other_js])
@@ -337,10 +350,13 @@ defmodule Hologram.Test.BytecodeRunner do
     MapSet.intersection(listed, pausable_mfas(:all, beam_files, opts))
   end
 
-  # A skipped function is a JS port, which isn't pausable.
+  # A skipped or ported function is a JS port, which isn't pausable.
   defp pausable_mfas(:all, [%BeamFile{module: main_module} | _rest] = beam_files, opts) do
     async_mfas = Keyword.get(opts, :async_mfas, MapSet.new())
-    skipped = Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end)
+
+    skipped =
+      Enum.map(opts[:skip] || [], fn {name, arity} -> {main_module, name, arity} end) ++
+        Keyword.get(opts, :ported, [])
 
     for %BeamFile{module: module} = beam_file <- beam_files,
         lookups = UnicodeTables.lookups(beam_file),
@@ -357,7 +373,8 @@ defmodule Hologram.Test.BytecodeRunner do
   @doc """
   Returns the JS the IR compiler gives for the Elixir modules, one after another, for the
   `:setup_js` option of `run_js/4`, so the compiled code can call them, or so they can be run
-  through a main module that calls them. A module is read from its BEAM file on the code path, and
+  through a main module that calls them, or for its `:main_js` option, so a module itself is the
+  main one. A module is read from its BEAM file on the code path, and
   a `{module, binary}` pair from the BEAM binary, which needs debug info. Options:
 
     * `:transform` - a function each module's `Hologram.Compiler.IR.ModuleDefinition` goes through
@@ -629,6 +646,75 @@ defmodule Hologram.Test.BytecodeRunner do
           )
       end
     end)
+  end
+
+  @doc """
+  Returns the calls that test functions comparing their arg exactly with an atom, `[]`, or a small
+  tuple like `{:num, 0}`, `{:num, 9_007_199_254_740_992}`, `{:ok, nil}`, `{:ok, []}`, `{}` or
+  `{127, 0, 0, 1}`: each 1-arity function with each of these terms and with terms that differ from
+  them slightly, like a float in place of the integer or one element more.
+  """
+  # One of the terms is an improper list on purpose.
+  @dialyzer {:no_improper_lists, exact_constant_calls: 1}
+  @spec exact_constant_calls([atom]) :: [call]
+  def exact_constant_calls(names) do
+    second_elements = [
+      0,
+      0.0,
+      -0.0,
+      1,
+      9_007_199_254_740_991,
+      9_007_199_254_740_992,
+      9_007_199_254_740_993,
+      -9_007_199_254_740_991,
+      -9_007_199_254_740_992,
+      -9_007_199_254_740_993,
+      9_007_199_254_740_992.0,
+      nil,
+      [],
+      [0],
+      {},
+      "nil",
+      %{}
+    ]
+
+    tuples = for tag <- [:num, :ok], element <- second_elements, do: {tag, element}
+
+    others = [
+      {},
+      {:num},
+      {:ok},
+      {:num, 0, 0},
+      {:ok, nil, nil},
+      {:ok, [], []},
+      {0, :num},
+      {127, 0, 0, 1},
+      {128, 0, 0, 1},
+      {127, 1, 0, 1},
+      {127, 0, 1, 1},
+      {127, 0, 0, 2},
+      {127, 0, 0},
+      {127, 0, 0, 1, 0},
+      [],
+      [:num, 0],
+      [:ok, nil],
+      [:ok | nil],
+      :a,
+      :b,
+      :num,
+      :ok,
+      nil,
+      "a",
+      "",
+      %{},
+      %{a: 1},
+      0,
+      1,
+      1.0,
+      9_007_199_254_740_992
+    ]
+
+    for name <- names, term <- tuples ++ others, do: {name, [term]}
   end
 
   @doc """
