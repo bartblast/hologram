@@ -565,6 +565,10 @@ const Erlang_Erl_Erts_Errors = {
         return ["", mustBeNonNegInt(args[1])];
       }
 
+      // OTP points at argument 1 even when a bound is the bad argument.
+      case "is_integer":
+        return args?.length === 3 ? ["not_integer"] : [];
+
       case "is_map_key":
         return ["", "not_map"];
 
