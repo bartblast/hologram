@@ -268,10 +268,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     exports = :rand.module_info(:exports) -- [module_info: 0, module_info: 1]
     otp_29? = String.to_integer(System.otp_release()) >= 29
 
-    # OTP 28's generated states make normal_s/1 and normal_s/3 shift past the BEAM's integer size
-    # limit, which crashes on the client (#2694). The next test covers them.
-    left_out = if otp_29?, do: [], else: [normal_s: 1, normal_s: 3]
-
     # each draws from a default seed, which comes from the time and the pid
     default_seeded =
       [
@@ -287,7 +283,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     assert_runs_like_beam_in_both_modes(:rand, tmp_dir,
       # format_jumpconst58/1 prints through io:format/2
-      only: exports -- [{:format_jumpconst58, 1} | left_out],
+      only: exports -- [format_jumpconst58: 1],
       known: Map.new(default_seeded, &{&1, "by design"}),
       other_modules: [:io_lib, :io_lib_format, :lists, :maps],
       # the generator can't make args for these from OTP 29's types, which take a state: the next
