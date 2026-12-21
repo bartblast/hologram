@@ -564,7 +564,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
     end
 
     test "bif whose name needs escaping" do
-      body = [{:bif, :"=:=", {:f, 0}, [{:x, 0}, {:atom, :a}], {:x, 0}}, :return]
+      body = [{:bif, :"=:=", {:f, 0}, [{:x, 0}, {:literal, "a"}], {:x, 0}}, :return]
       assert compile(body) =~ ~s/\nx0 = Erlang["=:=\/2"](x0, c0);\n/
     end
 
@@ -580,6 +580,29 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
 
         assert js =~ "\nx0 = Type.boolean(#{left} #{op} #{right});\nreturn x0;\n"
         refute js =~ "const c0"
+      end
+    end
+
+    test "exact comparison bifs with an atom compare in place" do
+      for {name, op} <- ["=:=": "===", "=/=": "!=="] do
+        assert compile([{:bif, name, {:f, 0}, [{:x, 0}, {:atom, :a}], {:x, 0}}, :return]) =~
+                 "\nx0 = Type.boolean(x0 #{op} c0);\nreturn x0;\n"
+      end
+    end
+
+    test "exact comparison bifs with an empty list or a small tuple compare in place" do
+      tuple_check =
+        "Type.isTuple(x0) && Type.tupleSize(x0) === 2 && " <>
+          "Type.tupleGet(x0, 0) === c0 && Type.tupleGet(x0, 1) === 0"
+
+      for {name, constant, condition} <- [
+            {:"=:=", nil, "Type.isEmptyList(x0)"},
+            {:"=/=", nil, "!Type.isEmptyList(x0)"},
+            {:"=:=", {:literal, {:num, 0}}, tuple_check},
+            {:"=/=", {:literal, {:num, 0}}, "!(#{tuple_check})"}
+          ] do
+        assert compile([{:bif, name, {:f, 0}, [{:x, 0}, constant], {:x, 0}}, :return]) =~
+                 "\nx0 = Type.boolean(#{condition});\nreturn x0;\n"
       end
     end
 
@@ -2743,6 +2766,38 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
           [:next_zero, :next_big, :prev_max]
 
       assert_runs_like_beam(source, ordering_calls([], names), tmp_dir)
+    end
+
+    test "exact comparisons with an atom, [] or a small tuple in bodies", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(calls_test_exact_constants).
+      -export([eq_atom/1, eq_nil/1, eq_zero/1, eq_big/1, eq_nil_atom/1, eq_empty_list/1, eq_empty/1, eq_ip/1]).
+      -export([ne_atom/1, ne_nil/1, ne_zero/1, ne_big/1, ne_nil_atom/1, ne_empty_list/1, ne_empty/1, ne_ip/1]).
+      eq_atom(X) -> a =:= X.
+      eq_nil(X) -> X =:= [].
+      eq_zero(X) -> X =:= {num, 0}.
+      eq_big(X) -> X =:= {num, 9007199254740992}.
+      eq_nil_atom(X) -> X =:= {ok, nil}.
+      eq_empty_list(X) -> X =:= {ok, []}.
+      eq_empty(X) -> X =:= {}.
+      eq_ip(X) -> X =:= {127, 0, 0, 1}.
+      ne_atom(X) -> X =/= a.
+      ne_nil(X) -> X =/= [].
+      ne_zero(X) -> X =/= {num, 0}.
+      ne_big(X) -> X =/= {num, 9007199254740992}.
+      ne_nil_atom(X) -> X =/= {ok, nil}.
+      ne_empty_list(X) -> X =/= {ok, []}.
+      ne_empty(X) -> X =/= {}.
+      ne_ip(X) -> X =/= {127, 0, 0, 1}.
+      """
+
+      assert_keys(compile_erlang(source), [{:bif, :"=:="}, {:bif, :"=/="}])
+
+      names =
+        [:eq_atom, :eq_nil, :eq_zero, :eq_big, :eq_nil_atom, :eq_empty_list, :eq_empty, :eq_ip] ++
+          [:ne_atom, :ne_nil, :ne_zero, :ne_big, :ne_nil_atom, :ne_empty_list, :ne_empty, :ne_ip]
+
+      assert_runs_like_beam(source, exact_constant_calls(names), tmp_dir)
     end
 
     test "ordering comparisons in bodies", %{tmp_dir: tmp_dir} do

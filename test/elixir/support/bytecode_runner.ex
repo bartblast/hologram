@@ -645,6 +645,75 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   @doc """
+  Returns the calls that test functions comparing their arg exactly with an atom, `[]`, or a small
+  tuple like `{:num, 0}`, `{:num, 9_007_199_254_740_992}`, `{:ok, nil}`, `{:ok, []}`, `{}` or
+  `{127, 0, 0, 1}`: each 1-arity function with each of these terms and with terms that differ from
+  them slightly, like a float in place of the integer or one element more.
+  """
+  # One of the terms is an improper list on purpose.
+  @dialyzer {:no_improper_lists, exact_constant_calls: 1}
+  @spec exact_constant_calls([atom]) :: [call]
+  def exact_constant_calls(names) do
+    second_elements = [
+      0,
+      0.0,
+      -0.0,
+      1,
+      9_007_199_254_740_991,
+      9_007_199_254_740_992,
+      9_007_199_254_740_993,
+      -9_007_199_254_740_991,
+      -9_007_199_254_740_992,
+      -9_007_199_254_740_993,
+      9_007_199_254_740_992.0,
+      nil,
+      [],
+      [0],
+      {},
+      "nil",
+      %{}
+    ]
+
+    tuples = for tag <- [:num, :ok], element <- second_elements, do: {tag, element}
+
+    others = [
+      {},
+      {:num},
+      {:ok},
+      {:num, 0, 0},
+      {:ok, nil, nil},
+      {:ok, [], []},
+      {0, :num},
+      {127, 0, 0, 1},
+      {128, 0, 0, 1},
+      {127, 1, 0, 1},
+      {127, 0, 1, 1},
+      {127, 0, 0, 2},
+      {127, 0, 0},
+      {127, 0, 0, 1, 0},
+      [],
+      [:num, 0],
+      [:ok, nil],
+      [:ok | nil],
+      :a,
+      :b,
+      :num,
+      :ok,
+      nil,
+      "a",
+      "",
+      %{},
+      %{a: 1},
+      0,
+      1,
+      1.0,
+      9_007_199_254_740_992
+    ]
+
+    for name <- names, term <- tuples ++ others, do: {name, [term]}
+  end
+
+  @doc """
   Returns the calls that test functions comparing their args by order: each 2-arity function with
   every pair of the sample terms, and each 1-arity function with every one of them. The terms are
   small integers, integers at and past both safe limits, floats, atoms and a tuple.
