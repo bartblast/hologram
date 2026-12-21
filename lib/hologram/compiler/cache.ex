@@ -98,8 +98,17 @@ defmodule Hologram.Compiler.Cache do
         }
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
-  # code makes regex patterns.
-  @type page_state :: %{bundle_info: map, chunk_types: [module], modules: MapSet.t(module)}
+  # code makes regex patterns. The waiting MFAs are the page's async MFAs, and the reached copies the
+  # copy MFAs of the page's modules that they reached in the waiting graph the page was built with
+  # (see Hologram.Compiler.list_reached_copy_mfas/4). They're kept here because the page's MFA list
+  # isn't dumped: the first edit in a new VM checks them too.
+  @type page_state :: %{
+          bundle_info: map,
+          chunk_types: [module],
+          modules: MapSet.t(module),
+          reached_copies: MapSet.t(mfa),
+          waiting_mfas: [mfa]
+        }
 
   @type runtime_state :: %{
           app_versions: keyword(String.t()),

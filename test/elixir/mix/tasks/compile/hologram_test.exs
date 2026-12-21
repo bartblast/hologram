@@ -1139,6 +1139,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
     File.read!(page_state.bundle_info.static_bundle_path)
   end
 
+  # Compiles twice, so that Module1's page is kept with waiting code: its template comes to wait for a
+  # task between the two, and the edit of another page makes the second one walk the graph again.
+  defp run_with_waiting_page(opts) do
+    run(opts)
+
+    CallGraph.add_edge(cache_state().call_graph, {Module1, :template, 0}, {Task, :await, 1})
+    fake_edit(Module7)
+    run(opts)
+
+    assert PLT.get!(cache_state().pages_plt, Module1).waiting_mfas != []
+  end
+
   # Adds the MFA to the kept async MFAs, as if it waited for a task in an earlier compile.
   defp put_kept_async_mfa(mfa) do
     %{encoding_inputs: encoding_inputs} = cache_state()
@@ -2134,19 +2146,19 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # A page whose action runs the given code. Its params and the component are in scope.
-  defp waiting_page_source(text_code) do
+  defp waiting_page_source(name, markup, text_code) do
     """
-    defmodule Hologram.Test.IncrementalBuild.WaitingPage do
+    defmodule Hologram.Test.IncrementalBuild.#{name} do
       use Hologram.Page
 
       alias Hologram.Test.IncrementalBuild
 
-      route "/hologram-test-incremental-build-waitingpage"
+      route "/hologram-test-incremental-build-#{String.downcase(name)}"
 
       layout IncrementalBuild.Layout
 
       def template do
-        ~HOLO"waiting"
+        ~HOLO"#{markup}"
       end
 
       def action(:show, params, component) do
@@ -2185,7 +2197,114 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     edit_incremental_source(IncrementalBuild.WaitingProtocol, waiting_protocol_source())
     edit_waiting_protocol_impl("{:plain, task}")
-    edit_incremental_source(IncrementalBuild.WaitingPage, waiting_page_source(page_text_code))
+
+    edit_incremental_source(
+      IncrementalBuild.WaitingPage,
+      waiting_page_source("WaitingPage", "waiting", page_text_code)
+    )
+  end
+
+  # Adds to the sources of write_waiting_sources/1 a helper that takes a function, which WaitingPage
+  # calls outside its waiting code and another page calls from its own, so that the helper has a
+  # waiting copy app-wide that WaitingPage doesn't hold. WaitingPage's action runs the given code. A
+  # module that calls the protocol from code that waits is there for it to call. The runtime bundle
+  # holds that module and the protocol, so the page's own modules have neither.
+  defp write_copy_sources(page_text_code) do
+    on_exit(fn ->
+      Enum.each(
+        [IncrementalBuild.CopyHelper, IncrementalBuild.CopyPage, IncrementalBuild.WaitingBridge],
+        &unload/1
+      )
+    end)
+
+    edit_incremental_source(IncrementalBuild.CopyHelper, """
+    defmodule Hologram.Test.IncrementalBuild.CopyHelper do
+      def run(fun), do: fun.()
+
+      def run_other(fun), do: fun.()
+    end
+    """)
+
+    write_waiting_sources("params.task")
+
+    edit_incremental_source(IncrementalBuild.WaitingBridge, """
+    defmodule Hologram.Test.IncrementalBuild.WaitingBridge do
+      alias Hologram.Test.IncrementalBuild.WaitingProtocol
+
+      def text(value, task), do: {Task.await(task), WaitingProtocol.text(value, task)}
+    end
+    """)
+
+    edit_incremental_source(
+      IncrementalBuild.BroadcastComponent,
+      broadcast_component_source(
+        "{Hologram.Test.IncrementalBuild.WaitingBridge.text(:value, :task)}"
+      )
+    )
+
+    edit_incremental_source(
+      IncrementalBuild.WaitingPage,
+      waiting_page_source(
+        "WaitingPage",
+        "{IncrementalBuild.CopyHelper.run(fn -> :text end)}",
+        page_text_code
+      )
+    )
+
+    edit_incremental_source(
+      IncrementalBuild.CopyPage,
+      waiting_page_source(
+        "CopyPage",
+        "copy",
+        "IncrementalBuild.CopyHelper.run(fn -> Task.await(params.task) end)"
+      )
+    )
+  end
+
+  # Builds the sources of write_copy_sources/1 with the first code in the implementation, then edits it
+  # to the second one and back, and checks that each edit rebuilds WaitingPage and leaves the bundles
+  # of a build from scratch. Returns the encoding inputs of the three builds.
+  defp test_copy_rebuilds(page_text_code, {impl_text_code, edited_impl_text_code}, opts) do
+    write_copy_sources(page_text_code)
+    edit_waiting_protocol_impl(impl_text_code)
+
+    initial_record = build_from_scratch(opts)
+    page = {:page, IncrementalBuild.WaitingPage}
+    copied_mfa = {IncrementalBuild.CopyHelper, :run, 1}
+
+    assert copied_mfa in initial_record.mfas_by_bundle[page]
+
+    initial_inputs = cache_state().encoding_inputs
+    assert MapSet.member?(initial_inputs.async_copy_mfas, copied_mfa)
+
+    refute {IncrementalBuild.WaitingProtocol, :text, 2} in initial_record.mfas_by_bundle[page]
+    refute {IncrementalBuild.WaitingBridge, :text, 2} in initial_record.mfas_by_bundle[page]
+
+    impl_codes = [edited_impl_text_code, impl_text_code]
+
+    {records, inputs} =
+      impl_codes
+      |> Enum.map(fn impl_code ->
+        edit_waiting_protocol_impl(impl_code)
+        {build_incrementally(opts), cache_state().encoding_inputs}
+      end)
+      |> Enum.unzip()
+
+    changed_bundles =
+      impl_codes
+      |> Enum.zip(records)
+      |> Enum.map(fn {impl_code, record} ->
+        edit_waiting_protocol_impl(impl_code)
+        list_changed_bundles(record, build_from_scratch(opts))
+      end)
+
+    assert changed_bundles == [[], []]
+
+    Enum.each(records, fn %{built: {_built_count, built_entries}} ->
+      assert IncrementalBuild.WaitingPage in built_entries
+    end)
+
+    [initial_inputs | inputs]
   end
 
   defp edit_waiting_protocol_impl(text_code) do
@@ -7390,6 +7509,65 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert count_calls({CallGraph, :list_async_mfas, 1}, fn -> run(opts) end) == 1
     end
 
+    test "an edit of a module with no waiting code checks no kept page's copies", %{opts: opts} do
+      run_with_waiting_page(opts)
+
+      %{
+        call_graph: call_graph,
+        chunks: chunks,
+        editable_modules: editable_modules,
+        encoding_inputs: %{async_copy_mfas: copy_mfas, async_mfas: async_mfas},
+        pages_plt: pages_plt
+      } = cache_state()
+
+      waiting_modules =
+        async_mfas
+        |> MapSet.union(copy_mfas)
+        |> MapSet.new(fn {module, _function, _arity} -> module end)
+
+      page_modules =
+        pages_plt
+        |> PLT.get_all()
+        |> Enum.map(fn {_page_module, page_state} -> page_state.modules end)
+        |> Enum.reduce(&MapSet.union/2)
+
+      # An edit that reaches no page rebuilds none, so only the check would build the graph.
+      edited_module =
+        chunks.modules
+        |> MapSet.intersection(editable_modules)
+        |> MapSet.difference(waiting_modules)
+        |> Enum.find(fn module ->
+          call_graph
+          |> CallGraph.list_modules_reaching([module])
+          |> MapSet.disjoint?(page_modules)
+        end)
+
+      fake_edit(edited_module)
+
+      assert count_calls({CallGraph, :build_waiting_graph, 2}, fn -> run(opts) end) == 0
+    end
+
+    test "an edit of a page with no waiting code rebuilds that page only and builds the waiting graph once",
+         %{opts: opts} do
+      run_with_waiting_page(opts)
+
+      fake_edit(Module7)
+
+      {record_built, recorded_built} = record_calls()
+      run_opts = Keyword.put(opts, :bundles_built, record_built)
+
+      assert count_calls({CallGraph, :build_waiting_graph, 2}, fn -> run(run_opts) end) == 1
+      assert List.flatten(recorded_built.()) == [Module7]
+    end
+
+    test "an edit of a page with waiting code builds the waiting graph once", %{opts: opts} do
+      run_with_waiting_page(opts)
+
+      fake_edit(Module1)
+
+      assert count_calls({CallGraph, :build_waiting_graph, 2}, fn -> run(opts) end) == 1
+    end
+
     test "the kept async MFAs are the ones a walk finds", %{opts: opts} do
       run(opts)
       run(opts)
@@ -9304,6 +9482,45 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert IncrementalBuild.WaitingPage in built_entries
 
       assert list_changed_bundles(record, build_from_scratch(opts)) == []
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after waiting code reaches other copies through a protocol",
+         %{opts: opts} do
+      test_copy_rebuilds(
+        "{Task.await(params.task), IncrementalBuild.WaitingProtocol.text(params.value, params.task)}",
+        {"{:plain, task}", "Hologram.Test.IncrementalBuild.CopyHelper.run(fn -> task end)"},
+        opts
+      )
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after waiting code reaches other copies through a runtime function that waits already",
+         %{opts: opts} do
+      test_copy_rebuilds(
+        "IncrementalBuild.WaitingBridge.text(params.value, params.task)",
+        {"{:plain, task}",
+         "Hologram.Test.IncrementalBuild.CopyHelper.run(fn -> Task.await(task) end)"},
+        opts
+      )
+    end
+
+    @tag timeout: 600_000
+    test "have the bundles of a build from scratch after waiting code reaches other copies with the same functions waiting and copied",
+         %{opts: opts} do
+      helper = "Hologram.Test.IncrementalBuild.CopyHelper"
+      other_call = "#{helper}.run_other(fn -> task end)"
+
+      [inputs, edited_inputs, undone_inputs] =
+        test_copy_rebuilds(
+          "{Task.await(params.task), IncrementalBuild.WaitingProtocol.text(params.value, params.task)}",
+          {other_call, "{#{other_call}, #{helper}.run(fn -> task end)}"},
+          opts
+        )
+
+      # Only the calls between them tell the edits then.
+      assert edited_inputs == inputs
+      assert undone_inputs == inputs
     end
   end
 end

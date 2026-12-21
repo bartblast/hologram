@@ -827,10 +827,21 @@ defmodule Mix.Tasks.Compile.Hologram do
         |> Compiler.list_js_import_modules(ir_plt, new_module_info_plt)
         |> MapSet.new()
 
+      # A page's waiting copies can change through a protocol, where the edit's reach stops, so the
+      # kept pages' copies are checked when the graph they were listed on can have changed.
+      checked_waiting_graph =
+        build_changed_waiting_graph(graph_unchanged?, call_graph, mfa_sets, %{
+          kept_inputs: cache.encoding_inputs,
+          page_modules: page_modules,
+          pages_plt: cache.pages_plt,
+          walk_diff: walk_diff
+        })
+
       {pages_to_rebuild, kept_pages} =
         Compiler.partition_pages_to_rebuild(page_modules, call_graph_for_pages,
           gate: gate,
           js_fingerprints: js_fingerprints,
+          mfa_sets: mfa_sets,
           page_mfas_plt: cache.page_mfas_plt,
           pages_plt: cache.pages_plt,
           pending_pages: cache.pending_pages,
@@ -839,7 +850,8 @@ defmodule Mix.Tasks.Compile.Hologram do
           rebuild_all?: runtime_js_bindings_changed?(cache.runtime, runtime_js_binding_modules),
           relist_all?:
             runtime_mfas_changed?(cache.runtime, runtime_mfas) or
-              runtime_dynamic_calls_changed?(cache.runtime, runtime_dynamic_calls)
+              runtime_dynamic_calls_changed?(cache.runtime, runtime_dynamic_calls),
+          waiting_graph: checked_waiting_graph
         )
 
       # A compile that kept the runtime's MFAs has no pages graph yet: it relists no kept page, so it
@@ -1170,7 +1182,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         runtime_types: runtime_analysis.types,
         subsystems: subsystems,
         supervisor: sup,
-        waiting_graph: build_waiting_graph(pages_to_rebuild, call_graph, mfa_sets)
+        waiting_graph:
+          ensure_waiting_graph(checked_waiting_graph, pages_to_rebuild, call_graph, mfa_sets)
       }
 
       # The chunk registry names the chunks the kept state names until the first batch replaces
@@ -1386,15 +1399,30 @@ defmodule Mix.Tasks.Compile.Hologram do
     end
   end
 
-  # What each page's copies are listed on (see Hologram.Compiler.list_page_copy_mfas/3). None when no
-  # page is rebuilt: nothing reads it then. A page's copies change only with an edit its waiting code
-  # reaches, which the pages' keep check sees, or with the copies of its own modules (see
-  # copy_changed_modules/2), so a kept page's bundle holds the copies it would be built with now.
-  defp build_waiting_graph([], _call_graph, _mfa_sets), do: nil
+  # What the kept pages' copies are checked on (see
+  # Hologram.Compiler.partition_pages_to_rebuild/3). None when it can't differ from the graph they
+  # were listed on (see waiting_graph_changed?/3), or when no page has waiting code: there's nothing
+  # to check then.
+  defp build_changed_waiting_graph(true, _call_graph, _mfa_sets, _context), do: nil
 
-  defp build_waiting_graph(_pages_to_rebuild, call_graph, mfa_sets) do
+  defp build_changed_waiting_graph(false, call_graph, mfa_sets, context) do
+    if waiting_graph_changed?(context.kept_inputs, mfa_sets, context.walk_diff) and
+         waiting_page?(context.page_modules, context.pages_plt) do
+      CallGraph.build_waiting_graph(call_graph, mfa_sets)
+    end
+  end
+
+  # What each page's copies are listed on (see Hologram.Compiler.list_page_copy_mfas/3): the graph the
+  # kept pages were checked on, when there is one (see build_changed_waiting_graph/4). None when no
+  # page is rebuilt either: nothing reads it then.
+  defp ensure_waiting_graph(nil, [], _call_graph, _mfa_sets), do: nil
+
+  defp ensure_waiting_graph(nil, _pages_to_rebuild, call_graph, mfa_sets) do
     CallGraph.build_waiting_graph(call_graph, mfa_sets)
   end
+
+  defp ensure_waiting_graph(waiting_graph, _pages_to_rebuild, _call_graph, _mfa_sets),
+    do: waiting_graph
 
   # The graph the pages are listed on: the runtime's copy without the runtime's MFAs, since every page
   # leaves out what the runtime bundle carries. None while there is no runtime copy (see
@@ -2119,11 +2147,21 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       %{bundle_name: "page", entry_name: page_module} = bundle_info ->
         mfas = batch.mfas_by_page[page_module]
+        modules = page_state_modules(mfas)
+        waiting_mfas = Enum.filter(mfas, &MapSet.member?(context.mfa_sets.async_mfas, &1))
 
         page_state = %{
           bundle_info: bundle_info,
           chunk_types: batch.chunk_types_by_page[page_module],
-          modules: page_state_modules(mfas)
+          modules: modules,
+          reached_copies:
+            Compiler.list_reached_copy_mfas(
+              waiting_mfas,
+              modules,
+              context.mfa_sets,
+              context.waiting_graph
+            ),
+          waiting_mfas: waiting_mfas
         }
 
         put_left_page_mfas(context.left_mfas_plt, context.page_mfas_plt, page_module, mfas)
@@ -3633,6 +3671,33 @@ defmodule Mix.Tasks.Compile.Hologram do
       )
 
     {template_modules, template_refs, ref_names_by_page}
+  end
+
+  # Whether any of the given pages was built with waiting code of its own.
+  defp waiting_page?(page_modules, pages_plt) do
+    Enum.any?(
+      page_modules,
+      &match?({:ok, %{waiting_mfas: [_mfa | _rest]}}, PLT.get(pages_plt, &1))
+    )
+  end
+
+  # Whether the graph of waiting code (see Hologram.Compiler.CallGraph.build_waiting_graph/2) can
+  # differ from the one of the last compile: its functions changed, or a changed module holds one of
+  # them, whose calls can have changed. With no kept inputs nothing tells.
+  defp waiting_graph_changed?(nil, _mfa_sets, _walk_diff), do: true
+
+  defp waiting_graph_changed?(kept_inputs, mfa_sets, walk_diff) do
+    changed_modules =
+      MapSet.new(walk_diff.added_modules ++ walk_diff.edited_modules ++ walk_diff.removed_modules)
+
+    in_changed_module? = fn {module, _function, _arity} ->
+      MapSet.member?(changed_modules, module)
+    end
+
+    kept_inputs.async_mfas != mfa_sets.async_mfas or
+      kept_inputs.async_copy_mfas != mfa_sets.copy_mfas or
+      Enum.any?(mfa_sets.async_mfas, in_changed_module?) or
+      Enum.any?(mfa_sets.copy_mfas, in_changed_module?)
   end
 
   # Retries within itself, not with_lock/2: the VM lock is granted to its holder again, and the
