@@ -1217,13 +1217,17 @@ defmodule Hologram.Test.DifferentialTest do
   test "assert_module_runs_like_beam_in_modes/4 takes the stacktraces of each mode", %{
     tmp_dir: tmp_dir
   } do
-    # Only code compiled with stacktraces marks the tail call of f/1 with its line.
+    # Only code compiled with stacktraces marks the tail call of f/1, which hides the innermost
+    # frame. The run tracks no frames of its own, so the frame put on the stack here is the
+    # innermost one. Replacing Interpreter.markTailCall can't show the call, since the compiled code
+    # takes its own reference to it when it loads.
     setup_js = """
-    let marked = false;
-    Interpreter.markTailCall = () => { marked = true; };
+    const {default: CallStack} = await import("#{import_url("assets/js/erts/call_stack.mjs")}");
+    const frame = {};
+    CallStack.push(frame);
 
     Interpreter.defineErlangFunction("differential_test_pausable_js", "f", 1, (_x) =>
-      Type.atom(marked ? "with" : "without"),
+      Type.atom(frame.hidden ? "with" : "without"),
     );
     """
 

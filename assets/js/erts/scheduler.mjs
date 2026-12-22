@@ -131,16 +131,17 @@ import Type from "../type.mjs";
 // it would wait, raise a HologramInterpreterError. Compiled code can't catch that error.
 //
 // Each process has a PID, and the process table maps it to the process while the process lives. A
-// spawned process gets the PID made from the next number of a counter that starts at 1 (see
-// pidFor()), and is the table's entry for that number. Code that runs outside the loop, like actions
-// and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0),
-// never queued and never ending, with a mailbox but no entry. Its stack is used only by the calls
-// from JS, so it's empty outside them. Scheduler.current() is the running process, or the root
-// process outside the loop, also during a call from JS, when state.process stays null. reset()
-// starts the counter and the table over, makes a new root process, frees the registered names and
-// drops the ETS tables. The counter also starts over in each page load, but each has its own
-// creation (see NodeTable.clientCreation), so the PIDs of another page load or tab match no process
-// here.
+// spawned process gets the PID made from the next number of a counter that starts at 3 (see
+// pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the PIDs of the standard
+// output devices (erts/standard_devices.mjs), which aren't in the table. Code that runs outside the
+// loop, like actions and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID
+// (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry. Its stack is
+// used only by the calls from JS, so it's empty outside them. Scheduler.current() is the running
+// process, or the root process outside the loop, also during a call from JS, when state.process
+// stays null. reset() starts the counter and the table over, makes a new root process, frees the
+// registered names and drops the ETS tables. The counter also starts over in each page load, but each
+// has its own creation (see NodeTable.clientCreation), so the PIDs of another page load or tab match
+// no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -189,6 +190,9 @@ import Type from "../type.mjs";
 // The BEAM's local PID id is 28 bits (see list_to_pid/1). A number past that carries into the serial.
 const PID_ID_LIMIT = 2 ** 28;
 
+// The numbers below are the root process's and the ones of the standard output devices.
+const FIRST_SPAWNED_NUMBER = 3;
+
 const state = {process: null, stack: null, x: []};
 
 // The live spawned processes by their number. The root process isn't in it.
@@ -198,7 +202,7 @@ const processTable = new Map();
 const processNames = new Map();
 
 // The number the next spawned process's PID is made from.
-let nextProcessNumber = 1;
+let nextProcessNumber = FIRST_SPAWNED_NUMBER;
 
 // Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
 // Null until then and after reset().
@@ -1278,7 +1282,7 @@ export default class Scheduler {
     messageTimers.clear();
     processTable.clear();
     processNames.clear();
-    nextProcessNumber = 1;
+    nextProcessNumber = FIRST_SPAWNED_NUMBER;
     rootProcess = null;
     queue.length = 0;
     queueHead = 0;

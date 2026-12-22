@@ -38,6 +38,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     :erlang.binary_to_term(<<131, 120, 119, byte_size(name), name::binary, 5::64, 7::32>>)
   end
 
+  # Counts the repeated errors for the key of a map nested too deep, #{k => ...}, as one. The BEAM
+  # compiles a map's keys one C call deeper than its values, so when the stack limit falls between
+  # the two, the map just above the limit gives this error for its key as well. Whether it does
+  # depends on the platform and the stack size (+sss). All the other errors are kept as they are.
+  defp dedup_key_nesting_errors({:error, errors}) do
+    key_error = {:error, to_charlist(nesting_error("k"))}
+
+    {:error, Enum.dedup_by(errors, &if(&1 == key_error, do: :key_error, else: make_ref()))}
+  end
+
   # Gives a byte 1 for each level, the leaf's bytes, then a byte 2 for each level.
   defp deep_iolist(leaf) do
     nest_deeply(leaf, &[1, [1, &1, 2] | <<2>>], div(@deep_nesting, 2))
@@ -92,6 +102,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   # The error of a match spec for a malformed tuple, with the term as the BEAM prints it.
   defp neither_error(printed_term) do
     "#{printed_term} is neither a function call, nor a tuple (tuples are written {{ ... }})."
+  end
+
+  # The error of a match spec for a term nested too deep, with the term as the BEAM prints it.
+  defp nesting_error(printed_term) do
+    "Excessive nesting; system limit reached near: #{printed_term}"
   end
 
   # An external PID, in the external term format: there is no other way to make one without a second
@@ -6341,6 +6356,61 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "display/1" do
+    # The text goes to the OS process's stdout, which a test can't capture, so it shows up in the
+    # output of the test run.
+    test "prints the term and returns true" do
+      assert :erlang.display(:display_test) == true
+    end
+  end
+
+  describe "display_string/2" do
+    # The texts go to the OS process's stdout and stderr, which a test can't capture, so they show up
+    # in the output of the test run.
+    test "prints a charlist to stdout" do
+      assert :erlang.display_string(:stdout, ~c"aż😀\n") == true
+    end
+
+    test "prints a binary to stderr" do
+      assert :erlang.display_string(:stderr, "aż😀\n") == true
+    end
+
+    test "prints a binary that isn't valid UTF-8" do
+      assert :erlang.display_string(:stdout, <<97, 255, 98>>) == true
+    end
+
+    test "returns true for an empty string" do
+      assert :erlang.display_string(:stdout, []) == true
+    end
+
+    test "raises ArgumentError if the string isn't a flat list of characters or a binary" do
+      invalid_strings = [
+        :a,
+        <<1::1, 0::1, 1::1>>,
+        [97 | 98],
+        [97, :x],
+        [~c"a"],
+        [-1],
+        [0xD800],
+        [0x110000]
+      ]
+
+      for string <- invalid_strings do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a list of characters"),
+                     {:erlang, :display_string, [:stdout, string]}
+      end
+    end
+
+    test "raises ArgumentError if the device isn't valid, also with an invalid string" do
+      for device <- [:user, "stdout"] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a valid device type"),
+                     {:erlang, :display_string, [device, :a]}
+      end
+    end
+  end
+
   describe "dist_ctrl_get_data/1" do
     test "plausible args" do
       handle = make_ref()
@@ -8799,6 +8869,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end)
 
       assert result === {[], [:a]}
+    end
+  end
+
+  describe "group_leader/0" do
+    # The client-only tests have no counterpart here:
+    # "returns the user device by default, with and without the scheduler"
+    # "returns the group leader that was set"
+
+    test "returns the PID of the group leader" do
+      assert is_pid(:erlang.group_leader())
     end
   end
 
@@ -11736,6 +11816,81 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "prints floats in errors" do
+      rows = [
+        {1.5, "1.500000e+00"},
+        {0.0, "0.000000e+00"},
+        {-0.0, "-0.000000e+00"},
+        # Halfway between two texts, so the last digit is rounded to an even one.
+        {10_000_005.0, "1.000000e+07"},
+        {-10_000_005.0, "-1.000000e+07"},
+        {10_000_015.0, "1.000002e+07"},
+        {4.8828125e-4, "4.882812e-04"},
+        # The closest float is a bit below the halfway point.
+        {9.9999995, "9.999999e+00"},
+        {1.0e-5, "1.000000e-05"},
+        {1.0e100, "1.000000e+100"},
+        {5.0e-324, "4.940656e-324"},
+        {1.797_693_134_862_315_7e308, "1.797693e+308"},
+        {%{1 => :a, 1.0 => :b}, "\#{1=>a,1.000000e+00=>b}"}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "prints bitstrings in errors" do
+      # Views into a larger binary that start at its 4th bit
+      <<_skipped_1::3, unaligned_bitstring::bitstring-size(13), _rest_1::bitstring>> =
+        <<0::3, 1, 5::5, 0>>
+
+      <<_skipped_2::3, unaligned_text::binary-size(2), _rest_2::bitstring>> = <<0::3, "ab", 0::5>>
+
+      rows = [
+        {"abc", ~s'<<"abc">>'},
+        {~S'a"\b', ~S'<<"a\"\b">>'},
+        {" ~", ~s'<<" ~">>'},
+        {"", "<<>>"},
+        {<<1, 2>>, "<<1,2>>"},
+        {"é", "<<195,169>>"},
+        {<<31>>, "<<31>>"},
+        {<<127>>, "<<127>>"},
+        {"a\n", "<<97,10>>"},
+        {<<5::3>>, "<<5:3>>"},
+        {<<1, 5::3>>, "<<1,5:3>>"},
+        {<<"a", 5::3>>, "<<97,5:3>>"},
+        {unaligned_bitstring, "<<1,5:5>>"},
+        {unaligned_text, ~s'<<"ab">>'},
+        # Cut at 99 bytes. The whole binary is checked for being printable, also past the cut.
+        {String.duplicate("a", 200), ~s'<<"' <> String.duplicate("a", 200)},
+        {String.duplicate(<<1>>, 200), "<<" <> String.duplicate("1,", 200)},
+        {String.duplicate("a", 200) <> <<1>>, "<<" <> String.duplicate("97,", 200)}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "prints external funs in errors" do
+      rows = [
+        {&:erlang.length/1, "fun erlang:length/1"},
+        {&:erlang.+/2, "fun erlang:'+'/2"},
+        {&Enum.map/2, "fun 'Elixir.Enum':map/2"},
+        {&String.Chars.to_string/1, "fun 'Elixir.String.Chars':to_string/1"},
+        {[1.5, {"abc", <<1, 5::3>>}, (&Enum.map/2) | 2.0],
+         ~s"[1.500000e+00,{<<\"abc\">>,<<1,5:3>>},fun 'Elixir.Enum':map/2|2.000000e+00]"}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
     test "renumbers the variables in a printed map when a head has $25" do
       rows = [
         {%{:"$25" => :"$30"}, "\#{'$0'=>'$2'}"},
@@ -11751,6 +11906,97 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "prints native records in errors" do
+        inner = Hologram.NativeRecord.from_parts(:nr, :q, true, x: {1.5, "a"})
+
+        rows = [
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: 1), "#nr:p{x=1}"},
+          {Hologram.NativeRecord.from_parts(:nr, :p, false, x: 1), "#nr:p{x=1}"},
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, []), "#nr:p{}"},
+          {Hologram.NativeRecord.from_parts(:A, :if1, true, "X y": :a), "#'A':if1{'X y'=a}"},
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: inner),
+           ~s'#nr:p{x=#nr:q{x={1.500000e+00,<<"a">>}}}'},
+          # Cut at 99 bytes.
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: List.duplicate(:a, 200)),
+           "#nr:p{x=[#{Enum.map_join(1..200, ",", fn _i -> "a" end)}]}"}
+        ]
+
+        for {printed, text} <- rows do
+          assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                   term_error_result([neither_error("{1,#{text}}")])
+        end
+      end
+
+      test "renumbers the variables in a printed native record when a head has $25" do
+        rows = [
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: {:"$3", :"$25"}),
+           "#nr:p{x={'$0','$1'}}"},
+          {Hologram.NativeRecord.from_parts(:"$3", :"$25", true, "$26": 1), "#'$0':'$1'{'$2'=1}"}
+        ]
+
+        for {printed, text} <- rows do
+          spec = [{{:"$3", :"$25"}, [], [{1, printed}]}]
+
+          assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+                   term_error_result([neither_error("{1,#{text}}")])
+        end
+      end
+
+      test "renumbers the variables in a native record in a body when a head has $25" do
+        record = Hologram.NativeRecord.from_parts(:nr, :p, false, x: {:"$3", :"$25"})
+        renamed = Hologram.NativeRecord.from_parts(:nr, :p, false, x: {:"$0", :"$1"})
+
+        rows = [
+          {{:const, record}, renamed},
+          {{:const, {:a, record}}, {:a, renamed}},
+          {record, renamed},
+          {{{record, :"$25"}}, {renamed, 2}}
+        ]
+
+        for {body, expected} <- rows do
+          spec = [{{:"$3", :"$25"}, [], [body]}]
+
+          assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+        end
+      end
+
+      test "renumbers the variables in the module, name and field names of a native record" do
+        record = Hologram.NativeRecord.from_parts(:"$3", :"$25", true, "$26": 1)
+        renamed = Hologram.NativeRecord.from_parts(:"$0", :"$1", true, "$2": 1)
+        spec = [{{:"$3", :"$25"}, [], [{:const, record}]}]
+
+        # The server renames these names in place, and the record it gives is == to a new one, but
+        # not === to it.
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, renamed, [], []}
+      end
+
+      test "renumbers the variables in a native record in a head when the head has $25" do
+        build_record = &Hologram.NativeRecord.from_parts(:nr, :p, true, x: &1, y: &2)
+        original = build_record.(:"$3", :"$25")
+        renamed = build_record.(:"$0", :"$1")
+
+        spec = [{{:"$25", original}, [], [:"$25"]}]
+        assert :erlang.match_spec_test({1, renamed}, spec, :table) == {:ok, 1, [], []}
+        assert :erlang.match_spec_test({1, original}, spec, :table) == {:ok, false, [], []}
+
+        key_spec = [{{:"$25", %{original => 2}}, [], [:"$25"]}]
+        assert :erlang.match_spec_test({1, %{renamed => 2}}, key_spec, :table) == {:ok, 1, [], []}
+
+        assert :erlang.match_spec_test({1, %{original => 2}}, key_spec, :table) ==
+                 {:ok, false, [], []}
+      end
+
+      test "doesn't renumber the variables when $25 is only inside a native record in a head" do
+        record = Hologram.NativeRecord.from_parts(:nr, :p, true, x: :"$25")
+        spec = [{{:"$1", record}, [], [{:const, {:"$1", :"$25"}}]}]
+
+        assert :erlang.match_spec_test({1, record}, spec, :table) ==
+                 {:ok, {:"$1", :"$25"}, [], []}
+      end
+    end
+
     test "builds nested tuples and lists" do
       rows = [
         {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
@@ -11761,6 +12007,86 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         spec = [{{:"$1", :"$2"}, [], [body]}]
 
         assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "returns the errors for a guard or a body nested too deep, and for what follows it" do
+      flat_error = nesting_error("[" <> String.duplicate("a,", 99))
+      list_error = nesting_error(String.duplicate("[", 99))
+      map_error = nesting_error(String.duplicate("\#{k=>", 99))
+      tuple_error = nesting_error(String.duplicate("{", 99))
+
+      flat_list = List.duplicate(:a, 100_000)
+
+      rows = [
+        {nest_deeply(:"$1", &{{&1}}, 100_000), [tuple_error]},
+        {nest_deeply(:"$1", &[&1], 100_000), [list_error, nesting_error("[]")]},
+        {nest_deeply(:"$1", &%{k: &1}, 100_000), [map_error, nesting_error("k")]},
+        {flat_list, [nesting_error("a"), flat_error]},
+        {flat_list ++ :b, [nesting_error("a"), flat_error]}
+      ]
+
+      for {expression, errors} <- rows do
+        expected = term_error_result(Enum.concat(errors, [neither_error("{1}")]))
+        expressions = [expression, {1}]
+        head = {:"$1", :"$2"}
+
+        for spec <- [[{head, expressions, [:ok]}], [{head, [], expressions}]] do
+          result = :erlang.match_spec_test({1, 2}, spec, :table)
+          assert dedup_key_nesting_errors(result) == expected
+        end
+      end
+    end
+
+    test "returns the errors for the other parts of an expression nested too deep" do
+      deep_map = nest_deeply(:"$1", &%{k: &1}, 100_000)
+      deep_tuple = nest_deeply(:"$1", &{{&1}}, 100_000)
+      spec = [{{:"$1", :"$2"}, [], [{{deep_map, {2}, deep_tuple}}]}]
+      result = :erlang.match_spec_test({1, 2}, spec, :table)
+
+      assert dedup_key_nesting_errors(result) ==
+               term_error_result([
+                 nesting_error(String.duplicate("{", 99)),
+                 neither_error("{2}"),
+                 nesting_error(String.duplicate("\#{k=>", 99)),
+                 nesting_error("k")
+               ])
+    end
+
+    test "returns the error for a body nested too deep in an improper list of expressions" do
+      deep_tuple = nest_deeply(:"$1", &{{&1}}, 100_000)
+      spec = [{{:"$1", :"$2"}, [], [deep_tuple | deep_tuple]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+               term_error_result([
+                 nesting_error(String.duplicate("{", 99)),
+                 "Match expression is not a proper list."
+               ])
+    end
+
+    test "renumbers the variables in the error for excessive nesting when a head has $25" do
+      spec = [{{:"$25"}, [], [List.duplicate(:"$25", 100_000)]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               term_error_result([
+                 nesting_error("'$0'"),
+                 nesting_error("[" <> String.duplicate("'$0',", 99))
+               ])
+    end
+
+    test "doesn't compile a function call nested too deep" do
+      body = nest_deeply({:+, :"$1", 1}, &{{&1}}, 100_000)
+
+      assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [body]}], :table) ==
+               term_error_result([nesting_error(String.duplicate("{", 99))])
+    end
+
+    test "doesn't limit how deep a constant is" do
+      for wrapper <- [&{&1}, &[&1]] do
+        constant = nest_deeply(:"$1", wrapper, 100_000)
+        spec = [{{:"$1", :"$2"}, [], [{:const, constant}]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, constant, [], []}
       end
     end
 
@@ -15120,6 +15446,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end_process(pid)
     end
 
+    test "raises ArgumentError if a standard output device has the name" do
+      for name <- [:user, :standard_error] do
+        assert_error ArgumentError, @name_in_use_msg, {:erlang, :register, [name, self()]}
+      end
+    end
+
     test "blames the name if it's invalid and the process has ended" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "'undefined' is not a valid name"),
@@ -15182,8 +15514,15 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "registered/0" do
     # The client-only tests have no counterpart here:
-    # "returns an empty list when no process has a name"
-    # "returns an empty list when the build doesn't ship the scheduler"
+    # "returns only the standard output devices when no process has a name"
+    # "returns only the standard output devices when the build doesn't ship the scheduler"
+
+    test "includes the standard output devices" do
+      result = :erlang.registered()
+
+      assert :user in result
+      assert :standard_error in result
+    end
 
     test "returns the names of all processes that have one" do
       pid = spawn_link(fn -> Process.sleep(:infinity) end)
@@ -17628,7 +17967,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "whereis/1" do
     # The client-only tests have no counterpart here:
-    # "returns undefined when the build doesn't ship the scheduler"
+    # "finds only the standard output devices when the build doesn't ship the scheduler"
     # "raises ArgumentError for a non-atom also when the build doesn't ship the scheduler"
 
     test "returns the PID of the process itself" do
@@ -17653,6 +17992,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
         :erlang.unregister(name)
       end
+    end
+
+    test "finds the standard output devices" do
+      assert is_pid(:erlang.whereis(:user))
+      assert is_pid(:erlang.whereis(:standard_error))
     end
 
     test "returns undefined if nobody has the name" do

@@ -22,6 +22,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     [error_info: %{cause: cause, module: :erl_stdlib_errors}]
   end
 
+  defp format_io_error(function, args, cause) do
+    stacktrace = [
+      {:io, function, args, [error_info: %{cause: cause, module: :erl_stdlib_errors}]}
+    ]
+
+    :erl_stdlib_errors.format_error(:badarg, stacktrace)
+  end
+
   describe "format_error/2" do
     test "returns an empty map when the module has no formatter" do
       stacktrace = [{:some_module, :f, [1], @error_info}]
@@ -1097,6 +1105,67 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    test "io format: terminated device" do
+      assert format_io_error(:format, [:my_device, "a", []], {:io, :terminated}) == %{
+               1 => "the device has terminated"
+             }
+    end
+
+    test "io fwrite: current process as the device" do
+      assert format_io_error(:fwrite, [:my_device, "a", []], {:io, :calling_self}) == %{
+               1 => "the device is not allowed to be the current process"
+             }
+    end
+
+    test "io nl: terminated default device" do
+      assert format_io_error(:nl, [], {:io, :terminated}) == %{
+               general: "the device has terminated"
+             }
+    end
+
+    test "io nl: another error of the device" do
+      assert format_io_error(:nl, [:my_device], {:device, :abc}) == %{
+               general: "unknown error: abc"
+             }
+    end
+
+    test "io put_chars: unknown device" do
+      assert format_io_error(:put_chars, [:my_device, "a"], {:io, :arguments}) == %{
+               1 => "the device does not exist"
+             }
+    end
+
+    test "io put_chars: bad characters" do
+      assert format_io_error(:put_chars, [:my_device, [:x]], {:device, :put_chars}) == %{
+               2 => "not valid character data (an iodata term)"
+             }
+    end
+
+    test "io put_chars: invalid UTF-8" do
+      assert format_io_error(:put_chars, [:my_device, [<<255>>, 10]], {:device, :put_chars}) == %{
+               2 => "not valid character data (an iodata term)"
+             }
+    end
+
+    test "io write: unknown device" do
+      assert format_io_error(:write, [:my_device, 1], {:io, :arguments}) == %{
+               1 => "the device does not exist"
+             }
+    end
+
+    test "io other functions: terminated device" do
+      assert format_io_error(:get_line, [:my_device, "a"], {:io, :terminated}) == %{
+               general: "the device has terminated"
+             }
+    end
+
+    # OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+    test "io put_chars: bad characters for the user device" do
+      assert_raise ArgumentError, fn ->
+        format_io_error(:put_chars, [:my_device, [:x]], {:device, {:put_chars, :unicode, [:x]}})
+      end
+    end
+
     test "lists keyfind: bad position" do
       stacktrace = [{:lists, :keyfind, [:k, :bad, [k: 1]], @error_info}]
 
@@ -2126,6 +2195,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                      :match,
                      2,
                      :none
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError for an unknown io cause" do
+      stacktrace = [
+        {:io, :nl, [], [error_info: %{cause: {:io, :abc}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_io_error/4", [
+                     :nl,
+                     [],
+                     {:io, :abc},
+                     false
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end

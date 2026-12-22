@@ -131,12 +131,9 @@ defmodule Hologram.FrameworkTest do
     end
 
     test "uses the hand-written labels", %{client_runtime_status: {status, _warnings}} do
-      # Without the overrides they would be done, as macros have no Erlang dependencies.
+      # Without the override it would be done, as macros have no Erlang dependencies.
       assert %{status: :todo, progress: 0, dependencies: []} =
                status.elixir_funs_info[{Kernel.SpecialForms, :receive, 1}]
-
-      assert %{status: :todo, progress: 0, dependencies: []} =
-               status.elixir_funs_info[{Kernel, :dbg, 2}]
 
       # Without the override it would be done, as :erlang.hibernate/3 is ported.
       assert %{status: :todo, progress: 0} = status.elixir_funs_info[{Process, :hibernate, 3}]
@@ -1560,15 +1557,6 @@ defmodule Hologram.FrameworkTest do
 
       assert in_progress_erlang_funs == []
       assert overrides[{Process, :sleep, 1}] == {:todo, 0}
-    end
-
-    test "dbg overrides are needed, as :io.put_chars/2 doesn't run on the client", %{
-      erlang_funs_availability: availability
-    } do
-      # The code dbg expands to prints with IO.write/1, which calls it.
-      assert availability[{:io, :put_chars, 2}] in [:partial, :missing],
-             ":io.put_chars/2 runs on the client now, so check that dbg works there and remove its " <>
-               "overrides from Hologram.Framework"
     end
 
     test "receive overrides are needed, as the compiler doesn't support it", %{

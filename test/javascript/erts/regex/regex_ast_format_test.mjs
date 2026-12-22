@@ -25,8 +25,9 @@ const conditional = (condition) => ({
   no: null,
 });
 
-// The parity test's patterns, as [source, options] entries. Without "unicode" each code point of
-// the source is one byte.
+// The parity test's patterns, as [source, options] entries, some with a list of subjects after the
+// options. Without "unicode" each code point of the source is one byte, and "newline:cr" and the
+// like stand for the newline option.
 const PATTERNS = JSON.parse(
   readFileSync(
     new URL("../../../elixir/support/regex_patterns.json", import.meta.url),
@@ -499,7 +500,13 @@ describe("RegexAstFormat", () => {
     let parsedCount = 0;
 
     for (const [source, options] of PATTERNS) {
-      const opts = Object.fromEntries(options.map((option) => [option, true]));
+      const opts = Object.fromEntries(
+        options.map((option) => {
+          const [name, value] = option.split(":");
+
+          return [name, value ?? true];
+        }),
+      );
 
       const binary = opts.unicode
         ? Bitstring.fromText(source)

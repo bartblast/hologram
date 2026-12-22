@@ -1761,6 +1761,45 @@ describe("RegexParser", () => {
         );
       });
 
+      it("ignores Unicode pattern whitespace", () => {
+        assert.deepEqual(
+          RegexParser.parse("a\u0085\u200e\u200f\u2028\u2029b", {
+            extended: true,
+            unicode: true,
+          }),
+          concat(lit("a"), lit("b")),
+        );
+      });
+
+      it("keeps no-break space literal", () => {
+        assert.deepEqual(
+          RegexParser.parse("a\u00a0b", {extended: true}),
+          concat(lit("a"), lit("\u00a0"), lit("b")),
+        );
+      });
+
+      it("ends # comment at the newline of the newline option", () => {
+        assert.deepEqual(
+          RegexParser.parse("a #c\nb\rd", {extended: true, newline: "cr"}),
+          concat(lit("a"), lit("d")),
+        );
+      });
+
+      it("ends # comment at the newline of the last newline verb", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*CR)(*NUL)a #c\nb\rd\0e", {
+            extended: true,
+            newline: "crlf",
+          }),
+          concat(
+            {type: "startOption", name: "CR", value: null},
+            {type: "startOption", name: "NUL", value: null},
+            lit("a"),
+            lit("e"),
+          ),
+        );
+      });
+
       it("keeps escaped space literal", () => {
         assert.deepEqual(
           RegexParser.parse("a\\ b", {extended: true}),
@@ -2146,6 +2185,44 @@ describe("RegexParser", () => {
           "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
           18,
         );
+      });
+
+      it("restores parse options after alpha assertion closes", () => {
+        assertRegexParseError(
+          "(*pla:(?J))(?<x>a)(?<x>b)",
+          "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
+          23,
+        );
+      });
+
+      it("restores parse options after assertion condition closes", () => {
+        assert.deepEqual(RegexParser.parse("(?(?=(?x)a) b)"), {
+          type: "conditional",
+          condition: {
+            kind: "assertion",
+            assertion: {
+              type: "lookaround",
+              direction: "ahead",
+              negated: false,
+              atomic: true,
+              content: concat(
+                {type: "optionSetting", reset: false, set: "x", unset: ""},
+                lit("a"),
+              ),
+            },
+          },
+          yes: concat(lit(" "), lit("b")),
+          no: null,
+        });
+      });
+
+      it("parses option setting without letters", () => {
+        assert.deepEqual(RegexParser.parse("(?)"), {
+          type: "optionSetting",
+          reset: false,
+          set: "",
+          unset: "",
+        });
       });
 
       it("parses ASCII option pair", () => {
@@ -2632,6 +2709,20 @@ describe("RegexParser", () => {
         );
       });
 
+      it("skips ignored chars before the mode suffix", () => {
+        assert.deepEqual(
+          RegexParser.parse("a* \\E\\Q\\E(?#c) #d\n?", {extended: true}),
+          quant(0, null, "lazy", lit("a")),
+        );
+      });
+
+      it("doesn't read a quoted ? as the mode suffix", () => {
+        assert.deepEqual(
+          RegexParser.parse("a*\\Q?\\E"),
+          concat(quant(0, null, "greedy", lit("a")), lit("?")),
+        );
+      });
+
       it("binds to the last atom only", () => {
         assert.deepEqual(
           RegexParser.parse("ab*"),
@@ -2681,6 +2772,22 @@ describe("RegexParser", () => {
           "a**",
           "quantifier does not follow a repeatable item",
           3,
+        );
+      });
+
+      it("raises before the mode suffix", () => {
+        assertRegexParseError(
+          "^*?a",
+          "quantifier does not follow a repeatable item",
+          2,
+        );
+      });
+
+      it("raises when quantifier follows option setting", () => {
+        assertRegexParseError(
+          "a(?i)*",
+          "quantifier does not follow a repeatable item",
+          6,
         );
       });
 
@@ -3197,6 +3304,16 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("a(*SKIP:x)"),
           concat(lit("a"), {type: "verb", verb: "skip", name: "x"}),
+        );
+      });
+
+      it("wraps quantified (*ACCEPT) in a non-capturing group", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*ACCEPT)?"),
+          quant(0, 1, "greedy", {
+            type: "nonCapturingGroup",
+            content: {type: "verb", verb: "accept", name: null},
+          }),
         );
       });
 

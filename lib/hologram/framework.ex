@@ -159,11 +159,6 @@ defmodule Hologram.Framework do
   @stdlib_status_opts [
     in_progress_erlang_funs: [],
     overrides: %{
-      # The dbg overrides go when :io.put_chars/2 runs on the client. The code dbg expands to always
-      # prints with IO.write/1, which is built on it, so it raises on the client whatever its argument.
-      {Kernel, :dbg, 0} => {:todo, 0},
-      {Kernel, :dbg, 1} => {:todo, 0},
-      {Kernel, :dbg, 2} => {:todo, 0},
       # Goes when Process is compiled from bytecode (#2298). Until then it's compiled from IR, as code
       # that can't pause, where :erlang.hibernate/3 always raises.
       {Process, :hibernate, 3} => {:todo, 0},

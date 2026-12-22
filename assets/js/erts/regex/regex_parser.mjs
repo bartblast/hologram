@@ -75,8 +75,21 @@ const ESCAPE_ANCHOR_KINDS = {
   z: "subjectEnd",
 };
 
-// Whitespace chars ignored in extended mode outside character classes.
-const EXTENDED_WHITESPACE = new Set([" ", "\t", "\n", "\v", "\f", "\r"]);
+// Whitespace chars ignored in extended mode outside character classes, which
+// are the ones with the Unicode Pattern_White_Space property.
+const EXTENDED_WHITESPACE = new Set([
+  " ",
+  "\t",
+  "\n",
+  "\v",
+  "\f",
+  "\r",
+  "\u0085",
+  "\u200e",
+  "\u200f",
+  "\u2028",
+  "\u2029",
+]);
 
 // Unicode general category names and PCRE2 special property names,
 // used to validate one- and two-letter property names.
@@ -259,6 +272,7 @@ export default class RegexParser {
   #lookbehinds = [];
   #namedGroupContents = new Map();
   #neverUtf;
+  #newlineType;
   #noAutoCapture;
   #position = 0;
   #source;
@@ -287,6 +301,7 @@ export default class RegexParser {
     this.#dupnames = opts.dupnames === true;
     this.#extended = opts.extended === true;
     this.#neverUtf = opts.never_utf === true;
+    this.#newlineType = opts.newline ?? "lf";
     this.#noAutoCapture = opts.no_auto_capture === true;
     this.#source = source;
     this.#unicode = opts.unicode === true;
@@ -611,6 +626,25 @@ export default class RegexParser {
 
   #isPosixNameChar(char) {
     return this.#isAlphanumeric(char);
+  }
+
+  // Tells whether a quantifier can follow the item, which is undefined when
+  // there is none. (*ACCEPT) is the only verb that can be quantified.
+  #isRepeatable(item) {
+    switch (item?.type) {
+      case undefined:
+      case "anchor":
+      case "matchStartReset":
+      case "optionSetting":
+      case "quantifier":
+        return false;
+
+      case "verb":
+        return item.verb === "accept";
+
+      default:
+        return true;
+    }
   }
 
   #isWordChar(char) {
@@ -1001,20 +1035,11 @@ export default class RegexParser {
     const items = [];
 
     while (true) {
-      if (this.#extended) this.#skipExtendedWhitespace();
+      // A quantifier after ignored chars applies to the item before them,
+      // matching PCRE2 behavior
+      this.#skipIgnored();
 
       if (this.#atEnd() || this.#peek() === "|" || this.#peek() === ")") break;
-
-      // Comments are invisible: a quantifier after one applies to the item
-      // before it, matching PCRE2 behavior
-      if (
-        this.#peek() === "(" &&
-        this.#source[this.#position + 1] === "?" &&
-        this.#source[this.#position + 2] === "#"
-      ) {
-        this.#skipComment();
-        continue;
-      }
 
       // \Q...\E quoting: quoted chars are literal atoms, so a quantifier
       // after \E applies to the last quoted char, matching PCRE2 behavior
@@ -1036,28 +1061,18 @@ export default class RegexParser {
         continue;
       }
 
-      // \E without a preceding \Q is ignored
-      if (this.#peek() === "\\" && this.#source[this.#position + 1] === "E") {
-        this.#position += 2;
-        continue;
-      }
+      const bounds = this.#tryParseQuantifierBounds();
 
-      const quantifier = this.#tryParseQuantifier();
-
-      if (quantifier === null) {
+      if (bounds === null) {
         items.push(this.#parseAtom());
         continue;
       }
 
       const lastItem = items.at(-1);
 
-      if (
-        lastItem === undefined ||
-        lastItem.type === "quantifier" ||
-        lastItem.type === "anchor" ||
-        lastItem.type === "verb" ||
-        lastItem.type === "matchStartReset"
-      ) {
+      // PCRE2 checks the item right after the bounds, before it looks for the
+      // quantifier's mode
+      if (!this.#isRepeatable(lastItem)) {
         throw new RegexParseError(
           "quantifier does not follow a repeatable item",
           this.#position,
@@ -1066,10 +1081,14 @@ export default class RegexParser {
 
       items[items.length - 1] = {
         type: "quantifier",
-        min: quantifier.min,
-        max: quantifier.max,
-        mode: quantifier.mode,
-        item: lastItem,
+        min: bounds.min,
+        max: bounds.max,
+        mode: this.#parseQuantifierMode(),
+        // PCRE2 wraps a quantified (*ACCEPT) in a non-capturing group
+        item:
+          lastItem.type === "verb"
+            ? {type: "nonCapturingGroup", content: lastItem}
+            : lastItem,
       };
     }
 
@@ -1089,7 +1108,9 @@ export default class RegexParser {
 
     // Assertion condition: the condition parentheses are the assertion's own
     if (char === "?") {
-      const assertion = this.#parseGroupExtension();
+      const assertion = this.#parseInOptionScope(() =>
+        this.#parseGroupExtension(),
+      );
 
       if (assertion.type !== "lookaround") {
         throw new RegexParseError(
@@ -1507,33 +1528,19 @@ export default class RegexParser {
   #parseGroup() {
     this.#position++;
 
-    if (this.#peek() === "*") return this.#parseVerb();
+    return this.#parseInOptionScope(() => {
+      if (this.#peek() === "*") return this.#parseVerb();
 
-    const savedDupnames = this.#dupnames;
-    const savedExtended = this.#extended;
-    const savedExtendedMore = this.#extendedMore;
-    const savedNoAutoCapture = this.#noAutoCapture;
-    let node;
+      if (this.#peek() === "?") return this.#parseGroupExtension();
 
-    if (this.#peek() === "?") {
-      node = this.#parseGroupExtension();
-    } else if (this.#noAutoCapture) {
-      const content = this.#parseDelimitedContent();
+      if (this.#noAutoCapture) {
+        const content = this.#parseDelimitedContent();
 
-      node = {type: "nonCapturingGroup", content: content};
-    } else {
-      node = this.#parseCapturingGroup(null);
-    }
+        return {type: "nonCapturingGroup", content: content};
+      }
 
-    // Inline option settings persist to the end of the enclosing group
-    if (node.type !== "optionSetting") {
-      this.#dupnames = savedDupnames;
-      this.#extended = savedExtended;
-      this.#extendedMore = savedExtendedMore;
-      this.#noAutoCapture = savedNoAutoCapture;
-    }
-
-    return node;
+      return this.#parseCapturingGroup(null);
+    });
   }
 
   // Parses a group form starting with (?, with the position at the ?.
@@ -1680,7 +1687,8 @@ export default class RegexParser {
 
     if (char === "(") return this.#parseConditional();
 
-    if ("iJmnsUxa^-".includes(char)) return this.#parseOptionSetting();
+    // (?) is an option setting without letters
+    if ("iJmnsUxa^-)".includes(char)) return this.#parseOptionSetting();
 
     if (char === "|") return this.#parseBranchReset();
 
@@ -1722,6 +1730,27 @@ export default class RegexParser {
     }
 
     return parseInt(this.#source.slice(digitsStart, this.#position), 16);
+  }
+
+  // Runs the given function, which parses a parenthesized item, and restores
+  // the parse options its content changed, matching PCRE2 behavior.
+  #parseInOptionScope(parseItem) {
+    const savedDupnames = this.#dupnames;
+    const savedExtended = this.#extended;
+    const savedExtendedMore = this.#extendedMore;
+    const savedNoAutoCapture = this.#noAutoCapture;
+
+    const node = parseItem();
+
+    // Inline option settings persist to the end of the enclosing group
+    if (node.type !== "optionSetting") {
+      this.#dupnames = savedDupnames;
+      this.#extended = savedExtended;
+      this.#extendedMore = savedExtendedMore;
+      this.#noAutoCapture = savedNoAutoCapture;
+    }
+
+    return node;
   }
 
   // Parses a \k named reference (\k<name>, \k'name' or \k{name}),
@@ -1957,6 +1986,24 @@ export default class RegexParser {
     return {type: "concatenation", items: [...startOptions, ...items]};
   }
 
+  // Parses the ? or + that makes a quantifier lazy or possessive, with the
+  // position past the bounds. Ignored chars can stand before it.
+  #parseQuantifierMode() {
+    this.#skipIgnored();
+
+    if (this.#peek() === "?") {
+      this.#position++;
+      return "lazy";
+    }
+
+    if (this.#peek() === "+") {
+      this.#position++;
+      return "possessive";
+    }
+
+    return "greedy";
+  }
+
   // Parses (*VERB) option settings at the start of the pattern.
   // A (* sequence that doesn't form a valid start option is left for the
   // regular verb parsing, which raises the error PCRE2 produces.
@@ -1976,6 +2023,9 @@ export default class RegexParser {
 
         this.#unicode = true;
       }
+
+      // The last newline verb wins, also over the compile option
+      this.#newlineType = ERTS.regex.newlineVerbs[name] ?? this.#newlineType;
 
       options.push({type: "startOption", name: name, value: value});
     }
@@ -2405,8 +2455,8 @@ export default class RegexParser {
     this.#position++;
   }
 
-  // Skips whitespace and # end-of-line comments in extended mode,
-  // outside character classes.
+  // Skips whitespace and # comments in extended mode, outside character
+  // classes. A comment ends after the pattern's newline.
   #skipExtendedWhitespace() {
     while (!this.#atEnd()) {
       const char = this.#peek();
@@ -2417,11 +2467,49 @@ export default class RegexParser {
       }
 
       if (char === "#") {
-        while (!this.#atEnd() && this.#peek() !== "\n") this.#position++;
+        this.#skipLineComment();
         continue;
       }
 
       break;
+    }
+  }
+
+  // Skips everything PCRE2 ignores between items: \E without a preceding \Q,
+  // empty \Q\E quotes, (?#...) comments, and whitespace and # comments in
+  // extended mode.
+  #skipIgnored() {
+    while (true) {
+      if (this.#extended) this.#skipExtendedWhitespace();
+
+      if (this.#source.startsWith("\\E", this.#position)) {
+        this.#position += 2;
+      } else if (this.#source.startsWith("\\Q\\E", this.#position)) {
+        this.#position += 4;
+      } else if (this.#source.startsWith("(?#", this.#position)) {
+        this.#skipComment();
+      } else {
+        break;
+      }
+    }
+  }
+
+  // Skips a # comment with the newline that ends it, with the position at
+  // the #. Without a newline the comment runs to the end of the pattern.
+  #skipLineComment() {
+    while (!this.#atEnd()) {
+      const newlineLength = ERTS.regex.newlineLengthAt(
+        this.#newlineType,
+        this.#source,
+        this.#position,
+      );
+
+      if (newlineLength > 0) {
+        this.#position += newlineLength;
+        return;
+      }
+
+      this.#position++;
     }
   }
 
@@ -2602,39 +2690,28 @@ export default class RegexParser {
     return {type: "posixClass", name: name, negated: negated};
   }
 
-  #tryParseQuantifier() {
-    const char = this.#peek();
-    let bounds;
+  // Parses the *, +, ? or {} of a quantifier, without its mode.
+  // Returns null (without consuming) when there is none.
+  #tryParseQuantifierBounds() {
+    switch (this.#peek()) {
+      case "*":
+        this.#position++;
+        return {min: 0, max: null};
 
-    if (char === "*") {
-      bounds = {min: 0, max: null};
-      this.#position++;
-    } else if (char === "+") {
-      bounds = {min: 1, max: null};
-      this.#position++;
-    } else if (char === "?") {
-      bounds = {min: 0, max: 1};
-      this.#position++;
-    } else if (char === "{") {
-      bounds = this.#tryParseBraceBounds();
-      if (bounds === null) return null;
-    } else {
-      return null;
+      case "+":
+        this.#position++;
+        return {min: 1, max: null};
+
+      case "?":
+        this.#position++;
+        return {min: 0, max: 1};
+
+      case "{":
+        return this.#tryParseBraceBounds();
+
+      default:
+        return null;
     }
-
-    if (this.#extended) this.#skipExtendedWhitespace();
-
-    let mode = "greedy";
-
-    if (this.#peek() === "?") {
-      mode = "lazy";
-      this.#position++;
-    } else if (this.#peek() === "+") {
-      mode = "possessive";
-      this.#position++;
-    }
-
-    return {min: bounds.min, max: bounds.max, mode: mode};
   }
 
   // Validates a named reference, recording a deferred error pinned to the

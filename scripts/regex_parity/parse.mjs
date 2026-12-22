@@ -2,8 +2,10 @@
 
 // Compiles every pattern of a pattern file with the client's regex engine and prints one JSON line
 // per pattern, in the file's order:
-//   - {"ast":"<text>"}: the pattern compiled, and the text is the compact JSON form of its parsed
-//     regex, from RegexCompiler.encodeAst/1
+//   - {"ast":"<text>","matches":[...]}: the pattern compiled. The text is the compact JSON form of
+//     its parsed regex, from RegexCompiler.encodeAst/1. The matches hold one item per subject of the
+//     entry: null for no match, "crash" when matching threw, or a list with the [start,length] of the
+//     whole match and then of each group, in bytes, with [-1,0] for an unset group
 //   - {"error":[message,position]}: the engine rejected the pattern, with PCRE2's message and byte
 //     position
 //   - {"crash":"<message>"}: something other than a parse error was thrown
@@ -12,12 +14,14 @@
 //
 //   node scripts/regex_parity/parse.mjs <pattern file>
 //
-// The pattern file is a JSON array of [source, options] entries, options as :re atom names, like
-// ["unicode","extended"]. With "unicode" the pattern is the source's UTF-8, otherwise each code
-// point of the source is one byte.
+// The pattern file is a JSON array of [source, options] or [source, options, subjects] entries.
+// Options are :re atom names, like ["unicode","extended"], and "newline:cr" and the like stand for
+// {newline,cr}. Subjects are the strings to match the pattern against. With "unicode" the pattern
+// and its subjects are UTF-8, otherwise each of their code points is one byte. A pattern that turns
+// UTF on with a start option, without "unicode", takes ASCII subjects only.
 //
 // The parity test in test/elixir/hologram/regex/parity_test.exs compares the lines with the
-// server's :re.compile/2 and the Elixir regex parser.
+// server's :re.compile/2 and :re.run/2 and the Elixir regex parser.
 
 import {readFileSync} from "node:fs";
 
@@ -33,10 +37,13 @@ RegexEngine.provideDeps({Bitstring, ERTS, Type});
 ERTS.regex = RegexEngine;
 RegexCompiler.provideDeps({Bitstring, ERTS, Type});
 
+// The server sends its version to a browser. The parity test only compares matches on this one.
+ERTS.pcre2Version = "10.48 2026-08-31";
+
 const entries = JSON.parse(readFileSync(process.argv[2], "utf8"));
 
-for (const [source, options] of entries) {
-  console.log(JSON.stringify(result(source, options)));
+for (const [source, options, subjects = []] of entries) {
+  console.log(JSON.stringify(result(source, options, subjects)));
 }
 
 function binaryOf(source, unicode) {
@@ -47,8 +54,47 @@ function binaryOf(source, unicode) {
   return Bitstring.fromBytes(bytes);
 }
 
-function result(source, options) {
-  const opts = Object.fromEntries(options.map((option) => [option, true]));
+function compileOpts(options) {
+  return Object.fromEntries(
+    options.map((option) => {
+      const [name, value] = option.split(":");
+
+      return [name, value ?? true];
+    }),
+  );
+}
+
+function matchResult(compiled, subject) {
+  try {
+    // The engine takes these two compile options as run options
+    const match = RegexEngine.match(compiled, subject, {
+      anchored: compiled.opts.anchored === true,
+      firstline: compiled.opts.firstline === true,
+    });
+
+    if (match === null) return null;
+
+    // Positions are JS string indices, which are byte offsets already outside of unicode mode
+    const byteOffset = (index) =>
+      compiled.opts.unicode === true
+        ? Buffer.byteLength(subject.slice(0, index))
+        : index;
+
+    // The first capture is a placeholder, so that group numbers are indices
+    return [match, ...match.captures.slice(1)].map((span) => {
+      if (span === null) return [-1, 0];
+
+      const start = byteOffset(span.start);
+
+      return [start, byteOffset(span.end) - start];
+    });
+  } catch {
+    return "crash";
+  }
+}
+
+function result(source, options, subjects) {
+  const opts = compileOpts(options);
 
   try {
     const compiled = RegexCompiler.compileBinary(
@@ -64,7 +110,10 @@ function result(source, options) {
     // its AST shows.
     const ast = RegexParser.parse(compiled.source, compiled.opts);
 
-    return {ast: RegexCompiler.encodeAst(ast)};
+    return {
+      ast: RegexCompiler.encodeAst(ast),
+      matches: subjects.map((subject) => matchResult(compiled, subject)),
+    };
   } catch (error) {
     return {crash: String(error?.stack ?? error)};
   }

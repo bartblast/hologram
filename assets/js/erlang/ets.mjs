@@ -1,5 +1,6 @@
 "use strict";
 
+import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
 import Erlang from "./erlang.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
@@ -217,10 +218,25 @@ const Erlang_Ets = {
     // both run in a loop, so neither compiling nor running recurses. Throws
     // HologramInterpreterError for a clause with a function call in its guards or body, which
     // Hologram can't compile yet.
+    // On the BEAM, ets:select/2 and the other functions that compile a spec raise by its first error:
+    // system_limit when it's the one for excessive nesting, badarg when it's any other. The errors
+    // given here don't tell the two apart yet.
 
     // The BEAM formats an error with a term in it into a buffer of 100 bytes (DMC_ERR_STR_LEN), the
     // last one a NUL, and cuts what doesn't fit, even in the middle of a UTF-8 sequence.
     const MAX_ERROR_BYTE_COUNT = 99;
+
+    // How deep a part of a guard or body expression can be. The BEAM's limit is in bytes of the C
+    // stack, so it depends on the platform, the OTP version, the shape of the term and the +sss flag.
+    // By default, the deepest that pass on macOS are 1,297 {{}} tuples, 1,869 list cells and 1,513
+    // maps on OTP 29, and 1,324, 1,869 and 1,513 on OTP 27. For Linux the numbers are calculated from
+    // the stack frames of the OTP 29.2 builds, not measured: about 4,890 {{}} tuples, 4,240 list
+    // cells and 1,800 maps on x86-64, and about 4,540 tuples and 4,000 list cells on arm64. The limit
+    // here is well above the highest of them, since refusing a spec that works on the BEAM is worse
+    // than building one the BEAM refuses, which is what happens between the two limits. A BEAM with a
+    // bigger stack (+sss) can still accept more. A long flat list gives an error on both, but the
+    // text can name another element.
+    const MAX_NESTING_DEPTH = 8000;
 
     const errors = [];
 
@@ -252,7 +268,9 @@ const Erlang_Ets = {
       Type.isMap(term) ||
       (Type.isList(term) && !Type.isEmptyList(term));
 
-    // The terms nested directly in a term, or null for one that holds none.
+    // The terms nested directly in a term, or null for one that holds none. A native record holds its
+    // module, name and field names too, since the BEAM renumbers the variable-shaped atoms in them.
+    // A fun holds none, since the BEAM leaves the ones in its env as they are.
     const childrenOf = (term) => {
       if (Type.isTuple(term)) {
         return Type.tupleToArray(term);
@@ -264,6 +282,15 @@ const Erlang_Ets = {
 
       if (Type.isList(term) && !Type.isEmptyList(term)) {
         return Type.listToArray(term);
+      }
+
+      if (Type.isNativeRecord(term)) {
+        return [
+          Type.nativeRecordModule(term),
+          Type.nativeRecordName(term),
+          ...Type.nativeRecordFieldNames(term),
+          ...Type.nativeRecordValues(term),
+        ];
       }
 
       return null;
@@ -307,9 +334,9 @@ const Erlang_Ets = {
     // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
     // (match_compact()). That keeps the order of the variables, so the client binds them by their
     // own numbers, and only the variable-shaped atoms taken as they are, those in a head's map
-    // keys, in {const, T} and in the terms the errors print, change. An atom that is the whole
-    // guards or body of a clause isn't counted, since dmc_one_term() never puts it in the buffer
-    // that match_compact() scans. Gives each variable number in the spec its new atom.
+    // keys, in native records, in {const, T} and in the terms the errors print, change. An atom that
+    // is the whole guards or body of a clause isn't counted, since dmc_one_term() never puts it in
+    // the buffer that match_compact() scans. Gives each variable number in the spec its new atom.
     const renumberVariables = () => {
       const numbers = new Set();
 
@@ -342,8 +369,16 @@ const Erlang_Ets = {
     const renameLeaf = (term, renamed) =>
       renamed.get(variableNumber(term)) ?? term;
 
-    // Rebuilds the term with its variable-shaped atoms renamed.
+    // Rebuilds the term with its variable-shaped atoms renamed, those in a native record's module,
+    // name and field names included. Gives the term as it is when renamed is null.
     const renameVariables = (root, renamed) => {
+      if (renamed === null) {
+        return root;
+      }
+
+      // The BEAM renames the module, name and field names of a native record in place, which leaves a
+      // record that is == to a new one with the same parts but not =:=, so the two don't match in a
+      // head. The one built here is =:= to the new one, and matches it.
       const build = (term, items) => {
         if (Type.isTuple(term)) {
           return Type.tuple(items);
@@ -357,6 +392,20 @@ const Erlang_Ets = {
           }
 
           return Type.map(pairs);
+        }
+
+        if (Type.isNativeRecord(term)) {
+          const [module, name, ...fields] = items;
+          const fieldCount = fields.length / 2;
+
+          const definition = Type.sharedNativeRecordDefinition(
+            module,
+            name,
+            Type.nativeRecordIsExported(term),
+            fields.slice(0, fieldCount),
+          );
+
+          return Type.nativeRecord(definition, fields.slice(fieldCount));
         }
 
         return Type.isProperList(term)
@@ -429,7 +478,10 @@ const Erlang_Ets = {
         const number = variableNumber(term);
 
         if (number < 0) {
-          return (value) => Interpreter.isStrictlyEqual(value, term);
+          // Only a native record has anything to rename here. It's compared as a whole.
+          const matchedTerm = renameVariables(term, renamed);
+
+          return (value) => Interpreter.isStrictlyEqual(value, matchedTerm);
         }
 
         if (number >= 25 && renamed === null) {
@@ -500,8 +552,7 @@ const Erlang_Ets = {
             }
 
             // Keys match exactly, as map keys do: 1.0 doesn't find 1.
-            const matchedKey =
-              renamed === null ? key : renameVariables(key, renamed);
+            const matchedKey = renameVariables(key, renamed);
 
             steps.push((state) => {
               const found = Type.mapGet(state.current, matchedKey);
@@ -726,7 +777,11 @@ const Erlang_Ets = {
             return {op: "allBindings", numbers: sortedNumbers};
           }
 
-          return {op: "constant", constant: expression};
+          // Only a native record has anything to rename here.
+          return {
+            op: "constant",
+            constant: renameVariables(expression, renamed),
+          };
         };
 
         // Compiles an expression into instructions that push values on a stack and build containers
@@ -739,9 +794,10 @@ const Erlang_Ets = {
         const compileExpression = (root) => {
           const instructions = [];
 
-          // What's left to do, the next one last: an expression to visit, or the instruction that
-          // builds a container once its parts are visited.
-          const pending = [{expression: root}];
+          // What's left to do, the next one last: an expression to visit, with its depth, or the
+          // instruction that builds a container once its parts are visited. A part is one level
+          // deeper than its container, and so is a list's tail, as in dmc_expr().
+          const pending = [{expression: root, depth: 0}];
 
           // The placeholder stands for a part that can't be compiled, so a container still finds one
           // instruction for it, and isn't a constant, so the container isn't built from it. It never
@@ -749,10 +805,19 @@ const Erlang_Ets = {
           const addPlaceholder = () => instructions.push({op: "placeholder"});
 
           while (pending.length > 0) {
-            const {expression, instruction} = pending.pop();
+            const {expression, depth, instruction} = pending.pop();
+            const partDepth = depth + 1;
 
             if (instruction !== undefined) {
               addBuildInstruction(instructions, instruction);
+            } else if (depth > MAX_NESTING_DEPTH) {
+              addTermError(
+                "Excessive nesting; system limit reached near: ",
+                expression,
+                "",
+              );
+
+              addPlaceholder();
             } else if (Type.isTuple(expression)) {
               const first =
                 Type.tupleSize(expression) > 0
@@ -765,7 +830,7 @@ const Erlang_Ets = {
                 });
 
                 for (const element of Type.tupleToArray(first)) {
-                  pending.push({expression: element});
+                  pending.push({expression: element, depth: partDepth});
                 }
               } else if (
                 first !== null &&
@@ -777,10 +842,7 @@ const Erlang_Ets = {
                 // The BEAM renumbers the variable-shaped atoms in a constant too.
                 instructions.push({
                   op: "constant",
-                  constant:
-                    renamed === null
-                      ? constant
-                      : renameVariables(constant, renamed),
+                  constant: renameVariables(constant, renamed),
                 });
               } else if (
                 first !== null &&
@@ -817,17 +879,20 @@ const Erlang_Ets = {
                 pending.push({instruction: {op: "bigMap", partCount}});
 
                 for (const [key, value] of entries.reverse()) {
-                  pending.push({expression: value}, {expression: key});
+                  pending.push(
+                    {expression: value, depth: partDepth},
+                    {expression: key, depth: partDepth},
+                  );
                 }
               } else {
                 pending.push({instruction: {op: "map", partCount}});
 
                 for (const [key] of entries) {
-                  pending.push({expression: key});
+                  pending.push({expression: key, depth: partDepth});
                 }
 
                 for (const [, value] of entries) {
-                  pending.push({expression: value});
+                  pending.push({expression: value, depth: partDepth});
                 }
               }
             } else if (
@@ -836,8 +901,8 @@ const Erlang_Ets = {
             ) {
               pending.push(
                 {instruction: {op: "cons", partCount: 2}},
-                {expression: Type.listTail(expression)},
-                {expression: Type.listHead(expression)},
+                {expression: Type.listTail(expression), depth: partDepth},
+                {expression: Type.listHead(expression), depth: partDepth},
               );
             } else {
               instructions.push(compileLeaf(expression));
@@ -962,8 +1027,8 @@ const Erlang_Ets = {
     // Prints a term the way %T does in the BEAM's error texts, as print_term() in
     // erl_printf_term.c, and returns the text's first maxByteCount bytes as an array. The term is
     // walked with a stack, so its depth doesn't matter. Every atom prints as the one renameAtom
-    // gives for it. Floats, bitstrings, PIDs, ports, references, funs and native records don't
-    // print as on the server yet, they print as Interpreter.inspect() gives them.
+    // gives for it. PIDs, ports, references and funs have the server's form, but the client's own
+    // numbers.
 
     const ESCAPES = {
       "'": "\\'",
@@ -994,6 +1059,105 @@ const Erlang_Ets = {
       );
 
       return `'${escaped}'`;
+    };
+
+    // Mirrors C's %e, which has at least 2 digits in the exponent and rounds a tie to an even digit.
+    const printFloat = (float) => {
+      const number = Type.floatToNumber(float);
+
+      // The digits of a tie, cut after the last one that is printed, when that one is even.
+      // toExponential() rounds a tie up. Only a tie has zeros alone after the 5: no other double
+      // has that many of them there.
+      const cutTie = number
+        .toExponential(100)
+        .match(/^(-?\d\.\d{5}[02468])50*(e.+)$/);
+
+      const text = cutTie ? cutTie[1] + cutTie[2] : number.toExponential(6);
+      const sign = Object.is(number, -0) ? "-" : "";
+
+      return sign + text.replace(/(?<=e[+-])\d$/, "0$&");
+    };
+
+    // A binary prints as a string when all its bytes, the ones past the cut included, are printable
+    // ASCII characters. Only quotes are escaped in it.
+    const printBitstring = (bitstring) => {
+      const allBytes = Bitstring.toBytes(bitstring);
+      const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+
+      // Every byte prints at least one byte, so the rest is never reached.
+      const reachedBytes = Array.from(allBytes.subarray(0, maxByteCount));
+
+      const isPrintable =
+        allBytes.length > 0 &&
+        leftoverBitCount === 0 &&
+        allBytes.every((byte) => byte >= 32 && byte <= 126);
+
+      if (isPrintable) {
+        const text = String.fromCharCode(...reachedBytes);
+
+        return `<<"${text.replaceAll('"', '\\"')}">>`;
+      }
+
+      const segments = reachedBytes.map((byte, index) =>
+        leftoverBitCount > 0 && index === allBytes.length - 1
+          ? `${byte >>> (8 - leftoverBitCount)}:${leftoverBitCount}`
+          : byte,
+      );
+
+      return `<<${segments.join(",")}>>`;
+    };
+
+    const printPid = (pid) => {
+      const [id, serial, creation] = pid.segments;
+
+      const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+        pid.node,
+        creation,
+      );
+
+      return `<${localIncarnationId}.${id}.${serial}>`;
+    };
+
+    const printPort = (port) => {
+      const [id, creation] = port.segments;
+
+      const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+        port.node,
+        creation,
+      );
+
+      return `#Port<${localIncarnationId}.${id}>`;
+    };
+
+    const printReference = (reference) => {
+      const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+        reference.node,
+        reference.creation,
+      );
+
+      return `#Ref<${localIncarnationId}.${reference.idWords.toReversed().join(".")}>`;
+    };
+
+    // The atoms in a fun aren't renamed. A capture of a local function, like &my_fun/1, prints as an
+    // external fun too, since the client doesn't tell the two apart.
+    const printFun = (fun) => {
+      if (fun.capturedModule !== null) {
+        // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not.
+        const moduleName = fun.capturedModule.startsWith(":")
+          ? fun.capturedModule.slice(1)
+          : Type.atomToString(Type.alias(fun.capturedModule));
+
+        return `fun ${printAtom(moduleName)}:${printAtom(fun.capturedFunction)}/${fun.arity}`;
+      }
+
+      // The same module and numbers as :erlang._fun_identity/1 gives.
+      const isCompiled = fun.lambda !== null;
+      const module = fun.context.module ?? Type.nil();
+      const oldIndex = isCompiled ? (fun.oldIndex ?? fun.index) : fun.uniq;
+      const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
+
+      // The module name is never quoted here.
+      return `#Fun<${Type.atomToString(module)}.${oldIndex}.${oldUniq}>`;
     };
 
     // Mirrors is_printable_string(). A list prints as a string when all its items, the ones past
@@ -1059,8 +1223,8 @@ const Erlang_Ets = {
       pushParts(parts);
     };
 
-    // The entries of a map with more than 32 keys, or with several atom keys, can print in another
-    // order than on the server.
+    // The entries of a map with more than 32 keys, or with several atom or fun keys, can print in
+    // another order than on the server.
     const pushMap = (map) => {
       const parts = Type.mapEntries(map)
         .slice(0, maxByteCount)
@@ -1069,6 +1233,30 @@ const Erlang_Ets = {
         );
 
       pushParts(["#{", ...parts, "}"]);
+    };
+
+    // The fields print in declaration order. The server prints them in the order of its atom table,
+    // which the client can't see.
+    const pushNativeRecord = (record) => {
+      const values = Type.nativeRecordValues(record);
+
+      const parts = Type.nativeRecordFieldNames(record)
+        .slice(0, maxByteCount)
+        .flatMap((fieldName, index) =>
+          index === 0
+            ? [fieldName, "=", values[index]]
+            : [",", fieldName, "=", values[index]],
+        );
+
+      pushParts([
+        "#",
+        Type.nativeRecordModule(record),
+        ":",
+        Type.nativeRecordName(record),
+        "{",
+        ...parts,
+        "}",
+      ]);
     };
 
     const pushTuple = (tuple) => {
@@ -1115,6 +1303,11 @@ const Erlang_Ets = {
         continue;
       }
 
+      if (Type.isNativeRecord(item)) {
+        pushNativeRecord(item);
+        continue;
+      }
+
       if (Type.isList(item)) {
         if (isPrintableString(item)) {
           printString(item);
@@ -1133,8 +1326,19 @@ const Erlang_Ets = {
         text = printAtom(Type.atomToString(renameAtom(item)));
       } else if (Type.isInteger(item)) {
         text = item.toString();
+      } else if (Type.isFloat(item)) {
+        text = printFloat(item);
+      } else if (Type.isBitstring(item)) {
+        text = printBitstring(item);
+      } else if (Type.isPid(item)) {
+        text = printPid(item);
+      } else if (Type.isPort(item)) {
+        text = printPort(item);
+      } else if (Type.isReference(item)) {
+        text = printReference(item);
       } else {
-        text = Interpreter.inspect(item);
+        // Funs are the only kind left.
+        text = printFun(item);
       }
 
       bytes.push(
