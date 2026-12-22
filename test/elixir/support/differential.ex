@@ -5,6 +5,7 @@ defmodule Hologram.Test.Differential do
   # on the JS runtime, with the results of the same functions run on the BEAM.
 
   import ExUnit.Assertions
+  import ExUnit.CaptureIO, only: [with_io: 2]
 
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -32,6 +33,99 @@ defmodule Hologram.Test.Differential do
   # Wraps a raised reason shaped like the function_clause and undef forms derived from a stacktrace,
   # so the two never compare equal.
   @literal_marker __MODULE__.Literal
+
+  # What the standard library modules whose tests take elixir_modules/0 call, also through the errors
+  # they raise and the text of those.
+  @elixir_modules [
+    :elixir_config,
+    :erlang,
+    :erts_internal,
+    :lists,
+    :maps,
+    :sets,
+    :string,
+    :unicode,
+    :unicode_util,
+    :uri_string,
+    Access,
+    ArgumentError,
+    Calendar,
+    Calendar.ISO,
+    Code.Identifier,
+    Collectable,
+    Collectable.BitString,
+    Collectable.List,
+    Collectable.Map,
+    Collectable.MapSet,
+    Date,
+    DateTime,
+    Duration,
+    Enum,
+    Enum.EmptyError,
+    Enum.OutOfBoundsError,
+    Enumerable,
+    Enumerable.Function,
+    Enumerable.List,
+    Enumerable.Map,
+    Enumerable.MapSet,
+    Enumerable.Range,
+    IO,
+    Inspect,
+    Inspect.Algebra,
+    Inspect.Any,
+    Inspect.Atom,
+    Inspect.BitString,
+    Inspect.Date,
+    Inspect.Float,
+    Inspect.Function,
+    Inspect.Integer,
+    Inspect.List,
+    Inspect.Map,
+    Inspect.MapSet,
+    Inspect.NaiveDateTime,
+    Inspect.Opts,
+    Inspect.Range,
+    Inspect.Time,
+    Inspect.Tuple,
+    Inspect.URI,
+    Integer,
+    Kernel,
+    Kernel.Utils,
+    KeyError,
+    Keyword,
+    List,
+    Macro,
+    Map,
+    MapSet,
+    NaiveDateTime,
+    Process,
+    Protocol.UndefinedError,
+    Range,
+    Regex,
+    Stream,
+    Stream.Reducers,
+    String,
+    String.Break,
+    String.Chars,
+    String.Chars.Atom,
+    String.Chars.BitString,
+    String.Chars.Date,
+    String.Chars.DateTime,
+    String.Chars.Float,
+    String.Chars.Integer,
+    String.Chars.List,
+    String.Chars.NaiveDateTime,
+    String.Chars.Time,
+    String.Chars.URI,
+    String.Tokenizer,
+    String.Unicode,
+    System,
+    Time,
+    Tuple,
+    URI,
+    URI.Error,
+    UnicodeConversionError
+  ]
 
   # The functions the JS runtime itself calls to run a comprehension, which the IR doesn't show. The
   # runtime's other Elixir calls aren't here, since parts of it check for a function first, and a
@@ -93,7 +187,9 @@ defmodule Hologram.Test.Differential do
     * `:ignore_made_up_names` - whether a function_clause error the BEAM raised in a function the
       Erlang compiler made up, like `-map/2-inlined-0-`, matches one of any function of the same
       module with the same args, or the same arity when a side has no args (default: `false`). The
-      IR compiler's JS names such a function differently, or raises in the source function
+      IR compiler's JS names such a function differently, or raises in the source function. Where
+      the Erlang compiler inlined a function of `:lists`, like in `-map/2-lists^map/1-0-`, the
+      error matches the one `:lists` itself raises for the same improper list
     * `:strict` - whether errors must match the way compiled code raises them (default: `false`):
       with the same error_info map in the top stacktrace frame, which the compared form then
       holds too, with the reason itself rather than an exception struct on JS, and with the
@@ -168,6 +264,31 @@ defmodule Hologram.Test.Differential do
 
   # Gives a function_clause on JS the BEAM's function name when the Erlang compiler made that up.
   defp with_made_up_name(
+         {:error, :error, {:function_clause, :lists, js_function, js_args}} = js,
+         {:error, :error, {:function_clause, module, function, _args}},
+         true
+       ) do
+    js_name = Atom.to_string(js_function)
+
+    if inlined_lists_function(function) in [js_name, String.replace_suffix(js_name, "_1", "")],
+      do: {:error, :error, {:function_clause, module, function, js_args}},
+      else: js
+  end
+
+  # :lists handles the first element in a case, so a list that is improper right after it gives a
+  # case_clause there and a function_clause in the inlined loop.
+  defp with_made_up_name(
+         {:error, :error, {:case_clause, tail}} = js,
+         {:error, :error, {:function_clause, _module, function, args}} = beam,
+         true
+       )
+       when is_list(args) do
+    if inlined_lists_function(function) != nil and List.last(args) === tail,
+      do: beam_opaque(beam),
+      else: js
+  end
+
+  defp with_made_up_name(
          {:error, :error, {:function_clause, js_module, _js_function, js_args}} = js,
          {:error, :error, {:function_clause, _module, function, _args}},
          true
@@ -183,6 +304,14 @@ defmodule Hologram.Test.Differential do
     function
     |> Atom.to_string()
     |> String.starts_with?("-")
+  end
+
+  # The name of the :lists function the Erlang compiler inlined as the given one, or nil.
+  defp inlined_lists_function(function) do
+    case Regex.run(~r"^-.*-lists\^(\w+)/\d+-\d+-$", Atom.to_string(function)) do
+      [_match, name] -> name
+      nil -> nil
+    end
   end
 
   # The structs built by the raise helpers of interpreter.mjs, mapped back to the BEAM's reasons.
@@ -515,6 +644,59 @@ defmodule Hologram.Test.Differential do
     if run.passed == 0 do
       flunk("#{header}: no call passed")
     end
+
+    run
+  end
+
+  @doc """
+  Returns the modules an Elixir module's calls commonly reach, for the `:other_modules` option of
+  `run_module/3`, without the module itself.
+  """
+  @spec elixir_modules(module) :: [module]
+  def elixir_modules(module), do: List.delete(@elixir_modules, module)
+
+  @doc """
+  Runs the Elixir module with `assert_module_runs_like_beam/3` twice, compiled from its bytecode and
+  then from its IR, with the same options. Takes the options of `run_module/3`, except `:compiler`,
+  and:
+
+    * `:ir` - options for the run from IR alone: `:known` and `:skipped` are added to the ones of
+      both runs, and `:except` lists the `name: arity` functions it leaves out (default: none)
+
+  Deprecation warnings the calls print on the BEAM are left out of the output.
+  """
+  @spec assert_runs_like_beam_in_both_compilers(module, Path.t(), keyword) :: run
+  def assert_runs_like_beam_in_both_compilers(module, tmp_dir, opts \\ []) do
+    functions = opts[:only] || module.module_info(:exports) -- [module_info: 0, module_info: 1]
+
+    # A macro runs at compile time, so the IR compiler's JS has none.
+    only =
+      Enum.reject(functions, fn {name, _arity} ->
+        name
+        |> Atom.to_string()
+        |> String.starts_with?("MACRO-")
+      end)
+
+    {given_ir_opts, shared_opts} = Keyword.pop(opts, :ir, [])
+    ir_opts = Keyword.validate!(given_ir_opts, except: [], known: %{}, skipped: [])
+
+    bytecode_run_opts = Keyword.put(shared_opts, :only, only)
+
+    # Elixir makes __info__/1 when it compiles the module, so it isn't in the IR.
+    ir_only = only -- [{:__info__, 1} | ir_opts[:except]]
+
+    ir_run_opts =
+      shared_opts
+      |> Keyword.put(:compiler, :ir)
+      |> Keyword.put(:only, ir_only)
+      |> Keyword.update(:known, ir_opts[:known], &Map.merge(&1, ir_opts[:known]))
+      |> Keyword.update(:skipped, ir_opts[:skipped], &(&1 ++ ir_opts[:skipped]))
+
+    {run, _output} =
+      with_io(:stderr, fn ->
+        assert_module_runs_like_beam(module, tmp_dir, bytecode_run_opts)
+        assert_module_runs_like_beam(module, tmp_dir, ir_run_opts)
+      end)
 
     run
   end
