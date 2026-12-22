@@ -168,6 +168,11 @@ defmodule Hologram.Sync.Frame do
 
   Nil says nothing rather than nothing-applied: a stream serving no replica has no number to give,
   and a reader must not read that as "none of my writes have landed".
+
+  The log sequence number says how far the log went when the rows were read: every logged change in
+  them, in the edges and in the verdicts is at or below it (see `Hologram.DB.Oplog.last_seq/0`). It
+  doesn't say that every change up to it is in them. It can be higher than the log's last entry was at
+  the read, never lower. Nil says nothing.
   """
   @spec encode_deltas_envelope(
           integer,
@@ -175,15 +180,25 @@ defmodule Hologram.Sync.Frame do
           list(map),
           non_neg_integer | nil,
           non_neg_integer | nil,
-          String.t() | nil
+          String.t() | nil,
+          non_neg_integer | nil
         ) :: String.t()
-  def encode_deltas_envelope(id, cursor, deltas, applied_seq, final_seq, sync_tokens_digest) do
+  def encode_deltas_envelope(
+        id,
+        cursor,
+        deltas,
+        applied_seq,
+        final_seq,
+        sync_tokens_digest,
+        log_seq
+      ) do
     payload = %{
       applied_seq: applied_seq,
       cursor: cursor,
       data_model_digest: History.client_digest(),
       deltas: group(deltas),
       final_seq: Codec.encode_wire(final_seq, :integer),
+      log_seq: Codec.encode_wire(log_seq, :integer),
       protocol_version: @protocol_version,
       sync_tokens_digest: sync_tokens_digest
     }
@@ -214,7 +229,7 @@ defmodule Hologram.Sync.Frame do
   without this a quiet app would keep everything it was sent and still have nowhere to resume
   from, and would be filled from nothing on its next visit.
 
-  It names the model the server runs, as a deltas frame does (see `encode_deltas_envelope/6`): a
+  It names the model the server runs, as a deltas frame does (see `encode_deltas_envelope/7`): a
   client caught up with nothing to be told receives no deltas frame.
 
   The final sequence number says how far the numbers the rows of the scope carry are final, as a
@@ -283,17 +298,19 @@ defmodule Hologram.Sync.Frame do
   session knows the client to hold. Any other pair naming one of those rows can be one removed while
   the client wasn't told, so the client takes those out of its rows as it takes the links. It is sent
   before the deltas telling what changed of those rows and of the ones the user may not read, which
-  state the sets of every row it names, and the links again under a number.
+  state the sets of every row it names, and the links again under a number. It carries the given log
+  sequence number, which says how far the log went when the presented rows were read, as a deltas
+  frame's does (see `encode_deltas_envelope/7`).
 
   `{:refused, key, reason}` says the query isn't subscribed to: `:stale` for one this build doesn't
   run as the client asked it, `:raised` for one that raised, and `:limit` for one past the number of
   queries a session keeps open.
   """
-  @spec encode_query_envelope(integer, query_scope) :: String.t()
-  def encode_query_envelope(id, scope) do
+  @spec encode_query_envelope(integer, query_scope, non_neg_integer | nil) :: String.t()
+  def encode_query_envelope(id, scope, log_seq) do
     payload =
       scope
-      |> query_payload()
+      |> query_payload(log_seq)
       |> Map.put(:protocol_version, @protocol_version)
 
     "event: sync_query\nid: #{id}\ndata: #{Jason.encode!(payload)}\n\n"
@@ -606,19 +623,24 @@ defmodule Hologram.Sync.Frame do
 
   defp payload(_op_carrying_id_beside_data, delta), do: Map.put(delta.data, :id, delta.id)
 
-  defp query_payload({:count, key, n, applied_seq}) do
+  defp query_payload({:count, key, n, applied_seq}, _log_seq) do
     %{applied_seq: applied_seq, key: key, n: n, scope: :count}
   end
 
-  defp query_payload({:held, ids_by_label, links}) do
-    %{ids: ids_by_label, links: group_links(links), scope: :held}
+  defp query_payload({:held, ids_by_label, links}, log_seq) do
+    %{
+      ids: ids_by_label,
+      links: group_links(links),
+      log_seq: Codec.encode_wire(log_seq, :integer),
+      scope: :held
+    }
   end
 
-  defp query_payload({:ready, key, ids, applied_seq}) do
+  defp query_payload({:ready, key, ids, applied_seq}, _log_seq) do
     %{applied_seq: applied_seq, ids: ids, key: key, scope: :ready}
   end
 
-  defp query_payload({:refused, key, reason}) do
+  defp query_payload({:refused, key, reason}, _log_seq) do
     %{key: key, reason: reason, scope: :refused}
   end
 

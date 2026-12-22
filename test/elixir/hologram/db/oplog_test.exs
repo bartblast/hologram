@@ -265,6 +265,46 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  describe "head/0" do
+    test "returns the digest of the sync tokens with the seq of the last entry" do
+      entry = insert_oplog_row()
+
+      assert head() == {sync_tokens_digest(), entry.seq}
+    end
+
+    test "returns no digest while the sync token renewed on write loss is missing" do
+      entry = insert_oplog_row()
+
+      {:ok, _result} =
+        Connection.query(~s|DELETE FROM "hologram_system"."sync_token_renewed_on_write_loss"|)
+
+      assert head() == {nil, entry.seq}
+    end
+  end
+
+  describe "last_seq/0" do
+    test "returns the seq of the last entry" do
+      insert_oplog_row()
+      last = insert_oplog_row()
+
+      assert last_seq() == last.seq
+    end
+
+    test "leaves out a serial above the last entry that no entry holds" do
+      entry = insert_oplog_row()
+      serial = next_seq()
+
+      assert serial > entry.seq
+      assert last_seq() == entry.seq
+    end
+
+    test "returns 0 for an empty log" do
+      {:ok, _result} = Connection.query(~s|DELETE FROM "hologram_system"."oplog"|)
+
+      assert last_seq() == 0
+    end
+  end
+
   describe "last_serial/0" do
     # Other tests take serials meanwhile, so the one handed out here is at or below it, and the next
     # one above it.

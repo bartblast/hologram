@@ -379,6 +379,34 @@ defmodule Hologram.DB.Oplog do
   def next_seq_sql, do: ~s|#{Mapper.quote_identifier(Mapper.system_schema())}."next_oplog_seq"()|
 
   @doc """
+  Returns the digest of the sync tokens (see `sync_tokens_digest/0`) with the seq of the last entry
+  (see `last_seq/0`), read in one statement.
+  """
+  @spec head() :: {String.t() | nil, non_neg_integer}
+  def head do
+    %Postgrex.Result{rows: [[sync_tokens_digest, last_seq]]} =
+      Connection.query!("SELECT #{sync_tokens_digest_sql()}, #{last_seq_sql()}")
+
+    {sync_tokens_digest, last_seq}
+  end
+
+  @doc """
+  Returns the highest seq in the log, 0 while it's empty. Every logged change in the rows read before
+  this, or in the same snapshot, has its entry at or below it. A migration can change rows with no
+  entry, which this says nothing of.
+
+  Unlike `last_serial/0`, it doesn't count a serial that no entry holds, like one an aborted save took.
+  The final limit stops at the last entry too (see `Hologram.Sync.FinalLimit`), so in a quiet app the
+  limit reaches this seq, while it can stay below the last serial.
+  """
+  @spec last_seq() :: non_neg_integer
+  def last_seq do
+    %Postgrex.Result{rows: [[last_seq]]} = Connection.query!("SELECT #{last_seq_sql()}")
+
+    last_seq
+  end
+
+  @doc """
   Returns the highest serial handed out so far, 0 before the first. A save whose every serial is
   above it took them after this was read, so nothing read before saw what it wrote.
   """
@@ -1118,6 +1146,10 @@ defmodule Hologram.DB.Oplog do
         ^count = insert(chunk, written)
       end
     end)
+  end
+
+  defp last_seq_sql do
+    ~s|(SELECT coalesce(max("seq"), 0) FROM "#{Mapper.system_schema()}"."oplog")|
   end
 
   # Reads the lowest serial the running saves can still commit, as `lowest_serial_in_flight/0`
