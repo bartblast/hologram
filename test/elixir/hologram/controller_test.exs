@@ -586,6 +586,17 @@ defmodule Hologram.ControllerTest do
     })
   end
 
+  # A command that the middleware of Module113 ends with the given response, after it subscribes the
+  # target to :room_b and unsubscribes it from :room_a, which the connection holds.
+  defp execute_ended_command_request_changing_subscriptions(response) do
+    :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
+
+    execute_ended_command_request(response, "my-instance-id")
+  end
+
   # A command whose token is for another session than the one it comes with, sent with the given
   # seal header, or none for nil.
   defp execute_refused_command_request(session, seal, name \\ :my_command_a) do
@@ -603,6 +614,22 @@ defmodule Hologram.ControllerTest do
     |> Plug.Conn.put_req_header("x-csrf-token", another_masked_token)
     |> Map.update!(:req_headers, &(seal_headers ++ &1))
     |> handle_command_request()
+  end
+
+  defp assert_subscription_changes_applied(conn) do
+    assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+             {:room_b, "my_target_1"} => nil
+           }
+
+    response = Jason.decode!(conn.resp_body)
+
+    assert [
+             4,
+             %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_b", "smy_target_1", _token]}]}
+           ] = response["subReceiptAdds"]
+
+    assert response["subReceiptDrops"] == serialized_term([{:room_a, "my_target_1"}])
+    assert response["subReceiptDropsRefused"] == false
   end
 
   defp execute_successful_command_request do
@@ -3027,6 +3054,96 @@ defmodule Hologram.ControllerTest do
       assert conn.halted == true
       assert conn.status == 304
       assert conn.resp_body == ""
+    end
+
+    test "sends an error status and the body that middleware ended the command with as they stand" do
+      conn = execute_ended_command_request(:forbidden_with_body)
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "answered by middleware"
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/plain"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+    end
+
+    test "applies the subscription changes of middleware that redirects the command" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:redirect_with_subscription_changes)
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+      assert Jason.decode!(conn.resp_body)["redirect"]["to"] == Module4.__route__()
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with a 204" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(
+          :no_content_with_subscription_changes
+        )
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with an error status" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:forbidden_with_subscription_changes)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with a 3xx and no location" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:moved_with_subscription_changes)
+
+      assert conn.status == 301
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+
+      response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response, "redirect")
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "drops the subscription changes of middleware that ends the command with a 304" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(
+          :not_modified_with_subscription_changes
+        )
+
+      assert conn.status == 304
+      assert conn.resp_body == ""
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
+    end
+
+    test "changes no subscription when the target of a command's redirect can't be resolved" do
+      stub_page_module_resolver([Module1])
+
+      assert_raise Hologram.ParamError, fn ->
+        execute_ended_command_request_changing_subscriptions(:redirect_with_uncastable_param)
+      end
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
     end
 
     test "command handler works correctly when no session changes are made" do

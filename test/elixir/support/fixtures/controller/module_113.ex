@@ -21,12 +21,52 @@ defmodule Hologram.Test.Fixtures.Controller.Module113 do
     ~HOLO""
   end
 
+  defp change_subscriptions(server) do
+    server
+    |> put_subscription(:room_b)
+    |> delete_subscription(:room_a)
+  end
+
+  defp end_with(server, :forbidden_with_body) do
+    server
+    |> put_response_header("content-type", "text/plain")
+    |> put_response_body("answered by middleware")
+    |> put_status(403)
+  end
+
+  defp end_with(server, :forbidden_with_subscription_changes) do
+    server
+    |> change_subscriptions()
+    |> put_response_header("content-type", "text/plain")
+    |> put_response_header("x-my-header", "my_value")
+    |> put_response_body("answered by middleware")
+    |> put_status(403)
+  end
+
+  defp end_with(server, :moved_with_subscription_changes) do
+    server
+    |> change_subscriptions()
+    |> put_status(301)
+  end
+
   defp end_with(server, :no_content) do
     put_status(server, 204)
   end
 
+  defp end_with(server, :no_content_with_subscription_changes) do
+    server
+    |> change_subscriptions()
+    |> put_status(204)
+  end
+
   defp end_with(server, :not_modified) do
     put_status(server, 304)
+  end
+
+  defp end_with(server, :not_modified_with_subscription_changes) do
+    server
+    |> change_subscriptions()
+    |> put_status(304)
   end
 
   defp end_with(server, :ok_with_body) do
@@ -77,9 +117,16 @@ defmodule Hologram.Test.Fixtures.Controller.Module113 do
     |> put_status(303)
   end
 
+  defp end_with(server, :redirect_with_subscription_changes) do
+    server
+    |> change_subscriptions()
+    |> put_redirect(Module4)
+  end
+
   # The target page's param can't be cast.
   defp end_with(server, :redirect_with_uncastable_param) do
     server
+    |> change_subscriptions()
     |> put_broadcast({:instance, server.instance_id}, :my_broadcast_action, text: "hi")
     |> put_user_id(7)
     |> put_redirect("/hologram-test-fixtures-runtime-controller-module1/abc/ccc/222")

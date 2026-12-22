@@ -305,7 +305,10 @@ defmodule Hologram.Controller do
   A command that middleware ended with a redirect or a 2xx status gets a command's JSON reply too,
   sent with the status 200. It has no action, and the redirect's target is described in its
   `redirect` field, since the client's `fetch` would follow a real redirect out of sight. Any other
-  response of middleware is sent as it stands.
+  response of middleware is sent as it stands, unless middleware changed subscriptions: then the
+  JSON reply, which carries their receipts, takes the place of its body, with the status kept and a
+  `hologram-command-reply` header that marks it. A 1xx or a 304 can't carry a body, so it is always
+  sent as it stands, and its subscription changes are dropped.
   """
   @spec handle_command_request(command_conn()) :: Plug.Conn.t()
   def handle_command_request(initial_conn) do
@@ -449,9 +452,15 @@ defmodule Hologram.Controller do
 
     if middleware_server_struct.status do
       # Middleware produced a terminal response - skip the command and answer it,
-      # still sending the broadcasts and applying the decorations accumulated by
-      # the steps that ran.
-      answer_ended_command(conn, server_struct, middleware_server_struct, client_identity)
+      # still applying the subscription changes and the decorations, and sending
+      # the broadcasts, accumulated by the steps that ran.
+      answer_ended_command(
+        conn,
+        server_struct,
+        middleware_server_struct,
+        bindings,
+        client_identity
+      )
     else
       # The handler reads the session user from its server struct - the actor context is set
       # for the framework's sake, so that writes made during the command carry the acting user
@@ -964,16 +973,20 @@ defmodule Hologram.Controller do
 
   # Answers a command that middleware ended. The client's fetch follows a real redirect out of sight,
   # and reads the body of a 2xx response as a command's reply, so both are answered with such a reply.
-  # Any other response is sent as it stands.
-  defp answer_ended_command(conn, server_struct, ended_server_struct, client_identity) do
+  # Any other response is sent as it stands, unless it has subscription changes to tell the client of:
+  # their receipts take the place of its body.
+  defp answer_ended_command(conn, server_struct, ended_server_struct, bindings, client_identity) do
     ensure_valid_user_id!(ended_server_struct)
 
-    to = redirect_target(ended_server_struct)
-
-    if to || ended_server_struct.status in 200..299 do
-      # Goes before anything is published, since it raises for a target page whose param can't be
-      # cast, and for a target that isn't valid UTF-8.
+    if reply_status = ended_command_reply_status(ended_server_struct) do
+      # Goes before anything is applied or published, since it raises for a target page whose param
+      # can't be cast, and for a target that isn't valid UTF-8.
+      to = redirect_target(ended_server_struct)
       redirect = to && encode_redirect(to)
+
+      # Goes before the broadcasts, as for a command that ran.
+      {sub_receipt_adds, sub_receipt_drops, sub_receipt_drops_refused, _applied_ops} =
+        apply_subscription_deltas(ended_server_struct, bindings)
 
       reply_server_struct = %{
         ended_server_struct
@@ -984,14 +997,16 @@ defmodule Hologram.Controller do
       {decorated_conn, flushed_server_struct} =
         publish_and_decorate_ended_command(conn, server_struct, reply_server_struct)
 
-      send_command_reply(decorated_conn, flushed_server_struct, client_identity, %{
+      decorated_conn
+      |> put_command_reply_status(reply_status)
+      |> send_command_reply(flushed_server_struct, client_identity, %{
         next_action: nil,
         redirect: redirect,
         self_echo_channels: [],
         self_echoes: [],
-        sub_receipt_adds: [],
-        sub_receipt_drops: [],
-        sub_receipt_drops_refused: false
+        sub_receipt_adds: sub_receipt_adds,
+        sub_receipt_drops: sub_receipt_drops,
+        sub_receipt_drops_refused: sub_receipt_drops_refused
       })
     else
       {decorated_conn, flushed_server_struct} =
@@ -1579,6 +1594,17 @@ defmodule Hologram.Controller do
 
   defp error_page_dropped_headers(_status), do: @body_headers
 
+  # The status of the command's reply that answers a command middleware ended with the given server
+  # struct, nil when the response is sent as it stands. A 1xx or a 304 can't carry a reply, so the
+  # subscription changes queued with one are dropped.
+  defp ended_command_reply_status(%Server{status: status} = server) do
+    cond do
+      status in 200..299 or redirect_target(server) != nil -> 200
+      status < 200 or status == 304 or server.__meta__.subscription_ops == %{} -> nil
+      true -> status
+    end
+  end
+
   # The server struct an error page's run starts from: the one the requested page's run ended with, or
   # the one it started from when it raised, without what belonged to the requested page and the headers
   # that don't fit the error page.
@@ -2012,6 +2038,16 @@ defmodule Hologram.Controller do
       _fallback ->
         {server_struct, nil}
     end
+  end
+
+  # The client takes in the body of a 2xx response as a command's reply. With any other status it needs
+  # the header to tell a reply from a body that middleware wrote.
+  defp put_command_reply_status(conn, 200), do: Plug.Conn.put_status(conn, 200)
+
+  defp put_command_reply_status(conn, status) do
+    conn
+    |> Plug.Conn.put_status(status)
+    |> Plug.Conn.put_resp_header("hologram-command-reply", "true")
   end
 
   # Keeps a content type a plug ahead of Hologram left on the connection.
