@@ -139,6 +139,10 @@ const GENERAL_CATEGORIES = new Set([
   "Zs",
 ]);
 
+// Escape letters valid only outside character classes that PCRE2 rejects in
+// a class with a shared message. \N has its own one.
+const INVALID_CLASS_ESCAPES = new Set([..."ABCGKRXZz"]);
+
 // The maximum repetition count allowed in a {} quantifier by PCRE2.
 const MAX_QUANTIFIER_BOUND = 65535;
 
@@ -1010,7 +1014,7 @@ export default class RegexParser {
       );
     }
 
-    if (char === "C" || char === "R" || char === "X") {
+    if (INVALID_CLASS_ESCAPES.has(char)) {
       this.#position++;
       throw new RegexParseError(
         "escape sequence is invalid in character class",

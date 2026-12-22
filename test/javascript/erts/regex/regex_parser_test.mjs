@@ -1059,6 +1059,16 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on assertion escapes in class", () => {
+        for (const letter of ["A", "B", "G", "K", "Z", "z"]) {
+          assertRegexParseError(
+            `[\\${letter}]`,
+            "escape sequence is invalid in character class",
+            3,
+          );
+        }
+      });
+
       it("raises on octal escape above \\377 in 8-bit mode", () => {
         assertRegexParseError(
           "[\\777]",
