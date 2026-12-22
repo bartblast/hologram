@@ -12114,6 +12114,56 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    # The specs are what ets:fun2ms/1 makes of the funs in the comments.
+    test "runs specs made by ets:fun2ms/1" do
+      # fun({A, B} = O) when A < B, is_integer(A), element(2, O) =/= 3 -> {B, A} end
+      compare = [
+        {{:"$1", :"$2"},
+         [{:<, :"$1", :"$2"}, {:is_integer, :"$1"}, {:"=/=", {:element, 2, :"$_"}, 3}],
+         [{{:"$2", :"$1"}}]}
+      ]
+
+      # fun({K, M}) when map_get(age, M) >= 18 -> {K, map_get(name, M)} end
+      read_map = [
+        {{:"$1", :"$2"}, [{:>=, {:map_get, :age, :"$2"}, 18}],
+         [{{:"$1", {:map_get, :name, :"$2"}}}]}
+      ]
+
+      # fun(O) when is_record(O, user) -> {found, element(2, O)} end
+      check_record = [
+        {:"$1", [{:is_record, :"$1", :user, 3}], [{{:found, {:element, 2, :"$1"}}}]}
+      ]
+
+      # fun(#user{} = U) when U#user.age > 30 -> U#user.name end
+      read_record = [{{:user, :_, :_}, [{:>, {:element, 3, :"$_"}, 30}], [{:element, 2, :"$_"}]}]
+
+      # fun({A, B}) when is_atom(A) -> {A, a}; ({A, B}) -> [{A}, A + B * 2] end
+      clauses = [
+        {{:"$1", :"$2"}, [{:is_atom, :"$1"}], [{{:"$1", :a}}]},
+        {{:"$1", :"$2"}, [], [[{{:"$1"}}, {:+, :"$1", {:*, :"$2", 2}}]]}
+      ]
+
+      rows = [
+        {compare, {1, 2}, {2, 1}},
+        {compare, {1, 3}, false},
+        {compare, {1.0, 2}, false},
+        {read_map, {1, %{age: 18, name: "x"}}, {1, "x"}},
+        {read_map, {1, %{age: 17, name: "x"}}, false},
+        {read_map, {1, %{name: "x"}}, false},
+        {read_map, {1, %{age: 18}}, {1, :EXIT}},
+        {check_record, {:user, "x", 31}, {:found, "x"}},
+        {check_record, {:user, "x"}, false},
+        {read_record, {:user, "x", 31}, "x"},
+        {read_record, {:user, "x", 30}, false},
+        {clauses, {:b, 2}, {:b, :a}},
+        {clauses, {1, 2}, [{1}, 5]}
+      ]
+
+      for {spec, term, expected} <- rows do
+        assert :erlang.match_spec_test(term, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
     test "returns the errors for functions that can't be called and for the arguments" do
       unknown = &"Function #{&1} does_not_exist."
       trace_only = &"Function #{&1} cannot be called in this context."

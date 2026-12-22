@@ -190,6 +190,15 @@ const Erlang_Ets = {
       "xor/2": [Type.isBoolean, Type.isBoolean],
     };
 
+    // What must hold between the arguments, once they pass the predicates. Only the functions whose
+    // guards commonly fail this way are here, like one that reads a key some objects don't have. A
+    // relation can only refuse what the port raises on too.
+    const RELATIONS = {
+      "element/2": (index, tuple) =>
+        index >= 1 && index <= Type.tupleSize(tuple),
+      "map_get/2": (key, map) => Type.mapHas(map, key),
+    };
+
     // The functions of guard_tab that only the trace dialect can call
     const TRACE_FUNCTIONS = ["get_tcw/0", "set_tcw/1", "set_tcw_fake/1"];
 
@@ -665,6 +674,10 @@ const Erlang_Ets = {
           (predicate, i) => predicate === null || predicate(args[i]),
         )
       ) {
+        return undefined;
+      }
+
+      if (RELATIONS[key]?.(...args) === false) {
         return undefined;
       }
 

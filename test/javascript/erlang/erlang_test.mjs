@@ -22861,6 +22861,120 @@ describe("Erlang", () => {
           }
         });
 
+        // The specs are what ets:fun2ms/1 makes of the funs in the comments.
+        it("runs specs made by ets:fun2ms/1", () => {
+          const atomAge = Type.atom("age");
+          const atomName = Type.atom("name");
+          const atomUser = Type.atom("user");
+          const nameX = Type.bitstring("x");
+          const noMatch = Type.boolean(false);
+          const underscore = Type.atom("_");
+
+          const buildClause = (clauseHead, guards, expression) =>
+            clause(clauseHead, Type.list(guards), Type.list([expression]));
+
+          // fun({A, B} = O) when A < B, is_integer(A), element(2, O) =/= 3 -> {B, A} end
+          const compare = Type.list([
+            buildClause(
+              head,
+              [
+                call("<", var1, var2),
+                call("is_integer", var1),
+                call("=/=", call("element", integer2, wholeTerm), integer3),
+              ],
+              tupleExpr(var2, var1),
+            ),
+          ]);
+
+          // fun({K, M}) when map_get(age, M) >= 18 -> {K, map_get(name, M)} end
+          const readMap = Type.list([
+            buildClause(
+              head,
+              [call(">=", call("map_get", atomAge, var2), Type.integer(18))],
+              tupleExpr(var1, call("map_get", atomName, var2)),
+            ),
+          ]);
+
+          // fun(O) when is_record(O, user) -> {found, element(2, O)} end
+          const checkRecord = Type.list([
+            buildClause(
+              var1,
+              [call("is_record", var1, atomUser, integer3)],
+              tupleExpr(Type.atom("found"), call("element", integer2, var1)),
+            ),
+          ]);
+
+          // fun(#user{} = U) when U#user.age > 30 -> U#user.name end
+          const readRecord = Type.list([
+            buildClause(
+              Type.tuple([atomUser, underscore, underscore]),
+              [
+                call(
+                  ">",
+                  call("element", integer3, wholeTerm),
+                  Type.integer(30),
+                ),
+              ],
+              call("element", integer2, wholeTerm),
+            ),
+          ]);
+
+          // fun({A, B}) when is_atom(A) -> {A, a}; ({A, B}) -> [{A}, A + B * 2] end
+          const clauses = Type.list([
+            buildClause(head, [call("is_atom", var1)], tupleExpr(var1, atomA)),
+            buildClause(
+              head,
+              [],
+              Type.list([
+                tupleExpr(var1),
+                call("+", var1, call("*", var2, integer2)),
+              ]),
+            ),
+          ]);
+
+          const age = (value) => [atomAge, Type.integer(value)];
+          const name = [atomName, nameX];
+
+          const rows = [
+            [compare, [integer1, integer2], Type.tuple([integer2, integer1])],
+            [compare, [integer1, integer3], noMatch],
+            [compare, [float1, integer2], noMatch],
+            [
+              readMap,
+              [integer1, Type.map([age(18), name])],
+              Type.tuple([integer1, nameX]),
+            ],
+            [readMap, [integer1, Type.map([age(17), name])], noMatch],
+            [readMap, [integer1, Type.map([name])], noMatch],
+            [
+              readMap,
+              [integer1, Type.map([age(18)])],
+              Type.tuple([integer1, atomExit]),
+            ],
+            [
+              checkRecord,
+              [atomUser, nameX, Type.integer(31)],
+              Type.tuple([Type.atom("found"), nameX]),
+            ],
+            [checkRecord, [atomUser, nameX], noMatch],
+            [readRecord, [atomUser, nameX, Type.integer(31)], nameX],
+            [readRecord, [atomUser, nameX, Type.integer(30)], noMatch],
+            [clauses, [atomB, integer2], Type.tuple([atomB, atomA])],
+            [
+              clauses,
+              [integer1, integer2],
+              Type.list([Type.tuple([integer1]), Type.integer(5)]),
+            ],
+          ];
+
+          for (const [spec, elements, expected] of rows) {
+            assertBoxedStrictEqual(
+              match_spec_test(Type.tuple(elements), spec, atomTable),
+              okResult(expected),
+            );
+          }
+        });
+
         it("returns the errors for functions that can't be called and for the arguments", () => {
           const unknown = (key) => `Function ${key} does_not_exist.`;
 

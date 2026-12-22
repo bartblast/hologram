@@ -754,6 +754,15 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang bit_size: arity or a wrong argument count instead of args", () => {
+      for (const args of [Type.integer(1), Type.list()]) {
+        const stacktrace = erlangStacktrace("bit_size", args);
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(result, Type.map());
+      }
+    });
+
     it("erlang bit_size: not a bitstring", () => {
       const stacktrace = erlangStacktrace(
         "bit_size",
@@ -766,6 +775,15 @@ describe("Erlang_Erl_Erts_Errors", () => {
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a bitstring")]]),
       );
+    });
+
+    it("erlang byte_size: arity or a wrong argument count instead of args", () => {
+      for (const args of [Type.integer(1), Type.list()]) {
+        const stacktrace = erlangStacktrace("byte_size", args);
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(result, Type.map());
+      }
     });
 
     it("erlang byte_size: not a bitstring", () => {

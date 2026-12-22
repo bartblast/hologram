@@ -493,7 +493,7 @@ const Erlang_Erl_Erts_Errors = {
 
       case "bit_size":
       case "byte_size":
-        return ["not_bitstring"];
+        return args?.length === 1 ? ["not_bitstring"] : [];
 
       case "cancel_timer":
       case "demonitor":
