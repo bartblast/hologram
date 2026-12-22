@@ -1,11 +1,57 @@
 defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
   # Not async, because capture_io(:stderr, fun) in another test gives the name standard_error to a
-  # process of its own for a while, in the whole VM.
+  # process of its own for a while, in the whole VM. The tests of IO.warn/1,2 here do so too.
   use Hologram.Test.BasicCase, async: false
 
   import Hologram.Test.BytecodeRunner
 
+  alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Reflection
+
+  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
+
   @moduletag :tmp_dir
+
+  # Runs the function while a process of its own has the name standard_error, and returns the requests
+  # the process got.
+  defp standard_error_requests(fun) do
+    device = Process.whereis(:standard_error)
+    test_pid = self()
+
+    Process.unregister(:standard_error)
+
+    pid =
+      spawn_link(fn ->
+        Process.register(self(), :standard_error)
+        send(test_pid, :registered)
+        collect_requests([])
+      end)
+
+    try do
+      assert_receive :registered
+      fun.()
+      send(pid, {:stop, test_pid})
+      assert_receive {:requests, requests}
+
+      requests
+    after
+      Process.unregister(:standard_error)
+      Process.register(device, :standard_error)
+    end
+  end
+
+  # Keeps running once it's stopped, so that it has the name until the caller takes it away.
+  defp collect_requests(requests) do
+    receive do
+      {:io_request, from, reply_as, request} ->
+        send(from, {:io_reply, reply_as, :ok})
+        collect_requests([request | requests])
+
+      {:stop, pid} ->
+        send(pid, {:requests, Enum.reverse(requests)})
+        collect_requests([])
+    end
+  end
 
   # On the BEAM the devices are the test VM's own, so the requests print nothing, and the links and
   # monitors are taken away again.
@@ -119,6 +165,72 @@ defmodule Hologram.Compiler.Bytecode.StandardDevicesTest do
                  List.duplicate({:ok, {:none, true}}, 4)
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+  end
+
+  describe "IO.warn/1,2 and IO.warn_once/3 without the device under the name standard_error" do
+    # On the client the port is Elixir code, which can't wait for the reply of an app's process yet, so
+    # test/javascript/elixir/io_test.mjs checks what it gives to :io.put_chars/2.
+    test "what a process that took the name gets on the BEAM" do
+      assert standard_error_requests(fn -> assert IO.warn("my warning", []) == :ok end) == [
+               {:put_chars, :unicode, "warning: my warning\n\n"}
+             ]
+
+      # The lines after the message are the ones of the stacktrace, which the client leaves out.
+      assert [{:put_chars, :unicode, "warning: my warning\n" <> _rest}] =
+               standard_error_requests(fn -> assert IO.warn("my warning") == :ok end)
+
+      assert [{:put_chars, :unicode, "warning: my warning\n" <> _rest}] =
+               standard_error_requests(fn ->
+                 key = :standard_devices_test_warn_once
+                 assert IO.warn_once(key, fn -> "my warning" end, 0) == :ok
+               end)
+    end
+
+    test "with nobody or the caller itself under the name", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(standard_devices_test_warn).
+      -export([nobody/1, itself/1]).
+      nobody(Message) ->
+        Device = whereis(standard_error),
+        unregister(standard_error),
+        try 'Elixir.IO':warn(Message, [])
+        after register(standard_error, Device)
+        end.
+      itself(Message) ->
+        Device = whereis(standard_error),
+        unregister(standard_error),
+        register(standard_error, self()),
+        try 'Elixir.IO':warn(Message, [])
+        after
+          unregister(standard_error),
+          register(standard_error, Device)
+        end.
+      """
+
+      # The runner has only the Erlang ports.
+      setup_js = """
+      const {default: ElixirIO} = await import("#{import_url("assets/js/elixir/io.mjs")}");
+      globalThis[Interpreter.moduleJsName("Elixir.IO")] = ElixirIO;
+      """
+
+      {:io, io_binary, _file} = :code.get_object_code(:io)
+
+      ported =
+        for {name, arity} <- CompiledErlang.hand_ported_functions(:io, @erlang_js_dir),
+            {name, arity} != {:execute_request, 3},
+            do: {:io, name, arity}
+
+      calls = [{:nobody, [~c"my warning"]}, {:itself, [~c"my warning"]}]
+
+      assert [{:error, :error, :badarg}, {:error, :error, :calling_self}] =
+               run_beam(compile_erlang(source), calls)
+
+      assert_runs_like_beam(source, calls, tmp_dir,
+        other_modules: [io_binary],
+        ported: ported,
+        setup_js: setup_js
+      )
     end
   end
 end

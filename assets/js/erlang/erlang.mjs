@@ -7880,6 +7880,9 @@ const Erlang = {
   // End unlink/1
   // Deps: []
 
+  // It doesn't call :io.put_chars/2 itself. IO.warn/1,2 do, once the name standard_error isn't the
+  // browser's own device's, and only this function can take it from the device. So the dependency is
+  // here, and the apps that never unregister a name don't ship OTP's :io module for it.
   // Start unregister/1
   "unregister/1": (name) => {
     const scheduler = Interpreter.scheduler();
@@ -7891,7 +7894,7 @@ const Erlang = {
     return Type.boolean(true);
   },
   // End unregister/1
-  // Deps: []
+  // Deps: [:io.put_chars/2]
 
   // A build without pausable execution has no scheduler, so only the standard output devices have a
   // name.

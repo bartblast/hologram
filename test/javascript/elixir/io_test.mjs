@@ -26,6 +26,37 @@ defineRuntimeGlobals();
 describe("Elixir_IO", () => {
   let consoleLogStub;
 
+  // Calls the function with a scheduler and a stub of the compiled :io.put_chars/2, which unit tests
+  // don't load, and gives it the stub.
+  const withScheduler = (fun) => {
+    const putChars = sinon.stub();
+
+    Scheduler.reset();
+    ERTS.scheduler = Scheduler;
+    globalThis.Erlang_Io["put_chars/2"] = putChars;
+
+    try {
+      fun(putChars);
+    } finally {
+      delete globalThis.Erlang_Io["put_chars/2"];
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    }
+  };
+
+  const assertWarningPutToStandardError = (putChars, text) => {
+    sinon.assert.calledOnceWithExactly(
+      putChars,
+      Type.atom("standard_error"),
+      Type.list([
+        Type.bitstring(`warning: ${text}`),
+        Type.list(),
+        Type.integer(10),
+        Type.integer(10),
+      ]),
+    );
+  };
+
   beforeEach(() => {
     StandardDevices.reset();
     consoleLogStub = sinon.stub(console, "log").callsFake((_msg) => undefined);
@@ -338,6 +369,20 @@ describe("Elixir_IO", () => {
       assert.deepStrictEqual(result, Type.atom("ok"));
       sinon.assert.calledOnceWithExactly(consoleWarnStub, "hello world");
     });
+
+    // Client-only: on the BEAM it would take the name from the test VM's own device.
+    it("goes to :io.put_chars/2 once another process has the name standard_error", () => {
+      withScheduler((putChars) => {
+        Scheduler.unregister(Type.atom("standard_error"));
+        Scheduler.register(Type.atom("standard_error"), Scheduler.current());
+
+        const result = warn(Type.bitstring("my warning"));
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        assertWarningPutToStandardError(putChars, "my warning");
+        sinon.assert.notCalled(consoleWarnStub);
+      });
+    });
   });
 
   describe("warn/2", () => {
@@ -388,6 +433,77 @@ describe("Elixir_IO", () => {
         buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
       );
     });
+
+    // Client-only: on the BEAM these would take the name from the test VM's own device.
+    describe("the name standard_error", () => {
+      const standardError = Type.atom("standard_error");
+      const user = Type.atom("user");
+
+      it("held by the browser's own device", () => {
+        withScheduler((putChars) => {
+          warn(Type.bitstring("my warning"), Type.list());
+
+          sinon.assert.calledOnceWithExactly(consoleWarnStub, "my warning");
+          sinon.assert.notCalled(putChars);
+        });
+      });
+
+      it("held by another process", () => {
+        withScheduler((putChars) => {
+          Scheduler.unregister(standardError);
+          Scheduler.register(standardError, Scheduler.current());
+
+          const result = warn(Type.charlist("żó"), Type.list());
+
+          assert.deepStrictEqual(result, Type.atom("ok"));
+          assertWarningPutToStandardError(putChars, "żó");
+          sinon.assert.notCalled(consoleWarnStub);
+        });
+      });
+
+      // The compiled :io.put_chars/2 raises for a name nobody has.
+      it("held by nobody", () => {
+        withScheduler((putChars) => {
+          Scheduler.unregister(standardError);
+          warn(Type.bitstring("my warning"), Type.list());
+
+          assertWarningPutToStandardError(putChars, "my warning");
+          sinon.assert.notCalled(consoleWarnStub);
+        });
+      });
+
+      it("held by the browser's user device", () => {
+        withScheduler((putChars) => {
+          const userDevice = Scheduler.lookupName(user);
+
+          Scheduler.unregister(user);
+          Scheduler.unregister(standardError);
+          Scheduler.register(standardError, userDevice);
+          warn(Type.bitstring("my warning"), Type.list());
+
+          sinon.assert.calledOnceWithExactly(
+            consoleLogStub,
+            "warning: my warning\n",
+          );
+
+          sinon.assert.notCalled(consoleWarnStub);
+          sinon.assert.notCalled(putChars);
+        });
+      });
+
+      it("held by the browser's own device again", () => {
+        withScheduler((putChars) => {
+          const device = Scheduler.lookupName(standardError);
+
+          Scheduler.unregister(standardError);
+          Scheduler.register(standardError, device);
+          warn(Type.bitstring("my warning"), Type.list());
+
+          sinon.assert.calledOnceWithExactly(consoleWarnStub, "my warning");
+          sinon.assert.notCalled(putChars);
+        });
+      });
+    });
   });
 
   describe("warn_once/3", () => {
@@ -426,6 +542,36 @@ describe("Elixir_IO", () => {
 
       assert.deepStrictEqual(result, Type.atom("ok"));
       sinon.assert.calledOnceWithExactly(consoleWarnStub, "my warning");
+    });
+
+    // Client-only: on the BEAM it would take the name from the test VM's own device.
+    it("goes to :io.put_chars/2 once another process has the name standard_error", () => {
+      const messageFun = Type.anonymousFunction(
+        0,
+        [
+          {
+            params: () => [],
+            guards: [],
+            body: () => Type.bitstring("my warning"),
+          },
+        ],
+        contextFixture(),
+      );
+
+      withScheduler((putChars) => {
+        Scheduler.unregister(Type.atom("standard_error"));
+        Scheduler.register(Type.atom("standard_error"), Scheduler.current());
+
+        const result = warn_once(
+          Type.atom("my_key"),
+          messageFun,
+          Type.integer(0),
+        );
+
+        assert.deepStrictEqual(result, Type.atom("ok"));
+        assertWarningPutToStandardError(putChars, "my warning");
+        sinon.assert.notCalled(consoleWarnStub);
+      });
     });
 
     // Client-only, with no Elixir consistency twin - nothing on the server waits.

@@ -137,6 +137,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn/1" do
+    # The client-only test has no counterpart here, but standard_devices_test.exs in
+    # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
+    # "goes to :io.put_chars/2 once another process has the name standard_error"
+
     test "handles string message" do
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
@@ -157,6 +161,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn/2" do
+    # The client-only tests of the name standard_error have no counterpart here, but
+    # standard_devices_test.exs in test/elixir/hologram/compiler/bytecode/ checks on the BEAM what a
+    # process that took the name gets, and what happens when nobody has it.
+
     test "handles string message" do
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
@@ -187,6 +195,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn_once/3" do
+    # The client-only test has no counterpart here, but standard_devices_test.exs in
+    # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
+    # "goes to :io.put_chars/2 once another process has the name standard_error"
+
     test "evaluates message function and warns" do
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->

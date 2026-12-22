@@ -31,8 +31,12 @@ const Elixir_IO = {
   },
 
   // TODO: provide a more complete implementation.
-  // Simplified temporary implementation - just prints the message to the console.
-  // The second argument (stacktrace options) is ignored on the client side.
+  // Simplified temporary implementation - prints the message as a warning of the console. Once the name
+  // standard_error isn't the browser's own device's, the text goes to that name instead, as on the BEAM.
+  // The second argument (stacktrace options) is ignored on the client side, so that text is always the
+  // one the BEAM sends for an empty stacktrace.
+  // It uses :io.put_chars/2 only once standard_error has lost its name, so :erlang.unregister/1 ships
+  // that function.
   // Deps: [String.Chars.to_string/1, :unicode.characters_to_binary/2]
   "warn/2": (message, _stacktraceOrOpts) => {
     const chardata = toChardata(message);
@@ -49,7 +53,27 @@ const Elixir_IO = {
       ]);
     }
 
-    ERTS.standardDevices.warn(Bitstring.toText(binary));
+    const text = Bitstring.toText(binary);
+    const device = Type.atom("standard_error");
+    const pid = ERTS.lookupName(device);
+
+    if (
+      pid !== null &&
+      Interpreter.isStrictlyEqual(pid, ERTS.standardDevices.standardErrorPid)
+    ) {
+      ERTS.standardDevices.warn(text);
+    } else {
+      // The same nesting as on the BEAM, since an error carries it. The empty list is the stacktrace.
+      putChars(
+        device,
+        Type.list([
+          Type.bitstring(`warning: ${text}`),
+          Type.list(),
+          Type.integer(10),
+          Type.integer(10),
+        ]),
+      );
+    }
 
     return Type.atom("ok");
   },
@@ -125,8 +149,8 @@ function putChars(device, chardata) {
   const pid = browserDevicePid(device);
 
   if (pid === null) {
-    // Raises undef when the bundle doesn't have the function, which takes a call to inspect/3 or
-    // :erts_internal.group_leader/2 that the compiler can't see.
+    // Raises undef when the bundle doesn't have the function, which takes a call to inspect/3,
+    // :erlang.unregister/1 or :erts_internal.group_leader/2 that the compiler can't see.
     const ioModule =
       Interpreter.moduleProxy("io") ?? Interpreter.missingModule("io");
 
