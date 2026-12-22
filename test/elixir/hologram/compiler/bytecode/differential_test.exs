@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Compiler.CallGraph
   alias Hologram.NativeRecord
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.MadeFun
@@ -153,6 +154,66 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           fold <- folds,
           do: {function, [fold]}
         )
+
+    other_modules =
+      Enum.map([:ets, :lists], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
+  # Calls every function a match spec can call with each combination of the terms, in a body, as a
+  # guard, and in a guard that is true for any value, so that it fails only when the call does.
+  #
+  # Left out are the names of nodes, which differ by design, and what OTP 28 does in another way than
+  # OTP 29: is_integer/3, is_record/3 with an atom as the last argument, and integers of 2^64 and more
+  # turned into floats.
+  test "function calls in ETS match specs", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_match_spec_calls).
+    -export([call/2]).
+
+    call(Name, Arity) -> [call_with(Name, Args) || Args <- args(Name, Arity)].
+
+    call_with(Name, Args) ->
+        Vars = lists:sublist(['$1', '$2', '$3'], length(Args)),
+        Call = list_to_tuple([Name | Vars]),
+        Test = fun(Guards, Body) ->
+            ets:test_ms(list_to_tuple(Args), [{list_to_tuple(Vars), Guards, [Body]}])
+        end,
+        {ok, Value} = Test([], Call),
+        {ok, IsTrue} = Test([Call], passed),
+        {ok, IsCalled} = Test([{'=:=', Call, Call}], passed),
+        {[plain(Arg) || Arg <- Args], plain(Value), IsTrue, IsCalled}.
+
+    args(node, 1) -> [[Term] || Term <- terms(), not is_pid(Term)];
+    args(is_record, 3) ->
+        [[A, B, C] || A <- [{a, 1}, {a}, {}, {1, a}, a, [a]], B <- [a, b, 1], C <- [0, 1, 2, -1, 2.0, 1 bsl 62]];
+    args(binary_part, 3) ->
+        Numbers = [0, 1, 3, 4, -1, -3, 1.0, a, 1 bsl 62],
+        [[A, B, C] || A <- [<<"abc">>, <<>>, <<1, 2:3>>, a], B <- Numbers, C <- Numbers];
+    args(_, 1) -> [[Term] || Term <- terms()];
+    args(_, 2) -> [[A, B] || A <- terms(), B <- terms()].
+
+    terms() ->
+        [0, 1, 2, -3, 70, 1 bsl 62, -(1 bsl 62) - 1, 0.0, -0.0, 1.0, -2.5, 1.0e308, a, true, false,
+         [], [1, a], [1 | a], {}, {1, 2}, {0, -1}, {a, b, c}, \#{}, \#{1 => a, 1.0 => b, a => 1},
+         <<>>, <<"abc">>, <<1, 2:3>>, self(), fun(X) -> X end].
+
+    plain(Term) when is_pid(Term) -> pid;
+    plain(Term) when is_function(Term) -> function;
+    plain(Term) -> Term.
+    """
+
+    calls =
+      for {{:ets, :_ms_compile, 1}, {:erlang, name, arity}} <- CallGraph.erlang_mfa_edges(),
+          {name, arity} not in [is_integer: 3, node: 0],
+          do: {:call, [name, arity]}
 
     other_modules =
       Enum.map([:ets, :lists], fn module ->

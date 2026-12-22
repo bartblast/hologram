@@ -12,10 +12,11 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Receives do
   # remove_message, so nothing is awaited there in waiting mode.
   #
   # In pausable mode wait ends the block, and the process waits until it gets a message. The cursor
-  # stays where it is, so the function goes on at loop_rec with the new message. The x registers
-  # aren't kept, as on the BEAM. wait_timeout does the same, and when the timeout passes first, the
-  # function goes on at the code after it, which starts with the timeout instruction. In the other
-  # modes both raise when the process would have to wait.
+  # stays where it is, or moves back to a priority message that goes in before it, so the function
+  # goes on at loop_rec with the new message. The x registers aren't kept, as on the BEAM.
+  # wait_timeout does the same, and when the timeout passes first, the function goes on at the code
+  # after it, which starts with the timeout instruction. In the other modes both raise when the
+  # process would have to wait.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Blocks

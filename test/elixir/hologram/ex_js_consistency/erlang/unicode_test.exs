@@ -371,6 +371,9 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
   end
 
   describe "characters_to_nfc_binary/1" do
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+
     test "normalizes combining characters to NFC" do
       assert :unicode.characters_to_nfc_binary("a\u030a") == "å"
     end
@@ -959,6 +962,9 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
   end
 
   describe "characters_to_nfd_binary/1" do
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+
     test "decomposes combining characters to NFD" do
       assert :unicode.characters_to_nfd_binary("å") == "a\u030a"
     end
@@ -1154,6 +1160,9 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
   end
 
   describe "characters_to_nfkc_binary/1" do
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+
     test "normalizes combining characters to NFKC" do
       assert :unicode.characters_to_nfkc_binary("a\u030a") == "å"
     end
@@ -1393,6 +1402,9 @@ defmodule Hologram.ExJsConsistency.Erlang.UnicodeTest do
   end
 
   describe "characters_to_nfkd_binary/1" do
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+
     test "normalizes combining characters to NFKD" do
       # Input: "a" + combining ring above (decomposed form)
       # NFKD: keeps it as decomposed

@@ -1905,6 +1905,9 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
   # Each case runs with 3 and with 4 args, since the functions differ only for a missing key.
   describe "lookup_element/3 and lookup_element/4" do
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+
     test "gives the element, or a list of them in a bag" do
       for {type, objects, expected} <- [
             {:bag, [{:a, 2}, {:a, 1, 3}, {:a, 2}], [2, 1]},
@@ -3285,6 +3288,9 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   # Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
   # the default.
   describe "update_counter/3 and update_counter/4" do
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+
     @counter_message "the value in the given position, in the object, is not an integer"
     @invalid_op_message "not a valid update operation"
 
@@ -3517,6 +3523,9 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   # Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
   # the default.
   describe "update_element/3 and update_element/4" do
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+
     test "updates the object with the key and no others" do
       for type <- [:ordered_set, :set],
           {element_spec, expected} <- [

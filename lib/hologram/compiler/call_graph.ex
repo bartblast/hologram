@@ -284,6 +284,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_kernel_errors, :_format_error_map, 3}, {:erl_kernel_errors, :_expand_error, 1}},
     {{:erl_kernel_errors, :format_error, 2}, {:erl_kernel_errors, :_format_error_map, 3}},
     {{:erl_kernel_errors, :format_error, 2}, {:erl_kernel_errors, :_format_os_error, 3}},
+    {{:erl_stdlib_errors, :_check_io_arguments, 2}, {:erl_stdlib_errors, :_must_be_fun, 2}},
+    {{:erl_stdlib_errors, :_check_io_arguments, 2}, {:unicode, :_utf8_need, 1}},
+    {{:erl_stdlib_errors, :_check_io_format, 3}, {:erl_stdlib_errors, :_check_format_string, 1}},
+    {{:erl_stdlib_errors, :_check_io_format, 3}, {:erl_stdlib_errors, :_check_io_arguments, 2}},
+    {{:erl_stdlib_errors, :_check_io_format, 3}, {:erl_stdlib_errors, :_must_be_list, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_binary, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3},
      {:erl_stdlib_errors, :_must_be_binary_replacement, 1}},
@@ -341,7 +346,13 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :_make_hash, 1}, {:erlang, :_atom_hash, 1}},
     {{:erlang, :_make_hash, 1}, {:erlang, :_make_hash2, 1}},
     {{:erlang, :_make_hash2, 1}, {:erlang, :_atom_hash, 1}},
+    {{:erlang, :_monitor, 3}, {:erlang, :_monitor_options, 1}},
+    {{:erlang, :_process_flag_value, 2}, {:erlang, :_next_heap_size, 1}},
+    {{:erlang, :_spawn_with_options, 5}, {:erlang, :_monitor_options, 1}},
+    {{:erlang, :_spawn_with_options, 5}, {:erlang, :_process_flag_value, 2}},
     {{:erlang, :big_binary_to_int, 2}, {:erts_internal, :binary_to_integer, 2}},
+    {{:erlang, :binary_part, 2}, {:erlang, :_binary_part, 3}},
+    {{:erlang, :binary_part, 3}, {:erlang, :_binary_part, 3}},
     {{:erlang, :binary_to_existing_atom, 2}, {:erlang, :binary_to_atom, 2}},
     {{:erlang, :binary_to_term, 1}, {:erlang, :_local_term_hash, 1}},
     {{:erlang, :binary_to_term, 1}, {:zlib, :_inflate, 2}},
@@ -352,6 +363,10 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :demonitor, 2}, {:erlang, :_demonitor, 2}},
     {{:erlang, :error, 1}, {:erlang, :error, 3}},
     {{:erlang, :error, 2}, {:erlang, :error, 3}},
+    {{:erlang, :exit, 2}, {:erlang, :_exit, 4}},
+    {{:erlang, :exit, 3}, {:erlang, :_exit, 4}},
+    {{:erlang, :exit_signal, 2}, {:erlang, :_exit, 4}},
+    {{:erlang, :exit_signal, 3}, {:erlang, :_exit, 4}},
     {{:erlang, :float_to_binary, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
@@ -360,6 +375,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
     {{:erlang, :is_map_key, 2}, {:maps, :is_key, 2}},
+    {{:erlang, :link, 1}, {:erlang, :_link, 2}},
+    {{:erlang, :link, 2}, {:erlang, :_link, 2}},
     {{:erlang, :list_to_existing_atom, 1}, {:erlang, :list_to_atom, 1}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime, 0}},
     {{:erlang, :localtime, 0}, {:erlang, :universaltime_to_localtime, 1}},
@@ -373,6 +390,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :md5_final, 1}, {:erlang, :_md5_hash_blocks, 2}},
     {{:erlang, :md5_update, 2}, {:erlang, :_md5_hash_blocks, 2}},
     {{:erlang, :md5_update, 2}, {:erlang, :iolist_to_binary, 1}},
+    {{:erlang, :monitor, 2}, {:erlang, :_monitor, 3}},
+    {{:erlang, :monitor, 3}, {:erlang, :_monitor, 3}},
     {{:erlang, :monitor_node, 2}, {:erlang, :_monitor_node_error, 2}},
     {{:erlang, :monitor_node, 3}, {:erlang, :_monitor_node_error, 2}},
     {{:erlang, :monotonic_time, 1}, {:erlang, :_convert_native_time, 2}},
@@ -394,8 +413,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :port_control, 3}, {:erts_internal, :port_control, 3}},
     {{:erlang, :port_info, 1}, {:erts_internal, :port_info, 1}},
     {{:erlang, :port_info, 2}, {:erts_internal, :port_info, 2}},
+    {{:erlang, :process_flag, 2}, {:erlang, :_process_flag_value, 2}},
     {{:erlang, :read_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :read_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :send, 2}, {:erlang, :_send, 3}},
+    {{:erlang, :send, 3}, {:erlang, :_send, 3}},
     {{:erlang, :send_after, 3}, {:erlang, :_start_timer, 5}},
     {{:erlang, :send_after, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :set_cookie, 2}, {:erlang, :error, 1}},
@@ -421,6 +443,70 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime, 0}, {:os, :system_time, 0}},
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :*, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :+, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :+, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :-, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :-, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :/, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :"/=", 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :<, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :"=/=", 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :"=:=", 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :"=<", 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :==, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :>, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :>=, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :abs, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :band, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :binary_part, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :binary_part, 3}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :bit_size, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :bnot, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :bor, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :bsl, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :bsr, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :bxor, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :byte_size, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :ceil, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :div, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :element, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :float, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :floor, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :hd, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_atom, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_binary, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_bitstring, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_boolean, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_float, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_function, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_function, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_integer, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_integer, 3}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_list, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_map, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_map_key, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_number, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_pid, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_port, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_record, 3}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_reference, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :is_tuple, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :length, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :map_get, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :map_size, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :max, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :min, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :node, 0}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :node, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :not, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :rem, 2}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :round, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :size, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :tl, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :trunc, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :tuple_size, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :xor, 2}},
     {{:ets, :_ms_compile, 1}, {:ets, :_ms_print_term, 3}},
     {{:ets, :info, 1}, {:ets, :_info_item, 2}},
     {{:ets, :info, 2}, {:ets, :_info_item, 2}},
@@ -481,6 +567,14 @@ defmodule Hologram.Compiler.CallGraph do
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
     {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 1}}
   ]
+
+  # The private port that explains why a call of a function of :io that takes a format failed. The
+  # formatting of its errors in the client runtime calls it when it's in a bundle, and gives only the
+  # bare "argument error" otherwise. So it ships only in apps whose code reaches one of these
+  # functions.
+  @io_format_edges for function <- [:format, :fwrite],
+                       arity <- 1..3,
+                       do: {{:io, function, arity}, {:erl_stdlib_errors, :_check_io_format, 3}}
 
   # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
   # "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers, which awaits the
@@ -856,8 +950,9 @@ defmodule Hologram.Compiler.CallGraph do
   where the callee module is read from data (e.g. a struct's calendar field),
   edges needed by client-runtime mechanisms (e.g. error message derivation),
   edges from the functions of IO.ANSI that return escape codes to the port that
-  shows them in the browser's console, and an edge from each ported Erlang
-  function that calls callbacks to the callback call vertex (see
+  shows them in the browser's console, edges from the functions of :io that take
+  a format to the port that explains their errors, and an edge from each ported
+  Erlang function that calls callbacks to the callback call vertex (see
   `callback_call_vertex/0`).
   """
   @spec add_non_discoverable_edges(t) :: t
@@ -873,6 +968,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Digraph.add_edges(client_runtime_edges)
       |> Digraph.add_edges(@dynamic_dispatch_edges)
       |> Digraph.add_edges(@erlang_mfa_edges)
+      |> Digraph.add_edges(@io_format_edges)
       |> Digraph.add_edges(callback_call_edges)
     end)
 

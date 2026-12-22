@@ -651,6 +651,39 @@ const Erlang_Erts_Internal = {
   // End port_info/2
   // Deps: []
 
+  // The BEAM returns a reference for a process other than the caller, and sends it the answer as a
+  // {Ref, Answer} message. Here the answer is always returned, which erlang:process_flag/3 takes too.
+  // Start process_flag/3
+  "process_flag/3": (pid, flag, value) => {
+    const process = Type.isPid(pid)
+      ? Interpreter.scheduler().lookup(pid)
+      : null;
+
+    if (process === null) {
+      return Type.atom("badtype");
+    }
+
+    const isValid =
+      Type.isAtom(flag) &&
+      Type.atomToString(flag) === "save_calls" &&
+      Type.isInteger(value) &&
+      Type.integerToBigInt(value) >= 0n &&
+      Type.integerToBigInt(value) <= 10_000n;
+
+    if (!isValid) {
+      return Type.atom("badarg");
+    }
+
+    const oldValue = process.flags?.get("save_calls") ?? Type.integer(0);
+
+    process.flags ??= new Map();
+    process.flags.set("save_calls", value);
+
+    return oldValue;
+  },
+  // End process_flag/3
+  // Deps: []
+
   // Start time_unit/0
   "time_unit/0": () => {
     return Type.integer(1_000_000_000n);
