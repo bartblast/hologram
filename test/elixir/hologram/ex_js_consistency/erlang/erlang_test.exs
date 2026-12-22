@@ -10095,6 +10095,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "link/1" do
     # The client-only tests have no counterpart here:
     # "throws a ProcessExit outside the loop for a process of another node when the caller doesn't trap exits"
+    # "is in the trace once, above its caller"
     # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     test "links the caller and the process with the PID" do
@@ -10224,6 +10225,116 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert noproc_frame == {:erlang, :link, [closed_port()], @erts_info}
+    end
+  end
+
+  describe "link/2" do
+    @valid_options [[], [:priority], [:priority, :priority]]
+
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+    # "throws when the build doesn't ship the scheduler"
+
+    test "links the caller and the process with the PID, with each option" do
+      for options <- @valid_options do
+        pid = spawn(fn -> Process.sleep(:infinity) end)
+
+        assert :erlang.link(pid, options) === true
+        assert {:links, [pid]} == Process.info(self(), :links)
+        assert {:links, [self()]} == Process.info(pid, :links)
+
+        Process.unlink(pid)
+      end
+    end
+
+    test "does nothing for the caller itself" do
+      for options <- @valid_options do
+        assert :erlang.link(self(), options) === true
+      end
+
+      assert {:links, []} == Process.info(self(), :links)
+    end
+
+    test "raises ErlangError for a process that has ended and a port" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      for target <- [pid, closed_port()], options <- @valid_options do
+        assert_error ErlangError,
+                     build_erlang_error_msg(":noproc"),
+                     {:erlang, :link, [target, options]}
+      end
+    end
+
+    test "gives a caller that traps exits an EXIT message for a process that has ended, a port and a process of another node" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      Process.flag(:trap_exit, true)
+
+      for {target, reason} <- [
+            {pid, :noproc},
+            {closed_port(), :noproc},
+            {remote_pid(), :noconnection}
+          ],
+          options <- @valid_options do
+        assert :erlang.link(target, options) === true
+        assert_receive {:EXIT, ^target, ^reason}
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not a pid or a port" do
+      for options <- @valid_options do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a pid or a port"),
+                     {:erlang, :link, [:a, options]}
+      end
+    end
+
+    test "raises ArgumentError if the first argument is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the port identifier does not refer to an existing port"
+                   ),
+                   {:erlang, :link, [remote_port(), []]}
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      for option <- [:a, 1, {:priority, true}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :link, [self(), [:priority, option]]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      for {options, text} <- [
+            {:priority, "not a list"},
+            {[:priority | :priority], "not a proper list"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, text),
+                     {:erlang, :link, [self(), options]}
+      end
+    end
+
+    test "checks the options before the first argument" do
+      args = [:a, [:a]]
+
+      assert link_error_frame(args) ==
+               {:erlang, :link, args, [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries the options for an invalid first argument and noproc" do
+      for target <- [:a, closed_port()] do
+        assert link_error_frame([target, []]) == {:erlang, :link, [target, []], @erts_info}
+      end
+    end
+
+    defp link_error_frame(args) do
+      apply(:erlang, :link, args)
+    rescue
+      _error -> hd(wrap_term(__STACKTRACE__))
     end
   end
 

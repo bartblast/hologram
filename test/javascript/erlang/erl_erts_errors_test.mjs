@@ -1087,6 +1087,76 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang link: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("link", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang link/2: not a pid or a port", () => {
+      const stacktrace = erlangStacktrace(
+        "link",
+        Type.list([Type.atom("a"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid or a port")]]),
+      );
+    });
+
+    it("erlang link/2: bad option next to an invalid pid or port", () => {
+      const stacktrace = erlangStacktrace(
+        "link",
+        Type.list([Type.atom("a"), Type.list([Type.atom("a")])]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang link/2: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "link",
+        Type.list([Type.atom("a"), Type.atom("a")]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang link/2: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "link",
+        Type.list([
+          Type.atom("a"),
+          Type.improperList([Type.atom("a"), Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a proper list")]]),
+      );
+    });
+
     it("erlang list_to_atom: not a list", () => {
       const stacktrace = erlangStacktrace(
         "list_to_atom",

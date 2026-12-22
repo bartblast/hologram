@@ -628,8 +628,12 @@ const Erlang_Erl_Erts_Errors = {
         return [];
 
       case "link": {
-        if (args?.length !== 1) {
+        if (args?.length !== 1 && args?.length !== 2) {
           return [];
+        }
+
+        if (args.length === 2 && isCause("badopt")) {
+          return ["", mustBeOptionList(args[1])];
         }
 
         if (Type.isPid(args[0])) {

@@ -222,6 +222,96 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
     end
   end
 
+  describe "link/2" do
+    test "each kind of target and option", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_link_opts, "f/3", """
+        f(Kind, Opts, IsTrapping) ->
+          Target = target(Kind),
+          process_flag(trap_exit, IsTrapping),
+          Result = link(Target, Opts),
+          {Result, receive {'EXIT', Target, Reason} -> Reason after 0 -> none end}.
+        target(self) -> self();
+        target(dead_pid) -> dead_pid();
+        target(port) -> closed_port();
+        target(remote_pid) -> remote_pid();
+        target(remote_port) -> remote_port();
+        target(Target) -> Target.
+        """)
+
+      calls_with_results =
+        for opts <- [[], [:priority], [:priority, :priority]],
+            {kind, trapping?, result} <- [
+              {:self, false, {:ok, {true, :none}}},
+              {:self, true, {:ok, {true, :none}}},
+              {:dead_pid, false, {:error, :error, :noproc}},
+              {:dead_pid, true, {:ok, {true, :noproc}}},
+              {:port, false, {:error, :error, :noproc}},
+              {:port, true, {:ok, {true, :noproc}}},
+              {:remote_pid, true, {:ok, {true, :noconnection}}},
+              {:remote_port, false, {:error, :error, :badarg}},
+              {:a, false, {:error, :error, :badarg}}
+            ] do
+          {{:f, [kind, opts, trapping?]}, result}
+        end
+
+      bad_calls_with_results =
+        for kind <- [:self, :dead_pid, :a],
+            opts <- [:priority, [:a], [:priority | :priority], [{:priority, true}]] do
+          {{:f, [kind, opts, false]}, {:error, :error, :badarg}}
+        end
+
+      {calls, results} = Enum.unzip(calls_with_results ++ bad_calls_with_results)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+
+    test "the end of the linked process, trapping and not", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_link_opts_ends, "trapping/1, not_trapping/1", """
+        trapping(Opts) ->
+          process_flag(trap_exit, true),
+          Pid = waiting(fun() -> exit(boom) end),
+          link(Pid, Opts),
+          Pid ! go,
+          receive {'EXIT', Pid, Reason} -> Reason after 5000 -> none end.
+        not_trapping(Opts) ->
+          Pid = waiting(fun() ->
+            Linked = waiting(fun() -> exit(boom) end),
+            link(Linked, Opts),
+            Linked ! go,
+            receive after 5000 -> alive end
+          end),
+          Ref = monitor(process, Pid),
+          Pid ! go,
+          receive {'DOWN', Ref, process, Pid, Reason} -> Reason after 10000 -> none end.
+        """)
+
+      calls = for fun <- [:trapping, :not_trapping], opts <- [[], [:priority]], do: {fun, [opts]}
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == List.duplicate({:ok, :boom}, 4)
+    end
+
+    test "to a process of another node ends the caller when it doesn't trap exits", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:links_test_link_opts_remote_ends, "f/1", """
+        f(Opts) ->
+          Pid = waiting(fun() ->
+            link(remote_pid(), Opts),
+            receive after 5000 -> alive end
+          end),
+          Ref = monitor(process, Pid),
+          Pid ! go,
+          receive {'DOWN', Ref, process, Pid, Reason} -> Reason after 10000 -> none end.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, [[]]}, {:f, [[:priority]]}], tmp_dir) ==
+               [{:ok, :noconnection}, {:ok, :noconnection}]
+    end
+  end
+
   describe "unlink/1" do
     test "of a process it isn't linked to, one that has ended, a port and one of another node", %{
       tmp_dir: tmp_dir

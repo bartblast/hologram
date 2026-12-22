@@ -18361,6 +18361,11 @@ describe("Erlang", () => {
     });
 
     // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace("link", [atomA], "_link", 2);
+    });
+
+    // Client-only
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -18371,6 +18376,182 @@ describe("Erlang", () => {
           "client processes need pausable execution, which is off",
         );
       }
+    });
+  });
+
+  describe("link/2", () => {
+    const link = Erlang["link/2"];
+
+    const priority = Type.atom("priority");
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+
+    const validOptions = [
+      Type.list(),
+      Type.list([priority]),
+      Type.list([priority, priority]),
+    ];
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    function linkedPids(process) {
+      return [...(process.links?.values() ?? [])];
+    }
+
+    it("links the caller and the process with the PID, with each option", () => {
+      const caller = Scheduler.current();
+
+      for (const options of validOptions) {
+        const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+        Scheduler.run();
+
+        assertBoxedTrue(link(process.pid, options));
+        assert.deepStrictEqual(linkedPids(caller), [process.pid]);
+        assert.deepStrictEqual(linkedPids(process), [caller.pid]);
+
+        Scheduler.unlink(caller, process);
+      }
+    });
+
+    it("does nothing for the caller itself", () => {
+      const caller = Scheduler.current();
+
+      for (const options of validOptions) {
+        assertBoxedTrue(link(caller.pid, options));
+      }
+
+      assert.deepStrictEqual(linkedPids(caller), []);
+    });
+
+    it("raises ErlangError for a process that has ended and a port", () => {
+      for (const target of [deadPid(), closedPort]) {
+        for (const options of validOptions) {
+          assertBoxedError(
+            () => link(target, options),
+            "ErlangError",
+            buildErlangErrorMsg(":noproc"),
+          );
+        }
+      }
+    });
+
+    it("gives a caller that traps exits an EXIT message for a process that has ended, a port and a process of another node", () => {
+      const caller = Scheduler.current();
+      caller.trapExit = true;
+
+      for (const [target, reason] of [
+        [deadPid(), "noproc"],
+        [closedPort, "noproc"],
+        [remotePid, "noconnection"],
+      ]) {
+        for (const options of validOptions) {
+          assertBoxedTrue(link(target, options));
+
+          assert.deepStrictEqual(caller.mailbox, [
+            Type.tuple([Type.atom("EXIT"), target, Type.atom(reason)]),
+          ]);
+
+          Scheduler.takeMessage(caller, () => true);
+        }
+      }
+
+      assert.deepStrictEqual(linkedPids(caller), []);
+    });
+
+    it("raises ArgumentError if the first argument is not a pid or a port", () => {
+      for (const options of validOptions) {
+        assertBoxedError(
+          () => link(atomA, options),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a pid or a port"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the first argument is a port of another node", () => {
+      assertBoxedError(
+        () => link(remotePort, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the port identifier does not refer to an existing port",
+        ),
+      );
+    });
+
+    it("raises ArgumentError if an option is invalid", () => {
+      for (const option of [
+        atomA,
+        integer1,
+        Type.tuple([priority, Type.boolean(true)]),
+      ]) {
+        assertBoxedError(
+          () => link(ERTS.INIT_PID, Type.list([priority, option])),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid option in list"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the options are not a proper list", () => {
+      for (const [options, text] of [
+        [priority, "not a list"],
+        [Type.improperList([priority, priority]), "not a proper list"],
+      ]) {
+        assertBoxedError(
+          () => link(ERTS.INIT_PID, options),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, text),
+        );
+      }
+    });
+
+    it("checks the options before the first argument", () => {
+      const args = [atomA, Type.list([atomA])];
+
+      assert.deepStrictEqual(catchError(() => link(...args)).stacktrace, [
+        ertsErrorFrame("link", Type.list(args), "badopt"),
+      ]);
+    });
+
+    it("error frame carries the options for an invalid first argument and noproc", () => {
+      for (const target of [atomA, closedPort]) {
+        const args = [target, Type.list()];
+
+        assert.deepStrictEqual(catchError(() => link(...args)).stacktrace, [
+          ertsErrorFrame("link", Type.list(args)),
+        ]);
+      }
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace("link", [atomA, Type.list()], "_link", 2);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => link(ERTS.INIT_PID, Type.list()),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
     });
   });
 

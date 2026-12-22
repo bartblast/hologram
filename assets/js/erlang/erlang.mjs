@@ -758,6 +758,78 @@ const Erlang = {
   // End _is_valid_time_unit/1
   // Deps: []
 
+  // Shared by link/1 and link/2, which gives the options, JS null for link/1. The client has no
+  // distribution, so a link to a process of another node goes down at once, and it has no live ports.
+  // The priority option is checked, but it changes nothing yet.
+  // Start _link/2
+  "_link/2": (pidOrPort, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raise = (reason, cause) => {
+      const args = options === null ? [pidOrPort] : [pidOrPort, options];
+
+      Interpreter.raiseBifError(
+        reason,
+        "erlang",
+        "link",
+        args,
+        undefined,
+        cause,
+      );
+    };
+
+    const isPriority = (option) =>
+      Type.isAtom(option) && Type.atomToString(option) === "priority";
+
+    if (
+      options !== null &&
+      !(
+        Type.isProperList(options) &&
+        Type.listToArray(options).every(isPriority)
+      )
+    ) {
+      raise("badarg", "badopt");
+    }
+
+    const isPid = Type.isPid(pidOrPort);
+
+    const isLocalPort =
+      Type.isPort(pidOrPort) && pidOrPort.node === ERTS.nodeTable.CLIENT_NODE;
+
+    if (!isPid && !isLocalPort) {
+      raise("badarg");
+    }
+
+    const current = scheduler.current();
+
+    // A PID of the client's node from another creation goes on to lookup(), which finds no process
+    // for it, so it gets noproc, as on the BEAM.
+    if (isPid && pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE) {
+      scheduler.exitSignal(
+        pidOrPort,
+        current,
+        Type.atom("noconnection"),
+        "link",
+      );
+
+      return Type.boolean(true);
+    }
+
+    const process = isPid ? scheduler.lookup(pidOrPort) : null;
+
+    if (process !== null) {
+      scheduler.link(current, process);
+    } else if (current.trapExit) {
+      scheduler.exitSignal(pidOrPort, current, Type.atom("noproc"), "link");
+    } else {
+      raise("noproc");
+    }
+
+    return Type.boolean(true);
+  },
+  // End _link/2
+  // Deps: []
+
   // Returns the 32-bit hash, as a number, that the local external term format stores in front of
   // the given bytes of a term. It's seeded per page load, so the bytes another page or a BEAM node
   // made don't match it, as with another node on the BEAM.
@@ -5657,49 +5729,19 @@ const Erlang = {
   // End length/1
   // Deps: []
 
-  // The client has no distribution, so a link to a process of another node goes down at once, and
-  // it has no live ports.
   // Start link/1
   "link/1": (pidOrPort) => {
-    const scheduler = Interpreter.scheduler();
-    const isPid = Type.isPid(pidOrPort);
-
-    const isLocalPort =
-      Type.isPort(pidOrPort) && pidOrPort.node === ERTS.nodeTable.CLIENT_NODE;
-
-    if (!isPid && !isLocalPort) {
-      Interpreter.raiseBifError("badarg", "erlang", "link", [pidOrPort]);
-    }
-
-    const current = scheduler.current();
-
-    // A PID of the client's node from another creation goes on to lookup(), which finds no process
-    // for it, so it gets noproc, as on the BEAM.
-    if (isPid && pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE) {
-      scheduler.exitSignal(
-        pidOrPort,
-        current,
-        Type.atom("noconnection"),
-        "link",
-      );
-
-      return Type.boolean(true);
-    }
-
-    const process = isPid ? scheduler.lookup(pidOrPort) : null;
-
-    if (process !== null) {
-      scheduler.link(current, process);
-    } else if (current.trapExit) {
-      scheduler.exitSignal(pidOrPort, current, Type.atom("noproc"), "link");
-    } else {
-      Interpreter.raiseBifError("noproc", "erlang", "link", [pidOrPort]);
-    }
-
-    return Type.boolean(true);
+    return Erlang["_link/2"](pidOrPort, null);
   },
   // End link/1
-  // Deps: []
+  // Deps: [:erlang._link/2]
+
+  // Start link/2
+  "link/2": (pidOrPort, options) => {
+    return Erlang["_link/2"](pidOrPort, options);
+  },
+  // End link/2
+  // Deps: [:erlang._link/2]
 
   // Start list_to_atom/1
   "list_to_atom/1": (codePoints) => {

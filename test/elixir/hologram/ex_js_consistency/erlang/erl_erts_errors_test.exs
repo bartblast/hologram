@@ -468,6 +468,45 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid or a port"}
     end
 
+    test "erlang link: arity instead of args" do
+      stacktrace = [{:erlang, :link, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang link/2: not a pid or a port" do
+      stacktrace = [{:erlang, :link, [:a, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid or a port"}
+    end
+
+    test "erlang link/2: bad option next to an invalid pid or port" do
+      stacktrace = [
+        {:erlang, :link, [:a, [:a]], [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid option in list"
+             }
+    end
+
+    test "erlang link/2: options not a list" do
+      stacktrace = [
+        {:erlang, :link, [:a, :a], [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a list"}
+    end
+
+    test "erlang link/2: options not a proper list" do
+      stacktrace = [
+        {:erlang, :link, [:a, [:a | :a]],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a proper list"}
+    end
+
     test "erlang list_to_atom: not a list" do
       stacktrace = [{:erlang, :list_to_atom, [:a], @error_info}]
 
