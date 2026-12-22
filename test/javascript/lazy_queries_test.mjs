@@ -1608,6 +1608,29 @@ describe("LazyQueries", () => {
       assert.isFalse(LazyQueries.isOwed(TASK, LAST));
     });
 
+    it("is filed without how far the log went at its page", () => {
+      LocalDatabase.deleteRow(TASK, "t0");
+
+      LazyQueries.takeTab(
+        "tab_2",
+        [],
+        [
+          {
+            facts: {},
+            id: "t0",
+            logSeq: 9,
+            refilled: false,
+            row: {id: "t0"},
+            type: TASK,
+            waiting: null,
+          },
+        ],
+      );
+
+      assert.isTrue(LocalDatabase.isCarried(TASK, "t0"));
+      assert.isNull(LocalDatabase.logSeq(TASK, "t0"));
+    });
+
     it("waits no more once its page was answered without it, as it's gone", () => {
       handOver("t0");
       LocalDatabase.deleteRow(TASK, "t0");
@@ -1629,6 +1652,28 @@ describe("LazyQueries", () => {
   });
 
   describe("takeHeldRecords()", () => {
+    // An own answer that changed the copy before is no part of the one taken.
+    it("takes a later answer's word of how far the log went with a carried row it files", () => {
+      LocalDatabase.markAnswered(TASK, "t1");
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.markCarried(TASK, "t1");
+
+      LazyQueries.takeHeldRecords([
+        {
+          facts: {},
+          id: "t1",
+          logSeq: 7,
+          row: {id: "t1"},
+          type: TASK,
+          waiting: null,
+        },
+      ]);
+
+      LocalDatabase.noteHeldLogSeq(TASK, "t1", 9);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 9);
+    });
+
     it("takes how far the log went with each row it files", () => {
       const record = (id, extra = {}) => ({
         facts: {},

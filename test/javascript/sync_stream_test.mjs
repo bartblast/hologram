@@ -1508,23 +1508,6 @@ describe("SyncStream", () => {
       assert.equal(record.logSeq, 9);
     });
 
-    // A migration can have changed the row with nothing in the log.
-    it("writes none from a server that runs another model", () => {
-      const persisting = sinon.stub(Durability, "persistFrame");
-
-      LocalDatabase.putRow(TASK, {id: "t1", title: "Held"});
-      LocalDatabase.noteLogSeq(TASK, "t1", 5);
-
-      eventSource.listeners.sync_deltas({
-        data: frame({data_model_digest: "b7e1d4", log_seq: 9}),
-      });
-
-      const [record] = persisting.firstCall.args[0];
-
-      assert.equal(record.row.title, "Draft copy");
-      assert.notProperty(record, "logSeq");
-    });
-
     // The marks the frame puts on this browser's own batches go down with its rows, onto the
     // stored records, whether or not this tab still holds the batch.
     it("writes the frame's landing with its rows", () => {
@@ -2005,10 +1988,7 @@ describe("SyncStream", () => {
       let persisting;
 
       beforeEach(() => {
-        SyncStream.servedDataModelDigest = "a3f9c2";
-
         globalThis.Hologram.sync = {
-          dataModelDigest: "a3f9c2",
           lazyTypes: [TASK],
           model: {
             [PROJECT]: {
@@ -2344,26 +2324,6 @@ describe("SyncStream", () => {
 
         assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 7);
       });
-
-      for (const [name, servedDataModelDigest] of [
-        ["runs another model", "b7e1d4"],
-        ["hasn't said what model it runs", null],
-      ]) {
-        it(`leaves what a held row had when the server ${name}`, () => {
-          SyncStream.servedDataModelDigest = servedDataModelDigest;
-          LocalDatabase.noteLogSeq(TASK, "t1", 5);
-
-          query({
-            ids: {[PROJECT]: ["p1"], [TASK]: ["t1"]},
-            links: {[PROJECT]: {tasks: {p1: ["t1"]}}},
-            log_seq: 7,
-            scope: "held",
-          });
-
-          assert.equal(LocalDatabase.logSeq(TASK, "t1"), 5);
-          assert.isNull(LocalDatabase.logSeq(PROJECT, "p1"));
-        });
-      }
 
       // The answer to the batch can come before what the session read ahead of the batch.
       it("keeps none with a row an answer to this client's own batch changed", () => {

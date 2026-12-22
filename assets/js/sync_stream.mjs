@@ -90,7 +90,7 @@ export default class SyncStream {
   // with the stream that delivered it: the listeners are registered again on every new stream,
   // and a place held with them would be dropped exactly when the client needs it to say what it
   // already has. What it is made of is the server's business - it is kept and handed back, and only
-  // the seq at its front and the rebuild it names are read (see LocalDatabase.restore).
+  // the seq at its front, the rules and the rebuild it names are read (see LocalDatabase.restore).
   static syncCursor = null;
 
   // Whether every row under the place held was taken under this bundle's lazy types: from this
@@ -505,12 +505,7 @@ export default class SyncStream {
 
         $.noteServedModel(frame.data_model_digest);
 
-        // The frame names the model of the server that read its rows. One of another model can have
-        // read what a migration changed, which its log seq doesn't cover (see
-        // LocalDatabase.restore).
-        const written = Deltas.apply(frame.deltas, {
-          logSeq: $.servedAcrossModels() ? null : frame.log_seq,
-        });
+        const written = Deltas.apply(frame.deltas, {logSeq: frame.log_seq});
 
         // The whole row is here, and the group is handed the frame, so no tab has to be told of it.
         for (const [type, rows] of Object.entries(
@@ -936,17 +931,12 @@ export default class SyncStream {
 
   // The rows the session found this client may read, out of a page it was shown, as type -> ids, and
   // the links at them (see #relink). From here on the stream vouches for the rows, so they are
-  // stored, each with how far the log went when the session read them. Only when the server is known
-  // to run this bundle's model, which the answer doesn't name (see receiveFrame). Otherwise each
-  // keeps what it had, which covers what it holds.
+  // stored, each with how far the log went when the session read them.
   static #receiveHeld(idsByType, links, logSeq) {
     // What a frame before it left (see LocalDatabase.takeStoredFactRemovals).
     LocalDatabase.takeStoredFactRemovals();
 
     $.#relink(idsByType, links);
-
-    const isServedByOwnModel =
-      $.servedDataModelDigest !== null && !$.servedAcrossModels();
 
     const told = [];
     const written = [];
@@ -965,10 +955,7 @@ export default class SyncStream {
         LocalDatabase.unmarkCarried(type, id);
 
         if (isHeld) {
-          if (isServedByOwnModel) {
-            LocalDatabase.noteHeldLogSeq(type, id, logSeq);
-          }
-
+          LocalDatabase.noteHeldLogSeq(type, id, logSeq);
           written.push(`${type} ${id}`);
         }
       }

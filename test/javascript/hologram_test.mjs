@@ -7996,7 +7996,9 @@ describe("Hologram", () => {
             ...payloadFor("pointed-1"),
             actorKey: "u1",
             identityPeriod: IdentityTracker.period,
+            syncLogSeq: "9007199254740995",
             syncPoint: "9007199254740993",
+            syncPolicyDigest: "p0",
             syncRebuildSeq: 3,
             syncRows: {},
             syncTokensDigest: "digest-1",
@@ -8017,7 +8019,9 @@ describe("Hologram", () => {
 
           sinon.assert.calledOnceWithMatch(dataLayer.ingestMountData, {
             pageDigest: "pointed-1",
+            syncLogSeq: "9007199254740995",
             syncPoint: "9007199254740993",
+            syncPolicyDigest: "p0",
             syncRebuildSeq: 3,
             syncTokensDigest: "digest-1",
           });
@@ -10102,7 +10106,9 @@ describe("Hologram", () => {
         subReceiptDrops: serialized(Type.list()),
         syncCountTypes: {},
         syncCounts: {},
+        syncLogSeq: "9007199254740995",
         syncPoint: "9007199254740993",
+        syncPolicyDigest: "p0",
         syncRebuildSeq: 3,
         syncRows: {},
         syncTokensDigest: "digest-1",
@@ -10135,7 +10141,9 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnceWithMatch(ingestMountData, {
           pageModule,
+          syncLogSeq: "9007199254740995",
           syncPoint: "9007199254740993",
+          syncPolicyDigest: "p0",
           syncRebuildSeq: 3,
           syncTokensDigest: "digest-1",
         });

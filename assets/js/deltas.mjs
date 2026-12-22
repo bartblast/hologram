@@ -48,12 +48,11 @@ export default class Deltas {
   // the store read: the page's copy stays when the tab leads from the store and the store, under the
   // same digest of the sync tokens, isn't past the page's render, unless a queued batch moves a
   // counter of the row. So it does in any tab when the stored copy is known to have been read no
-  // later than the page's. Otherwise the stored copy goes over it, less the values the page is known
-  // to have newer (see LocalDatabase.restore).
+  // later than the page's, under the same rules. Otherwise the stored copy goes over it, less the
+  // values the page is known to have newer (see LocalDatabase.restore).
   //
-  // `logSeq` is how far the log went when the frame's rows were read, null or undefined for a frame
-  // that doesn't say, for one of a server of another model and for rows a page carried. It's kept
-  // with the rows the frame leaves as it told them (see #noteLogSeq).
+  // `logSeq` is how far the log went when the rows were read, null or undefined for a frame or a page
+  // that doesn't say. It's kept with the rows left as they were told (see #noteLogSeq).
   //
   // Answers the rows this frame WROTE, each keyed "<type> <id>" - what a pending write of this
   // client's is matched against to learn that the base now holds its effect.
@@ -292,11 +291,11 @@ export default class Deltas {
     return hashed;
   }
 
-  // Keeps the frame's log seq with the row the given item just wrote, or the one held before when
-  // that's higher. Without one held before, nothing says how far what the item doesn't state goes, so
-  // the row gets the frame's only from a put, and only when it has no set the put leaves out. A drop
-  // later in the frame that takes a pair out of the row forgets the seq again. Never called for a
-  // dropped row, whose item is its id.
+  // Keeps the log seq of the frame or the page with the row the given item just wrote, or the one held
+  // before when that's higher. Without one held before, nothing says how far what the item doesn't
+  // state goes, so the row gets the given one only from a put, and only when it has no set the put
+  // leaves out. A drop later in the frame that takes a pair out of the row forgets the seq again.
+  // Never called for a dropped row, whose item is its id.
   static #noteLogSeq(op, type, item, heldLogSeq, logSeq) {
     const held = heldLogSeq ?? null;
 
@@ -306,7 +305,7 @@ export default class Deltas {
       LocalDatabase.noteLogSeq(
         type,
         item.id,
-        BigInt(held) > BigInt(logSeq) ? held : logSeq,
+        LocalDatabase.higherLogSeq(held, logSeq),
       );
     } else if (op === "put_entity") {
       LocalDatabase.noteFiledLogSeq(type, item.id, logSeq, item);

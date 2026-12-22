@@ -1764,15 +1764,44 @@ describe("Deltas", () => {
       assert.deepStrictEqual(logSeqs(TASK, "t1", "t2"), [null, null]);
     });
 
-    it("keeps none with a row a page carried", () => {
+    it("keeps none with a row of a page that names none", () => {
       Deltas.apply({put_entity: {[TASK]: [{id: "t1"}]}}, {insertOnly: true});
 
       assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
     });
 
+    it("keeps the page's with a row it carried, and raises it for a row patched", () => {
+      Deltas.apply(
+        {put_entity: {[TASK]: [{id: "t1"}]}},
+        {insertOnly: true, logSeq: 5},
+      );
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 5);
+
+      apply({patch_entity: {[TASK]: [{id: "t1", title: "Moved"}]}}, 8);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 8);
+    });
+
+    // A frame can tell a pair of a row the client doesn't hold.
+    it("keeps none with a page's row that has a set the page doesn't state", () => {
+      LocalDatabase.addFact(PROJECT, "tasks", "p1", "t1");
+
+      Deltas.apply(
+        {put_entity: {[PROJECT]: [{id: "p1"}]}},
+        {insertOnly: true, logSeq: 5},
+      );
+
+      assert.isNull(LocalDatabase.logSeq(PROJECT, "p1"));
+    });
+
     it("leaves the one of a held row a page carries again", () => {
       apply({put_entity: {[TASK]: [{id: "t1"}]}}, 5);
-      Deltas.apply({put_entity: {[TASK]: [{id: "t1"}]}}, {insertOnly: true});
+
+      Deltas.apply(
+        {put_entity: {[TASK]: [{id: "t1"}]}},
+        {insertOnly: true, logSeq: 8},
+      );
 
       assert.equal(LocalDatabase.logSeq(TASK, "t1"), 5);
     });

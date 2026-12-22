@@ -295,8 +295,10 @@ export default class LazyQueries {
         (LocalDatabase.baseRow(type, id) === null ||
           LocalDatabase.isCarried(type, id))
       ) {
-        $.#fileRecord(record);
+        // Before it's filed, since its log seq is of a copy the session checked rather than a page's
+        // (see LocalDatabase.noteLogSeq).
         LocalDatabase.unmarkCarried(type, id);
+        $.#fileRecord(record);
       }
     }
   }
@@ -1000,7 +1002,9 @@ export default class LazyQueries {
       }
 
       if (LocalDatabase.baseRow(type, id) === null) {
-        $.#fileRecord(record);
+        // Without its log seq, since that tab can hold another digest of the sync tokens than this
+        // one. The session's answer about the row brings one, or else the next frame that puts it.
+        $.#fileRecord(Object.assign({}, record, {logSeq: null}));
         LocalDatabase.markCarried(type, id);
 
         if (record.refilled || isBehind) {

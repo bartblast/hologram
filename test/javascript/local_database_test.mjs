@@ -2064,6 +2064,32 @@ describe("LocalDatabase", () => {
 
       assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
     });
+
+    it("notes the one covering both copies for such a row when it's given", () => {
+      LocalDatabase.noteFiledLogSeq(TASK, "t1", 7, {}, 9);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 9);
+    });
+  });
+
+  describe("higherLogSeq()", () => {
+    it("answers the higher one, as it came", () => {
+      assert.equal(LocalDatabase.higherLogSeq(5, 8), 8);
+      assert.equal(LocalDatabase.higherLogSeq(8, 5), 8);
+
+      // Read as Numbers the two would be equal.
+      assert.equal(
+        LocalDatabase.higherLogSeq("9007199254740993", "9007199254740992"),
+        "9007199254740993",
+      );
+    });
+
+    for (const unknown of [null, undefined]) {
+      it(`answers null when one is ${unknown}`, () => {
+        assert.isNull(LocalDatabase.higherLogSeq(unknown, 5));
+        assert.isNull(LocalDatabase.higherLogSeq(5, unknown));
+      });
+    }
   });
 
   describe("noteHeldLogSeq()", () => {
@@ -2082,6 +2108,21 @@ describe("LocalDatabase", () => {
       LocalDatabase.noteHeldLogSeq(TASK, "t1", 7);
 
       assert.equal(LocalDatabase.logSeq(TASK, "t1"), 7);
+    });
+
+    it("raises the one held", () => {
+      LocalDatabase.noteLogSeq(TASK, "t1", 5);
+      LocalDatabase.noteHeldLogSeq(TASK, "t1", 7);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 7);
+    });
+
+    // A page rendered after the session read the row brought it back.
+    it("leaves a higher one held", () => {
+      LocalDatabase.noteLogSeq(TASK, "t1", 9);
+      LocalDatabase.noteHeldLogSeq(TASK, "t1", 7);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 9);
     });
 
     it("notes none for a row an answer changed", () => {
@@ -2107,6 +2148,18 @@ describe("LocalDatabase", () => {
       LocalDatabase.noteHeldLogSeq(TASK, "t1", 7);
 
       assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+
+    it("leaves the page's with such a row a page brought back", () => {
+      answer();
+      LocalDatabase.deleteRow(TASK, "t1");
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.markCarried(TASK, "t1");
+      LocalDatabase.noteLogSeq(TASK, "t1", 9);
+      LocalDatabase.unmarkCarried(TASK, "t1");
+      LocalDatabase.noteHeldLogSeq(TASK, "t1", 7);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 9);
     });
 
     it("notes the seq for a row filed again after a reset", () => {
@@ -3105,9 +3158,27 @@ describe("LocalDatabase", () => {
         assert.isNull(logSeq());
       });
 
-      it("is not kept with a page's row that stays", () => {
+      for (const [name, pageLogSeq, expected] of [
+        ["the page's is kept when it's higher than the stored one", 9, 9],
+        ["the stored one is kept when it's higher than the page's", 5, 7],
+        ["none is kept when the page named none", null, null],
+      ]) {
+        it(`${name}, with a page's row that stays`, () => {
+          LocalDatabase.adoptSyncTokensDigest("digest-1");
+          LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
+          LocalDatabase.noteLogSeq(TASK, "t1", pageLogSeq);
+          restoreUnderPage([seqRecord({title: "Draft"}, {tags: ["g1"]})]);
+
+          assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "Ship it");
+          assert.equal(logSeq(), expected);
+        });
+      }
+
+      it("none is kept with a page's row that stays when the stored row names none", () => {
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
         LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
-        restoreUnderPage([seqRecord({title: "Draft"}, {tags: ["g1"]})]);
+        LocalDatabase.noteLogSeq(TASK, "t1", 9);
+        restoreUnderPage([record("t1", {title: "Draft"})]);
 
         assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "Ship it");
         assert.isNull(logSeq());
@@ -3656,10 +3727,10 @@ describe("LocalDatabase", () => {
       const storedRow = (attributes = {}, revisions = {}) =>
         Model.computeSortKeys(NOTE, row(attributes, revisions));
 
-      const carry = (item) =>
+      const carry = (item, logSeq) =>
         Deltas.apply(
           {put_entity: {[NOTE]: [item]}},
-          {insertOnly: true, syncTokensDigest: "digest-1"},
+          {insertOnly: true, logSeq, syncTokensDigest: "digest-1"},
         );
 
       const held = () => LocalDatabase.baseRow(NOTE, "n1");
@@ -3726,8 +3797,13 @@ describe("LocalDatabase", () => {
               queued,
             );
 
-          const note = (point = "10", rebuildSeq = 0) =>
-            LocalDatabase.noteCarriedPoint(point, "digest-1", rebuildSeq);
+          const note = (point = "10", rebuildSeq = 0, policyDigest = "p0") =>
+            LocalDatabase.noteCarriedPoint(
+              point,
+              "digest-1",
+              rebuildSeq,
+              policyDigest,
+            );
 
           it("takes each value from the copy with its higher revision", () => {
             carry(pageRow());
@@ -3937,12 +4013,22 @@ describe("LocalDatabase", () => {
             assert.equal(LocalDatabase.logSeq(NOTE, "n1"), 11);
           });
 
-          it("keeps none with a page's row made again since the stored version", () => {
-            carry(pageRow({server_created_seq: 8}));
+          it("keeps the higher one with a page's row made again since the stored version", () => {
+            carry(pageRow({server_created_seq: 8}), 12);
             note();
             restore(storedRow(), {logSeq: 11});
 
             assert.equal(held().title, "New title");
+            assert.equal(LocalDatabase.logSeq(NOTE, "n1"), 12);
+          });
+
+          it("keeps none with a row holding a set of the page when the copies don't compare", () => {
+            carry(pageRow({tags: ["g1"]}), 12);
+            note("10", 1);
+            restore(storedRow(), {cursor: `${place(seq)}.2`, logSeq: 11});
+
+            assert.equal(held().title, "Old title");
+            assert.deepStrictEqual(tags(), ["g1"]);
             assert.isNull(LocalDatabase.logSeq(NOTE, "n1"));
           });
 
@@ -3978,12 +4064,20 @@ describe("LocalDatabase", () => {
               null,
             ],
           ]) {
-            it(`${expected === null ? "forgets" : "keeps"} how far the log went ${name}`, () => {
+            it(`${expected === null ? "forgets" : "keeps"} how far the log went ${name} when the page names none`, () => {
               carry(page());
               note();
               restore(stored(), {facts: {tags: []}, logSeq: 11});
 
               assert.equal(LocalDatabase.logSeq(NOTE, "n1"), expected);
+            });
+
+            it(`keeps ${expected === null ? "the page's higher one" : "the stored one"} ${name}`, () => {
+              carry(page(), 12);
+              note();
+              restore(stored(), {facts: {tags: []}, logSeq: 11});
+
+              assert.equal(LocalDatabase.logSeq(NOTE, "n1"), expected ?? 12);
             });
           }
 
@@ -4219,6 +4313,62 @@ describe("LocalDatabase", () => {
               });
             }
 
+            // A deploy that changes only the rules logs nothing, so the seq says nothing of them.
+            for (const [name, prepare] of [
+              ["the page was judged by other rules", () => note("10", 0, "p1")],
+              ["the page names no rules", () => note("10", 0, null)],
+              [
+                "pages were judged by different rules",
+                () => {
+                  note("10", 0, "p1");
+                  note();
+                },
+              ],
+              [
+                "a later page names no rules",
+                () => {
+                  note();
+                  note("10", 0, null);
+                },
+              ],
+            ]) {
+              it(`takes the stored sets and verdicts when ${name}`, () => {
+                carry(pageRow({$verdicts: {edit: true}, tags: ["g1"]}));
+                prepare();
+                restore(stored(), {facts, logSeq: 10});
+
+                assert.equal(held().title, "New title");
+                assert.deepStrictEqual(held().$verdicts, {edit: false});
+                assert.deepStrictEqual(tags(), ["g1", "g2"]);
+              });
+            }
+
+            it("leaves the page's row when each page was judged by the store's rules", () => {
+              carry(pageRow({tags: ["g1"]}));
+              note();
+              note("12");
+              restore(stored(), {facts, logSeq: 10});
+
+              assert.deepStrictEqual(tags(), ["g1"]);
+            });
+
+            for (const [name, clear] of [
+              ["a reset", () => LocalDatabase.reset()],
+              ["a restore", () => LocalDatabase.restore([])],
+            ]) {
+              it(`forgets the rules noted before ${name}`, () => {
+                note("10", 0, "p1");
+                clear();
+
+                LocalDatabase.adoptSyncTokensDigest("digest-1");
+                carry(pageRow({tags: ["g1"]}));
+                note();
+                restore(stored(), {facts, logSeq: 10});
+
+                assert.deepStrictEqual(tags(), ["g1"]);
+              });
+            }
+
             it("leaves a set the page has empty", () => {
               carry(pageRow({tags: []}));
               note();
@@ -4372,6 +4522,51 @@ describe("LocalDatabase", () => {
           }
         });
       }
+
+      // A leading tab reloads, a patch of the row is stored, and the browser closes. Then a set of the
+      // row changes, and two tabs are restored, one of which follows.
+      it("keeps a joining page's newer set over a row stored after a reload of the leading tab", () => {
+        const note = (point) =>
+          LocalDatabase.noteCarriedPoint(point, "digest-1", 0, "p0");
+
+        const restore = (records, cursor, leadsFromStore) =>
+          LocalDatabase.restore(records, 5, cursor, leadsFromStore, "digest-1");
+
+        const filled = {
+          facts: {tags: ["g1"]},
+          id: "n1",
+          logSeq: 8,
+          row: storedRow(),
+          type: NOTE,
+        };
+
+        carry(row({tags: ["g1"]}), 10);
+        note("10");
+        restore([filled], place("8"), true);
+
+        Deltas.apply(
+          {
+            patch_entity: {
+              [NOTE]: [{$revisions: {likes: 300}, id: "n1", likes: 3}],
+            },
+          },
+          {logSeq: 12},
+        );
+
+        const stored = LocalDatabase.records([`${NOTE} n1`]);
+
+        assert.equal(stored[0].logSeq, 12);
+
+        LocalDatabase.reset();
+        LocalDatabase.adoptSyncTokensDigest("digest-1");
+
+        carry(row({likes: 3, tags: ["g1", "g2"]}, {likes: 300}), 20);
+        note("20");
+        restore(stored, place("12"), false);
+
+        assert.equal(held().likes, 3);
+        assert.deepStrictEqual(tags(), ["g1", "g2"]);
+      });
 
       describe("in a tab leading from a place that isn't past the page's render", () => {
         const restore = (stored, facts, queued) => {

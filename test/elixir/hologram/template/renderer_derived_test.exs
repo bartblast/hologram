@@ -18,6 +18,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Controller
   alias Hologram.DB
   alias Hologram.DB.Connection
+  alias Hologram.DB.Oplog
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
   alias Hologram.Entity.NotIncluded
@@ -96,6 +97,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module205
   alias Hologram.Test.Fixtures.Template.Renderer.Module206
   alias Hologram.Test.Fixtures.Template.Renderer.Module207
+  alias Hologram.Test.Fixtures.Template.Renderer.Module216
 
   use_module_stub :asset_manifest_cache
   use_module_stub :asset_path_registry
@@ -1749,6 +1751,31 @@ defmodule Hologram.Template.RendererDerivedTest do
       %{mount_data: mount_data} = render_page(Module205, %{}, %Server{}, @page_opts)
 
       assert mount_data.sync_rows == %{}
+    end
+
+    # The last component of the page adds an entry to the log once the row was read.
+    test "carries the log's last seq as it was once the rows were read" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module216, :dummy_module_216_digest)
+
+      user =
+        %{email: "renderer_12@example.com"}
+        |> Module14.new()
+        |> DB.create!()
+
+      last_seq = Oplog.last_seq()
+
+      %{mount_data: mount_data} =
+        render_page(Module216, %{}, %Server{user_id: user.id}, @page_opts)
+
+      assert mount_data.sync_rows != %{}
+      assert mount_data.sync_log_seq > last_seq
+      assert mount_data.sync_log_seq == Oplog.last_seq()
+    end
+
+    test "carries no seq of the log with a page that read no rows" do
+      %{mount_data: mount_data} = render_page(Module205, %{}, %Server{}, @page_opts)
+
+      assert mount_data.sync_log_seq == nil
     end
 
     test "carries no user row when no row carries the session user id" do

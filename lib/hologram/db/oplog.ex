@@ -392,8 +392,8 @@ defmodule Hologram.DB.Oplog do
 
   @doc """
   Returns the highest seq in the log, 0 while it's empty. Every logged change in the rows read before
-  this, or in the same snapshot, has its entry at or below it. A migration can change rows with no
-  entry, which this says nothing of.
+  this, or in the same snapshot, has its entry at or below it. That covers what a migration changed
+  too, since it logs the rows it fills, converts or drops.
 
   Unlike `last_serial/0`, it doesn't count a serial that no entry holds, like one an aborted save took.
   The final limit stops at the last entry too (see `Hologram.Sync.FinalLimit`), so in a quiet app the
