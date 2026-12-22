@@ -229,6 +229,12 @@ defmodule Hologram.ExJsConsistency.Erlang.LoggerTest do
       assert translate(report) =~ "terminating\n** (stop) %Version{"
     end
 
+    test "exit with a plain map shaped like an exception" do
+      report = terminate_report(%{reason: {%{__exception__: true}, [@frame]}})
+
+      assert translate(report) =~ "terminating\n** (stop) %{__exception__: true}\n"
+    end
+
     test "bad return value" do
       report = terminate_report(%{reason: {{:bad_return_value, :oops}, [@frame]}})
 

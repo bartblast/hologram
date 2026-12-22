@@ -483,6 +483,16 @@ describe("Erlang_Logger", () => {
         );
       });
 
+      it("exit with a plain map shaped like an exception", () => {
+        const map = keyedMap({__exception__: Type.boolean(true)});
+        const reason = tuple([map, Type.list([frame])]);
+
+        assert.include(
+          logError(terminateReport({reason})),
+          "terminating\n** (stop) %{__exception__: true}\n",
+        );
+      });
+
       it("bad return value", () => {
         const value = tuple([atom("bad_return_value"), atom("oops")]);
         const reason = tuple([value, Type.list([frame])]);

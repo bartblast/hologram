@@ -20,9 +20,14 @@ const Erlang_Logger = {
       Bitstring.toText(Elixir_Exception["format_exit/1"](term));
 
     const isException = (term) => {
-      const marker = Type.isMap(term)
-        ? Type.mapGet(term, Type.atom("__exception__"))
-        : undefined;
+      if (
+        !Type.isMap(term) ||
+        Type.mapGet(term, Type.atom("__struct__")) === undefined
+      ) {
+        return false;
+      }
+
+      const marker = Type.mapGet(term, Type.atom("__exception__"));
 
       return marker !== undefined && Type.isTrue(marker);
     };
