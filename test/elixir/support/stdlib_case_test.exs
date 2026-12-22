@@ -88,9 +88,9 @@ defmodule Hologram.Test.StdlibCaseTest do
 
     test "finds a failed callback of the suite or a group, also when its name is listed" do
       results = [
-        callback_result(:init_per_group, "message 1", [:outer, :inner]),
+        callback_result(:init_per_group, {:failed, "message 1"}, [:outer, :inner]),
         result(:b, :passed, [:outer]),
-        callback_result(:end_per_suite, "message 2", [])
+        callback_result(:end_per_suite, {:failed, "message 2"}, [])
       ]
 
       assert problems(@grouped_cases, results, failing: [{"", [:init_per_group]}], not_run: []) ==
@@ -99,6 +99,15 @@ defmodule Hologram.Test.StdlibCaseTest do
                  ":end_per_suite failed: message 2",
                  ":init_per_group is listed, but isn't a case"
                ]
+    end
+
+    test "accepts an end callback that was never called" do
+      results = [
+        result(:a, {:failed, "my message"}),
+        callback_result(:end_per_suite, :not_called, [])
+      ]
+
+      assert problems(@cases, results, failing: [{"", [:a]}], not_run: []) == []
     end
 
     test "finds a suite without cases" do
@@ -141,18 +150,33 @@ defmodule Hologram.Test.StdlibCaseTest do
 
     test "counts the failed callbacks apart from the cases" do
       results = [
-        callback_result(:init_per_group, "my message", [:outer]),
+        callback_result(:init_per_group, {:failed, "my message"}, [:outer]),
         result(:a, :passed),
-        callback_result(:end_per_suite, "my message", [])
+        callback_result(:end_per_suite, {:failed, "my message"}, [])
       ]
 
       assert summary(@cases, results) ==
                "1 passed, 0 failed, 0 skipped, 2 not run, 2 callbacks failed"
     end
+
+    test "lists the end callbacks that were never called, without counting them as failed" do
+      results = [
+        result(:a, :passed),
+        result(:b, {:skipped, :my_reason}, [:outer]),
+        callback_result(:end_per_group, :not_called, [:outer, :inner]),
+        callback_result(:end_per_suite, :not_called, [])
+      ]
+
+      assert summary(@grouped_cases, results) ==
+               "1 passed, 0 failed, 1 skipped, 2 not run\n" <>
+                 "  skipped :b: :my_reason\n" <>
+                 "  never called because of a new browser: :end_per_group in :outer > :inner\n" <>
+                 "  never called because of a new browser: :end_per_suite"
+    end
   end
 
-  defp callback_result(name, message, groups),
-    do: %{result(name, {:failed, message}, groups) | callback?: true}
+  defp callback_result(name, status, groups),
+    do: %{result(name, status, groups) | callback?: true}
 
   defp result(name, status, groups \\ []) do
     %{

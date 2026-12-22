@@ -35,9 +35,14 @@ export const deps = {
 };
 
 // The scopes and the cases of a suite share the page and its root process, while on the BEAM each
-// callback of a scope, and each case with its callbacks, runs in a new process, whose dictionary and
-// tables go with it. The tables are dropped without giving them to their heirs, since an heir can be
-// the root process itself.
+// callback of a scope, and each case with its callbacks, runs in a new process. This clears only the
+// dictionary and the tables that process would leave. The tables are dropped without giving them to
+// their heirs, since an heir can be the root process itself.
+//
+// Nothing else can be left while pausable execution is off, since the functions that would leave it
+// raise without a scheduler, and the root process is the only one. With it on (#2304) this isn't
+// enough: the mailbox, timers, monitors, links and registered names stay behind, and the tables of
+// other live processes are dropped, which the BEAM keeps.
 function clearProcessState() {
   ERTS.processDictionary.clear();
   ERTS.etsTables.reset();

@@ -290,6 +290,59 @@ defmodule Hologram.Test.StdlibRunnerTest do
               ], _output} = run_pages(tmp_dir, %{close: @hang_js}, %{})
     end
 
+    test "gives the end callbacks that were never called because of a new browser",
+         %{tmp_dir: tmp_dir} do
+      page = %{case: "name === 'top' ? #{@hang_js} : #{@ok_js}"}
+      callbacks = [end_per_group: 2, end_per_suite: 1]
+
+      # The groups are closed before the case that hangs.
+      assert {[
+                {:in_inner, [:outer, :inner], false, :passed},
+                {:in_outer, [:outer], false, :passed},
+                {:top, [], false, {:failed, "no answer within 1000 ms"}},
+                {:end_per_suite, [], true, :not_called}
+              ], _output} = run_pages(tmp_dir, page, page, callbacks)
+    end
+
+    test "gives an end callback that was never called only for a scope that isn't closed later",
+         %{tmp_dir: tmp_dir} do
+      page = %{case: "name === 'in_inner' ? #{@hang_js} : #{@ok_js}"}
+
+      # The next case opens the outer group and the suite again, and they're closed after it.
+      assert {[
+                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
+                {:in_outer, [:outer], false, :passed},
+                {:top, [], false, :passed},
+                {:end_per_group, [:outer, :inner], true, :not_called}
+              ], _output} =
+               run_pages(tmp_dir, page, page, end_per_group: 2, end_per_suite: 1)
+    end
+
+    test "gives only the end callbacks the suite has as never called", %{tmp_dir: tmp_dir} do
+      page = %{case: @hang_js}
+
+      assert {[
+                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
+                {:in_outer, [:outer], false, {:failed, "no answer within 1000 ms"}},
+                {:top, [], false, {:failed, "no answer within 1000 ms"}},
+                {:end_per_suite, [], true, :not_called}
+              ], _output} = run_pages(tmp_dir, page, page, end_per_suite: 1)
+    end
+
+    test "gives an end callback that hangs only as failed", %{tmp_dir: tmp_dir} do
+      page = %{close: @hang_js}
+
+      assert {[
+                {:in_inner, [:outer, :inner], false, :passed},
+                {:end_per_group, [:outer, :inner], true, {:failed, "no answer within 1000 ms"}},
+                {:in_outer, [:outer], false, :passed},
+                {:end_per_group, [:outer], true, {:failed, "no answer within 1000 ms"}},
+                {:top, [], false, :passed},
+                {:end_per_suite, [], true, {:failed, "no answer within 1000 ms"}}
+              ], _output} =
+               run_pages(tmp_dir, page, page, end_per_group: 2, end_per_suite: 1)
+    end
+
     test "leaves no browser when it's cut off while the browser hangs", %{tmp_dir: tmp_dir} do
       # Exit callbacks run in reverse order, so this one runs after the runner's.
       on_exit(fn -> wait_until(fn -> browsers() == [] end) end)
@@ -370,9 +423,10 @@ defmodule Hologram.Test.StdlibRunnerTest do
   end
 
   # Runs a suite with a case in a nested group, one in the group around it and one in none, with a
-  # hand-written page for the first browser and one for all the later ones. Returns the results, each
-  # as {name, groups, callback?, status}, and the output.
-  defp run_pages(tmp_dir, first_answers, later_answers) do
+  # hand-written page for the first browser and one for all the later ones. The callbacks only tell
+  # which end callbacks can be reported as never called. Returns the results, each as
+  # {name, groups, callback?, status}, and the output.
+  defp run_pages(tmp_dir, first_answers, later_answers, callbacks \\ []) do
     page_path = Path.join(tmp_dir, "page.html")
     write_page(page_path, first_answers)
 
@@ -396,7 +450,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       ],
       kind: :otp,
       modules: [:my_suite],
-      callbacks: []
+      callbacks: callbacks
     }
 
     {results, output} =

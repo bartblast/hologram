@@ -40,14 +40,14 @@ defmodule Hologram.Test.StdlibRunner do
   @kill_callback {__MODULE__, :kill_browser}
 
   # The groups are the names of the ones the case sits in, outermost first. A callback of the suite or
-  # of a group has a result only when it failed, with the callback's name, and the group itself comes
-  # last in its groups.
+  # of a group has a result only when it failed, or was never called because of a new browser, with
+  # the callback's name, and the group itself comes last in its groups.
   @type result :: %{
           module: module,
           name: atom,
           groups: [atom],
           callback?: boolean,
-          status: :passed | {:failed, String.t()} | {:skipped, term},
+          status: :passed | :not_called | {:failed, String.t()} | {:skipped, term},
           time_ms: non_neg_integer
         }
 
@@ -62,6 +62,10 @@ defmodule Hologram.Test.StdlibRunner do
 
   When such an init callback skips, all the cases in the suite or group are skipped. When it fails,
   they get no result.
+
+  A new browser doesn't call the end callbacks of the suite and the groups that were open in the old
+  one. The ones that aren't opened and closed again for a later case get a `:not_called` result for
+  their end callback, after all the other results.
 
   ## Options
 
@@ -105,12 +109,14 @@ defmodule Hologram.Test.StdlibRunner do
       browser = start_browser("http://localhost:#{port}/#{page}", case_timeout)
 
       # The open scopes are innermost first, the results latest first. The blocked scopes are the
-      # ones that didn't open, by id, each with {:skipped, reason} or :failed.
+      # ones that didn't open, by id, each with {:skipped, reason} or :failed. The lost scopes are the
+      # ones that were open in a browser that got replaced, and haven't been closed since.
       state = %{
         blocked: %{},
         browser: browser,
         kind: suite.kind,
         log_dir: log_dir,
+        lost: [],
         open: [],
         results: []
       }
@@ -122,7 +128,7 @@ defmodule Hologram.Test.StdlibRunner do
 
       end_browser(final_state.browser)
 
-      Enum.reverse(final_state.results)
+      Enum.reverse(final_state.results) ++ not_called_results(final_state.lost, suite.callbacks)
     after
       Supervisor.stop(server)
     end
@@ -172,13 +178,13 @@ defmodule Hologram.Test.StdlibRunner do
 
   defp add_result(state, result), do: %{state | results: [result | state.results]}
 
-  defp callback_result(scope, name, message, time_ms) do
+  defp callback_result(scope, name, status, time_ms) do
     %{
       module: scope.module,
       name: name,
       groups: scope.groups,
       callback?: true,
-      status: {:failed, message},
+      status: status,
       time_ms: time_ms
     }
   end
@@ -198,15 +204,17 @@ defmodule Hologram.Test.StdlibRunner do
 
   # An end callback that gives no answer isn't tried again, since that would need the cases too.
   defp close_scope(state, scope, outer) do
-    name = if scope.group, do: :end_per_group, else: :end_per_suite
+    name = end_name(scope)
+    answer = timed_execute(state.browser, "closeScope", scope.module, scope.group)
 
-    case timed_execute(state.browser, "closeScope", scope.module, scope.group) do
+    # The callback was called, whatever came of it.
+    state = %{state | lost: List.delete(state.lost, scope), open: outer}
+
+    case answer do
       {{:ok, json}, time_ms} ->
-        state = %{state | open: outer}
-
         case decode_answer(json) do
           %{"end" => result} ->
-            add_result(state, callback_result(scope, name, failure(result), time_ms))
+            add_result(state, callback_result(scope, name, {:failed, failure(result)}, time_ms))
 
           %{} ->
             state
@@ -215,7 +223,7 @@ defmodule Hologram.Test.StdlibRunner do
       {{:error, message}, time_ms} ->
         state
         |> restart_browser()
-        |> add_result(callback_result(scope, name, message, time_ms))
+        |> add_result(callback_result(scope, name, {:failed, message}, time_ms))
     end
   end
 
@@ -278,12 +286,23 @@ defmodule Hologram.Test.StdlibRunner do
   defp fail_scope(state, scope, message, time_ms) do
     add_result(
       put_in(state.blocked[scope.id], :failed),
-      callback_result(scope, init_name(scope), message, time_ms)
+      callback_result(scope, init_name(scope), {:failed, message}, time_ms)
     )
   end
 
+  defp end_name(%{group: nil}), do: :end_per_suite
+  defp end_name(_scope), do: :end_per_group
+
   defp init_name(%{group: nil}), do: :init_per_suite
   defp init_name(_scope), do: :init_per_group
+
+  # The results of the end callbacks the suite has, for the scopes that were never closed.
+  defp not_called_results(lost, callbacks) do
+    for scope <- lost,
+        name = end_name(scope),
+        List.keymember?(callbacks, name, 0),
+        do: callback_result(scope, name, :not_called, 0)
+  end
 
   defp run_case(suite_case, state) do
     path = scope_path(suite_case, state.kind)
@@ -441,9 +460,15 @@ defmodule Hologram.Test.StdlibRunner do
   defp kill_browser(os_pid),
     do: System.cmd("kill", ["-KILL", to_string(os_pid)], stderr_to_stdout: true)
 
-  defp restart_browser(%{browser: browser} = state) do
+  defp restart_browser(%{browser: browser, lost: lost, open: open} = state) do
     end_browser(browser)
-    %{state | browser: start_browser(browser.url, browser.case_timeout), open: []}
+
+    %{
+      state
+      | browser: start_browser(browser.url, browser.case_timeout),
+        lost: lost ++ (open -- lost),
+        open: []
+    }
   end
 
   defp case_result(suite_case, status, time_ms) do

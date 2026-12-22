@@ -28,8 +28,8 @@ defmodule Hologram.Test.StdlibCase do
   @doc """
   Runs the suite, like `{:otp, "proplists_SUITE"}` or `{:elixir, "tuple_test"}`, in headless Chrome
   and flunks with every problem `problems/3` finds. Prints how many cases passed, failed, were
-  skipped and weren't run, the reason of each skipped one, and how many callbacks of the suite and
-  its groups failed.
+  skipped and weren't run, the reason of each skipped one, how many callbacks of the suite and its
+  groups failed, and which end callbacks were never called because of a new browser.
 
   ## Options
 
@@ -111,8 +111,9 @@ defmodule Hologram.Test.StdlibCase do
 
   @doc """
   Returns how many cases passed, failed, were skipped and weren't run, how many callbacks of the suite
-  and its groups failed when some did, and a line with the reason for each skipped case. Takes the
-  suite's cases and the results of the run.
+  and its groups failed when some did, a line with the reason for each skipped case, and a line for
+  each end callback that was never called because of a new browser. Takes the suite's cases and the
+  results of the run.
   """
   @spec summary([StdlibSuite.suite_case()], [StdlibRunner.result()]) :: String.t()
   def summary(cases, results) do
@@ -132,14 +133,20 @@ defmodule Hologram.Test.StdlibCase do
     counts =
       "#{passed} passed, #{failed} failed, #{length(skipped)} skipped, #{not_run} not run"
 
-    # A callback has a result only when it failed.
+    {not_called, failed_callbacks} =
+      Enum.split_with(callback_results, &(&1.status == :not_called))
+
     callback_count =
-      if callback_results == [], do: "", else: ", #{length(callback_results)} callbacks failed"
+      if failed_callbacks == [], do: "", else: ", #{length(failed_callbacks)} callbacks failed"
 
     skipped_lines =
       for {label, reason} <- skipped, do: "\n  skipped #{label}: #{inspect(reason)}"
 
-    "#{counts}#{callback_count}#{skipped_lines}"
+    not_called_lines =
+      for result <- not_called,
+          do: "\n  never called because of a new browser: #{label(result, cases)}"
+
+    "#{counts}#{callback_count}#{skipped_lines}#{not_called_lines}"
   end
 
   defp compile!(:elixir, name, beam_dir) do

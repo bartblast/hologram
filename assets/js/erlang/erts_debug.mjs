@@ -30,7 +30,8 @@ const Erlang_Erts_Debug = {
   // Start same/2
   "same/2": (left, right) => {
     // Two integers past 60 bits built apart are the same here but not on the BEAM, since JS can't
-    // tell two equal bigints apart.
+    // tell two equal bigints apart. So are &my_fun/1 and &MyModule.my_fun/1 inside MyModule, since
+    // compiled Elixir code builds the same capture for both.
     return Type.boolean(
       left === right ||
         (hasSingleCopyOnBeam(left) && Interpreter.isStrictlyEqual(left, right)),
