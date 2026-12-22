@@ -13294,6 +13294,22 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("isProcessExit()", () => {
+    it("returns true for a process exit", () => {
+      const error = new ProcessExit(Type.atom("my_reason"));
+
+      assert.isTrue(Interpreter.isProcessExit(error));
+    });
+
+    it("returns false for any other thrown value", () => {
+      assert.isFalse(
+        Interpreter.isProcessExit(new HologramBoxedError(Type.atom("badarg"))),
+      );
+
+      assert.isFalse(Interpreter.isProcessExit(null));
+    });
+  });
+
   describe("isStrictlyEqual()", () => {
     const isStrictlyEqual = Interpreter.isStrictlyEqual;
 

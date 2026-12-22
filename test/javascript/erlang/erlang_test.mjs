@@ -16966,6 +16966,123 @@ describe("Erlang", () => {
     });
   });
 
+  describe("fun_info_mfa/1", () => {
+    const fun_info_mfa = Erlang["fun_info_mfa/1"];
+
+    const mfa = (module, name, arity) =>
+      Type.tuple([module, Type.atom(name), Type.integer(arity)]);
+
+    it("external function, Elixir module", () => {
+      const fun = Type.functionCapture(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        "fun_1",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+      );
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), mfa(module, "fun_1", 1));
+    });
+
+    it("external function, Erlang module", () => {
+      const fun = Type.functionCapture(
+        ":erlang",
+        "abs",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedStrictEqual(
+        fun_info_mfa(fun),
+        mfa(Type.atom("erlang"), "abs", 1),
+      );
+    });
+
+    it("local function", () => {
+      const name = "-test fun_info_mfa/1 local function/1-fun-0-";
+
+      const fun = Type.anonymousFunction(
+        2,
+        [],
+        contextFixture({
+          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        }),
+        name,
+      );
+
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+      );
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), mfa(module, name, 2));
+    });
+
+    it("compiled fun, its environment isn't counted in the arity", () => {
+      // fun(X) -> {X, A, B} end in a(A, B) of the Erlang module u
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1), Type.atom("b")],
+        (...args) => Type.tuple(args),
+      );
+
+      assertBoxedStrictEqual(
+        fun_info_mfa(fun),
+        mfa(Type.atom("u"), "-a/2-fun-0-", 1),
+      );
+    });
+
+    it("compiled fun whose code the page doesn't hold", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_mfa_test_no_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      const expected = Type.tuple([
+        Type.atom("fun_info_mfa_test_no_code"),
+        Type.list(),
+        Type.integer(1),
+      ]);
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), expected);
+    });
+
+    it("raises ArgumentError if the arg is not a fun", () => {
+      assertBoxedError(
+        () => fun_info_mfa(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        fun_info_mfa(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("fun_info_mfa", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("function_exported/3", () => {
     const function_exported = Erlang["function_exported/3"];
 
@@ -23176,6 +23293,11 @@ describe("Erlang", () => {
         return Type.map(pairs);
       };
 
+      const call = (name, ...args) => Type.tuple([Type.atom(name), ...args]);
+
+      const atomExit = Type.atom("EXIT");
+      const failingCall = call("hd", integer1);
+
       const nestTerm = (leaf, wrap, depth) => {
         let nested = leaf;
 
@@ -24122,11 +24244,6 @@ describe("Erlang", () => {
       });
 
       describe("function calls", () => {
-        const call = (name, ...args) => Type.tuple([Type.atom(name), ...args]);
-
-        const atomExit = Type.atom("EXIT");
-        const failingCall = call("hd", integer1);
-
         it("calls functions in a body", () => {
           const rows = [
             [call("is_atom", atomA), Type.boolean(true)],
@@ -24381,6 +24498,425 @@ describe("Erlang", () => {
         });
       });
 
+      describe("special forms", () => {
+        const atomFalse = Type.boolean(false);
+        const atomTrue = Type.boolean(true);
+        const integer5 = Type.integer(5);
+
+        it("gives the values of and, or and self in a body", () => {
+          const pid = Erlang["self/0"]();
+          const andFalse = call("and", atomTrue, atomFalse);
+          const orTrue = call("or", atomFalse, atomTrue);
+
+          const rows = [
+            [call("and", atomTrue), atomTrue],
+            [call("and", atomTrue, atomTrue, atomFalse), atomFalse],
+            [call("or", atomFalse, atomFalse, atomTrue), atomTrue],
+            [call("or", atomFalse), atomFalse],
+            [tupleExpr(andFalse, var1), Type.tuple([atomFalse, integer1])],
+            [Type.list([var1, orTrue]), Type.list([integer1, atomTrue])],
+            [Type.map([[atomA, andFalse]]), Type.map([[atomA, atomFalse]])],
+            [
+              call("and", call("<", var1, var2), call("is_list", allVars)),
+              atomTrue,
+            ],
+            [call("or", andFalse, call("not", orTrue)), atomFalse],
+            [call("self"), pid],
+            [tupleExpr(call("self"), var1), Type.tuple([pid, integer1])],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("gives 'EXIT' for an and or an or that fails in a body, and goes on with the rest", () => {
+          const failingVarCall = call("hd", var1);
+
+          const rows = [
+            [call("and", integer5), atomExit],
+            [call("and", atomFalse, failingVarCall), atomExit],
+            [call("or", atomTrue, failingVarCall), atomExit],
+            [call("and", atomFalse, integer5), atomExit],
+            [
+              tupleExpr(var1, call("or", integer5), var2),
+              Type.tuple([integer1, atomExit, integer2]),
+            ],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("tries the next clause when a special form in a guard fails or doesn't give true", () => {
+          const failingVarCall = call("hd", var1);
+
+          const rows = [
+            [call("and", atomTrue), atomA],
+            [call("and", atomTrue, atomTrue, atomFalse), atomB],
+            [call("or", atomFalse, atomFalse, atomTrue), atomA],
+            [call("or", atomFalse), atomB],
+            [
+              call("and", call("<", var1, var2), call("is_list", allVars)),
+              atomA,
+            ],
+            [call("is_pid", call("self")), atomA],
+            [call("self"), atomB],
+            [call("and", integer5), atomB],
+            [call("and", atomFalse, failingVarCall), atomB],
+            [call("or", atomTrue, failingVarCall), atomB],
+            [call("or", atomTrue, integer5), atomB],
+            // This would be true with 'EXIT' in place of the failing form.
+            [call("is_atom", call("and", integer5)), atomB],
+          ];
+
+          for (const [guard, expected] of rows) {
+            const spec = Type.list([
+              clause(head, Type.list([guard]), Type.list([atomA])),
+              clause(Type.atom("_"), Type.list(), Type.list([atomB])),
+            ]);
+
+            assertBoxedStrictEqual(
+              match_spec_test(term, spec, atomTable),
+              okResult(expected),
+            );
+          }
+        });
+
+        it("returns the errors for and, or and self", () => {
+          const rows = [
+            [
+              call("and"),
+              ["Special form 'and' called without arguments in {and}."],
+            ],
+            [
+              call("or"),
+              ["Special form 'or' called without arguments in {or}."],
+            ],
+            [
+              call("self", integer1),
+              ["Special form 'self' called with arguments in {self,1}."],
+            ],
+            // The arguments aren't compiled, so the unbound variable gives no error.
+            [
+              call("self", var3),
+              ["Special form 'self' called with arguments in {self,'$3'}."],
+            ],
+            [
+              call("and", var3, var4),
+              ["Variable $4 is unbound.", "Variable $3 is unbound."],
+            ],
+          ];
+
+          for (const [expression, errors] of rows) {
+            const expected = termErrorResult(...errors);
+
+            assertBoxedStrictEqual(run([expression], [atomOk]), expected);
+            assertBoxedStrictEqual(run([], [expression]), expected);
+          }
+        });
+
+        it("gives the values of andalso, andthen and orelse in a body", () => {
+          const failingVarCall = call("hd", var1);
+          const andalsoFalse = call("andalso", atomFalse, failingVarCall);
+          const orelseTrue = call("orelse", atomTrue, failingVarCall);
+
+          const rows = [
+            [call("andalso", atomTrue, integer5), integer5],
+            [call("andalso", integer5), integer5],
+            [andalsoFalse, atomFalse],
+            [
+              call("andthen", atomTrue, atomTrue, Type.integer(7)),
+              Type.integer(7),
+            ],
+            [call("andthen", atomTrue, atomFalse, failingVarCall), atomFalse],
+            [call("orelse", atomFalse, integer5), integer5],
+            [call("orelse", integer5), integer5],
+            [orelseTrue, atomTrue],
+            [call("orelse", atomFalse, atomTrue, failingVarCall), atomTrue],
+            [call("orelse", andalsoFalse, var1), integer1],
+            [call("andalso", orelseTrue, var1), integer1],
+            [call("andalso", atomTrue, orelseTrue), atomTrue],
+            [call("orelse", atomFalse, andalsoFalse), atomFalse],
+            [
+              call("andalso", call("<", var1, var2), tupleExpr(var2, var1)),
+              Type.tuple([integer2, integer1]),
+            ],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("builds a container around an andalso or an orelse from the form's value", () => {
+          const andalsoFalse = call("andalso", atomFalse, atomX);
+          const orelseTrue = call("orelse", atomTrue, atomX);
+
+          const rows = [
+            [tupleExpr(andalsoFalse), Type.tuple([atomFalse])],
+            [Type.list([andalsoFalse]), Type.list([atomFalse])],
+            [Type.map([[atomA, orelseTrue]]), Type.map([[atomA, atomTrue]])],
+            [tupleExpr(andalsoFalse, atomA), Type.tuple([atomFalse, atomA])],
+            [tupleExpr(atomA, orelseTrue), Type.tuple([atomA, atomTrue])],
+            // The tuple of constants is built when the spec is compiled, after a form and as an
+            // operand that is skipped.
+            [
+              tupleExpr(tupleExpr(atomA, atomB), andalsoFalse),
+              Type.tuple([Type.tuple([atomA, atomB]), atomFalse]),
+            ],
+            [
+              tupleExpr(
+                call("orelse", atomTrue, tupleExpr(atomA, atomB)),
+                var1,
+              ),
+              Type.tuple([atomTrue, integer1]),
+            ],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("gives 'EXIT' for an andalso or an orelse that fails in a body, and goes on with the rest", () => {
+          const failingVarCall = call("hd", var1);
+
+          const rows = [
+            [call("andalso", integer5, atomTrue), atomExit],
+            [call("andthen", atomTrue, integer5, atomTrue), atomExit],
+            [call("orelse", failingVarCall, atomTrue), atomExit],
+            [call("andalso", atomTrue, failingVarCall), atomExit],
+            [
+              call("orelse", call("andalso", integer5, atomTrue), atomTrue),
+              atomExit,
+            ],
+            [
+              tupleExpr(var1, call("orelse", integer5, atomTrue), var2),
+              Type.tuple([integer1, atomExit, integer2]),
+            ],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("tries the next clause when an andalso or an orelse in a guard fails or doesn't give true", () => {
+          const failingVarCall = call("hd", var1);
+
+          const rows = [
+            [call("andalso", atomTrue, call("<", var1, var2)), atomA],
+            [call("andthen", atomTrue, atomTrue), atomA],
+            [call("orelse", atomTrue, failingVarCall), atomA],
+            [call("not", call("andalso", atomFalse, failingVarCall)), atomA],
+            [call("andalso", atomFalse, failingVarCall), atomB],
+            [call("orelse", atomFalse, atomFalse), atomB],
+            [call("andalso", atomTrue, integer5), atomB],
+            [call("andalso", integer5, atomTrue), atomB],
+            [call("orelse", failingVarCall, atomTrue), atomB],
+            // This would be true with 'EXIT' in place of the failing form.
+            [call("is_atom", call("andalso", integer5, atomTrue)), atomB],
+          ];
+
+          for (const [guard, expected] of rows) {
+            const spec = Type.list([
+              clause(head, Type.list([guard]), Type.list([atomA])),
+              clause(Type.atom("_"), Type.list(), Type.list([atomB])),
+            ]);
+
+            assertBoxedStrictEqual(
+              match_spec_test(term, spec, atomTable),
+              okResult(expected),
+            );
+          }
+        });
+
+        it("returns the errors for andalso, andthen and orelse", () => {
+          const unboundErrors = [
+            "Variable $3 is unbound.",
+            "Variable $4 is unbound.",
+          ];
+
+          const rows = [
+            [
+              call("andalso"),
+              ["Special form 'andalso' called without arguments in {andalso}."],
+            ],
+            [
+              call("andthen"),
+              ["Special form 'andalso' called without arguments in {andthen}."],
+            ],
+            [
+              call("orelse"),
+              ["Special form 'orelse' called without arguments in {orelse}."],
+            ],
+            [call("andalso", var3, var4), unboundErrors],
+            [call("andthen", var3, var4), unboundErrors],
+            [call("orelse", var3, var4), unboundErrors],
+          ];
+
+          for (const [expression, errors] of rows) {
+            const expected = termErrorResult(...errors);
+
+            assertBoxedStrictEqual(run([expression], [atomOk]), expected);
+            assertBoxedStrictEqual(run([], [expression]), expected);
+          }
+        });
+
+        it("returns the errors for the forms of the trace dialect, whatever their arity", () => {
+          const wrongDialect = (name) =>
+            `Special form '${name}' used in wrong dialect.`;
+
+          const names =
+            "caller caller_line current_stacktrace disable_trace display enable_trace exception_trace get_seq_token is_seq_trace message process_dump return_trace set_seq_token silent trace";
+
+          const rows = [
+            // The operands are compiled last to first.
+            [
+              call("and", call("message"), call("caller")),
+              [wrongDialect("caller"), wrongDialect("message")],
+            ],
+          ];
+
+          for (const name of names.split(" ")) {
+            const errors = [
+              wrongDialect(name === "set_seq_token" ? "set_seq_trace" : name),
+            ];
+
+            rows.push(
+              [call(name), errors],
+              // The arguments aren't compiled, so the unbound variable gives no error.
+              [call(name, var3, atomA, atomB, integer1), errors],
+            );
+          }
+
+          for (const [expression, errors] of rows) {
+            const expected = termErrorResult(...errors);
+
+            assertBoxedStrictEqual(run([expression], [atomOk]), expected);
+            assertBoxedStrictEqual(run([], [expression]), expected);
+          }
+        });
+
+        it("renumbers the variables in the error for self when a head has $25", () => {
+          const var25 = Type.atom("$25");
+
+          const spec = Type.list([
+            clause(
+              Type.tuple([var25]),
+              Type.list(),
+              Type.list([call("self", var25)]),
+            ),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, spec, atomTable),
+            termErrorResult(
+              "Special form 'self' called with arguments in {self,'$0'}.",
+            ),
+          );
+        });
+
+        // The specs are what ets:fun2ms/1 makes of the funs in the comments.
+        it("runs specs made by ets:fun2ms/1 that use special forms", () => {
+          const atomNone = Type.atom("none");
+          const integer7 = Type.integer(7);
+          const pid = Erlang["self/0"]();
+          const isList = call("is_list", var2);
+          const isNone = call("=:=", var2, atomNone);
+          const startsWith1 = call("=:=", call("hd", var2), integer1);
+
+          const buildSpec = (guards, expression) =>
+            Type.list([
+              clause(head, Type.list(guards), Type.list([expression])),
+            ]);
+
+          // fun({K, V}) when is_list(V) andalso hd(V) =:= 1 -> K end
+          const andalsoGuard = buildSpec(
+            [call("andalso", isList, startsWith1)],
+            var1,
+          );
+
+          // fun({K, V}) when V =:= none orelse hd(V) =:= 1 -> K end
+          const orelseGuard = buildSpec(
+            [call("orelse", isNone, startsWith1)],
+            var1,
+          );
+
+          // fun({K, V}) when V =:= none orelse (hd(V) =:= 1 andalso length(V) > 1) -> K end
+          const nestedGuard = buildSpec(
+            [
+              call(
+                "orelse",
+                isNone,
+                call(
+                  "andalso",
+                  startsWith1,
+                  call(">", call("length", var2), integer1),
+                ),
+              ),
+            ],
+            var1,
+          );
+
+          // fun({K, V}) when is_list(V) and (hd(V) =:= 1) -> K end
+          const andGuard = buildSpec([call("and", isList, startsWith1)], var1);
+
+          // fun({K, V}) when (V =:= none) or (hd(V) =:= 1) -> K end
+          const orGuard = buildSpec([call("or", isNone, startsWith1)], var1);
+
+          // fun({K, V}) when V =:= self() -> {K, self()} end
+          const ownPid = buildSpec(
+            [call("=:=", var2, call("self"))],
+            tupleExpr(var1, call("self")),
+          );
+
+          // fun({K, V}) -> {K, V andalso K} end
+          const andalsoBody = buildSpec(
+            [],
+            tupleExpr(var1, call("andalso", var2, var1)),
+          );
+
+          const rows = [
+            [andalsoGuard, Type.list([integer1]), integer7],
+            [andalsoGuard, Type.list([integer2]), atomFalse],
+            [andalsoGuard, atomNone, atomFalse],
+            [andalsoGuard, Type.list(), atomFalse],
+            [orelseGuard, atomNone, integer7],
+            [orelseGuard, Type.list([integer1]), integer7],
+            [orelseGuard, Type.list([integer2]), atomFalse],
+            [orelseGuard, Type.list(), atomFalse],
+            [nestedGuard, atomNone, integer7],
+            [nestedGuard, Type.list([integer1, integer2]), integer7],
+            [nestedGuard, Type.list([integer1]), atomFalse],
+            [nestedGuard, Type.list([integer2, integer1]), atomFalse],
+            [nestedGuard, Type.list(), atomFalse],
+            [nestedGuard, Type.improperList([integer1, integer2]), atomFalse],
+            [andGuard, Type.list([integer1]), integer7],
+            [andGuard, Type.list([integer2]), atomFalse],
+            [andGuard, atomNone, atomFalse],
+            [orGuard, Type.list([integer1]), integer7],
+            [orGuard, Type.list([integer2]), atomFalse],
+            // The first operand is true, but the second one fails.
+            [orGuard, atomNone, atomFalse],
+            [ownPid, pid, Type.tuple([integer7, pid])],
+            [ownPid, atomNone, atomFalse],
+            [andalsoBody, atomTrue, Type.tuple([integer7, integer7])],
+            [andalsoBody, atomFalse, Type.tuple([integer7, atomFalse])],
+            [andalsoBody, atomNone, Type.tuple([integer7, atomExit])],
+          ];
+
+          for (const [spec, value, expected] of rows) {
+            assertBoxedStrictEqual(
+              match_spec_test(Type.tuple([integer7, value]), spec, atomTable),
+              okResult(expected),
+            );
+          }
+        });
+      });
+
       describe("excessive nesting", () => {
         const depth = 100_000;
         const wrapList = (nested) => Type.list([nested]);
@@ -24473,12 +25009,38 @@ describe("Erlang", () => {
         });
 
         it("doesn't compile a function call nested too deep", () => {
-          const call = Type.tuple([Type.atom("+"), var1, integer1]);
+          const nestedCall = nestTerm(
+            call("+", var1, integer1),
+            tupleExpr,
+            depth,
+          );
 
           assertBoxedStrictEqual(
-            run([], [nestTerm(call, tupleExpr, depth)]),
+            run([], [nestedCall]),
             termErrorResult(tupleError),
           );
+        });
+
+        it("returns the error for a special form nested too deep", () => {
+          const wrapAnd = (nested) => call("and", nested);
+          const wrapAndalso = (nested) => call("andalso", nested);
+
+          const rows = [
+            // The form has an error of its own, but it isn't compiled.
+            [nestTerm(call("and"), tupleExpr, depth), tupleError],
+            [nestTerm(var1, wrapAnd, depth), nestingError("{and,".repeat(99))],
+            [
+              nestTerm(var1, wrapAndalso, depth),
+              nestingError("{andalso,".repeat(99)),
+            ],
+          ];
+
+          for (const [expression, error] of rows) {
+            assertBoxedStrictEqual(
+              run([], [expression]),
+              termErrorResult(error),
+            );
+          }
         });
 
         it("doesn't limit how deep a constant is", () => {
@@ -24552,7 +25114,7 @@ describe("Erlang", () => {
       );
     });
 
-    // The server answers these, so they can't be mirrored by the consistency tests.
+    // The server answers this, so it can't be mirrored by the consistency tests.
     describe("what Hologram doesn't implement yet", () => {
       it("throws for the trace dialect", () => {
         const spec = Type.list([
@@ -24563,72 +25125,6 @@ describe("Erlang", () => {
           () => match_spec_test(Type.list(), spec, Type.atom("trace")),
           HologramInterpreterError,
           "erlang:match_spec_test/3 with the trace dialect is not yet implemented in Hologram",
-        );
-      });
-
-      const specialForm = Type.tuple([Type.atom("self")]);
-
-      const formsMessage =
-        "special forms in match specification guards and bodies are not yet implemented in Hologram";
-
-      const assertThrows = (guards, body, message) => {
-        const spec = Type.list([clause(atomA, guards, body)]);
-
-        assert.throw(
-          () => match_spec_test(atomA, spec, atomTable),
-          HologramInterpreterError,
-          message,
-        );
-      };
-
-      it("throws for a special form in a body", () => {
-        const malformedTuple = Type.tuple([integer1]);
-
-        const expressions = [
-          specialForm,
-          Type.list([atomA, specialForm]),
-          Type.improperList([atomA, specialForm]),
-          // The malformed tuple is compiled first, and its error doesn't end the clause.
-          Type.tuple([Type.tuple([specialForm, malformedTuple])]),
-          Type.map([[atomA, specialForm]]),
-        ];
-
-        for (const expression of expressions) {
-          assertThrows(Type.list(), Type.list([expression]), formsMessage);
-        }
-      });
-
-      it("throws for every special form but const, whatever its arity", () => {
-        const names =
-          "and andalso andthen caller caller_line current_stacktrace disable_trace display enable_trace exception_trace get_seq_token is_seq_trace message or orelse process_dump return_trace self set_seq_token silent trace";
-
-        for (const name of names.split(" ")) {
-          const expressions = Type.list([
-            Type.tuple([Type.atom(name), atomA, atomB, atomX, atomY]),
-          ]);
-
-          assertThrows(expressions, Type.list([atomOk]), formsMessage);
-          assertThrows(Type.list(), expressions, formsMessage);
-        }
-      });
-
-      it("throws for a clause that has both an error and a special form", () => {
-        assertThrows(Type.list([specialForm]), atomX, formsMessage);
-      });
-
-      it("returns the error of a clause before the clause with a special form", () => {
-        const body = Type.list([specialForm]);
-
-        const spec = Type.list([
-          clause(atomA, Type.list(), Type.list()),
-          clause(atomB, Type.list(), body),
-        ]);
-
-        const result = match_spec_test(atomA, spec, atomTable);
-
-        assertBoxedStrictEqual(
-          result,
-          errorResult("Body clause does not return anything."),
         );
       });
     });
@@ -29497,6 +29993,631 @@ describe("Erlang", () => {
       for (const flag of [trapExit, atomA]) {
         assert.throw(
           () => process_flag(flag, Type.boolean(true)),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("process_info/2", () => {
+    const process_info = Erlang["process_info/2"];
+
+    const itemNames = [
+      "current_function",
+      "current_stacktrace",
+      "dictionary",
+      "heap_size",
+      "initial_call",
+      "links",
+      "message_queue_len",
+      "messages",
+      "reductions",
+      "registered_name",
+      "stack_size",
+      "status",
+      "trap_exit",
+    ];
+
+    const invalidItemMsg = buildArgumentErrorMsg(
+      2,
+      "invalid item or item list",
+    );
+
+    beforeEach(() => {
+      ERTS.callStack.reset();
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      ERTS.callStack.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function endedPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return process.pid;
+    }
+
+    // Runs the function in a new process and gives what it returned.
+    function runInProcess(fun) {
+      let result = null;
+
+      const process = Scheduler.spawn(() => {
+        result = fun();
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return result;
+    }
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return process;
+    }
+
+    function assertInfo(pid, itemOrName, expected) {
+      const item =
+        typeof itemOrName === "string" ? Type.atom(itemOrName) : itemOrName;
+
+      const info = Type.tuple([item, expected]);
+
+      assert.deepStrictEqual(process_info(pid, item), info);
+
+      assert.deepStrictEqual(
+        process_info(pid, Type.list([item])),
+        Type.list([info]),
+      );
+    }
+
+    function assertInvalid(args, expectedMessage) {
+      assertBoxedError(
+        () => process_info(...args),
+        "ArgumentError",
+        expectedMessage,
+      );
+    }
+
+    describe("current_function, heap_size, initial_call, reductions and stack_size", () => {
+      function assertInfos(pid) {
+        assertInfo(pid, "current_function", Type.atom("undefined"));
+        assertInfo(pid, "heap_size", integer0);
+
+        assertInfo(
+          pid,
+          "initial_call",
+          Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
+        );
+
+        assertInfo(pid, "reductions", integer0);
+        assertInfo(pid, "stack_size", integer0);
+      }
+
+      it("the process itself", () => {
+        assertInfos(ERTS.INIT_PID);
+        runInProcess(() => assertInfos(Scheduler.current().pid));
+      });
+
+      it("a waiting process", () => {
+        assertInfos(spawnWaiting().pid);
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() => assertInfos(ERTS.INIT_PID));
+      });
+    });
+
+    describe("current_stacktrace", () => {
+      function buildFrame(functionName, hidden = false) {
+        return {
+          module: "my_module",
+          moduleIsAtom: true,
+          function: functionName,
+          arityOrArgs: 1,
+          file: "my_module.erl",
+          line: 3,
+          errorInfo: null,
+          hidden,
+        };
+      }
+
+      const frames = [
+        buildFrame("outer"),
+        buildFrame("tail_caller", true),
+        buildFrame("inner"),
+      ];
+
+      const stacktrace = Type.list(
+        ["inner", "outer"].map((functionName) =>
+          Type.tuple([
+            Type.atom("my_module"),
+            Type.atom(functionName),
+            integer1,
+            Type.list([
+              Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
+              Type.tuple([Type.atom("line"), integer3]),
+            ]),
+          ]),
+        ),
+      );
+
+      it("the process itself", () => {
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+
+        assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace);
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertInfo(pid, "current_stacktrace", Type.list());
+
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          assertInfo(pid, "current_stacktrace", stacktrace);
+        });
+      });
+
+      it("a waiting process", () => {
+        const process = Scheduler.spawn(() => {
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+
+        assertInfo(process.pid, "current_stacktrace", stacktrace);
+      });
+
+      // Client-only
+      it("a process that hasn't run yet", () => {
+        const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+        assertInfo(process.pid, "current_stacktrace", Type.list());
+      });
+
+      it("gives one entry for the equal frames in a row of a recursive call", () => {
+        ["outer", "inner", "inner", "inner"].forEach((functionName) =>
+          ERTS.callStack.push(buildFrame(functionName)),
+        );
+
+        assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace);
+      });
+
+      // Client-only
+      it("gives at most 8 entries, the innermost ones", () => {
+        for (let i = 1; i <= 10; ++i) {
+          ERTS.callStack.push(buildFrame(`fun_${i}`));
+        }
+
+        const info = process_info(
+          ERTS.INIT_PID,
+          Type.atom("current_stacktrace"),
+        );
+
+        const functionNames = Type.listToArray(Type.tupleGet(info, 1)).map(
+          (entry) => Type.atomToString(Type.tupleGet(entry, 1)),
+        );
+
+        assert.deepStrictEqual(
+          functionNames,
+          [10, 9, 8, 7, 6, 5, 4, 3].map((i) => `fun_${i}`),
+        );
+      });
+
+      // Client-only
+      it("leaves out the frame of process_info/2 itself", () => {
+        const item = Type.atom("current_stacktrace");
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+
+        globalThis.Hologram.config.stacktraces = true;
+
+        try {
+          assert.deepStrictEqual(
+            wrapPort("process_info", 2)(ERTS.INIT_PID, Type.list([item, item])),
+            Type.list([
+              Type.tuple([item, stacktrace]),
+              Type.tuple([item, stacktrace]),
+            ]),
+          );
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+        }
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "current_stacktrace", Type.list()),
+        );
+
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace),
+        );
+      });
+    });
+
+    describe("dictionary and {dictionary, Key}", () => {
+      const keyItem = (key) => Type.tuple([Type.atom("dictionary"), key]);
+
+      function assertFilled(pid) {
+        assertInfo(
+          pid,
+          "dictionary",
+          Type.list([Type.tuple([atomA, integer1])]),
+        );
+
+        assertInfo(pid, keyItem(atomA), integer1);
+        assertInfo(pid, keyItem(atomB), Type.atom("undefined"));
+      }
+
+      function assertEmpty(pid) {
+        assertInfo(pid, "dictionary", Type.list());
+        assertInfo(pid, keyItem(atomA), Type.atom("undefined"));
+      }
+
+      it("the process itself", () => {
+        assertEmpty(ERTS.INIT_PID);
+
+        ERTS.processDictionary.put(atomA, integer1);
+        assertFilled(ERTS.INIT_PID);
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertEmpty(pid);
+
+          ERTS.processDictionary.put(atomA, integer1);
+          assertFilled(pid);
+        });
+      });
+
+      it("a waiting process", () => {
+        ERTS.processDictionary.put(atomB, integer2);
+        assertEmpty(spawnWaiting().pid);
+
+        const process = Scheduler.spawn(() => {
+          ERTS.processDictionary.put(atomA, integer1);
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+        assertFilled(process.pid);
+      });
+
+      it("compares the key exactly", () => {
+        ERTS.processDictionary.put(integer1, atomA);
+
+        assertInfo(ERTS.INIT_PID, keyItem(integer1), atomA);
+
+        assertInfo(
+          ERTS.INIT_PID,
+          keyItem(Type.float(1.0)),
+          Type.atom("undefined"),
+        );
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() => assertEmpty(ERTS.INIT_PID));
+
+        ERTS.processDictionary.put(atomA, integer1);
+
+        runInProcess(() => {
+          ERTS.processDictionary.put(atomB, integer2);
+          assertFilled(ERTS.INIT_PID);
+        });
+      });
+    });
+
+    describe("links", () => {
+      it("the process itself", () => {
+        const process = spawnWaiting();
+        assertInfo(ERTS.INIT_PID, "links", Type.list());
+
+        Scheduler.link(Scheduler.current(), process);
+        assertInfo(ERTS.INIT_PID, "links", Type.list([process.pid]));
+
+        Scheduler.unlink(Scheduler.current(), process);
+        assertInfo(ERTS.INIT_PID, "links", Type.list());
+      });
+
+      it("a waiting process with many links", () => {
+        const process = spawnWaiting();
+        const process2 = spawnWaiting();
+        const process3 = spawnWaiting();
+
+        Scheduler.link(process, process2);
+        Scheduler.link(process3, process);
+
+        assertInfo(
+          process.pid,
+          "links",
+          Type.list([process2.pid, process3.pid]),
+        );
+      });
+    });
+
+    describe("messages and message_queue_len", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "messages", Type.list());
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer0);
+
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        Scheduler.send(ERTS.INIT_PID, atomB);
+
+        assertInfo(ERTS.INIT_PID, "messages", Type.list([atomA, atomB]));
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer2);
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        Scheduler.send(process.pid, atomA);
+        Scheduler.send(process.pid, atomB);
+
+        assertInfo(process.pid, "messages", Type.list([atomA, atomB]));
+        assertInfo(process.pid, "message_queue_len", integer2);
+      });
+
+      it("leave out a received message", () => {
+        for (const message of [atomA, atomB, atomC]) {
+          Scheduler.send(ERTS.INIT_PID, message);
+        }
+
+        Scheduler.removeMessage();
+
+        // The message is still in the array, so the port has to skip it.
+        assert.strictEqual(Scheduler.current().mailboxHead, 1);
+        assertInfo(ERTS.INIT_PID, "messages", Type.list([atomB, atomC]));
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer2);
+      });
+
+      it("include a message that a receive has skipped", () => {
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        Scheduler.nextMessage();
+
+        assertInfo(ERTS.INIT_PID, "messages", Type.list([atomA]));
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer1);
+      });
+    });
+
+    describe("registered_name", () => {
+      const item = Type.atom("registered_name");
+      const name = Type.atom("my_process_info_name");
+
+      it("the process itself", () => {
+        Scheduler.register(name, Scheduler.current());
+
+        assertInfo(ERTS.INIT_PID, "registered_name", name);
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        Scheduler.register(name, process);
+
+        assertInfo(process.pid, "registered_name", name);
+      });
+
+      it("gives an empty list alone, and a tuple in a list, for a process with no name", () => {
+        for (const pid of [ERTS.INIT_PID, spawnWaiting().pid]) {
+          assert.deepStrictEqual(process_info(pid, item), Type.list());
+
+          assert.deepStrictEqual(
+            process_info(pid, Type.list([item])),
+            Type.list([Type.tuple([item, Type.list()])]),
+          );
+        }
+      });
+
+      it("takes nil as a name", () => {
+        Scheduler.register(Type.nil(), Scheduler.current());
+
+        assertInfo(ERTS.INIT_PID, "registered_name", Type.nil());
+      });
+    });
+
+    describe("status", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "status", Type.atom("running"));
+
+        runInProcess(() =>
+          assertInfo(Scheduler.current().pid, "status", Type.atom("running")),
+        );
+      });
+
+      it("a waiting process", () => {
+        assertInfo(spawnWaiting().pid, "status", Type.atom("waiting"));
+      });
+
+      it("a process that is ready to run", () => {
+        const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+        assertInfo(process.pid, "status", Type.atom("runnable"));
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "status", Type.atom("waiting")),
+        );
+      });
+    });
+
+    describe("trap_exit", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "trap_exit", Type.boolean(false));
+
+        Scheduler.current().trapExit = true;
+        assertInfo(ERTS.INIT_PID, "trap_exit", Type.boolean(true));
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        assertInfo(process.pid, "trap_exit", Type.boolean(false));
+
+        process.trapExit = true;
+        assertInfo(process.pid, "trap_exit", Type.boolean(true));
+      });
+    });
+
+    it("gives the items of a list in its order, repeated ones too", () => {
+      const status = Type.atom("status");
+      const trapExit = Type.atom("trap_exit");
+      const statusInfo = Type.tuple([status, Type.atom("running")]);
+
+      assert.deepStrictEqual(
+        process_info(ERTS.INIT_PID, Type.list([status, trapExit, status])),
+        Type.list([
+          statusInfo,
+          Type.tuple([trapExit, Type.boolean(false)]),
+          statusInfo,
+        ]),
+      );
+    });
+
+    it("gives an empty list for an empty list", () => {
+      assert.deepStrictEqual(
+        process_info(ERTS.INIT_PID, Type.list()),
+        Type.list(),
+      );
+    });
+
+    it("returns :undefined for a process that has ended", () => {
+      const pid = endedPid();
+      const items = itemNames.map((name) => Type.atom(name));
+
+      for (const arg of [
+        ...items,
+        Type.list(items),
+        Type.list(),
+        Type.tuple([Type.atom("dictionary"), atomA]),
+        Type.atom("memory"),
+      ]) {
+        assert.deepStrictEqual(process_info(pid, arg), Type.atom("undefined"));
+      }
+    });
+
+    it("returns :undefined for a PID of another creation of the local node", () => {
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 0, 7]);
+
+      assert.deepStrictEqual(
+        process_info(pid, Type.atom("links")),
+        Type.atom("undefined"),
+      );
+
+      assertInvalid([pid, atomA], invalidItemMsg);
+    });
+
+    it("raises ArgumentError if the first argument is not a PID", () => {
+      for (const item of [Type.atom("links"), atomA]) {
+        assertInvalid([atomA, item], buildArgumentErrorMsg(1, "not a pid"));
+      }
+    });
+
+    it("raises ArgumentError if the PID is of another node", () => {
+      // The same segments as the root process's PID, so only the node tells them apart.
+      const pid = Type.pid("my_node@my_host", ERTS.INIT_PID.segments);
+
+      for (const item of [Type.atom("links"), atomA, Type.list()]) {
+        assertInvalid([pid, item], buildArgumentErrorMsg(1, "not a local pid"));
+      }
+    });
+
+    it("raises ArgumentError if the item is invalid", () => {
+      const links = Type.atom("links");
+      const dictionary = Type.atom("dictionary");
+
+      for (const item of [
+        atomA,
+        integer1,
+        Type.bitstring("links"),
+        Type.tuple([dictionary]),
+        Type.tuple([dictionary, integer1, integer2]),
+        Type.tuple([atomA, integer1]),
+        Type.list([links, atomA]),
+        Type.list([Type.atom("memory"), atomA]),
+        Type.list([Type.list([links])]),
+        Type.improperList([links, links]),
+      ]) {
+        assertInvalid([ERTS.INIT_PID, item], invalidItemMsg);
+      }
+    });
+
+    it("raises ArgumentError if the item is invalid and the process has ended", () => {
+      const pid = endedPid();
+
+      for (const item of [atomA, Type.list([atomA])]) {
+        assertInvalid([pid, item], invalidItemMsg);
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(
+        catchError(() => process_info(ERTS.INIT_PID, atomA)).stacktrace,
+        [ertsErrorFrame("process_info", Type.list([ERTS.INIT_PID, atomA]))],
+      );
+    });
+
+    // Client-only
+    it("throws the error of a function that isn't ported for the other valid items", () => {
+      const items = [
+        "async_dist",
+        "backtrace",
+        "binary",
+        "catchlevel",
+        "current_location",
+        "error_handler",
+        "fullsweep_after",
+        "garbage_collection",
+        "garbage_collection_info",
+        "group_leader",
+        "label",
+        "last_calls",
+        "magic_ref",
+        "max_heap_size",
+        "memory",
+        "message_queue_data",
+        "min_bin_vheap_size",
+        "min_heap_size",
+        "monitored_by",
+        "monitors",
+        "parent",
+        "priority",
+        "priority_messages",
+        "sequential_trace_token",
+        "suspending",
+        "total_heap_size",
+        "trace",
+      ].map((name) => Type.atom(name));
+
+      for (const item of items) {
+        for (const arg of [item, Type.list([Type.atom("links"), item])]) {
+          assert.throw(
+            () => process_info(ERTS.INIT_PID, arg),
+            HologramInterpreterError,
+            `Function :erlang.process_info/2 is not yet ported for the ${Interpreter.inspect(item)} item.\n`,
+          );
+        }
+      }
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid item", () => {
+      ERTS.scheduler = null;
+
+      for (const item of [Type.atom("links"), atomA]) {
+        assert.throw(
+          () => process_info(ERTS.INIT_PID, item),
           HologramInterpreterError,
           "client processes need pausable execution, which is off",
         );

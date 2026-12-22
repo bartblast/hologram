@@ -5397,6 +5397,21 @@ const Erlang = {
   // End fun_info/2
   // Deps: [:erlang._fun_identity/1]
 
+  // Start fun_info_mfa/1
+  "fun_info_mfa/1": (fun) => {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBifError("badarg", "erlang", "fun_info_mfa", [fun]);
+    }
+
+    return Type.tuple(
+      ["module", "name", "arity"].map((item) =>
+        Type.tupleGet(Erlang["fun_info/2"](fun, Type.atom(item)), 1),
+      ),
+    );
+  },
+  // End fun_info_mfa/1
+  // Deps: [:erlang.fun_info/2]
+
   // Start function_exported/3
   "function_exported/3": (module, functionName, arity) => {
     const raiseBadarg = () => {
@@ -7567,6 +7582,193 @@ const Erlang = {
   },
   // End process_flag/2
   // Deps: [:erlang._process_flag_value/2]
+
+  // TODO: in #2312, port the other items, and give real values for current_function, heap_size,
+  // initial_call, reductions and stack_size, which are the same for every process here.
+  // The links come in the order they were made, while the BEAM gives them in the order of its own
+  // link table.
+  // Start process_info/2
+  "process_info/2": (pid, itemOrItems) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "process_info", [
+        pid,
+        itemOrItems,
+      ]);
+
+    // Valid on the BEAM, but not ported.
+    const otherItems = [
+      "async_dist",
+      "backtrace",
+      "binary",
+      "catchlevel",
+      "current_location",
+      "error_handler",
+      "fullsweep_after",
+      "garbage_collection",
+      "garbage_collection_info",
+      "group_leader",
+      "label",
+      "last_calls",
+      "magic_ref",
+      "max_heap_size",
+      "memory",
+      "message_queue_data",
+      "min_bin_vheap_size",
+      "min_heap_size",
+      "monitored_by",
+      "monitors",
+      "parent",
+      "priority",
+      "priority_messages",
+      "sequential_trace_token",
+      "suspending",
+      "total_heap_size",
+      "trace",
+    ];
+
+    const isCurrent = (process) => process === scheduler.current();
+
+    const dictionaryOf = (process) =>
+      isCurrent(process)
+        ? ERTS.processDictionary.current()
+        : process.dictionary;
+
+    const getters = {
+      current_function: (_process) => Type.atom("undefined"),
+      // Empty with client stacktraces off, since there are no frames then.
+      current_stacktrace: (process) => {
+        if (isCurrent(process)) {
+          // The BEAM gives no frame for process_info/2 itself.
+          ERTS.callStack.hideErlangFrame("process_info");
+        }
+
+        const frames = isCurrent(process)
+          ? ERTS.callStack.frames()
+          : process.frames;
+
+        // The BEAM gives at most 8 entries (the default of the backtrace_depth system flag), and one
+        // entry for the frames in a row that the same recursive call made. Equal entries are merged
+        // here, so two such calls on one line give one entry too, while the BEAM keeps both.
+        return Type.list(
+          ERTS.callStack
+            .snapshot(frames)
+            .map(ERTS.callStack.boxFrame)
+            .filter(
+              (entry, index, entries) =>
+                index === 0 ||
+                !Interpreter.isStrictlyEqual(entry, entries[index - 1]),
+            )
+            .slice(0, 8),
+        );
+      },
+      dictionary: (process) =>
+        Type.list(
+          ERTS.processDictionary
+            .entries(dictionaryOf(process))
+            .map((entry) => Type.tuple(entry)),
+        ),
+      heap_size: (_process) => Type.integer(0),
+      initial_call: (_process) =>
+        Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
+      links: (process) =>
+        Type.list([...(process.links?.values() ?? [])].map(({pid}) => pid)),
+      message_queue_len: (process) =>
+        Type.integer(process.mailbox.length - process.mailboxHead),
+      messages: (process) =>
+        Type.list(process.mailbox.slice(process.mailboxHead)),
+      reductions: (_process) => Type.integer(0),
+      registered_name: (process) => process.registeredName ?? Type.list(),
+      stack_size: (_process) => Type.integer(0),
+      // The root process always has the running status, but it has nothing to run while another
+      // process runs.
+      status: (process) => {
+        if (isCurrent(process)) {
+          return Type.atom("running");
+        }
+
+        return Type.atom(
+          process.status === "running" ? "waiting" : process.status,
+        );
+      },
+      trap_exit: (process) => Type.boolean(process.trapExit),
+    };
+
+    const isPortedAtom = (item) =>
+      Type.isAtom(item) && Object.hasOwn(getters, Type.atomToString(item));
+
+    // {dictionary, Key}, with any term as the key.
+    const isDictionaryKeyItem = (item) =>
+      Type.isTuple(item) &&
+      Type.tupleSize(item) === 2 &&
+      Type.isAtom(Type.tupleGet(item, 0)) &&
+      Type.atomToString(Type.tupleGet(item, 0)) === "dictionary";
+
+    const isValidItem = (item) =>
+      isPortedAtom(item) ||
+      isDictionaryKeyItem(item) ||
+      (Type.isAtom(item) && otherItems.includes(Type.atomToString(item)));
+
+    if (!Type.isPid(pid) || pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+      raiseBadarg();
+    }
+
+    const isList = Type.isList(itemOrItems);
+
+    if (isList && !Type.isProperList(itemOrItems)) {
+      raiseBadarg();
+    }
+
+    const items = isList ? Type.listToArray(itemOrItems) : [itemOrItems];
+
+    // The BEAM checks the items first, also for a process that has ended.
+    if (!items.every(isValidItem)) {
+      raiseBadarg();
+    }
+
+    // A PID of the client's node from another creation has no process, as on the BEAM.
+    const process = scheduler.lookup(pid);
+
+    if (process === null) {
+      return Type.atom("undefined");
+    }
+
+    const infos = items.map((item) => {
+      if (isDictionaryKeyItem(item)) {
+        const value = ERTS.processDictionary.get(
+          Type.tupleGet(item, 1),
+          dictionaryOf(process),
+        );
+
+        return Type.tuple([item, value ?? Type.atom("undefined")]);
+      }
+
+      if (!isPortedAtom(item)) {
+        Interpreter.raiseNotYetPortedError(
+          "erlang",
+          "process_info",
+          2,
+          `the ${Interpreter.inspect(item)} item`,
+        );
+      }
+
+      return Type.tuple([item, getters[Type.atomToString(item)](process)]);
+    });
+
+    if (isList) {
+      return Type.list(infos);
+    }
+
+    // Only without a list, a process with no name gives [] instead of {registered_name, []}.
+    return Type.isAtom(itemOrItems) &&
+      Type.atomToString(itemOrItems) === "registered_name" &&
+      process.registeredName === null
+      ? Type.list()
+      : infos[0];
+  },
+  // End process_info/2
+  // Deps: []
 
   // Start put/2
   "put/2": (key, value) => {

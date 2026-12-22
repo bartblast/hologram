@@ -169,6 +169,12 @@ import Type from "../type.mjs";
 // does the end of the process. The rules about which names and processes are valid are up to the
 // callers.
 //
+// OTP's kernel_sup starts when something first asks for its name: lookupName() spawns it, once its
+// code (lib/hologram/kernel_supervisor.ex) is on the page. Every use of a name but
+// registeredNames() and unregister() goes through lookupName(), so each of them starts it. When it
+// ends, the next ask starts a new one, because the BEAM stops the whole node then, which a page can't
+// do. While it lives without its name, nothing starts another.
+//
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
 // that code, and the process goes on with the next. When the signal comes from inside the loop, it's
@@ -177,9 +183,9 @@ import Type from "../type.mjs";
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
 // CallStack.swap() and ProcessDictionary.swap() when it switches the process in, and takes them back
-// when it switches it out. The root process keeps neither in its fields: outside the loop, the
-// installed ones are the root's. reset() empties the root's dictionary, as it makes a new root
-// process.
+// when it switches it out. Outside the loop, the installed ones are the root process's. While a
+// process is switched in, the root's are in its own fields, where process_info/2 reads them. reset()
+// empties the root's dictionary, as it makes a new root process.
 //
 // A process receives the way the BEAM does, with a cursor (the save pointer) into its mailbox.
 // peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
@@ -235,6 +241,9 @@ let nextProcessNumber = FIRST_SPAWNED_NUMBER;
 // Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
 // Null until then and after reset().
 let rootProcess = null;
+
+// The last kernel_sup started, or null before the first.
+let kernelSupervisor = null;
 
 // The active message timers by the map key of their reference. An entry is {timer, process, key}:
 // the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
@@ -905,6 +914,28 @@ function signalEndReason({from, process, reason, kind}) {
   return reason;
 }
 
+// Starts OTP's kernel_sup, registered from the start, so what's sent to it before it runs waits in
+// its mailbox. Returns its process, or null when the page doesn't have its code. The key has to be the
+// module's own, since a module gives a stub for a function it doesn't have. Returns null too when the
+// last one still lives, so when unregister() took its name.
+function startKernelSupervisor() {
+  if (kernelSupervisor !== null && kernelSupervisor.exitReason === null) {
+    return null;
+  }
+
+  const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
+
+  if (module === undefined || !Object.hasOwn(module, "start/1")) {
+    return null;
+  }
+
+  const process = Scheduler.spawn(module["start/1"].entry, [ERTS.INIT_PID]);
+  Scheduler.register(Type.atom("kernel_sup"), process);
+  kernelSupervisor = process;
+
+  return process;
+}
+
 function takeFromQueue() {
   const process = queue[queueHead];
   queue[queueHead] = undefined;
@@ -1311,9 +1342,17 @@ export default class Scheduler {
     return processAliases.get(Type.encodeMapKey(ref)) ?? null;
   }
 
-  // The live process registered under the name (an atom), or null when nobody has it.
+  // The live process registered under the name (an atom), or null when nobody has it. Starts
+  // kernel_sup when it's asked for and doesn't run (see the header).
   static lookupName(name) {
-    return processNames.get(Type.atomToString(name)) ?? null;
+    const nameText = Type.atomToString(name);
+    const process = processNames.get(nameText);
+
+    if (process !== undefined) {
+      return process;
+    }
+
+    return nameText === "kernel_sup" ? startKernelSupervisor() : null;
   }
 
   // Makes a monitor from owner, a live process, with the reference ref. target is the live process
@@ -1444,6 +1483,7 @@ export default class Scheduler {
     processAliases.clear();
     nextProcessNumber = FIRST_SPAWNED_NUMBER;
     rootProcess = null;
+    kernelSupervisor = null;
     queue.length = 0;
     queueHead = 0;
     running = false;
@@ -1507,12 +1547,9 @@ export default class Scheduler {
     running = true;
     drainScheduled = false;
 
-    // The root process's call stack while a process is switched in, null otherwise.
-    let outsideFrames = null;
-
-    // The root process's dictionary while a process is switched in. Null also when it's empty, so
-    // only outsideFrames tells whether a process is switched in.
-    let outsideDictionary = null;
+    // It holds its call stack and dictionary only while a process is switched in. The dictionary is null
+    // also when it's empty, so only root.frames tells whether a process is switched in.
+    const root = getRootProcess();
 
     try {
       while (queueHead < queue.length) {
@@ -1528,9 +1565,9 @@ export default class Scheduler {
         // and in the switch out below.
         state.process = process;
         state.stack = process.stack;
-        outsideFrames = CallStack.swap(process.frames);
+        root.frames = CallStack.swap(process.frames);
         process.frames = null;
-        outsideDictionary = ProcessDictionary.swap(process.dictionary);
+        root.dictionary = ProcessDictionary.swap(process.dictionary);
         process.dictionary = null;
 
         const values = process.x;
@@ -1567,10 +1604,10 @@ export default class Scheduler {
         }
 
         // Switching the process out.
-        process.frames = CallStack.swap(outsideFrames);
-        process.dictionary = ProcessDictionary.swap(outsideDictionary);
-        outsideFrames = null;
-        outsideDictionary = null;
+        process.frames = CallStack.swap(root.frames);
+        process.dictionary = ProcessDictionary.swap(root.dictionary);
+        root.frames = null;
+        root.dictionary = null;
         state.process = null;
         state.stack = null;
 
@@ -1586,9 +1623,11 @@ export default class Scheduler {
     } finally {
       // Puts the root process's call stack and dictionary back when something threw with a process
       // switched in.
-      if (outsideFrames !== null) {
-        CallStack.swap(outsideFrames);
-        ProcessDictionary.swap(outsideDictionary);
+      if (root.frames !== null) {
+        CallStack.swap(root.frames);
+        ProcessDictionary.swap(root.dictionary);
+        root.frames = null;
+        root.dictionary = null;
       }
 
       running = false;
@@ -1746,9 +1785,9 @@ export default class Scheduler {
 
   // Frees the name (an atom). Returns whether a process had it.
   static unregister(name) {
-    const process = Scheduler.lookupName(name);
+    const process = processNames.get(Type.atomToString(name));
 
-    if (process === null) {
+    if (process === undefined) {
       return false;
     }
 

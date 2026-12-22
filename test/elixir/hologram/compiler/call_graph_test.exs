@@ -589,6 +589,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_non_discoverable_edges(call_graph)
 
       assert has_edge?(call_graph, {Exception, :blame, 3}, {FunctionClauseError, :blame, 2})
+
+      assert has_edge?(
+               call_graph,
+               {:logger, :_format_gen_server_reason, 1},
+               {Exception, :format_exit, 1}
+             )
     end
 
     test "adds @dynamic_dispatch_edges to the call graph", %{empty_call_graph: call_graph} do
@@ -692,6 +698,110 @@ defmodule Hologram.Compiler.CallGraphTest do
       for caller <- [:equal_norm, :equal_norm_nocase], form <- [:nfc, :nfd, :nfkc, :nfkd] do
         assert has_edge?(call_graph, {:string, caller, 3}, {:unicode_util, form, 1})
       end
+    end
+
+    # A server without its handle_info/2 or terminate/2 still runs, so a run doesn't show a missing edge.
+    test "adds the edges of the calls OTP servers make dynamically", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(%{call_graph | pausable_execution?: true})
+
+      callbacks = [handle_call: 3, handle_cast: 2, handle_info: 2, init: 1, terminate: 2]
+
+      supervisor_edges =
+        for from <- [
+              {:hologram_kernel, :run, 0},
+              {:supervisor, :start_link, 2},
+              {:supervisor, :start_link, 3}
+            ],
+            {name, arity} <- callbacks,
+            do: {from, {:supervisor, name, arity}}
+
+      server_edges =
+        for {module, start_arity} <- [auth: 0, net_kernel: 1, timer: 0],
+            {name, arity} <- callbacks,
+            do: {{module, :start_link, start_arity}, {module, name, arity}}
+
+      gen_server_edges =
+        for name <- [:start, :start_link, :start_monitor],
+            arity <- [3, 4],
+            do: {{:gen_server, name, arity}, {:gen_server, :init_it, 6}}
+
+      # sys calls them on the module gen_server gives it.
+      system_edges =
+        for {name, arity} <- [
+              system_continue: 3,
+              system_get_state: 1,
+              system_replace_state: 2,
+              system_terminate: 4
+            ],
+            do: {{:gen_server, :decode_msg, 6}, {:gen_server, name, arity}}
+
+      other_edges = [
+        {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
+        {{GenServer, :start_link, 3}, {:gen_server, :init_it, 6}},
+        {{:erl_distribution, :init, 1}, {:auth, :start_link, 0}},
+        {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
+        {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
+        {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
+        {{:gen, :do_spawn, 5}, {:gen, :init_it, 6}},
+        {{:gen, :do_spawn, 6}, {:gen, :init_it, 7}},
+        {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
+        {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+        {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
+      ]
+
+      edges = supervisor_edges ++ server_edges ++ gen_server_edges ++ system_edges ++ other_edges
+
+      for {from, to} <- edges do
+        assert has_edge?(call_graph, from, to)
+      end
+
+      # Some edges start at private functions, whose arity can change with OTP.
+      gen_info = CompiledErlang.info(:gen, @erlang_js_dir)
+      assert {:proc_lib, :start_link, 5} in gen_info.compiled[{:do_spawn, 5}]
+      assert {:proc_lib, :start_link, 5} in gen_info.compiled[{:do_spawn, 6}]
+
+      gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
+      assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
+
+      timer_info = CompiledErlang.info(:timer, @erlang_js_dir)
+      assert {:supervisor, :start_child, 2} in timer_info.compiled[{:do_start, 0}]
+
+      # Every process proc_lib starts runs init_p/5, so an edge from it would ship gen_server to pages
+      # with no server.
+      refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 6})
+      refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 7})
+    end
+
+    test "adds no edges of OTP servers when pausable execution is off", %{
+      empty_call_graph: call_graph
+    } do
+      pausable_call_graph = %{start() | pausable_execution?: true}
+
+      add_non_discoverable_edges(call_graph)
+      add_non_discoverable_edges(pausable_call_graph)
+
+      from_modules =
+        (edges(pausable_call_graph) -- edges(call_graph))
+        |> Enum.map(fn {{module, _function, _arity}, _to} -> module end)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      assert from_modules == [
+               GenServer,
+               :auth,
+               :erl_distribution,
+               :gen,
+               :gen_server,
+               :hologram_kernel,
+               :net_kernel,
+               :supervisor,
+               :timer
+             ]
+
+      refute has_edge?(call_graph, {:supervisor, :start_link, 2}, {:supervisor, :init, 1})
+      assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
     test "adds an edge from each async ported Erlang function to the callback call vertex", %{
@@ -851,6 +961,18 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert vertices(call_graph) == []
       assert edges(call_graph) == []
+    end
+
+    test "atom type IR, which is kernel_sup", %{empty_call_graph: call_graph} do
+      ir = %IR.AtomType{value: :kernel_sup}
+
+      build(call_graph, ir, :vertex_1)
+      assert edges(call_graph) == []
+
+      pausable_call_graph = %{call_graph | pausable_execution?: true}
+
+      assert build(pausable_call_graph, ir, :vertex_1) == pausable_call_graph
+      assert edges(call_graph) == [{:vertex_1, {:hologram_kernel, :start, 1}}]
     end
 
     test "atom type IR, which as an alias of a non-existing module", %{
@@ -2256,25 +2378,29 @@ defmodule Hologram.Compiler.CallGraphTest do
       args = %IR.ListType{data: [%IR.Variable{name: :x}]}
       node = %IR.Variable{name: :node}
       options = %IR.ListType{data: []}
+      time = %IR.IntegerType{value: 5}
 
       calls = [
-        {:spawn, [module, function, args]},
-        {:spawn_link, [module, function, args]},
-        {:spawn_monitor, [module, function, args]},
-        {:spawn_opt, [module, function, args, options]},
-        {:spawn_request, [module, function, args]},
-        {:spawn_request, [module, function, args, options]},
-        {:spawn, [node, module, function, args]},
-        {:spawn_link, [node, module, function, args]},
-        {:spawn_monitor, [node, module, function, args]},
-        {:spawn_opt, [node, module, function, args, options]},
-        {:spawn_request, [node, module, function, args]},
-        {:spawn_request, [node, module, function, args, options]}
+        {:erlang, :spawn, [module, function, args]},
+        {:erlang, :spawn_link, [module, function, args]},
+        {:erlang, :spawn_monitor, [module, function, args]},
+        {:erlang, :spawn_opt, [module, function, args, options]},
+        {:erlang, :spawn_request, [module, function, args]},
+        {:erlang, :spawn_request, [module, function, args, options]},
+        {:erlang, :spawn, [node, module, function, args]},
+        {:erlang, :spawn_link, [node, module, function, args]},
+        {:erlang, :spawn_monitor, [node, module, function, args]},
+        {:erlang, :spawn_opt, [node, module, function, args, options]},
+        {:erlang, :spawn_request, [node, module, function, args]},
+        {:erlang, :spawn_request, [node, module, function, args, options]},
+        {:timer, :apply_after, [time, module, function, args]},
+        {:timer, :apply_interval, [time, module, function, args]},
+        {:timer, :apply_repeatedly, [time, module, function, args]}
       ]
 
-      for {{spawn_function, spawn_args}, index} <- Enum.with_index(calls) do
+      for {{spawn_module, spawn_function, spawn_args}, index} <- Enum.with_index(calls) do
         ir = %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: :erlang},
+          module: %IR.AtomType{value: spawn_module},
           function: spawn_function,
           args: spawn_args
         }
@@ -2284,7 +2410,10 @@ defmodule Hologram.Compiler.CallGraphTest do
 
         edges = for {^from_vertex, to_vertex} <- sorted_edges(call_graph), do: to_vertex
 
-        assert edges == [{DateTime, :utc_now, 1}, {:erlang, spawn_function, length(spawn_args)}]
+        assert edges == [
+                 {DateTime, :utc_now, 1},
+                 {spawn_module, spawn_function, length(spawn_args)}
+               ]
       end
     end
 
@@ -6582,6 +6711,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       state = Agent.get(call_graph.pid, & &1)
       refute Map.has_key?(state, :erlang_infos)
       refute Map.has_key?(state, :beam_elixir_modules)
+      refute Map.has_key?(state, :pausable_execution?)
     end
 
     test "loads a dump with the same BEAM-built Elixir modules", %{dump_path: dump_path} do
@@ -6596,6 +6726,25 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert load(call_graph, dump_path) == :ok
       assert has_edge?(call_graph, :vertex_1, :vertex_2)
+    end
+
+    test "does not load a dump with pausable execution set the other way", %{
+      dump_path: dump_path,
+      empty_call_graph: call_graph
+    } do
+      call_graph
+      |> add_edge(:vertex_1, :vertex_2)
+      |> dump(dump_path)
+
+      pausable_call_graph = %{start() | pausable_execution?: true}
+
+      assert load(pausable_call_graph, dump_path) == :error
+      assert edges(pausable_call_graph) == []
+
+      dump(pausable_call_graph, dump_path)
+
+      assert load(start(), dump_path) == :error
+      assert load(pausable_call_graph, dump_path) == :ok
     end
 
     test "does not load a dump with other BEAM-built Elixir modules", %{dump_path: dump_path} do
