@@ -12174,6 +12174,91 @@ describe("Erlang", () => {
     });
   });
 
+  describe("display_string/2", () => {
+    const display_string = Erlang["display_string/2"];
+    const stderr = Type.atom("stderr");
+    const stdin = Type.atom("stdin");
+    const stdout = Type.atom("stdout");
+
+    let writes;
+
+    beforeEach(() => {
+      writes = [];
+      StandardDevices.terminal = {write: (...args) => writes.push(args)};
+    });
+
+    afterEach(() => {
+      StandardDevices.reset();
+    });
+
+    // The texts are client-only: on the BEAM they go to the OS process's stdout and stderr.
+    it("prints a charlist to stdout", () => {
+      assertBoxedTrue(display_string(stdout, Type.charlist("aż😀\n")));
+      assert.deepStrictEqual(writes, [["aż😀\n", "user"]]);
+    });
+
+    it("prints a binary to stderr", () => {
+      assertBoxedTrue(display_string(stderr, Type.bitstring("aż😀\n")));
+      assert.deepStrictEqual(writes, [["aż😀\n", "standard_error"]]);
+    });
+
+    it("prints a binary that isn't valid UTF-8", () => {
+      const binary = Bitstring.fromBytes([97, 255, 98]);
+
+      assertBoxedTrue(display_string(stdout, binary));
+      assert.deepStrictEqual(writes, [["a\uFFFDb", "user"]]);
+    });
+
+    it("returns true for an empty string", () => {
+      assertBoxedTrue(display_string(stdout, Type.list()));
+      assert.deepStrictEqual(writes, []);
+    });
+
+    it("raises ArgumentError if the string isn't a flat list of characters or a binary", () => {
+      const invalidStrings = [
+        Type.atom("a"),
+        Type.bitstring([1, 0, 1]),
+        Type.improperList([Type.integer(97), Type.integer(98)]),
+        Type.list([Type.integer(97), Type.atom("x")]),
+        Type.list([Type.charlist("a")]),
+        Type.list([Type.integer(-1)]),
+        Type.list([Type.integer(0xd800)]),
+        Type.list([Type.integer(0x110000)]),
+      ];
+
+      for (const string of invalidStrings) {
+        assertBoxedError(
+          () => display_string(stdout, string),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a list of characters"),
+        );
+      }
+
+      assert.deepStrictEqual(writes, []);
+    });
+
+    it("raises ArgumentError if the device isn't valid, also with an invalid string", () => {
+      for (const device of [Type.atom("user"), Type.bitstring("stdout")]) {
+        assertBoxedError(
+          () => display_string(device, Type.atom("a")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a valid device type"),
+        );
+      }
+    });
+
+    // Client-only: a BEAM started in a terminal prints to it.
+    it("raises ArgumentError for stdin, also with an invalid string", () => {
+      for (const string of [Type.charlist("a"), Type.atom("a")]) {
+        assertBoxedError(
+          () => display_string(stdin, string),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "no such device or address (enxio)"),
+        );
+      }
+    });
+  });
+
   describe("dist_ctrl_get_data/1", () => {
     const dist_ctrl_get_data = Erlang["dist_ctrl_get_data/1"];
 

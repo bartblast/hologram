@@ -4026,6 +4026,70 @@ const Erlang = {
   // End display/1
   // Deps: []
 
+  // display_string/1, which prints to stderr, is Erlang code that calls this function, so it's
+  // compiled.
+  // Start display_string/2
+  "display_string/2": (device, string) => {
+    const raiseBadarg = (cause = null) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "display_string",
+        [device, string],
+        "erl_erts_errors",
+        cause,
+      );
+
+    const deviceName = Type.isAtom(device) ? Type.atomToString(device) : null;
+
+    // On the BEAM, stdin stands for the terminal the OS process runs in. A browser has none, and
+    // this is the error the BEAM gives without one, before it looks at the string.
+    if (deviceName === "stdin") {
+      raiseBadarg("enxio");
+    }
+
+    if (deviceName !== "stdout" && deviceName !== "stderr") {
+      raiseBadarg();
+    }
+
+    let text = "";
+
+    if (Type.isBinary(string)) {
+      text = Bitstring.toText(string);
+
+      // The BEAM writes the bytes as they are, and a terminal shows the invalid ones as U+FFFD. Each
+      // call is decoded on its own here, so a character split between two calls prints as U+FFFD
+      // too, where a terminal would show the character.
+      if (text === false) {
+        text = new TextDecoder("utf-8", {ignoreBOM: true}).decode(
+          Bitstring.toBytes(string),
+        );
+      }
+    } else if (Type.isProperList(string)) {
+      for (const codePoint of Type.listItems(string)) {
+        if (
+          !Type.isInteger(codePoint) ||
+          !Bitstring.isUnicodeScalarValue(Type.integerToNumber(codePoint))
+        ) {
+          raiseBadarg();
+        }
+
+        text += String.fromCodePoint(Type.integerToNumber(codePoint));
+      }
+    } else {
+      raiseBadarg();
+    }
+
+    ERTS.standardDevices.write(
+      deviceName === "stdout" ? "user" : "standard_error",
+      text,
+    );
+
+    return Type.boolean(true);
+  },
+  // End display_string/2
+  // Deps: []
+
   // The client never has distribution started, so there's nothing for this function to act on.
   // Start dist_ctrl_get_data/1
   "dist_ctrl_get_data/1": (handle) => {

@@ -14,10 +14,10 @@ import Type from "../type.mjs";
 // stdin closed.
 //
 // user prints with console.log, and standard_error with console.error. IO.warn/1,2 print with
-// console.warn, through warn(). A console call adds its own
-// line break, so a device prints everything up to the last "\n", without that "\n", as one call, and
-// holds the unfinished line after it. A held line is printed by a timeout, or when the other device
-// prints, which keeps the order of the output. So only one device holds text at a time.
+// console.warn, through warn(). A console call adds its own line break, so a device prints
+// everything up to the last "\n", without that "\n", as one call, and holds the unfinished line
+// after it. A held line is printed by a timeout, or when the other device prints, which keeps the
+// order of the output. So only one device holds text at a time.
 //
 // Not every browser's console knows ANSI escape codes, so the private port :io._style_ansi_text/2
 // turns them into the console's own %c styles. It's only in the bundles of apps that use IO.ANSI.

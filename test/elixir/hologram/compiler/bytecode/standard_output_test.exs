@@ -174,6 +174,34 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
     assert Enum.take(results, 2) == [{:ok, :ok}, {:ok, ~s'a\nbc<<100>>'}]
   end
 
+  # On the BEAM the text goes to the OS process's stderr, which a test can't capture.
+  test "erlang:display_string/1", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_display_string).
+    -export([display_string/1]).
+    display_string(String) -> erlang:display_string(String).
+    """
+
+    printing_source = """
+    -module(standard_output_test_display_string_printed).
+    -export([run/1]).
+    run(String) -> {erlang:display_string(String), standard_output_test_js:printed()}.
+    """
+
+    device_js = """
+    ERTS.standardDevices.terminal = {write: (text, device) => (printed += `${device}: ${text}`)};
+    """
+
+    printing_opts = Keyword.update!(otp_opts(), :setup_js, &(&1 <> device_js))
+
+    assert_runs_like_beam(source, [{:display_string, [:a]}], tmp_dir, otp_opts())
+
+    assert printing_source
+           |> compile_erlang()
+           |> run_js([{:run, ["abc"]}], tmp_dir, printing_opts) ==
+             [{:ok, {true, "standard_error: abc"}}]
+  end
+
   test "file:write/2", %{tmp_dir: tmp_dir} do
     source = """
     -module(standard_output_test_file_write).

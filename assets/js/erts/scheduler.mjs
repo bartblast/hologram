@@ -130,13 +130,13 @@ import Type from "../type.mjs";
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 3 (see
 // pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the PIDs of the standard
-// output devices (erts/standard_devices.mjs), which aren't in the table. Code that runs outside the loop, like actions
-// and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0),
-// never queued and never ending, with a mailbox but no entry. Its stack is used only by the calls
-// from JS, so it's empty outside them. Scheduler.current() is the running process, or the root
-// process outside the loop, also during a call from JS, when state.process stays null. reset()
-// starts the counter and the table over, makes a new root process, frees the registered names and
-// drops the ETS tables.
+// output devices (erts/standard_devices.mjs), which aren't in the table. Code that runs outside the
+// loop, like actions and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID
+// (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry. Its stack is
+// used only by the calls from JS, so it's empty outside them. Scheduler.current() is the running
+// process, or the root process outside the loop, also during a call from JS, when state.process
+// stays null. reset() starts the counter and the table over, makes a new root process, frees the
+// registered names and drops the ETS tables.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so

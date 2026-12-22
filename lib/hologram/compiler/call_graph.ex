@@ -1189,10 +1189,10 @@ defmodule Hologram.Compiler.CallGraph do
     # the pages are listed on (see remove_manually_ported_mfas/1). Such a function runs as
     # hand-written JavaScript on the client, so what its Elixir body calls is not what the client
     # can call, and what the JavaScript calls is among the runtime's entries (see
-    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. Kernel.inspect/2 is one: its port prints every value itself
-    # and dispatches no protocol, so Inspect is no client protocol on its account. A port that
-    # dispatches a protocol names the protocol's function among its dependencies, which makes the
-    # protocol a client protocol.
+    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. Kernel.inspect/2 is one:
+    # its port prints every value itself and dispatches no protocol, so Inspect is no client protocol
+    # on its account. A port that dispatches a protocol names the protocol's function among its
+    # dependencies, which makes the protocol a client protocol.
     client_protocols =
       read_graph(pid, fn graph ->
         graph

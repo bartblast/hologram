@@ -1962,6 +1962,74 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang display_string/1: not a string", () => {
+      const stacktrace = erlangStacktrace(
+        "display_string",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of characters")],
+        ]),
+      );
+    });
+
+    it("erlang display_string/2: not a string", () => {
+      const stacktrace = erlangStacktrace(
+        "display_string",
+        Type.list([Type.atom("stdout"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a list of characters")],
+        ]),
+      );
+    });
+
+    it("erlang display_string/2: not a device", () => {
+      const stacktrace = erlangStacktrace(
+        "display_string",
+        Type.list([Type.atom("a"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid device type")],
+        ]),
+      );
+    });
+
+    it("erlang display_string/2: POSIX error", () => {
+      const stacktrace = erlangStacktrace(
+        "display_string",
+        Type.list([Type.atom("stdin"), Type.charlist("a")]),
+        "enxio",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("no such device or address (enxio)"),
+          ],
+        ]),
+      );
+    });
+
     it("erlang float: not a number", () => {
       const stacktrace = erlangStacktrace("float", Type.list([Type.atom("a")]));
 

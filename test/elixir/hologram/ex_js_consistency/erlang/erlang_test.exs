@@ -6324,6 +6324,53 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "display_string/2" do
+    # The texts go to the OS process's stdout and stderr, which a test can't capture, so they show up
+    # in the output of the test run.
+    test "prints a charlist to stdout" do
+      assert :erlang.display_string(:stdout, ~c"aż😀\n") == true
+    end
+
+    test "prints a binary to stderr" do
+      assert :erlang.display_string(:stderr, "aż😀\n") == true
+    end
+
+    test "prints a binary that isn't valid UTF-8" do
+      assert :erlang.display_string(:stdout, <<97, 255, 98>>) == true
+    end
+
+    test "returns true for an empty string" do
+      assert :erlang.display_string(:stdout, []) == true
+    end
+
+    test "raises ArgumentError if the string isn't a flat list of characters or a binary" do
+      invalid_strings = [
+        :a,
+        <<1::1, 0::1, 1::1>>,
+        [97 | 98],
+        [97, :x],
+        [~c"a"],
+        [-1],
+        [0xD800],
+        [0x110000]
+      ]
+
+      for string <- invalid_strings do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a list of characters"),
+                     {:erlang, :display_string, [:stdout, string]}
+      end
+    end
+
+    test "raises ArgumentError if the device isn't valid, also with an invalid string" do
+      for device <- [:user, "stdout"] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a valid device type"),
+                     {:erlang, :display_string, [device, :a]}
+      end
+    end
+  end
+
   describe "dist_ctrl_get_data/1" do
     test "plausible args" do
       handle = make_ref()
