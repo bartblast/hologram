@@ -49,6 +49,7 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
@@ -82,7 +83,7 @@ describe("Hologram", () => {
     BackForward.pageUrl = ownUrl();
 
     ScriptRegistry.failureHandler = (digest) =>
-      Hologram.handleScriptFailure(digest);
+      PageCode.handleScriptFailure(digest);
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
@@ -95,168 +96,6 @@ describe("Hologram", () => {
 
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.paths.clear();
-  });
-
-  describe("defineDataModel()", () => {
-    let originalSync;
-
-    // The document's state is stubbed on the document itself, over the one jsdom's prototype gives.
-    const stubReadyState = (readyState) =>
-      Object.defineProperty(document, "readyState", {
-        configurable: true,
-        get: () => readyState,
-      });
-
-    const runBundle = (define) => {
-      globalThis.Hologram.pendingDataModel = define;
-      document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));
-    };
-
-    beforeEach(() => {
-      originalSync = globalThis.Hologram.sync;
-      delete globalThis.Hologram.sync;
-    });
-
-    afterEach(() => {
-      delete document.readyState;
-      delete globalThis.Hologram.pendingDataModel;
-      globalThis.Hologram.sync = originalSync;
-    });
-
-    // A build without a data layer, whose runtime sets the constants to null itself.
-    it("resolves at once when the runtime set the constants to null", async () => {
-      globalThis.Hologram.sync = null;
-      globalThis.Hologram.pendingDataModel = sinon.spy();
-
-      await Hologram.defineDataModel();
-
-      assert.isNull(globalThis.Hologram.sync);
-      sinon.assert.notCalled(globalThis.Hologram.pendingDataModel);
-    });
-
-    it("resolves at once when the constants are set already", async () => {
-      const sync = {dataModelDigest: "my_data_model_digest"};
-      globalThis.Hologram.sync = sync;
-
-      await Hologram.defineDataModel();
-
-      assert.equal(globalThis.Hologram.sync, sync);
-    });
-
-    it("defines the data model from a bundle that ran before the runtime", async () => {
-      stubReadyState("interactive");
-
-      const define = sinon.spy((deps) => {
-        globalThis.Hologram.sync = {model: {}, type: deps.Type};
-      });
-
-      globalThis.Hologram.pendingDataModel = define;
-
-      await Hologram.defineDataModel();
-
-      sinon.assert.calledOnce(define);
-      assert.equal(globalThis.Hologram.sync.type, Type);
-      assert.isUndefined(globalThis.Hologram.pendingDataModel);
-    });
-
-    // A bundle that ran before the document finished loading has left its function behind.
-    it("defines the data model from a bundle that ran before, once the document has loaded", async () => {
-      stubReadyState("complete");
-      globalThis.Hologram.pendingDataModel = () => {
-        globalThis.Hologram.sync = {dataModelDigest: "my_data_model_digest"};
-      };
-
-      await Hologram.defineDataModel();
-
-      assert.deepStrictEqual(globalThis.Hologram.sync, {
-        dataModelDigest: "my_data_model_digest",
-      });
-    });
-
-    it("waits for a bundle that runs after the runtime", async () => {
-      stubReadyState("interactive");
-
-      let isSettled = false;
-
-      const promise = Hologram.defineDataModel().then(() => {
-        isSettled = true;
-      });
-
-      await waitForEventLoop();
-
-      assert.isFalse(isSettled);
-      assert.isUndefined(globalThis.Hologram.sync);
-
-      runBundle((deps) => {
-        globalThis.Hologram.sync = {type: deps.Type};
-      });
-
-      await promise;
-
-      assert.equal(globalThis.Hologram.sync.type, Type);
-      assert.isUndefined(globalThis.Hologram.pendingDataModel);
-    });
-
-    it("stops listening once the data model is defined", async () => {
-      stubReadyState("interactive");
-
-      const promise = Hologram.defineDataModel();
-      runBundle(() => (globalThis.Hologram.sync = {}));
-      await promise;
-
-      const define = sinon.spy();
-      runBundle(define);
-      window.dispatchEvent(new Event("load"));
-
-      sinon.assert.notCalled(define);
-    });
-
-    // The bundle could not be fetched, or the document names none.
-    it("rejects when the document has loaded without the bundle", async () => {
-      stubReadyState("complete");
-
-      try {
-        await Hologram.defineDataModel();
-        assert.fail("expected a rejection");
-      } catch (error) {
-        assert.instanceOf(error, HologramRuntimeError);
-        assert.equal(error.message, "Failed to load the data model bundle");
-      }
-
-      assert.isUndefined(globalThis.Hologram.sync);
-    });
-
-    it("rejects when the document finishes loading before the bundle came", async () => {
-      stubReadyState("interactive");
-
-      const promise = Hologram.defineDataModel();
-      window.dispatchEvent(new Event("load"));
-
-      try {
-        await promise;
-        assert.fail("expected a rejection");
-      } catch (error) {
-        assert.instanceOf(error, HologramRuntimeError);
-        assert.equal(error.message, "Failed to load the data model bundle");
-      }
-    });
-
-    it("rejects with the error the bundle's function raises", async () => {
-      stubReadyState("interactive");
-
-      const error = new Error("my_error");
-
-      globalThis.Hologram.pendingDataModel = () => {
-        throw error;
-      };
-
-      try {
-        await Hologram.defineDataModel();
-        assert.fail("expected a rejection");
-      } catch (caught) {
-        assert.equal(caught, error);
-      }
-    });
   });
 
   // A navigation that fails records its epoch dead for the rest of the session, and every later
@@ -5466,7 +5305,7 @@ describe("Hologram", () => {
       // The state a snapshot holds can carry values of struct types whose protocol implementations
       // only chunks have, so the snapshot names the chunks to load before it is restored.
       it("names the chunks the tab has loaded", async () => {
-        Hologram.requestChunks(["SNAPSHOT1", "SNAPSHOT2", "SNAPSHOT3"]);
+        PageCode.requestChunks(["SNAPSHOT1", "SNAPSHOT2", "SNAPSHOT3"]);
 
         ScriptRegistry.statuses.set("SNAPSHOT1", "loaded");
         ScriptRegistry.statuses.set("SNAPSHOT2", "failed");
@@ -11406,54 +11245,6 @@ describe("Hologram", () => {
     });
   });
 
-  describe("requestChunks()", () => {
-    const chunkScripts = () =>
-      Array.from(
-        document.head.querySelectorAll("script[src^='/hologram/chunk-']"),
-      );
-
-    afterEach(() => {
-      chunkScripts().forEach((script) => script.remove());
-      ScriptRegistry.statuses.clear();
-    });
-
-    it("fetches each chunk from the path its digest names", () => {
-      Hologram.requestChunks(["AAAAAAAA", "BBBBBBBB"]);
-
-      assert.deepStrictEqual(
-        chunkScripts().map((script) => script.getAttribute("src")),
-        ["/hologram/chunk-AAAAAAAA.js", "/hologram/chunk-BBBBBBBB.js"],
-      );
-
-      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
-        ["AAAAAAAA", "requested"],
-        ["BBBBBBBB", "requested"],
-      ]);
-    });
-
-    it("passes over a chunk the tab has", () => {
-      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
-
-      Hologram.requestChunks(["AAAAAAAA"]);
-
-      assert.deepStrictEqual(chunkScripts(), []);
-    });
-
-    it("raises when a chunk fails to load", () => {
-      Hologram.requestChunks(["AAAAAAAA"]);
-
-      const [script] = chunkScripts();
-
-      assertRaisedLater(
-        () => script.onerror(),
-        HologramRuntimeError,
-        "Failed to load script: /hologram/chunk-AAAAAAAA.js",
-      );
-
-      assert.equal(ScriptRegistry.statuses.get("AAAAAAAA"), "failed");
-    });
-  });
-
   describe("run()", () => {
     const errorPageModule = Type.atom(
       "Elixir.Hologram.Test.Fixtures.DocumentErrorPage",
@@ -11544,7 +11335,7 @@ describe("Hologram", () => {
       sandbox.stub(document, "addEventListener");
       sandbox.stub(window, "scrollTo");
       sandbox.stub(Client, "connect");
-      sandbox.stub(Hologram, "defineDataModel").resolves();
+      sandbox.stub(PageCode, "defineDataModel").resolves();
       sandbox.stub(Interpreter, "defineManuallyPortedFunction");
       sandbox.stub(Sse, "start");
       sandbox.stub(BackForward, "isBackForwardLoad").returns(true);

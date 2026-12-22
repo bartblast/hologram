@@ -11,6 +11,7 @@ import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountGate from "./mount_gate.mjs";
+import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageUser from "./page_user.mjs";
@@ -428,7 +429,7 @@ export default class BackForward {
     // the tab (see LiveReload.handleReload()).
     Hologram.loadingPageModule = pageModule;
 
-    if (Hologram.isPageModuleRegistered(pageModule)) {
+    if (PageCode.isPageModuleRegistered(pageModule)) {
       MountGate.require([]);
 
       return mount(true, [], $.#loadSnapshotChunks(pageSnapshot));
@@ -472,7 +473,7 @@ export default class BackForward {
           LiveReload.recordPageBundle(pageModule, pageDigest);
 
           MountGate.require([pageDigest]);
-          Hologram.requestPageBundle(pageModule, pageDigest);
+          PageCode.requestPageBundle(pageModule, pageDigest);
 
           return mount(false, [pageDigest], snapshotChunksLoaded);
         },
@@ -781,7 +782,7 @@ export default class BackForward {
   // Back or Forward that makes it not count can still come.
   //
   // A start one of whose own scripts failed has failed, and restores nothing: its mount never
-  // comes, and the epoch recorded dead for it (see Hologram.handleScriptFailure) is the one it has,
+  // comes, and the epoch recorded dead for it (see PageCode.handleScriptFailure) is the one it has,
   // which a restore would move past. Checked before the chunks are asked for, so that a chunk of
   // the document's that failed is not fetched again for the snapshot, and after the waits, for a
   // script that failed during them.
@@ -849,14 +850,14 @@ export default class BackForward {
       carriedCounts: Hologram.dataLayer?.pageCounts() ?? [],
       // Every chunk the tab has loaded, not only the ones this page's state needs: which of them
       // the state needs is not known here, and a chunk too many costs a restore one cached fetch.
-      chunkDigests: Array.from(Hologram.chunkDigests).filter((digest) =>
+      chunkDigests: Array.from(PageCode.chunkDigests).filter((digest) =>
         ScriptRegistry.isLoaded([digest]),
       ),
       // The digest of every chunk file of the build the document was served from (see
       // Hologram.Assets.ChunkRegistry), so that struct code from another build passes it over.
-      chunksDigest: Hologram.chunksDigest(),
+      chunksDigest: PageCode.chunksDigest(),
       componentRegistryEntries: ComponentRegistry.entries,
-      dataModelBundleDigest: Hologram.dataModelBundleDigest(),
+      dataModelBundleDigest: PageCode.dataModelBundleDigest(),
       // The identity the page's state was produced for. The snapshot is restored only for it: in
       // this document while the period lasts, in another when the tag matches (see
       // #isSnapshotOfCurrentIdentity).
@@ -870,7 +871,7 @@ export default class BackForward {
       pageModule: pageModule,
       pageParams: pageParams,
       requestedPage: requestedPage,
-      runtimeDigest: Hologram.runtimeDigest(),
+      runtimeDigest: PageCode.runtimeDigest(),
       // A restored page is scrolled to its own position in the frame of its first render. Until
       // then the document still holds the left page's.
       scrollPosition: scrollPosition ?? [window.scrollX, window.scrollY],
@@ -1311,7 +1312,7 @@ export default class BackForward {
     const digests = pageSnapshot.chunkDigests ?? [];
 
     $.#restoresInFlight.add(digests);
-    Hologram.requestChunks(digests);
+    PageCode.requestChunks(digests);
 
     try {
       return await $.#waitForScripts(digests);
@@ -1406,9 +1407,9 @@ export default class BackForward {
     const isOfCurrentCode = LiveReload.snapshotMatches(
       pageSnapshot,
       pageDigest,
-      Hologram.runtimeDigest(),
-      Hologram.dataModelBundleDigest(),
-      Hologram.chunksDigest(),
+      PageCode.runtimeDigest(),
+      PageCode.dataModelBundleDigest(),
+      PageCode.chunksDigest(),
     );
 
     return isErrorPageToAskForAgain || !isOfCurrentCode ? "code" : null;
@@ -1434,7 +1435,7 @@ export default class BackForward {
       $.#refusalOf(pageSnapshot, {isDocumentLoad: false, pageDigest, url});
 
     const localPageDigest = () =>
-      Hologram.isPageModuleRegistered(pageModule)
+      PageCode.isPageModuleRegistered(pageModule)
         ? LiveReload.heldPageDigest(pageModule)
         : (pageSnapshot.pageDigest ?? null);
 
@@ -1519,9 +1520,9 @@ export default class BackForward {
     const fits = LiveReload.snapshotMatches(
       pageSnapshot,
       LiveReload.heldPageDigest(pageSnapshot.pageModule),
-      Hologram.runtimeDigest(),
-      Hologram.dataModelBundleDigest(),
-      Hologram.chunksDigest(),
+      PageCode.runtimeDigest(),
+      PageCode.dataModelBundleDigest(),
+      PageCode.chunksDigest(),
     );
 
     Hologram.dataLayer?.restoreAnswers(fits ? pageSnapshot.lazyAnswers : []);

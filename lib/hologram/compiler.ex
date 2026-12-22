@@ -106,7 +106,7 @@ defmodule Hologram.Compiler do
   ]
 
   # The runtime's classes a page bundle, a chunk or the data model bundle is defined with (see
-  # render_script_deps/1). The keys of Hologram.#deps in assets/js/hologram.mjs.
+  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs.
   @script_deps ~w(
     Bitstring
     ERTS
@@ -764,8 +764,8 @@ defmodule Hologram.Compiler do
   The statement cannot run when the bundle does: the terms it builds need the runtime's classes,
   and the bundle can run before the runtime has. So the bundle leaves a function behind that runs
   the statement given the runtime's classes, and dispatches `hologram:dataModelLoaded`, and the
-  runtime calls the function before it boots (see `defineDataModel()` in
-  `assets/js/hologram.mjs`).
+  runtime calls the function before it boots (see `PageCode.defineDataModel()` in
+  `assets/js/page_code.mjs`).
   """
   @spec build_data_model_js(String.t()) :: String.t()
   def build_data_model_js(sync_constants_js) do
@@ -1306,7 +1306,7 @@ defmodule Hologram.Compiler do
     subsystems = Enum.map(subsystem_keys, &fetch_optional_runtime_subsystem!/1)
 
     # Set here only by a build without the data layer, so that the runtime does not wait for a data
-    # model bundle (see defineDataModel() in assets/js/hologram.mjs).
+    # model bundle (see PageCode.defineDataModel() in assets/js/page_code.mjs).
     sync_constants_js =
       if :data_layer in subsystem_keys, do: "", else: "\n\nglobalThis.Hologram.sync = null;"
 
