@@ -883,6 +883,142 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
     end
   end
 
+  describe "the DOWN of a priority monitor" do
+    # Each call has two ordinary messages in the mailbox first. The result has the messages in order,
+    # with {down, Tag, Reason} and {exit, Reason} in place of the DOWN and EXIT messages. settle()
+    # waits for the DOWN of a plain monitor made last, which comes after the other signals from the
+    # same process, so all the messages are in the mailbox before the first receive that takes any.
+    @priority_monitor_functions """
+    f(Arg) ->
+      process_flag(trap_exit, true),
+      self() ! a,
+      self() ! b,
+      start(Arg),
+      Result = drain(),
+      process_flag(trap_exit, false),
+      Result.
+
+    drain() ->
+      case next() of
+        none -> [];
+        {'EXIT', _, Reason} -> [{exit, Reason} | drain()];
+        {Tag, _, _, _, Reason} -> [{down, Tag, Reason} | drain()];
+        Message -> [Message | drain()]
+      end.
+
+    settle(Type, Item) ->
+      Ref = monitor(Type, Item),
+      fun() -> receive {'DOWN', Ref, _, _, _} -> ok after 5000 -> none end end.
+    """
+
+    test "goes ahead of the ordinary messages when the process ends, behind the EXIT of a priority link",
+         %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_priority_monitor, "f/1", """
+        #{@priority_monitor_functions}
+
+        start(Steps) ->
+          Pid = spawn(fun() -> receive go -> exit(boom) end end),
+          [step(Step, Pid) || Step <- Steps],
+          Settle = settle(process, Pid),
+          Pid ! go,
+          Settle().
+
+        step({monitor, Opts}, Pid) -> monitor(process, Pid, Opts);
+        step({link, Opts}, Pid) -> link(Pid, Opts).
+        """)
+
+      down = {:down, :DOWN, :boom}
+      exit = {:exit, :boom}
+
+      calls_with_results = [
+        {[monitor: []], [:a, :b, down]},
+        {[monitor: [:priority]], [down, :a, :b]},
+        {[monitor: [:priority, tag: :t]], [{:down, :t, :boom}, :a, :b]},
+        {[monitor: [:priority, alias: :explicit_unalias]], [down, :a, :b]},
+        {[monitor: [], monitor: [:priority, tag: :t], monitor: [:priority, tag: :u]],
+         [{:down, :t, :boom}, {:down, :u, :boom}, :a, :b, down]},
+        {[monitor: [:priority], link: [:priority]], [exit, down, :a, :b]},
+        {[monitor: [:priority], link: []], [down, :a, :b, exit]},
+        {[monitor: [], link: [:priority]], [exit, :a, :b, down]}
+      ]
+
+      assert_priority_monitors(source, calls_with_results, tmp_dir)
+    end
+
+    test "goes ahead with the option inside monitor of spawn_opt/4", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_priority_monitor_spawn, "f/1, crash/0", """
+        #{@priority_monitor_functions}
+
+        crash() -> receive go -> exit(boom) end.
+
+        start(Opts) ->
+          {Pid, _} = spawn_opt(aliases_test_priority_monitor_spawn, crash, [], Opts),
+          Settle = settle(process, Pid),
+          Pid ! go,
+          Settle().
+        """)
+
+      down = {:down, :DOWN, :boom}
+
+      calls_with_results = [
+        {[:monitor], [:a, :b, down]},
+        {[monitor: [:priority]], [down, :a, :b]},
+        {[:monitor, {:monitor, [:priority]}], [down, :a, :b]},
+        {[{:monitor, [:priority]}, :monitor], [:a, :b, down]},
+        {[monitor: [:priority], monitor: []], [:a, :b, down]},
+        {[link: [:priority], monitor: [:priority]], [{:exit, :boom}, down, :a, :b]}
+      ]
+
+      assert_priority_monitors(source, calls_with_results, tmp_dir)
+    end
+
+    test "goes ahead for something that isn't alive", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_priority_monitor_immediate, "f/1", """
+        #{@priority_monitor_functions}
+
+        start({Kind, Opts}) ->
+          {Type, Item} = target(Kind),
+          monitor(Type, Item, Opts),
+          (settle(Type, Item))().
+
+        target(dead_pid) ->
+          {Pid, Ref} = spawn_opt(erlang, is_atom, [a], [monitor]),
+          receive {'DOWN', Ref, _, _, _} -> ok after 5000 -> none end,
+          {process, Pid};
+        target(name) ->
+          {process, aliases_test_no_such_name};
+        target(port) ->
+          {port, closed_port()};
+        target(remote_pid) ->
+          {process, remote_pid()}.
+        """)
+
+      calls_with_results =
+        for {kind, reason} <- [
+              dead_pid: :noproc,
+              name: :noproc,
+              port: :noproc,
+              remote_pid: :noconnection
+            ],
+            {opts, ahead?} <- [{[], false}, {[:priority], true}] do
+          down = {:down, :DOWN, reason}
+          {{kind, opts}, if(ahead?, do: [down, :a, :b], else: [:a, :b, down])}
+        end
+
+      assert_priority_monitors(source, calls_with_results, tmp_dir)
+    end
+
+    defp assert_priority_monitors(source, calls_with_results, tmp_dir) do
+      calls = Enum.map(calls_with_results, fn {arg, _result} -> {:f, [arg]} end)
+      results = Enum.map(calls_with_results, fn {_arg, result} -> {:ok, result} end)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+  end
+
   describe "GenServer.call/2,3 with a timeout" do
     test "to a hand-written server that replies, replies too late or ends", %{tmp_dir: tmp_dir} do
       source =

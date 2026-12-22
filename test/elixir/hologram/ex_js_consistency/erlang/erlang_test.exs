@@ -7638,6 +7638,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     assert_received ^ordinary
   end
 
+  # Like assert_priority_order/3 for a DOWN message and :ordinary, but waits for the DOWN first.
+  defp assert_down_order(down, ahead?) do
+    wait_for_message_count(2)
+    assert_priority_order(down, :ordinary, ahead?)
+  end
+
+  defp wait_for_message_count(count, attempts \\ 500) do
+    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
+
+    cond do
+      length >= count ->
+        :ok
+
+      attempts == 0 ->
+        flunk("expected #{count} messages, got #{length}")
+
+      true ->
+        Process.sleep(10)
+        wait_for_message_count(count, attempts - 1)
+    end
+  end
+
   defp assert_exit_signal_goes_nowhere(function, extra_args) do
     {pid, monitor} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
@@ -13326,6 +13348,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert :erlang.unalias(ref) == true
     end
 
+    test "priority puts the DOWN message ahead when the process ends" do
+      for {options, tag, ahead?} <- [
+            {[], :DOWN, false},
+            {[:priority], :DOWN, true},
+            {[:priority, tag: :my_tag], :my_tag, true},
+            {[:priority, alias: :demonitor], :DOWN, true}
+          ] do
+        pid = spawn(fn -> Process.sleep(:infinity) end)
+        send(self(), :ordinary)
+        ref = :erlang.monitor(:process, pid, options)
+        Process.exit(pid, :my_reason)
+
+        assert_down_order({tag, ref, :process, pid, :my_reason}, ahead?)
+      end
+    end
+
+    test "priority puts a DOWN message sent at once ahead" do
+      {dead_pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^dead_pid, :normal}
+
+      named_item = {:my_name, node()}
+      port = closed_port()
+      remote_pid = remote_pid()
+
+      for {type, item, down_item, reason} <- [
+            {:process, dead_pid, dead_pid, :noproc},
+            {:process, :my_name, named_item, :noproc},
+            {:process, remote_pid, remote_pid, :noconnection},
+            {:port, port, port, :noproc},
+            {:port, :my_name, named_item, :noproc}
+          ],
+          {options, ahead?} <- [
+            {[], false},
+            {[:priority], true},
+            {[:priority, alias: :explicit_unalias], true}
+          ] do
+        send(self(), :ordinary)
+        ref = :erlang.monitor(type, item, options)
+
+        assert_down_order({:DOWN, ref, type, down_item, reason}, ahead?)
+      end
+    end
+
     test "raises ArgumentError if an option is invalid" do
       for option <- [
             :a,
@@ -17824,6 +17889,23 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
         assert_receive {^expected_tag, ^ref, :process, ^pid, :normal}
         assert :erlang.unalias(ref) == alias?
+      end
+    end
+
+    test "with priority inside monitor, the last monitor option decides whether the DOWN message goes ahead" do
+      for {options, ahead?} <- [
+            {[:monitor], false},
+            {[monitor: []], false},
+            {[monitor: [:priority]], true},
+            {[:monitor, {:monitor, [:priority]}], true},
+            {[monitor: [], monitor: [:priority]], true},
+            {[{:monitor, [:priority]}, :monitor], false},
+            {[monitor: [:priority], monitor: []], false}
+          ] do
+        send(self(), :ordinary)
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], options)
+
+        assert_down_order({:DOWN, ref, :process, pid, :normal}, ahead?)
       end
     end
 

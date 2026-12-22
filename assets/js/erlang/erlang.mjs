@@ -1595,7 +1595,8 @@ const Erlang = {
 
   // Shared by monitor/2 and monitor/3, which gives the options, null for monitor/2. The client has
   // no distribution, so a monitor on a process of another node fires at once with noconnection, and
-  // it has no live ports, so one on a port fires at once with noproc.
+  // it has no live ports, so one on a port fires at once with noproc. The priority option puts the
+  // DOWN message ahead of the ordinary ones, also one that is sent at once.
   // Start _monitor/3
   "_monitor/3": (type, item, options) => {
     const scheduler = Interpreter.scheduler();
@@ -1633,7 +1634,7 @@ const Erlang = {
     const node = Type.atom(ERTS.nodeTable.CLIENT_NODE);
 
     const sendDown = (downItem, reason) => {
-      const {tag, alias} = monitorOptions;
+      const {tag, alias, priority} = monitorOptions;
 
       // The DOWN takes an alias of the other modes away, so there's no need to make it.
       if (alias === "explicit_unalias") {
@@ -1649,6 +1650,7 @@ const Erlang = {
           downItem,
           Type.atom(reason),
         ]),
+        priority,
       );
 
       return ref;

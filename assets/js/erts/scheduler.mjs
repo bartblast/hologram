@@ -133,7 +133,8 @@ import Type from "../type.mjs";
 //
 // A link has a priority option for each of its two sides. With it, the 'EXIT' message that side gets
 // through the link goes ahead in the same way. The process that calls link() sets the option of its
-// own side, anew on each call, and leaves the other side's as it is.
+// own side, anew on each call, and leaves the other side's as it is. A monitor has the option too,
+// and with it the DOWN message goes ahead in the same way.
 //
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
@@ -444,11 +445,12 @@ function deliverExitSignals(signals) {
 
     if (signal.kind === "down") {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      const {ref, type, item, tag} = signal.entry;
+      const {ref, type, item, tag, priority} = signal.entry;
 
       deliver(
         process,
         Type.tuple([tag ?? Type.atom("DOWN"), ref, type, item, signal.reason]),
+        priority,
       );
 
       continue;
@@ -1593,12 +1595,13 @@ export default class Scheduler {
   }
 
   // Sends the message to the process with the given PID. The message is dropped when no live local
-  // process has the PID, the way the BEAM drops a message sent to a dead process.
-  static send(pid, message) {
+  // process has the PID, the way the BEAM drops a message sent to a dead process. isPriority is
+  // whether it goes ahead of the ordinary messages.
+  static send(pid, message, isPriority = false) {
     const process = Scheduler.lookup(pid);
 
     if (process !== null) {
-      deliver(process, message);
+      deliver(process, message, isPriority);
     }
   }
 

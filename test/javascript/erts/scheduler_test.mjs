@@ -2329,6 +2329,45 @@ describe("Scheduler", () => {
         ]);
       });
 
+      it("the DOWN goes ahead of the ordinary messages only for a monitor with the priority option", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ordinary = Type.atom("ordinary");
+        const ref1 = monitor(owner, target);
+        const ref2 = monitor(owner, target, {priority: true});
+        const ref3 = monitor(owner, target, {priority: true});
+        Scheduler.send(owner.pid, ordinary);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref2, target, reason),
+          downMessage(ref3, target, reason),
+          ordinary,
+          downMessage(ref1, target, reason),
+        ]);
+
+        assert.strictEqual(owner.priorityCount, 2);
+      });
+
+      it("the EXIT comes before the DOWN when both have the priority option", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ordinary = Type.atom("ordinary");
+        owner.trapExit = true;
+        const ref = monitor(owner, target, {priority: true});
+        Scheduler.link(owner, target, true);
+        Scheduler.send(owner.pid, ordinary);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          Type.tuple([Type.atom("EXIT"), target.pid, reason]),
+          downMessage(ref, target, reason),
+          ordinary,
+        ]);
+      });
+
       it("monitor() makes an alias of the owner, without the monitor's priority", () => {
         const owner = spawnWaiter();
         const target = spawnWaiter();

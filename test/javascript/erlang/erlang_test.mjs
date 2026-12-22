@@ -24511,6 +24511,80 @@ describe("Erlang", () => {
       assertBoxedTrue(unalias(ref));
     });
 
+    it("priority puts the DOWN message ahead when the process ends", () => {
+      const priority = Type.atom("priority");
+
+      for (const [options, tagTerm, isAhead] of [
+        [[], Type.atom("DOWN"), false],
+        [[priority], Type.atom("DOWN"), true],
+        [[priority, tagOption(tag)], tag, true],
+        [[priority, aliasOption("demonitor")], Type.atom("DOWN"), true],
+      ]) {
+        const process = spawnWaiting();
+        const {pid} = Scheduler.current();
+
+        Scheduler.send(pid, atomA);
+        const ref = monitor(processAtom, process.pid, Type.list(options));
+        end(process);
+
+        const down = Type.tuple([
+          tagTerm,
+          ref,
+          processAtom,
+          process.pid,
+          reason,
+        ]);
+
+        assert.deepStrictEqual(
+          mailbox(),
+          isAhead ? [down, atomA] : [atomA, down],
+        );
+
+        Scheduler.takeMessage(Scheduler.current(), () => true);
+        Scheduler.takeMessage(Scheduler.current(), () => true);
+      }
+    });
+
+    it("priority puts a DOWN message sent at once ahead", () => {
+      const priority = Type.atom("priority");
+      const portAtom = Type.atom("port");
+      const deadPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]);
+      const namedItem = Type.tuple([name, clientNode]);
+
+      for (const [type, item, downItem, downReason] of [
+        [processAtom, deadPid, deadPid, "noproc"],
+        [processAtom, name, namedItem, "noproc"],
+        [processAtom, remotePid, remotePid, "noconnection"],
+        [portAtom, closedPort, closedPort, "noproc"],
+        [portAtom, name, namedItem, "noproc"],
+      ]) {
+        for (const [options, isAhead] of [
+          [[], false],
+          [[priority], true],
+          [[priority, aliasOption("explicit_unalias")], true],
+        ]) {
+          Scheduler.send(Scheduler.current().pid, atomA);
+          const ref = monitor(type, item, Type.list(options));
+
+          const down = Type.tuple([
+            Type.atom("DOWN"),
+            ref,
+            type,
+            downItem,
+            Type.atom(downReason),
+          ]);
+
+          assert.deepStrictEqual(
+            mailbox(),
+            isAhead ? [down, atomA] : [atomA, down],
+          );
+
+          Scheduler.takeMessage(Scheduler.current(), () => true);
+          Scheduler.takeMessage(Scheduler.current(), () => true);
+        }
+      }
+    });
+
     // Client-only
     it("keeps whether priority was given, on the monitor and not on its alias", () => {
       const {pid} = spawnWaiting();
@@ -31710,6 +31784,42 @@ describe("Erlang", () => {
           ]);
         }
       });
+    });
+
+    it("with priority inside monitor, the last monitor option decides whether the DOWN message goes ahead", () => {
+      const plain = option("monitor", Type.list());
+      const ahead = option("monitor", Type.list([Type.atom("priority")]));
+
+      for (const [options, isAhead] of [
+        [[monitor], false],
+        [[plain], false],
+        [[ahead], true],
+        [[monitor, ahead], true],
+        [[plain, ahead], true],
+        [[ahead, monitor], false],
+        [[ahead, plain], false],
+      ]) {
+        Scheduler.reset();
+        const parent = Scheduler.current();
+        Scheduler.send(parent.pid, atomA);
+
+        const result = spawnOpt(erlang, isAtom, args, Type.list(options));
+        const [pid, ref] = Type.tupleToArray(result);
+        Scheduler.run();
+
+        const down = Type.tuple([
+          Type.atom("DOWN"),
+          ref,
+          Type.atom("process"),
+          pid,
+          Type.atom("normal"),
+        ]);
+
+        assert.deepStrictEqual(
+          parent.mailbox,
+          isAhead ? [down, atomA] : [atomA, down],
+        );
+      }
     });
 
     it("takes priority in {link, Opts} and {monitor, Opts}", () => {
