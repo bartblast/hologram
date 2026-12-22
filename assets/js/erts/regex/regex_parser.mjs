@@ -1108,7 +1108,9 @@ export default class RegexParser {
 
     // Assertion condition: the condition parentheses are the assertion's own
     if (char === "?") {
-      const assertion = this.#parseGroupExtension();
+      const assertion = this.#parseInOptionScope(() =>
+        this.#parseGroupExtension(),
+      );
 
       if (assertion.type !== "lookaround") {
         throw new RegexParseError(
@@ -1526,33 +1528,19 @@ export default class RegexParser {
   #parseGroup() {
     this.#position++;
 
-    if (this.#peek() === "*") return this.#parseVerb();
+    return this.#parseInOptionScope(() => {
+      if (this.#peek() === "*") return this.#parseVerb();
 
-    const savedDupnames = this.#dupnames;
-    const savedExtended = this.#extended;
-    const savedExtendedMore = this.#extendedMore;
-    const savedNoAutoCapture = this.#noAutoCapture;
-    let node;
+      if (this.#peek() === "?") return this.#parseGroupExtension();
 
-    if (this.#peek() === "?") {
-      node = this.#parseGroupExtension();
-    } else if (this.#noAutoCapture) {
-      const content = this.#parseDelimitedContent();
+      if (this.#noAutoCapture) {
+        const content = this.#parseDelimitedContent();
 
-      node = {type: "nonCapturingGroup", content: content};
-    } else {
-      node = this.#parseCapturingGroup(null);
-    }
+        return {type: "nonCapturingGroup", content: content};
+      }
 
-    // Inline option settings persist to the end of the enclosing group
-    if (node.type !== "optionSetting") {
-      this.#dupnames = savedDupnames;
-      this.#extended = savedExtended;
-      this.#extendedMore = savedExtendedMore;
-      this.#noAutoCapture = savedNoAutoCapture;
-    }
-
-    return node;
+      return this.#parseCapturingGroup(null);
+    });
   }
 
   // Parses a group form starting with (?, with the position at the ?.
@@ -1699,7 +1687,8 @@ export default class RegexParser {
 
     if (char === "(") return this.#parseConditional();
 
-    if ("iJmnsUxa^-".includes(char)) return this.#parseOptionSetting();
+    // (?) is an option setting without letters
+    if ("iJmnsUxa^-)".includes(char)) return this.#parseOptionSetting();
 
     if (char === "|") return this.#parseBranchReset();
 
@@ -1741,6 +1730,27 @@ export default class RegexParser {
     }
 
     return parseInt(this.#source.slice(digitsStart, this.#position), 16);
+  }
+
+  // Runs the given function, which parses a parenthesized item, and restores
+  // the parse options its content changed, matching PCRE2 behavior.
+  #parseInOptionScope(parseItem) {
+    const savedDupnames = this.#dupnames;
+    const savedExtended = this.#extended;
+    const savedExtendedMore = this.#extendedMore;
+    const savedNoAutoCapture = this.#noAutoCapture;
+
+    const node = parseItem();
+
+    // Inline option settings persist to the end of the enclosing group
+    if (node.type !== "optionSetting") {
+      this.#dupnames = savedDupnames;
+      this.#extended = savedExtended;
+      this.#extendedMore = savedExtendedMore;
+      this.#noAutoCapture = savedNoAutoCapture;
+    }
+
+    return node;
   }
 
   // Parses a \k named reference (\k<name>, \k'name' or \k{name}),

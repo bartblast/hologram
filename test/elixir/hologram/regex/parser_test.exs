@@ -469,6 +469,31 @@ defmodule Hologram.Regex.ParserTest do
                 ])}
     end
 
+    test "extended up to the end of an alpha assertion" do
+      assert parse("(*pla:(?x) a) b", []) ==
+               {:ok,
+                concat([
+                  {:lookaround, "ahead", false, true,
+                   concat([{:option_setting, false, "x", ""}, lit(?a)])},
+                  lit(?\s),
+                  lit(?b)
+                ])}
+    end
+
+    test "extended up to the end of an assertion condition" do
+      assert parse("(?(?=(?x) a) b)", []) ==
+               {:ok,
+                {:conditional,
+                 {:assertion_condition,
+                  {:lookaround, "ahead", false, true,
+                   concat([{:option_setting, false, "x", ""}, lit(?a)])}},
+                 concat([lit(?\s), lit(?b)]), nil}}
+    end
+
+    test "an option setting without letters" do
+      assert parse("(?)", []) == {:ok, {:option_setting, false, "", ""}}
+    end
+
     test "extended inside an option group only" do
       assert parse("(?x: a) b", []) ==
                {:ok, concat([{:option_group, false, "x", "", lit(?a)}, lit(?\s), lit(?b)])}

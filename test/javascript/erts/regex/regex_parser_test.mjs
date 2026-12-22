@@ -2187,6 +2187,44 @@ describe("RegexParser", () => {
         );
       });
 
+      it("restores parse options after alpha assertion closes", () => {
+        assertRegexParseError(
+          "(*pla:(?J))(?<x>a)(?<x>b)",
+          "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
+          23,
+        );
+      });
+
+      it("restores parse options after assertion condition closes", () => {
+        assert.deepEqual(RegexParser.parse("(?(?=(?x)a) b)"), {
+          type: "conditional",
+          condition: {
+            kind: "assertion",
+            assertion: {
+              type: "lookaround",
+              direction: "ahead",
+              negated: false,
+              atomic: true,
+              content: concat(
+                {type: "optionSetting", reset: false, set: "x", unset: ""},
+                lit("a"),
+              ),
+            },
+          },
+          yes: concat(lit(" "), lit("b")),
+          no: null,
+        });
+      });
+
+      it("parses option setting without letters", () => {
+        assert.deepEqual(RegexParser.parse("(?)"), {
+          type: "optionSetting",
+          reset: false,
+          set: "",
+          unset: "",
+        });
+      });
+
       it("parses ASCII option pair", () => {
         assert.deepEqual(
           RegexParser.parse("(?aD)b"),

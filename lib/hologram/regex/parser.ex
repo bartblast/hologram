@@ -371,10 +371,8 @@ defmodule Hologram.Regex.Parser do
   end
 
   # Parses the condition of a conditional group, with the chars past the condition's (.
-  # An assertion condition is parsed without the option restore of parse_group/2, like the
-  # client's parser.
   defp parse_condition([?? | rest], state) do
-    case parse_group_extension(rest, state) do
+    case parse_in_option_scope(state, &parse_group_extension(rest, &1)) do
       {{:lookaround, _direction, _negated?, _atomic?, _content} = assertion, rest, state} ->
         {{:assertion_condition, assertion}, rest, state}
 
@@ -604,38 +602,23 @@ defmodule Hologram.Regex.Parser do
     {{:literal, code_point}, rest, state}
   end
 
-  defp parse_group([?* | rest], state), do: parse_verb(rest, state)
-
   defp parse_group(chars, state) do
-    {node, rest, inner_state} =
+    parse_in_option_scope(state, fn state ->
       case chars do
+        [?* | rest] ->
+          parse_verb(rest, state)
+
         [?? | rest] ->
           parse_group_extension(rest, state)
 
         _no_extension when state.no_auto_capture ->
-          {content, rest, inner_state} = parse_delimited_content(chars, state)
-          {{:non_capturing_group, content}, rest, inner_state}
+          {content, rest, state} = parse_delimited_content(chars, state)
+          {{:non_capturing_group, content}, rest, state}
 
         _no_extension ->
           parse_capturing_group(chars, state, nil)
       end
-
-    # Inline option settings persist to the end of the enclosing group
-    restored_state =
-      case node do
-        {:option_setting, _reset, _set, _unset} ->
-          inner_state
-
-        _other ->
-          %{
-            inner_state
-            | extended: state.extended,
-              extended_more: state.extended_more,
-              no_auto_capture: state.no_auto_capture
-          }
-      end
-
-    {node, rest, restored_state}
+    end)
   end
 
   # Parses a \g reference (\gn, \g{n}, \g{-n}, \g{+n}, \g{name}, or a \g<...> or \g'...'
@@ -746,7 +729,8 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension([?( | rest], state), do: parse_conditional(rest, state)
 
-  defp parse_group_extension([char | _rest] = chars, state) when char in ~c"iJmnsUxa^-" do
+  # (?) is an option setting without letters
+  defp parse_group_extension([char | _rest] = chars, state) when char in ~c"iJmnsUxa^-)" do
     parse_option_setting(chars, state)
   end
 
@@ -760,6 +744,26 @@ defmodule Hologram.Regex.Parser do
     case take_digits(chars, &hex_digit?/1, 2) do
       {[], _rest} -> unsupported()
       {digits, rest} -> {List.to_integer(digits, 16), rest}
+    end
+  end
+
+  # Runs the given parse function on the state and restores the parse options the parsed item's
+  # content changed, matching PCRE2 behavior.
+  defp parse_in_option_scope(state, parse_item) do
+    case parse_item.(state) do
+      # Inline option settings persist to the end of the enclosing group
+      {{:option_setting, _reset, _set, _unset}, _rest, _inner_state} = result ->
+        result
+
+      {node, rest, inner_state} ->
+        restored_state = %{
+          inner_state
+          | extended: state.extended,
+            extended_more: state.extended_more,
+            no_auto_capture: state.no_auto_capture
+        }
+
+        {node, rest, restored_state}
     end
   end
 
