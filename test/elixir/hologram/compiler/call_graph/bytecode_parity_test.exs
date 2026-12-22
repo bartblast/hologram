@@ -119,6 +119,12 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
     |> MapSet.new()
   end
 
+  defp indirect_calls(reach) do
+    reach
+    |> Enum.filter(&match?({:indirect_call, _mfa, _target, _arg_kinds}, &1))
+    |> MapSet.new()
+  end
+
   defp modules(reach) do
     reach
     |> Enum.filter(&is_atom/1)
@@ -160,5 +166,19 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
 
     assert dynamic_call in dynamic_calls(ir_reach)
     assert dynamic_calls(bytecode_reach) == dynamic_calls(ir_reach)
+  end
+
+  test "the bytecode reach holds the indirect calls of the IR reach", %{
+    bytecode_reach: bytecode_reach,
+    ir_reach: ir_reach
+  } do
+    refute indirect_calls(ir_reach) == MapSet.new()
+
+    missing_indirect_calls =
+      ir_reach
+      |> indirect_calls()
+      |> MapSet.difference(indirect_calls(bytecode_reach))
+
+    assert missing_indirect_calls == MapSet.new()
   end
 end

@@ -12724,7 +12724,7 @@ defmodule Hologram.CompilerTest do
         gate: %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         }
       ]
 
@@ -12857,7 +12857,7 @@ defmodule Hologram.CompilerTest do
         gate: %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         }
       ]
 
@@ -13703,7 +13703,7 @@ defmodule Hologram.CompilerTest do
       gate = %{
         beam_elixir_modules: MapSet.new(),
         ir_plt: PLT.start(),
-        runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+        runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
       }
 
       # The kept lists are the ones the pages are built from with this gate.

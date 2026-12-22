@@ -53,6 +53,15 @@ defmodule Hologram.Compiler.CallGraph do
   # that a walk reaching the function reaches the call.
   @type dynamic_call :: {:dynamic_call, mfa, atom, arity, DynamicCallSites.kind()}
 
+  # A call that names its function but gives the graph no edge to it, or an :erlang.hibernate/3, which
+  # gives it one only in a module built from its BEAM file, found in a function's definition (see
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1): the function it was found in, the
+  # function it names and the kinds of its arguments. A vertex the function has an edge to, like a
+  # dynamic call.
+  @type indirect_call ::
+          {:indirect_call, mfa, DynamicCallSites.indirect_target(),
+           [DynamicCallSites.arg_kind()] | nil}
+
   # The functions that make regex patterns, by the script they need (see list_pattern_makers/1).
   @type pattern_makers :: %{optional(regex_script) => MapSet.t(mfa)}
 
@@ -69,10 +78,12 @@ defmodule Hologram.Compiler.CallGraph do
   # types (see Hologram.Compiler.put_regex_chunks/1).
   @type regex_script :: :regex_compiler | :regex_engine
 
-  # What the runtime's own dynamic calls open for every page, and what page code can still open
-  # through the runtime's functions (see runtime_dynamic_calls/3).
+  # What the runtime's own dynamic calls open for every page, what page code can still open through
+  # the runtime's functions, and the runtime's indirect calls, which can land on a page's functions
+  # (see runtime_dynamic_calls/3).
   @type runtime_dynamic_calls :: %{
           exposed: %{{mfa, non_neg_integer} => MapSet.t({atom, arity})},
+          indirect_calls: [DynamicCallSites.indirect_call()],
           open: MapSet.t({atom, arity}),
           page_callers: %{mfa => [vertex]}
         }
@@ -85,7 +96,7 @@ defmodule Hologram.Compiler.CallGraph do
           server_referenced_components: [module]
         }
 
-  @type vertex :: module | mfa | dynamic_call
+  @type vertex :: module | mfa | dynamic_call | indirect_call
 
   # A literal empty `MapSet.new()` in the initial state reads as concrete and won't unify
   # with the opaque `MapSet.t()` inferred for the state fields. Neither does the reach
@@ -886,11 +897,12 @@ defmodule Hologram.Compiler.CallGraph do
         from_vertex
       ) do
     fun_def_vertex = {from_vertex, name, arity}
+    protocol? = module_flag?(call_graph, from_vertex, :protocol?)
 
     call_graph
     |> add_vertex(fun_def_vertex)
-    |> add_dynamic_call_edges(fun_def_vertex, clause)
-    |> maybe_add_callback_call_edge(fun_def_vertex, clause)
+    |> add_tracked_call_edges(fun_def_vertex, clause, protocol?)
+    |> maybe_add_callback_call_edge(fun_def_vertex, clause, protocol?)
     |> build(clause, fun_def_vertex)
   end
 
@@ -1094,9 +1106,10 @@ defmodule Hologram.Compiler.CallGraph do
   IR build. When its BEAM file is gone (the info's digest is `:missing`), the module is neither
   recorded nor given module vertex edges.
 
-  With the module's definition IR, an Elixir module gets the dynamic calls of each of its IR
-  functions too (see `t:dynamic_call/0`), named by the IR function. They go on the function of the
-  same name and arity, when the BEAM file has it, and on each function erlc inlined it into.
+  With the module's definition IR, an Elixir module gets the dynamic and the indirect calls of each
+  of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
+  function. They go on the function of the same name and arity, when the BEAM file has it, and on
+  each function erlc inlined it into. A protocol gets no indirect calls, as in the IR build.
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
   # there), or a kept graph dump keeps what the previous code added.
@@ -1961,7 +1974,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the vertices that belong to the given module (see vertex_module/1): the module's own vertex,
-  its MFAs and the dynamic calls of its functions.
+  its MFAs and the dynamic and indirect calls of its functions.
   """
   @spec module_vertices(t, module) :: [vertex]
   def module_vertices(call_graph, module) do
@@ -2417,7 +2430,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns what the runtime's own dynamic calls open for every page, with what page code can still
-  open through the runtime's functions (see
+  open through the runtime's functions and the runtime's indirect calls (see
   `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
@@ -2584,10 +2597,13 @@ defmodule Hologram.Compiler.CallGraph do
 
   @doc """
   Returns the module the given vertex belongs to: the module of an MFA, the module a module vertex
-  is, and the module of the function a dynamic call was found in.
+  is, and the module of the function a dynamic or an indirect call was found in.
   """
   @spec vertex_module(vertex) :: module
   def vertex_module({:dynamic_call, {module, _function, _arity}, _name, _arity_2, _kind}),
+    do: module
+
+  def vertex_module({:indirect_call, {module, _function, _arity}, _target, _arg_kinds}),
     do: module
 
   def vertex_module({module, _function, _arity}), do: module
@@ -2640,16 +2656,12 @@ defmodule Hologram.Compiler.CallGraph do
     |> add_edge(module, {module, :template, 0})
   end
 
-  # An edge from the function to each dynamic call its clause holds, so that the call is replaced
-  # with the function when its module is patched, and dumped with the graph.
-  defp add_dynamic_call_edges(
-         call_graph,
-         {_module, _function, _arity} = fun_def_vertex,
-         clause
-       ) do
+  # An edge from the function to each dynamic and indirect call its clause holds, so that the call is
+  # replaced with the function when its module is patched, and dumped with the graph.
+  defp add_tracked_call_edges(call_graph, fun_def_vertex, clause, protocol?) do
     edges =
-      for {name, arity, kind} <- DynamicCallSites.list(clause) do
-        {fun_def_vertex, {:dynamic_call, fun_def_vertex, name, arity, kind}}
+      for vertex <- tracked_call_vertices(fun_def_vertex, clause, protocol?) do
+        {fun_def_vertex, vertex}
       end
 
     add_edges(call_graph, edges)
@@ -2667,14 +2679,8 @@ defmodule Hologram.Compiler.CallGraph do
   # itself (see @callback_call_vertex). A protocol's function dispatches with a remote call on the
   # implementation module, but its edges to the implementations already lead to the ones that call
   # callbacks.
-  defp maybe_add_callback_call_edge(
-         call_graph,
-         {module, _function, _arity} = fun_def_vertex,
-         clause
-       ) do
-    dynamic_remote_call? = not module_flag?(call_graph, module, :protocol?)
-
-    if calls_callback?(clause, dynamic_remote_call?) do
+  defp maybe_add_callback_call_edge(call_graph, fun_def_vertex, clause, protocol?) do
+    if calls_callback?(clause, not protocol?) do
       add_edge(call_graph, fun_def_vertex, @callback_call_vertex)
     end
 
@@ -2730,7 +2736,7 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The edges of the module's compiled functions to what their calls in the info target. A protocol
-  # module's functions get none to the callback call vertex (see maybe_add_callback_call_edge/3).
+  # module's functions get none to the callback call vertex (see maybe_add_callback_call_edge/4).
   defp beam_call_edges(call_graph, module, info, protocol?) do
     own_records_targets = if info.records?, do: [records_vertex(module)], else: []
 
@@ -2745,37 +2751,37 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  defp beam_dynamic_call_edges(_module, _info, nil), do: []
+  defp beam_tracked_call_edges(_module, _info, nil, _protocol?), do: []
 
-  defp beam_dynamic_call_edges(module, info, module_def) do
+  defp beam_tracked_call_edges(module, info, module_def, protocol?) do
     function_defs = for %IR.FunctionDefinition{} = expr <- module_def.body.expressions, do: expr
     ir_callers = ir_local_callers(function_defs)
 
     for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <- function_defs,
-        {reflection_function, reflection_arity, kind} <- DynamicCallSites.list(clause),
-        {host_function, host_arity} <-
-          beam_dynamic_call_hosts({name, arity}, info, ir_callers),
+        vertices = tracked_call_vertices({module, name, arity}, clause, protocol?),
+        vertices != [],
+        {host_function, host_arity} <- beam_tracked_call_hosts({name, arity}, info, ir_callers),
+        vertex <- vertices,
         uniq: true do
-      {{module, host_function, host_arity},
-       {:dynamic_call, {module, name, arity}, reflection_function, reflection_arity, kind}}
+      {{module, host_function, host_arity}, vertex}
     end
   end
 
-  # The functions of the module's BEAM file that run the dynamic calls of the given IR function: the
-  # function itself when the BEAM file has it, and every caller erlc inlined it into, found through
-  # the IR's local calls: a caller whose compiled code has no local call of it. A caller that erlc
-  # inlined away too is followed to its own callers. Each IR function is followed once per search,
-  # so that the search ends and callers shared by several branches aren't walked again. A caller
-  # that calls it only from a closure, or that isn't compiled, is taken too: that adds nothing to a
-  # reach, since the closure's edge leads to the function anyway and a function that isn't compiled
-  # has no edges.
-  defp beam_dynamic_call_hosts(function, info, ir_callers) do
-    beam_dynamic_call_hosts([function], info, ir_callers, MapSet.new([function]), [])
+  # The functions of the module's BEAM file that run the dynamic and indirect calls of the given IR
+  # function: the function itself when the BEAM file has it, and every caller erlc inlined it into,
+  # found through the IR's local calls: a caller whose compiled code has no local call of it. A
+  # caller that erlc inlined away too is followed to its own callers. Each IR function is followed
+  # once per search, so that the search ends and callers shared by several branches aren't walked
+  # again. A caller that calls it only from a closure, or that isn't compiled, is taken too: that
+  # adds nothing to a reach, since the closure's edge leads to the function anyway and a function
+  # that isn't compiled has no edges.
+  defp beam_tracked_call_hosts(function, info, ir_callers) do
+    beam_tracked_call_hosts([function], info, ir_callers, MapSet.new([function]), [])
   end
 
-  defp beam_dynamic_call_hosts([], _info, _ir_callers, _visited, hosts), do: hosts
+  defp beam_tracked_call_hosts([], _info, _ir_callers, _visited, hosts), do: hosts
 
-  defp beam_dynamic_call_hosts([function | functions], info, ir_callers, visited, hosts) do
+  defp beam_tracked_call_hosts([function | functions], info, ir_callers, visited, hosts) do
     hosts = if beam_function?(info, function), do: [function | hosts], else: hosts
 
     callers =
@@ -2786,7 +2792,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     visited = Enum.into(callers, visited)
 
-    beam_dynamic_call_hosts(callers ++ functions, info, ir_callers, visited, hosts)
+    beam_tracked_call_hosts(callers ++ functions, info, ir_callers, visited, hosts)
   end
 
   # Whether the module's BEAM file defines the function, compiled or not.
@@ -2814,7 +2820,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     edges =
       beam_call_edges(call_graph, module, info, protocol?) ++
-        beam_dynamic_call_edges(module, info, module_def)
+        beam_tracked_call_edges(module, info, module_def, protocol?)
 
     update_graph(call_graph.pid, fn graph ->
       graph
@@ -3310,10 +3316,18 @@ defmodule Hologram.Compiler.CallGraph do
   # Whether a reached vertex needs its module built before its edges are complete: a function of an
   # unbuilt module (see unbuilt_module?/4), or the vertex of such a module when building it would
   # give that vertex edges, which no Erlang module does: its name is often just an atom in some data.
-  # A dynamic call exists only once its function's module is built. The callback vertex names no real
-  # module.
+  # A dynamic or an indirect call exists only once its function's module is built. The callback vertex
+  # names no real module.
   defp frontier_vertex?(
          {:dynamic_call, _mfa, _name, _arity, _kind},
+         _modules,
+         _module_infos,
+         _erlang_infos
+       ),
+       do: false
+
+  defp frontier_vertex?(
+         {:indirect_call, _mfa, _target, _arg_kinds},
          _modules,
          _module_infos,
          _erlang_infos
@@ -4184,6 +4198,23 @@ defmodule Hologram.Compiler.CallGraph do
     else
       erlang_info_plt != nil and not PLT.member?(erlang_info_plt, module)
     end
+  end
+
+  # The vertices of the calls whose function the graph may have no edge to: the function's dynamic
+  # calls and its indirect calls. A protocol's function gets no indirect calls: it dispatches with a
+  # remote call on the implementation module, and has edges to the implementations already.
+  defp tracked_call_vertices(mfa, clause, protocol?) do
+    dynamic_calls =
+      for {name, arity, kind} <- DynamicCallSites.list(clause) do
+        {:dynamic_call, mfa, name, arity, kind}
+      end
+
+    indirect_calls = if protocol?, do: [], else: DynamicCallSites.list_indirect_calls(clause)
+
+    dynamic_calls ++
+      for {target, arg_kinds} <- indirect_calls do
+        {:indirect_call, mfa, target, arg_kinds}
+      end
   end
 
   # Replaces the agent's graph with what the function makes of it, keeping the modules and the reach.

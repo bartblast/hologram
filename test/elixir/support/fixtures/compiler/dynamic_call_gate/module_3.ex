@@ -8,7 +8,11 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
             inlined: 1,
             inlined_calling_build: 1,
             inlined_calling_build_remotely: 1,
+            inlined_calling_indirectly: 2,
             inlined_calling_inlined: 1}
+
+  # hibernate/3 never returns.
+  @dialyzer {:no_return, hibernating_with_literal: 0, hibernating_with_state_value: 1}
 
   # Calls __changeset__/0 on its parameter.
   def build(module), do: module.__changeset__()
@@ -16,6 +20,15 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
   def calling_inlined_with_param(module), do: {:ok, inlined(module)}
 
   def calling_inlined_with_literal, do: __MODULE__.inlined(Module2)
+
+  # Only the graph built from the BEAM file has an edge from a hibernate/3 to the function it names.
+  def hibernating_with_literal do
+    {Module1.with_literal(), :erlang.hibernate(Module1, :build, [Module2])}
+  end
+
+  def hibernating_with_state_value(component) do
+    {Module1.with_literal(), :erlang.hibernate(Module1, :build, [component.state.module])}
+  end
 
   def in_comprehension_with_literal(list) do
     for item <- list, do: {item, build(Module2)}
@@ -41,6 +54,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
 
   def inlined_calling_build_remotely(module), do: {:ok, Module1.build(module)}
 
+  # Names build/1 but not its module, so the graph has no edge to it.
+  def inlined_calling_indirectly(builder, module), do: {:ok, builder.build(module)}
+
   # Holds enough code besides the call for erlc to inline the call into it.
   def inlined_calling_inlined(module) do
     result = inlined(module)
@@ -50,6 +66,14 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
       %{} -> {:ok, result, module}
       _fallback -> {:other, [result, module]}
     end
+  end
+
+  def spawning_indirectly_with_literal(builder) do
+    {build(Module2), spawn_link(builder, :build, [Module2])}
+  end
+
+  def spawning_indirectly_with_state_value(builder, component) do
+    {build(Module2), spawn_link(builder, :build, [component.state.module])}
   end
 
   def through_inlined(component) do
@@ -62,6 +86,14 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
 
   def through_inlined_calling_build_remotely(component) do
     {Module1.build(Module2), inlined_calling_build_remotely(component.state.module)}
+  end
+
+  def through_inlined_calling_indirectly(builder, component) do
+    {build(Module2), inlined_calling_indirectly(builder, component.state.module)}
+  end
+
+  def through_inlined_calling_indirectly_with_literal(builder) do
+    {build(Module2), inlined_calling_indirectly(builder, Module2)}
   end
 
   def through_two_inlined(component) do

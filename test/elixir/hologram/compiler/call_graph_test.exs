@@ -10,6 +10,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
+  alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.IR
   alias Hologram.Component
   alias Hologram.Realtime
@@ -55,6 +56,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module47
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module48
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module49
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module5
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module6
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
@@ -154,6 +156,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     Enum.filter(mfas, fn {module, _function, _arity} ->
       String.starts_with?(inspect(module), ["DBConnection", "Postgrex"])
     end)
+  end
+
+  defp indirect_calls(call_graph) do
+    call_graph
+    |> vertices()
+    |> Enum.filter(&match?({:indirect_call, _mfa, _target, _arg_kinds}, &1))
+    |> Enum.sort()
   end
 
   defp list_declared_erlang_deps do
@@ -989,6 +998,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert sorted_edges(call_graph) == [{{Module1, :my_fun, 1}, site}]
     end
 
+    test "function definition IR, with an indirect call", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.Variable{name: :module, version: 1},
+          function: :build,
+          args: [%IR.Variable{name: :x, version: 0}]
+        })
+
+      build(call_graph, ir, Module1)
+
+      indirect_call =
+        {:indirect_call, {Module1, :my_fun, 1}, {nil, :build, 1}, [{:param, 0}]}
+
+      assert has_edge?(call_graph, {Module1, :my_fun, 1}, indirect_call)
+    end
+
     test "function definition IR, with an anonymous function call", %{
       empty_call_graph: call_graph
     } do
@@ -1044,7 +1071,11 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       build(call_graph, ir, Module1)
 
-      assert sorted_edges(call_graph) == [{{Module1, :my_fun, 1}, callback_call_vertex()}]
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun, 1}, callback_call_vertex()},
+               {{Module1, :my_fun, 1},
+                {:indirect_call, {Module1, :my_fun, 1}, {nil, :run, 1}, [{:param, 0}]}}
+             ]
     end
 
     test "function definition IR, with a remote call with only literal args on a runtime module",
@@ -1216,6 +1247,24 @@ defmodule Hologram.Compiler.CallGraphTest do
       build(call_graph, IR.for_module(String.Chars))
 
       refute has_edge?(call_graph, {String.Chars, :to_string, 1}, callback_call_vertex())
+    end
+
+    test "function definition IR, protocol dispatch adds no indirect call", %{
+      empty_call_graph: call_graph
+    } do
+      module_def = IR.for_module(Protocol1)
+
+      assert Enum.any?(module_def.body.expressions, fn
+               %IR.FunctionDefinition{clause: clause} ->
+                 DynamicCallSites.list_indirect_calls(clause) != []
+
+               _expression ->
+                 false
+             end)
+
+      build(call_graph, module_def)
+
+      assert indirect_calls(call_graph) == []
     end
 
     test "list", %{empty_call_graph: call_graph} do
@@ -2825,6 +2874,41 @@ defmodule Hologram.Compiler.CallGraphTest do
       dynamic_call = {:dynamic_call, {MyModule, :inner, 1}, :__changeset__, 0, {:param, 0}}
 
       assert has_edge?(call_graph, {MyModule, :outer, 1}, dynamic_call)
+    end
+
+    test "puts an indirect call on the compiled function of the same name",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module49, @erlang_js_dir)
+
+      build_beam_module(call_graph, Module49, info, IR.for_module(Module49))
+
+      indirect_call =
+        {:indirect_call, {Module49, :my_fun_1, 2}, {nil, :build, 1}, [{:param, 1}]}
+
+      assert has_edge?(call_graph, {Module49, :my_fun_1, 2}, indirect_call)
+    end
+
+    test "puts an indirect call of a function erlc inlined away on its callers",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module49, @erlang_js_dir)
+      refute Map.has_key?(info.compiled, {:my_fun_3, 2})
+
+      build_beam_module(call_graph, Module49, info, IR.for_module(Module49))
+
+      indirect_call =
+        {:indirect_call, {Module49, :my_fun_3, 2}, {nil, :build_inlined, 1}, [{:param, 1}]}
+
+      assert has_edge?(call_graph, {Module49, :my_fun_2, 2}, indirect_call)
+      refute has_vertex?(call_graph, {Module49, :my_fun_3, 2})
+    end
+
+    test "adds no indirect calls of a protocol's functions", %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Protocol1, @erlang_js_dir)
+
+      build_beam_module(call_graph, Protocol1, info, IR.for_module(Protocol1))
+
+      assert has_vertex?(call_graph, {Protocol1, :my_fun, 1})
+      assert indirect_calls(call_graph) == []
     end
   end
 
@@ -5583,6 +5667,28 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Atom, :__struct__, 0} in result
     end
 
+    test "doesn't list indirect calls", %{
+      full_call_graph: full_call_graph,
+      runtime_mfas: runtime_mfas
+    } do
+      mfa = {Module22, :template, 0}
+      call_graph = CallGraph.clone(full_call_graph)
+
+      result_before =
+        call_graph
+        |> remove_runtime_mfas!(runtime_mfas)
+        |> list_page_mfas_with_analysis(Module22)
+
+      assert mfa in result_before
+
+      result =
+        call_graph
+        |> add_edge(mfa, {:indirect_call, mfa, {nil, :build, 1}, [:other]})
+        |> list_page_mfas_with_analysis(Module22)
+
+      assert result == result_before
+    end
+
     test "lists no reflection functions the gate closes", %{
       full_call_graph: full_call_graph,
       runtime_mfas: runtime_mfas
@@ -5594,7 +5700,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_gate(Module43, %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         })
 
       refute {Module24, :__changeset__, 0} in result
@@ -5618,7 +5724,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_gate(Module44, %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         })
 
       assert {Module24, :__changeset__, 0} in result
@@ -5641,7 +5747,12 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_gate(Module43, %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new([{:__schema__, 1}]), page_callers: %{}}
+          runtime: %{
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new([{:__schema__, 1}]),
+            page_callers: %{}
+          }
         })
 
       assert {Module24, :__schema__, 1} in result
@@ -6549,6 +6660,16 @@ defmodule Hologram.Compiler.CallGraphTest do
            ]
   end
 
+  test "module_vertices/2 includes the indirect calls of the module's functions", %{
+    empty_call_graph: call_graph
+  } do
+    build(call_graph, IR.for_module(Module49))
+
+    indirect_call = {:indirect_call, {Module49, :my_fun_1, 2}, {nil, :build, 1}, [{:param, 1}]}
+
+    assert indirect_call in module_vertices(call_graph, Module49)
+  end
+
   test "module_info_plt/1" do
     module_info_plt = PLT.start()
 
@@ -7309,6 +7430,36 @@ defmodule Hologram.Compiler.CallGraphTest do
                {Module42, :my_fun_1, 0},
                {Module42, :my_fun_2, 0}
              ]
+    end
+
+    test "replaces the indirect calls of an edited module", %{empty_call_graph: call_graph} do
+      module_ir = fn function ->
+        fun_def =
+          fun_def_ir(%IR.RemoteFunctionCall{
+            module: %IR.Variable{name: :module, version: 1},
+            function: function,
+            args: [%IR.Variable{name: :x, version: 0}]
+          })
+
+        %IR.ModuleDefinition{
+          module: %IR.AtomType{value: Module1},
+          body: %IR.Block{expressions: [fun_def]}
+        }
+      end
+
+      indirect_call = fn function ->
+        {:indirect_call, {Module1, :my_fun, 1}, {nil, function, 1}, [{:param, 0}]}
+      end
+
+      build(call_graph, module_ir.(:old_fun))
+      assert indirect_calls(call_graph) == [indirect_call.(:old_fun)]
+
+      ir_plt = PLT.put(PLT.start(), Module1, module_ir.(:new_fun))
+      diff = %{added_modules: [], removed_modules: [], edited_modules: [Module1]}
+
+      patch(call_graph, ir_plt, diff)
+
+      assert indirect_calls(call_graph) == [indirect_call.(:new_fun)]
     end
   end
 
@@ -8191,6 +8342,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert result == %{
                exposed: %{},
+               indirect_calls: [],
                open: MapSet.new([{:__changeset__, 0}, {:__schema__, 2}, {:__struct__, 1}]),
                page_callers: %{}
              }
@@ -8228,6 +8380,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert runtime_dynamic_calls(call_graph, [{:module_1, :fun_a, 1}], PLT.start()) == %{
                exposed: %{},
+               indirect_calls: [],
                open: MapSet.new(),
                page_callers: %{}
              }
@@ -8496,6 +8649,12 @@ defmodule Hologram.Compiler.CallGraphTest do
       site = {:dynamic_call, {Module1, :my_fun, 2}, :__struct__, 0, :open}
 
       assert vertex_module(site) == Module1
+    end
+
+    test "indirect call" do
+      indirect_call = {:indirect_call, {Module1, :my_fun, 2}, {Module5, :build, 1}, nil}
+
+      assert vertex_module(indirect_call) == Module1
     end
   end
 
