@@ -3033,19 +3033,23 @@ defmodule Mix.Tasks.Compile.Hologram do
   # are exactly in line with them, whatever another VM wrote to the build dir since, and they are
   # trusted only between two finished compiles (the cache keeps the editable modules then). Without
   # them (the first compile in a VM, or after a failed one), or when the setting that picks the
-  # compiler per module is no longer the one the kept graph was built with, the cache is emptied and
-  # the build dir is the before picture: the graph comes from its dump and the module info dump
-  # written next to it says what changed. The compile state dump next to them is the after picture,
-  # what the bundles on disk were built from.
+  # compiler per module or the pausable execution one is no longer the one the kept graph was built
+  # with, the cache is emptied and the build dir is the before picture: the graph comes from its dump
+  # and the module info dump written next to it says what changed. The compile state dump next to them
+  # is the after picture, what the bundles on disk were built from.
   defp load_before_state(build_dir, paths, sup) do
     kept_cache = Cache.get()
 
     # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
-    setting_changed? =
+    compiler_setting_changed? =
       kept_cache.call_graph.beam_elixir_modules !=
         MapSet.new(Hologram.bytecode_elixir_modules())
 
-    if kept_cache.editable_modules == nil or setting_changed? do
+    pausable_setting_changed? =
+      kept_cache.call_graph.pausable_execution? != Hologram.pausable_execution?()
+
+    if kept_cache.editable_modules == nil or compiler_setting_changed? or
+         pausable_setting_changed? do
       :ok = Cache.reset_kept_state()
       cache = Cache.get()
 
