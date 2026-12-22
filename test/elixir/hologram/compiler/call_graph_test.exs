@@ -6102,6 +6102,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "excludes the ports that explain format errors", %{runtime_mfas: result} do
       for port <- [
             {:erl_stdlib_errors, :_check_format_string, 1},
+            {:erl_stdlib_errors, :_check_io_arguments, 2},
             {:erl_stdlib_errors, :_check_io_format, 3}
           ] do
         refute port in result
