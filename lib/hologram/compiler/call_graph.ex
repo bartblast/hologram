@@ -138,7 +138,7 @@ defmodule Hologram.Compiler.CallGraph do
   # (e.g. the exception module elixir_errors:raise/3 is given), so static IR
   # analysis can't see the target. Each edge points at the known
   # implementation.
-  # The callbacks of OTP's supervisor and timer are listed on the functions that start one,
+  # The callbacks of OTP's servers are listed on the functions that start one,
   # and the ones sys calls on gen_server are listed on the function that hands it
   # the message. Some of them are called only if they exist, so a missing edge can
   # go without an error. The gen_server functions for code upgrades and for
@@ -189,10 +189,19 @@ defmodule Hologram.Compiler.CallGraph do
     {{Time, :shift, 2}, {Calendar.ISO, :shift_time, 5}},
     {{Time, :to_day_fraction, 1}, {Calendar.ISO, :time_to_day_fraction, 4}},
     {{Time, :to_string, 1}, {Calendar.ISO, :time_to_string, 4}},
+    {{:auth, :start_link, 0}, {:auth, :handle_call, 3}},
+    {{:auth, :start_link, 0}, {:auth, :handle_cast, 2}},
+    {{:auth, :start_link, 0}, {:auth, :handle_info, 2}},
+    {{:auth, :start_link, 0}, {:auth, :init, 1}},
+    {{:auth, :start_link, 0}, {:auth, :terminate, 2}},
     {{:elixir_errors, :compile_error, 3}, {CompileError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}},
+    {{:erl_distribution, :init, 1}, {:auth, :start_link, 0}},
+    {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
+    {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
+    {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
     {{:gen, :do_spawn, 5}, {:gen, :init_it, 6}},
     {{:gen, :do_spawn, 6}, {:gen, :init_it, 7}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_continue, 3}},
@@ -212,6 +221,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:hologram_kernel, :run, 0}, {:supervisor, :init, 1}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :terminate, 2}},
     {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_info, 2}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :init, 1}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :terminate, 2}},
     {{:supervisor, :start_link, 2}, {:supervisor, :handle_call, 3}},
     {{:supervisor, :start_link, 2}, {:supervisor, :handle_cast, 2}},
     {{:supervisor, :start_link, 2}, {:supervisor, :handle_info, 2}},

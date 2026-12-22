@@ -26262,6 +26262,7 @@ describe("Erlang", () => {
 
   describe("process_flag/2", () => {
     const process_flag = Erlang["process_flag/2"];
+    const asyncDist = Type.atom("async_dist");
     const trapExit = Type.atom("trap_exit");
 
     beforeEach(() => {
@@ -26299,12 +26300,39 @@ describe("Erlang", () => {
       assert.isFalse(Scheduler.current().trapExit);
     });
 
-    it("raises ArgumentError if the trap_exit value is not a boolean", () => {
-      assertBoxedError(
-        () => process_flag(trapExit, integer1),
-        "ArgumentError",
-        buildArgumentErrorMsg(2, "invalid value for this process flag"),
-      );
+    it("sets async_dist and gives its old value", () => {
+      assertBoxedFalse(process_flag(asyncDist, Type.boolean(true)));
+      assertBoxedTrue(process_flag(asyncDist, Type.boolean(true)));
+      assertBoxedTrue(process_flag(asyncDist, Type.boolean(false)));
+      assertBoxedFalse(process_flag(asyncDist, Type.boolean(false)));
+    });
+
+    it("gives the async_dist a process was spawned with", () => {
+      for (const value of [true, false]) {
+        const pid = Erlang["spawn_opt/4"](
+          Type.atom("erlang"),
+          Type.atom("process_flag"),
+          Type.list([asyncDist, Type.boolean(false)]),
+          Type.list([Type.tuple([asyncDist, Type.boolean(value)])]),
+        );
+
+        const process = Scheduler.lookup(pid);
+        Scheduler.run();
+
+        assert.deepStrictEqual(process.result, Type.boolean(value));
+      }
+
+      assertBoxedFalse(process_flag(asyncDist, Type.boolean(false)));
+    });
+
+    it("raises ArgumentError if the async_dist or trap_exit value is not a boolean", () => {
+      for (const flag of [asyncDist, trapExit]) {
+        assertBoxedError(
+          () => process_flag(flag, integer1),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "invalid value for this process flag"),
+        );
+      }
     });
 
     it("raises ArgumentError if the flag is an unknown atom", () => {
@@ -26344,7 +26372,6 @@ describe("Erlang", () => {
     // Client-only
     it("throws the error of a function that isn't ported for the other flags", () => {
       const flags = [
-        "async_dist",
         "error_handler",
         "fullsweep_after",
         "max_heap_size",

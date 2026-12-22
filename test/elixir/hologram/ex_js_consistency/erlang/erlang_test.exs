@@ -14616,10 +14616,34 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert {:trap_exit, false} == Process.info(self(), :trap_exit)
     end
 
-    test "raises ArgumentError if the trap_exit value is not a boolean" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(2, "invalid value for this process flag"),
-                   {:erlang, :process_flag, [:trap_exit, 1]}
+    test "sets async_dist and gives its old value" do
+      assert :erlang.process_flag(:async_dist, true) === false
+      assert :erlang.process_flag(:async_dist, true) === true
+      assert :erlang.process_flag(:async_dist, false) === true
+      assert :erlang.process_flag(:async_dist, false) === false
+    end
+
+    test "gives the async_dist a process was spawned with" do
+      test_pid = self()
+
+      for value <- [true, false] do
+        :erlang.spawn_opt(
+          fn -> send(test_pid, {:async_dist, :erlang.process_flag(:async_dist, false)}) end,
+          async_dist: value
+        )
+
+        assert_receive {:async_dist, ^value}
+      end
+
+      assert :erlang.process_flag(:async_dist, false) === false
+    end
+
+    test "raises ArgumentError if the async_dist or trap_exit value is not a boolean" do
+      for flag <- [:async_dist, :trap_exit] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this process flag"),
+                     {:erlang, :process_flag, [flag, 1]}
+      end
     end
 
     test "raises ArgumentError if the flag is an unknown atom" do

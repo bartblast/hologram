@@ -19,6 +19,7 @@ import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_error
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
+import Erlang_Inet_Config from "../../../assets/js/erlang/inet_config.mjs";
 import Erlang_Init from "../../../assets/js/erlang/init.mjs";
 import Erlang_Io from "../../../assets/js/erlang/io.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
@@ -697,6 +698,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Erts_Internal", Erlang_Erts_Internal);
   defineGlobalModule("Erlang_Ets", Erlang_Ets);
   defineGlobalModule("Erlang_File", Erlang_File);
+  defineGlobalModule("Erlang_Inet_Config", Erlang_Inet_Config);
   defineGlobalModule("Erlang_Init", Erlang_Init);
   defineGlobalModule("Erlang_Io", Erlang_Io);
   defineGlobalModule("Erlang_Lists", Erlang_Lists);

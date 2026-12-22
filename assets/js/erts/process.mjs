@@ -20,6 +20,7 @@
 // - exitReason: the reason term it ended with, as on the BEAM: normal when done, the reason
 //   of the exit or {Reason, Stacktrace} when it failed, and the one the exit signal gave when it
 //   exited. Null until then, and always for the root process, which never ends.
+// - asyncDist: the async_dist flag, which changes nothing on the client.
 // - trapExit: whether it traps exits, so exit signals become messages (the trap_exit flag).
 // - links: the processes it's linked to, as a map of their PIDs by the PID's map key. The other
 //   process has this one in its links too. Null until the first link, and once it has ended.
@@ -57,6 +58,7 @@ export default class Process {
     this.result = null;
     this.error = null;
     this.exitReason = null;
+    this.asyncDist = false;
     this.trapExit = false;
     this.links = null;
     this.monitors = null;

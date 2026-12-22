@@ -34,6 +34,86 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
              [ok: {not_found, not_found}]
   end
 
+  # Written out like above, since starting distribution would turn the test VM into a node.
+  test "net_kernel:start/1 gives the nodistribution error", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(otp_bundles_test_start).
+    -export([printed/0, start/1, stop/0]).
+    printed() -> bytecode_runner_js:printed().
+    start(Args) -> net_kernel:start(Args).
+    stop() -> {net_kernel:stop(), whereis(net_sup), whereis(auth), whereis(net_kernel)}.
+    """
+
+    calls = [
+      start: [[:foo, :shortnames]],
+      start: [[:foo, :longnames]],
+      start: [[:foo@bar, :shortnames]],
+      start: [[:"foo@bar.com", :longnames]]
+    ]
+
+    setup_js = """
+    const printed = [];
+
+    for (const method of ["debug", "error", "info", "warn"]) {
+      console[method] = (text) => printed.push([method, text]);
+    }
+
+    Interpreter.defineErlangFunction("bytecode_runner_js", "printed", 0, () =>
+      Type.list(
+        printed.map(([method, text]) =>
+          Type.tuple([Type.atom(method), Type.bitstring(text)]),
+        ),
+      ),
+    );
+    """
+
+    results =
+      source
+      |> compile_erlang()
+      |> run_js(calls ++ [stop: [], printed: []], tmp_dir,
+        other_modules: reached_modules([{:net_kernel, :start, 1}, {:net_kernel, :stop, 0}]),
+        pausable: :all,
+        setup_js: setup_js
+      )
+
+    expected_starts =
+      for {:start, [[name, name_domain]]} <- calls do
+        opts = %{
+          clean_halt: false,
+          name: name,
+          name_domain: name_domain,
+          net_tickintensity: 4,
+          net_ticktime: 60,
+          supervisor: :net_sup_dynamic
+        }
+
+        reason =
+          {:shutdown, {:failed_to_start_child, :net_kernel, {:EXIT, :nodistribution}}}
+
+        child =
+          {:child, :undefined, :net_sup_dynamic, {:erl_distribution, :start_link, [opts]},
+           :permanent, false, 1000, :supervisor, [:erl_distribution]}
+
+        {:ok, {:error, {reason, child}}}
+      end
+
+    {starts, [stop, printed]} = Enum.split(results, 4)
+
+    assert starts == expected_starts
+    assert stop == {:ok, {{:error, :not_found}, :undefined, :undefined, :undefined}}
+
+    not_supported = "[notice] Protocol 'inet_tcp': not supported\n"
+
+    assert printed ==
+             {:ok,
+              [
+                info: "[notice] Can't set short node name!\nPlease check your configuration\n",
+                info: "[notice] Can't set long node name!\nPlease check your configuration\n",
+                info: not_supported,
+                info: not_supported
+              ]}
+  end
+
   # sys calls back into gen_server for these, on a module it's given.
   test "system messages to kernel_sup", %{tmp_dir: tmp_dir} do
     source = """
@@ -68,6 +148,19 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     ]
 
     assert ports -- reached_mfas([{:net_kernel, :stop, 0}]) == []
+  end
+
+  test "the ports net_kernel:start/1 needs are reached from it" do
+    ports = [
+      {:erlang, :process_flag, 2},
+      {:inet_config, :do_load_resolv, 2},
+      {:init, :get_argument, 1},
+      {:logger, :log_allowed, 4},
+      {:re, :compile, 2},
+      {:re, :run, 2}
+    ]
+
+    assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
   end
 
   # timer_server runs under kernel_sup, which starts with the first timer.

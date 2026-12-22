@@ -595,9 +595,10 @@ defmodule Hologram.Compiler.CallGraphTest do
             {name, arity} <- callbacks,
             do: {from, {:supervisor, name, arity}}
 
-      timer_edges =
-        for {name, arity} <- callbacks,
-            do: {{:timer, :start_link, 0}, {:timer, name, arity}}
+      server_edges =
+        for {module, start_arity} <- [auth: 0, net_kernel: 1, timer: 0],
+            {name, arity} <- callbacks,
+            do: {{module, :start_link, start_arity}, {module, name, arity}}
 
       gen_server_edges =
         for name <- [:start, :start_link, :start_monitor],
@@ -617,6 +618,10 @@ defmodule Hologram.Compiler.CallGraphTest do
       other_edges = [
         {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
         {{GenServer, :start_link, 3}, {:gen_server, :init_it, 6}},
+        {{:erl_distribution, :init, 1}, {:auth, :start_link, 0}},
+        {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
+        {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
+        {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
         {{:gen, :do_spawn, 5}, {:gen, :init_it, 6}},
         {{:gen, :do_spawn, 6}, {:gen, :init_it, 7}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
@@ -624,7 +629,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
-      edges = supervisor_edges ++ timer_edges ++ gen_server_edges ++ system_edges ++ other_edges
+      edges = supervisor_edges ++ server_edges ++ gen_server_edges ++ system_edges ++ other_edges
 
       for {from, to} <- edges do
         assert has_edge?(call_graph, from, to)

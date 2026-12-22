@@ -1653,6 +1653,7 @@ const Erlang = {
         : null;
     };
 
+    let asyncDist = false;
     let isLink = options === null;
     let isMonitor = false;
     let unportedCase = null;
@@ -1728,6 +1729,7 @@ const Erlang = {
 
           case "async_dist":
             isValid = Type.isBoolean(value);
+            asyncDist = isValid && Type.isTrue(value);
             break;
 
           // The client runs its processes on one scheduler, so it takes 0 and 1, as a BEAM with one does.
@@ -1768,6 +1770,8 @@ const Erlang = {
       () => scheduler.apply(module, fun, args),
       [],
     );
+
+    process.asyncDist = asyncDist;
 
     if (isLink) {
       scheduler.link(current, process);
@@ -6822,12 +6826,20 @@ const Erlang = {
   // End posixtime_to_universaltime/1
   // Deps: []
 
-  // Only the trap_exit flag is ported.
+  // Only the async_dist and trap_exit flags are ported. The client has no distribution, so async_dist
+  // changes nothing but what this function gives back.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
     const process = Interpreter.scheduler().current();
 
-    if (Type.isAtom(flag) && Type.atomToString(flag) === "trap_exit") {
+    const booleanFlags = {async_dist: "asyncDist", trap_exit: "trapExit"};
+
+    const field =
+      Type.isAtom(flag) && Object.hasOwn(booleanFlags, Type.atomToString(flag))
+        ? booleanFlags[Type.atomToString(flag)]
+        : null;
+
+    if (field !== null) {
       if (!Type.isBoolean(value)) {
         Interpreter.raiseBifError("badarg", "erlang", "process_flag", [
           flag,
@@ -6835,14 +6847,13 @@ const Erlang = {
         ]);
       }
 
-      const oldValue = process.trapExit;
-      process.trapExit = Type.isTrue(value);
+      const oldValue = process[field];
+      process[field] = Type.isTrue(value);
 
       return Type.boolean(oldValue);
     }
 
     const otherFlags = [
-      "async_dist",
       "error_handler",
       "fullsweep_after",
       "max_heap_size",
