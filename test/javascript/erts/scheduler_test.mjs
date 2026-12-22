@@ -3512,6 +3512,214 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, b]);
     });
 
+    describe("priority messages", () => {
+      const p1 = Type.atom("p1");
+      const p2 = Type.atom("p2");
+      const p3 = Type.atom("p3");
+
+      function sendPriority(process, message) {
+        const ref = ERTS.uniqueReference();
+        Scheduler.alias(process, ref, "reply", true);
+        Scheduler.sendToAlias(ref, message, true);
+      }
+
+      // The root process, with p1, p2 and p3 ahead of a and b.
+      function filledRoot() {
+        const process = Scheduler.current();
+
+        Scheduler.send(process.pid, a);
+        [p1, p2, p3].forEach((message) => sendPriority(process, message));
+        Scheduler.send(process.pid, b);
+
+        return process;
+      }
+
+      function assertMailbox(process, messages, priorityCount) {
+        assert.deepStrictEqual(liveMessages(process), messages);
+        assert.strictEqual(process.priorityCount, priorityCount);
+      }
+
+      it("go ahead of the ordinary ones, in send order", () => {
+        assertMailbox(filledRoot(), [p1, p2, p3, a, b], 3);
+      });
+
+      it("go ahead only when both the alias and the send have the option", () => {
+        const process = Scheduler.current();
+        Scheduler.send(process.pid, a);
+
+        for (const [aliasPriority, sendArgs] of [
+          [true, []],
+          [true, [false]],
+          [false, [true]],
+        ]) {
+          const ref = ERTS.uniqueReference();
+          Scheduler.alias(process, ref, "explicit_unalias", aliasPriority);
+          Scheduler.sendToAlias(ref, b, ...sendArgs);
+        }
+
+        assertMailbox(process, [a, b, b, b], 0);
+      });
+
+      it("don't go ahead through the alias of a priority monitor", () => {
+        const process = Scheduler.current();
+        const ref = ERTS.uniqueReference();
+        const type = Type.atom("process");
+        const options = {alias: "explicit_unalias", priority: true};
+
+        Scheduler.monitor(process, null, ref, type, a, options);
+        Scheduler.send(process.pid, a);
+        Scheduler.sendToAlias(ref, b, true);
+
+        assertMailbox(process, [a, b], 0);
+      });
+
+      it("exitSignal() puts the EXIT message ahead with isPriority", () => {
+        const process = Scheduler.current();
+        const from = clientPid(5);
+        process.trapExit = true;
+
+        Scheduler.send(process.pid, a);
+        Scheduler.exitSignal(from, process, b, "signal");
+        Scheduler.exitSignal(from, process, c, "signal", true);
+
+        const exitMessage = (reason) =>
+          Type.tuple([Type.atom("EXIT"), from, reason]);
+
+        assertMailbox(process, [exitMessage(c), a, exitMessage(b)], 1);
+      });
+
+      it("removeMessage() lowers the count only for a priority message", () => {
+        for (const [index, rest, count] of [
+          [0, [p2, p3, a, b], 2],
+          [1, [p1, p3, a, b], 2],
+          [2, [p1, p2, a, b], 2],
+          [3, [p1, p2, p3, b], 3],
+          [4, [p1, p2, p3, a], 3],
+        ]) {
+          Scheduler.reset();
+          const process = filledRoot();
+
+          for (let i = 0; i < index; ++i) {
+            Scheduler.nextMessage();
+          }
+
+          Scheduler.removeMessage();
+
+          assertMailbox(process, rest, count);
+          assert.strictEqual(process.receiveIndex, 0);
+        }
+      });
+
+      it("takeMessage() lowers the count only for a priority message", () => {
+        for (const [taken, rest, count] of [
+          [p1, [p2, p3, a, b], 2],
+          [p3, [p1, p2, a, b], 2],
+          [a, [p1, p2, p3, b], 3],
+        ]) {
+          Scheduler.reset();
+          const process = filledRoot();
+
+          Scheduler.takeMessage(process, (message) => message === taken);
+
+          assertMailbox(process, rest, count);
+        }
+      });
+
+      it("takeMessage() keeps the cursor at its message", () => {
+        for (const taken of [p1, p2, a]) {
+          Scheduler.reset();
+          const process = filledRoot();
+
+          for (let i = 0; i < 4; ++i) {
+            Scheduler.nextMessage();
+          }
+
+          Scheduler.takeMessage(process, (message) => message === taken);
+
+          assert.strictEqual(process.receiveIndex, 3);
+          assert.strictEqual(Scheduler.peekMessage(), b);
+        }
+      });
+
+      it("keep their place when the mailbox drops the removed messages", () => {
+        const process = filledRoot();
+
+        Scheduler.removeMessage();
+        Scheduler.removeMessage();
+
+        // The removed messages are still in the array.
+        assert.strictEqual(process.mailboxHead, 2);
+        sendPriority(process, p1);
+        assertMailbox(process, [p3, p1, a, b], 2);
+
+        Scheduler.removeMessage();
+        Scheduler.removeMessage();
+
+        // Now they aren't.
+        assert.strictEqual(process.mailboxHead, 0);
+        assertMailbox(process, [a, b], 0);
+
+        sendPriority(process, p2);
+        assertMailbox(process, [p2, a, b], 1);
+
+        Scheduler.removeMessage();
+        Scheduler.removeMessage();
+        Scheduler.removeMessage();
+        assertMailbox(process, [], 0);
+
+        Scheduler.send(process.pid, a);
+        sendPriority(process, p3);
+        assertMailbox(process, [p3, a], 1);
+      });
+
+      it("move the cursor back only when it's past their place", () => {
+        for (const [index, expected] of [
+          [2, 2],
+          [3, 3],
+          [4, 3],
+          [5, 3],
+        ]) {
+          Scheduler.reset();
+          const process = filledRoot();
+
+          for (let i = 0; i < index; ++i) {
+            Scheduler.nextMessage();
+          }
+
+          sendPriority(process, c);
+
+          assert.strictEqual(process.receiveIndex, expected);
+          assertMailbox(process, [p1, p2, p3, c, a, b], 4);
+        }
+      });
+
+      it("wake a process that waits past ordinary messages, which stay in order", () => {
+        const seen = [];
+
+        const process = Scheduler.spawn((stack) => {
+          stack.push(pauser);
+          return receiver((message) => message === p2, seen);
+        }, []);
+
+        Scheduler.send(process.pid, a);
+        Scheduler.send(process.pid, b);
+        Scheduler.run();
+        assert.strictEqual(process.receiveIndex, 2);
+
+        sendPriority(process, p1);
+        Scheduler.run();
+
+        assert.deepStrictEqual(seen, [a, b, p1, a, b]);
+        assert.isTrue(process.waitingForMessage);
+
+        sendPriority(process, p2);
+        Scheduler.run();
+
+        assert.deepStrictEqual(seen, [a, b, p1, a, b, p2]);
+        assertMailbox(process, [p1, a, b], 1);
+      });
+    });
+
     it("waitForMessage() throws for the root process", () => {
       assert.throws(
         () => Scheduler.waitForMessage(identity),

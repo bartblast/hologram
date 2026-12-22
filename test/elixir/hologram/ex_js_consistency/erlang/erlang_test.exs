@@ -7609,6 +7609,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  # Sends exit signals with exit/3 or exit_signal/3 to the calling process, which traps exits and has an
+  # ordinary message, and checks that the EXIT message goes ahead of that one only when both the alias
+  # and the signal have the priority option.
+  defp assert_priority_exits(function) do
+    Process.flag(:trap_exit, true)
+    message = {:EXIT, self(), :my_reason}
+
+    for {dest, options, ahead?} <- [
+          {:erlang.alias([:priority]), [:priority], true},
+          {:erlang.alias([:priority]), [], false},
+          {:erlang.alias([]), [:priority], false},
+          {self(), [:priority], false}
+        ] do
+      send(self(), :ordinary)
+      assert apply(:erlang, function, [dest, :my_reason, options]) === true
+
+      assert_priority_order(message, :ordinary, ahead?)
+    end
+  end
+
+  # Checks which of the two messages in the mailbox is first, and takes them both out.
+  defp assert_priority_order(message, ordinary, ahead?) do
+    expected = if ahead?, do: [message, ordinary], else: [ordinary, message]
+
+    assert Process.info(self(), :messages) == {:messages, expected}
+    assert_received ^message
+    assert_received ^ordinary
+  end
+
   defp assert_exit_signal_goes_nowhere(function, extra_args) do
     {pid, monitor} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
@@ -7655,6 +7684,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       for options <- @valid_options do
         assert_exit_signal_goes_nowhere(:exit, [options])
       end
+    end
+
+    test "priority puts the message ahead only through a priority alias" do
+      assert_priority_exits(:exit)
     end
 
     test "raises ArgumentError if the destination is invalid" do
@@ -7749,6 +7782,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         for options <- @valid_options do
           assert_exit_signal_goes_nowhere(:exit_signal, [options])
         end
+      end
+
+      test "priority puts the message ahead only through a priority alias" do
+        assert_priority_exits(:exit_signal)
       end
 
       test "raises ArgumentError if the destination is invalid" do
@@ -16715,6 +16752,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert_receive @message
       refute_receive @message, 10
+    end
+
+    test "priority puts the message ahead only through a priority alias" do
+      priority_monitor =
+        :erlang.monitor(:time_offset, :clock_service, [:priority, alias: :explicit_unalias])
+
+      for {dest, options, ahead?} <- [
+            {:erlang.alias([:priority]), [:priority], true},
+            {:erlang.alias([:reply, :priority]), [:nosuspend, :priority, :noconnect], true},
+            {:erlang.alias([:priority]), [], false},
+            {:erlang.alias([:priority]), [:nosuspend], false},
+            {:erlang.alias([]), [:priority], false},
+            {priority_monitor, [:priority], false},
+            {self(), [:priority], false}
+          ] do
+        send(self(), :ordinary)
+        assert :erlang.send(dest, @message, options) == :ok
+
+        assert_priority_order(@message, :ordinary, ahead?)
+      end
     end
 
     # The BEAM logs an error for each message to a PID, reference or port of another creation.

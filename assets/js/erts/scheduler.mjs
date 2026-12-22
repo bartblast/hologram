@@ -127,6 +127,10 @@ import Type from "../type.mjs";
 // aliases away. A message sent to an alias that is gone is dropped. An exit signal can be sent to
 // the process of an alias too, with exitSignal(), which leaves the alias as it is.
 //
+// An alias can be made with the priority option. A message sent to it with that option too goes ahead
+// of the ordinary messages in the mailbox, behind the priority ones that are there already. So does
+// the 'EXIT' message of an exit signal sent to it with the option.
+//
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
 // are delivered. No compiled code catches it, so it reaches the loop, which ends the process.
@@ -176,8 +180,10 @@ import Type from "../type.mjs";
 // removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
 // message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
 // process waits until a new message is sent to it. The cursor stays where it was, so the receive
-// looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
-// error that resets the cursor too), so the next receive starts at the first message.
+// looks only at the new messages. A priority message, which goes in before the ordinary ones, moves
+// the cursor back to itself when the cursor is past it, so the receive then looks at the ordinary
+// messages after it again. Every receive ends with removeMessage() or resetReceive() (or an error
+// that resets the cursor too), so the next receive starts at the first message.
 // takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
 //
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
@@ -246,10 +252,22 @@ function drain() {
   }
 }
 
-// Appends the message to the mailbox of a live process, and wakes the process when it waits for a
-// message. Terms are immutable, so the message isn't copied.
-function deliver(process, message) {
-  process.mailbox.push(message);
+// Adds the message to the mailbox of a live process, and wakes the process when it waits for a
+// message. An ordinary message goes last, and a priority one behind the other priority ones, ahead of
+// the ordinary ones. Terms are immutable, so the message isn't copied.
+function deliver(process, message, isPriority = false) {
+  if (isPriority) {
+    const offset = process.priorityCount;
+    process.mailbox.splice(process.mailboxHead + offset, 0, message);
+    ++process.priorityCount;
+
+    // A receive that is past the message's place has to look at it too. This is safe because only match
+    // and guard code runs while a receive looks at a message, and it can't send. It would be wrong for
+    // prim_eval:'receive'/2, which calls a fun then, and can't run without erlang:bump_reductions/1.
+    process.receiveIndex = Math.min(process.receiveIndex, offset);
+  } else {
+    process.mailbox.push(message);
+  }
 
   if (process.waitingForMessage) {
     Scheduler.resume(process);
@@ -392,10 +410,11 @@ function closeProcess(process, status, reason, signals) {
 }
 
 // Delivers the exit signals in the list, along with the ones sent by the processes they end, which
-// are added to the list on the way. A signal is {from, process, reason, kind}, like the params of
-// exitSignal(), or the DOWN signal of a monitor, of kind "down" and with the monitor's entry as
-// entry. Returns the reason the running process has to end with, or null when it goes on. It's
-// the caller that has to end it, since its code is still running.
+// are added to the list on the way. A signal is {from, process, reason, kind, isPriority}, like the
+// params of exitSignal(), with isPriority left out for a signal that comes through a link. The DOWN signal of a monitor is
+// of kind "down" and has the monitor's entry as entry instead. Returns the reason the running process
+// has to end with, or null when it goes on. It's the caller that has to end it, since its code is
+// still running.
 function deliverExitSignals(signals) {
   // Null when the loop is between two processes.
   const runningProcess = running ? state.process : getRootProcess();
@@ -435,7 +454,11 @@ function deliverExitSignals(signals) {
         closeProcess(process, "exited", reason, signals);
       }
     } else if (process.trapExit) {
-      deliver(process, Type.tuple([Type.atom("EXIT"), from, signal.reason]));
+      deliver(
+        process,
+        Type.tuple([Type.atom("EXIT"), from, signal.reason]),
+        signal.isPriority,
+      );
     }
   }
 
@@ -790,12 +813,31 @@ function removeFirstMessage(process) {
   mailbox[process.mailboxHead] = undefined;
   ++process.mailboxHead;
 
+  // The priority messages are the first ones.
+  if (process.priorityCount > 0) {
+    --process.priorityCount;
+  }
+
   if (process.mailboxHead === mailbox.length) {
     mailbox.length = 0;
     process.mailboxHead = 0;
   } else if (process.mailboxHead * 2 > mailbox.length) {
     mailbox.splice(0, process.mailboxHead);
     process.mailboxHead = 0;
+  }
+}
+
+// Drops the live message at the offset from the first one of the process's mailbox.
+function removeMessageAt(process, offset) {
+  if (offset === 0) {
+    removeFirstMessage(process);
+    return;
+  }
+
+  process.mailbox.splice(process.mailboxHead + offset, 1);
+
+  if (offset < process.priorityCount) {
+    --process.priorityCount;
   }
 }
 
@@ -1138,10 +1180,13 @@ export default class Scheduler {
 
   // Sends an exit signal to a live process from the process with the PID from. kind is "exit" for a
   // signal sent to a PID with erlang:exit/2,3, "signal" for one sent to an alias or with
-  // erlang:exit_signal/2,3, and "link" for one that comes through a link. See the header for what a
-  // signal does. Throws a ProcessExit when it ends the running process, directly or through links.
-  static exitSignal(from, process, reason, kind) {
-    const ownReason = deliverExitSignals([{from, process, reason, kind}]);
+  // erlang:exit_signal/2,3, and "link" for one that comes through a link. isPriority is whether its
+  // 'EXIT' message goes ahead of the ordinary ones. See the header for what a signal does. Throws a
+  // ProcessExit when it ends the running process, directly or through links.
+  static exitSignal(from, process, reason, kind, isPriority = false) {
+    const ownReason = deliverExitSignals([
+      {from, process, reason, kind, isPriority},
+    ]);
 
     if (ownReason !== null) {
       throw new ProcessExit(ownReason);
@@ -1351,12 +1396,8 @@ export default class Scheduler {
     const process = Scheduler.current();
     dropReceiveTimer(process);
 
-    if (process.receiveIndex === 0) {
-      removeFirstMessage(process);
-    } else {
-      process.mailbox.splice(process.mailboxHead + process.receiveIndex, 1);
-      process.receiveIndex = 0;
-    }
+    removeMessageAt(process, process.receiveIndex);
+    process.receiveIndex = 0;
   }
 
   static reset() {
@@ -1541,15 +1582,16 @@ export default class Scheduler {
 
   // Sends the message to the process with the alias ref, and takes a reply alias away, or a
   // reply_demonitor one along with its monitor. The message is dropped when the reference is of no
-  // alias, or of one that is gone.
-  static sendToAlias(ref, message) {
+  // alias, or of one that is gone. isPriority is whether it's sent with the priority option, which
+  // puts it ahead of the ordinary messages only when the alias was made with that option too.
+  static sendToAlias(ref, message, isPriority = false) {
     const entry = Scheduler.lookupAlias(ref);
 
     if (entry === null) {
       return;
     }
 
-    const {process, mode} = entry;
+    const {process, mode, priority} = entry;
 
     if (mode === "reply") {
       dropAlias(process, Type.encodeMapKey(ref));
@@ -1558,7 +1600,7 @@ export default class Scheduler {
       Scheduler.demonitor(process, ref);
     }
 
-    deliver(process, message);
+    deliver(process, message, isPriority && priority);
   }
 
   // Sends the message to the process registered under the name (an atom) and returns true, or returns
@@ -1630,11 +1672,7 @@ export default class Scheduler {
 
       const offset = index - process.mailboxHead;
 
-      if (offset === 0) {
-        removeFirstMessage(process);
-      } else {
-        mailbox.splice(index, 1);
-      }
+      removeMessageAt(process, offset);
 
       if (offset < process.receiveIndex) {
         --process.receiveIndex;
@@ -1692,8 +1730,9 @@ export default class Scheduler {
 
   // For receive: makes the running process wait for a new message, with next as the block (or label)
   // to run when one arrives. The block returns what this returns. The receive cursor stays where it
-  // is, so the receive looks only at the messages that arrive from now on. Raises in the root process
-  // and in a call from JS, which can't wait, and ends the receive then.
+  // is, so the receive looks only at the messages that arrive from now on, unless a priority one moves
+  // the cursor back (see the header). Raises in the root process and in a call from JS, which can't
+  // wait, and ends the receive then.
   //
   // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block (or
   // label) to run when that time has passed. The time counts from the receive's first wait, so timeout

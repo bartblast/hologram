@@ -37,6 +37,7 @@ describe("Process", () => {
     assert.isNull(process.aliases);
     assert.deepStrictEqual(process.mailbox, []);
     assert.strictEqual(process.mailboxHead, 0);
+    assert.strictEqual(process.priorityCount, 0);
     assert.strictEqual(process.receiveIndex, 0);
     assert.isFalse(process.waitingForMessage);
     assert.isNull(process.receiveTimer);

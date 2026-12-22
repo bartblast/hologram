@@ -670,7 +670,8 @@ const Erlang = {
   // Sends an exit signal for the public function with the given name (a JS string). options is a boxed
   // list, or JS null for exit/2 and exit_signal/2. The client has no distribution and no live ports,
   // so a signal to a PID of another node or to a port goes nowhere, as one to a process that has ended
-  // or to a reference that is no alias. The priority option is checked, but it changes nothing yet.
+  // or to a reference that is no alias. The priority option puts the 'EXIT' message ahead of the
+  // ordinary ones when the signal is sent to an alias made with that option, and else changes nothing.
   // Start _exit/4
   "_exit/4": (functionName, dest, reason, options) => {
     const scheduler = Interpreter.scheduler();
@@ -702,11 +703,22 @@ const Erlang = {
     }
 
     let process = null;
+    let isPrioritySignal = false;
 
     if (Type.isPid(dest)) {
       process = scheduler.lookup(dest);
     } else if (Type.isReference(dest)) {
-      process = scheduler.lookupAlias(dest)?.process ?? null;
+      const alias = scheduler.lookupAlias(dest);
+
+      if (alias !== null) {
+        process = alias.process;
+
+        // Every option is priority.
+        isPrioritySignal =
+          alias.priority &&
+          options !== null &&
+          Type.listToArray(options).length > 0;
+      }
     } else if (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE) {
       raise();
     }
@@ -715,7 +727,13 @@ const Erlang = {
       const kind =
         functionName === "exit" && Type.isPid(dest) ? "exit" : "signal";
 
-      scheduler.exitSignal(scheduler.current().pid, process, reason, kind);
+      scheduler.exitSignal(
+        scheduler.current().pid,
+        process,
+        reason,
+        kind,
+        isPrioritySignal,
+      );
     }
 
     return Type.boolean(true);
@@ -2015,11 +2033,13 @@ const Erlang = {
   // string: ok or noconnect, or badopt for bad options and badarg for a bad destination. The callers
   // raise the errors, so that the stacktrace has no frame of this port. The client isn't connected
   // to other nodes, so a message to one of them is dropped, and noconnect is returned when that
-  // option is given. A send never suspends the process here, so nosuspend changes nothing.
+  // option is given. A send never suspends the process here, so nosuspend changes nothing. The
+  // priority option is for an alias made with that option, and else changes nothing.
   // Start _send/3
   "_send/3": (dest, message, options) => {
     const scheduler = Interpreter.scheduler();
     let isNoconnect = false;
+    let isPriority = false;
 
     if (options !== null) {
       if (!Type.isProperList(options)) {
@@ -2033,7 +2053,10 @@ const Erlang = {
             break;
 
           case "nosuspend":
+            break;
+
           case "priority":
+            isPriority = true;
             break;
 
           default:
@@ -2050,7 +2073,7 @@ const Erlang = {
       scheduler.send(dest, message);
     } else if (Type.isReference(dest)) {
       node = dest.node;
-      scheduler.sendToAlias(dest, message);
+      scheduler.sendToAlias(dest, message, isPriority);
     } else if (Type.isAtom(dest)) {
       if (!scheduler.sendToName(dest, message)) {
         return "badarg";

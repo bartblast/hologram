@@ -307,6 +307,42 @@ function assertExitSignals(functionName, extraArgs, isEndedByOwnNormal) {
   }
 }
 
+// Sends exit signals with exit/3 or exit_signal/3 to the calling process, which traps exits and has an
+// ordinary message, and checks that the EXIT message goes ahead of that one only when both the alias
+// and the signal have the priority option.
+function assertPriorityExits(functionName) {
+  const port = Erlang[`${functionName}/3`];
+
+  const process = Scheduler.current();
+  process.trapExit = true;
+
+  const ordinary = Type.atom("ordinary");
+  const reason = Type.atom("my_reason");
+  const message = Type.tuple([Type.atom("EXIT"), process.pid, reason]);
+
+  const priority = Type.list([Type.atom("priority")]);
+  const none = Type.list();
+  const alias = Erlang["alias/1"];
+
+  for (const [dest, options, isAhead] of [
+    [alias(priority), priority, true],
+    [alias(priority), none, false],
+    [alias(none), priority, false],
+    [process.pid, priority, false],
+  ]) {
+    Scheduler.send(process.pid, ordinary);
+    assertBoxedTrue(port(dest, reason, options));
+
+    assert.deepStrictEqual(
+      process.mailbox,
+      isAhead ? [message, ordinary] : [ordinary, message],
+    );
+
+    Scheduler.takeMessage(process, () => true);
+    Scheduler.takeMessage(process, () => true);
+  }
+}
+
 // Runs the function from an empty call stack with frame tracking on, and
 // returns what it raised.
 function raiseWithFrames(fun) {
@@ -14162,6 +14198,10 @@ describe("Erlang", () => {
       assert.deepStrictEqual(Scheduler.current().mailbox, []);
     });
 
+    it("priority puts the message ahead only through a priority alias", () => {
+      assertPriorityExits("exit");
+    });
+
     it("raises ArgumentError if the destination is invalid", () => {
       for (const dest of [atomA, remotePort]) {
         for (const options of validOptions) {
@@ -14353,6 +14393,10 @@ describe("Erlang", () => {
       }
 
       assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("priority puts the message ahead only through a priority alias", () => {
+      assertPriorityExits("exit_signal");
     });
 
     it("raises ArgumentError if the destination is invalid", () => {
@@ -29727,6 +29771,41 @@ describe("Erlang", () => {
       assert.deepStrictEqual(send(ref, message, Type.list()), ok);
       assert.deepStrictEqual(send(ref, message, Type.list()), ok);
       assert.deepStrictEqual(mailbox(), [message]);
+    });
+
+    it("priority puts the message ahead only through a priority alias", () => {
+      const alias = (...options) =>
+        Erlang["alias/1"](Type.list(options.map((name) => Type.atom(name))));
+
+      const priorityMonitor = Erlang["monitor/3"](
+        Type.atom("time_offset"),
+        Type.atom("clock_service"),
+        Type.list([
+          priority,
+          Type.tuple([Type.atom("alias"), Type.atom("explicit_unalias")]),
+        ]),
+      );
+
+      for (const [dest, options, isAhead] of [
+        [alias("priority"), [priority], true],
+        [alias("reply", "priority"), [nosuspend, priority, noconnect], true],
+        [alias("priority"), [], false],
+        [alias("priority"), [nosuspend], false],
+        [alias(), [priority], false],
+        [priorityMonitor, [priority], false],
+        [ERTS.INIT_PID, [priority], false],
+      ]) {
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        send(dest, message, Type.list(options));
+
+        assert.deepStrictEqual(
+          mailbox(),
+          isAhead ? [message, atomA] : [atomA, message],
+        );
+
+        Scheduler.takeMessage(Scheduler.current(), () => true);
+        Scheduler.takeMessage(Scheduler.current(), () => true);
+      }
     });
 
     it("drops a message to a destination of the client's node that is gone, with each option", () => {

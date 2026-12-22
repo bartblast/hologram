@@ -601,6 +601,129 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
     end
   end
 
+  describe "priority messages" do
+    # Each has two ordinary messages in the mailbox first. An exit signal's message is given as
+    # {exit, Reason}.
+    @priority_functions """
+    f(Kind) ->
+      process_flag(trap_exit, true),
+      self() ! a,
+      self() ! b,
+      send_to(Kind),
+      Result = drain(),
+      process_flag(trap_exit, false),
+      Result.
+
+    drain() ->
+      case next() of
+        none -> [];
+        {'EXIT', _, Reason} -> [{exit, Reason} | drain()];
+        Message -> [Message | drain()]
+      end.
+    """
+
+    test "go ahead of the ordinary ones only through a priority alias and with the option", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:aliases_test_priority, "f/1", """
+        #{@priority_functions}
+
+        send_to(several) ->
+          Alias = alias([priority]),
+          erlang:send(Alias, one, [priority]),
+          erlang:exit(Alias, two, [priority]),
+          self() ! c,
+          erlang:send(alias([reply, priority]), three, [priority]);
+        send_to(send_2) ->
+          alias([priority]) ! one;
+        send_to(send_3_without_option) ->
+          erlang:send(alias([priority]), one, []);
+        send_to(exit_2) ->
+          exit(alias([priority]), one);
+        send_to(exit_3_without_option) ->
+          erlang:exit(alias([priority]), one, []);
+        send_to(plain_alias) ->
+          Alias = alias([]),
+          erlang:send(Alias, one, [priority]),
+          erlang:exit(Alias, two, [priority]);
+        send_to(pid) ->
+          erlang:send(self(), one, [priority]),
+          erlang:exit(self(), two, [priority]);
+        send_to(monitor_alias) ->
+          Alias = monitor(time_offset, clock_service, [priority, {alias, explicit_unalias}]),
+          erlang:send(Alias, one, [priority]),
+          erlang:exit(Alias, two, [priority]).
+        """)
+
+      calls_with_results = [
+        several: [:one, {:exit, :two}, :three, :a, :b, :c],
+        send_2: [:a, :b, :one],
+        send_3_without_option: [:a, :b, :one],
+        exit_2: [:a, :b, {:exit, :one}],
+        exit_3_without_option: [:a, :b, {:exit, :one}],
+        plain_alias: [:a, :b, :one, {:exit, :two}],
+        pid: [:a, :b, :one, {:exit, :two}],
+        monitor_alias: [:a, :b, :one, {:exit, :two}]
+      ]
+
+      calls = Enum.map(calls_with_results, fn {kind, _result} -> {:f, [kind]} end)
+      results = Enum.map(calls_with_results, fn {_kind, result} -> {:ok, result} end)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+
+    # exit_signal/3 is new in OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "exit_signal/3", %{tmp_dir: tmp_dir} do
+        source =
+          source(:aliases_test_priority_exit_signal, "f/1", """
+          #{@priority_functions}
+
+          send_to(Kind) ->
+            {Alias, Opts} = case Kind of
+              ahead -> {alias([priority]), [priority]};
+              without_option -> {alias([priority]), []};
+              plain_alias -> {alias([]), [priority]};
+              pid -> {self(), [priority]}
+            end,
+            erlang:exit_signal(Alias, one, Opts).
+          """)
+
+        calls = Enum.map([:ahead, :without_option, :plain_alias, :pid], &{:f, [&1]})
+        last = {:ok, [:a, :b, {:exit, :one}]}
+
+        assert assert_waits_like_beam(source, calls, tmp_dir) ==
+                 [{:ok, [{:exit, :one}, :a, :b]}, last, last, last]
+      end
+    end
+
+    test "reach a process that waits past ordinary messages, which stay in order", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:aliases_test_priority_waiting, "f/0", """
+        f() ->
+          Parent = self(),
+          Alias = alias([priority]),
+          self() ! a,
+          self() ! b,
+          spawn(fun() ->
+            erlang:send(Alias, first, [priority]),
+            erlang:send(Alias, wanted, [priority]),
+            Parent ! c,
+            Parent ! done
+          end),
+          Wanted = receive wanted -> wanted after 5000 -> none end,
+          receive done -> ok after 5000 -> none end,
+          {Wanted, next(), next(), next(), next(), next()}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) ==
+               [{:ok, {:wanted, :first, :a, :b, :c, :none}}]
+    end
+  end
+
   describe "GenServer.call/2,3 with a timeout" do
     test "to a hand-written server that replies, replies too late or ends", %{tmp_dir: tmp_dir} do
       source =
