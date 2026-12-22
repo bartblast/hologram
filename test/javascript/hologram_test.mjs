@@ -25,7 +25,8 @@ import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import Batches from "../../assets/js/batches.mjs";
-import CallStack from "../../assets/js/erts/call_stack.mjs";
+import BootState from "../../assets/js/boot_state.mjs";
+import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
@@ -34,13 +35,12 @@ import Debouncer from "../../assets/js/debouncer.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
+import EtsStorage from "../../assets/js/ets_storage.mjs";
 import EventListenerRegistry from "../../assets/js/event_listener_registry.mjs";
 import Elixir_Task from "../../assets/js/elixir/task.mjs";
 import EventListeners from "../../assets/js/event_listeners.mjs";
 import FocusEvent from "../../assets/js/events/focus_event.mjs";
-import GlobalRegistry from "../../assets/js/global_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
-import HologramBoxedError from "../../assets/js/errors/boxed_error.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import IdentityBroadcast from "../../assets/js/identity_broadcast.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
@@ -58,7 +58,6 @@ import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
 import Throttler from "../../assets/js/throttler.mjs";
 import Type from "../../assets/js/type.mjs";
-import UncaughtErrorOverlay from "../../assets/js/uncaught_error_overlay.mjs";
 import Vdom from "../../assets/js/vdom.mjs";
 
 import {defineModule7Fixture} from "./support/fixtures/hologram/module_7.mjs";
@@ -103,7 +102,7 @@ describe("Hologram", () => {
       IdentityTracker.init("1.tag-1");
       confirmStub = sinon.stub(IdentityBroadcast, "confirm");
       fetchIdentityTagStub = sinon.stub(Client, "fetchIdentityTag");
-      reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+      reloadStub = sinon.stub(BrowserLocation, "reload");
     });
 
     afterEach(() => {
@@ -2186,7 +2185,7 @@ describe("Hologram", () => {
 
     it("waits for the store before leaving for a next page the server answers with no page", async () => {
       const fetchPageStub = sinon.stub(Client, "fetchPage");
-      const navigating = sinon.stub(Hologram, "navigateBrowserTo");
+      const navigating = sinon.stub(BrowserLocation, "assign");
       let record;
 
       ComponentRegistry.putEntry(
@@ -2969,7 +2968,7 @@ describe("Hologram", () => {
 
     // The page is loaded afresh, so asking the server for it first would render it twice.
     it("hands the page to the browser without fetching it in a tab the server stopped serving", async () => {
-      const navigating = sinon.stub(Hologram, "navigateBrowserTo");
+      const navigating = sinon.stub(BrowserLocation, "assign");
 
       Hologram.dataLayer = {saved: async () => null, stopped: () => true};
 
@@ -3075,7 +3074,7 @@ describe("Hologram", () => {
     // Kept rather than dropped, the entry lets the click hand the target straight to the browser
     // instead of fetching it again.
     it("hands the target to the browser when the prefetch found no page", async () => {
-      const navigateBrowserToStub = sinon.stub(Hologram, "navigateBrowserTo");
+      const assignStub = sinon.stub(BrowserLocation, "assign");
 
       eventTargetNode = {__hologramId__: "dummy_hologram_id"};
       const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
@@ -3107,14 +3106,14 @@ describe("Hologram", () => {
 
       await waitForEventLoop();
 
-      sinon.assert.calledOnceWithExactly(navigateBrowserToStub, pagePath);
+      sinon.assert.calledOnceWithExactly(assignStub, pagePath);
       sinon.assert.notCalled(loadNewPageStub);
 
-      navigateBrowserToStub.restore();
+      assignStub.restore();
     });
 
     it("waits for the store before handing over a target the prefetch found no page for", async () => {
-      const navigating = sinon.stub(Hologram, "navigateBrowserTo");
+      const navigating = sinon.stub(BrowserLocation, "assign");
       let record;
 
       eventTargetNode = {__hologramId__: "dummy_hologram_id"};
@@ -3163,14 +3162,14 @@ describe("Hologram", () => {
     // A click that no pointer press came before: Enter on a focused link, a screen reader,
     // element.click().
     describe("nothing prefetched", () => {
-      let navigateBrowserToStub;
+      let assignStub;
 
       beforeEach(() => {
         Hologram.prefetchedPages = new Map();
-        navigateBrowserToStub = sinon.stub(Hologram, "navigateBrowserTo");
+        assignStub = sinon.stub(BrowserLocation, "assign");
       });
 
-      afterEach(() => Hologram.navigateBrowserTo.restore());
+      afterEach(() => BrowserLocation.assign.restore());
 
       it("fetches the page and confirms navigate", () => {
         const navigationCount = Hologram.navigationCount;
@@ -3235,7 +3234,7 @@ describe("Hologram", () => {
 
         await waitForEventLoop();
 
-        sinon.assert.calledOnceWithExactly(navigateBrowserToStub, pagePath);
+        sinon.assert.calledOnceWithExactly(assignStub, pagePath);
         sinon.assert.notCalled(loadNewPageStub);
       });
     });
@@ -5143,17 +5142,17 @@ describe("Hologram", () => {
       assignedUrls = [];
 
       assignStub = sinon
-        .stub(Hologram, "navigateBrowserTo")
+        .stub(BrowserLocation, "assign")
         .callsFake((url) => assignedUrls.push(url));
 
       fetchPageStub = sinon.stub(Client, "fetchPage");
-      Hologram.bootState = "rendered";
+      BootState.state = "rendered";
     });
 
     afterEach(() => {
       Client.fetchPage.restore();
       assignStub.restore();
-      Hologram.bootState = "pending";
+      BootState.state = "pending";
 
       // A navigation opens a transition window and only a mount closes it, which these tests
       // never reach - so it is closed here rather than left open for whatever runs next. The
@@ -5247,8 +5246,8 @@ describe("Hologram", () => {
         });
 
         pushStateStub = sinon.stub(history, "pushState");
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
-        replaceLocationStub = sinon.stub(Hologram, "replaceBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
+        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
         replaceStateStub = sinon.stub(history, "replaceState");
 
         Hologram.dataLayer = {
@@ -7014,7 +7013,7 @@ describe("Hologram", () => {
 
         pushStateStub = sinon.stub(history, "pushState");
         replaceStateStub = sinon.stub(history, "replaceState");
-        replaceLocationStub = sinon.stub(Hologram, "replaceBrowserLocation");
+        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
       });
 
       afterEach(() => {
@@ -7125,7 +7124,7 @@ describe("Hologram", () => {
       beforeEach(() => {
         frames = [];
         window.requestAnimationFrame = (callback) => frames.push(callback);
-        replaceLocationStub = sinon.stub(Hologram, "replaceBrowserLocation");
+        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
 
         Hologram.dataLayer = {
           saved: () =>
@@ -7164,7 +7163,7 @@ describe("Hologram", () => {
       // The address bar shows the entry's URL already, and a replace to it would only jump within
       // the document when the URL has a fragment.
       it("reloads the entry the browser went to when it was meant for one", async () => {
-        const reloading = sinon.stub(Hologram, "reloadBrowserLocation");
+        const reloading = sinon.stub(BrowserLocation, "reload");
         const writingEntry = sinon.stub(history, "replaceState");
         const entryPath = window.location.pathname + window.location.search;
 
@@ -7191,7 +7190,7 @@ describe("Hologram", () => {
       // The path of an entry asked for again carries its fragment, and a replace to it would only
       // jump within the document.
       it("reloads the entry the browser went to when its URL has a fragment", async () => {
-        const reloading = sinon.stub(Hologram, "reloadBrowserLocation");
+        const reloading = sinon.stub(BrowserLocation, "reload");
         const writingEntry = sinon.stub(history, "replaceState");
         const entryPath = window.location.pathname + window.location.search;
 
@@ -7226,7 +7225,7 @@ describe("Hologram", () => {
       // for the entry's URL again could redirect elsewhere, so the browser goes where the server
       // sent it, in place of the entry.
       it("puts the page a redirect led to in place of the entry the browser went to", async () => {
-        const reloading = sinon.stub(Hologram, "reloadBrowserLocation");
+        const reloading = sinon.stub(BrowserLocation, "reload");
 
         try {
           const loading = Hologram.loadNewPage(
@@ -7348,7 +7347,7 @@ describe("Hologram", () => {
         frames = [];
         window.requestAnimationFrame = (callback) => frames.push(callback);
         pushStateStub = sinon.stub(history, "pushState");
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
         settlingStub = sinon.stub(Client, "settleIdentity").resolves();
         IdentityTracker.init("1.tag-1");
       });
@@ -8104,7 +8103,7 @@ describe("Hologram", () => {
         replaceStateStub = sinon.stub(history, "replaceState");
 
         // The popstate below finds nothing saved for the entry it goes to.
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
       });
 
       afterEach(() => {
@@ -9178,7 +9177,7 @@ describe("Hologram", () => {
   });
 
   describe("handleBeforeunloadEvent()", () => {
-    let executeActionStub, saveEtsStub, savePageSnapshotStub;
+    let executeActionStub, saveStub, savePageSnapshotStub;
 
     const actionSpecDom = Type.keywordList([
       [Type.atom("text"), Type.bitstring("my_action")],
@@ -9186,10 +9185,10 @@ describe("Hologram", () => {
 
     beforeEach(() => {
       ActionQueue.entries = [];
-      Hologram.isEtsRestored = true;
+      EtsStorage.isRestored = true;
 
       executeActionStub = sinon.stub(Hologram, "executeAction");
-      saveEtsStub = sinon.stub(Hologram, "saveEts");
+      saveStub = sinon.stub(EtsStorage, "save");
       savePageSnapshotStub = sinon.stub(BackForward, "savePageSnapshot");
 
       const event = new window.MouseEvent("click");
@@ -9200,7 +9199,7 @@ describe("Hologram", () => {
     afterEach(() => {
       Hologram.releaseClickHold();
       ActionQueue.entries = [];
-      Hologram.isEtsRestored = false;
+      EtsStorage.isRestored = false;
       sinon.restore();
     });
 
@@ -9211,13 +9210,9 @@ describe("Hologram", () => {
 
       sinon.assert.calledOnce(executeActionStub);
       sinon.assert.calledOnceWithExactly(savePageSnapshotStub, true);
-      sinon.assert.calledOnce(saveEtsStub);
+      sinon.assert.calledOnce(saveStub);
 
-      sinon.assert.callOrder(
-        executeActionStub,
-        savePageSnapshotStub,
-        saveEtsStub,
-      );
+      sinon.assert.callOrder(executeActionStub, savePageSnapshotStub, saveStub);
     });
 
     it("saves the page and the ETS tables when a held action raises", () => {
@@ -9230,18 +9225,18 @@ describe("Hologram", () => {
       );
 
       sinon.assert.calledOnceWithExactly(savePageSnapshotStub, true);
-      sinon.assert.calledOnce(saveEtsStub);
+      sinon.assert.calledOnce(saveStub);
     });
   });
 
   describe("handlePrefetchPageNotPage()", () => {
-    let navigateBrowserToStub;
+    let assignStub;
 
     beforeEach(() => {
-      navigateBrowserToStub = sinon.stub(Hologram, "navigateBrowserTo");
+      assignStub = sinon.stub(BrowserLocation, "assign");
     });
 
-    afterEach(() => navigateBrowserToStub.restore());
+    afterEach(() => assignStub.restore());
 
     it("leaves the app when navigate has already been confirmed", async () => {
       Hologram.prefetchedPages = new Map([
@@ -9264,10 +9259,7 @@ describe("Hologram", () => {
 
       await waitForEventLoop();
 
-      sinon.assert.calledOnceWithExactly(
-        navigateBrowserToStub,
-        "/my-page-path",
-      );
+      sinon.assert.calledOnceWithExactly(assignStub, "/my-page-path");
     });
 
     it("waits for the store before leaving the app", async () => {
@@ -9300,15 +9292,12 @@ describe("Hologram", () => {
 
         await waitForEventLoop();
 
-        sinon.assert.notCalled(navigateBrowserToStub);
+        sinon.assert.notCalled(assignStub);
 
         record();
         await waitForEventLoop();
 
-        sinon.assert.calledOnceWithExactly(
-          navigateBrowserToStub,
-          "/my-page-path",
-        );
+        sinon.assert.calledOnceWithExactly(assignStub, "/my-page-path");
       } finally {
         Hologram.dataLayer = null;
       }
@@ -9333,7 +9322,7 @@ describe("Hologram", () => {
       Hologram.handlePrefetchPageNotPage("dummy_map_key");
 
       assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(navigateBrowserToStub);
+      sinon.assert.notCalled(assignStub);
     });
 
     // Before the click, the answer is only remembered: leaving the app on hover would take the
@@ -9358,7 +9347,7 @@ describe("Hologram", () => {
 
       assert.equal(Hologram.prefetchedPages.size, 1);
       assert.isFalse(Hologram.prefetchedPages.get(mapKey).isPage);
-      sinon.assert.notCalled(navigateBrowserToStub);
+      sinon.assert.notCalled(assignStub);
     });
 
     it("no prefetchedPages map entry", () => {
@@ -9367,7 +9356,7 @@ describe("Hologram", () => {
       Hologram.handlePrefetchPageNotPage("dummy_map_key");
 
       assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(navigateBrowserToStub);
+      sinon.assert.notCalled(assignStub);
     });
   });
 
@@ -9988,83 +9977,6 @@ describe("Hologram", () => {
     });
   });
 
-  describe("handleUncaughtError()", () => {
-    let overlayShowStub;
-
-    const boxedError = () =>
-      new HologramBoxedError(Type.errorStruct("MyError", "my message"));
-
-    beforeEach(() => {
-      CallStack.reset();
-      overlayShowStub = sinon.stub(UncaughtErrorOverlay, "show");
-      globalThis.Hologram.config.errorOverlay = false;
-    });
-
-    afterEach(() => {
-      overlayShowStub.restore();
-      globalThis.Hologram.config.errorOverlay = false;
-    });
-
-    // The overlay reads the frames and the message off the error itself, so
-    // it is handed the error rather than the report rendered from it.
-    it("renders the error in the page when the overlay is enabled", () => {
-      globalThis.Hologram.config.errorOverlay = true;
-
-      const error = boxedError();
-
-      Hologram.handleUncaughtError(error);
-
-      sinon.assert.calledOnceWithExactly(overlayShowStub, error);
-    });
-
-    it("keeps the error out of the page when the overlay is disabled", () => {
-      Hologram.handleUncaughtError(boxedError());
-
-      sinon.assert.notCalled(overlayShowStub);
-    });
-
-    it("records the error for the feature test helpers", () => {
-      Hologram.handleUncaughtError(boxedError());
-
-      assert.deepStrictEqual(GlobalRegistry.get("lastBoxedError"), {
-        module: "MyError",
-        message: "my message",
-      });
-    });
-
-    // Deriving here a second time would fault the same way the first one did,
-    // leaving the error unreported - the very thing the reader needs to see.
-    it("records an error that failed to derive its message, naming the fault", () => {
-      const normalizeErrorStub = sinon
-        .stub(Interpreter, "normalizeError")
-        .callsFake(() => {
-          throw new TypeError("my fault");
-        });
-
-      const error = new HologramBoxedError(Type.atom("badarg"));
-
-      normalizeErrorStub.restore();
-
-      Hologram.handleUncaughtError(error);
-
-      assert.deepStrictEqual(GlobalRegistry.get("lastBoxedError"), {
-        module: "error",
-        message: ":badarg (message derivation failed: my fault)",
-      });
-    });
-
-    it("ignores an error raised outside the runtime", () => {
-      globalThis.Hologram.config.errorOverlay = true;
-
-      const error = new Error("my message");
-
-      Hologram.handleUncaughtError(error);
-
-      assert.equal(error.message, "my message");
-      sinon.assert.notCalled(overlayShowStub);
-    });
-  });
-
   describe("mountDocument()", () => {
     let mountStub;
 
@@ -10639,8 +10551,8 @@ describe("Hologram", () => {
       Hologram.isPageShown = false;
       Hologram.isRendering = false;
       Hologram.virtualDocument = null;
-      Hologram.bootState = "pending";
-      Hologram.bootStateWaiters = [];
+      BootState.state = "pending";
+      BootState.waiters = [];
       ElementRefRegistry.clear();
       Renderer.isPageArrival = false;
       Renderer.listenerBindings = [];
@@ -10733,50 +10645,50 @@ describe("Hologram", () => {
         const waiter1 = sinon.spy();
         const waiter2 = sinon.spy();
 
-        Hologram.bootStateWaiters = [waiter1, waiter2];
+        BootState.waiters = [waiter1, waiter2];
 
         Hologram.render();
 
-        assert.equal(Hologram.bootState, "rendered");
+        assert.equal(BootState.state, "rendered");
         sinon.assert.calledOnceWithExactly(waiter1, "rendered");
         sinon.assert.calledOnceWithExactly(waiter2, "rendered");
         sinon.assert.callOrder(patchStub, waiter1, waiter2);
-        assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+        assert.deepStrictEqual(BootState.waiters, []);
       });
 
       it("is failed when the first render raises, which calls the callbacks waiting for it with it and drops them", () => {
         stubRenderAndPatch().throws(new Error("my patch error"));
         const waiter = sinon.spy();
 
-        Hologram.bootStateWaiters = [waiter];
+        BootState.waiters = [waiter];
 
         assert.throws(() => Hologram.render(), "my patch error");
 
-        assert.equal(Hologram.bootState, "failed");
+        assert.equal(BootState.state, "failed");
         sinon.assert.calledOnceWithExactly(waiter, "failed");
-        assert.deepStrictEqual(Hologram.bootStateWaiters, []);
+        assert.deepStrictEqual(BootState.waiters, []);
       });
 
       it("stays rendered when a later render raises", () => {
         stubRenderAndPatch().throws(new Error("my patch error"));
 
-        Hologram.bootState = "rendered";
+        BootState.state = "rendered";
         Hologram.virtualDocument = {sel: "html", data: {}, children: []};
 
         assert.throws(() => Hologram.render(), "my patch error");
 
-        assert.equal(Hologram.bootState, "rendered");
+        assert.equal(BootState.state, "rendered");
       });
 
       it("moves from failed to rendered when a later render finishes", () => {
         stubRenderAndPatch();
 
-        Hologram.bootState = "failed";
+        BootState.state = "failed";
         Hologram.virtualDocument = {sel: "html", data: {}, children: []};
 
         Hologram.render();
 
-        assert.equal(Hologram.bootState, "rendered");
+        assert.equal(BootState.state, "rendered");
       });
     });
 
@@ -11690,63 +11602,6 @@ describe("Hologram", () => {
     });
   });
 
-  // jsdom has no OPFS, so the tables go through session storage.
-  describe("restoreEts()", () => {
-    const tables = {my_table: Type.atom("my_value")};
-
-    const store = (record) =>
-      sessionStorage.setItem(
-        "hologram_ets",
-        Serializer.serialize(record, "client"),
-      );
-
-    beforeEach(() => {
-      IdentityTracker.init("1.tag-1");
-      ERTS.ets = {};
-    });
-
-    afterEach(() => {
-      clearIdentityTracker();
-      ERTS.ets = {};
-      sessionStorage.clear();
-    });
-
-    it("takes in tables stored for the identity the document was rendered for", async () => {
-      store({identityTag: "1.tag-1", tables: tables});
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, tables);
-    });
-
-    // They can hold another user's data.
-    it("leaves the tables empty when they were stored for another identity", async () => {
-      store({identityTag: "2.tag-2", tables: tables});
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, {});
-    });
-
-    // Stored after the identity changed under them, so they can hold what two identities put in
-    // them.
-    it("leaves the tables empty when they were stored with no identity tag", async () => {
-      store({identityTag: null, tables: tables});
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, {});
-    });
-
-    it("leaves the tables empty when they were stored before stored tables were tagged", async () => {
-      store(tables);
-
-      await Hologram.restoreEts();
-
-      assert.deepStrictEqual(ERTS.ets, {});
-    });
-  });
-
   describe("run()", () => {
     const errorPageModule = Type.atom(
       "Elixir.Hologram.Test.Fixtures.DocumentErrorPage",
@@ -11882,8 +11737,8 @@ describe("Hologram", () => {
       App.instanceId = originalInstanceId;
       AssetPathRegistry.entries = assetPathEntries;
       ComponentRegistry.clear();
-      Hologram.bootState = "pending";
-      Hologram.bootStateWaiters = [];
+      BootState.state = "pending";
+      BootState.waiters = [];
       Hologram.domEpoch = 0;
       BackForward.historyId = originalHistoryId;
       Hologram.isMounting = false;
@@ -11984,11 +11839,11 @@ describe("Hologram", () => {
       const error = new Error("my setup error");
       sandbox.stub(ScriptRegistry, "whenLoaded").throws(error);
       const waiter = sinon.spy();
-      Hologram.bootStateWaiters = [waiter];
+      BootState.waiters = [waiter];
 
       const unhandledRejections = await runDocumentRaising();
 
-      assert.equal(Hologram.bootState, "failed");
+      assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
       assert.include(unhandledRejections, error);
     });
@@ -11997,11 +11852,11 @@ describe("Hologram", () => {
       const error = new Error("my mount error");
       sandbox.stub(Hologram, "queueActionsFromServerInits").throws(error);
       const waiter = sinon.spy();
-      Hologram.bootStateWaiters = [waiter];
+      BootState.waiters = [waiter];
 
       const unhandledRejections = await runDocumentRaising();
 
-      assert.equal(Hologram.bootState, "failed");
+      assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
       assert.include(unhandledRejections, error);
     });
@@ -12009,7 +11864,7 @@ describe("Hologram", () => {
     it("fails the start when one of the document's own scripts fails", async () => {
       globalThis.Hologram.pendingScripts = [];
       const waiter = sinon.spy();
-      Hologram.bootStateWaiters = [waiter];
+      BootState.waiters = [waiter];
 
       // What the start requires when the document starts, which happens once per file.
       MountGate.require(["document-error-page"]);
@@ -12022,49 +11877,8 @@ describe("Hologram", () => {
       errorsRaisedLater(() => ScriptRegistry.markFailed("document-error-page"));
       await waitForEventLoop();
 
-      assert.equal(Hologram.bootState, "failed");
+      assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
-    });
-  });
-
-  // jsdom has no OPFS, so the tables go through session storage.
-  describe("saveEts()", () => {
-    const tables = {my_table: Type.atom("my_value")};
-
-    const storedRecord = () =>
-      Deserializer.deserialize(sessionStorage.getItem("hologram_ets"));
-
-    let consoleErrorStub;
-
-    beforeEach(() => {
-      IdentityTracker.init("1.tag-1");
-      ERTS.ets = tables;
-      consoleErrorStub = sinon.stub(console, "error");
-    });
-
-    afterEach(() => {
-      consoleErrorStub.restore();
-      clearIdentityTracker();
-      ERTS.ets = {};
-      sessionStorage.clear();
-    });
-
-    it("stamps the tables with the identity the document was rendered for", async () => {
-      await Hologram.saveEts();
-
-      const record = storedRecord();
-
-      assert.equal(record.identityTag, "1.tag-1");
-      assert.deepStrictEqual(record.tables, tables);
-    });
-
-    // The tables live for the whole document, so they can hold what both identities put in them.
-    it("stamps the tables with no identity tag when the identity changed since the document was loaded", async () => {
-      IdentityTracker.observe("2.tag-2");
-
-      await Hologram.saveEts();
-
-      assert.isNull(storedRecord().identityTag);
     });
   });
 

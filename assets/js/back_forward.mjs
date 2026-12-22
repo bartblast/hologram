@@ -1,6 +1,8 @@
 "use strict";
 
 import App from "./app.mjs";
+import BootState from "./boot_state.mjs";
+import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Deserializer from "./deserializer.mjs";
@@ -154,11 +156,9 @@ export default class BackForward {
     // page may never render, so the browser loads the entry it is on afresh, which is a normal
     // load and can't come back here (see #reloadEntry).
     const bootState =
-      Hologram.bootState === "pending"
-        ? await new Promise((resolve) =>
-            Hologram.bootStateWaiters.push(resolve),
-          )
-        : Hologram.bootState;
+      BootState.state === "pending"
+        ? await BootState.whenSettled()
+        : BootState.state;
 
     if (bootState === "failed") {
       $.#reloadEntry(event.isFoundByAddress);
@@ -656,7 +656,7 @@ export default class BackForward {
     // A document that hasn't rendered has no tree to patch a fetched page onto, and its memory can
     // already hold rows of the user the snapshot was for. The server renders the entry afresh.
     if (Hologram.virtualDocument === null) {
-      Hologram.reloadBrowserLocation();
+      BrowserLocation.reload();
       return;
     }
 
@@ -748,7 +748,7 @@ export default class BackForward {
       // Without storage the entry's page renders afresh.
     }
 
-    Hologram.reloadBrowserLocation();
+    BrowserLocation.reload();
   }
 
   // Made public to make tests easier
@@ -1389,8 +1389,7 @@ export default class BackForward {
   //   the snapshot doesn't hold which code of that page decided, so the requested page is asked for
   //   again, which also runs its middleware with its current code.
   static #refusalOf(pageSnapshot, {isDocumentLoad, pageDigest, url}) {
-    const isAddressSettled =
-      !isDocumentLoad || Hologram.bootStateWaiters.length === 0;
+    const isAddressSettled = !isDocumentLoad || BootState.waiters.length === 0;
 
     if (url !== null && isAddressSettled && $.entryUrl() !== url) {
       return "address";
@@ -1481,7 +1480,7 @@ export default class BackForward {
       try {
         sessionStorage.setItem($.#RELOAD_NOTE_KEY, window.location.href);
       } catch {
-        Hologram.replaceBrowserLocation(window.location.href);
+        BrowserLocation.replace(window.location.href);
 
         return;
       }

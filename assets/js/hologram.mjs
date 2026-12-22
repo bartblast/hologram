@@ -6,6 +6,8 @@ import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
+import BootState from "./boot_state.mjs";
+import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
@@ -14,6 +16,7 @@ import Deserializer from "./deserializer.mjs";
 import Dispatch from "./dispatch.mjs";
 import ERTS from "./erts.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
+import EtsStorage from "./ets_storage.mjs";
 import EventListenerRegistry from "./event_listener_registry.mjs";
 import EventListeners from "./event_listeners.mjs";
 import GlobalRegistry from "./global_registry.mjs";
@@ -29,14 +32,14 @@ import MemoryStorage from "./memory_storage.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
+import PortedFunctions from "./ported_functions.mjs";
 import Renderer from "./renderer.mjs";
 import ScriptRegistry from "./script_registry.mjs";
-import Serializer from "./serializer.mjs";
 import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
-import UncaughtErrorOverlay from "./uncaught_error_overlay.mjs";
+import UncaughtErrors from "./uncaught_errors.mjs";
 import Utils from "./utils.mjs";
 import Vdom from "./vdom.mjs";
 
@@ -58,41 +61,11 @@ import SelectEvent from "./events/select_event.mjs";
 import SubmitEvent from "./events/submit_event.mjs";
 import TransitionEvent from "./events/transition_event.mjs";
 
-import ManuallyPortedElixirApplication from "./elixir/application.mjs";
-import ManuallyPortedElixirCldrLocale from "./elixir/cldr/locale.mjs";
-import ManuallyPortedElixirCldrValidityU from "./elixir/cldr/validity/u.mjs";
-import ManuallyPortedElixirCode from "./elixir/code.mjs";
-import ManuallyPortedElixirException from "./elixir/exception.mjs";
-import ManuallyPortedElixirFunctionClauseError from "./elixir/function_clause_error.mjs";
-import ManuallyPortedElixirHologramJS from "./elixir/hologram/js.mjs";
-import ManuallyPortedElixirHologramRouterHelpers from "./elixir/hologram/router/helpers.mjs";
-import ManuallyPortedElixirIO from "./elixir/io.mjs";
-import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
-import ManuallyPortedElixirString from "./elixir/string.mjs";
-import ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
-import ManuallyPortedElixirTask from "./elixir/task.mjs";
-import ManuallyPortedElixirURI from "./elixir/uri.mjs";
-
 // TODO: test
 export default class Hologram {
-  static #ETS_STORAGE_KEY = "hologram_ets";
-
   // A redirect can point at a page that redirects again, so a cycle would fetch forever without a
   // limit. Browsers stop at 20; this is lower because these hops are page renders, not lookups.
   static #MAX_REDIRECT_HOPS = 10;
-
-  // Made public to make tests easier
-  // How the start of the document went: "pending" until the first render finishes, "rendered"
-  // from then on, "failed" when a step of the start raised before that - the setup in run(), the
-  // mount or the first render - or one of the document's own scripts failed (see ScriptRegistry).
-  // A render that finishes later moves "failed" to "rendered". A popstate waits for the start to
-  // settle (see BackForward.handlePopstateEvent).
-  static bootState = "pending";
-
-  // Made public to make tests easier
-  // The callbacks waiting for the start to settle, called with the state it settled in and
-  // dropped then.
-  static bootStateWaiters = [];
 
   // Made public to make tests easier
   // The hold on the dispatches of a click that ran a $click_outside binding, or null while there is
@@ -265,11 +238,6 @@ export default class Hologram {
   // Made public to make tests easier
   static pendingJsInteropActions = [];
 
-  // Made public to make tests easier
-  //
-  // Whether the stored ETS tables have been read. Tables saved before that would be the empty ones,
-  // written over the stored ones.
-  static isEtsRestored = false;
   static #registeredPageModules = new Set();
 
   // The page that was asked for when the page this tab shows is an error page rendered in its
@@ -304,7 +272,7 @@ export default class Hologram {
     IdentityBroadcast.confirm(identityTag, {moved: identityTag !== heldTag});
 
     if (currentPeriod !== period) {
-      Hologram.reloadBrowserLocation();
+      BrowserLocation.reload();
     }
   }
 
@@ -450,7 +418,7 @@ export default class Hologram {
 
     // getComponentModule() answers with plain null for a cid the registry does not hold, and null
     // reaching callNamedFunction faults on reading a module name off it - a raw TypeError naming
-    // neither the cid nor the action, which handleUncaughtError drops because it isn't boxed.
+    // neither the cid nor the action, which UncaughtErrors.handle drops because it isn't boxed.
     // An action reaches here only through #runActions, which runs it when its epoch is the
     // current one and the two epochs agree - so it was created while the registry answered for
     // the page it answers for now. A target that does not resolve is therefore a cid that page
@@ -523,7 +491,8 @@ export default class Hologram {
       );
     } catch (error) {
       // Nothing half-done: an action that raises leaves no rows behind, and dropping the batch is
-      // the whole of putting them back. The error goes on to handleUncaughtError as it always did.
+      // the whole of putting them back. The error goes on to UncaughtErrors.handle as it always
+      // did.
       Hologram.dataLayer?.discardBatch(batch);
       ActionLock.end(lock);
 
@@ -891,31 +860,6 @@ export default class Hologram {
     };
   }
 
-  // Records an uncaught boxed error and puts it in the page.
-  //
-  // Nothing is written to the console here: the error carries the whole report
-  // as its message, so the entry the browser writes for an error nobody caught
-  // holds the Elixir frames and the JavaScript stack below them - one entry,
-  // and its stack stays the structured one the devtools resolve through the
-  // bundle's source maps.
-  static handleUncaughtError(error) {
-    if (!(error instanceof HologramBoxedError)) {
-      return;
-    }
-
-    // Read by the feature test helpers, which assert against the error the
-    // page last raised. Both parts are taken as the error derived them, so an
-    // error that failed to derive is still reported, with the fault named.
-    GlobalRegistry.set("lastBoxedError", {
-      module: error.type,
-      message: error.text,
-    });
-
-    if (globalThis.Hologram.config.errorOverlay) {
-      UncaughtErrorOverlay.show(error);
-    }
-  }
-
   // Holds the dispatches of a click until the click is over. Called when the click runs a
   // $click_outside binding, whose listener comes first, in the document's capture phase: were its
   // action to render there, an element the render removes would lose its listeners and its
@@ -1087,16 +1031,6 @@ export default class Hologram {
     });
   }
 
-  // Made public to make tests easier
-  //
-  // Hands the navigation to the browser instead of doing it in the app, which is how Hologram answers
-  // anything it does not mount itself: a target outside the app, or a response a page's middleware
-  // or init/3 wrote itself. The browser then gets the same answer a typed-in URL would have got,
-  // address bar and history included: the document is loaded afresh and a history entry is added.
-  static navigateBrowserTo(url) {
-    window.location.assign(url);
-  }
-
   // The module of the page this tab shows, as the last mount or restore set it.
   static pageModule() {
     return Hologram.#pageModule;
@@ -1223,15 +1157,6 @@ export default class Hologram {
   }
 
   // Made public to make tests easier
-  //
-  // Loads the document afresh in the history entry the tab is on, whatever its URL holds. Unlike
-  // replaceBrowserLocation() with the URL the address bar shows, this also loads an entry whose URL
-  // has a fragment, which a replace treats as a jump within the document.
-  static reloadBrowserLocation() {
-    window.location.reload();
-  }
-
-  // Made public to make tests easier
   static render() {
     const startTime = performance.now();
 
@@ -1330,11 +1255,11 @@ export default class Hologram {
       // loses focus - dispatches into the queue, which holds until the render is done.
       Renderer.settleFocus(isBootRender);
 
-      if ($.bootState !== "rendered") {
-        $.#settleBoot("rendered");
+      if (BootState.state !== "rendered") {
+        BootState.settle("rendered");
       }
     } catch (error) {
-      $.#failBoot();
+      BootState.fail();
       throw error;
     } finally {
       // A template expression is app code and can raise, so the flag is cleared on the way out
@@ -1360,15 +1285,6 @@ export default class Hologram {
     Hologram.#runActions();
   }
 
-  // Made public to make tests easier
-  //
-  // Hands the navigation to the browser like navigateBrowserTo() does, for a page that was being
-  // loaded into the history entry the tab is on: the document is loaded afresh in that entry, and
-  // none is added.
-  static replaceBrowserLocation(url) {
-    window.location.replace(url);
-  }
-
   // Fetches the chunks with the given digests, unless the document has them (see ScriptRegistry).
   // A chunk holds code of struct types that no bundle carries, their struct functions and their
   // protocol implementations, and is named when a value of such a type, or the type's module, is
@@ -1389,22 +1305,12 @@ export default class Hologram {
     return Hologram.#requestedPage?.pageModule ?? null;
   }
 
-  // Made public to make tests easier
-  //
-  // Takes in the client ETS tables a document stored on leaving, when they were stored for the
-  // identity this document was rendered for (see #adoptStoredEts).
-  static async restoreEts() {
-    await $.#readStoredEts();
-
-    $.isEtsRestored = true;
-  }
-
   static run() {
     Hologram.#onReady(async () => {
       try {
         await $.#setUp();
       } catch (error) {
-        $.#failBoot();
+        BootState.fail();
         throw error;
       }
 
@@ -1430,52 +1336,13 @@ export default class Hologram {
     // When one of the document's own scripts fails the mount never comes (see #init), and the start
     // has failed.
     ScriptRegistry.whenLoaded($.initialScriptDigests()).catch(() =>
-      $.#failBoot(),
+      BootState.fail(),
     );
 
     const pageSnapshot = $.#documentSnapshot;
     $.#documentSnapshot = null;
 
     await BackForward.restoreStartSnapshot(pageSnapshot);
-  }
-
-  // Made public to make tests easier
-  //
-  // Stores the client ETS tables for the next document. They live for the whole document and can
-  // hold what any identity it was in put in them, so they are stamped with the document's
-  // identity only while its first period lasts (see IdentityTracker.tagFor).
-  static async saveEts() {
-    const storageKey = $.#ETS_STORAGE_KEY;
-
-    const serializedEts = Serializer.serialize(
-      {
-        identityTag: IdentityTracker.tagFor(IdentityTracker.documentPeriod),
-        tables: ERTS.ets,
-      },
-      "client",
-    );
-
-    // Save to session storage first (guaranteed to complete synchronously)
-    try {
-      sessionStorage.setItem(storageKey, serializedEts);
-    } catch (error) {
-      console.error("Failed to save ETS to session storage:", error);
-    }
-
-    // Then try OPFS (async, may not complete before page unload on beforeunload)
-    try {
-      const root = await navigator.storage.getDirectory();
-      const fileHandle = await root.getFileHandle(storageKey, {create: true});
-      const writable = await fileHandle.createWritable();
-      await writable.write(serializedEts);
-      await writable.close();
-
-      // Successfully saved to OPFS, clear session storage
-      sessionStorage.removeItem(storageKey);
-    } catch (opfsError) {
-      console.error("Failed to save ETS to OPFS:", opfsError);
-      // Session storage still has the data as fallback
-    }
   }
 
   // Runs the action once its delay has elapsed. The timer's callback is a new task, so the browser
@@ -1668,16 +1535,6 @@ export default class Hologram {
     delete globalThis.Hologram._recordLoadedScript;
   }
 
-  // Takes in the tables a document stored, when they were stored for the identity this document
-  // was rendered for. Tables stored for another identity can hold another user's data, and ones
-  // stored with no tag - before stored tables were tagged, or after the identity changed under
-  // them - can hold anyone's: the tables are left as they are then, which at boot is empty.
-  static #adoptStoredEts(storedEts) {
-    if (IdentityTracker.isCurrentTag(storedEts?.identityTag)) {
-      ERTS.ets = storedEts.tables;
-    }
-  }
-
   // Takes the next number for a navigation the visitor began (see navigationCount).
   static beginNavigation() {
     $.navigationCount += 1;
@@ -1807,267 +1664,6 @@ export default class Hologram {
     }
 
     throw defineError;
-  }
-
-  static #defineManuallyPortedFunctions() {
-    Interpreter.defineManuallyPortedFunction(
-      "Application",
-      "get_env/3",
-      "public",
-      ManuallyPortedElixirApplication["get_env/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Cldr.Locale",
-      "language_data/0",
-      "public",
-      ManuallyPortedElixirCldrLocale["language_data/0"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Cldr.Validity.U",
-      "encode_key/2",
-      "public",
-      ManuallyPortedElixirCldrValidityU["encode_key/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Code",
-      "ensure_compiled/1",
-      "public",
-      ManuallyPortedElixirCode["ensure_compiled/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Code",
-      "ensure_loaded/1",
-      "public",
-      ManuallyPortedElixirCode["ensure_loaded/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Exception",
-      "format_stacktrace/1",
-      "public",
-      ManuallyPortedElixirException["format_stacktrace/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "FunctionClauseError",
-      "message/1",
-      "public",
-      ManuallyPortedElixirFunctionClauseError["message/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "call/4",
-      "public",
-      ManuallyPortedElixirHologramJS["call/4"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "delete/3",
-      "public",
-      ManuallyPortedElixirHologramJS["delete/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "dispatch_event/5",
-      "public",
-      ManuallyPortedElixirHologramJS["dispatch_event/5"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "element/1",
-      "public",
-      ManuallyPortedElixirHologramJS["element/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "eval/1",
-      "public",
-      ManuallyPortedElixirHologramJS["eval/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "exec/1",
-      "public",
-      ManuallyPortedElixirHologramJS["exec/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "get/3",
-      "public",
-      ManuallyPortedElixirHologramJS["get/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "instanceof/3",
-      "public",
-      ManuallyPortedElixirHologramJS["instanceof/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "new/3",
-      "public",
-      ManuallyPortedElixirHologramJS["new/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "set/4",
-      "public",
-      ManuallyPortedElixirHologramJS["set/4"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.JS",
-      "typeof/2",
-      "public",
-      ManuallyPortedElixirHologramJS["typeof/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Hologram.Router.Helpers",
-      "asset_path/1",
-      "public",
-      ManuallyPortedElixirHologramRouterHelpers["asset_path/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "IO",
-      "inspect/1",
-      "public",
-      ManuallyPortedElixirIO["inspect/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "IO",
-      "inspect/2",
-      "public",
-      ManuallyPortedElixirIO["inspect/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "IO",
-      "inspect/3",
-      "public",
-      ManuallyPortedElixirIO["inspect/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "IO",
-      "warn/1",
-      "public",
-      ManuallyPortedElixirIO["warn/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "IO",
-      "warn/2",
-      "public",
-      ManuallyPortedElixirIO["warn/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "IO",
-      "warn_once/3",
-      "public",
-      ManuallyPortedElixirIO["warn_once/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Kernel",
-      "inspect/1",
-      "public",
-      ManuallyPortedElixirKernel["inspect/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Kernel",
-      "inspect/2",
-      "public",
-      ManuallyPortedElixirKernel["inspect/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
-      "contains?/2",
-      "public",
-      ManuallyPortedElixirString["contains?/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
-      "downcase/1",
-      "public",
-      ManuallyPortedElixirString["downcase/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
-      "downcase/2",
-      "public",
-      ManuallyPortedElixirString["downcase/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
-      "replace/3",
-      "public",
-      ManuallyPortedElixirString["replace/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
-      "trim/1",
-      "public",
-      ManuallyPortedElixirString["trim/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
-      "upcase/1",
-      "public",
-      ManuallyPortedElixirString["upcase/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
-      "upcase/2",
-      "public",
-      ManuallyPortedElixirString["upcase/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String.Tokenizer",
-      "tokenize/1",
-      "public",
-      ManuallyPortedElixirStringTokenizer["tokenize/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Task",
-      "await/1",
-      "public",
-      ManuallyPortedElixirTask["await/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "URI",
-      "encode/2",
-      "public",
-      ManuallyPortedElixirURI["encode/2"],
-    );
   }
 
   // The requested page of an error page's payload or boot data, which carry none for any other
@@ -2211,15 +1807,6 @@ export default class Hologram {
     }
   }
 
-  // Settles the start of the document as failed, unless it has settled already (see bootState).
-  // Called by the start's steps when they raise, which are also run by later navigations, where
-  // the start has settled.
-  static #failBoot() {
-    if ($.bootState === "pending") {
-      $.#settleBoot("failed");
-    }
-  }
-
   // Deps: [:maps.get/2]
   static #getActionName(action) {
     return Erlang_Maps["get/2"](Type.atom("name"), action).value;
@@ -2316,8 +1903,8 @@ export default class Hologram {
     } finally {
       BackForward.savePageSnapshot(true);
 
-      if ($.isEtsRestored) {
-        $.saveEts();
+      if (EtsStorage.isRestored) {
+        EtsStorage.save();
       }
     }
   }
@@ -2358,33 +1945,6 @@ export default class Hologram {
     } finally {
       $.#isFlushingForm = wasFlushingForm;
     }
-  }
-
-  // Hands a page to the browser: as a new history entry, or in place of the entry the tab is on
-  // when the page was being loaded into that one.
-  //
-  // To a URL only a fragment apart from the address bar's, an assign or a replace would jump within
-  // the document and leave this page up. So the URL goes on the entry first and the document is
-  // reloaded. An entry's own URL is reloaded the same way.
-  static #handToBrowser(url, isInEntry) {
-    const isAddressBarUrl = $.#isAddressBarUrl(url);
-
-    if (isInEntry && isAddressBarUrl) {
-      history.replaceState(history.state, null, url);
-      Hologram.reloadBrowserLocation();
-    } else if (isAddressBarUrl && $.#hasFragment(url)) {
-      history.pushState(null, null, url);
-      Hologram.reloadBrowserLocation();
-    } else if (isInEntry) {
-      Hologram.replaceBrowserLocation(url);
-    } else {
-      Hologram.navigateBrowserTo(url);
-    }
-  }
-
-  // An empty fragment counts: the browser treats a URL ending in # as a jump too.
-  static #hasFragment(url) {
-    return new URL(url, window.location.href).href.includes("#");
   }
 
   // Made public to make tests easier
@@ -2441,13 +2001,13 @@ export default class Hologram {
     $.readBootData();
 
     window.addEventListener("error", (event) => {
-      $.handleUncaughtError(event.error);
+      UncaughtErrors.handle(event.error);
     });
 
     // Async action errors surface as rejected Promises (from the .then() path
     // in executeAction) and fire "unhandledrejection" instead of "error".
     window.addEventListener("unhandledrejection", (event) => {
-      $.handleUncaughtError(event.reason);
+      UncaughtErrors.handle(event.reason);
     });
 
     window.addEventListener("beforeunload", Hologram.handleBeforeunloadEvent);
@@ -2502,7 +2062,7 @@ export default class Hologram {
 
     $.#documentSnapshot = await BackForward.findDocumentSnapshot(documentEntry);
 
-    await $.restoreEts();
+    await EtsStorage.restore();
 
     // The data layer's replica identity, durable store and tab group, before the mount: the restore
     // that follows the mount runs synchronously, and the group is joined before the stream opens.
@@ -2528,7 +2088,7 @@ export default class Hologram {
     App.maybeLoadInstanceId();
     Client.connect(false);
 
-    Hologram.#defineManuallyPortedFunctions();
+    PortedFunctions.define();
     Hologram.dataLayer?.defineManuallyPortedFunctions();
 
     // virtualDocument stays null here: the first render() mirrors itself onto the server's DOM,
@@ -2983,18 +2543,6 @@ export default class Hologram {
     );
   }
 
-  // Whether the URL is the one the address bar shows, fragments aside.
-  static #isAddressBarUrl(url) {
-    const target = new URL(url, window.location.href);
-    const shown = window.location;
-
-    return (
-      target.origin === shown.origin &&
-      target.pathname === shown.pathname &&
-      target.search === shown.search
-    );
-  }
-
   // Whether a navigation loads the next page afresh: the server stopped serving this tab after a
   // deploy, or serves it across models, its next page being the new build's (see
   // DataLayer.stopped).
@@ -3021,9 +2569,9 @@ export default class Hologram {
     }
 
     if (pagePath === null) {
-      Hologram.reloadBrowserLocation();
+      BrowserLocation.reload();
     } else {
-      $.#handToBrowser(pagePath, isInEntry);
+      BrowserLocation.handOver(pagePath, isInEntry);
     }
   }
 
@@ -3058,7 +2606,7 @@ export default class Hologram {
         Hologram.#mountPage(isPageModuleRegistered);
       } catch (error) {
         Hologram.dataLayer?.reconnectIfFollowed();
-        $.#failBoot();
+        BootState.fail();
 
         if (error instanceof HologramBoxedError) {
           error.name = error.type;
@@ -3203,15 +2751,6 @@ export default class Hologram {
         $.loadAfresh(navigation, pagePath, historyEntryId !== null);
       },
     );
-  }
-
-  // Puts the start of the document in the given state, and tells the popstates waiting for it.
-  static #settleBoot(state) {
-    $.bootState = state;
-
-    const waiters = $.bootStateWaiters;
-    $.bootStateWaiters = [];
-    waiters.forEach((waiter) => waiter(state));
   }
 
   // Puts the page the server described on screen, before any of that page's own code has arrived.
@@ -3530,36 +3069,6 @@ export default class Hologram {
 
   static #registerPageModule(pageModule) {
     $.#registeredPageModules.add(pageModule.value);
-  }
-
-  static async #readStoredEts() {
-    const storageKey = $.#ETS_STORAGE_KEY;
-
-    // Try OPFS first
-    try {
-      const root = await navigator.storage.getDirectory();
-      const fileHandle = await root.getFileHandle(storageKey, {create: false});
-      const file = await fileHandle.getFile();
-      const serialized = await file.text();
-      $.#adoptStoredEts(Deserializer.deserialize(serialized));
-      return;
-    } catch {
-      // Fall through to session storage
-    }
-
-    // Fallback to session storage if OPFS fails
-    const serialized = sessionStorage.getItem(storageKey);
-
-    if (serialized) {
-      try {
-        $.#adoptStoredEts(Deserializer.deserialize(serialized));
-      } catch (error) {
-        console.error("Failed to restore ETS from session storage:", error);
-        ERTS.ets = {}; // Reset to empty on deserialization failure
-      }
-    } else {
-      // No stored state found, keep current (likely empty) state
-    }
   }
 
   // Takes out of the page the nodes Hologram.UI.Runtime renders for the first load only, which the
