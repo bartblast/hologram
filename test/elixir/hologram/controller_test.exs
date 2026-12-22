@@ -683,7 +683,7 @@ defmodule Hologram.ControllerTest do
     serialized_extra_entries =
       Enum.map(extra_entries, fn
         {:data_model_digest, digest} -> ["adata_model_digest", "b0#{binary_to_hex(digest)}"]
-        {:prefetch?, prefetch?} -> ["aprefetch?", "a#{prefetch?}"]
+        {:prefetch?, prefetch?} -> ["b0#{binary_to_hex("prefetch?")}", "a#{prefetch?}"]
         {:protocol_version, version} -> ["aprotocol_version", "i#{version}"]
       end)
 

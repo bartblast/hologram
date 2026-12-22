@@ -1681,7 +1681,7 @@ defmodule Hologram.Controller do
   # the stable JS-context `instance_id`, the subscription keys the client claims to
   # currently hold in its subscription receipt registry, the build the tab runs,
   # which a tab with no data layer doesn't send, and whether the page is only prefetched,
-  # which a client sends just for a prefetch.
+  # which a client sends just for a prefetch, under a string key (see `Client.buildPageRequestPayload`).
   defp extract_page_request_payload(%Plug.Conn{body_params: %{"_json" => json}}) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} =
       payload = Deserializer.deserialize(json)
@@ -1691,7 +1691,7 @@ defmodule Hologram.Controller do
       protocol_version: Map.get(payload, :protocol_version)
     }
 
-    {instance_id, client_claimed_sub_keys, client_build, Map.get(payload, :prefetch?, false)}
+    {instance_id, client_claimed_sub_keys, client_build, Map.get(payload, "prefetch?", false)}
   end
 
   defp forbid(conn, log_message) do

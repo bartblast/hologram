@@ -200,7 +200,9 @@ export default class Client {
     }
 
     if (isPrefetch) {
-      entries.push([Type.atom("prefetch?"), Type.boolean(true)]);
+      // A string key, since a server of an earlier release, which a rolling deploy can still be
+      // running, raises on an atom it doesn't know. It ignores a string it doesn't know.
+      entries.push([Type.bitstring("prefetch?"), Type.boolean(true)]);
     }
 
     return Type.map(entries);
@@ -581,25 +583,40 @@ export default class Client {
   // mayRecover allows it, and null otherwise.
   // Deps: [:maps.get/2]
   static async #postCommand(command, epoch, sentIdentity, body, mayRecover) {
+    // The user the page on screen acts for, which a refusal by the CSRF check is answered by. Read
+    // before the wait below, during which another page can take the place of the command's own, and
+    // on each call, so that a command sent again goes with the seal the page holds by then.
+    const sentSeal = globalThis.Hologram.pageUserSeal;
+
     // Sent while its page's subscriptions are being bound, it could be refused as stale. Once the
     // page is left it no longer waits: sent after the next page's subscriptions are bound, it would
     // change those. Awaited right here, so that it goes out ahead of the next page's run, which
     // started waiting for the same promise later.
-    while ($.#binding !== null && !Hologram.isPageLeft(epoch)) {
-      await $.#binding.settled;
+    if ($.#binding !== null && !Hologram.isPageLeft(epoch)) {
+      const userStamp = $.#userStamp();
+
+      do {
+        await $.#binding.settled;
+      } while ($.#binding !== null && !Hologram.isPageLeft(epoch));
+
+      // The server would run it as the new user, with what the previous one typed.
+      if ($.#userStamp() !== userStamp) {
+        console.warn(
+          "Hologram: dropped a command that was waiting to be sent when the logged-in user changed:",
+          Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), command)),
+        );
+
+        return null;
+      }
     }
 
-    // Read when sent, so that a command sent again goes with the token and the seal it was
-    // recovered with.
+    // Read when sent, so that a command sent again goes with the token it was recovered with.
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
       "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
-
-    // The user the page on screen acts for, which a refusal by the CSRF check is answered by.
-    const sentSeal = globalThis.Hologram.pageUserSeal;
 
     if (sentSeal) {
       headers["X-Hologram-User-Seal"] = sentSeal;
@@ -957,6 +974,13 @@ export default class Client {
 
   static #handleFetchPageError(message) {
     throw new HologramRuntimeError(`page fetch failed: ${message}`);
+  }
+
+  // Compared with an earlier one, tells whether the logged-in user changed since. An app with no
+  // data layer has no count of the changes, and there the identity period stands in for it, which
+  // ends with every login and logout, but also when the same user moves to another session.
+  static #userStamp() {
+    return Hologram.dataLayer?.actorKeyChanges() ?? IdentityTracker.period;
   }
 }
 

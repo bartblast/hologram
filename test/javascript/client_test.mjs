@@ -464,6 +464,122 @@ describe("Client", () => {
         await Promise.all([sending, secondRun]);
       });
 
+      describe("when the user can have changed meanwhile", () => {
+        let originalDataLayer, originalUserSeal, warnStub;
+
+        // Holds a command back, runs the given change and leaves the page for one holding another
+        // seal, as every page does, each seal being encrypted anew.
+        const sendAcross = async (change) => {
+          globalThis.Hologram.pageUserSeal = "seal-1";
+
+          Client.bindSubscriptions(epoch);
+          const sending = Client.sendCommand(command, epoch).catch(() => {});
+          await waitForEventLoop();
+
+          change();
+          leavePage();
+          Hologram.registryEpoch = epoch + 1;
+          globalThis.Hologram.pageUserSeal = "seal-2";
+          await waitForEventLoop();
+
+          return sending;
+        };
+
+        const assertDropped = () => {
+          assert.deepStrictEqual(requestUrls(), ["/hologram/subscriptions"]);
+
+          sinon.assert.calledOnceWithExactly(
+            warnStub,
+            "Hologram: dropped a command that was waiting to be sent when the logged-in user changed:",
+            ":my_command",
+          );
+        };
+
+        const assertSentWithOwnSeal = () => {
+          assert.deepStrictEqual(requestUrls(), [
+            "/hologram/subscriptions",
+            "/hologram/command",
+          ]);
+
+          assert.equal(
+            fetchStub.secondCall.args[1].headers["X-Hologram-User-Seal"],
+            "seal-1",
+          );
+
+          sinon.assert.notCalled(warnStub);
+        };
+
+        beforeEach(() => {
+          originalDataLayer = Hologram.dataLayer;
+          originalUserSeal = globalThis.Hologram.pageUserSeal;
+          warnStub = sinon.stub(console, "warn");
+        });
+
+        afterEach(() => {
+          Hologram.dataLayer = originalDataLayer;
+          globalThis.Hologram.pageUserSeal = originalUserSeal;
+          warnStub.restore();
+        });
+
+        describe("with a data layer", () => {
+          let changes;
+
+          beforeEach(() => {
+            changes = 0;
+
+            Hologram.dataLayer = {
+              actorKeyChanges: () => changes,
+              catchUpIdentity: () => {},
+              commandIdentity: () => null,
+            };
+          });
+
+          it("sends no command of the previous user", async () => {
+            await sendAcross(() => {
+              changes = 1;
+            });
+
+            assertDropped();
+          });
+
+          it("sends a command of the same user, whose session changed", async () => {
+            const sending = sendAcross(() =>
+              IdentityTracker.observe("2.tag-2"),
+            );
+            await waitForEventLoop();
+            await waitForEventLoop();
+
+            assertSentWithOwnSeal();
+
+            answers[1].reject(new TypeError("Failed to fetch"));
+            await sending;
+          });
+        });
+
+        describe("without a data layer", () => {
+          beforeEach(() => {
+            Hologram.dataLayer = null;
+          });
+
+          it("sends no command of an ended identity", async () => {
+            await sendAcross(() => IdentityTracker.observe("2.tag-2"));
+
+            assertDropped();
+          });
+
+          it("sends a command of the same identity", async () => {
+            const sending = sendAcross(() => {});
+            await waitForEventLoop();
+            await waitForEventLoop();
+
+            assertSentWithOwnSeal();
+
+            answers[1].reject(new TypeError("Failed to fetch"));
+            await sending;
+          });
+        });
+      });
+
       // Its request would bind the tab to a page that is never shown.
       it("sends no page request of a navigation another one took over from meanwhile", async () => {
         const run = Client.bindSubscriptions(epoch);
@@ -943,7 +1059,7 @@ describe("Client", () => {
       const expected = Type.map([
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
-        [Type.atom("prefetch?"), Type.boolean(true)],
+        [Type.bitstring("prefetch?"), Type.boolean(true)],
       ]);
 
       assert.deepStrictEqual(result, expected);
