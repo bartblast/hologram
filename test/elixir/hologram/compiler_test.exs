@@ -5522,15 +5522,15 @@ defmodule Hologram.CompilerTest do
     test "leaves out a manually ported function and calls it through the module proxy", %{
       render: render
     } do
-      mfas = [{String, :capitalize, 2}, {String, :downcase, 2}]
-      result = render.(mfas, [String], [])
+      mfas = [{Exception, :format, 3}, {Exception, :format_stacktrace, 1}]
+      result = render.(mfas, [Exception], [])
 
-      assert "capitalize/2" in defined_erlang_functions(result, String)
-      assert result =~ ~s/Elixir_String["downcase\/2"](/
+      assert "format/3" in defined_erlang_functions(result, Exception)
+      assert result =~ ~s/Elixir_Exception["format_stacktrace\/1"](/
 
-      refute "downcase/2" in defined_erlang_functions(result, String)
+      refute "format_stacktrace/1" in defined_erlang_functions(result, Exception)
       refute result =~ "defineNotImplementedErlangFunction"
-      refute result =~ ~s/Interpreter.defineElixirFunction("String"/
+      refute result =~ ~s/Interpreter.defineElixirFunction("Exception"/
     end
 
     @tag :tmp_dir
@@ -5813,11 +5813,11 @@ defmodule Hologram.CompilerTest do
     end
 
     test "aren't registered for a manually ported function", %{render: render} do
-      js = render.([{String, :capitalize, 2}, {String, :downcase, 2}], [String], true)
+      js = render.([{String, :capitalize, 2}, {String, :trim, 1}], [String], true)
       functions = clause_head_functions(js, String)
 
       assert {"capitalize/2", "public"} in functions
-      refute {"downcase/2", "public"} in functions
+      refute {"trim/1", "public"} in functions
     end
 
     test "name only the bundle's own implementations of a protocol", %{render: render} do
@@ -7770,6 +7770,8 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/Interpreter.defineFunctionClauseHeads("String.Tokenizer", "continue", 6, "private"/
              )
+
+      refute String.contains?(js, ~s/Interpreter.defineFunctionClauseHeads("String.Unicode"/)
     end
 
     test "renders the clause heads of a subsystem's manually ported functions when it ships", %{
@@ -12609,6 +12611,15 @@ defmodule Hologram.CompilerTest do
 
     test "lists the modules of the manually ported MFAs", %{module_info_plt: module_info_plt} do
       assert list_ir_modules([], module_info_plt) == [Hologram.JS]
+    end
+
+    test "lists String.Unicode, whose clause heads aren't rendered, only for its own MFAs", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, String.Unicode, %{})
+
+      assert list_ir_modules([], module_info_plt) == [Hologram.JS]
+      assert String.Unicode in list_ir_modules([{String.Unicode, :version, 0}], module_info_plt)
     end
 
     test "leaves out modules the module info PLT doesn't hold", %{

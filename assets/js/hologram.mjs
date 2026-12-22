@@ -70,6 +70,7 @@ import ManuallyPortedElixirKernel from "./elixir/kernel.mjs";
 import ManuallyPortedElixirProtocolUndefinedError from "./elixir/protocol/undefined_error.mjs";
 import ManuallyPortedElixirString from "./elixir/string.mjs";
 import ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
+import ManuallyPortedElixirStringUnicode from "./elixir/string/unicode.mjs";
 import ManuallyPortedElixirTask from "./elixir/task.mjs";
 import ManuallyPortedElixirURI from "./elixir/uri.mjs";
 
@@ -1965,13 +1966,6 @@ export default class Hologram {
 
     Interpreter.defineManuallyPortedFunction(
       "String",
-      "downcase/2",
-      "public",
-      ManuallyPortedElixirString["downcase/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "String",
       "replace/3",
       "public",
       ManuallyPortedElixirString["replace/3"],
@@ -1992,17 +1986,31 @@ export default class Hologram {
     );
 
     Interpreter.defineManuallyPortedFunction(
-      "String",
-      "upcase/2",
-      "public",
-      ManuallyPortedElixirString["upcase/2"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
       "String.Tokenizer",
       "tokenize/1",
       "public",
       ManuallyPortedElixirStringTokenizer["tokenize/1"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "String.Unicode",
+      "case_context/1",
+      "private",
+      ManuallyPortedElixirStringUnicode["case_context/1"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "String.Unicode",
+      "downcase/3",
+      "public",
+      ManuallyPortedElixirStringUnicode["downcase/3"],
+    );
+
+    Interpreter.defineManuallyPortedFunction(
+      "String.Unicode",
+      "upcase/3",
+      "public",
+      ManuallyPortedElixirStringUnicode["upcase/3"],
     );
 
     Interpreter.defineManuallyPortedFunction(

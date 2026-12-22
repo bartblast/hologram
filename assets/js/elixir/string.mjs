@@ -1,138 +1,10 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Elixir_String_Unicode from "./string/unicode.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
-
-// UTF-8 prefixes (as lowercase hex) shared by two or more characters in Elixir's
-// String.Unicode casing tables. At a byte that starts no valid UTF-8 sequence, the server
-// passes such a prefix and the byte after it through unchanged. Regenerate the downcase set
-// with (upcase: String.upcase and "a"):
-// elixir -e 'IO.inspect(for(cp <- Enum.concat(0..0xD7FF, 0xE000..0x10FFFF), b = <<cp::utf8>>, n <- 1..3//1, n < byte_size(b), p = binary_part(b, 0, n), String.downcase(p <> "A") == p <> "A", uniq: true, do: Base.encode16(p, case: :lower)) |> Enum.sort(), limit: :infinity)'
-const DOWNCASE_PREFIXES = new Set([
-  "c3",
-  "c4",
-  "c5",
-  "c6",
-  "c7",
-  "c8",
-  "c9",
-  "cd",
-  "ce",
-  "cf",
-  "d0",
-  "d1",
-  "d2",
-  "d3",
-  "d4",
-  "d5",
-  "e182",
-  "e183",
-  "e18e",
-  "e18f",
-  "e1b2",
-  "e1b8",
-  "e1b9",
-  "e1ba",
-  "e1bb",
-  "e1bc",
-  "e1bd",
-  "e1be",
-  "e1bf",
-  "e284",
-  "e285",
-  "e292",
-  "e293",
-  "e2b0",
-  "e2b1",
-  "e2b2",
-  "e2b3",
-  "ea99",
-  "ea9a",
-  "ea9c",
-  "ea9d",
-  "ea9e",
-  "ea9f",
-  "efbc",
-  "f09090",
-  "f09092",
-  "f09093",
-  "f09095",
-  "f09096",
-  "f090b2",
-  "f090b5",
-  "f091a2",
-  "f096b9",
-  "f096ba",
-  "f09ea4",
-]);
-
-const UPCASE_PREFIXES = new Set([
-  "c3",
-  "c4",
-  "c5",
-  "c6",
-  "c7",
-  "c8",
-  "c9",
-  "ca",
-  "cd",
-  "ce",
-  "cf",
-  "d0",
-  "d1",
-  "d2",
-  "d3",
-  "d4",
-  "d5",
-  "d6",
-  "e183",
-  "e18f",
-  "e1b2",
-  "e1b5",
-  "e1b8",
-  "e1b9",
-  "e1ba",
-  "e1bb",
-  "e1bc",
-  "e1bd",
-  "e1be",
-  "e1bf",
-  "e285",
-  "e293",
-  "e2b0",
-  "e2b1",
-  "e2b2",
-  "e2b3",
-  "e2b4",
-  "ea99",
-  "ea9a",
-  "ea9c",
-  "ea9d",
-  "ea9e",
-  "ea9f",
-  "eaad",
-  "eaae",
-  "efac",
-  "efbd",
-  "f09090",
-  "f09091",
-  "f09093",
-  "f09096",
-  "f090b3",
-  "f090b5",
-  "f090b6",
-  "f091a3",
-  "f096b9",
-  "f096ba",
-  "f096bb",
-  "f09ea4",
-  "f09ea5",
-]);
-
-// The modes String.downcase/2 and String.upcase/2 accept.
-const CASE_MODES = new Set(["default", "ascii", "greek", "turkic"]);
 
 // Whether the subject binary contains the pattern binary. Compares text when both are valid UTF-8,
 // bytes otherwise.
@@ -228,41 +100,24 @@ const Elixir_String = {
     ]);
   },
 
-  // Deps: [String.downcase/2]
+  // Deps: [String.Unicode.downcase/3]
   "downcase/1": (string) => {
-    return Elixir_String["downcase/2"](string, Type.atom("default"));
-  },
+    const mode = Type.atom("default");
 
-  // TODO: support mode param (see: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/toLocaleLowerCase)
-  "downcase/2": function (string, mode) {
-    if (
-      !Type.isBinary(string) ||
-      !Type.isAtom(mode) ||
-      !CASE_MODES.has(Type.atomToString(mode))
-    ) {
+    if (!Type.isBinary(string)) {
       Interpreter.raiseFunctionClauseError("String", "downcase", 2, [
         string,
         mode,
       ]);
     }
 
-    const modeValue = Type.atomToString(mode);
-
-    if (modeValue !== "default") {
-      throw new HologramInterpreterError(
-        "String.downcase/2 modes other than :default are not yet implemented in Hologram",
-      );
-    }
-
+    // TODO: in #2411, call the port of String.Unicode.downcase/3 for every string. The browser
+    // lowers a capital sigma at the end of a word to a final one, and the server doesn't.
     if (Bitstring.isText(string)) {
       return Type.bitstring(Bitstring.toText(string).toLowerCase());
     }
 
-    const runs = Bitstring.toUtf8Runs(string, DOWNCASE_PREFIXES);
-
-    return Bitstring.fromUtf8Runs(
-      runs.map((run) => (typeof run === "string" ? run.toLowerCase() : run)),
-    );
+    return Elixir_String_Unicode["downcase/3"](string, Type.list(), mode);
   },
 
   "replace/3": function (subject, pattern, replacement) {
@@ -327,41 +182,18 @@ const Elixir_String = {
     return Bitstring.fromUtf8Runs(runs);
   },
 
-  // Deps: [String.upcase/2]
+  // Deps: [String.Unicode.upcase/3]
   "upcase/1": (string) => {
-    return Elixir_String["upcase/2"](string, Type.atom("default"));
-  },
+    const mode = Type.atom("default");
 
-  // TODO: support mode param (see: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/String/toLocaleUpperCase)
-  "upcase/2": function (string, mode) {
-    if (
-      !Type.isBinary(string) ||
-      !Type.isAtom(mode) ||
-      !CASE_MODES.has(Type.atomToString(mode))
-    ) {
+    if (!Type.isBinary(string)) {
       Interpreter.raiseFunctionClauseError("String", "upcase", 2, [
         string,
         mode,
       ]);
     }
 
-    const modeValue = Type.atomToString(mode);
-
-    if (modeValue !== "default") {
-      throw new HologramInterpreterError(
-        "String.upcase/2 modes other than :default are not yet implemented in Hologram",
-      );
-    }
-
-    if (Bitstring.isText(string)) {
-      return Type.bitstring(Bitstring.toText(string).toUpperCase());
-    }
-
-    const runs = Bitstring.toUtf8Runs(string, UPCASE_PREFIXES);
-
-    return Bitstring.fromUtf8Runs(
-      runs.map((run) => (typeof run === "string" ? run.toUpperCase() : run)),
-    );
+    return Elixir_String_Unicode["upcase/3"](string, Type.list(), mode);
   },
 };
 

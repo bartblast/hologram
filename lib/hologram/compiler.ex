@@ -127,6 +127,10 @@ defmodule Hologram.Compiler do
   # server does. Their clause heads are rendered too.
   @clause_error_private_functions [{String.Tokenizer, :continue}]
 
+  # The manually ported modules whose clause heads aren't rendered. The ones of String.Unicode take
+  # 0.8 KB on every page, and its callers only give it binaries, which its functions always take.
+  @modules_without_clause_heads [String.Unicode]
+
   # The key of a struct's type in the pairs of a map literal's IR.
   @struct_key_ir %IR.AtomType{value: :__struct__}
 
@@ -2595,12 +2599,12 @@ defmodule Hologram.Compiler do
 
   @doc """
   Lists the modules whose IR the entry files rendered from the given MFAs read: the modules of those MFAs and
-  of the manually ported MFAs (the runtime entry file renders their clause heads), each once. Only the modules
+  of the manually ported MFAs whose clause heads the runtime entry file renders, each once. Only the modules
   the module info PLT holds are listed, since the IR PLT is built for those alone (an Erlang module has no IR).
   """
   @spec list_ir_modules([mfa], PLT.t()) :: [module]
   def list_ir_modules(mfas, module_info_plt) do
-    [mfas, CallGraph.manually_ported_elixir_mfas()]
+    [mfas, manually_ported_mfas_with_clause_heads()]
     |> Stream.concat()
     |> Stream.map(fn {module, _function, _arity} -> module end)
     |> Stream.uniq()
@@ -3527,7 +3531,8 @@ defmodule Hologram.Compiler do
   ports stand in for. The clauses of a port aren't encoded, so without the heads its raise sites have
   no attempted clauses to report. The heads of the private functions that ports raise errors for are
   rendered for the same reason. The heads of the ports an optional subsystem defines are rendered only
-  when it's among the given ones, since without it those ports are never defined.
+  when it's among the given ones, since without it those ports are never defined. The heads of
+  `String.Unicode` are left out, because they are big and its callers never give it a wrong argument.
   """
   @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
   def render_manually_ported_clause_heads(ir_plt, subsystems) do
@@ -3538,7 +3543,7 @@ defmodule Hologram.Compiler do
         subsystem.ported_modules
       end)
 
-    CallGraph.manually_ported_elixir_mfas()
+    manually_ported_mfas_with_clause_heads()
     |> Enum.reject(fn {module, _function, _arity} ->
       module in optional_modules and module not in shipped_modules
     end)
@@ -5604,6 +5609,12 @@ defmodule Hologram.Compiler do
     |> :crypto.hash(js)
     |> Base.encode32()
     |> binary_part(0, 8)
+  end
+
+  defp manually_ported_mfas_with_clause_heads do
+    Enum.reject(CallGraph.manually_ported_elixir_mfas(), fn {module, _function, _arity} ->
+      module in @modules_without_clause_heads
+    end)
   end
 
   defp maybe_ensure_bundle_within_size_limit!("chunk", _entry_name, _bundle_path), do: :ok

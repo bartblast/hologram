@@ -4,6 +4,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Compiler.CallGraph
   alias Hologram.NativeRecord
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.MadeFun
@@ -508,6 +509,100 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
       other_modules: other_modules,
+      timeout: 300_000
+    )
+  end
+
+  # String is compiled, and the functions of String.Unicode with the tables are hand ports, as in a
+  # build. The characters from U+20000 up have no case. contexts/2 puts each character between a letter
+  # and a sigma, then between a sigma and a letter.
+  test "string case modes", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(string_case_modes).
+    -export([capitalize/2, characters/3, contexts/2, downcase/2, upcase/2]).
+
+    capitalize(String, Mode) -> 'Elixir.String':capitalize(String, Mode).
+
+    downcase(String, Mode) -> 'Elixir.String':downcase(String, Mode).
+
+    upcase(String, Mode) -> 'Elixir.String':upcase(String, Mode).
+
+    characters(Function, Last, Mode) ->
+      Text = << <<C/utf8, " ">> || C <- lists:seq(0, Last), C < 16#D800 orelse C > 16#DFFF >>,
+      'Elixir.String':Function(Text, Mode).
+
+    contexts(Last, Mode) ->
+      Text =
+        << <<16#391/utf8, C/utf8, 16#3A3/utf8, " ", 16#391/utf8, 16#3A3/utf8, C/utf8, 16#391/utf8, " ">>
+          || C <- lists:seq(0, Last), C < 16#D800 orelse C > 16#DFFF >>,
+      'Elixir.String':downcase(Text, Mode).
+    """
+
+    last = 0x1FFFF
+    modes = [:default, :ascii, :greek, :turkic]
+
+    # The :ascii mode of Elixir recurses once for each character, which overflows the JS stack.
+    # TODO: in #2304, use the same characters for it.
+    character_calls =
+      for function <- [:downcase, :upcase], mode <- modes do
+        {:characters, [function, if(mode == :ascii, do: 0xFF, else: last), mode]}
+      end
+
+    strings = [
+      "",
+      "HoLoGrAm",
+      "ΑΣ",
+      "ΌΣΟΣ ΣΑΣ Σ",
+      "ΑΣ.Β",
+      "Α.Σ",
+      "AΣ",
+      "IΣ",
+      "ΣΣ",
+      "iİıI",
+      "I\u0307İ\u0307",
+      <<"ΑΣ", 255, "ΣI">>,
+      <<0xC3, "AΣ", 0xE1, 0xB8, "aΣ">>,
+      <<5::3>>,
+      :abc
+    ]
+
+    string_calls =
+      for function <- [:capitalize, :downcase, :upcase],
+          string <- strings,
+          mode <- [:bad | modes] do
+        {function, [string, mode]}
+      end
+
+    calls =
+      [{:contexts, [last, :default]}, {:contexts, [last, :greek]}] ++
+        character_calls ++ string_calls
+
+    other_modules =
+      Enum.map(
+        [:lists, :string, :unicode, :unicode_util, Enum, IO, String, String.Unicode],
+        fn module ->
+          {^module, binary, _path} = :code.get_object_code(module)
+          binary
+        end
+      )
+
+    ported =
+      for {String.Unicode, _fun, _arity} = mfa <- CallGraph.manually_ported_elixir_mfas(), do: mfa
+
+    port_url = BytecodeRunner.import_url("assets/js/elixir/string/unicode.mjs")
+
+    setup_js = """
+    const {default: port} = await import("#{port_url}");
+
+    for (const name in port) {
+      Interpreter.defineManuallyPortedFunction("String.Unicode", name, "public", port[name]);
+    }
+    """
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: ported,
+      setup_js: setup_js,
       timeout: 300_000
     )
   end
