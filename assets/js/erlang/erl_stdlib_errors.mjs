@@ -663,6 +663,12 @@ const Erlang_Erl_Stdlib_Errors = {
       return tableError === "" ? ["", "bad_boolean"] : [tableError];
     }
 
+    if (funName === "setopts") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_options"] : [tableError];
+    }
+
     if (funName === "slot") {
       const tableError = formatCause();
 

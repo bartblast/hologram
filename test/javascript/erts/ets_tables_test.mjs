@@ -525,6 +525,20 @@ describe("EtsTables", () => {
     });
   });
 
+  describe("isOwned()", () => {
+    it("only for the process that owns the table", () => {
+      const rootTable = create({protection: "public"});
+
+      const {result} = runInProcess(() => [
+        EtsTables.isOwned(rootTable),
+        EtsTables.isOwned(create()),
+      ]);
+
+      assert.isTrue(EtsTables.isOwned(rootTable));
+      assert.deepStrictEqual(result, [false, true]);
+    });
+  });
+
   describe("rename()", () => {
     const newName = Type.atom("new_name");
 
@@ -583,6 +597,31 @@ describe("EtsTables", () => {
     assert.isNotNull(createNamed());
   });
 
+  describe("setHeir()", () => {
+    it("replaces the whole setting", () => {
+      const {process} = runInProcess(() => null);
+      const heir1 = {pid: process.pid, data: Type.integer(1)};
+      const heir2 = {pid: ERTS.INIT_PID, data: null};
+      const table = create();
+
+      EtsTables.setHeir(table, heir1);
+      assert.strictEqual(table.heir, heir1);
+
+      EtsTables.setHeir(table, heir2);
+      assert.strictEqual(table.heir, heir2);
+
+      EtsTables.setHeir(table, null);
+      assert.isNull(table.heir);
+    });
+
+    it("stores an heir that isn't alive as none", () => {
+      const table = create({heir: {pid: ERTS.INIT_PID, data: null}});
+      EtsTables.setHeir(table, {pid: Scheduler.pidFor(123), data: null});
+
+      assert.isNull(table.heir);
+    });
+  });
+
   describe("whereis()", () => {
     it("a named table", () => {
       const table = createNamed();
@@ -616,6 +655,7 @@ describe("EtsTables", () => {
       const table = createNamed({protection: "private"});
 
       assert.strictEqual(table.owner, ERTS.INIT_PID);
+      assert.isTrue(EtsTables.isOwned(table));
       assert.strictEqual(EtsTables.find(myTable, "write"), table);
 
       EtsTables.delete(table);

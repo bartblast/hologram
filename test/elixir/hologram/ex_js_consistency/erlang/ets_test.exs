@@ -25,6 +25,13 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   @table_name :hologram_ets_test
   @table_types [:bag, :duplicate_bag, :ordered_set, :set]
 
+  # Checks that :ets.setopts/2 refuses the options.
+  defp assert_invalid_options(table, options) do
+    assert_error ArgumentError,
+                 build_argument_error_msg(2, "invalid options"),
+                 {:ets, :setopts, [table, options]}
+  end
+
   # Checks that a walk can't go on from the key :a.
   defp assert_no_place(table) do
     assert_error ArgumentError,
@@ -2645,6 +2652,244 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(1, message),
                      {:ets, :safe_fixtable, [table, 1]}
+      end
+    end
+  end
+
+  describe "setopts/2" do
+    # :ets.info/2 doesn't give the heir's data, so the messages below show it.
+    test "heir with data, without data and none" do
+      {pid, _result} = run_in_process(fn -> nil end)
+      table = new_table()
+
+      assert :ets.setopts(table, {:heir, pid, {1}}) == true
+      assert :ets.info(table, :heir) == pid
+
+      assert :ets.setopts(table, {:heir, pid}) == true
+      assert :ets.info(table, :heir) == pid
+
+      assert :ets.setopts(table, {:heir, :none}) == true
+      assert :ets.info(table, :heir) == :none
+    end
+
+    test "heir that isn't alive replaces the old one with none" do
+      {pid, _result} = run_in_process(fn -> nil end)
+      end_process(pid)
+
+      for option <- [{:heir, pid}, {:heir, pid, 1}] do
+        table = new_table([{:heir, self()}])
+
+        assert :ets.setopts(table, option) == true
+        assert :ets.info(table, :heir) == :none
+      end
+    end
+
+    test "the heir gets the table when the owner ends, and a message when there's data" do
+      test_pid = self()
+
+      for {options, message_sent?} <- [
+            {[{:heir, test_pid, :a}], true},
+            {[{:heir, test_pid}], false},
+            # The old data goes too.
+            {[{:heir, test_pid, :a}, {:heir, test_pid}], false}
+          ] do
+        {pid, table} =
+          run_in_process(fn ->
+            table = new_table()
+            Enum.each(options, &:ets.setopts(table, &1))
+
+            table
+          end)
+
+        end_process(pid)
+
+        if message_sent? do
+          assert_receive {:"ETS-TRANSFER", ^table, ^pid, :a}
+        else
+          refute_received {:"ETS-TRANSFER", _table, _pid, _data}
+        end
+
+        assert :ets.info(table, :owner) == test_pid
+        assert :ets.insert(table, {:a}) == true
+      end
+    end
+
+    test "protection" do
+      table = new_table()
+
+      for protection <- [:private, :public, :protected] do
+        assert :ets.setopts(table, {:protection, protection}) == true
+        assert :ets.info(table, :protection) == protection
+      end
+    end
+
+    test "protection changes what another process may do" do
+      table = new_table([:private])
+
+      access_message =
+        build_argument_error_msg(
+          1,
+          "the table identifier refers to an ETS table with insufficient access rights"
+        )
+
+      :ets.setopts(table, {:protection, :public})
+      assert {_pid, true} = run_in_process(fn -> :ets.insert(table, {:a}) end)
+
+      :ets.setopts(table, {:protection, :protected})
+      assert {_pid, [{:a}]} = run_in_process(fn -> :ets.lookup(table, :a) end)
+
+      run_in_process(fn ->
+        assert_error ArgumentError, access_message, {:ets, :insert, [table, {:a}]}
+      end)
+
+      :ets.setopts(table, {:protection, :private})
+
+      run_in_process(fn ->
+        assert_error ArgumentError, access_message, {:ets, :lookup, [table, :a]}
+      end)
+    end
+
+    test "protection doesn't change the tuning settings" do
+      table_1 = new_table([{:read_concurrency, true}])
+      table_2 = new_table([{:read_concurrency, true}, :private])
+
+      :ets.setopts(table_1, {:protection, :private})
+      :ets.setopts(table_2, {:protection, :public})
+
+      assert :ets.info(table_1, :read_concurrency) == true
+      assert :ets.info(table_2, :read_concurrency) == false
+    end
+
+    test "list of options" do
+      for options <- [
+            [{:heir, self()}, {:protection, :private}],
+            [{:protection, :private}, {:heir, self(), 1}]
+          ] do
+        table = new_table()
+
+        assert :ets.setopts(table, options) == true
+        assert :ets.info(table, :heir) == self()
+        assert :ets.info(table, :protection) == :private
+      end
+    end
+
+    test "an option that isn't given stays as it was" do
+      table = new_table([{:heir, self()}, :public])
+
+      assert :ets.setopts(table, []) == true
+      assert :ets.info(table, :heir) == self()
+      assert :ets.info(table, :protection) == :public
+
+      :ets.setopts(table, {:protection, :private})
+      assert :ets.info(table, :heir) == self()
+
+      :ets.setopts(table, {:heir, :none})
+      assert :ets.info(table, :protection) == :private
+    end
+
+    test "named table" do
+      new_table([:named_table])
+
+      assert :ets.setopts(@table_name, {:protection, :public}) == true
+      assert :ets.info(@table_name, :protection) == :public
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      reference = make_ref()
+      table = new_table()
+
+      for option <- [
+            {},
+            {:heir},
+            {:protection},
+            {1, 2},
+            {:abc, true},
+            {:keypos, 1},
+            {:heir, :abc},
+            {:heir, reference},
+            {:heir, remote_pid()},
+            {:heir, :none, 1},
+            {:heir, reference, 1},
+            {:heir, remote_pid(), 1},
+            {:heir, self(), 1, 2},
+            {:protection, :abc},
+            {:protection, "public"},
+            {:protection, :public, 1}
+          ] do
+        assert_invalid_options(table, option)
+        assert_invalid_options(table, [option])
+      end
+
+      for option <- [:public, 1, []] do
+        assert_invalid_options(table, [option])
+      end
+    end
+
+    test "raises ArgumentError if the options aren't a tuple or a proper list" do
+      table = new_table()
+
+      for options <- [:public, 1, [{:heir, :none} | {:protection, :public}]] do
+        assert_invalid_options(table, options)
+      end
+    end
+
+    test "raises ArgumentError if an option is repeated" do
+      table = new_table()
+
+      for options <- [
+            [{:heir, :none}, {:heir, :none}],
+            [{:heir, :none}, {:heir, self()}],
+            [{:heir, self()}, {:heir, :none}],
+            [{:protection, :public}, {:protection, :public}],
+            [{:protection, :public}, {:protection, :private}]
+          ] do
+        assert_invalid_options(table, options)
+      end
+    end
+
+    test "changes nothing when an option is invalid" do
+      table = new_table()
+      assert_invalid_options(table, [{:heir, self()}, {:protection, :public}, :abc])
+
+      assert :ets.info(table, :heir) == :none
+      assert :ets.info(table, :protection) == :protected
+    end
+
+    test "raises ArgumentError if the public table is another process's" do
+      {_pid, table} = run_in_process(fn -> new_table([:public]) end)
+
+      for options <- [{:heir, self()}, {:protection, :private}, []] do
+        assert_invalid_options(table, options)
+      end
+
+      assert :ets.info(table, :heir) == :none
+      assert :ets.info(table, :protection) == :public
+    end
+
+    # The options are invalid too, but only the table is reported.
+    test "raises ArgumentError if the table can't be written to" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+      {_pid, protected_table} = run_in_process(fn -> new_table() end)
+
+      access_message =
+        "the table identifier refers to an ETS table with insufficient access rights"
+
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {table, message} <- [
+            {private_table, access_message},
+            {protected_table, access_message},
+            {@table_name, id_message},
+            {deleted_table, id_message},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :setopts, [table, :abc]}
       end
     end
   end

@@ -2222,6 +2222,117 @@ const Erlang_Ets = {
   // End safe_fixtable/2
   // Deps: [:erlang.monotonic_time/0, :erlang.timestamp/0]
 
+  // Start setopts/2
+  "setopts/2": (tableId, optionOrOptions) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "setopts",
+        [tableId, optionOrOptions],
+        undefined,
+        cause,
+      );
+
+    const isAtomNamed = (term, text) =>
+      Type.isAtom(term) && Type.atomToString(term) === text;
+
+    const isLocalPid = (term) =>
+      Type.isPid(term) && ERTS.nodeTable.isLocal(term.node, term.segments[2]);
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    const options = Type.isTuple(optionOrOptions)
+      ? Type.list([optionOrOptions])
+      : optionOrOptions;
+
+    if (!Type.isProperList(options)) {
+      raiseBadarg();
+    }
+
+    // The new settings, undefined when there's no option for them. A null heir is none.
+    let heir;
+    let protection;
+
+    // These return false for an option that isn't valid.
+
+    const applyHeir = (option) => {
+      const pid = Type.tupleGet(option, 1);
+      const size = Type.tupleSize(option);
+
+      if (heir !== undefined || size > 3) {
+        return false;
+      }
+
+      if (isLocalPid(pid)) {
+        heir = {pid, data: size === 3 ? Type.tupleGet(option, 2) : null};
+        return true;
+      }
+
+      heir = null;
+      return size === 2 && isAtomNamed(pid, "none");
+    };
+
+    const applyProtection = (option) => {
+      const mode = Type.tupleGet(option, 1);
+
+      if (
+        protection !== undefined ||
+        Type.tupleSize(option) !== 2 ||
+        !["private", "protected", "public"].some((name) =>
+          isAtomNamed(mode, name),
+        )
+      ) {
+        return false;
+      }
+
+      protection = Type.atomToString(mode);
+      return true;
+    };
+
+    const applyOption = (option) => {
+      if (!Type.isTuple(option) || Type.tupleSize(option) < 2) {
+        return false;
+      }
+
+      const key = Type.tupleGet(option, 0);
+
+      if (isAtomNamed(key, "heir")) {
+        return applyHeir(option);
+      }
+
+      return isAtomNamed(key, "protection") && applyProtection(option);
+    };
+
+    // All are checked before the table changes, because either all of them are set or none.
+    for (const option of Type.listItems(options)) {
+      if (!applyOption(option)) {
+        raiseBadarg();
+      }
+    }
+
+    // Another process gets here with a public table.
+    if (!ERTS.etsTables.isOwned(table)) {
+      raiseBadarg();
+    }
+
+    if (heir !== undefined) {
+      ERTS.etsTables.setHeir(table, heir);
+    }
+
+    if (protection !== undefined) {
+      table.protection = protection;
+    }
+
+    return Type.boolean(true);
+  },
+  // End setopts/2
+  // Deps: []
+
   // Start slot/2
   "slot/2": (tableId, index) => {
     const raiseBadarg = (cause) =>

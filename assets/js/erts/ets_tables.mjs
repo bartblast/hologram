@@ -57,8 +57,7 @@ function isAccessible(table, operation) {
     operation === "info" ||
     table.protection === "public" ||
     (table.protection === "protected" && operation === "read") ||
-    // An owner is always a live process's own PID object.
-    table.owner === currentPid()
+    $.isOwned(table)
   );
 }
 
@@ -75,6 +74,13 @@ function removeFromIndex(index, pid, table) {
   if (tables?.delete(table) && tables.size === 0) {
     index.delete(pid);
   }
+}
+
+// Returns the heir setting to store for the given one, which can be null. An heir that isn't alive is
+// stored as none, the way the BEAM does it. The PID of a stored heir can be a copy, not its process's
+// own PID object.
+function storedHeir(heir) {
+  return heir !== null && isLive(heir.pid) ? heir : null;
 }
 
 export default class EtsTables {
@@ -112,8 +118,7 @@ export default class EtsTables {
 
   // Makes an empty table owned by the current process and returns it, or returns null when the name
   // is taken. The options must be valid: type, keypos, protection, heir and the tuning settings as in
-  // EtsTable, isNamed and the name atom. An heir that isn't alive is stored as none, the way the BEAM
-  // does it. The PID of a stored heir can be a copy, not its process's own PID object.
+  // EtsTable, isNamed and the name atom. An heir that isn't alive is stored as none.
   static create(options) {
     const {heir, isNamed, name} = options;
 
@@ -123,7 +128,7 @@ export default class EtsTables {
 
     const table = new EtsTable({
       ...options,
-      heir: heir !== null && isLive(heir.pid) ? heir : null,
+      heir: storedHeir(heir),
       owner: currentPid(),
       reference: ERTS.uniqueReference(),
     });
@@ -199,6 +204,12 @@ export default class EtsTables {
     addToIndex(fixed, pid, table);
   }
 
+  // Returns whether the current process owns the table.
+  static isOwned(table) {
+    // An owner is always a live process's own PID object.
+    return table.owner === currentPid();
+  }
+
   // For the scheduler: drops all fixations of a process that ended, given its own PID object.
   static releaseFixedBy(pid) {
     for (const table of fixed.get(pid) ?? []) {
@@ -269,6 +280,11 @@ export default class EtsTables {
     owned.clear();
     fixed.clear();
     deletedIds.clear();
+  }
+
+  // Replaces the heir setting, given as in EtsTable. An heir that isn't alive is stored as none.
+  static setHeir(table, heir) {
+    table.heir = storedHeir(heir);
   }
 
   // Drops one fixation of the current process. Does nothing when the process has none.

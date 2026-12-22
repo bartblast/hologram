@@ -937,13 +937,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets info, safe_fixtable and slot: a bad second argument, or only the table for a table cause" do
+    test "ets info, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause" do
       args = [:my_table, -1]
       id_message = "the table identifier does not refer to an existing ETS table"
 
       for {fun, message} <- [
             info: "not a valid info item",
             safe_fixtable: "not a boolean value",
+            setopts: "invalid options",
             slot: "out of range"
           ],
           {args_or_arity, error_info, expected} <- [

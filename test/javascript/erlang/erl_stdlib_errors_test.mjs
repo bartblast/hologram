@@ -2324,12 +2324,13 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    it("ets info, safe_fixtable and slot: a bad second argument, or only the table for a table cause", () => {
+    it("ets info, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause", () => {
       const args = Type.list([Type.atom("my_table"), Type.integer(-1)]);
 
       for (const [fun, message] of [
         ["info", "not a valid info item"],
         ["safe_fixtable", "not a boolean value"],
+        ["setopts", "invalid options"],
         ["slot", "out of range"],
       ]) {
         for (const [argsOrArity, cause, position, expected] of [
