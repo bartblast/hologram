@@ -2660,9 +2660,11 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
 
     test "public table of another process" do
-      run_in_process(fn -> new_table([:named_table, :public]) end)
+      {pid, _table} = run_in_process(fn -> new_table([:named_table, :public]) end)
 
       assert :ets.rename(@table_name, @new_name) == @new_name
+
+      end_process(pid)
     end
 
     test "raises ArgumentError if the name is taken, also by the table itself" do
@@ -3712,9 +3714,11 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
 
     test "private table of another process" do
-      run_in_process(fn -> new_table([:named_table, :private]) end)
+      {pid, _table} = run_in_process(fn -> new_table([:named_table, :private]) end)
 
       assert is_reference(:ets.whereis(@table_name))
+
+      end_process(pid)
     end
 
     test "name with no table" do
