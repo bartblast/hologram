@@ -143,6 +143,7 @@ defmodule Hologram.Migration.Renderer do
     Check.validate_added_fills!(physical_ops)
 
     physical_ops
+    |> put_grants_relabeled()
     |> walk_ops(term(pre_model))
     |> Map.put(:post_model, post_model)
   end
@@ -407,7 +408,9 @@ defmodule Hologram.Migration.Renderer do
         relabel_ops(pre_mapping, post_mapping, :role, from, to)
       end
 
-    grant_relabel_ops(relabel_ops, post_mapping, :role, from, to)
+    relabel_ops
+    |> put_renamed_role_of(pre_mapping, entity_type, to)
+    |> grant_relabel_ops(post_mapping, :role, from, to)
   end
 
   # A global role's value is its module name, which no entity role can collide with, so
@@ -703,6 +706,40 @@ defmodule Hologram.Migration.Renderer do
       end
     else
       rename_enum_value_ops(post_mapping, attribute, from, to)
+    end
+  end
+
+  # A refused role rename names grants by the labels they hold right before it, and the refusal
+  # takes the file back. With a rename above that moves grants to other labels, the database can
+  # then hold other ones than named, so the op says so, for the refusal to warn about it. Whether
+  # that rename moved the very grants the refusal names isn't tracked.
+  defp put_grants_relabeled(physical_ops) do
+    {marked_ops, _relabeled?} =
+      Enum.map_reduce(physical_ops, false, fn
+        %{op: :rederive_grant_ids} = op, _relabeled? -> {op, true}
+        %{renamed_role_of: _of} = op, true -> {Map.put(op, :grants_relabeled, true), true}
+        op, relabeled? -> {op, relabeled?}
+      end)
+
+    marked_ops
+  end
+
+  # Deleting a role leaves its grants in the store, and they keep the label while another entity
+  # type declares it. A rename to such a label can give a user one role twice, so its rebuild
+  # carries the entity type whose role it renames, in the shape of a remap scope, for the preflight
+  # to look for those grants. No grant can hold a label the role type doesn't have yet.
+  defp put_renamed_role_of(relabel_ops, pre_mapping, entity_type, to) do
+    if to in role_values(pre_mapping) do
+      entity_type_column =
+        pre_mapping
+        |> Map.fetch!(RoleGrant)
+        |> role_grant_column(:entity_type)
+
+      renamed_role_of = {entity_type_column.name, Codec.encode(entity_type, :enum)}
+
+      Enum.map(relabel_ops, &Map.put(&1, :renamed_role_of, renamed_role_of))
+    else
+      relabel_ops
     end
   end
 

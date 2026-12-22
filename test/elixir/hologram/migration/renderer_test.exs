@@ -4592,6 +4592,93 @@ defmodule Hologram.Migration.RendererTest do
              ]
     end
 
+    # The label can be on grants a deleted role left behind, which the preflight looks for.
+    test "marks the scoped rebuild of a role rename to a label the role type has" do
+      pre =
+        model(%{
+          MyApp.Other => %{roles: [{:editor, []}, {:viewer, []}]},
+          MyApp.Task => %{roles: [{:editor, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [%{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :viewer, line: 3}]
+
+      assert [rebuild_op, %{op: :rederive_grant_ids}] = render(ops, pre).transactional
+
+      assert rebuild_op == %{
+               op: :rebuild_enum_type,
+               enum_type: "hologram_role_grant_role_$enum",
+               values: ["editor", "viewer"],
+               columns: [{"hologram_role_grant", "role"}],
+               remap: [
+                 %{from: "editor", to: "viewer", scope: {"entity_type", "MyApp.Task"}}
+               ],
+               renamed_role_of: {"entity_type", "MyApp.Task"}
+             }
+    end
+
+    test "marks the unscoped rebuild of a role rename to a label the role type has" do
+      pre =
+        model(%{
+          MyApp.Other => %{roles: [{:viewer, []}]},
+          MyApp.Task => %{roles: [{:editor, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [%{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :viewer, line: 3}]
+
+      assert [rebuild_op, %{op: :rederive_grant_ids}] = render(ops, pre).transactional
+
+      assert rebuild_op == %{
+               op: :rebuild_enum_type,
+               enum_type: "hologram_role_grant_role_$enum",
+               values: ["viewer"],
+               columns: [{"hologram_role_grant", "role"}],
+               remap: [%{from: "editor", to: "viewer", scope: nil}],
+               renamed_role_of: {"entity_type", "MyApp.Task"}
+             }
+    end
+
+    # The refusal of such a rename takes the file back, and the labels the renames above it gave.
+    test "marks a role rename to a label the role type has below a rename that moved grants" do
+      pre =
+        model(%{
+          MyApp.Other => %{roles: [{:editor, []}, {:viewer, []}]},
+          MyApp.Task => %{roles: [{:editor, []}, {:owner, []}]},
+          UserEntity => %{}
+        })
+
+      type_rename = %{op: :rename_entity_type, from: MyApp.Other, to: MyApp.Another, line: 3}
+
+      other_role_rename = %{
+        op: :rename_role,
+        entity_type: MyApp.Task,
+        from: :owner,
+        to: :admin,
+        line: 3
+      }
+
+      role_rename = %{
+        op: :rename_role,
+        entity_type: MyApp.Task,
+        from: :editor,
+        to: :viewer,
+        line: 4
+      }
+
+      relabeled? = fn ops ->
+        ops
+        |> render(pre)
+        |> Map.fetch!(:transactional)
+        |> Enum.find(&Map.has_key?(&1, :renamed_role_of))
+        |> Map.has_key?(:grants_relabeled)
+      end
+
+      assert relabeled?.([type_rename, role_rename])
+      assert relabeled?.([other_role_rename, role_rename])
+      refute relabeled?.([role_rename, other_role_rename])
+    end
+
     test "renders a global role rename as the grant store's value rename" do
       pre = %{
         Model.empty()
