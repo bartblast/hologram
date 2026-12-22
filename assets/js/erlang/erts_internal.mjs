@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -683,6 +684,51 @@ const Erlang_Erts_Internal = {
   },
   // End process_flag/3
   // Deps: []
+
+  // The answer is a message to the caller. It's sent before the function returns, and before the new
+  // process runs, so it comes ahead of the process's EXIT and DOWN messages.
+  // Start spawn_request/4
+  "spawn_request/4": (module, fun, args, options) => {
+    // First, so that a build without the scheduler raises for bad arguments too.
+    const scheduler = Interpreter.scheduler();
+
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      return Type.atom("badarg");
+    }
+
+    const spawnOptions = Erlang["_spawn_options/2"](options, true);
+
+    if (spawnOptions === null) {
+      return Type.atom("badopt");
+    }
+
+    const {isValid, reply, replyTag} = spawnOptions;
+    const ref = ERTS.uniqueReference();
+
+    const result = isValid
+      ? Erlang["_start_with_options/5"](module, fun, args, spawnOptions, ref)
+          .pid
+      : Type.atom("badopt");
+
+    if (
+      reply === "yes" ||
+      reply === (isValid ? "success_only" : "error_only")
+    ) {
+      scheduler.send(
+        scheduler.current().pid,
+        Type.tuple([
+          replyTag,
+          ref,
+          Type.atom(isValid ? "ok" : "error"),
+          result,
+        ]),
+      );
+    }
+
+    return ref;
+  },
+  // End spawn_request/4
+  // Deps: [:erlang._spawn_options/2, :erlang._start_with_options/5]
 
   // Start time_unit/0
   "time_unit/0": () => {
