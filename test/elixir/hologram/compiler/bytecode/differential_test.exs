@@ -686,14 +686,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # Hologram.Compiler.Bytecode.CallGroups). Returns the plain run.
   defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do
     {groups?, opts} = Keyword.pop(opts, :groups?, false)
-    run = assert_module_runs_like_beam(module, tmp_dir, opts)
-    pausable_opts = Keyword.put(opts, :pausable, :listed)
+    group_modes = if groups?, do: [[pausable: :listed, stacktraces?: false]], else: []
+    modes = [[], [pausable: :listed] | group_modes]
 
-    assert_module_runs_like_beam(module, tmp_dir, pausable_opts)
-
-    if groups? do
-      assert_module_runs_like_beam(module, tmp_dir, [{:stacktraces?, false} | pausable_opts])
-    end
+    [run | _pausable_runs] =
+      assert_module_runs_like_beam_in_modes(module, tmp_dir, modes, opts)
 
     run
   end

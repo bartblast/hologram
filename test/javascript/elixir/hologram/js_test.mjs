@@ -1470,7 +1470,11 @@ describe("Elixir_Hologram_JS", () => {
     });
 
     it("raises for an Elixir reference, with a hint", () => {
-      const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+      const ref = Type.reference(
+        NodeTable.CLIENT_NODE,
+        NodeTable.clientCreation,
+        [3, 2, 1],
+      );
 
       assertBoxedError(
         () => element(ref),

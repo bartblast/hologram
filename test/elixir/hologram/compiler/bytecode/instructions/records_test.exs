@@ -52,7 +52,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
     test "is_record with the fail label at the func_info label raises function_clause" do
       assert compile([{:test, :is_record, {:f, 1}, {:x, 0}}]) =~
                "\nif (!Type.isNativeRecord(x0)) " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+                 ~s/return Interpreter.raiseFunctionClause(m, "f", [x0]);\n/
     end
 
     test "is_record_accessible external" do
@@ -62,7 +62,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
 
     test "is_record_accessible auto_local passes the current module" do
       assert compile([{:test, :is_record_accessible, {:f, 3}, {:x, 0}, {:atom, :auto_local}}]) =~
-               ~s/\nif (!Interpreter.isNativeRecordAccessible(x0, "m")) {label = 3; continue body;}\n/
+               ~s/\nif (!Interpreter.isNativeRecordAccessible(x0, m)) {label = 3; continue body;}\n/
     end
 
     test "get_record_field in a body raises from the function's frame" do
@@ -103,7 +103,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
                {:test, :get_record_field, {:f, 1}, {:x, 0}, {:atom, :point}, {:atom, :x}, {:x, 1}}
              ]) =~
                "\nif (v === undefined) " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+                 ~s/return Interpreter.raiseFunctionClause(m, "f", [x0]);\n/
     end
 
     test "get_record_elements with one field" do
@@ -132,7 +132,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
 
     test "get_record_elements with the fail label at the func_info label raises function_clause" do
       js = compile([{:get_record_elements, {:f, 1}, {:x, 0}, {:list, [{:atom, :x}, {:x, 1}]}}])
-      raise_js = ~s/return Interpreter.raiseFunctionClause("m", "f", [x0], null, null);\n/
+      raise_js = ~s/return Interpreter.raiseFunctionClause(m, "f", [x0]);\n/
 
       assert js =~ "\nif (!Type.isNativeRecord(x0)) " <> raise_js
       assert js =~ "\nif (v0 === undefined) " <> raise_js
@@ -146,7 +146,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.RecordsTest do
 
       assert compile(body, {~c"m.erl", 5}) =~
                ~s/\nInterpreter.setFrameLocation("m.erl", 5);\n/ <>
-                 ~s/x0 = Interpreter.createNativeRecord("m", "point", false, ["x", "y"], [c0, x0]);\n/
+                 ~s/x0 = Interpreter.createNativeRecord(m, "point", false, ["x", "y"], [c0, x0]);\n/
     end
 
     test "put_record external create" do

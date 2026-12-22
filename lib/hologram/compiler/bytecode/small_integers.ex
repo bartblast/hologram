@@ -1,7 +1,7 @@
 defmodule Hologram.Compiler.Bytecode.SmallIntegers do
   @moduledoc false
 
-  # The JS of instructions that compute small integers in place. An integer term is a JS number
+  # The JS of instructions that treat small integers specially. An integer term is a JS number
   # when it's in the safe range and a BigInt beyond it, and every other term is an object, so a
   # typeof check tells a small integer from everything else.
 
@@ -49,9 +49,33 @@ defmodule Hologram.Compiler.Bytecode.SmallIntegers do
     end
   end
 
+  @doc """
+  Returns the JS condition of an ordering comparison, `:<` or `:>=`, of any two operands.
+
+  The runtime function it calls compares small integers in place. A literal in the safe range is
+  written in place, any other becomes a constant.
+  """
+  @spec ordering(Context.t(), :< | :>=, [term]) :: {String.t(), Context.t()}
+  def ordering(context, name, [_left, _right] = operands) do
+    {[left, right], new_context} =
+      operands
+      |> Enum.map(&untyped/1)
+      |> Enum.map_reduce(context, fn operand, acc ->
+        if small_literal?(operand),
+          do: operand(acc, operand),
+          else: Context.operand(acc, operand)
+      end)
+
+    {"Interpreter.#{ordering_function(name)}(#{left}, #{right})", new_context}
+  end
+
   defp operand(context, {:integer, value}), do: {literal(value), context}
 
   defp operand(context, register), do: Context.register(context, register)
+
+  defp ordering_function(:<), do: "isLess"
+
+  defp ordering_function(:>=), do: "isAtLeast"
 
   defp register?({kind, _n}), do: kind in [:x, :y]
 

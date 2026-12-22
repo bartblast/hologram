@@ -92,11 +92,10 @@ export default class EtsTables {
   // holding a decoded copy keeps a deleted table's reference known, as on the BEAM.
   static canonicalReference(reference) {
     // Every decoded reference comes through here, and most pages have no tables. A reference of
-    // another node is never a table's, and encoding it would add its node to the node table.
+    // another node or page load is never a table's, and encoding it would add it to the node table.
     if (
       (byReference.size === 0 && deletedIds.size === 0) ||
-      reference.node !== ERTS.nodeTable.CLIENT_NODE ||
-      reference.creation !== 0
+      !ERTS.nodeTable.isLocal(reference.node, reference.creation)
     ) {
       return reference;
     }

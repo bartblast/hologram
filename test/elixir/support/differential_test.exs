@@ -326,7 +326,7 @@ defmodule Hologram.Test.DifferentialTest do
   -spec rev([integer()]) -> [integer()].
   rev(L) -> lists:reverse(L).
   -spec grow(ok) -> non_neg_integer().
-  grow(_) -> length(lists:seq(1, 12000000)).
+  grow(_) -> length(lists:seq(1, 1000000)).
   -spec loop(ok) -> ok.
   loop(X) -> loop(X).
   -spec die(ok) -> ok.
@@ -336,6 +336,8 @@ defmodule Hologram.Test.DifferentialTest do
   @planted_setup_js """
   Interpreter.defineErlangFunction("lists", "reverse", 1, (list) => Type.atom("planted"));
   """
+
+  @pausable_mfas [{:differential_test_pausable, :f, 1}]
 
   # Looks only at the processes the caller monitors, the worker among them. Searching all processes
   # can outlast the worker's time limit on a loaded machine. There's no try count since the worker
@@ -375,6 +377,38 @@ defmodule Hologram.Test.DifferentialTest do
   end
 
   defp run_binary, do: compile_erlang(@run_source, [:debug_info])
+
+  # A module whose f/1 returns its arg on the BEAM, through a function that pausable_setup_js/2
+  # replaces on JS.
+  defp pausable_binary do
+    load_beam(
+      compile_erlang("""
+      -module(differential_test_pausable_js).
+      -export([f/1]).
+      f(X) -> X.
+      """)
+    )
+
+    compile_erlang(
+      """
+      -module(differential_test_pausable).
+      -export([f/1, id/1]).
+      f(X) -> differential_test_pausable_js:f(X).
+      id(X) -> X.
+      """,
+      [:debug_info]
+    )
+  end
+
+  # Makes f/1 of the module give the first JS expression when it's compiled as plain code, and the
+  # second when it's compiled as pausable.
+  defp pausable_setup_js(plain_js, pausable_js) do
+    """
+    Interpreter.defineErlangFunction("differential_test_pausable_js", "f", 1, (x) =>
+      Erlang_Differential_Test_Pausable["f/1"].entry === undefined ? #{plain_js} : #{pausable_js},
+    );
+    """
+  end
 
   defp handcrafted_function(name, body),
     do: %{name: name, arity: 1, entry: 2, fail: 1, location: nil, body: body}
@@ -733,41 +767,21 @@ defmodule Hologram.Test.DifferentialTest do
   end
 
   test "a module run takes the functions to compile as pausable", %{tmp_dir: tmp_dir} do
-    source = """
-    -module(differential_test_pausable).
-    -export([f/1]).
-    f(X) -> differential_test_pausable_js:f(X).
-    """
-
-    binary = compile_erlang(source, [:debug_info])
+    binary = pausable_binary()
 
     # Gives another value when the module's f/1 is compiled as pausable.
-    setup_js = """
-    Interpreter.defineErlangFunction("differential_test_pausable_js", "f", 1, (x) =>
-      Erlang_Differential_Test_Pausable["f/1"].entry === undefined ? x : Type.atom("pausable"),
-    );
-    """
+    opts = [
+      only: [f: 1],
+      args: %{{:f, 1} => [[1]]},
+      setup_js: pausable_setup_js("x", ~s'Type.atom("pausable")')
+    ]
 
-    load_beam(
-      compile_erlang("""
-      -module(differential_test_pausable_js).
-      -export([f/1]).
-      f(X) -> X.
-      """)
-    )
-
-    opts = [args: %{{:f, 1} => [[1]]}, setup_js: setup_js]
     plain_run = run_module(binary, tmp_dir, opts)
 
     assert plain_run.passed > 0
     assert plain_run.different == []
 
-    pausable_run =
-      run_module(
-        binary,
-        tmp_dir,
-        [{:pausable, [{:differential_test_pausable, :f, 1}]} | opts]
-      )
+    pausable_run = run_module(binary, tmp_dir, [{:pausable, @pausable_mfas} | opts])
 
     assert pausable_run.passed == 0
     assert length(pausable_run.different) == plain_run.passed
@@ -945,8 +959,8 @@ defmodule Hologram.Test.DifferentialTest do
     end
   end
 
-  # grow/1 builds a list of 24 M words in a few hundred ms, so it's dropped by the heap limit, not
-  # the time limit, which it would finish under.
+  # grow/1 builds a list of 2 M words in under 100 ms, so it's dropped by the heap limit, not the time
+  # limit, which it would finish under.
   test "a module run drops a BEAM call past the heap limit", %{tmp_dir: tmp_dir} do
     run = run_module(run_binary(), tmp_dir, only: [{:grow, 1}], calls: 1)
 
@@ -1142,6 +1156,161 @@ defmodule Hologram.Test.DifferentialTest do
   test "assert_module_runs_like_beam/3 flunks when no call passed", %{tmp_dir: tmp_dir} do
     assert_raise ExUnit.AssertionError, ~r/no call passed/, fn ->
       assert_module_runs_like_beam(run_binary(), tmp_dir, only: [{:anno, 1}], skipped: [anno: 1])
+    end
+  end
+
+  test "assert_module_runs_like_beam_in_modes/4 runs each call once on the BEAM", %{
+    tmp_dir: tmp_dir
+  } do
+    binary =
+      compile_erlang(
+        """
+        -module(differential_test_counted).
+        -export([f/1]).
+        f(X) -> differential_test_counter ! {called, X}, X.
+        """,
+        [:debug_info]
+      )
+
+    setup_js = """
+    Interpreter.defineErlangFunction("differential_test_counted", "f", 1, (x) => x);
+    """
+
+    Process.register(self(), :differential_test_counter)
+
+    runs =
+      assert_module_runs_like_beam_in_modes(binary, tmp_dir, [[], [pausable: :all]],
+        calls: 0,
+        args: %{{:f, 1} => [[1], [2]]},
+        setup_js: setup_js
+      )
+
+    assert Enum.map(runs, & &1.passed) == [2, 2]
+
+    assert_received {:called, 1}
+    assert_received {:called, 2}
+    refute_received {:called, _arg}
+  end
+
+  test "assert_module_runs_like_beam_in_modes/4 compiles the JS of each mode for it", %{
+    tmp_dir: tmp_dir
+  } do
+    # The plain mode comes first, so the pausable one flunks only when the plain one passes.
+    error =
+      assert_raise ExUnit.AssertionError, fn ->
+        assert_module_runs_like_beam_in_modes(
+          pausable_binary(),
+          tmp_dir,
+          [[], [pausable: @pausable_mfas]],
+          only: [f: 1],
+          args: %{{:f, 1} => [[1]]},
+          setup_js: pausable_setup_js("x", ~s'Type.atom("pausable")')
+        )
+      end
+
+    assert error.message =~
+             ":differential_test_pausable compiled from bytecode as pausable code with seed"
+
+    assert error.message =~ "JS:   {:ok, :pausable}"
+  end
+
+  test "assert_module_runs_like_beam_in_modes/4 takes the stacktraces of each mode", %{
+    tmp_dir: tmp_dir
+  } do
+    # Only code compiled with stacktraces marks the tail call of f/1 with its line.
+    setup_js = """
+    let marked = false;
+    Interpreter.markTailCall = () => { marked = true; };
+
+    Interpreter.defineErlangFunction("differential_test_pausable_js", "f", 1, (_x) =>
+      Type.atom(marked ? "with" : "without"),
+    );
+    """
+
+    runs =
+      assert_module_runs_like_beam_in_modes(
+        pausable_binary(),
+        tmp_dir,
+        [[], [stacktraces?: false]],
+        calls: 0,
+        args: %{{:f, 1} => [[1]], {:id, 1} => [[1]]},
+        known: %{{:f, 1} => "#0"},
+        setup_js: setup_js
+      )
+
+    assert [
+             [{{:f, [1]}, {:ok, 1}, {:ok, :with}}],
+             [{{:f, [1]}, {:ok, 1}, {:ok, :without}}]
+           ] = Enum.map(runs, & &1.known)
+  end
+
+  test "assert_module_runs_like_beam_in_modes/4 checks a mode before it runs the next one", %{
+    tmp_dir: tmp_dir
+  } do
+    # The plain mode gives a different result, and the pausable one crashes node.
+    setup_js = """
+    #{pausable_setup_js(~s'Type.atom("plain")', "x")}
+    if (Erlang_Differential_Test_Pausable["f/1"].entry !== undefined) throw new Error("planted");
+    """
+
+    opts = [only: [f: 1], args: %{{:f, 1} => [[1]]}, setup_js: setup_js]
+    binary = pausable_binary()
+
+    assert_raise RuntimeError, ~r/planted/, fn ->
+      assert_module_runs_like_beam_in_modes(binary, tmp_dir, [[pausable: @pausable_mfas]], opts)
+    end
+
+    assert_raise ExUnit.AssertionError, ~r/compiled from bytecode with seed/, fn ->
+      assert_module_runs_like_beam_in_modes(
+        binary,
+        tmp_dir,
+        [[], [pausable: @pausable_mfas]],
+        opts
+      )
+    end
+  end
+
+  test "assert_module_runs_like_beam_in_modes/4 returns the runs in the order of the modes", %{
+    tmp_dir: tmp_dir
+  } do
+    runs =
+      assert_module_runs_like_beam_in_modes(
+        pausable_binary(),
+        tmp_dir,
+        [[], [pausable: @pausable_mfas]],
+        calls: 0,
+        args: %{{:f, 1} => [[1]], {:id, 1} => [[1]]},
+        known: %{{:f, 1} => "#0"},
+        setup_js: pausable_setup_js(~s'Type.atom("plain")', ~s'Type.atom("pausable")')
+      )
+
+    assert [
+             [{{:f, [1]}, {:ok, 1}, {:ok, :plain}}],
+             [{{:f, [1]}, {:ok, 1}, {:ok, :pausable}}]
+           ] = Enum.map(runs, & &1.known)
+  end
+
+  # The module doesn't exist, so running anything first would raise another error.
+  test "assert_module_runs_like_beam_in_modes/4 raises on bad modes before it runs anything", %{
+    tmp_dir: tmp_dir
+  } do
+    for {modes, opts, message} <- [
+          {[[]], [pausable: :all],
+           ":pausable can't be given as an option next to a list of modes"},
+          {[[]], [stacktraces?: false],
+           ":stacktraces? can't be given as an option next to a list of modes"},
+          {[[seed: 1]], [], ~r/unknown keys \[:seed\]/},
+          {[], [], "the list of modes can't be empty"},
+          {[[], [pausable: :all]], [compiler: :ir], ":pausable can't be given with compiler: :ir"}
+        ] do
+      assert_raise ArgumentError, message, fn ->
+        assert_module_runs_like_beam_in_modes(
+          :differential_test_absent,
+          tmp_dir,
+          modes,
+          opts
+        )
+      end
     end
   end
 end

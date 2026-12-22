@@ -18,7 +18,10 @@ defineRuntimeGlobals();
 // Always update both together.
 
 describe("Erlang_Erts_Internal", () => {
-  const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+  const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+    99999,
+    ERTS.nodeTable.clientCreation,
+  ]);
   const nonPort = Type.integer(1);
   const remotePort = Type.port("a@host", [5, 7]);
   const unknownName = Type.atom("nosuch_hologram");
@@ -329,7 +332,11 @@ describe("Erlang_Erts_Internal", () => {
     it("plausible args", () => {
       const result = createDistChannel(
         Type.atom("a@host"),
-        Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]),
+        Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          0,
+          1,
+          ERTS.nodeTable.clientCreation,
+        ]),
         Type.tuple([Type.integer(0), Type.integer(1)]),
       );
 
@@ -2257,7 +2264,11 @@ describe("Erlang_Erts_Internal", () => {
 
   describe("port_connect/2", () => {
     const portConnect = Erlang_Erts_Internal["port_connect/2"];
-    const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
+    const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      0,
+      1,
+      ERTS.nodeTable.clientCreation,
+    ]);
 
     it("closed local port", () => {
       const result = portConnect(closedPort, pid);

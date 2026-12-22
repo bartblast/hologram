@@ -86,4 +86,46 @@ defmodule Hologram.Compiler.Bytecode.SmallIntegersTest do
       end
     end
   end
+
+  describe "ordering/3" do
+    test "each comparison has its runtime function", %{context: context} do
+      assert {"Interpreter.isLess(x0, y1)", new_context} =
+               ordering(context, :<, [{:x, 0}, {:y, 1}])
+
+      assert new_context.registers == MapSet.new([{:x, 0}, {:y, 1}])
+
+      assert {"Interpreter.isAtLeast(x0, y1)", _context} =
+               ordering(context, :>=, [{:x, 0}, {:y, 1}])
+    end
+
+    test "a register with a type", %{context: context} do
+      assert {"Interpreter.isLess(x0, x1)", _context} =
+               ordering(context, :<, [{:tr, {:x, 0}, {:t_integer, :any}}, {:x, 1}])
+    end
+
+    test "integer literals in the safe range need no constant", %{context: context} do
+      assert {"Interpreter.isLess(x0, 9007199254740991)", right_context} =
+               ordering(context, :<, [{:x, 0}, {:integer, @max}])
+
+      assert {"Interpreter.isLess(-5, x0)", left_context} =
+               ordering(context, :<, [{:integer, -5}, {:x, 0}])
+
+      assert {"Interpreter.isLess(1, 2)", both_context} =
+               ordering(context, :<, [{:integer, 1}, {:integer, 2}])
+
+      assert right_context.constants == %{}
+      assert left_context.constants == %{}
+      assert both_context.constants == %{}
+    end
+
+    test "any other literal is a constant", %{context: context} do
+      for operand <- [{:integer, @max + 1}, {:float, 1.0}, {:atom, :a}, {:literal, {1}}, nil] do
+        assert {"Interpreter.isLess(x0, c0)", _context} =
+                 ordering(context, :<, [{:x, 0}, operand])
+
+        assert {"Interpreter.isLess(c0, x0)", _context} =
+                 ordering(context, :<, [operand, {:x, 0}])
+      end
+    end
+  end
 end

@@ -12,6 +12,7 @@ defmodule Hologram.Test.StdlibPage do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
+  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.StdlibSuite
 
   @root Path.expand("../../..", __DIR__)
@@ -127,9 +128,10 @@ defmodule Hologram.Test.StdlibPage do
     suite_js =
       suite_mfas
       |> Enum.group_by(&elem(&1, 0), fn {_module, name, arity} -> {name, arity} end)
-      |> Enum.map_join("\n", fn {module, functions} ->
+      |> Enum.map(fn {module, functions} ->
         compile_module(PLT.get!(erlang_info_plt, module), functions, mfa_sets)
       end)
+      |> BytecodeRunner.with_shared_names()
 
     clause_heads_js = Compiler.render_manually_ported_clause_heads(ir_plt, [])
 

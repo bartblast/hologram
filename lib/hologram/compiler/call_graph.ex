@@ -1596,7 +1596,10 @@ defmodule Hologram.Compiler.CallGraph do
   given modules included. The compile task uses it, before the graph is patched, to find the pages
   and components a change to those modules can affect: every way a page's bundle depends on a module
   is a path in the graph from a vertex of the page, or of a component it renders, to that module.
-  Given no module, it returns the empty set without reading the graph.
+  The exception is what changes through a protocol, since the walk stops at protocol functions: the
+  compile task finds the functions that start or stop waiting for a task, and the pages whose waiting
+  copies change, with checks of their own. Given no module, it returns the empty set without reading
+  the graph.
 
   The walk runs inside the call graph's agent, so the graph is not copied out. It cannot raise: it
   is a traversal of the graph and reads of the module info PLT, and a raise inside the agent would
@@ -3611,8 +3614,11 @@ defmodule Hologram.Compiler.CallGraph do
     # walk: a page that calls the protocol depends only on the implementations for its own types.
     # Its page state holds the ones for built-in types, and the data layer's kept reach the ones for
     # struct types (see list_page_impl_mfas/5), so the pages an edited implementation affects are
-    # found by that intersection rather than through the dispatch edges. Editing a protocol module
-    # itself still reaches its callers, since the target modules are unioned back in.
+    # found by that intersection rather than through the dispatch edges. What an implementation
+    # changes in its protocol's callers, which functions wait for a task and which waiting copies a
+    # page holds, is found apart from this walk (see async_changed_modules/3 in the compile task and
+    # Hologram.Compiler.partition_pages_to_rebuild/3). Editing a protocol module itself still reaches
+    # its callers, since the target modules are unioned back in.
     |> Enum.reject(protocol_function_mfa?)
     |> MapSet.new(&vertex_module/1)
     |> MapSet.union(target_modules)

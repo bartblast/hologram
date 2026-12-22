@@ -56,7 +56,7 @@ defmodule Hologram.Compiler.Bytecode.FrameSizes do
   instruction that's never reached.
 
   The instructions are a function's body, with its tail fun calls already folded into
-  `call_fun_last` and `call_fun2_last`.
+  `call_fun_last` and `call_fun2_last`. Other folded instructions don't change the sizes.
   """
   @spec list([BeamFile.instruction()]) :: [size | nil]
   def list([]), do: []

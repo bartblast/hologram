@@ -2,21 +2,31 @@ defmodule Hologram.Compiler.Bytecode do
   @moduledoc """
   Compiles a module's BEAM bytecode to JavaScript.
 
-  The output is an IIFE that declares the module's constants once, registers the module's native
-  record definitions with `Interpreter.defineNativeRecord`, then registers every compiled function
-  with `Interpreter.defineErlangFunction`, local functions with `isExported` false, which leaves
-  them off the module proxy, as compiled code calls them by their JS names. A function of the copy
-  set gets a waiting copy after it, registered with `Interpreter.defineErlangFunctionCopy`. Last, it
-  registers each lambda the compiled functions make a fun of with
-  `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its code. Each
-  function takes its arguments as the registers `x0`, `x1`, ... and declares every other register
-  and local it uses at its top. Registers hold terms, and also binary match contexts and match
-  positions, which aren't terms and never reach user code. A function without labels, jumps or a
-  catch block is straight code. Any other function runs a labeled loop around a switch on `label`,
-  one case per label, consecutive cases falling through like BEAM code, wrapped in `try` when it has
-  a catch block. The table lookups of `:unicode_util` are the exception: each one is a call on the
-  module's instance of the `StringUnicode` class, `unicode`, declared after the constants (see
+  The output is an IIFE that declares the module's name as `m` and the module's constants once,
+  registers the module's native record definitions with `Interpreter.defineNativeRecord`, then
+  registers every compiled function with `Interpreter.defineErlangFunction`, local functions with
+  `isExported` false, which leaves them off the module proxy, as compiled code calls them by their JS
+  names. A function of the copy set gets a waiting copy after it, registered with
+  `Interpreter.defineErlangFunctionCopy`. Last, it registers each lambda the compiled functions make
+  a fun of with `Interpreter.defineCompiledLambda`, so a fun restored from its saved form finds its
+  code, and keeps the definition it returns as `l0`, `l1`, ..., which the functions make their funs
+  from with `Type.compiledFunctionOf`. The functions read the definitions only when they are called,
+  and nothing calls them while the IIFE runs. Each function takes its arguments as the registers
+  `x0`, `x1`, ... and declares every other register and local it uses at its top. Registers hold
+  terms, and also binary match contexts and match positions, which aren't terms and never reach user
+  code. A function without labels, jumps or a catch block is straight code. Any other function runs
+  a labeled loop around a switch on `label`, one case per label, consecutive cases falling through
+  like BEAM code, wrapped in `try` when it has a catch block. BEAM labels run through the whole
+  module, but the output numbers each function's labels as if it were the module's first, from its
+  entry label 2 on, so similar functions give the same text, which compresses better. The table
+  lookups of `:unicode_util` aren't compiled from their code: each one is a call on the module's
+  instance of the `StringUnicode` class, `unicode`, declared after the constants (see
   `Hologram.Compiler.Bytecode.UnicodeTables`).
+
+  The output spells out what it uses from the runtime, like `Type.tupleGet(`, so it runs on its own. A
+  build replaces those with short names that a bundle declares once, by a pass over the output's text.
+  The pass needs strings to be only in double quotes, and no comments, template literals or regex
+  literals (see `Hologram.Compiler.Bytecode.SharedNames`).
 
   ## Pausable functions
 
@@ -87,20 +97,23 @@ defmodule Hologram.Compiler.Bytecode do
 
   The layout handles labels and line instructions itself, and first turns each tail fun call
   (call_fun or call_fun2 followed by deallocate and return) into the pseudo-instruction
-  call_fun_last or call_fun2_last, as the BEAM loader does. `erlang:hibernate/0`, whose body only
-  stands for an instruction of the BEAM, is compiled from a body that waits for a message instead.
-  The layout sends every other instruction to the instruction family that claims its key: the
-  opcode, or `{opcode, name}` for instructions like `{:test, :is_list, ...}` or
-  `{:bif, :raise, ...}`, which is looked up first. A family module has `instructions/0`, returning
-  the keys it claims, and `encode(instruction, context) :: {iodata, context}`, using the helpers of
+  call_fun_last or call_fun2_last, as the BEAM loader does, and each is_tuple test followed by a
+  test_arity test of the same term with the same fail label into the test is_tuple_of_size.
+  `erlang:hibernate/0`, whose body only stands for an instruction of the BEAM, is compiled from a
+  body that waits for a message instead. The layout sends every other instruction to the
+  instruction family that claims its key: the opcode, or `{opcode, name}` for instructions like
+  `{:test, :is_list, ...}` or `{:bif, :raise, ...}`, which is looked up first. A family module has
+  `instructions/0`, returning the keys it claims, and
+  `encode(instruction, context) :: {iodata, context}`, using the helpers of
   `Hologram.Compiler.Bytecode.Context`. The statements it returns must:
 
     1. use only declared names: registers and locals recorded through the context helpers,
        constants, local functions and the runtime globals,
     2. wrap any temporary declaration in its own `{ ... }` block, since all cases of a switch
        share one scope,
-    3. jump only through `Context.jump/2` (`continue body;` also works from inside the family's
-       own loop),
+    3. jump only through `Context.jump/2`, or `Context.jump_statements/2` where several statements
+       fit without braces, like in a clause of a JS switch (`continue body;` also works from inside
+       the family's own loop), and write any other label with `Context.label_js/2`,
     4. never fall through after a jump or a return,
     5. write the current location (`context.location`) onto the function's frame with
        `Context.location_js/1` before a call or a raise, since frames are registered without a
@@ -127,7 +140,9 @@ defmodule Hologram.Compiler.Bytecode do
     8. return a result with `Context.return_js/2`, as a function in pausable mode returns by
        writing it to `X[0]` and returning `S.pop()`, or, when its JS function calls itself, by
        going on in place when the caller is in the same JS function. `return` alone stands only
-       before a call that always raises.
+       before a call that always raises. When the `return` instruction follows statements that are
+       only `x0 = <expression>;`, the output returns the expression itself, so what comes after
+       `x0 = ` has to be one expression, with no comma outside brackets.
   """
 
   alias Hologram.Compiler.Bytecode.BeamFile
@@ -220,10 +235,11 @@ defmodule Hologram.Compiler.Bytecode do
 
     IO.iodata_to_binary([
       "(() => {\n",
+      module_name_js(context, beam_file.records),
       scheduler_js(context),
       constants_js(context),
       unicode_js(context),
-      Enum.map(beam_file.records, &record_js(&1, beam_file.module)),
+      Enum.map(beam_file.records, &record_js/1),
       functions_js,
       lambdas_js(context),
       "})();\n"
@@ -558,9 +574,7 @@ defmodule Hologram.Compiler.Bytecode do
     [
       "const ",
       Map.fetch!(context.functions, key),
-      " = Interpreter.definePausableFunction(",
-      encode_atom(context.module),
-      ", ",
+      " = Interpreter.definePausableFunction(m, ",
       encode_atom(member.name),
       ", #{member.arity}, (S) => #{group_name}(S, #{member.entry})",
       if(MapSet.member?(exports, key), do: ");\n", else: ", false);\n")
@@ -611,9 +625,7 @@ defmodule Hologram.Compiler.Bytecode do
       js_name,
       " = Interpreter.defineErlang",
       define,
-      "(",
-      encode_atom(context.module),
-      ", ",
+      "(m, ",
       encode_atom(context.function),
       ", ",
       Integer.to_string(context.arity),
@@ -630,11 +642,12 @@ defmodule Hologram.Compiler.Bytecode do
   # its callee raised.
   defp pausable_function_js(function, context, js_name, body_js, exported?) do
     catches? = context.catches? and context.resume_labels != []
+    entry_label = Context.label_js(context, context.entry)
 
     params =
       cond do
-        catches? -> "S, label = #{context.entry}, thrown"
-        loop?(function, context) -> "S, label = #{context.entry}"
+        catches? -> "S, label = #{entry_label}, thrown"
+        loop?(function, context) -> "S, label = #{entry_label}"
         true -> "S"
       end
 
@@ -648,9 +661,7 @@ defmodule Hologram.Compiler.Bytecode do
     [
       "const ",
       js_name,
-      " = Interpreter.definePausableFunction(",
-      encode_atom(context.module),
-      ", ",
+      " = Interpreter.definePausableFunction(m, ",
       encode_atom(context.function),
       ", ",
       Integer.to_string(context.arity),
@@ -672,12 +683,44 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   defp compile_instructions(function, function_context, table) do
-    function.body
-    |> fold_fun_tail_calls()
-    |> with_frame_sizes(function_context)
-    |> Enum.map_reduce(function_context, fn {instruction, frame_size}, context ->
-      compile_instruction(instruction, %{context | frame_size: frame_size}, table)
-    end)
+    {reversed_body_js, context} =
+      function.body
+      |> fold_instructions()
+      |> with_frame_sizes(function_context)
+      |> Enum.reduce({[], function_context}, fn {instruction, frame_size}, {body_js, context} ->
+        {js, new_context} =
+          compile_instruction(instruction, %{context | frame_size: frame_size}, table)
+
+        {put_js(body_js, instruction, js, new_context), new_context}
+      end)
+
+    {Enum.reverse(reversed_body_js), context}
+  end
+
+  # Puts an instruction's JS before the JS of the instructions that precede it. An instruction with
+  # no JS, like deallocate or line, leaves nothing, so it can stand between an x0 = <expression>;
+  # and the return that takes the expression. A label always has JS, so a return that code can jump
+  # to keeps reading x0. Pausable code returns through X[0] and keeps x0 too.
+  defp put_js(body_js, _instruction, [], _context), do: body_js
+
+  defp put_js([previous_js | rest] = body_js, :return, js, %Context{mode: mode} = context)
+       when mode != :pausable do
+    case x0_value(previous_js) do
+      nil -> [js | body_js]
+      value_js -> [[Context.return_js(context, value_js), "\n"] | rest]
+    end
+  end
+
+  defp put_js(body_js, _instruction, js, _context), do: [js | body_js]
+
+  # The expression an instruction's JS sets x0 to, or nil when the JS isn't that one statement alone.
+  # A semicolon in a string counts as the end of a statement too, which only leaves the code as it
+  # is.
+  defp x0_value(js) do
+    case Regex.run(~r/\Ax0 = ([^;\n]+);\n\z/, IO.iodata_to_binary(js)) do
+      [_js, value_js] -> value_js
+      nil -> nil
+    end
   end
 
   # Whether the function's code is in the loop and switch over labels.
@@ -697,15 +740,31 @@ defmodule Hologram.Compiler.Bytecode do
   # (i_call_fun_last), which drops the caller's frame, so they become the pseudo-instruction
   # call_fun_last or call_fun2_last here. erlc emits the three adjacent, so a label between them
   # leaves them as they are.
-  defp fold_fun_tail_calls([{:call_fun, arity}, {:deallocate, _n}, :return | rest]),
-    do: [{:call_fun_last, arity} | fold_fun_tail_calls(rest)]
+  defp fold_instructions([{:call_fun, arity}, {:deallocate, _n}, :return | rest]),
+    do: [{:call_fun_last, arity} | fold_instructions(rest)]
 
-  defp fold_fun_tail_calls([{:call_fun2, tag, arity, fun}, {:deallocate, _n}, :return | rest]),
-    do: [{:call_fun2_last, tag, arity, fun} | fold_fun_tail_calls(rest)]
+  defp fold_instructions([{:call_fun2, tag, arity, fun}, {:deallocate, _n}, :return | rest]),
+    do: [{:call_fun2_last, tag, arity, fun} | fold_instructions(rest)]
 
-  defp fold_fun_tail_calls([instruction | rest]), do: [instruction | fold_fun_tail_calls(rest)]
+  # erlc tests the size of a tuple right after testing that the term is one. With one operand and one
+  # fail label, the two become the pseudo-instruction is_tuple_of_size. An operand can have a type
+  # in one test and not in the other.
+  defp fold_instructions([
+         {:test, :is_tuple, fail, [term]} = is_tuple,
+         {:test, :test_arity, other_fail, [tuple, size]} = test_arity | rest
+       ]) do
+    if fail == other_fail and untyped(term) == untyped(tuple),
+      do: [{:test, :is_tuple_of_size, fail, [term, size]} | fold_instructions(rest)],
+      else: [is_tuple, test_arity | fold_instructions(rest)]
+  end
 
-  defp fold_fun_tail_calls([]), do: []
+  defp fold_instructions([instruction | rest]), do: [instruction | fold_instructions(rest)]
+
+  defp fold_instructions([]), do: []
+
+  defp untyped({:tr, register, _type}), do: register
+
+  defp untyped(operand), do: operand
 
   # In the BEAM file erlang:hibernate/0 only calls itself. The BEAM loader turns each call of it into
   # an instruction that puts the process to sleep until its mailbox has a message. So it's compiled
@@ -728,7 +787,8 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp replace_hibernate_body(function, _module), do: function
 
-  defp compile_instruction({:label, label}, context, _table), do: {"case #{label}:\n", context}
+  defp compile_instruction({:label, label}, context, _table),
+    do: {"case #{Context.label_js(context, label)}:\n", context}
 
   defp compile_instruction({:line, [{:location, file, line}]}, context, _table),
     do: {[], %{context | location: {file, line}}}
@@ -775,6 +835,12 @@ defmodule Hologram.Compiler.Bytecode do
 
   defp key_name(opcode), do: Atom.to_string(opcode)
 
+  # The module's atom text, which every function and record definition takes, and which the code of
+  # the functions names too. A module with neither has no use for it.
+  defp module_name_js(%Context{functions: functions}, []) when functions == %{}, do: []
+
+  defp module_name_js(context, _records), do: ["const m = ", encode_atom(context.module), ";\n"]
+
   # The scheduler never replaces the register file, so it's read once.
   defp scheduler_js(context) do
     if pausable_functions(context) == [],
@@ -805,16 +871,14 @@ defmodule Hologram.Compiler.Bytecode do
     |> UnicodeTables.instance_js(Map.has_key?(context.functions, {:lookup, 1}))
   end
 
-  defp record_js(record, module) do
+  defp record_js(record) do
     field_names =
       Enum.map_join(record.fields, ", ", fn {name, _default} -> Constant.encode(name) end)
 
     defaults = Enum.map_join(record.fields, ", ", fn {_name, default} -> default_js(default) end)
 
     [
-      "Interpreter.defineNativeRecord(",
-      encode_atom(module),
-      ", ",
+      "Interpreter.defineNativeRecord(m, ",
       encode_atom(record.name),
       ", ",
       to_string(record.exported?),
@@ -841,12 +905,12 @@ defmodule Hologram.Compiler.Bytecode do
       end
 
     context.lambdas
-    |> Enum.sort_by(fn {{name, _arity, index, _old_uniq}, _js} -> {index, name} end)
-    |> Enum.map(fn {{name, arity, index, old_uniq}, js} ->
+    |> Enum.sort_by(fn {{name, _arity, index, _old_uniq}, _lambda} -> {index, name} end)
+    |> Enum.map(fn {{name, arity, index, old_uniq}, {js_name, js}} ->
       [
-        "Interpreter.defineCompiledLambda(",
-        encode_atom(context.module),
-        ", ",
+        "const ",
+        js_name,
+        " = Interpreter.defineCompiledLambda(m, ",
         encode_atom(name),
         ", #{arity}, #{index}, #{old_uniq}, ",
         js,
@@ -900,7 +964,8 @@ defmodule Hologram.Compiler.Bytecode do
   end
 
   defp loop_js(context, body_js) do
-    switch_js = ["switch (label) {\ncase #{context.entry}:\n", body_js, "}\n"]
+    entry_label = Context.label_js(context, context.entry)
+    switch_js = ["switch (label) {\ncase #{entry_label}:\n", body_js, "}\n"]
 
     loop_js =
       if context.catch do
@@ -912,7 +977,7 @@ defmodule Hologram.Compiler.Bytecode do
     # In pausable mode the label to start at is a param.
     if context.mode == :pausable,
       do: loop_js,
-      else: ["let label = #{context.entry};\n", loop_js]
+      else: ["let label = #{entry_label};\n", loop_js]
   end
 
   defp encode_atom(atom) do

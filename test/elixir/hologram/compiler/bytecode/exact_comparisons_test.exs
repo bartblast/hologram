@@ -55,7 +55,7 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisonsTest do
       operands = [{:x, 0}, {:literal, {:ok, 0, []}}]
 
       check =
-        "Type.isTuple(x0) && Type.tupleSize(x0) === 3 && Type.tupleGet(x0, 0) === c0 && " <>
+        "Type.isTupleOfSize(x0, 3) && Type.tupleGet(x0, 0) === c0 && " <>
           "Type.tupleGet(x0, 1) === 0 && Type.isEmptyList(Type.tupleGet(x0, 2))"
 
       assert {:ok, ^check, new_context} = condition(context, operands, false)
@@ -68,7 +68,7 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisonsTest do
 
     test "an empty tuple", %{context: context} do
       operands = [{:x, 0}, {:literal, {}}]
-      check = "Type.isTuple(x0) && Type.tupleSize(x0) === 0"
+      check = "Type.isTupleOfSize(x0, 0)"
 
       assert js(context, operands, false) == check
       assert js(context, operands, true) == "!(#{check})"
@@ -76,13 +76,13 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisonsTest do
 
     test "a tuple with a big integer", %{context: context} do
       assert js(context, [{:x, 0}, {:literal, {9_007_199_254_740_992}}], false) ==
-               "Type.isTuple(x0) && Type.tupleSize(x0) === 1 && " <>
+               "Type.isTupleOfSize(x0, 1) && " <>
                  "Type.tupleGet(x0, 0) === 9007199254740992n"
     end
 
     test "a tuple of the largest size and one above it", %{context: context} do
       assert js(context, [{:x, 0}, {:literal, {127, 0, 0, 1}}], false) ==
-               "Type.isTuple(x0) && Type.tupleSize(x0) === 4 && Type.tupleGet(x0, 0) === 127 && " <>
+               "Type.isTupleOfSize(x0, 4) && Type.tupleGet(x0, 0) === 127 && " <>
                  "Type.tupleGet(x0, 1) === 0 && Type.tupleGet(x0, 2) === 0 && " <>
                  "Type.tupleGet(x0, 3) === 1"
 
@@ -95,7 +95,7 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisonsTest do
       assert js(context, [nil, {:x, 0}], false) == "Type.isEmptyList(x0)"
 
       assert js(context, [{:literal, {1}}, {:x, 0}], false) ==
-               "Type.isTuple(x0) && Type.tupleSize(x0) === 1 && Type.tupleGet(x0, 0) === 1"
+               "Type.isTupleOfSize(x0, 1) && Type.tupleGet(x0, 0) === 1"
     end
 
     test "an atom and an integer given as literals", %{context: context} do

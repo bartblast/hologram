@@ -2,9 +2,10 @@
 
 /* eslint-disable hologram/no-term-field-access -- NodeTable.data is a JS Map, not a term */
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {assert, defineRuntimeGlobals, sinon} from "../support/helpers.mjs";
 
 import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import Utils from "../../../assets/js/utils.mjs";
 
 defineRuntimeGlobals();
 
@@ -13,10 +14,42 @@ describe("NodeTable", () => {
     NodeTable.reset();
   });
 
+  describe("clientCreation", () => {
+    it("is a 32-bit integer", () => {
+      assert.isTrue(Number.isInteger(NodeTable.clientCreation));
+      assert.isAtLeast(NodeTable.clientCreation, 4);
+      assert.isAtMost(NodeTable.clientCreation, 2 ** 32 - 1);
+    });
+
+    it("is never one of the creations of the old external formats", async () => {
+      const stub = sinon.stub(Utils, "randomUint32").returns(0);
+
+      try {
+        // The query makes a new copy of the module, which picks its creation again.
+        const module =
+          await import("../../../assets/js/erts/node_table.mjs?lowest-creation");
+
+        assert.equal(module.default.clientCreation, 4);
+      } finally {
+        stub.restore();
+      }
+    });
+  });
+
   describe("getLocalIncarnationId()", () => {
-    it("returns 0 for client node with creation 0", () => {
-      const result = NodeTable.getLocalIncarnationId("hologram_client", 0);
+    it("returns 0 for client node with this page load's creation", () => {
+      const result = NodeTable.getLocalIncarnationId(
+        "hologram_client",
+        NodeTable.clientCreation,
+      );
+
       assert.equal(result, 0);
+    });
+
+    it("returns an auto-incremented ID for client node with creation 0", () => {
+      const result = NodeTable.getLocalIncarnationId("hologram_client", 0);
+
+      assert.equal(result, 1);
     });
 
     it("returns an auto-incremented ID for client node with another creation", () => {
@@ -76,7 +109,10 @@ describe("NodeTable", () => {
     it("returns node and creation number for client node (localIncarnationId 0)", () => {
       const result = NodeTable.getNodeAndCreation(0);
 
-      assert.deepEqual(result, {node: NodeTable.CLIENT_NODE, creation: 0});
+      assert.deepEqual(result, {
+        node: NodeTable.CLIENT_NODE,
+        creation: NodeTable.clientCreation,
+      });
     });
 
     it("returns node and creation number for server node", () => {
@@ -92,6 +128,28 @@ describe("NodeTable", () => {
       const result = NodeTable.getNodeAndCreation(999);
 
       assert.equal(result, null);
+    });
+  });
+
+  describe("isLocal()", () => {
+    it("returns true for client node with this page load's creation", () => {
+      assert.isTrue(
+        NodeTable.isLocal(NodeTable.CLIENT_NODE, NodeTable.clientCreation),
+      );
+    });
+
+    it("returns false for client node with another creation", () => {
+      const creation = (NodeTable.clientCreation ^ 1) >>> 0;
+
+      assert.isFalse(NodeTable.isLocal(NodeTable.CLIENT_NODE, creation));
+    });
+
+    it("returns false for client node with creation 0", () => {
+      assert.isFalse(NodeTable.isLocal(NodeTable.CLIENT_NODE, 0));
+    });
+
+    it("returns false for another node with this page load's creation", () => {
+      assert.isFalse(NodeTable.isLocal("server1", NodeTable.clientCreation));
     });
   });
 
@@ -120,16 +178,24 @@ describe("NodeTable", () => {
 
       // Verify data was added
       assert.equal(NodeTable.data.size, 2);
-      assert.equal(NodeTable.reverseData.size, 3);
+      assert.equal(NodeTable.reverseData.size, 2);
       assert.equal(NodeTable.knownNodes.size, 1);
       assert.equal(NodeTable.sequence, 2);
 
       NodeTable.reset();
 
       assert.equal(NodeTable.data.size, 0);
-      assert.equal(NodeTable.reverseData.size, 1);
+      assert.equal(NodeTable.reverseData.size, 0);
       assert.equal(NodeTable.knownNodes.size, 0);
       assert.equal(NodeTable.sequence, 0);
+    });
+
+    it("keeps this page load's creation", () => {
+      const creation = NodeTable.clientCreation;
+
+      NodeTable.reset();
+
+      assert.equal(NodeTable.clientCreation, creation);
     });
   });
 });

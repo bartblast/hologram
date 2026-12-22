@@ -266,7 +266,7 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
       "Type.isNumber(#{js}) && " <>
         "(Type.isFloat(#{js}) ? Type.floatToNumber(#{js}) !== 0 : #{js} !== 0)"
 
-  defp predicate_js(:nonempty_list, js), do: "Type.isList(#{js}) && !Type.isEmptyList(#{js})"
+  defp predicate_js(:nonempty_list, js), do: "Type.isNonemptyList(#{js})"
 
   defp predicate_js(:number, js), do: "Type.isNumber(#{js})"
 
