@@ -31,6 +31,7 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
+import PageUser from "../../assets/js/page_user.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -638,7 +639,7 @@ describe("BackForward", () => {
       clearIdentityTracker();
       BootState.state = "pending";
       BootState.waiters = [];
-      Hologram.pageIdentityPeriod = null;
+      PageUser.identityPeriod = null;
       Hologram.virtualDocument = null;
     });
 
@@ -3826,7 +3827,7 @@ describe("BackForward", () => {
         ComponentRegistry.clear();
         App.instanceId = instanceId;
         BackForward.historyId = originalHistoryId;
-        Hologram.pageIdentityPeriod = null;
+        PageUser.identityPeriod = null;
         PageEpochs.domEpoch = 0;
         PageEpochs.registryEpoch = 0;
 
@@ -4275,7 +4276,7 @@ describe("BackForward", () => {
         await flushPromises();
 
         assert.strictEqual(App.instanceId, "restored-instance");
-        assert.equal(Hologram.pageIdentityPeriod, IdentityTracker.period);
+        assert.equal(PageUser.identityPeriod, IdentityTracker.period);
         sinon.assert.notCalled(fetchPageStub);
       });
 
@@ -4362,7 +4363,7 @@ describe("BackForward", () => {
           await flushPromises();
 
           assert.strictEqual(App.instanceId, "restored-instance");
-          assert.equal(Hologram.pageIdentityPeriod, IdentityTracker.period);
+          assert.equal(PageUser.identityPeriod, IdentityTracker.period);
           assert.equal(Sse.receiptsPeriod, IdentityTracker.period);
           sinon.assert.notCalled(fetchPageStub);
         } finally {

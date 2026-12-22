@@ -32,6 +32,7 @@ import MemoryStorage from "./memory_storage.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
+import PageUser from "./page_user.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
 import PortedFunctions from "./ported_functions.mjs";
 import Renderer from "./renderer.mjs";
@@ -124,12 +125,6 @@ export default class Hologram {
   static navigationCount = 0;
 
   // Made public to make tests easier
-  // The identity period the page on screen was produced in (see IdentityTracker): the one its
-  // server response arrived in, or for a restored page the one its snapshot answers for. The
-  // page's snapshot is stamped with it.
-  static pageIdentityPeriod = null;
-
-  // Made public to make tests easier
   static prefetchedPages = new Map();
 
   // Made public to make tests easier
@@ -176,20 +171,6 @@ export default class Hologram {
 
   static #isInitiated = false;
 
-  // The epoch the next mount runs under and the count of changes of the logged-in user when that
-  // epoch began: {epoch, actorKeyChanges}, noted where a navigation starts the epoch its page
-  // mounts under (see noteMountEpochStart). Null until a navigation notes one.
-  static #mountEpochStart = null;
-
-  // The change of user the last mount made, when it took up a page the server rendered for another
-  // user: {epoch, before, after}, the mounted page's epoch, the count of changes of the logged-in
-  // user when that epoch began and the count once the mount took in its data. What that page's own
-  // scripts dispatched during the transition was stamped before the count moved, by the mount or by
-  // the tab taking up the page's user while its code loaded, and still runs (see #isOfCurrentUser).
-  // A pushed action isn't the page's own and isn't kept. Null when the user didn't change since the
-  // epoch began.
-  static #mountedUserChange = null;
-
   // True while #runActions walks the queue. A running action can enqueue another one synchronously
   // (an event its own code fires on the DOM, a debounce flush), and that one is picked up by the
   // walk already on the stack rather than by a nested one, which would run it in the middle of its
@@ -235,28 +216,6 @@ export default class Hologram {
   static #serverError = null;
 
   static #shouldLoadMountData = true;
-
-  // Made public to make tests easier
-  //
-  // Asks the server who is logged in now, and loads the page afresh when that is another identity
-  // than the one the tab knew. Run for a document the browser brings back from its back/forward
-  // cache, which is exactly as it was left, page and runtime state included, while the identity
-  // can have changed in the meantime: a logout in a document loaded after it, for one. A page for
-  // a logged-in user is sent so that the browser keeps none, but an app can set its own caching,
-  // and a page for no logged-in user is kept. With no answer the page stays as it is.
-  static async checkIdentity() {
-    const period = IdentityTracker.period;
-    const identityTag = await Client.fetchIdentityTag();
-    const heldTag = IdentityTracker.tag;
-    const currentPeriod = IdentityTracker.observe(identityTag);
-
-    // The channel opens again without a post (see IdentityBroadcast.resume).
-    IdentityBroadcast.confirm(identityTag, {moved: identityTag !== heldTag});
-
-    if (currentPeriod !== period) {
-      BrowserLocation.reload();
-    }
-  }
 
   // Made public to make tests easier
   //
@@ -339,7 +298,7 @@ export default class Hologram {
   static enqueueAction(
     action,
     epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = $.#actorKeyChanges(),
+    actorKeyChanges = PageUser.actorKeyChanges(),
     isPushed = false,
   ) {
     ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed);
@@ -354,7 +313,7 @@ export default class Hologram {
   static enqueueActionAfterDelay(
     action,
     epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = $.#actorKeyChanges(),
+    actorKeyChanges = PageUser.actorKeyChanges(),
   ) {
     const delay = Erlang_Maps["get/3"](
       Type.atom("delay"),
@@ -384,7 +343,7 @@ export default class Hologram {
   static executeAction(
     action,
     epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = $.#actorKeyChanges(),
+    actorKeyChanges = PageUser.actorKeyChanges(),
   ) {
     // Before the target is looked up: the new user's page may be the one that holds it.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {
@@ -742,7 +701,7 @@ export default class Hologram {
     // user acted on is recorded now, while it is still the page on screen, and so is the logged-in
     // user it was acting as.
     const epoch = PageEpochs.domEpoch;
-    const actorKeyChanges = $.#actorKeyChanges();
+    const actorKeyChanges = PageUser.actorKeyChanges();
 
     const runDispatch = (dispatch) => {
       if (Dispatch.isAction(dispatch)) {
@@ -798,7 +757,7 @@ export default class Hologram {
               Erlang_Maps["get/2"](Type.atom("name"), dispatch),
             ),
           );
-        } else if (!$.#isOfCurrentUser(epoch, actorKeyChanges)) {
+        } else if (!PageUser.isCurrent(epoch, actorKeyChanges)) {
           // A debounce or a throttle held it while someone logged in or out. The server would run
           // it as the new user, with what the previous one typed.
           console.warn(
@@ -902,7 +861,7 @@ export default class Hologram {
 
     // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
     // the previous identity too.
-    if ($.#isOfEndedIdentity(payload)) {
+    if (PageUser.isOfEndedIdentity(payload)) {
       $.releaseClaimOf(payload);
 
       return $.#fetchForCurrentIdentity(
@@ -963,7 +922,7 @@ export default class Hologram {
       }
 
       // The identity can have changed while the snapshot was saved or the frame was awaited.
-      if ($.#isOfEndedIdentity(payload)) {
+      if (PageUser.isOfEndedIdentity(payload)) {
         $.releaseClaimOf(payload);
 
         $.#fetchForCurrentIdentity(
@@ -1128,17 +1087,6 @@ export default class Hologram {
     $.bootData = bootData;
     $.#bootDataBlock = block;
     $.#serverError = bootData.serverError ?? null;
-  }
-
-  // Made public to make tests easier
-  //
-  // Starts the identity tracker on the identity the server rendered the document for, and the seal
-  // of its user, from the boot data: the responses that follow are compared with it.
-  static initIdentity() {
-    IdentityTracker.init(
-      globalThis.Hologram.identityTag,
-      globalThis.Hologram.userSeal,
-    );
   }
 
   // Made public to make tests easier
@@ -1342,7 +1290,7 @@ export default class Hologram {
   static scheduleAction(
     action,
     epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = $.#actorKeyChanges(),
+    actorKeyChanges = PageUser.actorKeyChanges(),
     isPushed = false,
   ) {
     const delay = Erlang_Maps["get/3"](
@@ -1382,13 +1330,13 @@ export default class Hologram {
   //
   // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
   // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
-  // page's own scripts dispatched (see #isOfCurrentUser).
+  // page's own scripts dispatched (see PageUser.isCurrent).
   // Deps: [:maps.get/2]
   static schedulePushedAction(
     action,
     chunkDigests,
     epoch = PageEpochs.componentsEpoch,
-    actorKeyChanges = $.#actorKeyChanges(),
+    actorKeyChanges = PageUser.actorKeyChanges(),
   ) {
     $.requestChunks(chunkDigests);
 
@@ -1407,12 +1355,6 @@ export default class Hologram {
         );
       },
     );
-  }
-
-  // How many times the logged-in user changed (see LocalDatabase.actorKeyChanges). An app with no data
-  // layer has no logged-in user to follow, so the count never moves.
-  static #actorKeyChanges() {
-    return Hologram.dataLayer?.actorKeyChanges() ?? 0;
   }
 
   // Made public to make tests easier
@@ -1785,7 +1727,7 @@ export default class Hologram {
       ActionQueue.enqueue(
         action,
         PageEpochs.registryEpoch,
-        $.#actorKeyChanges(),
+        PageUser.actorKeyChanges(),
       );
     });
   }
@@ -1907,7 +1849,7 @@ export default class Hologram {
       // later is heard.
       IdentityBroadcast.resume();
 
-      Hologram.checkIdentity();
+      PageUser.checkIdentity();
       Sse.resume();
     }
 
@@ -2024,7 +1966,7 @@ export default class Hologram {
     // payload and dispatching.
     document.addEventListener("submit", Hologram.handleSubmitEvent, true);
 
-    $.initIdentity();
+    PageUser.initIdentity();
 
     // Recorded before anything is awaited: a jump to a #fragment can come at any point from here
     // on. Neither branch below changes the URL, and a snapshot restored at boot is of the page the
@@ -2121,8 +2063,8 @@ export default class Hologram {
   static #isMountOfPreviousUser() {
     if (!$.#shouldLoadMountData) {
       return (
-        $.pageIdentityPeriod !== null &&
-        !IdentityTracker.isCurrent($.pageIdentityPeriod)
+        PageUser.identityPeriod !== null &&
+        !IdentityTracker.isCurrent(PageUser.identityPeriod)
       );
     }
 
@@ -2133,43 +2075,6 @@ export default class Hologram {
       period !== undefined &&
       !IdentityTracker.isCurrent(period) &&
       Hologram.dataLayer?.holdsOtherUser($.#mountData.actorKey) === true
-    );
-  }
-
-  // Whether an action stamped with the given epoch and count of changes of the logged-in user was
-  // dispatched for the user the tab follows now. It was when no user change happened since, and when
-  // the only changes since are the tab taking up the user of the page it was dispatched for, during
-  // that page's transition (see #mountedUserChange) - however many times the count moved on the
-  // way, since all the page's scripts dispatched then was for the page's user. A pushed action was
-  // sent for the user the tab followed when it arrived, not for the page, so it counts only when no
-  // user change happened since.
-  static #isOfCurrentUser(epoch, actorKeyChanges, isPushed = false) {
-    const current = $.#actorKeyChanges();
-
-    if (actorKeyChanges === current) {
-      return true;
-    }
-
-    const change = $.#mountedUserChange;
-
-    // A stamp never exceeds the current count, so one from the change's start on is within it.
-    return (
-      !isPushed &&
-      change !== null &&
-      change.epoch === epoch &&
-      actorKeyChanges >= change.before &&
-      change.after === current
-    );
-  }
-
-  // Whether a payload was described for an identity that has since changed: a prefetch kept across
-  // a logout, or a response that left the server before one. A payload stamped with no period
-  // predates stamping.
-  static #isOfEndedIdentity(payload) {
-    return (
-      payload.identityPeriod !== null &&
-      payload.identityPeriod !== undefined &&
-      !IdentityTracker.isCurrent(payload.identityPeriod)
     );
   }
 
@@ -2319,9 +2224,7 @@ export default class Hologram {
     Hologram.#pageParams = mountData.pageParams;
     Hologram.#requestedPage = mountData.requestedPage;
 
-    $.pageIdentityPeriod = mountData.identityPeriod ?? null;
-    $.#recordPageUserSeal($.pageIdentityPeriod);
-    $.#recordReceiptsPeriod($.pageIdentityPeriod);
+    PageUser.takePeriod(mountData.identityPeriod ?? null);
 
     // A page whose code the tab holds keeps it, whatever digest the server serves it under now.
     if (!isPageModuleRegistered) {
@@ -2364,13 +2267,10 @@ export default class Hologram {
     // login made outside Hologram - and taking it in moves the count of changes of the logged-in
     // user. The tab can also have taken up that user while the page's code loaded, from the stream
     // or a handshake. What the page's own scripts dispatched during the transition was dispatched
-    // for that page, so it is recorded as of the user the mount takes up (see #isOfCurrentUser),
+    // for that page, so it is recorded as of the user the mount takes up (see PageUser.isCurrent),
     // counting from when the page's epoch began. A mount whose epoch no navigation noted counts
     // from here.
-    const actorKeyChangesBefore =
-      $.#mountEpochStart?.epoch === epoch
-        ? $.#mountEpochStart.actorKeyChanges
-        : $.#actorKeyChanges();
+    const changesBefore = PageUser.changesBeforeMount(epoch);
 
     if ($.#shouldLoadMountData) {
       // A navigation's mount data is held by now. Otherwise the mount reads the boot data block's,
@@ -2385,16 +2285,7 @@ export default class Hologram {
       Hologram.dataLayer?.mountRestoredPage();
     }
 
-    const actorKeyChangesAfter = $.#actorKeyChanges();
-
-    $.#mountedUserChange =
-      actorKeyChangesAfter === actorKeyChangesBefore
-        ? null
-        : {
-            epoch: epoch,
-            before: actorKeyChangesBefore,
-            after: actorKeyChangesAfter,
-          };
+    PageUser.noteMount(epoch, changesBefore);
 
     if (!isPageModuleRegistered) {
       $.#registerPageModule($.#pageModule);
@@ -2606,16 +2497,6 @@ export default class Hologram {
     });
   }
 
-  // Notes the count of changes of the logged-in user as the given epoch, the one a navigation's
-  // page mounts under, begins (see #mountEpochStart).
-  static noteMountEpochStart(epoch) {
-    $.#mountEpochStart = {epoch: epoch, actorKeyChanges: $.#actorKeyChanges()};
-
-    // The last mount's change of user is spent: what was dispatched for its page now belongs to a
-    // page that has been left.
-    $.#mountedUserChange = null;
-  }
-
   static #onReady(callback) {
     if (
       document.readyState === "interactive" ||
@@ -2757,7 +2638,7 @@ export default class Hologram {
     // level. What the destination's script dispatches from here on carries that epoch and waits
     // for the mount, while everything armed before this line belongs to the page being left.
     PageEpochs.beginOnScreen();
-    $.noteMountEpochStart(PageEpochs.domEpoch);
+    PageUser.noteMountEpochStart(PageEpochs.domEpoch);
 
     const pageModule = Deserializer.deserialize(payload.pageModule);
     const isPageModuleRegistered = $.isPageModuleRegistered(pageModule);
@@ -2914,7 +2795,7 @@ export default class Hologram {
         // its reply is dropped if that page has been left by the time it lands. An action that was
         // awaiting while someone logged in or out sends none: the server would run it as the new
         // user, with what the action had for the previous one.
-        if ($.#isOfCurrentUser(epoch, actorKeyChanges)) {
+        if (PageUser.isCurrent(epoch, actorKeyChanges)) {
           Client.sendCommand(nextCommand, epoch);
         } else {
           console.warn(
@@ -3021,20 +2902,6 @@ export default class Hologram {
 
     if (renderError !== undefined) {
       throw renderError;
-    }
-  }
-
-  // The page on screen acts for the user its period's responses were made for, whose seal its
-  // commands carry, so that a command refused by the CSRF check is answered according to that user.
-  static #recordPageUserSeal(identityPeriod) {
-    globalThis.Hologram.pageUserSeal = IdentityTracker.sealOf(identityPeriod);
-  }
-
-  // The receipts the page brought were issued for the identity it was rendered for, and a page
-  // that came with no period leaves it to the last handshake (see Sse.receiptsPeriod).
-  static #recordReceiptsPeriod(identityPeriod) {
-    if (identityPeriod !== null && identityPeriod !== undefined) {
-      Sse.receiptsPeriod = identityPeriod;
     }
   }
 
@@ -3166,9 +3033,7 @@ export default class Hologram {
     // A snapshot taken before snapshots saved the requested page has none.
     Hologram.#requestedPage = requestedPage ?? null;
 
-    $.pageIdentityPeriod = identityPeriod;
-    $.#recordPageUserSeal(identityPeriod);
-    $.#recordReceiptsPeriod(identityPeriod);
+    PageUser.takePeriod(identityPeriod);
 
     $.#scrollPosition = scrollPosition;
 
@@ -3243,9 +3108,9 @@ export default class Hologram {
 
         // Only once no page waits for its mount: until the mount takes in its data, it can't be told
         // whether the page's user is the one the tab took up while its code loaded (see
-        // #mountedUserChange). Dropped while its component is blocked, though: it has nothing to
+        // PageUser.isCurrent). Dropped while its component is blocked, though: it has nothing to
         // wait for then.
-        if (!$.#isOfCurrentUser(epoch, actorKeyChanges, isPushed)) {
+        if (!PageUser.isCurrent(epoch, actorKeyChanges, isPushed)) {
           ActionQueue.removeAt(index);
 
           console.warn(

@@ -13,6 +13,7 @@ import LiveReload from "./live_reload.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
+import PageUser from "./page_user.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -308,7 +309,7 @@ export default class BackForward {
       // otherwise an action armed before this point would settle against state that has been
       // replaced underneath it.
       PageEpochs.beginInRegistry();
-      Hologram.noteMountEpochStart(PageEpochs.registryEpoch);
+      PageUser.noteMountEpochStart(PageEpochs.registryEpoch);
     } finally {
       $.#popstatesDeciding -= 1;
     }
@@ -859,8 +860,8 @@ export default class BackForward {
       // The identity the page's state was produced for. The snapshot is restored only for it: in
       // this document while the period lasts, in another when the tag matches (see
       // #isSnapshotOfCurrentIdentity).
-      identityPeriod: Hologram.pageIdentityPeriod,
-      identityTag: IdentityTracker.tagFor(Hologram.pageIdentityPeriod),
+      identityPeriod: PageUser.identityPeriod,
+      identityTag: IdentityTracker.tagFor(PageUser.identityPeriod),
       instanceId: App.instanceId,
       // What the fields reading lazy types last showed, for the page to show again when it is
       // restored (see DataLayer.restoreAnswers).

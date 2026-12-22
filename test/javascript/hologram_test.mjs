@@ -51,6 +51,7 @@ import MountGate from "../../assets/js/mount_gate.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
+import PageUser from "../../assets/js/page_user.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -94,97 +95,6 @@ describe("Hologram", () => {
 
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.paths.clear();
-  });
-
-  describe("checkIdentity()", () => {
-    let confirmStub, fetchIdentityTagStub, reloadStub;
-
-    beforeEach(() => {
-      IdentityTracker.init("1.tag-1");
-      confirmStub = sinon.stub(IdentityBroadcast, "confirm");
-      fetchIdentityTagStub = sinon.stub(Client, "fetchIdentityTag");
-      reloadStub = sinon.stub(BrowserLocation, "reload");
-    });
-
-    afterEach(() => {
-      reloadStub.restore();
-      fetchIdentityTagStub.restore();
-      confirmStub.restore();
-      clearIdentityTracker();
-    });
-
-    // A logout in a document loaded after this one, for one.
-    it("loads the page afresh when the identity changed", async () => {
-      fetchIdentityTagStub.resolves("2.tag-2");
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnce(reloadStub);
-      assert.equal(IdentityTracker.tag, "2.tag-2");
-    });
-
-    // A click or a queued command can come back while the check waits for its answer, and see the
-    // change first.
-    it("loads the page afresh when another response saw the change first", async () => {
-      fetchIdentityTagStub.callsFake(async () => {
-        IdentityTracker.observe("2.tag-2");
-        return "2.tag-2";
-      });
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnce(reloadStub);
-    });
-
-    it("leaves the page as it is when the identity is the same", async () => {
-      fetchIdentityTagStub.resolves("1.tag-1");
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.notCalled(reloadStub);
-    });
-
-    it("has the other tabs told of the tag the answer named", async () => {
-      fetchIdentityTagStub.resolves("1.tag-1");
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnceWithExactly(confirmStub, "1.tag-1", {
-        moved: false,
-      });
-    });
-
-    it("says so when the answer moved the tracker, which posted the tag", async () => {
-      fetchIdentityTagStub.resolves("2.tag-2");
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnceWithExactly(confirmStub, "2.tag-2", {
-        moved: true,
-      });
-    });
-
-    it("tells the other tabs of the tag when another response moved the tracker to it first", async () => {
-      fetchIdentityTagStub.callsFake(async () => {
-        IdentityTracker.observe("2.tag-2");
-        return "2.tag-2";
-      });
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.calledOnceWithExactly(confirmStub, "2.tag-2", {
-        moved: false,
-      });
-    });
-
-    // Offline, say.
-    it("leaves the page as it is when no answer comes", async () => {
-      fetchIdentityTagStub.resolves(null);
-
-      await Hologram.checkIdentity();
-
-      sinon.assert.notCalled(reloadStub);
-    });
   });
 
   describe("defineDataModel()", () => {
@@ -5485,12 +5395,12 @@ describe("Hologram", () => {
         consoleErrorStub.restore();
         removeBundleScripts();
         clearIdentityTracker();
-        Hologram.pageIdentityPeriod = null;
+        PageUser.identityPeriod = null;
       });
 
       it("is stamped with the identity its page was put on screen for", async () => {
         IdentityTracker.init("1.tag-1");
-        Hologram.pageIdentityPeriod = IdentityTracker.period;
+        PageUser.identityPeriod = IdentityTracker.period;
 
         await Hologram.loadNewPage("/target", payloadFor("new"));
 
@@ -5505,7 +5415,7 @@ describe("Hologram", () => {
       it("is stamped with no identity tag when the identity changed since its page was put on screen", async () => {
         IdentityTracker.init("1.tag-1");
         const pagePeriod = IdentityTracker.period;
-        Hologram.pageIdentityPeriod = pagePeriod;
+        PageUser.identityPeriod = pagePeriod;
         IdentityTracker.observe("2.tag-2");
 
         await Hologram.loadNewPage("/target", payloadFor("new"));
@@ -5779,12 +5689,12 @@ describe("Hologram", () => {
           "Elixir.Hologram.Test.Fixtures.RestoredWhileOnItsWay",
         );
 
-        const originalPageIdentityPeriod = Hologram.pageIdentityPeriod;
+        const originalPageIdentityPeriod = PageUser.identityPeriod;
 
         // The entry's snapshot, saved when the browser was there, from a page whose code the tab
         // doesn't hold, for the identity that lasts now.
         IdentityTracker.init("1.tag-1");
-        Hologram.pageIdentityPeriod = IdentityTracker.period;
+        PageUser.identityPeriod = IdentityTracker.period;
         BackForward.historyId = "history-restored";
         BackForward.pageUrl = "/restored";
         history.replaceState("history-restored", "", "/restored");
@@ -5817,7 +5727,7 @@ describe("Hologram", () => {
         } finally {
           fetchPageDigestStub.restore();
           clearIdentityTracker();
-          Hologram.pageIdentityPeriod = originalPageIdentityPeriod;
+          PageUser.identityPeriod = originalPageIdentityPeriod;
         }
 
         assert.equal(savedSnapshot("history-left-page", "/left").url, "/left");
@@ -8245,7 +8155,7 @@ describe("Hologram", () => {
         Hologram.virtualDocument = null;
         removeBundleScripts();
         clearIdentityTracker();
-        Hologram.pageIdentityPeriod = null;
+        PageUser.identityPeriod = null;
       });
 
       it("are fetched", async () => {
@@ -8876,7 +8786,7 @@ describe("Hologram", () => {
         App.instanceId = instanceId;
         AssetPathRegistry.entries = assetPathEntries;
         BackForward.historyId = originalHistoryId;
-        Hologram.pageIdentityPeriod = null;
+        PageUser.identityPeriod = null;
         BackForward.pagePath = originalPagePath;
         Hologram.virtualDocument = null;
         LiveReload.pageBundleDigests.clear();
@@ -9557,7 +9467,7 @@ describe("Hologram", () => {
 
     beforeEach(() => {
       calls = {
-        check: sinon.stub(Hologram, "checkIdentity").resolves(),
+        check: sinon.stub(PageUser, "checkIdentity").resolves(),
         connect: sinon.stub(Client, "connect"),
         isConnected: sinon.stub(Client, "isConnected").returns(true),
         resumeBroadcast: sinon.stub(IdentityBroadcast, "resume"),
@@ -9916,32 +9826,6 @@ describe("Hologram", () => {
 
       clock.tick(0);
       assert.deepStrictEqual(executedNames(), ["submit"]);
-    });
-  });
-
-  describe("initIdentity()", () => {
-    let originalIdentityTag, originalUserSeal;
-
-    beforeEach(() => {
-      originalIdentityTag = globalThis.Hologram.identityTag;
-      originalUserSeal = globalThis.Hologram.userSeal;
-    });
-
-    afterEach(() => {
-      globalThis.Hologram.identityTag = originalIdentityTag;
-      globalThis.Hologram.userSeal = originalUserSeal;
-      IdentityTracker.init(null, null);
-    });
-
-    // Its commands carry the seal, which the server answers a refusal by the CSRF check by.
-    it("starts the identity tracker on the boot data's identity and user seal", () => {
-      globalThis.Hologram.identityTag = "1.tag-1";
-      globalThis.Hologram.userSeal = "seal-1";
-
-      Hologram.initIdentity();
-
-      assert.equal(IdentityTracker.tag, "1.tag-1");
-      assert.equal(IdentityTracker.sealOf(IdentityTracker.period), "seal-1");
     });
   });
 
@@ -11711,7 +11595,7 @@ describe("Hologram", () => {
       BackForward.historyId = originalHistoryId;
       Hologram.isMounting = false;
       Hologram.isServedStateMounted = false;
-      Hologram.pageIdentityPeriod = null;
+      PageUser.identityPeriod = null;
       BackForward.pagePath = originalPagePath;
       PageEpochs.registryEpoch = 0;
       LiveReload.pageBundleDigests.clear();

@@ -189,7 +189,7 @@ export default class Client {
   }
 
   // Asks the server for the tag of the identity the browser's session holds now (see
-  // Hologram.checkIdentity). Answers null when no answer comes - offline, say - which says nothing
+  // PageUser.checkIdentity). Answers null when no answer comes - offline, say - which says nothing
   // about the identity, and so does a server that doesn't answer in time: navigations and the sync
   // stream wait on this (see settleIdentity).
   static async fetchIdentityTag() {
