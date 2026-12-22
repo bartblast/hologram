@@ -33,6 +33,7 @@ import MountGate from "../../assets/js/mount_gate.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
@@ -237,7 +238,7 @@ describe("BackForward", () => {
 
       IdentityTracker.init("1.tag-1");
       BootState.state = "rendered";
-      Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+      PageRender.virtualDocument = {sel: "html", data: {}, children: []};
 
       loadDocument({
         ...serializedPage(pageModule, Type.map()),
@@ -300,7 +301,7 @@ describe("BackForward", () => {
       PageEpochs.domEpoch = 0;
       Hologram.loadingPageModule = null;
       PageEpochs.registryEpoch = 0;
-      Hologram.virtualDocument = null;
+      PageRender.virtualDocument = null;
     });
 
     for (const {assertAddressRefused, assertRefused, name, restore} of paths) {
@@ -647,7 +648,7 @@ describe("BackForward", () => {
     beforeEach(() => {
       IdentityTracker.init("1.tag-1");
       BootState.state = "rendered";
-      Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+      PageRender.virtualDocument = {sel: "html", data: {}, children: []};
     });
 
     afterEach(() => {
@@ -655,7 +656,7 @@ describe("BackForward", () => {
       BootState.state = "pending";
       BootState.waiters = [];
       PageUser.identityPeriod = null;
-      Hologram.virtualDocument = null;
+      PageRender.virtualDocument = null;
     });
 
     describe("the binding of the left page's subscriptions", () => {
@@ -1320,7 +1321,7 @@ describe("BackForward", () => {
         let domEpochDuringRender = null;
 
         const renderStub = sinon
-          .stub(Hologram, "render")
+          .stub(PageRender, "render")
           .callsFake(() => (domEpochDuringRender = PageEpochs.domEpoch));
 
         const scrollToStub = sinon.stub(window, "scrollTo");
@@ -1378,7 +1379,7 @@ describe("BackForward", () => {
         );
 
         const assetPathEntries = AssetPathRegistry.entries;
-        const renderStub = sinon.stub(Hologram, "render");
+        const renderStub = sinon.stub(PageRender, "render");
         const scrollToStub = sinon.stub(window, "scrollTo");
         const sseStartStub = sinon.stub(Sse, "start");
 
@@ -1559,7 +1560,7 @@ describe("BackForward", () => {
             return Promise.resolve(servedDigest);
           });
 
-        renderStub = sinon.stub(Hologram, "render");
+        renderStub = sinon.stub(PageRender, "render");
         scrollToStub = sinon.stub(window, "scrollTo");
         sseStartStub = sinon.stub(Sse, "start");
 
@@ -3081,7 +3082,7 @@ describe("BackForward", () => {
 
         globalThis.Hologram.config.liveReload = true;
         BackForward.historyId = "history-url-13";
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
+        PageRender.virtualDocument = {sel: "html", data: {}, children: []};
 
         seedSnapshot(
           PageSnapshots.key("history-url-restored-13", "/restored?tab=1"),
@@ -3103,7 +3104,7 @@ describe("BackForward", () => {
         } finally {
           fetchPageStub.restore();
           globalThis.Hologram.config.liveReload = originalLiveReload;
-          Hologram.virtualDocument = null;
+          PageRender.virtualDocument = null;
         }
       });
 
@@ -3282,7 +3283,7 @@ describe("BackForward", () => {
 
         const mirrorStub = sinon.stub(Vdom, "mirror").returns(pageRender);
 
-        Hologram.render();
+        PageRender.render();
 
         return mirrorStub;
       };
@@ -3295,7 +3296,7 @@ describe("BackForward", () => {
 
       beforeEach(() => {
         BootState.state = "pending";
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         instanceId = App.instanceId;
         originalHistoryId = BackForward.historyId;
         sinon.stub(console, "error");
@@ -3328,7 +3329,7 @@ describe("BackForward", () => {
         MountGate.require([]);
         MountGate.cancel();
         LiveReload.pageBundleDigests.delete(pageModule.value);
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
 
         sessionStorage.clear();
         ComponentRegistry.clear();
@@ -3474,7 +3475,7 @@ describe("BackForward", () => {
 
         sinon.stub(Renderer, "renderPage").throws(new Error("my render error"));
 
-        assert.throws(() => Hologram.render(), "my render error");
+        assert.throws(() => PageRender.render(), "my render error");
 
         await popstate;
 
@@ -3628,7 +3629,7 @@ describe("BackForward", () => {
 
           const assetPathEntries = AssetPathRegistry.entries;
           const moveSpy = sinon.spy(PageSnapshots, "moveSessionCopies");
-          const renderStub = sinon.stub(Hologram, "render");
+          const renderStub = sinon.stub(PageRender, "render");
           const scrollToStub = sinon.stub(window, "scrollTo");
           const sseStartStub = sinon.stub(Sse, "start");
 

@@ -17,6 +17,7 @@ import MountGate from "./mount_gate.mjs";
 import MountedPage from "./mounted_page.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageUser from "./page_user.mjs";
 import ScriptRegistry from "./script_registry.mjs";
@@ -659,7 +660,7 @@ export default class BackForward {
 
     // A document that hasn't rendered has no tree to patch a fetched page onto, and its memory can
     // already hold rows of the user the snapshot was for. The server renders the entry afresh.
-    if (Hologram.virtualDocument === null) {
+    if (PageRender.virtualDocument === null) {
       BrowserLocation.reload();
       return;
     }

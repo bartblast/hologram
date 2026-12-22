@@ -19,6 +19,7 @@ import Model from "../../assets/js/model.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -1355,7 +1356,7 @@ describe("SyncStream", () => {
         .callsFake((callback) => callback());
       sinon.stub(MountedPage, "module").returns(null);
 
-      const rendering = sinon.stub(Hologram, "render");
+      const rendering = sinon.stub(PageRender, "render");
 
       SyncStream.scheduleRender();
 
@@ -1373,7 +1374,7 @@ describe("SyncStream", () => {
         .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
-      const rendering = sinon.stub(Hologram, "render");
+      const rendering = sinon.stub(PageRender, "render");
 
       Hologram.isMounting = true;
 
@@ -1394,7 +1395,7 @@ describe("SyncStream", () => {
         .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
-      const rendering = sinon.stub(Hologram, "render");
+      const rendering = sinon.stub(PageRender, "render");
 
       SyncStream.scheduleRender();
 
@@ -1681,7 +1682,7 @@ describe("SyncStream", () => {
     });
 
     it("schedules a repaint rather than repainting in the handler", () => {
-      const renderStub = sinon.stub(Hologram, "render");
+      const renderStub = sinon.stub(PageRender, "render");
 
       // A page is mounted: before the first mount there is nothing to repaint.
       sinon
@@ -1711,7 +1712,7 @@ describe("SyncStream", () => {
     // registry cannot answer for - the window an action is held in rather than run. Rendering
     // there would draw the page being left over the destination's virtual document.
     it("stands down from a repaint that lands mid-navigation", () => {
-      const renderStub = sinon.stub(Hologram, "render");
+      const renderStub = sinon.stub(PageRender, "render");
 
       eventSource.listeners.sync_deltas({data: frame()});
 
@@ -1723,7 +1724,7 @@ describe("SyncStream", () => {
     });
 
     it("schedules the next repaint once the scheduled one has run", () => {
-      sinon.stub(Hologram, "render");
+      sinon.stub(PageRender, "render");
 
       eventSource.listeners.sync_deltas({data: frame()});
       animationFrames[0]();

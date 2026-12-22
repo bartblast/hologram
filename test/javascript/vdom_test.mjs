@@ -304,8 +304,8 @@ describe("Vdom", () => {
       return container;
     };
 
-    // Mirror against the container, then run the boot patch the way render() will: the mirrored
-    // tree as the old side, the rendered tree as the new one.
+    // Mirror against the container, then run the boot patch the way PageRender.render() will:
+    // the mirrored tree as the old side, the rendered tree as the new one.
     const adopt = (renderedChildren, html) => {
       const container = mount(html);
       const rendered = vnode("div", {attrs: {}}, renderedChildren);
@@ -987,7 +987,7 @@ describe("Vdom", () => {
 
     describe("in head and body", () => {
       // Mirror against the head or body of a document of its own, then run the boot patch the way
-      // render() will.
+      // PageRender.render() will.
       const adoptIn = (tagName, renderedChildren, html) => {
         const element = document.implementation.createHTMLDocument("")[tagName];
 
@@ -2694,7 +2694,8 @@ describe("Vdom", () => {
           vnode("body", {attrs: bodyAttrs}, []),
         ]);
 
-      // Mirror against a document of its own, then run the boot patch the way render() does.
+      // Mirror against a document of its own, then run the boot patch the way
+      // PageRender.render() does.
       const bootDocument = (doc, rendered) => {
         const mirrored = Vdom.mirror(rendered, doc.documentElement);
 

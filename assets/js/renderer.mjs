@@ -468,7 +468,7 @@ export default class Renderer {
   // order. The hooks only collect: which element takes focus is settled once per patch by
   // settleFocus(), after it, when every candidate is in the document and the document order
   // between an inserted element and an updated one can be read. Whoever patches resets both
-  // first: Hologram.render(), and the interim patch of a navigation.
+  // first: PageRender.render(), and the interim patch of a navigation.
   static focusCandidates = [];
   static blurCandidates = [];
 

@@ -12,6 +12,7 @@ import Logger from "./logger.mjs";
 import Model from "./model.mjs";
 import MountedPage from "./mounted_page.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageRender from "./page_render.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
 import Tabs from "./tabs.mjs";
@@ -895,7 +896,7 @@ export default class SyncStream {
         return;
       }
 
-      Hologram.render();
+      PageRender.render();
     });
   }
 
