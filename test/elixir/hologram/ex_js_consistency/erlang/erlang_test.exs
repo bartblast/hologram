@@ -8883,6 +8883,128 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "group_leader/2" do
+    defp dead_pid do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      pid
+    end
+
+    setup do
+      [other_creation_pid: remote_pid(node(), :erlang.system_info(:creation) + 1)]
+    end
+
+    test "sets the group leader of the caller" do
+      leader = dead_pid()
+
+      result =
+        run_in_new_process(fn ->
+          {:erlang.group_leader(leader, self()), :erlang.group_leader()}
+        end)
+
+      assert result === {true, leader}
+    end
+
+    test "sets a group leader of another node or of another creation of the local node", %{
+      other_creation_pid: other_creation_pid
+    } do
+      for leader <- [remote_pid(), other_creation_pid] do
+        result =
+          run_in_new_process(fn ->
+            {:erlang.group_leader(leader, self()), :erlang.group_leader()}
+          end)
+
+        assert result === {true, leader}
+      end
+    end
+
+    test "does nothing for a process of another node" do
+      group_leader = :erlang.group_leader()
+
+      assert :erlang.group_leader(remote_pid(), remote_pid()) === true
+      assert :erlang.group_leader() === group_leader
+    end
+
+    test "sets the group leader of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      group_leader = :erlang.group_leader()
+      leader = remote_pid()
+
+      assert :erlang.group_leader(leader, pid) === true
+      assert Process.info(pid, :group_leader) === {:group_leader, leader}
+      assert :erlang.group_leader() === group_leader
+    end
+
+    test "raises ArgumentError if the group leader is not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :group_leader, [:abc, self()]}
+    end
+
+    test "raises ArgumentError if the second argument is not a PID, also for a port" do
+      for term <- [:abc, closed_port()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a pid"),
+                     {:erlang, :group_leader, [remote_pid(), term]}
+      end
+    end
+
+    test "raises ArgumentError if neither argument is a PID" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{1, "not a pid"}, {2, "not a pid"}]),
+                   {:erlang, :group_leader, [:abc, 1]}
+    end
+
+    test "raises ArgumentError for a process that has ended" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :group_leader, [remote_pid(), dead_pid()]}
+    end
+
+    test "raises ArgumentError for a PID of the local node from another creation", %{
+      other_creation_pid: other_creation_pid
+    } do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :group_leader, [remote_pid(), other_creation_pid]}
+    end
+
+    test "stacktrace for a PID of the local node from another creation", %{
+      other_creation_pid: other_creation_pid
+    } do
+      leader = remote_pid()
+
+      stacktrace =
+        try do
+          :erlang.group_leader(leader, other_creation_pid)
+        rescue
+          ArgumentError -> __STACKTRACE__
+        end
+
+      assert [
+               {:erts_internal, :group_leader, [^leader, ^other_creation_pid],
+                [error_info: %{module: :erl_erts_errors}]},
+               {:erlang, :group_leader, 2, []}
+               | _rest
+             ] = stacktrace
+    end
+
+    test "error frame carries args and error_info" do
+      stacktrace =
+        try do
+          :erlang.group_leader(:abc, 1)
+        rescue
+          ArgumentError -> __STACKTRACE__
+        end
+
+      assert [
+               {:erlang, :group_leader, [:abc, 1], [error_info: %{module: :erl_erts_errors}]}
+               | _rest
+             ] = stacktrace
+    end
+  end
+
   describe "hd/1" do
     test "returns the first item in the list" do
       assert :erlang.hd([1, 2, 3]) === 1

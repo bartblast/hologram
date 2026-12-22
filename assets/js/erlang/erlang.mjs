@@ -4881,6 +4881,24 @@ const Erlang = {
   // End group_leader/0
   // Deps: []
 
+  // OTP's Erlang code has a receive, for when :erts_internal.group_leader/2 gives false. The client's
+  // never does, so there's never a message to wait for.
+  // Start group_leader/2
+  "group_leader/2": (groupLeader, pid) => {
+    const result = Erlang_Erts_Internal["group_leader/2"](groupLeader, pid);
+
+    if (!Type.isTrue(result)) {
+      Interpreter.raiseBifError("badarg", "erlang", "group_leader", [
+        groupLeader,
+        pid,
+      ]);
+    }
+
+    return result;
+  },
+  // End group_leader/2
+  // Deps: [:erts_internal.group_leader/2]
+
   // Start hd/1
   "hd/1": (list) => {
     if (!Type.isList(list) || Type.isEmptyList(list)) {

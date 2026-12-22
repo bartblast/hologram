@@ -140,6 +140,59 @@ const Erlang_Erts_Internal = {
   // End get_creation/0
   // Deps: []
 
+  // Sets the group leader of any process at once, so it never gives false, which tells the caller on
+  // the BEAM to wait until the process has set it itself.
+  //
+  // It doesn't call :io.put_chars/2 itself. IO.inspect/1,2 do, once the group leader isn't one of the
+  // browser's own devices, and only this function can set such a one. So the dependency is here, and
+  // the apps that never set a group leader don't ship OTP's :io module.
+  // Start group_leader/2
+  "group_leader/2": (groupLeader, pid) => {
+    const badarg = Type.atom("badarg");
+    const ok = Type.boolean(true);
+
+    if (!Type.isPid(groupLeader) || !Type.isPid(pid)) {
+      return badarg;
+    }
+
+    // The client has no distribution, so the signal goes nowhere.
+    if (pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+      return ok;
+    }
+
+    // As on the BEAM, it raises itself for a PID of another page load.
+    if (!ERTS.nodeTable.isLocal(pid.node, pid.segments[2])) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "group_leader", [
+        groupLeader,
+        pid,
+      ]);
+    }
+
+    if (ERTS.scheduler !== null) {
+      const process = ERTS.scheduler.lookup(pid);
+
+      if (process === null) {
+        return badarg;
+      }
+
+      process.groupLeader = groupLeader;
+
+      return ok;
+    }
+
+    // Without the scheduler only the root process and the standard output devices live. Nothing reads
+    // the group leader of a device, so it isn't kept.
+    if (Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
+      ERTS.groupLeader = groupLeader;
+
+      return ok;
+    }
+
+    return ERTS.standardDevices.isDevice(pid) ? ok : badarg;
+  },
+  // End group_leader/2
+  // Deps: [:io.put_chars/2]
+
   // Start list_to_integer/2
   "list_to_integer/2": (list, base) => {
     // Returns big only for an integer past the BEAM's size limit or a text erlang.erl refuses by its

@@ -199,6 +199,73 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
     assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
   end
 
+  test "group_leader/2 for the caller", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_set_group_leader).
+    -export([print_to_dead/1, set/0]).
+    dead() -> list_to_pid("<0.99999999.0>").
+    print_to_dead(Chars) ->
+      Leader = group_leader(),
+      true = group_leader(dead(), self()),
+      Result = try io:put_chars(Chars) catch Class:Reason -> {Class, Reason} end,
+      true = group_leader(Leader, self()),
+      {Result, group_leader() =:= Leader, io:put_chars(Chars)}.
+    set() ->
+      Leader = group_leader(),
+      Set = group_leader(self(), self()),
+      IsSet = group_leader() =:= self(),
+      {Set, IsSet, group_leader(Leader, self()), group_leader() =:= Leader}.
+    """
+
+    calls = [{:set, []}, {:print_to_dead, ["abc"]}]
+
+    assert assert_prints_like_beam(source, calls, tmp_dir) == [
+             {:ok, {true, true, true, true}},
+             {:ok, ""},
+             {:ok, {{:error, :terminated}, true, :ok}},
+             {:ok, "abc"}
+           ]
+  end
+
+  # The processes wait for messages, which only pausable code can do.
+  test "group_leader/2 for spawned processes", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_set_group_leader_of_spawned).
+    -export([child/0, grandchild/0]).
+    child() ->
+      Leader = group_leader(),
+      Child = spawn_reporter(),
+      Set = group_leader(self(), Child),
+      {Set, leader_of(Child) =:= self(), group_leader() =:= Leader}.
+    grandchild() ->
+      Leader = group_leader(),
+      Child = spawn_reporter(),
+      true = group_leader(self(), Child),
+      Child ! {spawn, self()},
+      Grandchild = receive {spawned, Pid} -> Pid end,
+      Inherited = leader_of(Grandchild) =:= self(),
+      true = group_leader(Leader, Grandchild),
+      {Inherited, leader_of(Grandchild) =:= Leader, leader_of(Child) =:= self()}.
+    leader_of(Pid) ->
+      Pid ! {report, self()},
+      receive {leader, Pid, Leader} -> Leader end.
+    report() ->
+      receive
+        {report, From} -> From ! {leader, self(), group_leader()};
+        {spawn, From} -> From ! {spawned, spawn_reporter()}
+      end,
+      report().
+    spawn_reporter() -> spawn(fun() -> report() end).
+    """
+
+    binary = compile_erlang(source)
+    calls = [{:child, []}, {:grandchild, []}]
+    expected = [{:ok, {true, true, true}}, {:ok, {true, true, true}}]
+
+    assert run_beam(binary, calls) == expected
+    assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
+  end
+
   # On the BEAM the text goes to the OS process's stderr, which a test can't capture.
   test "erlang:display_string/1", %{tmp_dir: tmp_dir} do
     source = """

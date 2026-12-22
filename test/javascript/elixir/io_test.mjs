@@ -11,6 +11,7 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_IO from "../../../assets/js/elixir/io.mjs";
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
@@ -44,6 +45,31 @@ describe("Elixir_IO", () => {
       assert.deepStrictEqual(result, term);
 
       sinon.assert.calledOnceWithExactly(consoleLogStub, "true");
+    });
+
+    // Client-only: the compiled :io.put_chars/2 is replaced, since unit tests don't load it.
+    it("goes to :io.put_chars/2 once :erlang.group_leader/2 has set another group leader", () => {
+      const putChars = sinon.stub();
+
+      globalThis.Erlang_Io["put_chars/2"] = putChars;
+
+      try {
+        Erlang["group_leader/2"](ERTS.INIT_PID, ERTS.INIT_PID);
+        inspect(Type.integer(1));
+      } finally {
+        delete globalThis.Erlang_Io["put_chars/2"];
+        StandardDevices.reset();
+      }
+
+      const line = Type.list([Type.list(), Type.bitstring("1")]);
+
+      sinon.assert.calledOnceWithExactly(
+        putChars,
+        Type.atom("standard_io"),
+        Type.list([line, Type.integer(10)]),
+      );
+
+      sinon.assert.notCalled(consoleLogStub);
     });
   });
 

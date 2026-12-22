@@ -6065,8 +6065,10 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteError, :message, 1} in result
     end
 
-    # Only an app that calls IO.inspect/3 or prints through :io itself pays for it.
+    # Only an app that calls IO.inspect/3, sets a group leader or prints through :io itself pays for
+    # it.
     test "excludes the :io function the port of IO.inspect/3 calls", %{runtime_mfas: result} do
+      refute {:erts_internal, :group_leader, 2} in result
       refute {:io, :put_chars, 2} in result
     end
 
@@ -7838,6 +7840,23 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       assert Enum.filter(1..3, &reaches?.({Module5, :my_fun, &1})) == [3]
+    end
+
+    test "reaches :io.put_chars/2 from the callers of Process.group_leader/2, but not of Process.group_leader/0",
+         %{full_call_graph: full_call_graph, module_info_plt: module_info_plt} do
+      graph =
+        full_call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {:io, :put_chars, 2} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert reaches?.({Process, :group_leader, 2})
+      assert reaches?.({:erts_internal, :group_leader, 2})
+      refute reaches?.({Process, :group_leader, 0})
     end
 
     test "drops every Elixir-named MFA without a module info PLT" do

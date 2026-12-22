@@ -11,6 +11,9 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   @moduletag :consistency
 
   describe "inspect/1" do
+    # The client-only test has no counterpart here:
+    # "goes to :io.put_chars/2 once :erlang.group_leader/2 has set another group leader"
+
     test "delegates to inspect/2" do
       output =
         capture_io(fn ->

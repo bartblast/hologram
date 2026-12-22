@@ -177,6 +177,8 @@ const Erlang_Erl_Erts_Errors = {
       return isLocal(term) ? "" : "not_local_pid";
     };
 
+    const mustBePid = (term) => (Type.isPid(term) ? "" : "not_pid");
+
     const mustBeLocalPort = (term) => {
       if (Type.isPort(term)) {
         return isLocal(term) ? "" : "not_local_port";
@@ -561,6 +563,11 @@ const Erlang_Erl_Erts_Errors = {
 
       case "get_cookie":
         return args?.length === 1 ? [mustBeAtom(args[0])] : [];
+
+      case "group_leader":
+        return args?.length === 2
+          ? [mustBePid(args[0]), mustBePid(args[1])]
+          : [];
 
       case "hd":
       case "tl":

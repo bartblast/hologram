@@ -16,9 +16,10 @@ const Elixir_IO = {
     return inspect(Type.atom("stdio"), term, opts);
   },
 
-  // The only one of the three that can be given a device of the app's own, so only the callers of
-  // this one ship :io.put_chars/2 (see @manually_ported_elixir_mfa_edges in
-  // Hologram.Compiler.CallGraph).
+  // The only one of the three that can be given a device of the app's own, so the callers of this one
+  // ship :io.put_chars/2 (see @manually_ported_elixir_mfa_edges in Hologram.Compiler.CallGraph). The
+  // other two need it only once the group leader isn't one of the browser's own devices, so
+  // :erts_internal.group_leader/2 ships it for them.
   // Deps: [String.Chars.to_string/1, :io.put_chars/2, :unicode.characters_to_binary/2]
   "inspect/3": (device, term, opts) => {
     return inspect(device, term, opts);
@@ -124,8 +125,8 @@ function putChars(device, chardata) {
   const pid = browserDevicePid(device);
 
   if (pid === null) {
-    // Raises undef when the bundle doesn't have the function, which takes a call to inspect/3 that
-    // the compiler can't see.
+    // Raises undef when the bundle doesn't have the function, which takes a call to inspect/3 or
+    // :erts_internal.group_leader/2 that the compiler can't see.
     const ioModule =
       Interpreter.moduleProxy("io") ?? Interpreter.missingModule("io");
 
