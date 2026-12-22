@@ -220,6 +220,12 @@ defmodule Hologram.ExJsConsistency.Erlang.MapsTest do
       assert :maps.get({:"a),atom(b"}, map) == 2
     end
 
+    test "finds the value by another capture of the same function" do
+      map = %{&String.length/1 => 1}
+
+      assert :maps.get(&String.length/1, map) == 1
+    end
+
     for size <- [3, 40] do
       test "decoded identifier keys, finds the values in a map of #{size} keys" do
         # NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0

@@ -511,6 +511,15 @@ describe("Erlang_Maps", () => {
       assert.deepStrictEqual(get(key2, map), integer2);
     });
 
+    it("finds the value by another capture of the same function", () => {
+      const buildCapture = () =>
+        Type.functionCapture("String", "length", 1, [], contextFixture());
+
+      const map = Type.map([[buildCapture(), integer1]]);
+
+      assert.deepStrictEqual(get(buildCapture(), map), integer1);
+    });
+
     describe("decoded identifier keys", () => {
       // NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
       const pidBinary = Bitstring.fromBytes([

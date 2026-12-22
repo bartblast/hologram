@@ -572,6 +572,50 @@ describe("Type", () => {
       assert.equal(result, "anonymous_function(1)");
     });
 
+    it("encodes different boxed anonymous function values as different map keys", () => {
+      const fun1 = Type.anonymousFunction(1, [], contextFixture());
+      const fun2 = Type.anonymousFunction(1, [], contextFixture());
+
+      assert.notEqual(Type.encodeMapKey(fun1), Type.encodeMapKey(fun2));
+    });
+
+    it("encodes boxed captures of the same function as the same map key", () => {
+      const context = contextFixture();
+      const capture1 = Type.functionCapture(
+        "MyModule",
+        "my_fun",
+        2,
+        [],
+        context,
+      );
+
+      const capture2 = Type.functionCapture(
+        "MyModule",
+        "my_fun",
+        2,
+        [],
+        context,
+      );
+
+      const expected = 'function_capture(["MyModule","my_fun",2])';
+
+      assert.equal(Type.encodeMapKey(capture1), expected);
+      assert.equal(Type.encodeMapKey(capture2), expected);
+    });
+
+    it("encodes boxed captures that differ in module, function or arity as different map keys", () => {
+      const context = contextFixture();
+
+      const encodedKeys = [
+        Type.functionCapture("MyModule", "my_fun", 2, [], context),
+        Type.functionCapture("OtherModule", "my_fun", 2, [], context),
+        Type.functionCapture("MyModule", "other_fun", 2, [], context),
+        Type.functionCapture("MyModule", "my_fun", 3, [], context),
+      ].map((capture) => Type.encodeMapKey(capture));
+
+      assert.equal(new Set(encodedKeys).size, 4);
+    });
+
     it("encodes boxed atom value as map key", () => {
       const atom = Type.atom("abc");
       const result = Type.encodeMapKey(atom);

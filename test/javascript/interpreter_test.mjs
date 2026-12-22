@@ -2830,6 +2830,32 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
+      it("equal references with different trailing zero words as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5]), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5, 0, 0]), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("values decide under equal references with different trailing zero words as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5]), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5, 0, 0]), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
       it("raises when keys that can't be ordered decide", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());

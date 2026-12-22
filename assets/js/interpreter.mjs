@@ -3462,8 +3462,9 @@ export default class Interpreter {
   // Takes the [key, order, value] entries of keys that only one map has, all
   // of one type, and gives the order of the smallest key, or 0 when every key
   // has an exactly equal one in the other map. Keys that encode differently can
-  // still be exactly equal, like two captures of one function, so those pair up
-  // and go to sharedEntries as [key, value1, value2].
+  // still be exactly equal, like references whose id words differ only in
+  // trailing zero words, so those pair up and go to sharedEntries as
+  // [key, value1, value2].
   static #pairUnsharedMapKeys(entries, sharedEntries) {
     if (entries.every(([, order]) => order === entries[0][1])) {
       return entries[0][1];

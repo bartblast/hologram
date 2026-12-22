@@ -587,7 +587,19 @@ export default class Type {
     return {type: "variable_pattern", name: name};
   }
 
+  // A capture keys by the function it names, since captures of one function are equal terms (see
+  // Interpreter.#areFunctionsEqual()). Any other function keys by its own number.
   static #encodeAnonymousFunctionTypeMapKey(anonymousFunction) {
+    if (anonymousFunction.capturedModule !== null) {
+      const captureStr = JSON.stringify([
+        anonymousFunction.capturedModule,
+        anonymousFunction.capturedFunction,
+        anonymousFunction.arity,
+      ]);
+
+      return "function_capture(" + captureStr + ")";
+    }
+
     return "anonymous_function(" + anonymousFunction.uniq + ")";
   }
 
