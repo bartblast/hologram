@@ -577,6 +577,8 @@ Write element and attribute names the way the browser stores them. That's all lo
 
 These build errors end with the file and line of each tag they name, like `<div> on line 12 of lib/my_app/home_page.ex (MyApp.HomePage)`.
 
+As in HTML, Hologram ignores a line break right after a `<pre>`, `<textarea>` or `<listing>` start tag, so you can start the text on its own line. It ignores only the first one, so leave an empty line there if the text has to start with a line break. A line break at the start of an interpolated value stays, like the one in `<pre>{@code}</pre>` when `@code` is `"\nhello"`.
+
 ##### Nesting
 
 The browser's HTML parser doesn't keep every element where the markup puts it. A `<div>` inside a `<p>` closes the `<p>`, so the `<div>` lands after it. A `<table>` moves text and most elements out in front of it. Hologram needs the page the browser builds to match the template, so each element has to be valid where it sits.
