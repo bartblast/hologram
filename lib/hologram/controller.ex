@@ -42,9 +42,10 @@ defmodule Hologram.Controller do
   alias Phoenix.Controller
   alias Plug.Conn.WrapperError
 
-  # The response headers an error page's run doesn't get from the requested page's run: the ones that
-  # describe the body the requested page meant to send, and the policy of that response.
-  @error_page_dropped_headers [
+  # The response headers that belong to the body middleware or a page's init/3 meant to send: the ones
+  # that describe it, and the policy of that response. They are dropped when another body is sent in
+  # its place, an error page or a command's reply.
+  @body_headers [
     "content-digest",
     "content-disposition",
     "content-encoding",
@@ -300,6 +301,11 @@ defmodule Hologram.Controller do
 
   The updated and halted Plug.Conn struct with the JSON response and the applied headers, session
   changes and cookies.
+
+  A command that middleware ended with a redirect or a 2xx status gets a command's JSON reply too,
+  sent with the status 200. It has no action, and the redirect's target is described in its
+  `redirect` field, since the client's `fetch` would follow a real redirect out of sight. Any other
+  response of middleware is sent as it stands.
   """
   @spec handle_command_request(command_conn()) :: Plug.Conn.t()
   def handle_command_request(initial_conn) do
@@ -442,18 +448,10 @@ defmodule Hologram.Controller do
       end)
 
     if middleware_server_struct.status do
-      # Middleware produced a terminal response - skip the command and send it,
+      # Middleware produced a terminal response - skip the command and answer it,
       # still sending the broadcasts and applying the decorations accumulated by
       # the steps that ran.
-      ensure_valid_user_id!(middleware_server_struct)
-
-      flushed_server_struct = Realtime.flush_terminal_broadcasts(middleware_server_struct)
-
-      conn
-      |> announce_identity_change(server_struct, flushed_server_struct)
-      |> decorate_conn(server_struct, flushed_server_struct)
-      |> send_response(flushed_server_struct)
-      |> Plug.Conn.halt()
+      answer_ended_command(conn, server_struct, middleware_server_struct, client_identity)
     else
       # The handler reads the session user from its server struct - the actor context is set
       # for the framework's sake, so that writes made during the command carry the acting user
@@ -500,40 +498,17 @@ defmodule Hologram.Controller do
 
       flushed_server_struct = Realtime.flush_broadcasts(processed_server_struct)
 
-      # A next action the format cannot carry fails the command, and the reply says why in the
-      # action's place.
-      {action, command_status} =
-        case Serializer.serialize(next_action) do
-          {:ok, serialized_next_action} -> {Jason.Fragment.new(serialized_next_action), 1}
-          {:error, message} -> {message, 0}
-        end
-
       decorated_conn = decorate_conn(announced_conn, server_struct, flushed_server_struct)
 
-      reply = %{
-        action: action,
-        # The chunks the struct types in the action and in the self echoes need, which the client
-        # loads before it runs them.
-        chunks: ChunkRegistry.lookup_term({next_action, self_echoes}),
-        selfEchoChannels: serialize_to_fragment(self_echo_channels),
-        selfEchoes: serialize_to_fragment(self_echoes),
-        status: command_status,
-        subReceiptAdds: serialize_to_fragment(sub_receipt_adds),
-        subReceiptDrops: serialize_to_fragment(sub_receipt_drops),
-        subReceiptDropsRefused: sub_receipt_drops_refused
-      }
-
-      reply_with_identity =
-        maybe_put_identity(
-          reply,
-          client_identity,
-          Session.identity_tag(decorated_conn),
-          flushed_server_struct.user_id
-        )
-
-      decorated_conn
-      |> send_json(reply_with_identity)
-      |> Plug.Conn.halt()
+      send_command_reply(decorated_conn, flushed_server_struct, client_identity, %{
+        next_action: next_action,
+        redirect: nil,
+        self_echo_channels: self_echo_channels,
+        self_echoes: self_echoes,
+        sub_receipt_adds: sub_receipt_adds,
+        sub_receipt_drops: sub_receipt_drops,
+        sub_receipt_drops_refused: sub_receipt_drops_refused
+      })
     end
   end
 
@@ -985,6 +960,47 @@ defmodule Hologram.Controller do
       end
     end)
     |> Enum.unzip()
+  end
+
+  # Answers a command that middleware ended. The client's fetch follows a real redirect out of sight,
+  # and reads the body of a 2xx response as a command's reply, so both are answered with such a reply.
+  # Any other response is sent as it stands.
+  defp answer_ended_command(conn, server_struct, ended_server_struct, client_identity) do
+    ensure_valid_user_id!(ended_server_struct)
+
+    to = redirect_target(ended_server_struct)
+
+    if to || ended_server_struct.status in 200..299 do
+      # Goes before anything is published, since it raises for a target page whose param can't be
+      # cast, and for a target that isn't valid UTF-8.
+      redirect = to && encode_redirect(to)
+
+      reply_server_struct = %{
+        ended_server_struct
+        | response_headers:
+            Map.drop(ended_server_struct.response_headers, ["location" | @body_headers])
+      }
+
+      {decorated_conn, flushed_server_struct} =
+        publish_and_decorate_ended_command(conn, server_struct, reply_server_struct)
+
+      send_command_reply(decorated_conn, flushed_server_struct, client_identity, %{
+        next_action: nil,
+        redirect: redirect,
+        self_echo_channels: [],
+        self_echoes: [],
+        sub_receipt_adds: [],
+        sub_receipt_drops: [],
+        sub_receipt_drops_refused: false
+      })
+    else
+      {decorated_conn, flushed_server_struct} =
+        publish_and_decorate_ended_command(conn, server_struct, ended_server_struct)
+
+      decorated_conn
+      |> send_response(flushed_server_struct)
+      |> Plug.Conn.halt()
+    end
   end
 
   # Answers a page request whose run raised, threw or exited: sends the app's error page for the status
@@ -1559,9 +1575,9 @@ defmodule Hologram.Controller do
   # A 416's content-range names the size of the resource the request asked a range of, not the size
   # of the body, so it stays true for the error page shown in its place.
   defp error_page_dropped_headers(416),
-    do: List.delete(@error_page_dropped_headers, "content-range")
+    do: List.delete(@body_headers, "content-range")
 
-  defp error_page_dropped_headers(_status), do: @error_page_dropped_headers
+  defp error_page_dropped_headers(_status), do: @body_headers
 
   # The server struct an error page's run starts from: the one the requested page's run ended with, or
   # the one it started from when it raised, without what belonged to the requested page and the headers
@@ -1583,6 +1599,15 @@ defmodule Hologram.Controller do
         subscriptions: [],
         __meta__: %{terminal_server_struct.__meta__ | subscription_ops: %{}}
     }
+  end
+
+  # The redirect to the given target as the JSON value a command's reply carries.
+  defp encode_redirect(to) do
+    to
+    |> resolve_redirect_target()
+    |> build_page_data_payload()
+    |> Jason.encode!()
+    |> Jason.Fragment.new()
   end
 
   # A user id set on the struct directly skips put_user_id/2's check, so it is checked here, before
@@ -1847,6 +1872,11 @@ defmodule Hologram.Controller do
     stamped_conn
   end
 
+  # The target of the redirect that middleware ended the command with, for the client to follow.
+  defp maybe_put_redirect(reply, nil), do: reply
+
+  defp maybe_put_redirect(reply, redirect), do: Map.put(reply, :redirect, redirect)
+
   # Names the identity the reply leaves behind to a tab that follows another one, so the tab takes it
   # before it runs what the reply pushes. The tags are compared rather than the users before and
   # after the command, so a tab that missed an earlier change hears of it too. The plain JSON
@@ -2004,6 +2034,16 @@ defmodule Hologram.Controller do
     Realtime.maybe_announce_identity_change(pre_server, post_server, identity_tag)
   end
 
+  # Publishes the identity announce and the broadcasts of a command that middleware ended, and applies
+  # its decorations to the connection.
+  defp publish_and_decorate_ended_command(conn, server_struct, ended_server_struct) do
+    announced_conn = announce_identity_change(conn, server_struct, ended_server_struct)
+    flushed_server_struct = Realtime.flush_terminal_broadcasts(ended_server_struct)
+    decorated_conn = decorate_conn(announced_conn, server_struct, flushed_server_struct)
+
+    {decorated_conn, flushed_server_struct}
+  end
+
   # Replaces the instance's whole set of subscriptions with the ones its new page declares. Addressed to
   # the connection rather than applied here, since another node may hold it. Nothing is awaited, and a
   # miss is legitimate on an initial render, where no connection exists yet and the receipts ride the
@@ -2098,9 +2138,8 @@ defmodule Hologram.Controller do
   # and all, since those are dead ends rather than navigations - the client hands the path to the
   # browser, which shows exactly what a typed-in URL would have shown. Keeping the real status is
   # also what keeps a denial legible to logs and proxies rather than reading as success.
-  defp put_terminal_page_data(conn, %Server{status: status} = server)
-       when status >= 300 and status < 400 do
-    case server.response_headers["location"] do
+  defp put_terminal_page_data(conn, server) do
+    case redirect_target(server) do
       nil ->
         put_response(conn, server)
 
@@ -2118,10 +2157,6 @@ defmodule Hologram.Controller do
     end
   end
 
-  defp put_terminal_page_data(conn, %Server{} = server) do
-    put_response(conn, server)
-  end
-
   # An error page is rendered for a response whose status is set already. Raising is what tells the
   # author, since neither the new status nor a redirect would reach the browser.
   defp raise_error_page_status!(error_page, status, response_status) do
@@ -2129,6 +2164,13 @@ defmodule Hologram.Controller do
       message:
         "error page #{Reflection.module_name(error_page)} set the response status to #{status}, but it's shown for a response that already has the status #{response_status}. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
   end
+
+  # Where the given response redirects to, nil when it isn't a redirect.
+  defp redirect_target(%Server{status: status} = server) when status in 300..399 do
+    server.response_headers["location"]
+  end
+
+  defp redirect_target(_server), do: nil
 
   # A path param wins over a query param of the same name: the route names it, so the path is
   # where it belongs.
@@ -2264,6 +2306,42 @@ defmodule Hologram.Controller do
   defp send_built_response(conn) do
     conn
     |> Plug.Conn.send_resp()
+    |> Plug.Conn.halt()
+  end
+
+  # Sends the reply that the client takes in after a command, with the identity it leaves when the tab
+  # follows another one. The connection has the decorations applied already.
+  defp send_command_reply(conn, server_struct, client_identity, result) do
+    %{next_action: next_action, self_echoes: self_echoes} = result
+
+    # A next action the format cannot carry fails the command, and the reply says why in the
+    # action's place.
+    {action, command_status} =
+      case Serializer.serialize(next_action) do
+        {:ok, serialized_next_action} -> {Jason.Fragment.new(serialized_next_action), 1}
+        {:error, message} -> {message, 0}
+      end
+
+    reply = %{
+      action: action,
+      # The chunks the struct types in the action and in the self echoes need, which the client
+      # loads before it runs them.
+      chunks: ChunkRegistry.lookup_term({next_action, self_echoes}),
+      selfEchoChannels: serialize_to_fragment(result.self_echo_channels),
+      selfEchoes: serialize_to_fragment(self_echoes),
+      status: command_status,
+      subReceiptAdds: serialize_to_fragment(result.sub_receipt_adds),
+      subReceiptDrops: serialize_to_fragment(result.sub_receipt_drops),
+      subReceiptDropsRefused: result.sub_receipt_drops_refused
+    }
+
+    complete_reply =
+      reply
+      |> maybe_put_redirect(result.redirect)
+      |> maybe_put_identity(client_identity, Session.identity_tag(conn), server_struct.user_id)
+
+    conn
+    |> send_json(complete_reply)
     |> Plug.Conn.halt()
   end
 
