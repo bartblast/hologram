@@ -2184,6 +2184,43 @@ describe("Hologram", () => {
       sinon.assert.notCalled(renderStub);
     });
 
+    it("tells the next page's fetch when a later navigation takes over", () => {
+      const fetchPageStub = sinon.stub(Client, "fetchPage");
+
+      ComponentRegistry.putEntry(
+        cid1,
+        Type.map([
+          [Type.atom("module"), module7],
+          [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
+        ]),
+      );
+
+      // Only the action is stubbed: building the next page's path calls the page's module.
+      callNamedFunctionStub.callsFake((module, fun, args, context) =>
+        fun.value === "action"
+          ? Type.componentStruct({nextPage: module7})
+          : callNamedFunctionStub.wrappedMethod.call(
+              Interpreter,
+              module,
+              fun,
+              args,
+              context,
+            ),
+      );
+
+      try {
+        Hologram.executeAction(actionFor(cid1));
+
+        const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+        assert.isFalse(isTakenOver());
+
+        Hologram.beginNavigation();
+        assert.isTrue(isTakenOver());
+      } finally {
+        fetchPageStub.restore();
+      }
+    });
+
     it("waits for the store before leaving for a next page the server answers with no page", async () => {
       const fetchPageStub = sinon.stub(Client, "fetchPage");
       const navigating = sinon.stub(Hologram, "navigateBrowserTo");
@@ -5175,6 +5212,16 @@ describe("Hologram", () => {
       sinon.assert.notCalled(fetchPageStub);
     });
 
+    it("tells a redirect hop's fetch when a later navigation takes over", async () => {
+      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
+
+      const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+      assert.isFalse(isTakenOver());
+
+      Hologram.beginNavigation();
+      assert.isTrue(isTakenOver());
+    });
+
     // The hop was asked for before the server stopped serving the tab, and answered after.
     it("waits for the store before handing over a redirect hop that names no page in a tab stopped meanwhile", async () => {
       let notPage, record;
@@ -6523,6 +6570,23 @@ describe("Hologram", () => {
 
         assert.equal(Hologram.domEpoch, 1);
         assert.equal(Hologram.registryEpoch, 0);
+      });
+
+      it("calls off the binding of the left page's subscriptions once the page is left", async () => {
+        let domEpochAtAbort = null;
+
+        const abortStub = sinon
+          .stub(Client, "abortBinding")
+          .callsFake(() => (domEpochAtAbort = Hologram.domEpoch));
+
+        try {
+          await Hologram.loadNewPage("/target", payloadFor("binding-left"));
+
+          sinon.assert.calledOnce(abortStub);
+          assert.equal(domEpochAtAbort, 1);
+        } finally {
+          abortStub.restore();
+        }
       });
 
       // The destination is on screen from the patch onward, but its mount waits on the bundle -

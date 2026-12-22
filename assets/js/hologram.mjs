@@ -2980,6 +2980,7 @@ export default class Hologram {
 
         $.loadAfresh(navigation, pagePath);
       },
+      {isTakenOver},
     );
   }
 
@@ -3202,6 +3203,7 @@ export default class Hologram {
 
         $.loadAfresh(navigation, pagePath, historyEntryId !== null);
       },
+      {isTakenOver},
     );
   }
 
@@ -3248,6 +3250,7 @@ export default class Hologram {
     // for the mount, while everything armed before this line belongs to the page being left.
     $.domEpoch = Math.max($.domEpoch, $.registryEpoch) + 1;
     $.noteMountEpochStart($.domEpoch);
+    Client.abortBinding();
 
     const pageModule = Deserializer.deserialize(payload.pageModule);
     const isPageModuleRegistered = $.isPageModuleRegistered(pageModule);

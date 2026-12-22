@@ -309,6 +309,7 @@ export default class BackForward {
       Hologram.registryEpoch =
         Math.max(Hologram.domEpoch, Hologram.registryEpoch) + 1;
       Hologram.noteMountEpochStart(Hologram.registryEpoch);
+      Client.abortBinding();
     } finally {
       $.#popstatesDeciding -= 1;
     }
@@ -686,6 +687,7 @@ export default class BackForward {
 
           Hologram.loadAfresh(navigation, null);
         },
+        {isTakenOver: isSuperseded},
       );
     } catch (error) {
       // The mount that would have closed this transition is never going to run.
