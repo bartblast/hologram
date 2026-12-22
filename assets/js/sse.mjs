@@ -11,6 +11,7 @@ import Hologram from "./hologram.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import LiveReload from "./live_reload.mjs";
 import Logger from "./logger.mjs";
+import MountedPage from "./mounted_page.mjs";
 import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
 
@@ -365,7 +366,7 @@ export default class Sse {
 
       // An app without a data model greets with nothing, the way a tab that does not lead does.
       const greeting =
-        Hologram.dataLayer?.buildStreamGreeting(Hologram.pageModule()) ?? {};
+        Hologram.dataLayer?.buildStreamGreeting(MountedPage.module()) ?? {};
 
       const params = new URLSearchParams({
         instance_id: App.instanceId,
@@ -474,8 +475,8 @@ export default class Sse {
       $.eventSource.addEventListener("reload", (event) => {
         LiveReload.handleReload(
           JSON.parse(event.data),
-          Hologram.pageModule(),
-          Hologram.requestedPageModule(),
+          MountedPage.module(),
+          MountedPage.requestedPageModule(),
           Hologram.loadingPageModule,
         );
       });

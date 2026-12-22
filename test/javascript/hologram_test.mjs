@@ -50,9 +50,11 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import MountData from "../../assets/js/mount_data.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
@@ -198,7 +200,7 @@ describe("Hologram", () => {
       PageEpochs.domEpoch = 0;
       PageEpochs.registryEpoch = 0;
       Hologram.isMounting = false;
-      Hologram.isRendering = false;
+      PageRender.isRendering = false;
       clock.restore();
       sinon.restore();
     });
@@ -297,10 +299,10 @@ describe("Hologram", () => {
 
       Hologram.enqueueAction(action1, 0);
 
-      Hologram.isRendering = true;
+      PageRender.isRendering = true;
       Hologram.enqueueAction(action2, 0);
       Hologram.enqueueAction(action3, 0);
-      Hologram.isRendering = false;
+      PageRender.isRendering = false;
 
       pendingSettles[0]();
       await clock.tickAsync(0);
@@ -356,7 +358,7 @@ describe("Hologram", () => {
     });
 
     it("holds the queue while a render is on the stack", () => {
-      Hologram.isRendering = true;
+      PageRender.isRendering = true;
 
       Hologram.enqueueAction(action1, 0);
 
@@ -390,10 +392,10 @@ describe("Hologram", () => {
         }
       });
 
-      Hologram.isRendering = true;
+      PageRender.isRendering = true;
       Hologram.enqueueAction(action1, 0);
       Hologram.enqueueAction(action2, 0);
-      Hologram.isRendering = false;
+      PageRender.isRendering = false;
 
       assert.throws(
         () => Hologram.enqueueAction(action3, 0),
@@ -433,12 +435,12 @@ describe("Hologram", () => {
       });
 
       it("drops an action stamped before the change and runs one stamped after it", () => {
-        Hologram.isRendering = true;
+        PageRender.isRendering = true;
         Hologram.enqueueAction(action1, 0);
 
         actorKeyChanges = 1;
         Hologram.enqueueAction(action2, 0);
-        Hologram.isRendering = false;
+        PageRender.isRendering = false;
 
         Hologram.enqueueAction(action3, 0);
 
@@ -519,14 +521,14 @@ describe("Hologram", () => {
       it("stamps an entry with no change when the app has no data layer", () => {
         Hologram.dataLayer = null;
 
-        Hologram.isRendering = true;
+        PageRender.isRendering = true;
         Hologram.enqueueAction(action1, 0);
 
         assert.deepStrictEqual(ActionQueue.entries, [
           {action: action1, epoch: 0, actorKeyChanges: 0, isPushed: false},
         ]);
 
-        Hologram.isRendering = false;
+        PageRender.isRendering = false;
         Hologram.enqueueAction(action2, 0);
 
         assert.deepStrictEqual(
@@ -629,7 +631,7 @@ describe("Hologram", () => {
       flushStub = sinon.stub(Batches, "flush");
 
       // The result of a dispatch is rendered, which needs a page these tests don't mount.
-      renderStub = sinon.stub(Hologram, "render").callsFake(() => null);
+      renderStub = sinon.stub(PageRender, "render").callsFake(() => null);
     });
 
     afterEach(() => {
@@ -5013,7 +5015,7 @@ describe("Hologram", () => {
     // The page a navigation patches against, which on a document load is the render mirrored
     // onto what the server sent.
     const seedCurrentPage = () => {
-      Hologram.virtualDocument = Vdom.mirror(
+      PageRender.virtualDocument = Vdom.mirror(
         Renderer.renderTree(
           Renderer.decodeTree(treeFor("current", "current page content")),
         ),
@@ -5364,7 +5366,7 @@ describe("Hologram", () => {
 
         // A page is on screen, under an entry of its own, so leaving it saves it.
         pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         originalHistoryId = BackForward.historyId;
@@ -5579,7 +5581,7 @@ describe("Hologram", () => {
 
         // A page is on screen, under an entry of its own, so leaving it saves it.
         pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         BackForward.historyId = "history-left-page";
@@ -5834,7 +5836,7 @@ describe("Hologram", () => {
         Hologram.dataLayer = dataLayer;
 
         sandbox = sinon.createSandbox();
-        sandbox.stub(Hologram, "render");
+        sandbox.stub(PageRender, "render");
         sandbox.stub(Hologram, "queueActionsFromServerInits");
         sandbox.stub(Hologram, "queueSelfEchoes");
         sandbox.stub(Sse, "start");
@@ -5854,7 +5856,7 @@ describe("Hologram", () => {
         LiveReload.releasedPages = new Set();
         Hologram.dataLayer = null;
         Hologram.isPageShown = false;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         ComponentRegistry.clear();
         removeBundleScripts();
       });
@@ -6005,7 +6007,7 @@ describe("Hologram", () => {
 
         sandbox = sinon.createSandbox();
         executeActionStub = sandbox.stub(Hologram, "executeAction");
-        sandbox.stub(Hologram, "render");
+        sandbox.stub(PageRender, "render");
         sandbox.stub(Hologram, "queueActionsFromServerInits");
         sandbox.stub(Hologram, "queueSelfEchoes");
         sandbox.stub(Sse, "start");
@@ -6024,7 +6026,7 @@ describe("Hologram", () => {
         ActionQueue.entries = [];
         Hologram.dataLayer = null;
         Hologram.isPageShown = false;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         ComponentRegistry.clear();
         LiveReload.pageBundleDigests = new Map();
         LiveReload.requestedPageDigests = new Map();
@@ -6269,7 +6271,7 @@ describe("Hologram", () => {
       afterEach(() => {
         delete window.requestAnimationFrame;
         Hologram.isPageShown = false;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
 
         patchStub?.restore();
         patchStub = null;
@@ -6773,7 +6775,7 @@ describe("Hologram", () => {
 
         patchStub = sinon.stub(Vdom, "patchVirtualDocument").callsFake(() => {
           window.dispatchEvent(new KeyboardEvent("keydown"));
-          return Hologram.virtualDocument;
+          return PageRender.virtualDocument;
         });
 
         try {
@@ -6847,7 +6849,7 @@ describe("Hologram", () => {
       it("keeps the page's bundle out of the patch", async () => {
         patchStub = sinon
           .stub(Vdom, "patchVirtualDocument")
-          .returns(Hologram.virtualDocument);
+          .returns(PageRender.virtualDocument);
 
         await Hologram.loadNewPage("/target", payloadFor("ccc"));
 
@@ -6911,7 +6913,7 @@ describe("Hologram", () => {
 
         patchStub = sinon.stub(Vdom, "patchVirtualDocument").callsFake(() => {
           isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return Hologram.virtualDocument;
+          return PageRender.virtualDocument;
         });
 
         await Hologram.loadNewPage("/target", payloadFor("arrival"));
@@ -6950,7 +6952,7 @@ describe("Hologram", () => {
         LiveReload.releasedPages = new Set();
 
         delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         removeBundleScripts();
       });
 
@@ -7401,7 +7403,7 @@ describe("Hologram", () => {
           assert.include(document.body.textContent, "fresh content");
           assert.deepStrictEqual(assignedUrls, []);
         } finally {
-          Hologram.virtualDocument = null;
+          PageRender.virtualDocument = null;
         }
       });
 
@@ -7443,7 +7445,7 @@ describe("Hologram", () => {
           "/clicked",
         );
 
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
       });
 
       it("doesn't hand a kept redirect outside the app to the browser", async () => {
@@ -7534,7 +7536,7 @@ describe("Hologram", () => {
         afterEach(() => {
           history.replaceState.restore();
           Hologram.dataLayer = null;
-          Hologram.virtualDocument = null;
+          PageRender.virtualDocument = null;
           PageEpochs.domEpoch = 0;
           PageEpochs.registryEpoch = 0;
         });
@@ -7990,7 +7992,7 @@ describe("Hologram", () => {
 
         BackForward.historyId = originalHistoryId;
         delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         sessionStorage.clear();
         removeBundleScripts();
       });
@@ -8041,7 +8043,7 @@ describe("Hologram", () => {
 
         BackForward.historyId = originalHistoryId;
         delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         sessionStorage.clear();
         removeBundleScripts();
       });
@@ -8168,7 +8170,7 @@ describe("Hologram", () => {
 
       afterEach(() => {
         delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         removeBundleScripts();
         clearIdentityTracker();
         PageUser.identityPeriod = null;
@@ -8481,7 +8483,7 @@ describe("Hologram", () => {
         AssetPathRegistry.entries = assetPathEntries;
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         LiveReload.pageBundleDigests.delete(errorPageModule.value);
         removeBundleScripts();
         sessionStorage.clear();
@@ -8492,7 +8494,7 @@ describe("Hologram", () => {
         await mountPage(errorPagePayload({requestedPage: requestedPageFields}));
 
         assert.deepStrictEqual(
-          Hologram.requestedPageModule(),
+          MountedPage.requestedPageModule(),
           requestedPage.pageModule,
         );
       });
@@ -8501,7 +8503,7 @@ describe("Hologram", () => {
         await mountPage(errorPagePayload({requestedPage: requestedPageFields}));
         await mountPage(errorPagePayload());
 
-        assert.isNull(Hologram.requestedPageModule());
+        assert.isNull(MountedPage.requestedPageModule());
       });
 
       it("is in the snapshot of the error page when it is left", async () => {
@@ -8644,7 +8646,7 @@ describe("Hologram", () => {
         AssetPathRegistry.entries = assetPathEntries;
         BackForward.historyId = originalHistoryId;
         BackForward.pagePath = originalPagePath;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         LiveReload.pageBundleDigests.delete(receiptsPageModule.value);
         removeBundleScripts();
         sessionStorage.clear();
@@ -8864,7 +8866,7 @@ describe("Hologram", () => {
         globalThis.Hologram.config.errorOverlay = true;
         window.requestAnimationFrame = (callback) => frames.push(callback);
 
-        renderStub = sinon.stub(Hologram, "render");
+        renderStub = sinon.stub(PageRender, "render");
         sinon.stub(window, "scrollTo");
         sinon.stub(Sse, "start");
         seedCurrentPage();
@@ -8887,7 +8889,7 @@ describe("Hologram", () => {
         BackForward.historyId = originalHistoryId;
         PageUser.identityPeriod = null;
         BackForward.pagePath = originalPagePath;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         LiveReload.pageBundleDigests.clear();
         removeBundleScripts();
         sessionStorage.clear();
@@ -9074,7 +9076,7 @@ describe("Hologram", () => {
 
       afterEach(() => {
         delete window.requestAnimationFrame;
-        Hologram.virtualDocument = null;
+        PageRender.virtualDocument = null;
         removeBundleScripts();
 
         // The mount data of a page that never mounted, which the next test's mount would read.
@@ -10336,1032 +10338,6 @@ describe("Hologram", () => {
     });
   });
 
-  describe("render()", () => {
-    let clock = null;
-
-    const deferredAction1 = Type.actionStruct({
-      name: Type.atom("deferred_action_1"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    const deferredAction2 = Type.actionStruct({
-      name: Type.atom("deferred_action_2"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    afterEach(() => {
-      clock?.restore();
-      clock = null;
-      ActionQueue.entries = [];
-      Hologram.isMounting = false;
-      Hologram.isPageShown = false;
-      Hologram.isRendering = false;
-      Hologram.virtualDocument = null;
-      BootState.state = "pending";
-      BootState.waiters = [];
-      ElementRefRegistry.clear();
-      Renderer.isPageArrival = false;
-      Renderer.listenerBindings = [];
-      Renderer.resetFocusCandidates();
-      Hologram.dataLayer = null;
-      SyncStream.rowsChangedSinceRender = false;
-      sinon.restore();
-    });
-
-    // The seam for a dispatch that arrives from inside the patch: a scheduled action whose timer
-    // is fired by hand while the patch stub is on the stack, which is where a focusout flush
-    // reaches the queue in a real page.
-    const stubRender = (patchFake) => {
-      clock = sinon.useFakeTimers();
-
-      sinon.stub(Renderer, "renderPage").returns({
-        sel: "html",
-        data: {},
-        children: [],
-      });
-
-      sinon.stub(EventListenerRegistry, "reconcile");
-      sinon.stub(EventListeners, "recheckScrollEdges");
-      sinon.stub(Vdom, "patchVirtualDocument").callsFake(patchFake);
-
-      Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-    };
-
-    it("marks the rows as the ones it computes the derived fields from", () => {
-      stubRender(() => null);
-      setDataLayer();
-      SyncStream.rowsChangedSinceRender = true;
-
-      Hologram.render();
-
-      assert.isFalse(SyncStream.rowsChangedSinceRender);
-    });
-
-    // What a tab the server stopped shows the person is put up after the patch.
-    it("tells the data layer it finished, after the patch", () => {
-      const patching = sinon.stub();
-
-      stubRender(patching);
-      setDataLayer();
-
-      const rendered = sinon.stub(Hologram.dataLayer, "rendered");
-
-      Hologram.render();
-
-      sinon.assert.calledOnce(rendered);
-      sinon.assert.callOrder(patching, rendered);
-    });
-
-    it("tells the data layer nothing when the render raised", () => {
-      stubRender(() => {
-        throw new Error("template raised");
-      });
-
-      setDataLayer();
-
-      const rendered = sinon.stub(Hologram.dataLayer, "rendered");
-
-      assert.throws(() => Hologram.render(), "template raised");
-
-      sinon.assert.notCalled(rendered);
-    });
-
-    // A popstate before the first render waits for the start to settle (see
-    // BackForward.handlePopstateEvent()).
-    describe("the start's state", () => {
-      const stubRenderAndPatch = () => {
-        sinon.stub(Renderer, "renderPage").returns({
-          sel: "html",
-          data: {},
-          children: [],
-        });
-
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-        sinon.stub(LiveReload, "removePhoenixReloader");
-        sinon
-          .stub(Vdom, "mirror")
-          .returns({sel: "html", data: {}, children: []});
-
-        return sinon.stub(Vdom, "patchVirtualDocument");
-      };
-
-      it("is rendered once the first render's patch is done, which calls the callbacks waiting for it with it and drops them", () => {
-        const patchStub = stubRenderAndPatch();
-        const waiter1 = sinon.spy();
-        const waiter2 = sinon.spy();
-
-        BootState.waiters = [waiter1, waiter2];
-
-        Hologram.render();
-
-        assert.equal(BootState.state, "rendered");
-        sinon.assert.calledOnceWithExactly(waiter1, "rendered");
-        sinon.assert.calledOnceWithExactly(waiter2, "rendered");
-        sinon.assert.callOrder(patchStub, waiter1, waiter2);
-        assert.deepStrictEqual(BootState.waiters, []);
-      });
-
-      it("is failed when the first render raises, which calls the callbacks waiting for it with it and drops them", () => {
-        stubRenderAndPatch().throws(new Error("my patch error"));
-        const waiter = sinon.spy();
-
-        BootState.waiters = [waiter];
-
-        assert.throws(() => Hologram.render(), "my patch error");
-
-        assert.equal(BootState.state, "failed");
-        sinon.assert.calledOnceWithExactly(waiter, "failed");
-        assert.deepStrictEqual(BootState.waiters, []);
-      });
-
-      it("stays rendered when a later render raises", () => {
-        stubRenderAndPatch().throws(new Error("my patch error"));
-
-        BootState.state = "rendered";
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        assert.throws(() => Hologram.render(), "my patch error");
-
-        assert.equal(BootState.state, "rendered");
-      });
-
-      it("moves from failed to rendered when a later render finishes", () => {
-        stubRenderAndPatch();
-
-        BootState.state = "failed";
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        assert.equal(BootState.state, "rendered");
-      });
-    });
-
-    describe("Phoenix's live reload iframe", () => {
-      const stubFirstRender = () => {
-        sinon.stub(Renderer, "renderPage").returns({
-          sel: "html",
-          data: {},
-          children: [],
-        });
-
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-        sinon.stub(Vdom, "patchVirtualDocument");
-
-        return {
-          mirrorStub: sinon
-            .stub(Vdom, "mirror")
-            .returns({sel: "html", data: {}, children: []}),
-          removeStub: sinon.stub(LiveReload, "removePhoenixReloader"),
-        };
-      };
-
-      it("is removed before the first render mirrors the page", () => {
-        const {mirrorStub, removeStub} = stubFirstRender();
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(removeStub);
-        sinon.assert.callOrder(removeStub, mirrorStub);
-      });
-
-      it("is not looked for again by a later render", () => {
-        const {removeStub} = stubFirstRender();
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        sinon.assert.notCalled(removeStub);
-      });
-    });
-
-    describe("the runtime's first-load nodes", () => {
-      const fieldNames = [
-        "assetManifest",
-        "initialChunkDigests",
-        "initialPageDigest",
-      ];
-
-      let originalFields;
-
-      const appendBlock = (instanceId, nonce) => {
-        const block = document.createElement("script");
-        block.type = "application/json";
-        block.id = "hologram-boot-data";
-        block.nonce = nonce;
-
-        block.textContent = JSON.stringify({
-          assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
-          chunks: ["CCCCCCCC"],
-          instanceId: instanceId,
-          pageDigest: "my_page_digest",
-        });
-
-        document.body.appendChild(block);
-
-        return block;
-      };
-
-      const appendScript = (parent, src) => {
-        const script = document.createElement("script");
-        script.setAttribute("src", src);
-        parent.appendChild(script);
-
-        return script;
-      };
-
-      const nameInitialScripts = () => {
-        globalThis.Hologram.assetManifest = {
-          "hologram/runtime.js": "/hologram/runtime-AAAA.js",
-        };
-
-        globalThis.Hologram.initialChunkDigests = ["CCCCCCCC", "DDDDDDDD"];
-        globalThis.Hologram.initialPageDigest = "my_page_digest";
-      };
-
-      const stubFirstRender = () => {
-        sinon.stub(Renderer, "renderPage").returns({
-          sel: "html",
-          data: {},
-          children: [],
-        });
-
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-        sinon.stub(Vdom, "patchVirtualDocument");
-
-        return sinon
-          .stub(Vdom, "mirror")
-          .returns({sel: "html", data: {}, children: []});
-      };
-
-      beforeEach(() => {
-        originalFields = Object.fromEntries(
-          fieldNames.map((name) => [name, globalThis.Hologram[name]]),
-        );
-      });
-
-      afterEach(() => {
-        document
-          .querySelectorAll("#hologram-boot-data, script[src]")
-          .forEach((element) => element.remove());
-
-        // With no block left, a read holds no boot data, so none leaks into a later test.
-        BootData.read();
-
-        for (const name of fieldNames) {
-          globalThis.Hologram[name] = originalFields[name];
-        }
-
-        App.cspNonce = null;
-        Hologram.isServedStateMounted = false;
-      });
-
-      it("removes the runtime, chunk and page bundle scripts by their exact paths, in head and body, before the mirror", () => {
-        nameInitialScripts();
-
-        const scripts = [
-          appendScript(document.head, "/hologram/runtime-AAAA.js"),
-          appendScript(document.head, "/hologram/chunk-CCCCCCCC.js"),
-          appendScript(document.body, "/hologram/chunk-DDDDDDDD.js"),
-          appendScript(
-            document.body,
-            "/hologram/page-MyPage-my_page_digest.js",
-          ),
-        ];
-
-        const mirrorStub = stubFirstRender();
-
-        mirrorStub.callsFake(() => {
-          assert.isTrue(scripts.every((script) => !script.isConnected));
-          return {sel: "html", data: {}, children: []};
-        });
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(mirrorStub);
-      });
-
-      it("leaves other scripts alone", () => {
-        nameInitialScripts();
-
-        const scripts = [
-          appendScript(document.head, "/assets/app.js"),
-          appendScript(document.head, "/hologram/runtime-BBBB.js"),
-          appendScript(document.head, "/hologram/chunk-EEEEEEEE.js"),
-          appendScript(document.body, "/hologram/page-MyPage-other_digest.js"),
-          appendScript(document.body, "/cdn/page-MyPage-my_page_digest.js"),
-          appendScript(
-            document.body,
-            "https://example.com/hologram/runtime-AAAA.js",
-          ),
-        ];
-
-        stubFirstRender();
-
-        Hologram.render();
-
-        assert.isTrue(scripts.every((script) => script.isConnected));
-      });
-
-      it("removes the boot data block that was read and leaves a block without the document's nonce", () => {
-        App.cspNonce = "my_nonce";
-        const forgedBlock = appendBlock("forged_instance_id", "other_nonce");
-        const block = appendBlock("my_instance_id", "my_nonce");
-
-        BootData.read();
-        // The block carries no mount data, so the page mounted with the state it was served with.
-        Hologram.isServedStateMounted = true;
-        stubFirstRender();
-
-        Hologram.render();
-
-        assert.isFalse(block.isConnected);
-        assert.isTrue(forgedBlock.isConnected);
-      });
-
-      it("removes nothing when the document names none", () => {
-        const scripts = [
-          appendScript(document.head, "/hologram/runtime-AAAA.js"),
-          appendScript(document.head, "/hologram/chunk-CCCCCCCC.js"),
-          appendScript(
-            document.body,
-            "/hologram/page-MyPage-my_page_digest.js",
-          ),
-        ];
-
-        stubFirstRender();
-
-        Hologram.render();
-
-        assert.isTrue(scripts.every((script) => script.isConnected));
-      });
-
-      it("are not looked for again by a later render", () => {
-        App.cspNonce = "my_nonce";
-        const block = appendBlock("my_instance_id", "my_nonce");
-
-        BootData.read();
-        nameInitialScripts();
-
-        const scripts = [
-          appendScript(document.head, "/hologram/runtime-AAAA.js"),
-          appendScript(document.head, "/hologram/chunk-CCCCCCCC.js"),
-          appendScript(
-            document.body,
-            "/hologram/page-MyPage-my_page_digest.js",
-          ),
-        ];
-
-        stubFirstRender();
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        assert.isTrue(block.isConnected);
-        assert.isTrue(scripts.every((script) => script.isConnected));
-      });
-    });
-
-    describe("the state the document was served with", () => {
-      const fieldNames = [
-        "assetManifest",
-        "csrfToken",
-        "identityTag",
-        "initialChunkDigests",
-        "initialPageDigest",
-        "instanceId",
-      ];
-
-      const serialized = (term) =>
-        JSON.parse(Serializer.serialize(term, "server"));
-
-      const servedPageModule = Type.atom("Elixir.MyServedPage");
-      const servedPageParams = Type.map([[Type.atom("id"), Type.integer(1)]]);
-
-      const servedRegistry = Type.map([
-        [
-          Type.bitstring("page"),
-          Type.map([
-            [Type.atom("module"), servedPageModule],
-            [
-              Type.atom("struct"),
-              Type.componentStruct({
-                state: Type.map([[Type.atom("theme"), Type.atom("light")]]),
-              }),
-            ],
-          ]),
-        ],
-      ]);
-
-      const mountedRegistry = Type.map([
-        [
-          Type.bitstring("page"),
-          Type.map([
-            [Type.atom("module"), servedPageModule],
-            [
-              Type.atom("struct"),
-              Type.componentStruct({
-                state: Type.map([[Type.atom("theme"), Type.atom("dark")]]),
-              }),
-            ],
-          ]),
-        ],
-      ]);
-
-      const servedVirtualDocument = {
-        sel: "html",
-        data: {attrs: {class: "light"}},
-        children: [],
-      };
-
-      const mountedVirtualDocument = {
-        sel: "html",
-        data: {attrs: {class: "dark"}},
-        children: [],
-      };
-
-      const mirroredVirtualDocument = {sel: "html", data: {}, children: []};
-
-      let block, originalFields, registriesRendered;
-
-      const isServedPageModule = (pageModule) =>
-        pageModule?.value === servedPageModule.value;
-
-      const stubFirstRender = () => {
-        const renderPageStub = sinon
-          .stub(Renderer, "renderPage")
-          .callsFake((pageModule) => {
-            registriesRendered.push(ComponentRegistry.entries);
-
-            return isServedPageModule(pageModule)
-              ? servedVirtualDocument
-              : mountedVirtualDocument;
-          });
-
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-
-        return {
-          mirrorStub: sinon
-            .stub(Vdom, "mirror")
-            .returns(mirroredVirtualDocument),
-          patchStub: sinon.stub(Vdom, "patchVirtualDocument"),
-          renderPageStub,
-        };
-      };
-
-      beforeEach(() => {
-        originalFields = Object.fromEntries(
-          fieldNames.map((name) => [name, globalThis.Hologram[name]]),
-        );
-
-        block = document.createElement("script");
-        block.type = "application/json";
-        block.id = "hologram-boot-data";
-
-        block.textContent = JSON.stringify({
-          assetManifest: {},
-          chunks: [],
-          componentRegistry: serialized(servedRegistry),
-          csrfToken: "my_csrf_token",
-          identityTag: "my_identity_tag",
-          instanceId: "my_instance_id",
-          pageDigest: "my_page_digest",
-          pageModule: serialized(servedPageModule),
-          pageParams: serialized(servedPageParams),
-          selfEchoes: serialized(Type.list()),
-          subReceiptAdds: serialized(Type.list()),
-          subReceiptDrops: serialized(Type.list()),
-        });
-
-        document.body.appendChild(block);
-
-        BootData.read();
-
-        ComponentRegistry.entries = mountedRegistry;
-        Hologram.isServedStateMounted = false;
-        registriesRendered = [];
-      });
-
-      afterEach(() => {
-        block.remove();
-
-        // With no block left, a read holds no boot data, so none leaks into a later test.
-        BootData.read();
-
-        for (const name of fieldNames) {
-          globalThis.Hologram[name] = originalFields[name];
-        }
-
-        ComponentRegistry.clear();
-        Hologram.isServedStateMounted = false;
-      });
-
-      it("is rendered for the mirror when the page mounted with other state, and the patch goes from there to the mounted state's render", () => {
-        const {mirrorStub, patchStub, renderPageStub} = stubFirstRender();
-
-        Hologram.render();
-
-        sinon.assert.calledTwice(renderPageStub);
-
-        const [pageModule, pageParams] = renderPageStub.firstCall.args;
-        assert.isTrue(isServedPageModule(pageModule));
-        assert.deepStrictEqual(pageParams, servedPageParams);
-        assert.deepStrictEqual(registriesRendered[0], servedRegistry);
-        assert.strictEqual(registriesRendered[1], mountedRegistry);
-
-        sinon.assert.calledOnceWithExactly(
-          mirrorStub,
-          servedVirtualDocument,
-          document.documentElement,
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          patchStub,
-          mirroredVirtualDocument,
-          mountedVirtualDocument,
-        );
-
-        assert.strictEqual(ComponentRegistry.entries, mountedRegistry);
-      });
-
-      it("puts the mounted registry back when its render raises", () => {
-        const {renderPageStub} = stubFirstRender();
-        const error = new Error("my error");
-
-        renderPageStub.callsFake(() => {
-          throw error;
-        });
-
-        assert.throws(() => Hologram.render(), error);
-        assert.strictEqual(ComponentRegistry.entries, mountedRegistry);
-      });
-
-      it("is not rendered when the page mounted with it", () => {
-        const {mirrorStub, renderPageStub} = stubFirstRender();
-        Hologram.isServedStateMounted = true;
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(renderPageStub);
-
-        sinon.assert.calledOnceWithExactly(
-          mirrorStub,
-          mountedVirtualDocument,
-          document.documentElement,
-        );
-      });
-
-      it("is not rendered when the document has no boot data", () => {
-        block.remove();
-        BootData.read();
-
-        const {mirrorStub, renderPageStub} = stubFirstRender();
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(renderPageStub);
-
-        sinon.assert.calledOnceWithExactly(
-          mirrorStub,
-          mountedVirtualDocument,
-          document.documentElement,
-        );
-      });
-
-      it("is not rendered by a later render", () => {
-        const {mirrorStub, renderPageStub} = stubFirstRender();
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        sinon.assert.calledOnce(renderPageStub);
-        sinon.assert.notCalled(mirrorStub);
-      });
-    });
-
-    it("reconciles the global, drag and resolved observer bindings collected during the render", () => {
-      const listenerBindings = [
-        {target: window, eventName: "keydown", handler: () => {}},
-      ];
-
-      const dragBinding = {
-        target: {},
-        key: "capture:dragover",
-        attach: () => {},
-        handler: () => {},
-      };
-
-      const reachBinding = {
-        target: {},
-        key: "scroll-edge:bottom",
-        attach: () => {},
-        handler: () => {},
-      };
-
-      // renderPage() collects the page's <window>/<document> bindings into Renderer.listenerBindings.
-      sinon.stub(Renderer, "renderPage").callsFake(() => {
-        Renderer.listenerBindings = listenerBindings;
-        return {sel: "html", data: {}, children: []};
-      });
-
-      // Drag and observer bindings are resolved from their patched elements right before
-      // reconciliation.
-      sinon.stub(Renderer, "resolveDragBindings").returns([dragBinding]);
-      sinon.stub(Renderer, "resolveReachBindings").returns([reachBinding]);
-
-      sinon.stub(Vdom, "patchVirtualDocument");
-      const reconcileStub = sinon.stub(EventListenerRegistry, "reconcile");
-      const recheckStub = sinon.stub(EventListeners, "recheckScrollEdges");
-
-      Hologram.render();
-
-      sinon.assert.calledOnceWithExactly(reconcileStub, [
-        dragBinding,
-        ...listenerBindings,
-        reachBinding,
-      ]);
-
-      // Reach listeners persist, so each is rechecked after reconcile to re-sync and auto-fill.
-      sinon.assert.calledOnce(recheckStub);
-      sinon.assert.callOrder(reconcileStub, recheckStub);
-    });
-
-    describe("element refs", () => {
-      it("hold the elements the render put under them once the DOM is patched", () => {
-        const elementsByRef = new Map([
-          [
-            Type.encodeMapKey(Type.atom("search")),
-            document.createElement("div"),
-          ],
-        ]);
-
-        sinon.stub(Renderer, "renderPage").returns({
-          sel: "html",
-          data: {},
-          children: [],
-        });
-
-        const patchStub = sinon.stub(Vdom, "patchVirtualDocument");
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-
-        const resolveStub = sinon
-          .stub(Renderer, "resolveRefBindings")
-          .returns(elementsByRef);
-
-        const pageModule = Type.alias("MyPage");
-        sinon.stub(Hologram, "pageModule").returns(pageModule);
-
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-        Hologram.render();
-
-        sinon.assert.callOrder(patchStub, resolveStub);
-        assert.strictEqual(ElementRefRegistry.elements, elementsByRef);
-        assert.strictEqual(ElementRefRegistry.pageModule, pageModule);
-      });
-
-      it("keep the last finished render's elements when a render raises", () => {
-        const elementsByRef = new Map([
-          [
-            Type.encodeMapKey(Type.atom("search")),
-            document.createElement("div"),
-          ],
-        ]);
-
-        const pageModule = Type.alias("MyPage");
-
-        ElementRefRegistry.replace(elementsByRef, pageModule);
-
-        sinon.stub(Renderer, "renderPage").throws(new Error("render failed"));
-
-        assert.throws(() => Hologram.render(), "render failed");
-
-        assert.strictEqual(ElementRefRegistry.elements, elementsByRef);
-        assert.strictEqual(ElementRefRegistry.pageModule, pageModule);
-      });
-    });
-
-    // A full document load has no previous render to diff against, only the page the server sent,
-    // so the old side is this render mirrored onto it. Reading the page into a vdom of its own
-    // instead would describe it in terms the render never uses, and every node would be rebuilt.
-    it("seeds the first render by mirroring it onto the page the server sent", () => {
-      const renderedVirtualDocument = {sel: "html", data: {}, children: []};
-      const mirroredVirtualDocument = {sel: "html", data: {}, children: []};
-
-      sinon.stub(Renderer, "renderPage").returns(renderedVirtualDocument);
-      const mirrorStub = sinon
-        .stub(Vdom, "mirror")
-        .returns(mirroredVirtualDocument);
-      const patchStub = sinon.stub(Vdom, "patchVirtualDocument");
-
-      Hologram.virtualDocument = null;
-
-      Hologram.render();
-
-      sinon.assert.calledOnceWithExactly(
-        mirrorStub,
-        renderedVirtualDocument,
-        document.documentElement,
-      );
-
-      sinon.assert.calledOnceWithExactly(
-        patchStub,
-        mirroredVirtualDocument,
-        renderedVirtualDocument,
-      );
-    });
-
-    it("leaves a render that has a previous one to diff against alone", () => {
-      const previousVirtualDocument = {sel: "html", data: {}, children: []};
-      const renderedVirtualDocument = {sel: "html", data: {}, children: []};
-
-      sinon.stub(Renderer, "renderPage").returns(renderedVirtualDocument);
-      const mirrorStub = sinon.stub(Vdom, "mirror");
-      const patchStub = sinon.stub(Vdom, "patchVirtualDocument");
-
-      Hologram.virtualDocument = previousVirtualDocument;
-
-      Hologram.render();
-
-      sinon.assert.notCalled(mirrorStub);
-
-      sinon.assert.calledOnceWithExactly(
-        patchStub,
-        previousVirtualDocument,
-        renderedVirtualDocument,
-      );
-    });
-
-    describe("focus", () => {
-      const renderedVirtualDocument = {sel: "html", data: {}, children: []};
-
-      let patchStub, resetStub, settleStub;
-
-      beforeEach(() => {
-        sinon.stub(Renderer, "renderPage").returns(renderedVirtualDocument);
-        sinon.stub(EventListenerRegistry, "reconcile");
-        sinon.stub(EventListeners, "recheckScrollEdges");
-
-        patchStub = sinon.stub(Vdom, "patchVirtualDocument");
-        resetStub = sinon.stub(Renderer, "resetFocusCandidates");
-        settleStub = sinon.stub(Renderer, "settleFocus");
-
-        Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-      });
-
-      it("resets the candidates before the patch and settles them after it", () => {
-        Hologram.render();
-
-        sinon.assert.callOrder(resetStub, patchStub, settleStub);
-        sinon.assert.calledOnceWithExactly(settleStub, false);
-      });
-
-      it("settles nothing on the boot render", () => {
-        sinon
-          .stub(Vdom, "mirror")
-          .returns({sel: "html", data: {}, children: []});
-        Hologram.virtualDocument = null;
-
-        Hologram.render();
-
-        sinon.assert.calledOnceWithExactly(settleStub, true);
-      });
-
-      // The focus and blur events a settled focus fires dispatch into the queue, which has to
-      // hold them until the render is done, the way it holds a focusout the patch causes.
-      it("settles focus while the render flag is still set", () => {
-        let isRenderingDuringSettle = null;
-
-        settleStub.callsFake(() => {
-          isRenderingDuringSettle = Hologram.isRendering;
-        });
-
-        Hologram.render();
-
-        assert.isTrue(isRenderingDuringSettle);
-      });
-
-      // A history restore has no interim patch: the left page stays up until this render, so
-      // this render is where the page appears.
-      it("patches a mount with no page shown before it as a page arrival", () => {
-        let isPageArrivalDuringPatch = null;
-
-        patchStub.callsFake(() => {
-          isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return Hologram.virtualDocument;
-        });
-
-        Hologram.isMounting = true;
-
-        Hologram.render();
-
-        assert.isTrue(isPageArrivalDuringPatch);
-      });
-
-      // The interim patch of the navigation put the page on screen and settled its focus.
-      it("patches a mount after a shown page as an ordinary render", () => {
-        let isPageArrivalDuringPatch = null;
-
-        patchStub.callsFake(() => {
-          isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return Hologram.virtualDocument;
-        });
-
-        Hologram.isMounting = true;
-        Hologram.isPageShown = true;
-
-        Hologram.render();
-
-        assert.isFalse(isPageArrivalDuringPatch);
-      });
-
-      it("patches the boot render as an ordinary render", () => {
-        let isPageArrivalDuringPatch = null;
-
-        sinon
-          .stub(Vdom, "mirror")
-          .returns({sel: "html", data: {}, children: []});
-        Hologram.virtualDocument = null;
-
-        patchStub.callsFake(() => {
-          isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return {sel: "html", data: {}, children: []};
-        });
-
-        Hologram.isMounting = true;
-
-        Hologram.render();
-
-        assert.isFalse(isPageArrivalDuringPatch);
-      });
-
-      it("patches a render that is no mount as an ordinary render", () => {
-        let isPageArrivalDuringPatch = null;
-
-        patchStub.callsFake(() => {
-          isPageArrivalDuringPatch = Renderer.isPageArrival;
-          return Hologram.virtualDocument;
-        });
-
-        Hologram.render();
-
-        assert.isFalse(isPageArrivalDuringPatch);
-      });
-    });
-
-    // A dispatch arriving while the flag is set has to wait for the render to finish, so the flag
-    // has to be set for the whole of the render and cleared by the time it returns.
-    it("marks itself as running while it patches", () => {
-      const renderedVirtualDocument = {sel: "html", data: {}, children: []};
-
-      sinon.stub(Renderer, "renderPage").returns(renderedVirtualDocument);
-      sinon.stub(EventListenerRegistry, "reconcile");
-      sinon.stub(EventListeners, "recheckScrollEdges");
-
-      let isRenderingDuringPatch = null;
-
-      sinon.stub(Vdom, "patchVirtualDocument").callsFake(() => {
-        isRenderingDuringPatch = Hologram.isRendering;
-      });
-
-      Hologram.virtualDocument = {sel: "html", data: {}, children: []};
-
-      Hologram.render();
-
-      assert.isTrue(isRenderingDuringPatch);
-      assert.isFalse(Hologram.isRendering);
-    });
-
-    // A page's template expressions are app code and can raise. A render that died with the flag
-    // still set would leave every dispatch after it waiting for a render that had already ended.
-    it("stops marking itself as running when the render raises", () => {
-      sinon.stub(Renderer, "renderPage").throws(new Error("render failed"));
-
-      assert.throws(() => Hologram.render(), Error, "render failed");
-
-      assert.isFalse(Hologram.isRendering);
-    });
-
-    // An undelayed dispatch settles synchronously, so one arriving from inside the patch would
-    // otherwise run there and render into the tree the patch is walking.
-    it("holds a dispatch that arrives while it is running, and runs it once it is done", () => {
-      const calls = [];
-
-      sinon
-        .stub(Hologram, "executeAction")
-        .callsFake(() => calls.push("execute action"));
-
-      stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        clock.tick(0);
-        calls.push("finish patch");
-      });
-
-      Hologram.render();
-
-      assert.deepStrictEqual(calls, ["finish patch", "execute action"]);
-    });
-
-    it("runs waiting dispatches in the order they arrived", () => {
-      const executeActionStub = sinon.stub(Hologram, "executeAction");
-
-      stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        Hologram.scheduleAction(deferredAction2);
-        clock.tick(0);
-      });
-
-      Hologram.render();
-
-      sinon.assert.calledTwice(executeActionStub);
-
-      assert.deepStrictEqual(executeActionStub.getCall(0).args, [
-        deferredAction1,
-        0,
-        0,
-      ]);
-
-      assert.deepStrictEqual(executeActionStub.getCall(1).args, [
-        deferredAction2,
-        0,
-        0,
-      ]);
-    });
-
-    // A single focusout flushes every pending slot on the element at once, so a queue of several
-    // is the ordinary case and they have nothing to do with one another - the same bargain the
-    // debouncer makes with the callbacks it flushes.
-    it("delivers every waiting dispatch when one of them raises, and raises the first error", () => {
-      const executed = [];
-
-      sinon.stub(Hologram, "executeAction").callsFake((action) => {
-        executed.push(action);
-
-        if (action === deferredAction1) {
-          throw new Error("action failed");
-        }
-      });
-
-      stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        Hologram.scheduleAction(deferredAction2);
-        clock.tick(0);
-      });
-
-      assert.throws(() => Hologram.render(), Error, "action failed");
-
-      assert.deepStrictEqual(executed, [deferredAction1, deferredAction2]);
-    });
-
-    // A render that raised left the DOM and the virtual document describing different pages, so
-    // running the queue against that repairs nothing. It waits for a render that finishes.
-    it("keeps a waiting dispatch when the render raises, and runs it on the next render", () => {
-      const executeActionStub = sinon.stub(Hologram, "executeAction");
-
-      let patchCount = 0;
-
-      stubRender(() => {
-        patchCount += 1;
-
-        if (patchCount === 1) {
-          Hologram.scheduleAction(deferredAction1);
-          clock.tick(0);
-        }
-      });
-
-      let reconcileCount = 0;
-
-      // The reconcile runs after the patch, so the dispatch is already held when this raises.
-      EventListenerRegistry.reconcile.callsFake(() => {
-        reconcileCount += 1;
-
-        if (reconcileCount === 1) {
-          throw new Error("reconcile failed");
-        }
-      });
-
-      assert.throws(() => Hologram.render(), Error, "reconcile failed");
-
-      sinon.assert.notCalled(executeActionStub);
-
-      Hologram.render();
-
-      sinon.assert.calledOnceWithExactly(
-        executeActionStub,
-        deferredAction1,
-        0,
-        0,
-      );
-    });
-  });
-
   describe("run()", () => {
     const errorPageModule = Type.atom(
       "Elixir.Hologram.Test.Fixtures.DocumentErrorPage",
@@ -11456,7 +10432,7 @@ describe("Hologram", () => {
       sandbox.stub(Interpreter, "defineManuallyPortedFunction");
       sandbox.stub(Sse, "start");
       sandbox.stub(BackForward, "isBackForwardLoad").returns(true);
-      sandbox.stub(Hologram, "render");
+      sandbox.stub(PageRender, "render");
 
       window.requestAnimationFrame = (callback) => callback();
 

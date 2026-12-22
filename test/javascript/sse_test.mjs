@@ -23,6 +23,7 @@ import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
@@ -177,7 +178,7 @@ describe("Sse", () => {
 
       // The stream opened once a pair arrives greets with no page, so it needs no sync settings: a
       // test file before this one can leave the runtime on a page it mounted.
-      sinon.stub(Hologram, "pageModule").returns(null);
+      sinon.stub(MountedPage, "module").returns(null);
 
       Replica.offer({id: "replica-page", token: "token-page"});
       Replica.requestMint();
@@ -613,7 +614,7 @@ describe("Sse", () => {
       };
 
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       sinon.stub(Logger, "debug");
@@ -1765,7 +1766,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       stubHandshakeResponse({handshakeId: "abc-handshake-id"});
@@ -1792,7 +1793,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       stubHandshakeResponse({handshakeId: "abc-handshake-id"});
@@ -1815,7 +1816,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "held"});
@@ -1836,7 +1837,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "held"});
@@ -1859,7 +1860,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       LocalDatabase.putRow("MyApp.Task", {id: "t1", title: "held"});
@@ -1887,7 +1888,7 @@ describe("Sse", () => {
         protocolVersion: 1,
       };
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       stubHandshakeResponse({handshakeId: "abc-handshake-id"});
@@ -3555,11 +3556,13 @@ describe("Sse", () => {
       stubHandshakeResponse();
 
       const pageModule = Type.atom("Elixir.MyApp.Page1");
-      sinon.stub(Hologram, "pageModule").returns(pageModule);
+      sinon.stub(MountedPage, "module").returns(pageModule);
 
       const requestedPageModule = Type.atom("Elixir.MyApp.Page2");
 
-      sinon.stub(Hologram, "requestedPageModule").returns(requestedPageModule);
+      sinon
+        .stub(MountedPage, "requestedPageModule")
+        .returns(requestedPageModule);
 
       const loadingPageModule = Type.atom("Elixir.MyApp.Page3");
       sinon.stub(Hologram, "loadingPageModule").value(loadingPageModule);
@@ -3583,7 +3586,7 @@ describe("Sse", () => {
       stubHandshakeResponse();
 
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.Page1"));
       const handleReloadStub = sinon.stub(LiveReload, "handleReload");
 
