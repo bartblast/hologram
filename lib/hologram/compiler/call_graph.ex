@@ -1,13 +1,14 @@
 defmodule Hologram.Compiler.CallGraph do
   @moduledoc false
 
-  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
+  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 3]
 
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
   alias Hologram.Commons.SerializationUtils
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
+  alias Hologram.Compiler.Bytecode.KernelSupervisor
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
@@ -22,19 +23,23 @@ defmodule Hologram.Compiler.CallGraph do
   # Hologram.Compiler.CompiledErlang.info/3) of every Erlang module the walk reached. With no such
   # PLT the walk asks for no Erlang module. The Elixir modules in beam_elixir_modules are built
   # from their BEAM files like Erlang modules, with entries in the Erlang info PLT, rather than from
-  # their IR.
+  # their IR. pausable_execution? is the setting (see Hologram.pausable_execution?/0) the graph is
+  # built with, since only then code that names kernel_sup and the dynamic calls of OTP's servers get
+  # edges.
   defstruct pid: nil,
             module_info_plt: nil,
             erlang_info_plt: nil,
             erlang_js_dir: nil,
-            beam_elixir_modules: MapSet.new()
+            beam_elixir_modules: MapSet.new(),
+            pausable_execution?: false
 
   @type t :: %CallGraph{
           pid: pid,
           module_info_plt: PLT.t() | nil,
           erlang_info_plt: PLT.t() | nil,
           erlang_js_dir: Path.t() | nil,
-          beam_elixir_modules: MapSet.t(module)
+          beam_elixir_modules: MapSet.t(module),
+          pausable_execution?: boolean
         }
 
   @type broadcast_caller_analysis :: %{referenced_components: [module]}
@@ -215,6 +220,67 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :write, 2}, {:io_lib, :write, 1}}
   ]
 
+  # Edges for the dynamic calls of OTP's servers. They are added only with pausable
+  # execution on, since no server can run without it.
+  # The callbacks of a server are listed on the functions that start one, and the
+  # ones sys calls on gen_server are listed on the function that hands it the
+  # message. Some of them are called only if they exist, so a missing edge can go
+  # without an error. The gen_server functions for code upgrades and for
+  # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
+  @otp_server_edges [
+    {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
+    {{GenServer, :start_link, 3}, {:gen_server, :init_it, 6}},
+    {{:auth, :start_link, 0}, {:auth, :handle_call, 3}},
+    {{:auth, :start_link, 0}, {:auth, :handle_cast, 2}},
+    {{:auth, :start_link, 0}, {:auth, :handle_info, 2}},
+    {{:auth, :start_link, 0}, {:auth, :init, 1}},
+    {{:auth, :start_link, 0}, {:auth, :terminate, 2}},
+    {{:erl_distribution, :init, 1}, {:auth, :start_link, 0}},
+    {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
+    {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
+    {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
+    {{:gen, :do_spawn, 5}, {:gen, :init_it, 6}},
+    {{:gen, :do_spawn, 6}, {:gen, :init_it, 7}},
+    {{:gen_server, :decode_msg, 6}, {:gen_server, :system_continue, 3}},
+    {{:gen_server, :decode_msg, 6}, {:gen_server, :system_get_state, 1}},
+    {{:gen_server, :decode_msg, 6}, {:gen_server, :system_replace_state, 2}},
+    {{:gen_server, :decode_msg, 6}, {:gen_server, :system_terminate, 4}},
+    {{:gen_server, :start, 3}, {:gen_server, :init_it, 6}},
+    {{:gen_server, :start, 4}, {:gen_server, :init_it, 6}},
+    {{:gen_server, :start_link, 3}, {:gen_server, :init_it, 6}},
+    {{:gen_server, :start_link, 4}, {:gen_server, :init_it, 6}},
+    {{:gen_server, :start_monitor, 3}, {:gen_server, :init_it, 6}},
+    {{:gen_server, :start_monitor, 4}, {:gen_server, :init_it, 6}},
+    {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
+    {{:hologram_kernel, :run, 0}, {:supervisor, :handle_call, 3}},
+    {{:hologram_kernel, :run, 0}, {:supervisor, :handle_cast, 2}},
+    {{:hologram_kernel, :run, 0}, {:supervisor, :handle_info, 2}},
+    {{:hologram_kernel, :run, 0}, {:supervisor, :init, 1}},
+    {{:hologram_kernel, :run, 0}, {:supervisor, :terminate, 2}},
+    {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_call, 3}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_cast, 2}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :handle_info, 2}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :init, 1}},
+    {{:net_kernel, :start_link, 1}, {:net_kernel, :terminate, 2}},
+    {{:supervisor, :start_link, 2}, {:supervisor, :handle_call, 3}},
+    {{:supervisor, :start_link, 2}, {:supervisor, :handle_cast, 2}},
+    {{:supervisor, :start_link, 2}, {:supervisor, :handle_info, 2}},
+    {{:supervisor, :start_link, 2}, {:supervisor, :init, 1}},
+    {{:supervisor, :start_link, 2}, {:supervisor, :terminate, 2}},
+    {{:supervisor, :start_link, 3}, {:supervisor, :handle_call, 3}},
+    {{:supervisor, :start_link, 3}, {:supervisor, :handle_cast, 2}},
+    {{:supervisor, :start_link, 3}, {:supervisor, :handle_info, 2}},
+    {{:supervisor, :start_link, 3}, {:supervisor, :init, 1}},
+    {{:supervisor, :start_link, 3}, {:supervisor, :terminate, 2}},
+    {{:timer, :do_start, 0}, {:timer, :start_link, 0}},
+    {{:timer, :start_link, 0}, {:timer, :handle_call, 3}},
+    {{:timer, :start_link, 0}, {:timer, :handle_cast, 2}},
+    {{:timer, :start_link, 0}, {:timer, :handle_info, 2}},
+    {{:timer, :start_link, 0}, {:timer, :init, 1}},
+    {{:timer, :start_link, 0}, {:timer, :terminate, 2}}
+  ]
+
   # Each group names the client-runtime mechanism that needs its edges.
   # They can't be discovered from static IR analysis, because the target
   # module is read from data planted by manually ported JavaScript code -
@@ -233,6 +299,9 @@ defmodule Hologram.Compiler.CallGraph do
       {{ErlangError, :normalize, 2}, {:erl_stdlib_errors, :format_error, 2}},
       {{Exception, :blame, 3}, {ArithmeticError, :blame, 2}},
       {{Exception, :blame, 3}, {FunctionClauseError, :blame, 2}}
+    ],
+    server_reports: [
+      {{:logger, :_format_gen_server_reason, 1}, {Exception, :format_exit, 1}}
     ]
   ]
 
@@ -361,6 +430,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :float_to_list, 1}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :fun_info, 2}, {:erlang, :_fun_identity, 1}},
+    {{:erlang, :fun_info_mfa, 1}, {:erlang, :fun_info, 2}},
     {{:erlang, :integer_to_binary, 1}, {:erlang, :integer_to_binary, 2}},
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
@@ -520,6 +590,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:lists, :keymember, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysearch, 3}, {:lists, :keyfind, 3}},
     {{:lists, :keysort, 2}, {:erlang, :element, 2}},
+    {{:logger, :_format_gen_server_terminate, 1}, {:logger, :_format_gen_server_reason, 1}},
+    {{:logger, :_format_message, 2}, {:io_lib, :format, 2}},
+    {{:logger, :_format_message, 2}, {:logger, :_format_gen_server_terminate, 1}},
+    {{:logger, :_format_message, 2}, {:unicode, :characters_to_binary, 2}},
+    {{:logger, :log_allowed, 4}, {:erlang, :get, 1}},
+    {{:logger, :log_allowed, 4}, {:logger, :_format_message, 2}},
     {{:maps, :_iterator_entries, 1}, {:erts_internal, :map_next, 3}},
     {{:maps, :map, 2}, {:maps, :_iterator_entries, 1}},
     {{:maps, :take, 2}, {:maps, :remove, 2}},
@@ -944,7 +1020,8 @@ defmodule Hologram.Compiler.CallGraph do
   shows them in the browser's console, edges from the functions of :io that take
   a format to the port that explains their errors, and an edge from each ported
   Erlang function that calls callbacks to the callback call vertex (see
-  `callback_call_vertex/0`).
+  `callback_call_vertex/0`). With pausable execution on, also the dynamic calls
+  of OTP's servers, which can't run without it.
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
@@ -952,6 +1029,7 @@ defmodule Hologram.Compiler.CallGraph do
       Enum.flat_map(@edges_used_by_client_runtime, fn {_mechanism, edges} -> edges end)
 
     callback_call_edges = Enum.map(@async_ported_erlang_mfas, &{&1, @callback_call_vertex})
+    otp_server_edges = if call_graph.pausable_execution?, do: @otp_server_edges, else: []
 
     update_graph(pid, fn graph ->
       graph
@@ -961,6 +1039,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Digraph.add_edges(@erlang_mfa_edges)
       |> Digraph.add_edges(@io_format_edges)
       |> Digraph.add_edges(callback_call_edges)
+      |> Digraph.add_edges(otp_server_edges)
     end)
 
     call_graph
@@ -1023,6 +1102,16 @@ defmodule Hologram.Compiler.CallGraph do
   # there), or a kept graph dump keeps what the previous code added.
   @spec build(t, IR.t() | list | map | tuple, vertex | nil) :: t
   def build(call_graph, ir, from_vertex \\ nil)
+
+  # The client starts kernel_sup when something asks for its name, and no code calls the function that
+  # starts it (see Hologram.Compiler.Bytecode.KernelSupervisor).
+  def build(call_graph, %IR.AtomType{value: :kernel_sup}, from_vertex) do
+    if call_graph.pausable_execution? do
+      add_edge(call_graph, from_vertex, KernelSupervisor.starter())
+    end
+
+    call_graph
+  end
 
   def build(call_graph, %IR.AtomType{value: value}, from_vertex) do
     if Reflection.alias?(value) &&
@@ -1127,21 +1216,21 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The function a spawn with the module, the function and the args list written out names runs in
-  # the new process (see Hologram.Compiler.SpawnFunctions). The edge to the port stays, unlike with
-  # :erlang.apply/3, because the encoder calls it as a normal function.
+  # the new process (see Hologram.Compiler.SpawnFunctions). The edge to the spawn function stays,
+  # unlike with :erlang.apply/3, because the encoder calls it as a normal function.
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: :erlang},
-          function: function,
+          module: %IR.AtomType{value: spawn_module},
+          function: spawn_function,
           args: args
         },
         from_vertex
       )
-      when is_spawn(function, length(args)) do
-    add_edge(call_graph, from_vertex, {:erlang, function, length(args)})
+      when is_spawn(spawn_module, spawn_function, length(args)) do
+    add_edge(call_graph, from_vertex, {spawn_module, spawn_function, length(args)})
 
-    case SpawnFunctions.split(function, args, &match?(%IR.AtomType{}, &1)) do
+    case SpawnFunctions.split(spawn_module, spawn_function, args, &match?(%IR.AtomType{}, &1)) do
       {%IR.AtomType{value: module}, %IR.AtomType{value: spawned_function},
        %IR.ListType{data: spawned_args}, other_args} ->
         call_graph
@@ -1397,14 +1486,15 @@ defmodule Hologram.Compiler.CallGraph do
     |> Keyword.put(:erlang_js_dir, call_graph.erlang_js_dir)
     |> Keyword.put(:beam_elixir_modules, call_graph.beam_elixir_modules)
     |> start()
+    |> Map.put(:pausable_execution?, call_graph.pausable_execution?)
   end
 
   @doc """
   Serializes the call graph, its modules, what the walk of build_reach/3 reached, the entries of
-  its Erlang info PLT and its BEAM-built Elixir modules (see start/1) included, and writes it to a
-  file, tagged with the dump version that load/2 checks. The entries are in the same file because
-  the walk asks only for the Erlang modules that have none: a graph loaded without them, or they
-  without it, would miss edges.
+  its Erlang info PLT, its BEAM-built Elixir modules (see start/1) and the pausable execution
+  setting included, and writes it to a file, tagged with the dump version that load/2 checks. The
+  entries are in the same file because the walk asks only for the Erlang modules that have none: a
+  graph loaded without them, or they without it, would miss edges.
 
   Benchmarks: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/dump_2/README.md
   """
@@ -1417,6 +1507,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Agent.get(& &1, :infinity)
       |> Map.put(:erlang_infos, erlang_infos)
       |> Map.put(:beam_elixir_modules, call_graph.beam_elixir_modules)
+      |> Map.put(:pausable_execution?, call_graph.pausable_execution?)
 
     data = SerializationUtils.serialize({@dump_version, state})
 
@@ -2064,8 +2155,8 @@ defmodule Hologram.Compiler.CallGraph do
   Loads the graph, its modules and its reach from the given dump file, and the entries of the Erlang
   info PLT when the call graph has one, and returns :ok, or returns :error and leaves both as they
   are when the dump was written with another dump version (see dump/2), such as one written before
-  the version existed, or with other BEAM-built Elixir modules (see start/1), whose modules the dump
-  holds built from the other source.
+  the version existed, with other BEAM-built Elixir modules (see start/1), whose modules the dump
+  holds built from the other source, or with pausable execution set the other way.
   """
   @spec load(t, String.t()) :: :ok | :error
   def load(call_graph, dump_path) do
@@ -2074,9 +2165,9 @@ defmodule Hologram.Compiler.CallGraph do
          |> SerializationUtils.deserialize(true) do
       {@dump_version, dumped_state} ->
         {erlang_infos, dumped_state} = Map.pop!(dumped_state, :erlang_infos)
-        {beam_elixir_modules, state} = Map.pop(dumped_state, :beam_elixir_modules)
+        {settings, state} = Map.split(dumped_state, [:beam_elixir_modules, :pausable_execution?])
 
-        if beam_elixir_modules == call_graph.beam_elixir_modules do
+        if settings == Map.take(call_graph, [:beam_elixir_modules, :pausable_execution?]) do
           load_state(call_graph, state, erlang_infos)
         else
           :error
@@ -2704,7 +2795,8 @@ defmodule Hologram.Compiler.CallGraph do
       module_info_plt: opts[:module_info_plt],
       erlang_info_plt: opts[:erlang_info_plt],
       erlang_js_dir: opts[:erlang_js_dir],
-      beam_elixir_modules: beam_elixir_modules
+      beam_elixir_modules: beam_elixir_modules,
+      pausable_execution?: Hologram.pausable_execution?()
     }
   end
 

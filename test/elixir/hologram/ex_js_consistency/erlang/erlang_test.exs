@@ -9147,6 +9147,62 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "fun_info_mfa/1" do
+    test "external function, Elixir module" do
+      assert :erlang.fun_info_mfa(&Module1.fun_1/1) == {Module1, :fun_1, 1}
+    end
+
+    test "external function, Erlang module" do
+      assert :erlang.fun_info_mfa(&:erlang.abs/1) == {:erlang, :abs, 1}
+    end
+
+    test "local function" do
+      fun = fn x, y -> x + y end
+      {:name, name} = :erlang.fun_info(fun, :name)
+
+      assert :erlang.fun_info_mfa(fun) == {__MODULE__, name, 2}
+    end
+
+    test "compiled fun, its environment isn't counted in the arity" do
+      var = wrap_term(1)
+      fun = fn x -> {x, var} end
+
+      assert {__MODULE__, _name, 1} = :erlang.fun_info_mfa(fun)
+    end
+
+    test "compiled fun whose code the page doesn't hold" do
+      <<131, pid::binary>> = :erlang.term_to_binary(self())
+
+      # NEW_FUN_EXT of a fun of a module that isn't loaded
+      binary =
+        <<131, 112, 0::32, 1, 0::128, 0::32, 0::32, 119, 25, "fun_info_mfa_test_no_code", 97, 0,
+          97, 123, pid::binary>>
+
+      fun = :erlang.binary_to_term(binary)
+
+      assert :erlang.fun_info_mfa(fun) == {:fun_info_mfa_test_no_code, [], 1}
+    end
+
+    test "raises ArgumentError if the arg is not a fun" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a fun"),
+                   {:erlang, :fun_info_mfa, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.fun_info_mfa(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :fun_info_mfa, [:abc], @erts_info}
+    end
+  end
+
   describe "function_exported/3" do
     # Erlang module
 
@@ -16748,6 +16804,402 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert save_calls_frame ==
                {:erlang, :process_flag, [:save_calls, :a],
                 [error_info: %{cause: :none, module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "process_info/2" do
+    # The client-only tests have no counterpart here:
+    # "current_function, heap_size, initial_call, reductions and stack_size: the root process while
+    #   another process runs"
+    # "current_stacktrace: a process that hasn't run yet"
+    # "current_stacktrace: gives at most 8 entries, the innermost ones" (ExUnit raises the limit)
+    # "current_stacktrace: leaves out the frame of process_info/2 itself"
+    # "current_stacktrace: the root process while another process runs"
+    # "dictionary and {dictionary, Key}: the root process while another process runs"
+    # "status: the root process while another process runs"
+    # "throws the error of a function that isn't ported for the other valid items"
+    # "throws when the build doesn't ship the scheduler, also for an invalid item"
+
+    @invalid_item_msg build_argument_error_msg(2, "invalid item or item list")
+
+    defp assert_info(pid, item, expected) do
+      assert :erlang.process_info(pid, item) == {item, expected}
+      assert :erlang.process_info(pid, [item]) == [{item, expected}]
+    end
+
+    # The process ends with the test.
+    defp spawn_waiting_process do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      wait_for_status(pid, :waiting)
+
+      pid
+    end
+
+    defp wait_for_status(pid, status) do
+      unless Process.info(pid, :status) == {:status, status} do
+        Process.sleep(1)
+        wait_for_status(pid, status)
+      end
+    end
+
+    # The tuples keep the recursive calls from being tail calls.
+    defp recursive_stacktrace(0), do: :erlang.process_info(self(), :current_stacktrace)
+
+    defp recursive_stacktrace(count), do: {recursive_stacktrace(count - 1)}
+
+    # The client gives the same placeholder values for every process, so only their shapes are
+    # compared here.
+    defp assert_placeholder_shapes(pid) do
+      assert [
+               current_function: {module, function, arity},
+               heap_size: heap_size,
+               initial_call: {:erlang, :apply, 2},
+               reductions: reductions,
+               stack_size: stack_size
+             ] =
+               :erlang.process_info(pid, [
+                 :current_function,
+                 :heap_size,
+                 :initial_call,
+                 :reductions,
+                 :stack_size
+               ])
+
+      assert is_atom(module)
+      assert is_atom(function)
+      assert is_integer(arity)
+
+      for size <- [heap_size, reductions, stack_size] do
+        assert is_integer(size)
+        assert size >= 0
+      end
+    end
+
+    test "current_function, heap_size, initial_call, reductions and stack_size: the process itself" do
+      test_pid = self()
+
+      # The test process is spawned with a module and function, which give another initial call.
+      spawn_link(fn ->
+        assert_placeholder_shapes(self())
+        send(test_pid, :done)
+      end)
+
+      assert_receive :done
+    end
+
+    test "current_function, heap_size, initial_call, reductions and stack_size: a waiting process" do
+      assert_placeholder_shapes(spawn_waiting_process())
+    end
+
+    test "current_stacktrace: the process itself" do
+      assert {:current_stacktrace, [{__MODULE__, _function, 1, location} | _rest]} =
+               :erlang.process_info(self(), :current_stacktrace)
+
+      assert [file: file, line: line] = location
+      assert List.to_string(file) =~ "erlang_test.exs"
+      assert is_integer(line)
+    end
+
+    test "current_stacktrace: a waiting process" do
+      assert {:current_stacktrace, [{Process, :sleep, 1, _location} | _rest]} =
+               :erlang.process_info(spawn_waiting_process(), :current_stacktrace)
+    end
+
+    test "current_stacktrace: gives one entry for the equal frames in a row of a recursive call" do
+      assert {{{{:current_stacktrace, [_inner, recursive, caller | _rest]}}}} =
+               recursive_stacktrace(3)
+
+      assert {__MODULE__, :recursive_stacktrace, 1, _location} = recursive
+      refute match?({__MODULE__, :recursive_stacktrace, 1, _location}, caller)
+    end
+
+    test "dictionary and {dictionary, Key}: the process itself" do
+      # The test process can have entries of its own.
+      assert_info(self(), {:dictionary, :a}, :undefined)
+
+      Process.put(:a, 1)
+
+      assert {:dictionary, dictionary} = :erlang.process_info(self(), :dictionary)
+      assert {:a, 1} in dictionary
+
+      assert_info(self(), {:dictionary, :a}, 1)
+      assert_info(self(), {:dictionary, :b}, :undefined)
+    end
+
+    test "dictionary and {dictionary, Key}: a waiting process" do
+      empty_pid = spawn_waiting_process()
+      assert_info(empty_pid, :dictionary, [])
+      assert_info(empty_pid, {:dictionary, :a}, :undefined)
+
+      filled_pid =
+        spawn_link(fn ->
+          Process.put(:a, 1)
+          Process.sleep(:infinity)
+        end)
+
+      wait_for_status(filled_pid, :waiting)
+
+      assert_info(filled_pid, :dictionary, a: 1)
+      assert_info(filled_pid, {:dictionary, :a}, 1)
+      assert_info(filled_pid, {:dictionary, :b}, :undefined)
+    end
+
+    test "dictionary and {dictionary, Key}: compares the key exactly" do
+      Process.put(1, :a)
+
+      assert_info(self(), {:dictionary, 1}, :a)
+      assert_info(self(), {:dictionary, 1.0}, :undefined)
+    end
+
+    test "links: the process itself" do
+      # The test process can have links of its own.
+      {:links, links} = :erlang.process_info(self(), :links)
+      pid = spawn_waiting_process()
+
+      {:links, new_links} = :erlang.process_info(self(), :links)
+      assert Enum.sort(new_links) == Enum.sort([pid | links])
+
+      Process.unlink(pid)
+      {:links, last_links} = :erlang.process_info(self(), :links)
+      assert Enum.sort(last_links) == Enum.sort(links)
+
+      Process.exit(pid, :kill)
+    end
+
+    # The order of the links differs, so they're sorted here.
+    test "links: a waiting process with many links" do
+      test_pid = self()
+
+      pid =
+        spawn_link(fn ->
+          pid_2 = spawn_link(fn -> Process.sleep(:infinity) end)
+          send(test_pid, {:linked, pid_2})
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive {:linked, pid_2}
+
+      assert {:links, links} = :erlang.process_info(pid, :links)
+      assert Enum.sort(links) == Enum.sort([test_pid, pid_2])
+    end
+
+    test "messages and message_queue_len: the process itself" do
+      assert_info(self(), :messages, [])
+      assert_info(self(), :message_queue_len, 0)
+
+      send(self(), :a)
+      send(self(), :b)
+
+      assert_info(self(), :messages, [:a, :b])
+      assert_info(self(), :message_queue_len, 2)
+    end
+
+    test "messages and message_queue_len: a waiting process" do
+      pid = spawn_waiting_process()
+      send(pid, :a)
+      send(pid, :b)
+
+      assert_info(pid, :messages, [:a, :b])
+      assert_info(pid, :message_queue_len, 2)
+    end
+
+    test "messages and message_queue_len: leave out a received message" do
+      for message <- [:a, :b, :c], do: send(self(), message)
+
+      assert_received :a
+
+      assert_info(self(), :messages, [:b, :c])
+      assert_info(self(), :message_queue_len, 2)
+    end
+
+    test "messages and message_queue_len: include a message that a receive has skipped" do
+      send(self(), :a)
+
+      receive do
+        :b -> :ok
+      after
+        0 -> :ok
+      end
+
+      assert_info(self(), :messages, [:a])
+      assert_info(self(), :message_queue_len, 1)
+    end
+
+    test "registered_name: the process itself" do
+      Process.register(self(), :my_process_info_name_1)
+
+      assert_info(self(), :registered_name, :my_process_info_name_1)
+    end
+
+    test "registered_name: a waiting process" do
+      pid = spawn_waiting_process()
+      Process.register(pid, :my_process_info_name_2)
+
+      assert_info(pid, :registered_name, :my_process_info_name_2)
+
+      end_process(pid)
+    end
+
+    test "registered_name: gives an empty list alone, and a tuple in a list, for a process with no name" do
+      for pid <- [self(), spawn_waiting_process()] do
+        assert :erlang.process_info(pid, :registered_name) == []
+        assert :erlang.process_info(pid, [:registered_name]) == [registered_name: []]
+      end
+    end
+
+    # The name goes through :erlang.register/2, since Process.register/2 refuses nil.
+    test "registered_name: takes nil as a name" do
+      pid = spawn_waiting_process()
+      :erlang.register(nil, pid)
+
+      assert_info(pid, :registered_name, nil)
+
+      end_process(pid)
+    end
+
+    test "status: the process itself" do
+      assert_info(self(), :status, :running)
+    end
+
+    test "status: a waiting process" do
+      assert_info(spawn_waiting_process(), :status, :waiting)
+    end
+
+    # A suspended process would say suspended, so this one is kept busy. It's running or, while it
+    # waits for its turn, runnable.
+    test "status: a process that is ready to run" do
+      pid =
+        spawn_link(fn ->
+          [1]
+          |> Stream.cycle()
+          |> Stream.run()
+        end)
+
+      assert {:status, status} = :erlang.process_info(pid, :status)
+      assert status in [:garbage_collecting, :runnable, :running]
+
+      Process.unlink(pid)
+      Process.exit(pid, :kill)
+    end
+
+    test "trap_exit: the process itself" do
+      assert_info(self(), :trap_exit, false)
+
+      Process.flag(:trap_exit, true)
+      assert_info(self(), :trap_exit, true)
+    end
+
+    test "trap_exit: a waiting process" do
+      assert_info(spawn_waiting_process(), :trap_exit, false)
+
+      test_pid = self()
+
+      pid =
+        spawn(fn ->
+          Process.flag(:trap_exit, true)
+          send(test_pid, :trapping)
+          Process.sleep(:infinity)
+        end)
+
+      assert_receive :trapping
+      assert_info(pid, :trap_exit, true)
+
+      Process.exit(pid, :kill)
+    end
+
+    test "gives the items of a list in its order, repeated ones too" do
+      assert :erlang.process_info(self(), [:status, :trap_exit, :status]) ==
+               [status: :running, trap_exit: false, status: :running]
+    end
+
+    test "gives an empty list for an empty list" do
+      assert :erlang.process_info(self(), []) == []
+    end
+
+    test "returns :undefined for a process that has ended" do
+      pid = ended_pid()
+
+      items = [
+        :current_function,
+        :current_stacktrace,
+        :dictionary,
+        :heap_size,
+        :initial_call,
+        :links,
+        :message_queue_len,
+        :messages,
+        :reductions,
+        :registered_name,
+        :stack_size,
+        :status,
+        :trap_exit
+      ]
+
+      for arg <- items ++ [items, [], {:dictionary, :a}, :memory] do
+        assert :erlang.process_info(pid, arg) == :undefined
+      end
+    end
+
+    test "returns :undefined for a PID of another creation of the local node" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert :erlang.process_info(pid, :links) == :undefined
+
+      assert_error ArgumentError, @invalid_item_msg, {:erlang, :process_info, [pid, :a]}
+    end
+
+    test "raises ArgumentError if the first argument is not a PID" do
+      for item <- [:links, :a] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a pid"),
+                     {:erlang, :process_info, [:a, item]}
+      end
+    end
+
+    test "raises ArgumentError if the PID is of another node" do
+      for item <- [:links, :a, []] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a local pid"),
+                     {:erlang, :process_info, [remote_pid(), item]}
+      end
+    end
+
+    test "raises ArgumentError if the item is invalid" do
+      for item <- [
+            :a,
+            1,
+            "links",
+            {:dictionary},
+            {:dictionary, 1, 2},
+            {:a, 1},
+            [:links, :a],
+            [:memory, :a],
+            [[:links]],
+            [:links | :links]
+          ] do
+        assert_error ArgumentError, @invalid_item_msg, {:erlang, :process_info, [self(), item]}
+      end
+    end
+
+    test "raises ArgumentError if the item is invalid and the process has ended" do
+      pid = ended_pid()
+
+      for item <- [:a, [:a]] do
+        assert_error ArgumentError, @invalid_item_msg, {:erlang, :process_info, [pid, item]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      item = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.process_info(self(), item)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :process_info, [self(), :a], @erts_info}
     end
   end
 

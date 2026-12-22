@@ -24,6 +24,13 @@ defmodule Hologram.ExJsConsistency.Erlang.InitTest do
       assert is_list(root_path)
     end
 
+    # The client answers {:ok, [[]]}, as a BEAM started with these flags does. The one that runs the
+    # tests isn't.
+    test ":nocookie and :no_epmd flags" do
+      assert :init.get_argument(:nocookie) == :error
+      assert :init.get_argument(:no_epmd) == :error
+    end
+
     test "unknown flag" do
       assert :init.get_argument(:my_nonexistent_flag) == :error
     end
@@ -38,8 +45,8 @@ defmodule Hologram.ExJsConsistency.Erlang.InitTest do
   end
 
   describe "get_arguments/0" do
-    # The client answers the three flags get_argument/1 answers, with its hardcoded
-    # values, whereas the server answers every flag it was started with.
+    # The client answers the flags get_argument/1 answers, with its hardcoded values, whereas the
+    # server answers every flag it was started with, which leaves out :nocookie and :no_epmd here.
     test "returns the flags get_argument/1 answers" do
       args = :init.get_arguments()
 

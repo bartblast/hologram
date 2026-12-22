@@ -2833,6 +2833,132 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("kernel_sup", () => {
+    const kernelSup = Type.atom("kernel_sup");
+    const message = Type.atom("my_message");
+    const moduleJsName = Interpreter.moduleJsName("hologram_kernel");
+
+    // Stands in for the compiled module: notes the args it's started with, then pauses.
+    function defineKernel() {
+      Interpreter.definePausableFunction("hologram_kernel", "start", 1, () => {
+        startArgs.push([...x]);
+        return pauser();
+      });
+    }
+
+    let startArgs;
+
+    beforeEach(() => {
+      startArgs = [];
+    });
+
+    afterEach(() => {
+      delete globalThis[moduleJsName];
+    });
+
+    it("isn't there without its code, and starts once the code is loaded", () => {
+      assert.isNull(Scheduler.lookupName(kernelSup));
+
+      defineKernel();
+
+      assert.isNotNull(Scheduler.lookupName(kernelSup));
+    });
+
+    it("isn't there when its module doesn't have the function that starts it", () => {
+      Interpreter.definePausableFunction("hologram_kernel", "run", 0, pauser);
+
+      assert.isNull(Scheduler.lookupName(kernelSup));
+      assert.isFalse(Scheduler.sendToName(kernelSup, message));
+      assert.isFalse(Scheduler.unregister(kernelSup));
+    });
+
+    it("starts registered when it's looked up, with the root process as its parent", () => {
+      defineKernel();
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+
+      const process = Scheduler.lookupName(kernelSup);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.strictEqual(Scheduler.lookup(process.pid), process);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [kernelSup]);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.deepStrictEqual(startArgs, [[ERTS.INIT_PID]]);
+    });
+
+    it("starts once", () => {
+      defineKernel();
+
+      const process = Scheduler.lookupName(kernelSup);
+      assert.strictEqual(Scheduler.lookupName(kernelSup), process);
+
+      Scheduler.run();
+
+      assert.strictEqual(Scheduler.lookupName(kernelSup), process);
+      assert.strictEqual(startArgs.length, 1);
+    });
+
+    it("starts when a message is sent to its name, and gets the message", () => {
+      defineKernel();
+
+      assert.isTrue(Scheduler.sendToName(kernelSup, message));
+
+      assert.deepStrictEqual(liveMessages(Scheduler.lookupName(kernelSup)), [
+        message,
+      ]);
+    });
+
+    it("doesn't start when another name is looked up", () => {
+      defineKernel();
+
+      assert.isNull(Scheduler.lookupName(Type.atom("my_name")));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+    });
+
+    it("doesn't start when its name is unregistered", () => {
+      defineKernel();
+
+      assert.isFalse(Scheduler.unregister(kernelSup));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(startArgs, []);
+    });
+
+    it("doesn't start again while it lives without its name", () => {
+      defineKernel();
+      const process = Scheduler.lookupName(kernelSup);
+      Scheduler.run();
+
+      assert.isTrue(Scheduler.unregister(kernelSup));
+      assert.isNull(Scheduler.lookupName(kernelSup));
+      assert.strictEqual(process.status, "waiting");
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+      assert.isNotNull(Scheduler.lookupName(kernelSup));
+    });
+
+    it("starts again after it ended", () => {
+      defineKernel();
+      const process = Scheduler.lookupName(kernelSup);
+      Scheduler.run();
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+      assert.strictEqual(process.status, "exited");
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+
+      const nextProcess = Scheduler.lookupName(kernelSup);
+
+      assert.notStrictEqual(nextProcess, process);
+      assert.strictEqual(nextProcess.status, "runnable");
+      assert.strictEqual(Scheduler.lookupName(kernelSup), nextProcess);
+    });
+  });
+
   describe("labels", () => {
     it("runs the function on top of the stack with the stack and the returned label", () => {
       const fun = sinon.spy(identity);
@@ -6382,6 +6508,39 @@ describe("Scheduler", () => {
       assert.isNull(seen);
     });
 
+    it("holds the root's dictionary and call stack in the root process only while another process runs", () => {
+      const frame = {module: "my_module", function: "my_fun"};
+      CallStack.reset();
+      CallStack.push(frame);
+      ProcessDictionary.put(key, outsideValue);
+
+      const root = Scheduler.current();
+      const seen = [];
+
+      function inspector() {
+        ProcessDictionary.put(key, insideValue);
+        seen.push([root.dictionary, root.frames]);
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(inspector, []);
+      Scheduler.spawn(inspector, []);
+      Scheduler.run();
+
+      const dictionary = Type.map([[key, outsideValue]]);
+
+      assert.deepStrictEqual(seen, [
+        [dictionary, [frame]],
+        [dictionary, [frame]],
+      ]);
+
+      assert.isNull(root.dictionary);
+      assert.isNull(root.frames);
+      assert.deepStrictEqual(CallStack.frames(), [frame]);
+
+      CallStack.reset();
+    });
+
     // The root's dictionary is null when it's empty.
     for (const [description, outsideEntries] of [
       ["filled", [[key, outsideValue]]],
@@ -6437,6 +6596,8 @@ describe("Scheduler", () => {
 
         assert.throws(() => Scheduler.run(), "boom");
         assert.deepStrictEqual(ProcessDictionary.entries(), outsideEntries);
+        assert.isNull(Scheduler.current().dictionary);
+        assert.isNull(Scheduler.current().frames);
       });
     }
 

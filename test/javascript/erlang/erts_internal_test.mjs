@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedTrue,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
@@ -352,6 +353,28 @@ describe("Erlang_Erts_Internal", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("garbage_collect/1", () => {
+    const garbageCollect = Erlang_Erts_Internal["garbage_collect/1"];
+
+    it("major", () => {
+      assertBoxedTrue(garbageCollect(Type.atom("major")));
+    });
+
+    it("minor", () => {
+      assertBoxedTrue(garbageCollect(Type.atom("minor")));
+    });
+
+    it("raises ArgumentError if the mode is not valid", () => {
+      for (const mode of [Type.atom("abc"), Type.integer(1)]) {
+        assertBoxedError(
+          () => garbageCollect(mode),
+          "ArgumentError",
+          "argument error",
+        );
+      }
     });
   });
 

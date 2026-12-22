@@ -16890,6 +16890,123 @@ describe("Erlang", () => {
     });
   });
 
+  describe("fun_info_mfa/1", () => {
+    const fun_info_mfa = Erlang["fun_info_mfa/1"];
+
+    const mfa = (module, name, arity) =>
+      Type.tuple([module, Type.atom(name), Type.integer(arity)]);
+
+    it("external function, Elixir module", () => {
+      const fun = Type.functionCapture(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        "fun_1",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+      );
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), mfa(module, "fun_1", 1));
+    });
+
+    it("external function, Erlang module", () => {
+      const fun = Type.functionCapture(
+        ":erlang",
+        "abs",
+        1,
+        [],
+        contextFixture(),
+      );
+
+      assertBoxedStrictEqual(
+        fun_info_mfa(fun),
+        mfa(Type.atom("erlang"), "abs", 1),
+      );
+    });
+
+    it("local function", () => {
+      const name = "-test fun_info_mfa/1 local function/1-fun-0-";
+
+      const fun = Type.anonymousFunction(
+        2,
+        [],
+        contextFixture({
+          module: "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+        }),
+        name,
+      );
+
+      const module = Type.alias(
+        "Hologram.Test.Fixtures.ExJsConsistency.Erlang.Module1",
+      );
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), mfa(module, name, 2));
+    });
+
+    it("compiled fun, its environment isn't counted in the arity", () => {
+      // fun(X) -> {X, A, B} end in a(A, B) of the Erlang module u
+      const fun = Type.compiledFunction(
+        Type.atom("u"),
+        "-a/2-fun-0-",
+        1,
+        3,
+        111932525,
+        [Type.integer(1), Type.atom("b")],
+        (...args) => Type.tuple(args),
+      );
+
+      assertBoxedStrictEqual(
+        fun_info_mfa(fun),
+        mfa(Type.atom("u"), "-a/2-fun-0-", 1),
+      );
+    });
+
+    it("compiled fun whose code the page doesn't hold", () => {
+      const fun = Type.compiledFunction(
+        Type.atom("fun_info_mfa_test_no_code"),
+        null,
+        1,
+        0,
+        123,
+        [],
+        Interpreter.PENDING_LAMBDA,
+      );
+
+      const expected = Type.tuple([
+        Type.atom("fun_info_mfa_test_no_code"),
+        Type.list(),
+        Type.integer(1),
+      ]);
+
+      assertBoxedStrictEqual(fun_info_mfa(fun), expected);
+    });
+
+    it("raises ArgumentError if the arg is not a fun", () => {
+      assertBoxedError(
+        () => fun_info_mfa(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a fun"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        fun_info_mfa(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("fun_info_mfa", Type.list([Type.atom("abc")])),
+      ]);
+    });
+  });
+
   describe("function_exported/3", () => {
     const function_exported = Erlang["function_exported/3"];
 
@@ -29800,6 +29917,631 @@ describe("Erlang", () => {
       for (const flag of [trapExit, atomA]) {
         assert.throw(
           () => process_flag(flag, Type.boolean(true)),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
+  describe("process_info/2", () => {
+    const process_info = Erlang["process_info/2"];
+
+    const itemNames = [
+      "current_function",
+      "current_stacktrace",
+      "dictionary",
+      "heap_size",
+      "initial_call",
+      "links",
+      "message_queue_len",
+      "messages",
+      "reductions",
+      "registered_name",
+      "stack_size",
+      "status",
+      "trap_exit",
+    ];
+
+    const invalidItemMsg = buildArgumentErrorMsg(
+      2,
+      "invalid item or item list",
+    );
+
+    beforeEach(() => {
+      ERTS.callStack.reset();
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      ERTS.callStack.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    function endedPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return process.pid;
+    }
+
+    // Runs the function in a new process and gives what it returned.
+    function runInProcess(fun) {
+      let result = null;
+
+      const process = Scheduler.spawn(() => {
+        result = fun();
+        return Scheduler.state.stack.pop();
+      }, []);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return result;
+    }
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return process;
+    }
+
+    function assertInfo(pid, itemOrName, expected) {
+      const item =
+        typeof itemOrName === "string" ? Type.atom(itemOrName) : itemOrName;
+
+      const info = Type.tuple([item, expected]);
+
+      assert.deepStrictEqual(process_info(pid, item), info);
+
+      assert.deepStrictEqual(
+        process_info(pid, Type.list([item])),
+        Type.list([info]),
+      );
+    }
+
+    function assertInvalid(args, expectedMessage) {
+      assertBoxedError(
+        () => process_info(...args),
+        "ArgumentError",
+        expectedMessage,
+      );
+    }
+
+    describe("current_function, heap_size, initial_call, reductions and stack_size", () => {
+      function assertInfos(pid) {
+        assertInfo(pid, "current_function", Type.atom("undefined"));
+        assertInfo(pid, "heap_size", integer0);
+
+        assertInfo(
+          pid,
+          "initial_call",
+          Type.tuple([Type.atom("erlang"), Type.atom("apply"), integer2]),
+        );
+
+        assertInfo(pid, "reductions", integer0);
+        assertInfo(pid, "stack_size", integer0);
+      }
+
+      it("the process itself", () => {
+        assertInfos(ERTS.INIT_PID);
+        runInProcess(() => assertInfos(Scheduler.current().pid));
+      });
+
+      it("a waiting process", () => {
+        assertInfos(spawnWaiting().pid);
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() => assertInfos(ERTS.INIT_PID));
+      });
+    });
+
+    describe("current_stacktrace", () => {
+      function buildFrame(functionName, hidden = false) {
+        return {
+          module: "my_module",
+          moduleIsAtom: true,
+          function: functionName,
+          arityOrArgs: 1,
+          file: "my_module.erl",
+          line: 3,
+          errorInfo: null,
+          hidden,
+        };
+      }
+
+      const frames = [
+        buildFrame("outer"),
+        buildFrame("tail_caller", true),
+        buildFrame("inner"),
+      ];
+
+      const stacktrace = Type.list(
+        ["inner", "outer"].map((functionName) =>
+          Type.tuple([
+            Type.atom("my_module"),
+            Type.atom(functionName),
+            integer1,
+            Type.list([
+              Type.tuple([Type.atom("file"), Type.charlist("my_module.erl")]),
+              Type.tuple([Type.atom("line"), integer3]),
+            ]),
+          ]),
+        ),
+      );
+
+      it("the process itself", () => {
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+
+        assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace);
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertInfo(pid, "current_stacktrace", Type.list());
+
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          assertInfo(pid, "current_stacktrace", stacktrace);
+        });
+      });
+
+      it("a waiting process", () => {
+        const process = Scheduler.spawn(() => {
+          frames.forEach((frame) => ERTS.callStack.push(frame));
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+
+        assertInfo(process.pid, "current_stacktrace", stacktrace);
+      });
+
+      // Client-only
+      it("a process that hasn't run yet", () => {
+        const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+        assertInfo(process.pid, "current_stacktrace", Type.list());
+      });
+
+      it("gives one entry for the equal frames in a row of a recursive call", () => {
+        ["outer", "inner", "inner", "inner"].forEach((functionName) =>
+          ERTS.callStack.push(buildFrame(functionName)),
+        );
+
+        assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace);
+      });
+
+      // Client-only
+      it("gives at most 8 entries, the innermost ones", () => {
+        for (let i = 1; i <= 10; ++i) {
+          ERTS.callStack.push(buildFrame(`fun_${i}`));
+        }
+
+        const info = process_info(
+          ERTS.INIT_PID,
+          Type.atom("current_stacktrace"),
+        );
+
+        const functionNames = Type.listToArray(Type.tupleGet(info, 1)).map(
+          (entry) => Type.atomToString(Type.tupleGet(entry, 1)),
+        );
+
+        assert.deepStrictEqual(
+          functionNames,
+          [10, 9, 8, 7, 6, 5, 4, 3].map((i) => `fun_${i}`),
+        );
+      });
+
+      // Client-only
+      it("leaves out the frame of process_info/2 itself", () => {
+        const item = Type.atom("current_stacktrace");
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+
+        globalThis.Hologram.config.stacktraces = true;
+
+        try {
+          assert.deepStrictEqual(
+            wrapPort("process_info", 2)(ERTS.INIT_PID, Type.list([item, item])),
+            Type.list([
+              Type.tuple([item, stacktrace]),
+              Type.tuple([item, stacktrace]),
+            ]),
+          );
+        } finally {
+          globalThis.Hologram.config.stacktraces = false;
+        }
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "current_stacktrace", Type.list()),
+        );
+
+        frames.forEach((frame) => ERTS.callStack.push(frame));
+
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "current_stacktrace", stacktrace),
+        );
+      });
+    });
+
+    describe("dictionary and {dictionary, Key}", () => {
+      const keyItem = (key) => Type.tuple([Type.atom("dictionary"), key]);
+
+      function assertFilled(pid) {
+        assertInfo(
+          pid,
+          "dictionary",
+          Type.list([Type.tuple([atomA, integer1])]),
+        );
+
+        assertInfo(pid, keyItem(atomA), integer1);
+        assertInfo(pid, keyItem(atomB), Type.atom("undefined"));
+      }
+
+      function assertEmpty(pid) {
+        assertInfo(pid, "dictionary", Type.list());
+        assertInfo(pid, keyItem(atomA), Type.atom("undefined"));
+      }
+
+      it("the process itself", () => {
+        assertEmpty(ERTS.INIT_PID);
+
+        ERTS.processDictionary.put(atomA, integer1);
+        assertFilled(ERTS.INIT_PID);
+
+        runInProcess(() => {
+          const pid = Scheduler.current().pid;
+          assertEmpty(pid);
+
+          ERTS.processDictionary.put(atomA, integer1);
+          assertFilled(pid);
+        });
+      });
+
+      it("a waiting process", () => {
+        ERTS.processDictionary.put(atomB, integer2);
+        assertEmpty(spawnWaiting().pid);
+
+        const process = Scheduler.spawn(() => {
+          ERTS.processDictionary.put(atomA, integer1);
+          return Scheduler.pause(() => null);
+        }, []);
+
+        Scheduler.run();
+        assertFilled(process.pid);
+      });
+
+      it("compares the key exactly", () => {
+        ERTS.processDictionary.put(integer1, atomA);
+
+        assertInfo(ERTS.INIT_PID, keyItem(integer1), atomA);
+
+        assertInfo(
+          ERTS.INIT_PID,
+          keyItem(Type.float(1.0)),
+          Type.atom("undefined"),
+        );
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() => assertEmpty(ERTS.INIT_PID));
+
+        ERTS.processDictionary.put(atomA, integer1);
+
+        runInProcess(() => {
+          ERTS.processDictionary.put(atomB, integer2);
+          assertFilled(ERTS.INIT_PID);
+        });
+      });
+    });
+
+    describe("links", () => {
+      it("the process itself", () => {
+        const process = spawnWaiting();
+        assertInfo(ERTS.INIT_PID, "links", Type.list());
+
+        Scheduler.link(Scheduler.current(), process);
+        assertInfo(ERTS.INIT_PID, "links", Type.list([process.pid]));
+
+        Scheduler.unlink(Scheduler.current(), process);
+        assertInfo(ERTS.INIT_PID, "links", Type.list());
+      });
+
+      it("a waiting process with many links", () => {
+        const process = spawnWaiting();
+        const process2 = spawnWaiting();
+        const process3 = spawnWaiting();
+
+        Scheduler.link(process, process2);
+        Scheduler.link(process3, process);
+
+        assertInfo(
+          process.pid,
+          "links",
+          Type.list([process2.pid, process3.pid]),
+        );
+      });
+    });
+
+    describe("messages and message_queue_len", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "messages", Type.list());
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer0);
+
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        Scheduler.send(ERTS.INIT_PID, atomB);
+
+        assertInfo(ERTS.INIT_PID, "messages", Type.list([atomA, atomB]));
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer2);
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        Scheduler.send(process.pid, atomA);
+        Scheduler.send(process.pid, atomB);
+
+        assertInfo(process.pid, "messages", Type.list([atomA, atomB]));
+        assertInfo(process.pid, "message_queue_len", integer2);
+      });
+
+      it("leave out a received message", () => {
+        for (const message of [atomA, atomB, atomC]) {
+          Scheduler.send(ERTS.INIT_PID, message);
+        }
+
+        Scheduler.removeMessage();
+
+        // The message is still in the array, so the port has to skip it.
+        assert.strictEqual(Scheduler.current().mailboxHead, 1);
+        assertInfo(ERTS.INIT_PID, "messages", Type.list([atomB, atomC]));
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer2);
+      });
+
+      it("include a message that a receive has skipped", () => {
+        Scheduler.send(ERTS.INIT_PID, atomA);
+        Scheduler.nextMessage();
+
+        assertInfo(ERTS.INIT_PID, "messages", Type.list([atomA]));
+        assertInfo(ERTS.INIT_PID, "message_queue_len", integer1);
+      });
+    });
+
+    describe("registered_name", () => {
+      const item = Type.atom("registered_name");
+      const name = Type.atom("my_process_info_name");
+
+      it("the process itself", () => {
+        Scheduler.register(name, Scheduler.current());
+
+        assertInfo(ERTS.INIT_PID, "registered_name", name);
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        Scheduler.register(name, process);
+
+        assertInfo(process.pid, "registered_name", name);
+      });
+
+      it("gives an empty list alone, and a tuple in a list, for a process with no name", () => {
+        for (const pid of [ERTS.INIT_PID, spawnWaiting().pid]) {
+          assert.deepStrictEqual(process_info(pid, item), Type.list());
+
+          assert.deepStrictEqual(
+            process_info(pid, Type.list([item])),
+            Type.list([Type.tuple([item, Type.list()])]),
+          );
+        }
+      });
+
+      it("takes nil as a name", () => {
+        Scheduler.register(Type.nil(), Scheduler.current());
+
+        assertInfo(ERTS.INIT_PID, "registered_name", Type.nil());
+      });
+    });
+
+    describe("status", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "status", Type.atom("running"));
+
+        runInProcess(() =>
+          assertInfo(Scheduler.current().pid, "status", Type.atom("running")),
+        );
+      });
+
+      it("a waiting process", () => {
+        assertInfo(spawnWaiting().pid, "status", Type.atom("waiting"));
+      });
+
+      it("a process that is ready to run", () => {
+        const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+        assertInfo(process.pid, "status", Type.atom("runnable"));
+      });
+
+      // Client-only
+      it("the root process while another process runs", () => {
+        runInProcess(() =>
+          assertInfo(ERTS.INIT_PID, "status", Type.atom("waiting")),
+        );
+      });
+    });
+
+    describe("trap_exit", () => {
+      it("the process itself", () => {
+        assertInfo(ERTS.INIT_PID, "trap_exit", Type.boolean(false));
+
+        Scheduler.current().trapExit = true;
+        assertInfo(ERTS.INIT_PID, "trap_exit", Type.boolean(true));
+      });
+
+      it("a waiting process", () => {
+        const process = spawnWaiting();
+        assertInfo(process.pid, "trap_exit", Type.boolean(false));
+
+        process.trapExit = true;
+        assertInfo(process.pid, "trap_exit", Type.boolean(true));
+      });
+    });
+
+    it("gives the items of a list in its order, repeated ones too", () => {
+      const status = Type.atom("status");
+      const trapExit = Type.atom("trap_exit");
+      const statusInfo = Type.tuple([status, Type.atom("running")]);
+
+      assert.deepStrictEqual(
+        process_info(ERTS.INIT_PID, Type.list([status, trapExit, status])),
+        Type.list([
+          statusInfo,
+          Type.tuple([trapExit, Type.boolean(false)]),
+          statusInfo,
+        ]),
+      );
+    });
+
+    it("gives an empty list for an empty list", () => {
+      assert.deepStrictEqual(
+        process_info(ERTS.INIT_PID, Type.list()),
+        Type.list(),
+      );
+    });
+
+    it("returns :undefined for a process that has ended", () => {
+      const pid = endedPid();
+      const items = itemNames.map((name) => Type.atom(name));
+
+      for (const arg of [
+        ...items,
+        Type.list(items),
+        Type.list(),
+        Type.tuple([Type.atom("dictionary"), atomA]),
+        Type.atom("memory"),
+      ]) {
+        assert.deepStrictEqual(process_info(pid, arg), Type.atom("undefined"));
+      }
+    });
+
+    it("returns :undefined for a PID of another creation of the local node", () => {
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 0, 7]);
+
+      assert.deepStrictEqual(
+        process_info(pid, Type.atom("links")),
+        Type.atom("undefined"),
+      );
+
+      assertInvalid([pid, atomA], invalidItemMsg);
+    });
+
+    it("raises ArgumentError if the first argument is not a PID", () => {
+      for (const item of [Type.atom("links"), atomA]) {
+        assertInvalid([atomA, item], buildArgumentErrorMsg(1, "not a pid"));
+      }
+    });
+
+    it("raises ArgumentError if the PID is of another node", () => {
+      // The same segments as the root process's PID, so only the node tells them apart.
+      const pid = Type.pid("my_node@my_host", ERTS.INIT_PID.segments);
+
+      for (const item of [Type.atom("links"), atomA, Type.list()]) {
+        assertInvalid([pid, item], buildArgumentErrorMsg(1, "not a local pid"));
+      }
+    });
+
+    it("raises ArgumentError if the item is invalid", () => {
+      const links = Type.atom("links");
+      const dictionary = Type.atom("dictionary");
+
+      for (const item of [
+        atomA,
+        integer1,
+        Type.bitstring("links"),
+        Type.tuple([dictionary]),
+        Type.tuple([dictionary, integer1, integer2]),
+        Type.tuple([atomA, integer1]),
+        Type.list([links, atomA]),
+        Type.list([Type.atom("memory"), atomA]),
+        Type.list([Type.list([links])]),
+        Type.improperList([links, links]),
+      ]) {
+        assertInvalid([ERTS.INIT_PID, item], invalidItemMsg);
+      }
+    });
+
+    it("raises ArgumentError if the item is invalid and the process has ended", () => {
+      const pid = endedPid();
+
+      for (const item of [atomA, Type.list([atomA])]) {
+        assertInvalid([pid, item], invalidItemMsg);
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(
+        catchError(() => process_info(ERTS.INIT_PID, atomA)).stacktrace,
+        [ertsErrorFrame("process_info", Type.list([ERTS.INIT_PID, atomA]))],
+      );
+    });
+
+    // Client-only
+    it("throws the error of a function that isn't ported for the other valid items", () => {
+      const items = [
+        "async_dist",
+        "backtrace",
+        "binary",
+        "catchlevel",
+        "current_location",
+        "error_handler",
+        "fullsweep_after",
+        "garbage_collection",
+        "garbage_collection_info",
+        "group_leader",
+        "label",
+        "last_calls",
+        "magic_ref",
+        "max_heap_size",
+        "memory",
+        "message_queue_data",
+        "min_bin_vheap_size",
+        "min_heap_size",
+        "monitored_by",
+        "monitors",
+        "parent",
+        "priority",
+        "priority_messages",
+        "sequential_trace_token",
+        "suspending",
+        "total_heap_size",
+        "trace",
+      ].map((name) => Type.atom(name));
+
+      for (const item of items) {
+        for (const arg of [item, Type.list([Type.atom("links"), item])]) {
+          assert.throw(
+            () => process_info(ERTS.INIT_PID, arg),
+            HologramInterpreterError,
+            `Function :erlang.process_info/2 is not yet ported for the ${Interpreter.inspect(item)} item.\n`,
+          );
+        }
+      }
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid item", () => {
+      ERTS.scheduler = null;
+
+      for (const item of [Type.atom("links"), atomA]) {
+        assert.throw(
+          () => process_info(ERTS.INIT_PID, item),
           HologramInterpreterError,
           "client processes need pausable execution, which is off",
         );

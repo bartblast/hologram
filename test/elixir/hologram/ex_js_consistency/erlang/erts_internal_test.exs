@@ -234,6 +234,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "garbage_collect/1" do
+    test "major" do
+      assert :erts_internal.garbage_collect(:major) == true
+    end
+
+    test "minor" do
+      assert :erts_internal.garbage_collect(:minor) == true
+    end
+
+    test "raises ArgumentError if the mode is not valid" do
+      for mode <- [:abc, 1] do
+        assert_error ArgumentError, "argument error", {:erts_internal, :garbage_collect, [mode]}
+      end
+    end
+  end
+
   describe "get_creation/0" do
     test "returns undefined" do
       assert :erts_internal.get_creation() == :undefined
