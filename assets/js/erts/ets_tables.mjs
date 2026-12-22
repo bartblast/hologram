@@ -61,12 +61,6 @@ function isAccessible(table, operation) {
   );
 }
 
-function isLive(pid) {
-  return ERTS.scheduler === null
-    ? Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)
-    : ERTS.scheduler.lookup(pid) !== null;
-}
-
 // Takes the table out of the tables that the index (owned or fixed) has for the process.
 function removeFromIndex(index, pid, table) {
   const tables = index.get(pid);
@@ -80,7 +74,7 @@ function removeFromIndex(index, pid, table) {
 // stored as none, the way the BEAM does it. The PID of a stored heir can be a copy, not its process's
 // own PID object.
 function storedHeir(heir) {
-  return heir !== null && isLive(heir.pid) ? heir : null;
+  return heir !== null && $.livePid(heir.pid) !== null ? heir : null;
 }
 
 export default class EtsTables {
@@ -204,10 +198,44 @@ export default class EtsTables {
     addToIndex(fixed, pid, table);
   }
 
+  // Makes the process the table's owner, given its own PID object, as livePid() returns it. The new
+  // owner gets a message about it with the data (a term), unless the data is null.
+  static giveAway(table, pid, data) {
+    const oldOwner = table.owner;
+
+    removeFromIndex(owned, oldOwner, table);
+    table.owner = pid;
+    addToIndex(owned, pid, table);
+
+    if (data !== null) {
+      ERTS.scheduler.send(
+        pid,
+        Type.tuple([Type.atom("ETS-TRANSFER"), table.id, oldOwner, data]),
+      );
+    }
+  }
+
   // Returns whether the current process owns the table.
   static isOwned(table) {
     // An owner is always a live process's own PID object.
     return table.owner === currentPid();
+  }
+
+  // Returns the own PID object of the live process with the given PID, which can be a copy, or null
+  // when the term isn't a PID or no process of this client that is alive has it. Owners are compared
+  // by identity, so only what this returns can be one.
+  static livePid(term) {
+    if (!Type.isPid(term)) {
+      return null;
+    }
+
+    if (ERTS.scheduler === null) {
+      return Interpreter.isStrictlyEqual(term, ERTS.INIT_PID)
+        ? ERTS.INIT_PID
+        : null;
+    }
+
+    return ERTS.scheduler.lookup(term)?.pid ?? null;
   }
 
   // For the scheduler: drops all fixations of a process that ended, given its own PID object.
@@ -226,29 +254,13 @@ export default class EtsTables {
   static releaseOwnedBy(pid) {
     for (const table of owned.get(pid) ?? []) {
       const heir = table.heir;
+      const heirPid = heir === null ? null : $.livePid(heir.pid);
 
-      const heirProcess =
-        heir === null ? null : ERTS.scheduler.lookup(heir.pid);
-
-      if (heirProcess === null) {
+      if (heirPid === null) {
         $.delete(table);
-        continue;
-      }
-
-      removeFromIndex(owned, table.owner, table);
-
-      // Not heir.pid, which can be a copy, while owners are compared by identity.
-      table.owner = heirProcess.pid;
-      addToIndex(owned, table.owner, table);
-
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      const data = heir.data;
-
-      if (data !== null) {
-        ERTS.scheduler.send(
-          heirProcess.pid,
-          Type.tuple([Type.atom("ETS-TRANSFER"), table.id, pid, data]),
-        );
+      } else {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        $.giveAway(table, heirPid, heir.data);
       }
     }
   }

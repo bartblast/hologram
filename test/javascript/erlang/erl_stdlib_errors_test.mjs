@@ -1535,6 +1535,51 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("ets give_away: the table's cause, the owner causes and a bad process", () => {
+      const a = Type.atom("a");
+      const pid = Type.pid("my_node@my_host", [0, 1, 2]);
+      const table = Type.atom("my_table");
+
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+
+      const ownedMessage = "the process is already the owner of the table";
+      const notOwnedMessage = "the current process is not the owner";
+
+      for (const [args, cause, expected] of [
+        [
+          Type.list([table, pid, a]),
+          "none",
+          {2: "the pid refers to a terminated process"},
+        ],
+        [Type.list([table, a, a]), "none", {2: "not a pid"}],
+        [Type.list([table, pid, a]), "id", {1: idMessage}],
+        [Type.list([table, a, a]), "id", {1: idMessage, 2: "not a pid"}],
+        [Type.list([table, pid, a]), "owner", {2: ownedMessage}],
+        [Type.list([table, a, a]), "owner", {2: ownedMessage}],
+        [Type.list([table, pid, a]), "not_owner", {2: notOwnedMessage}],
+        [Type.list([table, a, a]), "not_owner", {2: notOwnedMessage}],
+        // Other arguments are formatted by the cause alone.
+        [Type.integer(3), "owner", {}],
+        [Type.integer(3), "id", {1: idMessage}],
+        [Type.list([table, a]), "none", {}],
+        [Type.improperList([table, a, a]), "none", {}],
+      ]) {
+        assert.deepStrictEqual(
+          format_error(
+            Type.atom("badarg"),
+            etsStacktrace("give_away", args, cause),
+          ),
+          Type.map(
+            Object.entries(expected).map(([position, message]) => [
+              Type.integer(Number(position)),
+              Type.bitstring(message),
+            ]),
+          ),
+        );
+      }
+    });
+
     it("ets insert: access cause", () => {
       const stacktrace = etsStacktrace(
         "insert",

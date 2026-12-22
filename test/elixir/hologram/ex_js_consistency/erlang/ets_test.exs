@@ -39,12 +39,27 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
                  {:ets, :next, [table, :a]}
   end
 
+  # Checks that :ets.give_away/3 raises with the messages, given as {argument number, message}.
+  defp assert_not_given_away(table, pid, messages) do
+    assert_error ArgumentError,
+                 build_multi_argument_error_msg(messages),
+                 {:ets, :give_away, [table, pid, {1}]}
+  end
+
   # The lists of objects in all the slots, from 0 to the end of the table.
   defp all_slots(table) do
     0
     |> Stream.iterate(&(&1 + 1))
     |> Stream.map(&:ets.slot(table, &1))
     |> Enum.take_while(&(&1 != :"$end_of_table"))
+  end
+
+  # The PID of a process that has ended.
+  defp dead_pid do
+    {pid, _result} = run_in_process(fn -> nil end)
+    end_process(pid)
+
+    pid
   end
 
   # Ends a process of run_in_process/1.
@@ -685,6 +700,194 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(1, message),
                      {:ets, :first_lookup, [table]}
+      end
+    end
+  end
+
+  describe "give_away/3" do
+    # Gives the table to a new process, which returns the message it gets and what the function
+    # returns, and stays alive. Returns {pid, message, result}.
+    defp give_to_process(table, fun \\ fn -> nil end) do
+      test_pid = self()
+
+      pid =
+        spawn_link(fn ->
+          receive do
+            message -> send(test_pid, {:received, self(), message, fun.()})
+          end
+
+          Process.sleep(:infinity)
+        end)
+
+      assert :ets.give_away(table, pid, {1}) == true
+      assert_receive {:received, ^pid, message, result}
+
+      {pid, message, result}
+    end
+
+    test "unnamed table" do
+      table = new_table()
+      {pid, message, _result} = give_to_process(table)
+
+      assert :ets.info(table, :owner) == pid
+      assert message == {:"ETS-TRANSFER", table, self(), {1}}
+    end
+
+    test "named table, also when it's given by its reference" do
+      for get_id <- [fn -> @table_name end, fn -> :ets.whereis(@table_name) end] do
+        new_table([:named_table])
+        {pid, message, _result} = give_to_process(get_id.())
+
+        assert :ets.info(@table_name, :owner) == pid
+        assert message == {:"ETS-TRANSFER", @table_name, self(), {1}}
+
+        end_process(pid)
+      end
+    end
+
+    test "the new owner gets the access, and the old one keeps what the protection gives" do
+      table = new_table()
+      :ets.insert(table, {:a})
+
+      {_pid, _message, result} = give_to_process(table, fn -> :ets.insert(table, {:b}) end)
+
+      assert result == true
+      assert :ets.lookup(table, :a) == [{:a}]
+      assert :ets.info(table, :size) == 2
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the table identifier refers to an ETS table with insufficient access rights"
+                   ),
+                   {:ets, :insert, [table, {:a}]}
+    end
+
+    test "the table goes when its new owner ends" do
+      table = new_table()
+      {pid, _message, _result} = give_to_process(table)
+      end_process(pid)
+
+      assert :ets.info(table, :owner) == :undefined
+    end
+
+    test "the table stays when its old owner ends" do
+      test_pid = self()
+
+      {pid, table} =
+        run_in_process(fn ->
+          table = new_table()
+          :ets.give_away(table, test_pid, {1})
+
+          table
+        end)
+
+      end_process(pid)
+
+      assert :ets.info(table, :owner) == test_pid
+      assert :ets.insert(table, {:a}) == true
+      assert_received {:"ETS-TRANSFER", ^table, ^pid, {1}}
+    end
+
+    test "keeps the heir and the fixations" do
+      table = new_table([{:heir, self(), :a}])
+      :ets.safe_fixtable(table, true)
+      give_to_process(table)
+
+      assert :ets.info(table, :heir) == self()
+      assert {_time, [{pid, 1}]} = :ets.info(table, :safe_fixed)
+      assert pid == self()
+    end
+
+    test "the heir gets the table from the new owner when that one ends" do
+      table = new_table([{:heir, self(), {1}}])
+      {pid, _message, _result} = give_to_process(table)
+      end_process(pid)
+
+      assert :ets.info(table, :owner) == self()
+      assert_received {:"ETS-TRANSFER", ^table, ^pid, {1}}
+    end
+
+    # The JavaScript test makes a new PID object.
+    test "a copy of the new owner's PID" do
+      {pid, _result} = run_in_process(fn -> nil end)
+      table = new_table()
+
+      pid_copy =
+        pid
+        |> :erlang.term_to_binary()
+        |> :erlang.binary_to_term()
+
+      :ets.give_away(table, pid_copy, {1})
+      assert :ets.info(table, :owner) == pid
+
+      end_process(pid)
+      assert :ets.info(table, :owner) == :undefined
+    end
+
+    test "raises ArgumentError if the process isn't alive" do
+      table = new_table()
+
+      for pid <- [dead_pid(), remote_pid()] do
+        assert_not_given_away(table, pid, [{2, "the pid refers to a terminated process"}])
+      end
+
+      assert :ets.info(table, :owner) == self()
+    end
+
+    test "raises ArgumentError if the 2nd argument isn't a PID" do
+      table = new_table()
+
+      for term <- [:a, 1, make_ref()] do
+        assert_not_given_away(table, term, [{2, "not a pid"}])
+      end
+    end
+
+    test "raises ArgumentError if the current process already owns the table" do
+      assert_not_given_away(new_table(), self(), [
+        {2, "the process is already the owner of the table"}
+      ])
+    end
+
+    test "raises ArgumentError if the public table is another process's" do
+      {owner, table} = run_in_process(fn -> new_table([:public]) end)
+
+      # To itself and to the owner
+      for pid <- [self(), owner] do
+        assert_not_given_away(table, pid, [{2, "the current process is not the owner"}])
+      end
+
+      # The 2nd argument is checked first.
+      assert_not_given_away(table, dead_pid(), [{2, "the pid refers to a terminated process"}])
+      assert_not_given_away(table, :a, [{2, "not a pid"}])
+
+      assert :ets.info(table, :owner) == owner
+    end
+
+    test "raises ArgumentError if the table can't be written to" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+      {_pid, protected_table} = run_in_process(fn -> new_table() end)
+
+      access_message =
+        "the table identifier refers to an ETS table with insufficient access rights"
+
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {table, message} <- [
+            {private_table, access_message},
+            {protected_table, access_message},
+            {@table_name, id_message},
+            {deleted_table, id_message},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        # A process that isn't alive is left out, a term that isn't a PID is reported too.
+        assert_not_given_away(table, self(), [{1, message}])
+        assert_not_given_away(table, dead_pid(), [{1, message}])
+        assert_not_given_away(table, :a, [{1, message}, {2, "not a pid"}])
       end
     end
   end

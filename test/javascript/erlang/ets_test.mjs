@@ -32,6 +32,7 @@ describe("Erlang_Ets", () => {
   const ets_delete_object = Erlang_Ets["delete_object/2"];
   const ets_first = Erlang_Ets["first/1"];
   const ets_first_lookup = Erlang_Ets["first_lookup/1"];
+  const ets_give_away = Erlang_Ets["give_away/3"];
   const ets_info_1 = Erlang_Ets["info/1"];
   const ets_info_2 = Erlang_Ets["info/2"];
   const ets_insert = Erlang_Ets["insert/2"];
@@ -813,6 +814,268 @@ describe("Erlang_Ets", () => {
           buildArgumentErrorMsg(1, message),
         );
       }
+    });
+  });
+
+  describe("give_away/3", () => {
+    const gift = tuple([integer(1)]);
+
+    function assertRaises(table, pid, ...messages) {
+      assertBoxedError(
+        () => ets_give_away(table, pid, gift),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg(messages),
+      );
+    }
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return process.pid;
+    }
+
+    // Ends a process of runInProcess().
+    function end(process) {
+      process.next = () => Scheduler.state.stack.pop();
+      Scheduler.resume(process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+    }
+
+    function info(table, item) {
+      return ets_info_2(table, atom(item));
+    }
+
+    function messages(process) {
+      return process.mailbox.slice(process.mailboxHead);
+    }
+
+    function transferMessage(table, fromPid) {
+      return tuple([atom("ETS-TRANSFER"), table, fromPid, gift]);
+    }
+
+    it("unnamed table", () => {
+      const {process} = runInProcess(() => null);
+      const table = newTable();
+
+      assertBoxedTrue(ets_give_away(table, process.pid, gift));
+
+      assert.deepStrictEqual(info(table, "owner"), process.pid);
+      assert.deepStrictEqual(messages(process), [
+        transferMessage(table, ERTS.INIT_PID),
+      ]);
+    });
+
+    it("named table, also when it's given by its reference", () => {
+      for (const getId of [() => tableName, () => ets_whereis(tableName)]) {
+        const {process} = runInProcess(() => null);
+        newTable([namedTable]);
+
+        assertBoxedTrue(ets_give_away(getId(), process.pid, gift));
+
+        assert.deepStrictEqual(info(tableName, "owner"), process.pid);
+        assert.deepStrictEqual(messages(process), [
+          transferMessage(tableName, ERTS.INIT_PID),
+        ]);
+
+        end(process);
+      }
+    });
+
+    it("the new owner gets the access, and the old one keeps what the protection gives", () => {
+      const object = tuple([a]);
+      const table = newTable();
+      ets_insert(table, object);
+
+      const {process} = runInProcess(() => null);
+      ets_give_away(table, process.pid, gift);
+
+      assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+
+      assertBoxedError(
+        () => ets_insert(table, object),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ),
+      );
+
+      let result;
+
+      process.next = () => {
+        result = ets_insert(table, tuple([b]));
+        return Scheduler.pause(null);
+      };
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assertBoxedTrue(result);
+      assert.deepStrictEqual(info(table, "size"), integer(2));
+    });
+
+    it("the table goes when its new owner ends", () => {
+      const {process} = runInProcess(() => null);
+      const table = newTable();
+      ets_give_away(table, process.pid, gift);
+      end(process);
+
+      assert.deepStrictEqual(info(table, "owner"), atom("undefined"));
+    });
+
+    it("the table stays when its old owner ends", () => {
+      const {process, result: table} = runInProcess(() => {
+        const table = newTable();
+        ets_give_away(table, ERTS.INIT_PID, gift);
+
+        return table;
+      });
+
+      end(process);
+
+      assert.deepStrictEqual(info(table, "owner"), ERTS.INIT_PID);
+      assertBoxedTrue(ets_insert(table, tuple([a])));
+      assert.deepStrictEqual(messages(Scheduler.lookup(ERTS.INIT_PID)), [
+        transferMessage(table, process.pid),
+      ]);
+    });
+
+    it("keeps the heir and the fixations", () => {
+      const {process} = runInProcess(() => null);
+      const table = newTable([tuple([atom("heir"), ERTS.INIT_PID, a])]);
+      ets_safe_fixtable(table, isTrue);
+      ets_give_away(table, process.pid, gift);
+
+      assert.deepStrictEqual(info(table, "heir"), ERTS.INIT_PID);
+
+      assert.deepStrictEqual(
+        Type.tupleGet(info(table, "safe_fixed"), 1),
+        Type.list([tuple([ERTS.INIT_PID, integer(1)])]),
+      );
+    });
+
+    it("the heir gets the table from the new owner when that one ends", () => {
+      const {process} = runInProcess(() => null);
+      const table = newTable([tuple([atom("heir"), ERTS.INIT_PID, gift])]);
+      ets_give_away(table, process.pid, a);
+      end(process);
+
+      assert.deepStrictEqual(info(table, "owner"), ERTS.INIT_PID);
+      assert.deepStrictEqual(messages(Scheduler.lookup(ERTS.INIT_PID)), [
+        transferMessage(table, process.pid),
+      ]);
+    });
+
+    // The Elixir test decodes the PID to get a copy.
+    it("a copy of the new owner's PID", () => {
+      const {process} = runInProcess(() => null);
+      const {node, segments} = process.pid;
+      const table = newTable();
+
+      ets_give_away(table, Type.pid(node, segments.slice()), gift);
+
+      assert.strictEqual(ERTS.etsTables.find(table, "info").owner, process.pid);
+
+      end(process);
+      assert.deepStrictEqual(info(table, "owner"), atom("undefined"));
+    });
+
+    it("raises ArgumentError if the process isn't alive", () => {
+      const table = newTable();
+
+      for (const pid of [deadPid(), Type.pid("x", [1, 0, 1])]) {
+        assertRaises(table, pid, [2, "the pid refers to a terminated process"]);
+      }
+
+      assert.deepStrictEqual(info(table, "owner"), ERTS.INIT_PID);
+    });
+
+    it("raises ArgumentError if the 2nd argument isn't a PID", () => {
+      const table = newTable();
+
+      for (const term of [a, integer(1), ERTS.uniqueReference()]) {
+        assertRaises(table, term, [2, "not a pid"]);
+      }
+    });
+
+    it("raises ArgumentError if the current process already owns the table", () => {
+      const table = newTable();
+
+      assertRaises(table, ERTS.INIT_PID, [
+        2,
+        "the process is already the owner of the table",
+      ]);
+    });
+
+    it("raises ArgumentError if the public table is another process's", () => {
+      const {process, result: table} = runInProcess(() =>
+        newTable([atom("public")]),
+      );
+
+      // To itself and to the owner
+      for (const pid of [ERTS.INIT_PID, process.pid]) {
+        assertRaises(table, pid, [2, "the current process is not the owner"]);
+      }
+
+      // The 2nd argument is checked first.
+      assertRaises(table, deadPid(), [
+        2,
+        "the pid refers to a terminated process",
+      ]);
+      assertRaises(table, a, [2, "not a pid"]);
+
+      assert.deepStrictEqual(info(table, "owner"), process.pid);
+    });
+
+    it("raises ArgumentError if the table can't be written to", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      const {result: protectedTable} = runInProcess(() => newTable());
+
+      const accessMessage =
+        "the table identifier refers to an ETS table with insufficient access rights";
+
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+
+      for (const [table, message] of [
+        [privateTable, accessMessage],
+        [protectedTable, accessMessage],
+        [tableName, idMessage],
+        [deletedTable, idMessage],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        // A process that isn't alive is left out, a term that isn't a PID is reported too.
+        assertRaises(table, ERTS.INIT_PID, [1, message]);
+        assertRaises(table, deadPid(), [1, message]);
+        assertRaises(table, a, [1, message], [2, "not a pid"]);
+      }
+    });
+
+    // There's no Elixir test for it, since the BEAM always has a scheduler.
+    it("always raises in a build without the scheduler", () => {
+      const {process} = runInProcess(() => null);
+      ERTS.scheduler = null;
+      const table = newTable();
+
+      assertRaises(table, process.pid, [
+        2,
+        "the pid refers to a terminated process",
+      ]);
+
+      assertRaises(table, ERTS.INIT_PID, [
+        2,
+        "the process is already the owner of the table",
+      ]);
     });
   });
 

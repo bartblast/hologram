@@ -1521,6 +1521,46 @@ const Erlang_Ets = {
   // End first_lookup/1
   // Deps: []
 
+  // Start give_away/3
+  "give_away/3": (tableId, pid, giftData) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "give_away",
+        [tableId, pid, giftData],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    const newOwner = ERTS.etsTables.livePid(pid);
+
+    if (newOwner === null) {
+      raiseBadarg();
+    }
+
+    // Another process gets here with a public table.
+    if (!ERTS.etsTables.isOwned(table)) {
+      raiseBadarg("not_owner");
+    }
+
+    if (newOwner === table.owner) {
+      raiseBadarg("owner");
+    }
+
+    ERTS.etsTables.giveAway(table, newOwner, giftData);
+
+    return Type.boolean(true);
+  },
+  // End give_away/3
+  // Deps: []
+
   // Start info/1
   "info/1": (tableId) => {
     // In the BEAM's order

@@ -525,6 +525,44 @@ describe("EtsTables", () => {
     });
   });
 
+  describe("giveAway()", () => {
+    it("moves the table to the new owner's tables", () => {
+      const table = create();
+      const otherTable = create();
+      const {process, result: ownTable} = runInProcess(() => create());
+
+      EtsTables.giveAway(table, process.pid, null);
+
+      assert.strictEqual(table.owner, process.pid);
+
+      assert.deepStrictEqual(
+        [...EtsTables.owned],
+        [
+          [ERTS.INIT_PID, new Set([otherTable])],
+          [process.pid, new Set([ownTable, table])],
+        ],
+      );
+    });
+
+    it("sends a message only when there's data", () => {
+      const {process} = runInProcess(() => null);
+      const table = createNamed();
+      const data = Type.integer(1);
+
+      EtsTables.giveAway(table, process.pid, null);
+      assert.strictEqual(process.mailbox.length, 0);
+
+      EtsTables.giveAway(table, ERTS.INIT_PID, data);
+
+      const rootProcess = Scheduler.lookup(ERTS.INIT_PID);
+
+      assert.deepStrictEqual(
+        rootProcess.mailbox.slice(rootProcess.mailboxHead),
+        [Type.tuple([Type.atom("ETS-TRANSFER"), myTable, process.pid, data])],
+      );
+    });
+  });
+
   describe("isOwned()", () => {
     it("only for the process that owns the table", () => {
       const rootTable = create({protection: "public"});
@@ -536,6 +574,36 @@ describe("EtsTables", () => {
 
       assert.isTrue(EtsTables.isOwned(rootTable));
       assert.deepStrictEqual(result, [false, true]);
+    });
+  });
+
+  describe("livePid()", () => {
+    it("the process's own PID object, also for a copy", () => {
+      const {process} = runInProcess(() => null);
+      const {node, segments} = process.pid;
+      const copy = Type.pid(node, segments.slice());
+
+      assert.strictEqual(EtsTables.livePid(process.pid), process.pid);
+      assert.strictEqual(EtsTables.livePid(copy), process.pid);
+      assert.strictEqual(EtsTables.livePid(ERTS.INIT_PID), ERTS.INIT_PID);
+    });
+
+    it("null for a process that isn't alive or is of another node or page load", () => {
+      const {node, segments} = ERTS.INIT_PID;
+      const [id, serial, creation] = segments;
+
+      for (const pid of [
+        Scheduler.pidFor(123),
+        Type.pid("my_node@my_host", segments),
+        Type.pid(node, [id, serial, creation + 1]),
+      ]) {
+        assert.isNull(EtsTables.livePid(pid));
+      }
+    });
+
+    it("null for a term that isn't a PID", () => {
+      assert.isNull(EtsTables.livePid(myTable));
+      assert.isNull(EtsTables.livePid(ERTS.uniqueReference()));
     });
   });
 
@@ -672,6 +740,15 @@ describe("EtsTables", () => {
       EtsTables.unfix(table);
       assert.strictEqual(table.fixations.size, 0);
       assert.strictEqual(EtsTables.fixed.size, 0);
+    });
+
+    it("only the root process is alive", () => {
+      const {node, segments} = ERTS.INIT_PID;
+      const copy = Type.pid(node, segments.slice());
+
+      assert.strictEqual(EtsTables.livePid(copy), ERTS.INIT_PID);
+      assert.isNull(EtsTables.livePid(Scheduler.pidFor(1)));
+      assert.isNull(EtsTables.livePid(myTable));
     });
 
     it("only the root process can be an heir", () => {
