@@ -3,6 +3,7 @@ defmodule Hologram.Reflection do
 
   alias Hologram.Commons.PLT
   alias Hologram.Commons.TaskUtils
+  alias Hologram.Compiler.OtpBehaviours
   alias Hologram.Query.Shape
 
   @beam_info_keys [
@@ -31,7 +32,9 @@ defmodule Hologram.Reflection do
     :protocol_functions,
     :implementation_for,
     :implemented_protocol,
-    :query_shapes
+    :query_shapes,
+    :otp_callbacks,
+    :child_spec?
   ]
 
   # Functions that broadcast action params from arbitrary server code to connected clients.
@@ -122,6 +125,8 @@ defmodule Hologram.Reflection do
   `broadcast_mfas/0`), read from the BEAM's import table, which lists every remote function it calls.
   `query_shapes` holds the shapes of the queries the module writes on an entity type, which the query
   stages record into a persisted attribute (see `Hologram.Query.Shape`).
+  `otp_callbacks` holds the exported functions that the module's OTP behaviours, like `GenServer`, call
+  (see `Hologram.Compiler.OtpBehaviours`), and `child_spec?` says whether it exports `child_spec/1`.
   The route is recorded as written: a route built at runtime (with interpolation, say) is nil here, and
   `Hologram.Compiler.validate_page_modules/2` checks that every page other than an error page has a route,
   that it is a string and that it has no empty segment (a leading slash and one trailing slash are fine).
@@ -158,7 +163,9 @@ defmodule Hologram.Reflection do
         protocol_functions: nil,
         implementation_for: nil,
         implemented_protocol: nil,
-        query_shapes: []
+        query_shapes: [],
+        otp_callbacks: [],
+        child_spec?: false
       }
   """
   # WARNING: a change in what this records about a module needs a bump of the call graph's
@@ -196,7 +203,9 @@ defmodule Hologram.Reflection do
             protocol_functions: list({atom, arity}) | nil,
             implementation_for: module | nil,
             implemented_protocol: module | nil,
-            query_shapes: list(Shape.t())
+            query_shapes: list(Shape.t()),
+            otp_callbacks: list({atom, arity}),
+            child_spec?: boolean
           }
           | nil
   def beam_info(beam_source) do
@@ -257,7 +266,12 @@ defmodule Hologram.Reflection do
         protocol_functions: literal_return(definitions, :__protocol__, [:functions]),
         implementation_for: literal_return(definitions, :__impl__, [:for]),
         implemented_protocol: literal_return(definitions, :__impl__, [:protocol]),
-        query_shapes: Keyword.get(attributes, Shape.attribute(), [])
+        query_shapes: Keyword.get(attributes, Shape.attribute(), []),
+        otp_callbacks:
+          attributes
+          |> Keyword.get(:behaviour, [])
+          |> OtpBehaviours.callbacks(exports),
+        child_spec?: {:child_spec, 1} in exports
       }
     end
   end
