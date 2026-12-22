@@ -799,10 +799,19 @@ defmodule Mix.Tasks.Compile.Hologram do
           runtime_kept?
         )
 
+      # The struct types any page can hold whatever its own code names, through a broadcast, the
+      # runtime or a synced row. Cut to the ones with an implementation to follow, so that the value
+      # doesn't change with every other struct type broadcasting code starts to name.
+      gate_held_types =
+        impl_seeds.types
+        |> MapSet.union(row_types)
+        |> Compiler.list_types_with_impl(new_module_info_plt)
+
       # Which reflection functions each page can call (see Hologram.Compiler.DynamicCallGate): given
       # to every listing of pages, the kept pages' relisting included.
       gate = %{
         beam_elixir_modules: call_graph.beam_elixir_modules,
+        held_types: gate_held_types,
         ir_plt: ir_plt,
         runtime: runtime_dynamic_calls
       }

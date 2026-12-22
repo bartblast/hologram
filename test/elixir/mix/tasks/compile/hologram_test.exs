@@ -414,9 +414,13 @@ defmodule Mix.Tasks.Compile.HologramTest do
     null_checked: MapSet.new()
   }
 
-  # Pages whose inits put an Ecto schema into state; only the second calls a reflection function on
-  # a module it does not name (see the dynamic call gate tests).
+  # Pages whose inits put an Ecto schema into state. The open page calls a reflection function on a
+  # module it does not name, the impl page dispatches a protocol whose implementation for a struct
+  # does, the held types page dispatches one implemented only for struct types it does not name, and
+  # the closed page calls none (see the dynamic call gate tests).
   @reflection_closed_page Hologram.Test.Fixtures.Compiler.CallGraph.Module43
+  @reflection_held_types_page Hologram.Test.Fixtures.Compiler.CallGraph.Module52
+  @reflection_impl_page Hologram.Test.Fixtures.Compiler.CallGraph.Module50
   @reflection_open_page Hologram.Test.Fixtures.Compiler.CallGraph.Module44
   # A component whose template declares atom refs, and one no template renders.
   @ref_component Hologram.Test.Fixtures.Compiler.Module41
@@ -8879,6 +8883,35 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert {@reflection_schema, :__changeset__, 0} in mfas
     end
 
+    # Only the String.Chars implementation for a struct the page's init/3 puts into state calls
+    # __changeset__/0, and it ships in the struct type's chunk.
+    test "a page gets the reflection function a struct's protocol implementation calls", %{
+      opts: opts
+    } do
+      start_cold(opts)
+      run(opts)
+
+      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_impl_page)
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+      refute {@reflection_schema, :__schema__, 1} in mfas
+    end
+
+    # The page names neither struct type the protocol it dispatches is implemented for. Broadcasting
+    # code names the one whose implementation calls __changeset__/0, and the other, whose
+    # implementation calls __schema__/1, is an entity type sync sends rows of.
+    test "a page gets the reflection functions the implementations for a broadcast struct and a synced row call",
+         %{opts: opts} do
+      start_cold(opts)
+      run(opts)
+
+      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_held_types_page)
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+      assert {@reflection_schema, :__schema__, 1} in mfas
+      refute {@reflection_schema, :__schema__, 2} in mfas
+    end
+
     # The page's action passes a module it reads from state to a function that erlc inlined the
     # function with the dynamic call into, so the module's graph has no edge between the two.
     test "a page gets the reflection function a module compiled from its BEAM file calls", %{
@@ -8919,7 +8952,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
                    exposed: %{},
                    indirect_calls: [_indirect_call | _rest],
                    open: %MapSet{},
-                   page_callers: %{}
+                   page_callers: %{},
+                   struct_impls: [_struct_impl | _other_struct_impls]
                  }
                }
              } = cache_state()

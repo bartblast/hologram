@@ -336,6 +336,35 @@ defmodule Hologram.Compiler.CallGraphTest do
      }, [{:__impl__, 1, []}, {:fun, 1, callees}]}
   end
 
+  # What the page of reach_modules_with_schema/0 lists with a gate, on the graph with the given edges
+  # added and with the given functions as the runtime's.
+  defp reach_gate_mfas(edges, runtime_mfas, opts \\ []) do
+    ir_plt = opts[:ir_plt] || PLT.start()
+
+    call_graph =
+      opts
+      |> Keyword.get(:modules, %{})
+      |> Enum.into(reach_modules_with_schema())
+      |> reach_full()
+      |> add_edges(edges)
+
+    runtime = runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
+
+    call_graph
+    |> remove_runtime_mfas!(runtime_mfas)
+    |> list_page_mfas_with_gate(ReachTest.Page, %{
+      beam_elixir_modules: MapSet.new(),
+      held_types: Keyword.get(opts, :held_types, MapSet.new()),
+      ir_plt: ir_plt,
+      runtime: runtime
+    })
+  end
+
+  # An edge from the function to a call of __changeset__/0 it makes on a module it does not name.
+  defp reach_reflection_edge(mfa, kind \\ :open) do
+    {mfa, {:dynamic_call, mfa, :__changeset__, 0, kind}}
+  end
+
   # The info of an Erlang module that compiles the given functions, each with what it calls.
   defp erlang_info(compiled, opts \\ []) do
     %{
@@ -361,6 +390,36 @@ defmodule Hologram.Compiler.CallGraphTest do
       module_info_plt,
       page_impl_seeds(graph, module_info_plt)
     )
+  end
+
+  # An IR PLT where the template of reach_modules/0's page calls the given function with a module
+  # written in the code.
+  defp reach_caller_ir_plt({module, function, 1}) do
+    call = %IR.RemoteFunctionCall{
+      module: %IR.AtomType{value: module},
+      function: function,
+      args: [%IR.AtomType{value: ReachTest.TypeA}]
+    }
+
+    module_def = %IR.ModuleDefinition{
+      module: %IR.AtomType{value: ReachTest.Page},
+      body: %IR.Block{
+        expressions: [
+          %IR.FunctionDefinition{
+            name: :template,
+            arity: 0,
+            visibility: :public,
+            clause: %IR.FunctionClause{
+              params: [],
+              guards: [],
+              body: %IR.Block{expressions: [call]}
+            }
+          }
+        ]
+      }
+    }
+
+    PLT.start(items: [{ReachTest.Page, module_def}])
   end
 
   # The IR of a module of reach_modules/0: a function definition per given function, whose body
@@ -497,6 +556,28 @@ defmodule Hologram.Compiler.CallGraphTest do
          ]},
       ReachTest.MessageHelper => {%{}, [{:fun, 0, []}]}
     })
+  end
+
+  # reach_modules/0 and reach_proto3_modules/0 with an Ecto schema the page's init/3 names.
+  defp reach_modules_with_schema do
+    reach_modules()
+    |> Map.merge(reach_proto3_modules())
+    |> Map.merge(%{
+      ReachTest.Schema => reach_schema(),
+      ReachTest.Server =>
+        {%{}, [{:load, 0, [ReachTest.Named, ReachTest.Plain, ReachTest.Schema]}]}
+    })
+  end
+
+  defp reach_schema do
+    {%{ecto_schema?: true, struct?: true},
+     [
+       {:__changeset__, 0, []},
+       {:__schema__, 1, []},
+       {:__schema__, 2, []},
+       {:__struct__, 0, []},
+       {:__struct__, 1, []}
+     ]}
   end
 
   # A second protocol, which reach_modules/0's code doesn't call, implemented for TypeA.
@@ -4672,6 +4753,22 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    # A page lists no reflection function of a schema only an implementation's code names, since the
+    # schema's module vertex brings them into the chunk (see list_page_mfas/5).
+    test "lists the reflection functions of an Ecto schema the type's code names", %{
+      client_protocols: client_protocols
+    } do
+      call_graph = reach_full(reach_modules_with_schema())
+      add_edge(call_graph, {ReachTest.Proto.TypeA, :fun, 1}, ReachTest.Schema)
+      entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
+
+      result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
+
+      assert {ReachTest.Schema, :__changeset__, 0} in result[ReachTest.TypeA]
+      assert {ReachTest.Schema, :__schema__, 1} in result[ReachTest.TypeA]
+      assert {ReachTest.Schema, :__schema__, 2} in result[ReachTest.TypeA]
+    end
+
     test "lists what each type's entries reach, sorted", %{
       call_graph: call_graph,
       client_protocols: client_protocols,
@@ -5699,8 +5796,15 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_gate(Module43, %{
           beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
+          runtime: %{
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
         })
 
       refute {Module24, :__changeset__, 0} in result
@@ -5723,8 +5827,15 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_gate(Module44, %{
           beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
+          runtime: %{
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
         })
 
       assert {Module24, :__changeset__, 0} in result
@@ -5746,12 +5857,14 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> remove_runtime_mfas!(runtime_mfas)
         |> list_page_mfas_with_gate(Module43, %{
           beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new([{:__schema__, 1}]),
-            page_callers: %{}
+            page_callers: %{},
+            struct_impls: []
           }
         })
 
@@ -5759,6 +5872,138 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute {Module24, :__changeset__, 0} in result
       refute {Module24, :__schema__, 2} in result
+    end
+
+    # In the tests below, the page calls ReachTest.Proto and holds TypeA, and the runtime calls
+    # ReachTest.Proto3 when that is among its functions. The page can also hold the schema.
+
+    test "lists the reflection functions a struct's implementation of a runtime protocol opens" do
+      edges = [reach_reflection_edge({ReachTest.Proto3.TypeA, :fun, 1})]
+      result = reach_gate_mfas(edges, [{ReachTest.Proto3, :fun, 1}])
+
+      assert {ReachTest.Schema, :__changeset__, 0} in result
+      refute {ReachTest.Schema, :__schema__, 1} in result
+      refute {ReachTest.Schema, :__schema__, 2} in result
+    end
+
+    test "lists the reflection functions a helper of a runtime protocol's implementation opens" do
+      edges = [
+        {{ReachTest.Proto3.TypeA, :fun, 1}, {ReachTest.Unreached, :other_fun, 0}},
+        reach_reflection_edge({ReachTest.Unreached, :other_fun, 0})
+      ]
+
+      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [
+               {ReachTest.Proto3, :fun, 1}
+             ])
+    end
+
+    test "lists the reflection functions an implementation of a protocol only the page calls opens" do
+      # ReachTest.Proto.TypeA calls the helper.
+      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+
+      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [])
+    end
+
+    test "lists the reflection functions the implementation for a type any page can hold opens" do
+      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
+      held_types = MapSet.new([ReachTest.TypeB])
+
+      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [],
+               held_types: held_types
+             )
+    end
+
+    test "lists no reflection functions of an Ecto schema only the gate's held types bring" do
+      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+
+      result =
+        reach_gate_mfas(edges, [],
+          held_types: MapSet.new([ReachTest.Schema2]),
+          modules: %{ReachTest.Schema2 => reach_schema()}
+        )
+
+      assert {ReachTest.Schema, :__changeset__, 0} in result
+      refute {ReachTest.Schema2, :__changeset__, 0} in result
+    end
+
+    # The runtime calls the implementation with a value of its own, whatever the page's code passes.
+    test "opens a runtime protocol's implementation the page also calls with a named module" do
+      impl_mfa = {ReachTest.Proto3.TypeA, :fun, 1}
+      page_mfa = {ReachTest.Page, :template, 0}
+      edges = [{page_mfa, impl_mfa}, reach_reflection_edge(impl_mfa, {:param, 0})]
+      opts = [ir_plt: reach_caller_ir_plt(impl_mfa)]
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [], opts)
+
+      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
+               edges,
+               [{ReachTest.Proto3, :fun, 1}],
+               opts
+             )
+    end
+
+    test "follows the indirect calls of a struct's implementation" do
+      build_mfa = {ReachTest.Builder, :build, 1}
+      impl_mfa = {ReachTest.Proto3.TypeA, :fun, 1}
+      page_mfa = {ReachTest.Page, :template, 0}
+
+      # The page passes the function a module written in the code, which keeps its call closed.
+      edges = [{page_mfa, build_mfa}, reach_reflection_edge(build_mfa, {:param, 0})]
+      indirect_edge = {impl_mfa, {:indirect_call, impl_mfa, {nil, :build, 1}, [:other]}}
+      runtime_mfas = [{ReachTest.Proto3, :fun, 1}]
+      opts = [ir_plt: reach_caller_ir_plt(build_mfa)]
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, runtime_mfas, opts)
+
+      assert {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
+               [indirect_edge | edges],
+               runtime_mfas,
+               opts
+             )
+    end
+
+    test "lists the reflection functions of the types a component only an implementation reaches holds" do
+      impl_mfa = {ReachTest.Proto3.TypeA, :fun, 1}
+
+      edges = [
+        reach_reflection_edge(impl_mfa),
+        {impl_mfa, {ReachTest.ImplComponent, :template, 0}}
+      ]
+
+      modules = %{
+        ReachTest.ImplComponent =>
+          {%{component?: true}, [{:init, 3, [ReachTest.Schema2]}, {:template, 0, []}]},
+        ReachTest.Schema2 => reach_schema()
+      }
+
+      result = reach_gate_mfas(edges, [{ReachTest.Proto3, :fun, 1}], modules: modules)
+
+      assert {ReachTest.Schema2, :__changeset__, 0} in result
+      refute {ReachTest.ImplComponent, :template, 0} in result
+    end
+
+    test "lists no reflection functions only the implementation for a type the page can't hold opens" do
+      edges = [reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})]
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [
+               {ReachTest.Proto, :fun, 1}
+             ])
+    end
+
+    test "lists no reflection functions only an implementation of a protocol nothing calls opens" do
+      edges = [reach_reflection_edge({ReachTest.Proto3.TypeA, :fun, 1})]
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(edges, [])
+    end
+
+    test "lists none of the functions of the struct implementations the gate reads" do
+      edges = [reach_reflection_edge({ReachTest.Proto3.TypeA, :fun, 1})]
+
+      result = reach_gate_mfas(edges, [{ReachTest.Proto3, :fun, 1}])
+
+      impl_modules = [ReachTest.ImplHelper, ReachTest.Proto.TypeA, ReachTest.Proto3.TypeA]
+
+      refute Enum.any?(result, fn {module, _function, _arity} -> module in impl_modules end)
     end
   end
 
@@ -8344,7 +8589,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                exposed: %{},
                indirect_calls: [],
                open: MapSet.new([{:__changeset__, 0}, {:__schema__, 2}, {:__struct__, 1}]),
-               page_callers: %{}
+               page_callers: %{},
+               struct_impls: []
              }
     end
 
@@ -8371,6 +8617,34 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result.open == MapSet.new([{:__changeset__, 0}])
     end
 
+    test "gives the struct implementations of the runtime's protocol functions" do
+      modules = Map.put(reach_modules(), ReachTest.Proto.Integer, reach_impl(Integer, []))
+      call_graph = reach_full(modules)
+      add_edge(call_graph, {ReachTest.Proto, :fun, 1}, {ReachTest.Proto.Integer, :__impl__, 1})
+
+      # TypeA's implementation is the runtime's in part, and TypeB's not at all.
+      runtime_mfas = [{ReachTest.Proto, :fun, 1}, {ReachTest.Proto.TypeA, :__impl__, 1}]
+
+      assert runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).struct_impls == [
+               {ReachTest.Proto.TypeA, [{ReachTest.Proto.TypeA, :fun, 1}]},
+               {ReachTest.Proto.TypeB,
+                [{ReachTest.Proto.TypeB, :__impl__, 1}, {ReachTest.Proto.TypeB, :fun, 1}]}
+             ]
+    end
+
+    test "leaves out a struct implementation the runtime holds and a protocol it does not call" do
+      call_graph = reach_full(Map.merge(reach_modules(), reach_proto3_modules()))
+
+      runtime_mfas = [
+        {ReachTest.Proto, :fun, 1},
+        {ReachTest.Proto.TypeA, :__impl__, 1},
+        {ReachTest.Proto.TypeA, :fun, 1}
+      ]
+
+      assert [{ReachTest.Proto.TypeB, _vertices}] =
+               runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start()).struct_impls
+    end
+
     test "ignores the dynamic calls of functions outside the runtime", %{
       empty_call_graph: call_graph
     } do
@@ -8382,7 +8656,8 @@ defmodule Hologram.Compiler.CallGraphTest do
                exposed: %{},
                indirect_calls: [],
                open: MapSet.new(),
-               page_callers: %{}
+               page_callers: %{},
+               struct_impls: []
              }
     end
   end

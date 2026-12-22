@@ -74,8 +74,9 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   end
 
   # The pages graph, with the gate the compile task lists pages with (see
-  # Hologram.Compiler.DynamicCallGate): what the runtime's dynamic calls open is taken before the
-  # runtime's MFAs are removed, as the compile task does.
+  # Hologram.Compiler.DynamicCallGate): what the runtime's dynamic calls open and the types every
+  # page can hold are taken before the runtime's MFAs are removed, as the compile task does. The
+  # types only synced rows bring are left out, since no data layer is derived here.
   defp build_call_graph(ir_plt, page_module) do
     ir_plt
     |> Compiler.build_bundle_call_graph!([page_module])
@@ -125,8 +126,15 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     runtime_mfas = CallGraph.list_runtime_mfas(call_graph)
     runtime_dynamic_calls = CallGraph.runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
 
+    held_types =
+      Compiler.list_types_with_impl(
+        CallGraph.page_impl_seeds(call_graph).types,
+        CallGraph.module_info_plt(call_graph)
+      )
+
     gate = %{
       beam_elixir_modules: call_graph.beam_elixir_modules,
+      held_types: held_types,
       ir_plt: ir_plt,
       runtime: runtime_dynamic_calls
     }

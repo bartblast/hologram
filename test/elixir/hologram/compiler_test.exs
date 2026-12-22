@@ -10864,6 +10864,32 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_types_with_impl/2" do
+    setup do
+      module_info_plt =
+        PLT.start(
+          items: [
+            {Module1, %{protocol_implementation?: false, implementation_for: nil}},
+            {Module2, %{protocol_implementation?: true, implementation_for: Date}},
+            {Module3, %{protocol_implementation?: true, implementation_for: nil}},
+            {Module4, %{protocol_implementation?: true, implementation_for: Time}}
+          ]
+        )
+
+      [module_info_plt: module_info_plt]
+    end
+
+    test "keeps the given types an implementation is for", %{module_info_plt: module_info_plt} do
+      types = MapSet.new([Date, DateTime])
+
+      assert list_types_with_impl(types, module_info_plt) == MapSet.new([Date])
+    end
+
+    test "no types", %{module_info_plt: module_info_plt} do
+      assert list_types_with_impl(MapSet.new(), module_info_plt) == MapSet.new()
+    end
+  end
+
   describe "merge_held_chunks/2" do
     test "merges every chunk holding a held type, under the union of their signatures" do
       mfas_by_signature = %{
@@ -12723,8 +12749,15 @@ defmodule Hologram.CompilerTest do
       opts = [
         gate: %{
           beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
+          runtime: %{
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
         }
       ]
 
@@ -12856,8 +12889,15 @@ defmodule Hologram.CompilerTest do
       opts = [
         gate: %{
           beam_elixir_modules: MapSet.new(),
+          held_types: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
+          runtime: %{
+            exposed: %{},
+            indirect_calls: [],
+            open: MapSet.new(),
+            page_callers: %{},
+            struct_impls: []
+          }
         }
       ]
 
@@ -13702,8 +13742,15 @@ defmodule Hologram.CompilerTest do
     } do
       gate = %{
         beam_elixir_modules: MapSet.new(),
+        held_types: MapSet.new(),
         ir_plt: PLT.start(),
-        runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
+        runtime: %{
+          exposed: %{},
+          indirect_calls: [],
+          open: MapSet.new(),
+          page_callers: %{},
+          struct_impls: []
+        }
       }
 
       # The kept lists are the ones the pages are built from with this gate.

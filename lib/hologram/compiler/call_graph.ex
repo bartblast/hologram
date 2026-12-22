@@ -79,13 +79,14 @@ defmodule Hologram.Compiler.CallGraph do
   @type regex_script :: :regex_compiler | :regex_engine
 
   # What the runtime's own dynamic calls open for every page, what page code can still open through
-  # the runtime's functions, and the runtime's indirect calls, which can land on a page's functions
-  # (see runtime_dynamic_calls/3).
+  # the runtime's functions, the runtime's indirect calls, which can land on a page's functions, and
+  # the struct implementations the runtime can dispatch to (see runtime_dynamic_calls/3).
   @type runtime_dynamic_calls :: %{
           exposed: %{{mfa, non_neg_integer} => MapSet.t({atom, arity})},
           indirect_calls: [DynamicCallSites.indirect_call()],
           open: MapSet.t({atom, arity}),
-          page_callers: %{mfa => [vertex]}
+          page_callers: %{mfa => [vertex]},
+          struct_impls: [{module, [mfa]}]
         }
 
   # What the runtime bundle carries, see runtime_analysis/1.
@@ -1765,7 +1766,7 @@ defmodule Hologram.Compiler.CallGraph do
         module_info_plt
       )
 
-    impl_state =
+    {impl_state, _impl_templatables} =
       expand_impl_state(graph, entered_state, templatables, analyses, module_info_plt)
 
     page_mfas =
@@ -1801,32 +1802,40 @@ defmodule Hologram.Compiler.CallGraph do
 
   The reflection functions of an Ecto schema (`__changeset__/0` and `__schema__/1,2`) are listed
   for the types that can appear at protocol dispatch on the page (the ones its client code names
-  and the ones its templatables' server callbacks name), but only the ones the page can call on a
-  module its code does not name: the `:gate` opt (see `Hologram.Compiler.DynamicCallGate`) says
-  which, from the dynamic calls the page's client code reaches and the ones the runtime holds. With
-  no gate, every such function of every such type is listed.
+  and the ones its templatables' server callbacks name, those of the components only the
+  implementations below reach included), but only the ones the page can call on a module its code
+  does not name: the `:gate` opt (see `Hologram.Compiler.DynamicCallGate`) says which, from the
+  dynamic calls the page's client code reaches and the ones the runtime holds. The code the gate
+  reads includes the implementations for the struct types the page can hold, of the protocols the
+  page or the runtime can dispatch, though they are not listed here: their chunks are shared between
+  pages, so what they call on a module they do not name is listed with the page. With no gate, every
+  such function of every such type is listed.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/list_page_mfas_4/README.md
   """
   @spec list_page_mfas(Digraph.t(), module, PLT.t(), PLT.t() | nil, T.opts()) :: [mfa]
   def list_page_mfas(graph, page_module, analyses, module_info_plt, opts \\ []) do
-    entry_mfas = list_page_entry_mfas(page_module, module_info_plt)
-
     {expanded_state, templatables} =
       page_client_state(graph, page_module, analyses, module_info_plt)
 
     server_types = server_dispatch_types(graph, templatables, analyses, module_info_plt)
 
-    final_state =
+    page_state =
       expand_reachable_state_with_types(graph, expanded_state, server_types, module_info_plt)
 
+    gate_reach =
+      page_gate_reach(graph, page_state, templatables, analyses, module_info_plt, opts[:gate])
+
+    entries =
+      list_page_entry_mfas(page_module, module_info_plt) ++ gate_reach.struct_impl_entries
+
     open_reflection_functions =
-      DynamicCallGate.open_functions(graph, final_state.reached_vertices, entry_mfas, opts[:gate])
+      DynamicCallGate.open_functions(graph, gate_reach.reached_vertices, entries, opts[:gate])
 
     graph
-    |> finalize_reachable_mfas(final_state, module_info_plt)
+    |> finalize_reachable_mfas(page_state, module_info_plt)
     |> reject_hex_mfas()
-    |> add_reflection_mfas(final_state.types, open_reflection_functions, module_info_plt)
+    |> add_reflection_mfas(gate_reach.types, open_reflection_functions, module_info_plt)
     # A struct type's struct functions live in its chunks alone, whichever edge reached them here: a
     # struct the page's client code builds, or a struct module it names.
     |> Enum.reject(&struct_function?(&1, module_info_plt))
@@ -2434,6 +2443,11 @@ defmodule Hologram.Compiler.CallGraph do
   `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
+  The `:struct_impls` are the implementations for struct types of the protocols the runtime's
+  functions dispatch, sorted, each with the functions a dispatch enters, but for the runtime's own
+  MFAs. The pages graph no longer leads from the runtime's protocol functions to them, so a page's
+  listing takes them from here.
+
   Called on the graph that still holds the runtime's MFAs: the pages graph has them and their
   dynamic calls' edges taken out (see remove_runtime_mfas!/2).
 
@@ -2441,15 +2455,18 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec runtime_dynamic_calls(t, [mfa], PLT.t()) :: runtime_dynamic_calls
   def runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt) do
-    read_graph(
-      call_graph.pid,
-      &DynamicCallGate.runtime_dynamic_calls(
-        &1,
+    read_graph(call_graph.pid, fn graph ->
+      graph
+      |> DynamicCallGate.runtime_dynamic_calls(
         runtime_mfas,
         ir_plt,
         call_graph.beam_elixir_modules
       )
-    )
+      |> Map.put(
+        :struct_impls,
+        runtime_struct_impls(graph, runtime_mfas, call_graph.module_info_plt)
+      )
+    end)
   end
 
   @doc """
@@ -2718,10 +2735,10 @@ defmodule Hologram.Compiler.CallGraph do
 
   # The reflection functions (see Hologram.Compiler.DynamicCallSites) of the types that can appear
   # at protocol dispatch on the page, the ones its client code names and the ones its templatables'
-  # server callbacks name: a type's __changeset__/0 and __schema__/1,2 when it is an Ecto schema,
-  # which is the kind of type that defines them, and only the functions the gate opens (see
-  # Hologram.Compiler.DynamicCallGate). A named call of a reflection function reaches it through an
-  # ordinary edge and needs none of this.
+  # server callbacks name (see page_gate_reach/6): a type's __changeset__/0 and __schema__/1,2 when
+  # it is an Ecto schema, which is the kind of type that defines them, and only the functions the
+  # gate opens (see Hologram.Compiler.DynamicCallGate). A named call of a reflection function reaches
+  # it through an ordinary edge and needs none of this.
   # TODO: the server callbacks' types are every module they name, which is more than the types
   # whose values reach the client. A narrower set would list fewer functions.
   defp add_reflection_mfas(page_mfas, types, open_functions, module_info_plt) do
@@ -3046,7 +3063,7 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Takes in the components the implementations entered reached (see list_page_impl_mfas/5): what
   # their server callbacks name and reference, which can open further implementations, until no new
-  # component turns up.
+  # component turns up. Returns the state and the templatables, those components included.
   defp expand_impl_state(graph, state, templatables, analyses, module_info_plt) do
     new_components =
       state.reached_vertices
@@ -3055,7 +3072,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Kernel.--(templatables)
 
     if new_components == [] do
-      state
+      {state, templatables}
     else
       {expanded_state, expanded_templatables} =
         expand_reachable_state_with_server_referenced_components(
@@ -3781,6 +3798,57 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # What the gate judges the page by, and the types whose reflection functions the page's bundle can
+  # list (see add_reflection_mfas/4).
+  #
+  # With a gate, the page's walk goes on into the implementations for the struct types the page can
+  # hold, since their code can call a reflection function of another type the page holds. What that
+  # walk reaches is read by the gate alone: it ships in the struct types' chunks. The types it finds
+  # are not taken either, but for the ones the server callbacks of the components only it reached
+  # name: the gate's held types can be most of an app's schemas, and a schema an implementation's
+  # code names has its reflection functions in the implementation's chunk, through its module vertex.
+  defp page_gate_reach(_graph, page_state, _templatables, _analyses, _module_info_plt, nil) do
+    %{
+      reached_vertices: page_state.reached_vertices,
+      struct_impl_entries: [],
+      types: page_state.types
+    }
+  end
+
+  defp page_gate_reach(graph, page_state, templatables, analyses, module_info_plt, gate) do
+    struct_impls = gate.runtime.struct_impls
+
+    initial_state = %{
+      page_state
+      | enter_struct_impls?: true,
+        opaque_vertices: MapSet.new(@server_only_mfas),
+        pending_impl_candidates: struct_impls ++ page_state.pending_impl_candidates
+    }
+
+    entered_state =
+      expand_reachable_state_with_types(graph, initial_state, gate.held_types, module_info_plt)
+
+    {gate_state, gate_templatables} =
+      expand_impl_state(graph, entered_state, templatables, analyses, module_info_plt)
+
+    # The runtime calls these with arguments the pages graph cannot see.
+    struct_impl_entries =
+      for {impl, impl_entry_vertices} <- struct_impls,
+          protocol_implementation_reachable?(impl, gate_state.types, module_info_plt),
+          vertex <- impl_entry_vertices do
+        vertex
+      end
+
+    impl_server_types =
+      server_dispatch_types(graph, gate_templatables -- templatables, analyses, module_info_plt)
+
+    %{
+      reached_vertices: gate_state.reached_vertices,
+      struct_impl_entries: struct_impl_entries,
+      types: MapSet.union(page_state.types, impl_server_types)
+    }
+  end
+
   # Moves pending implementation candidates whose target type has become reachable
   # into the traversal, continuing rounds until none are promotable.
   defp promote_pending_impl_candidates(graph, state, module_info_plt) do
@@ -4097,6 +4165,25 @@ defmodule Hologram.Compiler.CallGraph do
       analyses,
       module_info_plt
     )
+  end
+
+  # The implementations for struct types the protocol functions among the runtime's MFAs dispatch to
+  # (see runtime_dynamic_calls/3).
+  defp runtime_struct_impls(graph, runtime_mfas, module_info_plt) do
+    runtime = MapSet.new(runtime_mfas)
+
+    protocol_functions = Enum.filter(runtime_mfas, &protocol_function_mfa?(&1, module_info_plt))
+
+    struct_impls =
+      for {impl, impl_entry_vertices} <- extract_impl_candidates(graph, protocol_functions),
+          flag?(module_info_plt, impl, :protocol_implementation?),
+          implementation_for(impl, module_info_plt) not in @built_in_protocol_types,
+          page_vertices = Enum.reject(impl_entry_vertices, &MapSet.member?(runtime, &1)),
+          page_vertices != [] do
+        {impl, page_vertices}
+      end
+
+    Enum.sort(struct_impls)
   end
 
   # A templatable's server callback analysis, from the PLT when it holds one, else computed and

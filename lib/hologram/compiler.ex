@@ -2460,6 +2460,19 @@ defmodule Hologram.Compiler do
   end
 
   @doc """
+  Returns the given struct types that have an implementation of any protocol, client protocol or
+  not: code an implementation calls can dispatch a protocol no page calls. The implementations are
+  read from the module info PLT. One whose type is not a literal there is not counted.
+  """
+  @spec list_types_with_impl(MapSet.t(module), PLT.t()) :: MapSet.t(module)
+  def list_types_with_impl(types, module_info_plt) do
+    module_info_plt
+    |> PLT.keys(%{protocol_implementation?: true})
+    |> MapSet.new(&PLT.get!(module_info_plt, &1)[:implementation_for])
+    |> MapSet.intersection(types)
+  end
+
+  @doc """
   Returns the path of the gzip copy of the bundle at the given path: the bundle's path with `.gz`
   appended.
   """
