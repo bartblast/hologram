@@ -12,21 +12,17 @@ defmodule Hologram.Compiler.Bytecode.InliningTest do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.IR
   alias Hologram.Reflection
+  alias Hologram.Test.Fixtures.Compiler.Bytecode.Module4
 
   # The {caller, callee} pairs of the module's local calls to the given functions that its source
   # has and its BEAM file doesn't. A function's calls of itself are left out, since a ported one's
   # own body never runs.
   defp inlined_calls(module, functions) do
     beam_calls = beam_calls(module)
-
-    function_defs =
-      for %IR.FunctionDefinition{} = function_def <- IR.for_module(module).body.expressions,
-          do: function_def
-
-    ir_callers = CallGraph.ir_local_callers(function_defs)
+    source_callers = source_callers(module)
 
     for function <- functions,
-        caller <- Map.get(ir_callers, function, []),
+        caller <- Map.get(source_callers, function, []),
         caller != function,
         not calls?(beam_calls, caller, function),
         uniq: true,
@@ -51,6 +47,70 @@ defmodule Hologram.Compiler.Bytecode.InliningTest do
       (beam_function == caller or String.starts_with?("#{beam_name}", "-#{name}/#{arity}-")) and
         calls != :unsupported and MapSet.member?(calls, {:local, function})
     end)
+  end
+
+  # The {module, caller, function} triples where the caller has a copy of a function with dynamic
+  # dispatch edges, made by the Erlang compiler, and lacks some of that function's edges. The original
+  # function can still be in the BEAM file, since an exported one is kept there.
+  defp callers_without_edges(edges) do
+    callees = Enum.group_by(edges, &elem(&1, 0), &elem(&1, 1))
+
+    functions_by_module =
+      callees
+      |> Map.keys()
+      |> Enum.group_by(&elem(&1, 0), fn {_module, name, arity} -> {name, arity} end)
+
+    for {module, functions} <- functions_by_module,
+        {{caller_name, caller_arity} = caller, {name, arity} = function} <-
+          inlined_calls(module, functions),
+        caller_callees = Map.get(callees, {module, caller_name, caller_arity}, []),
+        callees[{module, name, arity}] -- caller_callees != [],
+        do: {module, caller, function}
+  end
+
+  # The functions of the Erlang module that call each function with a local call in its source, by
+  # name and arity.
+  defp erlang_source_callers(module) do
+    {^module, binary, _path} = :code.get_object_code(module)
+
+    {:ok, {^module, [abstract_code: {:raw_abstract_v1, forms}]}} =
+      :beam_lib.chunks(binary, [:abstract_code])
+
+    calls =
+      for {:function, _position, name, arity, clauses} <- forms,
+          callee <- local_callees(clauses),
+          uniq: true,
+          do: {callee, {name, arity}}
+
+    Enum.group_by(calls, &elem(&1, 0), &elem(&1, 1))
+  end
+
+  defp local_callees({:call, _position, {:atom, _name_position, name}, args}) do
+    [{name, length(args)} | local_callees(args)]
+  end
+
+  defp local_callees(form) when is_tuple(form) do
+    form
+    |> Tuple.to_list()
+    |> local_callees()
+  end
+
+  defp local_callees([head | tail]), do: local_callees(head) ++ local_callees(tail)
+
+  defp local_callees(_form), do: []
+
+  # The functions of the module that call each function with a local call in its source, by name and
+  # arity.
+  defp source_callers(module) do
+    if Reflection.elixir_module?(module) do
+      function_defs =
+        for %IR.FunctionDefinition{} = function_def <- IR.for_module(module).body.expressions,
+            do: function_def
+
+      CallGraph.ir_local_callers(function_defs)
+    else
+      erlang_source_callers(module)
+    end
   end
 
   test "finds a call of a function the Erlang compiler inlined" do
@@ -95,5 +155,52 @@ defmodule Hologram.Compiler.Bytecode.InliningTest do
           do: caller
 
     assert missing == []
+  end
+
+  describe "copies of a function with dynamic dispatch edges" do
+    @inlined_edges [
+      {{Module4, :inlined, 2}, {Calendar.ISO, :leap_year?, 1}},
+      {{Module4, :inlined, 2}, {Calendar.ISO, :shift_date, 4}}
+    ]
+
+    test "finds a caller the Erlang compiler copied an exported function into" do
+      exports = beam_file(Module4).exports
+
+      assert {:inlined, 2} in exports
+
+      assert callers_without_edges(@inlined_edges) == [
+               {Module4, {:calls_inlined, 1}, {:inlined, 2}}
+             ]
+    end
+
+    test "finds a caller that has only some of the edges" do
+      edges = [
+        {{Module4, :calls_inlined, 1}, {Calendar.ISO, :shift_date, 4}} | @inlined_edges
+      ]
+
+      assert callers_without_edges(edges) == [{Module4, {:calls_inlined, 1}, {:inlined, 2}}]
+    end
+
+    test "leaves out a caller that has the edges itself" do
+      edges =
+        @inlined_edges ++
+          for {_caller, callee} <- @inlined_edges, do: {{Module4, :calls_inlined, 1}, callee}
+
+      assert callers_without_edges(edges) == []
+    end
+
+    test "leaves out a caller that still calls the function" do
+      edges = [{{Module4, :not_inlined, 1}, {Calendar.ISO, :leap_year?, 1}}]
+
+      assert callers_without_edges(edges) == []
+    end
+
+    test "finds the callers in the source of an Erlang module" do
+      assert {:compile_error, 1} in source_callers(:elixir_errors)[{:compile_error, 3}]
+    end
+
+    test "no standard library function has a copy without the edges" do
+      assert callers_without_edges(CallGraph.dynamic_dispatch_edges()) == []
+    end
   end
 end

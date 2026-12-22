@@ -47,6 +47,7 @@ function replaceBytes(subject, pattern, replacement) {
 }
 
 const Elixir_String = {
+  // Hand-ported, not compiled: Elixir's version was 37 to 63 times slower when measured.
   "contains?/2": (subject, patternOrPatterns) => {
     if (!Type.isBinary(subject)) {
       Interpreter.raiseFunctionClauseError("String", "contains?", 2, [
@@ -100,6 +101,8 @@ const Elixir_String = {
     ]);
   },
 
+  // Hand-ported, not compiled: #2298 keeps the port for its fast path in the default mode, which
+  // lowers valid UTF-8 with the browser.
   // Deps: [String.Unicode.downcase/3]
   "downcase/1": (string) => {
     const mode = Type.atom("default");
@@ -120,6 +123,7 @@ const Elixir_String = {
     return Elixir_String_Unicode["downcase/3"](string, Type.list(), mode);
   },
 
+  // Hand-ported, not compiled: Elixir's version was 13 to 42 times slower when measured.
   "replace/3": function (subject, pattern, replacement) {
     if (!Type.isBinary(subject)) {
       Interpreter.raiseFunctionClauseError("String", "replace", 4, [
@@ -158,6 +162,8 @@ const Elixir_String = {
     return replaceBytes(subject, pattern, replacement);
   },
 
+  // Hand-ported, not compiled: Elixir's version was 3 to 44 times slower when measured, except on
+  // 10,000 non-ASCII characters, where it was faster.
   "trim/1": function (string) {
     if (!Type.isBinary(string)) {
       Interpreter.raiseFunctionClauseError("String", "trim", 1, [string]);
@@ -182,6 +188,8 @@ const Elixir_String = {
     return Bitstring.fromUtf8Runs(runs);
   },
 
+  // Hand-ported, not compiled: #2298 keeps the port for the default mode, like downcase/1. The port
+  // of String.Unicode.upcase/3 has the fast path.
   // Deps: [String.Unicode.upcase/3]
   "upcase/1": (string) => {
     const mode = Type.atom("default");

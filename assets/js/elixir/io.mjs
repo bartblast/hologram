@@ -5,6 +5,8 @@ import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
+// Hand-ported, not compiled: Elixir's versions would add about 10 KB (Brotli) to every page. They
+// also need standard output (#2326) and Process.info/2 (#2312), which the client lacks.
 const Elixir_IO = {
   // Deps: [IO.inspect/2]
   "inspect/1": (term) => {
