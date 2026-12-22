@@ -26,6 +26,7 @@ import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import JsInterop from "./js_interop.mjs";
 import LiveReload from "./live_reload.mjs";
+import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
@@ -159,11 +160,6 @@ export default class Hologram {
   // parent.
   static #isRunningActions = false;
 
-  // A navigation's mount data, held between #showNewPage and the mount. The two are not always
-  // adjacent: when the destination's code has not loaded yet the mount runs from the bundle's
-  // announcement instead, so the state waits here rather than being passed along.
-  static #mountData = null;
-
   // The module of the page a navigation in flight is to mount, which hasn't mounted or been
   // restored since, or null.
   static loadingPageModule = null;
@@ -186,16 +182,6 @@ export default class Hologram {
   // The page that was asked for when the page this tab shows is an error page rendered in its
   // place, with its params. Null on any other page.
   static #requestedPage = null;
-
-  static #scrollPosition = null;
-
-  // The lines of the server exception the page about to mount is shown for, which the server sends
-  // only with an error page and only in dev and test. Held apart from the mount data, since a
-  // document whose page is restored from a snapshot reads none, and its error page is shown for an
-  // exception all the same.
-  static #serverError = null;
-
-  static #shouldLoadMountData = true;
 
   // Public API for dispatching actions from JavaScript.
   // Converts plain JS values to Hologram types and schedules the action for execution.
@@ -909,7 +895,7 @@ export default class Hologram {
       pageModule: Hologram.pageModule(),
       pageParams: Hologram.#pageParams,
       requestedPage: Hologram.#requestedPage,
-      scrollPosition: $.#scrollPosition,
+      scrollPosition: MountData.scrollPosition,
     };
   }
 
@@ -971,7 +957,7 @@ export default class Hologram {
   static readBootData() {
     $.bootData = null;
     $.#bootDataBlock = null;
-    $.#serverError = null;
+    MountData.holdServerError(null);
 
     const blocks = Array.from(
       document.querySelectorAll(
@@ -1012,7 +998,7 @@ export default class Hologram {
 
     $.bootData = bootData;
     $.#bootDataBlock = block;
-    $.#serverError = bootData.serverError ?? null;
+    MountData.holdServerError(bootData.serverError ?? null);
   }
 
   // Made public to make tests easier
@@ -1403,35 +1389,6 @@ export default class Hologram {
     );
   }
 
-  // The mount data of the first page, from its boot data block. Its terms are read here rather than
-  // at boot, when the mount asks for them, as a navigation's are read when its payload arrives.
-  static #bootMountData() {
-    const bootData = $.bootData;
-
-    return {
-      actorEntityId: bootData.actorEntityId,
-      actorKey: bootData.actorKey,
-      componentRegistry: Deserializer.deserialize(bootData.componentRegistry),
-      // A loaded document's state was rendered for the identity the document was loaded for.
-      identityPeriod: IdentityTracker.documentPeriod,
-      isServedState: true,
-      pageDigest: bootData.pageDigest,
-      pageModule: Deserializer.deserialize(bootData.pageModule),
-      pageParams: Deserializer.deserialize(bootData.pageParams),
-      requestedPage: $.deserializeRequestedPage(bootData.requestedPage),
-      selfEchoes: Deserializer.deserialize(bootData.selfEchoes),
-      subReceiptAdds: Deserializer.deserialize(bootData.subReceiptAdds),
-      subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
-      syncCountTypes: bootData.syncCountTypes,
-      syncCounts: bootData.syncCounts,
-      syncLazyKeys: bootData.syncLazyKeys,
-      syncPoint: bootData.syncPoint,
-      syncRebuildSeq: bootData.syncRebuildSeq,
-      syncRows: bootData.syncRows,
-      syncTokensDigest: bootData.syncTokensDigest,
-    };
-  }
-
   static #buildPagePath(toParam) {
     return Bitstring.toText(
       Elixir_Hologram_Router_Helpers["page_path/1"](toParam),
@@ -1450,19 +1407,6 @@ export default class Hologram {
     return (
       event.isPrimary && event.button === 0 && !ClickEvent.isEventIgnored(event)
     );
-  }
-
-  // The requested page of an error page's payload or boot data, which carry none for any other
-  // page.
-  static deserializeRequestedPage(requestedPage) {
-    if (requestedPage === undefined) {
-      return null;
-    }
-
-    return {
-      pageModule: Deserializer.deserialize(requestedPage.pageModule),
-      pageParams: Deserializer.deserialize(requestedPage.pageParams),
-    };
   }
 
   // Everything the page being left armed is dropped at the boundary: a debounce or throttle
@@ -1486,7 +1430,7 @@ export default class Hologram {
     $.#awaitingTargets.clear();
 
     // A page left before it mounted never showed its exception.
-    $.#serverError = null;
+    MountData.holdServerError(null);
 
     // Nothing of the destination is on screen yet, whichever way it arrives.
     $.isPageShown = false;
@@ -1821,7 +1765,7 @@ export default class Hologram {
     // The actor is read only when the group is named by it - the mount finds it already read, as it
     // has always taken what is held over what the page defines.
     await Hologram.dataLayer?.boot({
-      readActorKey: () => ($.#mountData ??= $.#bootMountData()).actorKey,
+      readActorKey: () => MountData.holdBootData($.bootData).actorKey,
       replica: {
         id: globalThis.Hologram.replicaId,
         token: globalThis.Hologram.replicaToken,
@@ -1897,20 +1841,20 @@ export default class Hologram {
   // tab back to that user. A page of the same user in a new session has nothing to lose. A
   // restored snapshot says nothing about which user it holds, so it's enough that its period ended.
   static #isMountOfPreviousUser() {
-    if (!$.#shouldLoadMountData) {
+    if (!MountData.isExpected) {
       return (
         PageUser.identityPeriod !== null &&
         !IdentityTracker.isCurrent(PageUser.identityPeriod)
       );
     }
 
-    const period = $.#mountData?.identityPeriod;
+    const period = MountData.held?.identityPeriod;
 
     return (
       period !== null &&
       period !== undefined &&
       !IdentityTracker.isCurrent(period) &&
-      Hologram.dataLayer?.holdsOtherUser($.#mountData.actorKey) === true
+      Hologram.dataLayer?.holdsOtherUser(MountData.held.actorKey) === true
     );
   }
 
@@ -2032,9 +1976,9 @@ export default class Hologram {
       syncTokensDigest: $.bootData.syncTokensDigest,
     });
 
-    // The data layer's boot may have read the actor through the whole mount data, which only a
-    // mount that reads it lets go of.
-    $.#mountData = null;
+    // The data layer's boot may have read the actor through the whole mount data, which the mount
+    // of a restored page doesn't read.
+    MountData.drop();
   }
 
   // Whether this document's data layer is still waiting for its first mount, which is what reads
@@ -2043,15 +1987,11 @@ export default class Hologram {
     return $.bootData !== null && Hologram.dataLayer?.isStoreRestored === false;
   }
 
-  // What the page was mounted with, left behind by the script the server wrote into the page.
-  // A navigation reaches it the same way a document load does, by patching in the page the
-  // server described, that script included.
-  // A navigation carries the mount data as payload fields, which #showNewPage decodes and holds.
-  // A loaded document has no payload, so it carries the same values in its boot data block.
+  // Takes in what the page is mounted with. A navigation carries the mount data as payload fields,
+  // which #showNewPage decodes and holds. A loaded document has no payload, so it carries the same
+  // values in its boot data block.
   static #loadMountData(isPageModuleRegistered) {
-    const mountData = $.#mountData ?? $.#bootMountData();
-
-    $.#mountData = null;
+    const mountData = MountData.take($.bootData);
 
     Hologram.#pageModule = mountData.pageModule;
     Hologram.loadingPageModule = null;
@@ -2107,14 +2047,14 @@ export default class Hologram {
     // from here.
     const changesBefore = PageUser.changesBeforeMount(epoch);
 
-    if ($.#shouldLoadMountData) {
+    if (MountData.isExpected) {
       // A navigation's mount data is held by now. Otherwise the mount reads the boot data block's,
       // which the data layer's boot may have read already.
-      $.isServedStateMounted = $.#mountData?.isServedState ?? true;
+      $.isServedStateMounted = MountData.held?.isServedState ?? true;
       mountData = Hologram.#loadMountData(isPageModuleRegistered);
     } else {
       $.isServedStateMounted = false;
-      $.#shouldLoadMountData = true;
+      MountData.takeRestored();
 
       // A restored page has no mount data to take in, which tells the data layer otherwise.
       Hologram.dataLayer?.mountRestoredPage();
@@ -2160,8 +2100,7 @@ export default class Hologram {
 
     // Taken here rather than in the frame below, by which time a later navigation may have put its
     // own in place.
-    const serverError = $.#serverError;
-    $.#serverError = null;
+    const serverError = MountData.takeServerError();
 
     window.requestAnimationFrame(() => {
       // The render below is what puts the mounted page's markup on screen (see the top of
@@ -2200,10 +2139,7 @@ export default class Hologram {
         }
       }
 
-      if ($.#scrollPosition) {
-        window.scrollTo($.#scrollPosition[0], $.#scrollPosition[1]);
-        $.#scrollPosition = null;
-      }
+      MountData.restoreScroll();
 
       GlobalRegistry.set("mountedPage", Interpreter.inspect($.#pageModule));
 
@@ -2286,10 +2222,10 @@ export default class Hologram {
         BackForward.loadHistoryEntryPage(
           BackForward.historyId,
           {
-            pageModule: $.#mountData?.pageModule ?? $.#pageModule,
-            pageParams: $.#mountData?.pageParams ?? $.#pageParams,
-            requestedPage: $.#mountData
-              ? $.#mountData.requestedPage
+            pageModule: MountData.held?.pageModule ?? $.#pageModule,
+            pageParams: MountData.held?.pageParams ?? $.#pageParams,
+            requestedPage: MountData.held
+              ? MountData.held.requestedPage
               : $.#requestedPage,
           },
           PageEpochs.latest(),
@@ -2444,9 +2380,9 @@ export default class Hologram {
   // both renders agree on are for.
   //
   // The scripts the server would have served with the page ride in the tree and are patched in
-  // with everything else, so the inline script leaving the mount data behind runs here, the same
-  // way it runs when the browser loads a document. The page's own bundle is the exception, taken
-  // out by #dropPageBundleScript.
+  // with everything else, so they run here, the same way they run when the browser loads a
+  // document. The mount data isn't among them: it comes beside the tree, as payload fields. The
+  // page's own bundle is the exception, taken out by #dropPageBundleScript.
   //
   // A page this client has already run needs no bundle at all, so it mounts as soon as the patch
   // is done. Otherwise the bundle is fetched, and running it announces the page is ready to
@@ -2495,39 +2431,13 @@ export default class Hologram {
 
     PageCode.requestChunks(chunkDigests);
 
-    // What a restore left for the mount was abandoned, or this page wouldn't have come.
-    $.#scrollPosition = null;
-    $.#shouldLoadMountData = true;
+    MountData.expectPage();
 
     // Readable before the patch, rather than as a side effect of a script the patch inserts and
-    // the browser then runs. The page module is already decoded above, so it is reused. A payload
-    // with no identity period gives a page whose snapshot is never restored.
-    // The data-layer values travel as plain JSON rather than as serialized terms, as they do in the
-    // boot data block: the local database reads them, not compiled code. A server that predates
-    // them sends none, which the mount reads as nothing to ingest.
-    $.#mountData = {
-      actorEntityId: payload.actorEntityId,
-      actorKey: payload.actorKey,
-      claimedSubReceipts: payload.claimedSubReceipts ?? null,
-      componentRegistry: Deserializer.deserialize(payload.componentRegistry),
-      identityPeriod: payload.identityPeriod ?? null,
-      pageDigest: payload.pageDigest,
-      pageModule: pageModule,
-      pageParams: Deserializer.deserialize(payload.pageParams),
-      requestedPage: $.deserializeRequestedPage(payload.requestedPage),
-      selfEchoes: Deserializer.deserialize(payload.selfEchoes),
-      subReceiptAdds: Deserializer.deserialize(payload.subReceiptAdds),
-      subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
-      syncCountTypes: payload.syncCountTypes,
-      syncCounts: payload.syncCounts,
-      syncLazyKeys: payload.syncLazyKeys,
-      syncPoint: payload.syncPoint,
-      syncRebuildSeq: payload.syncRebuildSeq,
-      syncRows: payload.syncRows,
-      syncTokensDigest: payload.syncTokensDigest,
-    };
+    // the browser then runs.
+    MountData.hold(MountData.fromPayload(payload, pageModule));
 
-    $.#serverError = payload.serverError ?? null;
+    MountData.holdServerError(payload.serverError ?? null);
 
     // See: docs/navigation_payload_wire_format.md
     const tree = Renderer.decodeTree(payload.tree);
@@ -2802,7 +2712,7 @@ export default class Hologram {
   // the served state. The mounted registry is put back afterwards, whether the render finished or
   // raised.
   static #renderServedPage() {
-    const mountData = $.#bootMountData();
+    const mountData = MountData.fromBootData($.bootData);
     const mountedEntries = ComponentRegistry.entries;
 
     ComponentRegistry.populate(mountData.componentRegistry);
@@ -2851,11 +2761,7 @@ export default class Hologram {
 
     PageUser.takePeriod(identityPeriod);
 
-    $.#scrollPosition = scrollPosition;
-
-    // What a page that never got to mount left behind. The restored state takes its place.
-    $.#mountData = null;
-    $.#shouldLoadMountData = false;
+    MountData.holdRestored(scrollPosition);
   }
 
   // Walks the queue and runs every entry that can run, in order, until the walk is over or the

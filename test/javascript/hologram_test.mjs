@@ -47,6 +47,7 @@ import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
+import MountData from "../../assets/js/mount_data.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
@@ -8818,7 +8819,7 @@ describe("Hologram", () => {
         removeBundleScripts();
 
         // The mount data of a page that never mounted, which the next test's mount would read.
-        Hologram.ingestBootData();
+        MountData.drop();
       });
 
       it("raises rather than leaving the navigation unfinished", async () => {

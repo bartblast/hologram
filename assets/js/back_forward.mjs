@@ -10,6 +10,7 @@ import Hologram from "./hologram.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
+import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
@@ -1278,7 +1279,7 @@ export default class BackForward {
     }
 
     const pageModule = Deserializer.deserialize(bootData.pageModule);
-    const requestedPage = Hologram.deserializeRequestedPage(
+    const requestedPage = MountData.deserializeRequestedPage(
       bootData.requestedPage,
     );
 
