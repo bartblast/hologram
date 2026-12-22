@@ -3533,6 +3533,37 @@ describe("Client", () => {
         assert.equal(error.message, "command failed: 403");
       });
 
+      it("delivers the self echoes of a body marked as a command's reply", async () => {
+        const json = refuseWith({"hologram-command-reply": "true"});
+
+        const echo = Type.actionStruct({
+          name: Type.atom("self_echo"),
+          target: target,
+        });
+
+        json.resolves({
+          ...(await json()),
+          selfEchoes: serialized(Type.list([echo])),
+        });
+
+        const error = await sendAndCatch();
+
+        assert.deepStrictEqual(schedulePushedActionStub.args, [[echo, []]]);
+        assert.equal(error?.message, "command failed: 403");
+      });
+
+      it("fails with the status when a body marked as a command's reply can't be read", async () => {
+        const json = refuseWith({"hologram-command-reply": "true"});
+        json.rejects(new SyntaxError("Unexpected end of JSON input"));
+
+        const error = await sendAndCatch();
+
+        sinon.assert.calledOnce(json);
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+      });
+
       it("fails without reading a body that isn't marked", async () => {
         const json = refuseWith({});
 

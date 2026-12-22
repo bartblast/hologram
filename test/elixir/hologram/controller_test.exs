@@ -587,6 +587,17 @@ defmodule Hologram.ControllerTest do
   end
 
   # A command that the middleware of Module113 ends with the given response, after it subscribes the
+  # target to :room_b and broadcasts there. The test process gets the broadcast.
+  defp execute_ended_command_request_broadcasting(response) do
+    :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.channel_topic(:room_b))
+
+    execute_ended_command_request(response, "my-instance-id")
+  end
+
+  # A command that the middleware of Module113 ends with the given response, after it subscribes the
   # target to :room_b and unsubscribes it from :room_a, which the connection holds.
   defp execute_ended_command_request_changing_subscriptions(response) do
     :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
@@ -614,6 +625,25 @@ defmodule Hologram.ControllerTest do
     |> Plug.Conn.put_req_header("x-csrf-token", another_masked_token)
     |> Map.update!(:req_headers, &(seal_headers ++ &1))
     |> handle_command_request()
+  end
+
+  # The sender gets its copy of the broadcast on :room_b in the reply alone.
+  defp assert_broadcast_echoed(conn) do
+    response = Jason.decode!(conn.resp_body)
+
+    assert response["selfEchoChannels"] == serialized_term([:room_b])
+
+    assert response["selfEchoes"] ==
+             serialized_term([
+               %Component.Action{
+                 name: :my_broadcast_action,
+                 params: %{text: "hi"},
+                 target: "my_target_1"
+               }
+             ])
+
+    assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"},
+                    [{:instance, "my-instance-id"}]}
   end
 
   defp assert_subscription_changes_applied(conn) do
@@ -3276,6 +3306,34 @@ defmodule Hologram.ControllerTest do
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
                       %{text: "hi"}, []}
+    end
+
+    test "fires a broadcast on a channel subscribed by the middleware that redirects the command, with no self-echoes" do
+      conn = execute_ended_command_request_broadcasting(:redirect_with_subscription_and_broadcast)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["selfEchoChannels"] == serialized_term([])
+      assert response["selfEchoes"] == serialized_term([])
+
+      assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"}, []}
+    end
+
+    test "echoes a broadcast of middleware that ends the command with a 204, and skips the sender" do
+      conn =
+        execute_ended_command_request_broadcasting(:no_content_with_subscription_and_broadcast)
+
+      assert conn.status == 200
+      assert_broadcast_echoed(conn)
+    end
+
+    test "echoes a broadcast of middleware that ends the command with an error status, and skips the sender" do
+      conn =
+        execute_ended_command_request_broadcasting(:forbidden_with_subscription_and_broadcast)
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+      assert_broadcast_echoed(conn)
     end
 
     test "publishes nothing when the target of a command's redirect can't be resolved" do

@@ -583,11 +583,14 @@ export default class Client {
 
         // Middleware that ended the command with this status changed its subscriptions first, and
         // the body is a reply that carries their receipts. Without the header it can be anything.
-        if (response.headers.get("hologram-command-reply") === "true") {
-          await takeReply();
+        // A body that can't be read doesn't hide the status the command failed with.
+        try {
+          if (response.headers.get("hologram-command-reply") === "true") {
+            await takeReply();
+          }
+        } finally {
+          $.#failCommand(response.status);
         }
-
-        $.#failCommand(response.status);
       }
 
       await takeReply();

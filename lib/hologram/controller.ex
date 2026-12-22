@@ -307,8 +307,8 @@ defmodule Hologram.Controller do
   `redirect` field, since the client's `fetch` would follow a real redirect out of sight. Any other
   response of middleware is sent as it stands, unless middleware changed subscriptions: then the
   JSON reply, which carries their receipts, takes the place of its body, with the status kept and a
-  `hologram-command-reply` header that marks it. A 1xx or a 304 can't carry a body, so it is always
-  sent as it stands, and its subscription changes are dropped.
+  `hologram-command-reply` header that marks it. A 1xx, or a 304 without a `location` header, can't
+  carry a body, so it is always sent as it stands, and its subscription changes are dropped.
   """
   @spec handle_command_request(command_conn()) :: Plug.Conn.t()
   def handle_command_request(initial_conn) do
@@ -488,22 +488,9 @@ defmodule Hologram.Controller do
 
       announced_conn = announce_identity_change(conn, server_struct, processed_server_struct)
 
-      # Snapshot self-echoes before flush_broadcasts/1 clears the queue. Self-echoes
-      # reach every component on the originating instance subscribed to the
-      # broadcast channel, so they are materialized against the instance-wide
-      # subscription set rather than the cid-scoped server.subscriptions. The channels go along,
-      # aligned by index, so that the client delivers an echo only where the tab holds the
-      # subscription when the reply lands (it may have moved to another page meanwhile). A drop the
-      # registry refused stays out of the set: it leaves the binding on the tab's page, and the echo
-      # is its only copy, since the broadcast skips this instance. A refused add stays in, since the
-      # page the tab moved to can hold the same subscription, and the client delivers the echo only
-      # where it does.
+      # Goes before flush_broadcasts/1, which clears the queue.
       {self_echo_channels, self_echoes} =
-        processed_server_struct
-        |> Realtime.get_self_echoes_with_channels(
-          instance_subscriptions(bindings, applied_subscription_ops)
-        )
-        |> Enum.unzip()
+        command_self_echoes(processed_server_struct, bindings, applied_subscription_ops)
 
       flushed_server_struct = Realtime.flush_broadcasts(processed_server_struct)
 
@@ -985,8 +972,19 @@ defmodule Hologram.Controller do
       redirect = to && encode_redirect(to)
 
       # Goes before the broadcasts, as for a command that ran.
-      {sub_receipt_adds, sub_receipt_drops, sub_receipt_drops_refused, _applied_ops} =
+      {sub_receipt_adds, sub_receipt_drops, sub_receipt_drops_refused, applied_subscription_ops} =
         apply_subscription_deltas(ended_server_struct, bindings)
+
+      # A redirect leaves the page, so its reply carries no self-echoes. The tab's live connection may
+      # join a channel subscribed in this run only after the broadcasts went out, so any other reply
+      # carries the tab's own copies, as for a command that ran.
+      {{self_echo_channels, self_echoes}, flush} =
+        if redirect do
+          {{[], []}, &Realtime.flush_terminal_broadcasts/1}
+        else
+          {command_self_echoes(ended_server_struct, bindings, applied_subscription_ops),
+           &Realtime.flush_broadcasts/1}
+        end
 
       reply_server_struct = %{
         ended_server_struct
@@ -995,22 +993,27 @@ defmodule Hologram.Controller do
       }
 
       {decorated_conn, flushed_server_struct} =
-        publish_and_decorate_ended_command(conn, server_struct, reply_server_struct)
+        publish_and_decorate_ended_command(conn, server_struct, reply_server_struct, flush)
 
       decorated_conn
       |> put_command_reply_status(reply_status)
       |> send_command_reply(flushed_server_struct, client_identity, %{
         next_action: nil,
         redirect: redirect,
-        self_echo_channels: [],
-        self_echoes: [],
+        self_echo_channels: self_echo_channels,
+        self_echoes: self_echoes,
         sub_receipt_adds: sub_receipt_adds,
         sub_receipt_drops: sub_receipt_drops,
         sub_receipt_drops_refused: sub_receipt_drops_refused
       })
     else
       {decorated_conn, flushed_server_struct} =
-        publish_and_decorate_ended_command(conn, server_struct, ended_server_struct)
+        publish_and_decorate_ended_command(
+          conn,
+          server_struct,
+          ended_server_struct,
+          &Realtime.flush_terminal_broadcasts/1
+        )
 
       decorated_conn
       |> send_response(flushed_server_struct)
@@ -1429,6 +1432,24 @@ defmodule Hologram.Controller do
     put_terminal_page_data(conn, server_struct)
   end
 
+  # The self-echoes of a command's reply, as a list of channels and a list of actions. Self-echoes
+  # reach every component on the originating instance subscribed to the
+  # broadcast channel, so they are materialized against the instance-wide
+  # subscription set rather than the cid-scoped server.subscriptions. The channels go along,
+  # aligned by index, so that the client delivers an echo only where the tab holds the
+  # subscription when the reply lands (it may have moved to another page meanwhile). A drop the
+  # registry refused stays out of the applied ops: it leaves the binding on the tab's page, and the
+  # echo is its only copy, since the broadcast skips this instance. A refused add stays in, since the
+  # page the tab moved to can hold the same subscription, and the client delivers the echo only
+  # where it does.
+  defp command_self_echoes(server_struct, bindings, applied_subscription_ops) do
+    server_struct
+    |> Realtime.get_self_echoes_with_channels(
+      instance_subscriptions(bindings, applied_subscription_ops)
+    )
+    |> Enum.unzip()
+  end
+
   # What follows a page's render: the header checks, the live reload note, the subscription
   # transition and the self echoes, with the decorations applied to the connection. The identity
   # announce and the broadcasts wait until the response is built (see build_and_publish/3).
@@ -1595,8 +1616,8 @@ defmodule Hologram.Controller do
   defp error_page_dropped_headers(_status), do: @body_headers
 
   # The status of the command's reply that answers a command middleware ended with the given server
-  # struct, nil when the response is sent as it stands. A 1xx or a 304 can't carry a reply, so the
-  # subscription changes queued with one are dropped.
+  # struct, nil when the response is sent as it stands. A 1xx, or a 304 that isn't a redirect, can't
+  # carry a reply, so the subscription changes queued with one are dropped.
   defp ended_command_reply_status(%Server{status: status} = server) do
     cond do
       status in 200..299 or redirect_target(server) != nil -> 200
@@ -2071,10 +2092,10 @@ defmodule Hologram.Controller do
   end
 
   # Publishes the identity announce and the broadcasts of a command that middleware ended, and applies
-  # its decorations to the connection.
-  defp publish_and_decorate_ended_command(conn, server_struct, ended_server_struct) do
+  # its decorations to the connection. Takes the function that publishes the broadcasts.
+  defp publish_and_decorate_ended_command(conn, server_struct, ended_server_struct, flush) do
     announced_conn = announce_identity_change(conn, server_struct, ended_server_struct)
-    flushed_server_struct = Realtime.flush_terminal_broadcasts(ended_server_struct)
+    flushed_server_struct = flush.(ended_server_struct)
     decorated_conn = decorate_conn(announced_conn, server_struct, flushed_server_struct)
 
     {decorated_conn, flushed_server_struct}

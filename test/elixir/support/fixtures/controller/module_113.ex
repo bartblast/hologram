@@ -34,6 +34,12 @@ defmodule Hologram.Test.Fixtures.Controller.Module113 do
     |> put_status(403)
   end
 
+  defp end_with(server, :forbidden_with_subscription_and_broadcast) do
+    server
+    |> subscribe_and_broadcast()
+    |> put_status(403)
+  end
+
   defp end_with(server, :forbidden_with_subscription_changes) do
     server
     |> change_subscriptions()
@@ -51,6 +57,12 @@ defmodule Hologram.Test.Fixtures.Controller.Module113 do
 
   defp end_with(server, :no_content) do
     put_status(server, 204)
+  end
+
+  defp end_with(server, :no_content_with_subscription_and_broadcast) do
+    server
+    |> subscribe_and_broadcast()
+    |> put_status(204)
   end
 
   defp end_with(server, :no_content_with_subscription_changes) do
@@ -117,6 +129,12 @@ defmodule Hologram.Test.Fixtures.Controller.Module113 do
     |> put_status(303)
   end
 
+  defp end_with(server, :redirect_with_subscription_and_broadcast) do
+    server
+    |> subscribe_and_broadcast()
+    |> put_redirect(Module4)
+  end
+
   defp end_with(server, :redirect_with_subscription_changes) do
     server
     |> change_subscriptions()
@@ -130,5 +148,11 @@ defmodule Hologram.Test.Fixtures.Controller.Module113 do
     |> put_broadcast({:instance, server.instance_id}, :my_broadcast_action, text: "hi")
     |> put_user_id(7)
     |> put_redirect("/hologram-test-fixtures-runtime-controller-module1/abc/ccc/222")
+  end
+
+  defp subscribe_and_broadcast(server) do
+    server
+    |> put_subscription(:room_b)
+    |> put_broadcast(:room_b, :my_broadcast_action, text: "hi")
   end
 end
