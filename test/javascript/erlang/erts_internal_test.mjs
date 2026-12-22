@@ -10,6 +10,7 @@ import {
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -2423,6 +2424,121 @@ describe("Erlang_Erts_Internal", () => {
       const result = portInfo(nonPort, Type.atom("x"));
 
       assert.deepStrictEqual(result, Type.atom("badtype"));
+    });
+  });
+
+  describe("process_flag/3", () => {
+    const processFlag = Erlang_Erts_Internal["process_flag/3"];
+    const badarg = Type.atom("badarg");
+    const badtype = Type.atom("badtype");
+    const saveCalls = Type.atom("save_calls");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    const setSaveCalls = (pid, value) =>
+      processFlag(pid, saveCalls, Type.integer(value));
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      return process.pid;
+    }
+
+    it("sets save_calls of the caller and gives its old value", () => {
+      const pid = Scheduler.current().pid;
+
+      assert.deepStrictEqual(setSaveCalls(pid, 5), Type.integer(0));
+      assert.deepStrictEqual(setSaveCalls(pid, 10_000), Type.integer(5));
+      assert.deepStrictEqual(setSaveCalls(pid, 0), Type.integer(10_000));
+      assert.deepStrictEqual(setSaveCalls(pid, 0), Type.integer(0));
+    });
+
+    it("sets save_calls of another process", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(setSaveCalls(process.pid, 5), Type.integer(0));
+      assert.deepStrictEqual(setSaveCalls(process.pid, 6), Type.integer(5));
+
+      assert.deepStrictEqual(
+        process.flags,
+        new Map([["save_calls", Type.integer(6)]]),
+      );
+
+      assert.isNull(Scheduler.current().flags);
+    });
+
+    it("another flag", () => {
+      const pid = Scheduler.current().pid;
+
+      const result = processFlag(pid, Type.atom("priority"), Type.atom("high"));
+
+      assert.deepStrictEqual(result, badarg);
+      assert.isNull(Scheduler.current().flags);
+    });
+
+    it("flag that is not an atom", () => {
+      const pid = Scheduler.current().pid;
+      const result = processFlag(pid, Type.integer(1), Type.integer(1));
+
+      assert.deepStrictEqual(result, badarg);
+    });
+
+    it("bad value", () => {
+      const pid = Scheduler.current().pid;
+
+      assert.deepStrictEqual(setSaveCalls(pid, -1), badarg);
+      assert.deepStrictEqual(setSaveCalls(pid, 10_001), badarg);
+
+      assert.deepStrictEqual(
+        processFlag(pid, saveCalls, Type.float(1.0)),
+        badarg,
+      );
+
+      assert.isNull(Scheduler.current().flags);
+    });
+
+    it("process that has ended", () => {
+      assert.deepStrictEqual(setSaveCalls(deadPid(), 1), badtype);
+    });
+
+    it("process of another node", () => {
+      const pid = Type.pid("a@host", [5, 0, 7]);
+
+      assert.deepStrictEqual(setSaveCalls(pid, 1), badtype);
+    });
+
+    it("process of the client's node from another creation", () => {
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        0,
+        0,
+        ERTS.nodeTable.clientCreation + 1,
+      ]);
+
+      assert.deepStrictEqual(setSaveCalls(pid, 1), badtype);
+    });
+
+    it("not a PID", () => {
+      assert.deepStrictEqual(setSaveCalls(Type.atom("a"), 1), badtype);
+    });
+
+    it("process that has ended, with a bad flag and value", () => {
+      const result = processFlag(
+        deadPid(),
+        Type.atom("priority"),
+        Type.integer(-1),
+      );
+
+      assert.deepStrictEqual(result, badtype);
     });
   });
 
