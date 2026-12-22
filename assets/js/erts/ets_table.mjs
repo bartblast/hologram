@@ -2,7 +2,19 @@
 
 import HashMap from "../persistent_map/hash_map.mjs";
 import Interpreter from "../interpreter.mjs";
+import MemorySize from "../memory_size.mjs";
 import Type from "../type.mjs";
+
+// The bytes the table itself takes for its objects, measured in desktop Chrome (see MemorySize). An
+// array grows in steps, so the costs for a key with more objects and for an ordered_set are averages.
+
+// The array of a key's objects in a bag, with one object in it.
+const BAG_ARRAY_COST = 28;
+// What the array takes on top of that once it has more objects.
+const BAG_ARRAY_GROWTH_COST = 54;
+const BAG_ARRAY_NEXT_OBJECT_COST = 6;
+
+const ORDERED_OBJECT_COST = 8;
 
 // One ETS table: its settings, the objects (tuples) stored in it and its fixations. It doesn't know
 // which process is running and doesn't check access rights, and its callers check that an object has
@@ -20,6 +32,7 @@ import Type from "../type.mjs";
 // - isCompressed, hasReadConcurrency, writeConcurrency, hasDecentralizedCounters: the settings that
 //   tune the BEAM's speed and memory use, as the BEAM would report them. They change nothing here.
 //   writeConcurrency is false, true, "auto" or a number of locks, and the others are booleans.
+// - size: the number of objects in the table.
 // - objects: for every type but ordered_set, a HashMap that tells keys apart by =:=. It maps a key
 //   to its object in a set, and to a JS array of its objects, oldest first, in a bag or a duplicate
 //   bag. Null in an ordered_set.
@@ -63,6 +76,8 @@ export default class EtsTable {
     this.writeConcurrency = writeConcurrency;
     this.hasDecentralizedCounters = hasDecentralizedCounters;
 
+    this.size = 0;
+
     const isOrdered = type === "ordered_set";
     this.objects = isOrdered ? null : HashMap.EMPTY;
     this.chunks = isOrdered ? [] : null;
@@ -104,6 +119,7 @@ export default class EtsTable {
     } else {
       // Only the bags can have other objects with the key.
       this.objects = HashMap.put(this.objects, key, left);
+      this.size -= stored.length - left.length;
     }
   }
 
@@ -146,6 +162,7 @@ export default class EtsTable {
     switch (this.type) {
       case "set":
         this.objects = HashMap.put(this.objects, this.keyOf(object), object);
+        this.size = HashMap.size(this.objects);
         break;
 
       case "ordered_set":
@@ -211,6 +228,50 @@ export default class EtsTable {
     );
   }
 
+  // Estimates the number of bytes the table takes: its objects, what it keeps for each of them and,
+  // while it's fixed, the deleted keys. It goes through all objects.
+  memorySize() {
+    if (this.type === "ordered_set") {
+      return (
+        MemorySize.estimate(this.chunks.flat()) +
+        this.size * ORDERED_OBJECT_COST
+      );
+    }
+
+    const deletedKeys = this.deletedKeys ?? HashMap.EMPTY;
+    const terms = HashMap.keys(deletedKeys);
+
+    let size =
+      (HashMap.size(this.objects) + HashMap.size(deletedKeys)) *
+      MemorySize.HASH_MAP_ENTRY_COST;
+
+    for (const [key, entry] of HashMap.entries(this.objects)) {
+      const objects = this.#entryObjects(entry);
+
+      for (const object of objects) {
+        terms.push(object);
+      }
+
+      // The HashMap keeps the first key it got, also once the object it came with is gone. Only a key
+      // that isn't the object's own is added, since estimate counts a repeated large integer again.
+      if (key !== this.keyOf(objects[0])) {
+        terms.push(key);
+      }
+
+      if (this.type !== "set") {
+        size += BAG_ARRAY_COST;
+
+        if (objects.length > 1) {
+          size +=
+            BAG_ARRAY_GROWTH_COST +
+            (objects.length - 1) * BAG_ARRAY_NEXT_OBJECT_COST;
+        }
+      }
+    }
+
+    return size + MemorySize.estimate(terms);
+  }
+
   // Works as next, but for the last key before the given one. As on the BEAM, only an ordered_set
   // can be walked backwards, and the other types give the next key.
   prev(key) {
@@ -258,9 +319,45 @@ export default class EtsTable {
   // As on the BEAM, an ordered_set has a slot for each object, and the other types start with 256. The
   // BEAM adds slots to them as they grow, here the number stays.
   slotCount() {
-    return this.type === "ordered_set"
-      ? this.chunks.reduce((count, chunk) => count + chunk.length, 0)
-      : HashMap.BUCKET_COUNT;
+    return this.type === "ordered_set" ? this.size : HashMap.BUCKET_COUNT;
+  }
+
+  // Returns how evenly the objects are spread over the slots, and in keptCount the number of keys
+  // deleted while the table is fixed that have no objects now. Not for an ordered_set, which has one
+  // object in each slot. As on the BEAM, the averages and deviations are rounded to 32-bit floats. The
+  // BEAM keeps the deleted objects of a fixed table in their slots and counts them there, here they're
+  // gone at once.
+  stats() {
+    const slotCount = this.slotCount();
+
+    let min = Infinity;
+    let max = 0;
+    let squareSum = 0;
+
+    for (let i = 0; i < slotCount; ++i) {
+      const {length} = this.slot(i);
+
+      min = Math.min(min, length);
+      max = Math.max(max, length);
+      squareSum += length * length;
+    }
+
+    const average = Math.fround(this.size / slotCount);
+
+    return {
+      average,
+      standardDeviation: Math.fround(
+        Math.sqrt((squareSum - average * this.size) / slotCount),
+      ),
+      // The deviation a hash function that spreads the keys at random would give.
+      expectedStandardDeviation: Math.fround(
+        Math.sqrt(average * (1 - 1 / slotCount)),
+      ),
+      min,
+      max,
+      keptCount: this.#keptCount(),
+      lockCount: this.#lockCount(),
+    };
   }
 
   // Drops one fixation of the process with the given PID, if it has any.
@@ -275,14 +372,18 @@ export default class EtsTable {
   }
 
   #deleteHashed(key) {
-    const objects = HashMap.delete(this.objects, key);
+    const entry = HashMap.get(this.objects, key);
 
-    // The same map comes back when the key isn't there.
-    if (this.deletedKeys !== null && objects !== this.objects) {
+    if (entry === undefined) {
+      return;
+    }
+
+    if (this.deletedKeys !== null) {
       this.deletedKeys = HashMap.put(this.deletedKeys, key, true);
     }
 
-    this.objects = objects;
+    this.objects = HashMap.delete(this.objects, key);
+    this.size -= this.type === "set" ? 1 : entry.length;
   }
 
   #deleteOrdered(key) {
@@ -299,6 +400,8 @@ export default class EtsTable {
     } else {
       chunk.splice(index, 1);
     }
+
+    --this.size;
   }
 
   // Returns a new JS array of the objects in a value of the HashMap.
@@ -336,6 +439,7 @@ export default class EtsTable {
 
     if (stored === undefined) {
       this.objects = HashMap.put(this.objects, key, [object]);
+      ++this.size;
       return;
     }
 
@@ -348,10 +452,15 @@ export default class EtsTable {
     }
 
     stored.push(object);
+    ++this.size;
   }
 
   #insertOrdered(object) {
     const {chunkIndex, index, isFound} = this.#findOrdered(this.keyOf(object));
+
+    if (!isFound) {
+      ++this.size;
+    }
 
     if (this.chunks.length === 0) {
       this.chunks.push([object]);
@@ -364,6 +473,28 @@ export default class EtsTable {
     if (chunk.length > $.MAX_CHUNK_SIZE) {
       const upperHalf = chunk.splice(chunk.length >>> 1);
       this.chunks.splice(chunkIndex + 1, 0, upperHalf);
+    }
+  }
+
+  // Returns the number of keys deleted while the table is fixed that didn't come back.
+  #keptCount() {
+    return this.deletedKeys === null
+      ? 0
+      : HashMap.keys(this.deletedKeys).filter((key) => !this.has(key)).length;
+  }
+
+  // Returns the number of locks the BEAM would use for the table.
+  #lockCount() {
+    switch (this.writeConcurrency) {
+      case false:
+        return 1;
+
+      case true:
+      case "auto":
+        return 64;
+
+      default:
+        return this.writeConcurrency;
     }
   }
 
