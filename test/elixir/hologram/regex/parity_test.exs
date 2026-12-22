@@ -50,6 +50,13 @@ defmodule Hologram.Regex.ParityTest do
 
     assert length(client_results) == length(patterns), output
 
+    # The zip below would drop the subjects that have no result
+    for {pattern, subjects, %{"ast" => _ast} = client_result} <-
+          Enum.zip([patterns, subjects, client_results]) do
+      assert %{"matches" => client_matches} = client_result
+      assert length(client_matches) == length(subjects), inspect(pattern)
+    end
+
     results =
       Enum.zip_with(patterns, client_results, fn pattern, client_result ->
         {pattern, server_result(pattern), client_result}
