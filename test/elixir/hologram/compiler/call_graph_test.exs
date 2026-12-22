@@ -597,6 +597,63 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
+    test "adds an edge to the port that styles ANSI codes from the IO.ANSI functions that return them",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      port = {:io, :_style_ansi_text, 2}
+
+      for {function, arity} <- [
+            clear: 0,
+            color: 1,
+            color: 3,
+            color_background: 1,
+            cursor: 2,
+            cursor_up: 0,
+            cursor_up: 1,
+            light_red_background: 0,
+            overlined: 0,
+            red: 0,
+            reset: 0
+          ] do
+        assert has_edge?(call_graph, {IO.ANSI, function, arity}, port)
+      end
+
+      for {function, arity} <- [
+            enabled?: 0,
+            format: 1,
+            format: 2,
+            format_fragment: 1,
+            format_fragment: 2,
+            syntax_colors: 0
+          ] do
+        refute has_edge?(call_graph, {IO.ANSI, function, arity}, port)
+      end
+    end
+
+    test "adds edges to the :io_lib functions the printing functions of :io name in their requests",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      for name <- [:format, :fwrite], arity <- 1..3 do
+        assert has_edge?(call_graph, {:io, name, arity}, {:io_lib, :format, 2})
+      end
+
+      for arity <- 1..2 do
+        assert has_edge?(call_graph, {:io, :write, arity}, {:io_lib, :write, 1})
+      end
+
+      # The app gives them the whole request.
+      edges =
+        call_graph
+        |> get_graph()
+        |> Digraph.sorted_edges()
+
+      refute Enum.any?(edges, fn {source, _target} ->
+               match?({:io, name, _arity} when name in [:request, :requests], source)
+             end)
+    end
+
     test "adds edges to exception/1 of the exceptions elixir_errors raises", %{
       empty_call_graph: call_graph
     } do
@@ -5934,7 +5991,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           {path, "#{erlang_module}.#{function}"}
         end
 
-      assert {"elixir/io.mjs", "erlang.iolist_to_binary/1"} in calls
+      assert {"elixir/io.mjs", "unicode.characters_to_binary/2"} in calls
       assert {"elixir/hologram/db.mjs", "erlang.error/1"} in calls
 
       # The scheduler calls erlang:apply/2 and erlang:hibernate/3 only for a compiled block that calls
@@ -6006,6 +6063,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteBatchTooLargeError, :message, 1} in result
       assert {Hologram.MisuseError, :message, 1} in result
       assert {Hologram.WriteError, :message, 1} in result
+    end
+
+    # Only an app that calls IO.inspect/3 or prints through :io itself pays for it.
+    test "excludes the :io function the port of IO.inspect/3 calls", %{runtime_mfas: result} do
+      refute {:io, :put_chars, 2} in result
+    end
+
+    # Only an app whose code reaches a function of IO.ANSI that returns escape codes pays for it.
+    test "excludes the port that styles ANSI codes", %{runtime_mfas: result} do
+      refute Enum.any?(result, fn {module, _function, _arity} -> module == IO.ANSI end)
+
+      for port <- [
+            {:io, :_ansi_style_to_css, 1},
+            {:io, :_apply_ansi_codes, 2},
+            {:io, :_read_ansi_sequence, 2},
+            {:io, :_style_ansi_text, 2}
+          ] do
+        refute port in result
+      end
     end
 
     test "excludes MFAs with non-existing modules", %{full_call_graph: call_graph} do
@@ -7721,6 +7797,47 @@ defmodule Hologram.Compiler.CallGraphTest do
         reachable_mfas(graph, [{:lists, :reverse, 1}], MapSet.new(), module_info_plt_fixture())
 
       assert Enum.sort(result) == [records_vertex(:lists), {:lists, :reverse, 1}]
+    end
+
+    test "reaches the port that styles ANSI codes from IO.ANSI, but not from IO.puts/1", %{
+      full_call_graph: full_call_graph,
+      module_info_plt: module_info_plt
+    } do
+      # As in the graph the bundles are built from: IO.puts/1 would reach IO.ANSI through the Elixir
+      # code of functions that are ported.
+      graph =
+        full_call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      port = {:io, :_style_ansi_text, 2}
+
+      for mfa <- [{IO.ANSI, :red, 0}, {IO.ANSI, :format, 2}] do
+        assert port in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      refute port in reachable_mfas(graph, [{IO, :puts, 1}], MapSet.new(), module_info_plt)
+    end
+
+    test "reaches :io.put_chars/2 from the callers of IO.inspect/3, but not of IO.inspect/1,2", %{
+      full_call_graph: full_call_graph,
+      module_info_plt: module_info_plt
+    } do
+      graph =
+        full_call_graph
+        |> clone()
+        |> add_edge({Module5, :my_fun, 1}, {IO, :inspect, 1})
+        |> add_edge({Module5, :my_fun, 2}, {IO, :inspect, 2})
+        |> add_edge({Module5, :my_fun, 3}, {IO, :inspect, 3})
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {:io, :put_chars, 2} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert Enum.filter(1..3, &reaches?.({Module5, :my_fun, &1})) == [3]
     end
 
     test "drops every Elixir-named MFA without a module info PLT" do

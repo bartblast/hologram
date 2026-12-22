@@ -51,8 +51,11 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_table_name: "invalid table name (must be an atom)",
       bad_update_op: "not a valid update operation",
       bitstring: "is a bitstring (expected a binary)",
+      calling_self: "the device is not allowed to be the current process",
       counter_not_integer:
         "the value in the given position, in the object, is not an integer",
+      device_arguments: "the device does not exist",
+      device_terminated: "the device has terminated",
       domain_error: "is outside the domain for this function",
       empty_binary: "a zero-sized binary is not allowed",
       empty_tuple: "is an empty tuple",
@@ -745,6 +748,115 @@ const Erlang_Erl_Stdlib_Errors = {
   },
   // End _format_ets_error/3
   // Deps: [:erl_stdlib_errors._must_be_list/1]
+
+  // Mirrors OTP's private format_io_error/3 and its format_io_error/4 and format_io_error_cause/4
+  // helpers. The cause is {io, Reason} when the io module found the error itself, and
+  // {device, Reason} when it's the device's reply. OTP explains a reason of a device that is a POSIX
+  // error or a failed translation to latin1 too. The browser's devices never answer with them to the
+  // requests of these functions, so those clauses are omitted. The atoms they do answer with need no
+  // quotes.
+  // TODO: in #2733, explain these reasons of a device process the app wrote, and quote its atoms.
+  // Start _format_io_error/3
+  "_format_io_error/3": (fun, argsOrArity, cause) => {
+    const args = Type.isProperList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
+
+    const [origin, reason] =
+      Type.isTuple(cause) && Type.tupleSize(cause) === 2
+        ? Type.tupleToArray(cause)
+        : [null, null];
+
+    const originName =
+      origin !== null && Type.isAtom(origin) ? Type.atomToString(origin) : null;
+    const reasonName =
+      reason !== null && Type.isAtom(reason) ? Type.atomToString(reason) : null;
+
+    // The numbers of arguments with which the function takes the device first.
+    const aritiesWithDevice = {
+      format: [3],
+      fwrite: [3],
+      nl: [1],
+      put_chars: [2, 3],
+      write: [2],
+    };
+
+    const hasDevice =
+      Object.hasOwn(aritiesWithDevice, funName) &&
+      aritiesWithDevice[funName].includes(args?.length);
+
+    const raiseFunctionClause = () => {
+      Interpreter.raiseFunctionClauseError(
+        "erl_stdlib_errors",
+        "format_io_error",
+        4,
+        [
+          funName === "fwrite" ? Type.atom("format") : fun,
+          argsOrArity,
+          cause,
+          Type.boolean(hasDevice),
+        ],
+      );
+    };
+
+    if (originName === "io") {
+      const fragments = {
+        arguments: "device_arguments",
+        calling_self: "calling_self",
+        terminated: "device_terminated",
+      };
+
+      if (!Object.hasOwn(fragments, reasonName)) {
+        raiseFunctionClause();
+      }
+
+      const fragment = fragments[reasonName];
+
+      return hasDevice ? [fragment] : [{general: fragment}];
+    }
+
+    if (originName !== "device") {
+      raiseFunctionClause();
+    }
+
+    // OTP's formatter crashes when the reason isn't an atom, like the {put_chars, unicode, Chars}
+    // of the user device, or when the arguments are missing. Elixir rescues that into the bare
+    // "argument error", which no fragments give.
+    if (reasonName === null) {
+      return [];
+    }
+
+    switch (funName) {
+      case "nl":
+      case "write":
+        return [{general: `unknown error: ${reasonName}`}];
+
+      case "put_chars": {
+        if (!Type.isList(argsOrArity) || Type.isEmptyList(argsOrArity)) {
+          return [];
+        }
+
+        // With an encoding given, OTP checks it in place of the characters.
+        const charsError = Erlang_Erl_Stdlib_Errors["_unicode_char_data/1"](
+          hasDevice ? args[1] : Type.listHead(argsOrArity),
+        );
+
+        const fragment =
+          charsError === ""
+            ? {general: `unknown error: ${reasonName}`}
+            : charsError;
+
+        return hasDevice ? ["", fragment] : [fragment];
+      }
+
+      // TODO: in #2738, explain a wrong format string or wrong arguments of format and fwrite.
+      default:
+        return [];
+    }
+  },
+  // End _format_io_error/3
+  // Deps: [:erl_stdlib_errors._unicode_char_data/1]
 
   // Mirrors OTP's private format_lists_error/2. The keymember and keysearch
   // clauses delegate to the keyfind clause, like OTP's do. The increment
@@ -1508,12 +1620,14 @@ const Erlang_Erl_Stdlib_Errors = {
   // recurse.
   // Start _unicode_char_data/1
   "_unicode_char_data/1": (chars) => {
-    const result = Erlang_Unicode["_chardata_to_utf8_binary/1"](chars);
+    const isValid =
+      Erlang_Unicode["_utf8_need/1"](chars) &&
+      Erlang_Unicode["_build_utf8/2"](chars, false).reason === null;
 
-    return result === null || Type.isTuple(result) ? "bad_char_data" : "";
+    return isValid ? "" : "bad_char_data";
   },
   // End _unicode_char_data/1
-  // Deps: [:unicode._chardata_to_utf8_binary/1]
+  // Deps: [:unicode._build_utf8/2, :unicode._utf8_need/1]
 
   // Mirrors OTP's private unicode_encoding/1, which probes the term by
   // attempting a conversion with it as the encoding. The client checks
@@ -1591,6 +1705,14 @@ const Erlang_Erl_Stdlib_Errors = {
         );
         break;
 
+      case "io":
+        fragments = Erlang_Erl_Stdlib_Errors["_format_io_error/3"](
+          frame.function,
+          frame.arityOrArgs,
+          cause,
+        );
+        break;
+
       case "lists":
         fragments = Erlang_Erl_Stdlib_Errors["_format_lists_error/2"](
           frame.function,
@@ -1638,7 +1760,7 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End format_error/2
-  // Deps: [:erl_stdlib_errors._format_binary_error/3, :erl_stdlib_errors._format_error_map/3, :erl_stdlib_errors._format_ets_error/3, :erl_stdlib_errors._format_lists_error/2, :erl_stdlib_errors._format_maps_error/2, :erl_stdlib_errors._format_math_error/2, :erl_stdlib_errors._format_re_error/3, :erl_stdlib_errors._format_unicode_error/2]
+  // Deps: [:erl_stdlib_errors._format_binary_error/3, :erl_stdlib_errors._format_error_map/3, :erl_stdlib_errors._format_ets_error/3, :erl_stdlib_errors._format_io_error/3, :erl_stdlib_errors._format_lists_error/2, :erl_stdlib_errors._format_maps_error/2, :erl_stdlib_errors._format_math_error/2, :erl_stdlib_errors._format_re_error/3, :erl_stdlib_errors._format_unicode_error/2]
 };
 
 export default Erlang_Erl_Stdlib_Errors;

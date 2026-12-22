@@ -67,4 +67,67 @@ describe("Erlang_Code", () => {
       ]);
     });
   });
+
+  describe("ensure_modules_loaded/1", () => {
+    const ensure_modules_loaded = Erlang_Code["ensure_modules_loaded/1"];
+
+    const ok = Type.atom("ok");
+    const module1 = Type.alias("MyModule1");
+    const module2 = Type.alias("MyModule2");
+    const module3 = Type.alias("MyModule3");
+
+    function assertFunctionClauseError(arg) {
+      assertBoxedError(
+        () => ensure_modules_loaded(arg),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":code.ensure_modules_loaded/1", [arg]),
+      );
+    }
+
+    it("empty list", () => {
+      assert.deepStrictEqual(ensure_modules_loaded(Type.list()), ok);
+    });
+
+    it("loaded modules", () => {
+      const modules = Type.list([
+        Type.alias("String.Chars"),
+        Type.atom("lists"),
+      ]);
+
+      assert.deepStrictEqual(ensure_modules_loaded(modules), ok);
+    });
+
+    it("gives each non-existing module once, in descending order", () => {
+      const result = ensure_modules_loaded(
+        Type.list([module2, Type.atom("lists"), module1, module3, module1]),
+      );
+
+      const nofile = Type.atom("nofile");
+
+      const expected = Type.tuple([
+        Type.atom("error"),
+        Type.list([
+          Type.tuple([module3, nofile]),
+          Type.tuple([module2, nofile]),
+          Type.tuple([module1, nofile]),
+        ]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
+
+    it("raises FunctionClauseError if the argument is not a list", () => {
+      assertFunctionClauseError(Type.atom("lists"));
+    });
+
+    it("raises FunctionClauseError if the argument is an improper list", () => {
+      assertFunctionClauseError(
+        Type.improperList([Type.atom("lists"), Type.atom("maps")]),
+      );
+    });
+
+    it("raises FunctionClauseError if an item is not an atom", () => {
+      assertFunctionClauseError(Type.list([module1, Type.integer(1)]));
+    });
+  });
 });

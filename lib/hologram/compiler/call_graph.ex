@@ -140,11 +140,23 @@ defmodule Hologram.Compiler.CallGraph do
   # nothing printed meaning 0).
   @dump_version 6
 
+  # The private port that turns ANSI escape codes into styles of the browser's console. The standard
+  # output devices of the client runtime call it when it's in a bundle, and print the codes as they
+  # are otherwise. So it ships only in apps whose code reaches a function of IO.ANSI that returns
+  # escape codes. The list comes from the module itself, since newer Elixir versions add functions.
+  @ansi_edges for {function, arity} <- IO.ANSI.__info__(:functions),
+                  function not in [:enabled?, :format, :format_fragment, :syntax_colors],
+                  do: {{IO.ANSI, function, arity}, {:io, :_style_ansi_text, 2}}
+
   # Edges for dynamic dispatch: the caller reads the callee module from data
   # (e.g. a struct's calendar field) or gets it passed in as an argument
   # (e.g. the exception module elixir_errors:raise/3 is given), so static IR
   # analysis can't see the target. Each edge points at the known
-  # implementation.
+  # implementation. The printing functions of :io name the function that builds
+  # the text only as data in the request they send, and the device calls it.
+  # :io.request/1,2 and :io.requests/1,2 have no edges, since the app gives the
+  # whole request, and edges would put :io_lib in the bundles of all their
+  # callers.
   @dynamic_dispatch_edges [
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
@@ -192,7 +204,15 @@ defmodule Hologram.Compiler.CallGraph do
     {{:elixir_errors, :compile_error, 3}, {CompileError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
     {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
-    {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}}
+    {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}},
+    {{:io, :format, 1}, {:io_lib, :format, 2}},
+    {{:io, :format, 2}, {:io_lib, :format, 2}},
+    {{:io, :format, 3}, {:io_lib, :format, 2}},
+    {{:io, :fwrite, 1}, {:io_lib, :format, 2}},
+    {{:io, :fwrite, 2}, {:io_lib, :format, 2}},
+    {{:io, :fwrite, 3}, {:io_lib, :format, 2}},
+    {{:io, :write, 1}, {:io_lib, :write, 1}},
+    {{:io, :write, 2}, {:io_lib, :write, 1}}
   ]
 
   # Each group names the client-runtime mechanism that needs its edges.
@@ -268,6 +288,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_position, 1}},
     {{:erl_stdlib_errors, :_format_error_map, 3}, {:erl_stdlib_errors, :_expand_error, 1}},
     {{:erl_stdlib_errors, :_format_ets_error, 3}, {:erl_stdlib_errors, :_must_be_list, 1}},
+    {{:erl_stdlib_errors, :_format_io_error, 3}, {:erl_stdlib_errors, :_unicode_char_data, 1}},
     {{:erl_stdlib_errors, :_format_lists_error, 2}, {:erl_stdlib_errors, :_must_be_list, 1}},
     {{:erl_stdlib_errors, :_format_maps_error, 2}, {:erl_stdlib_errors, :_must_be_fun, 2}},
     {{:erl_stdlib_errors, :_format_maps_error, 2}, {:erl_stdlib_errors, :_must_be_list, 1}},
@@ -293,10 +314,12 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_stdlib_errors, :_must_be_regexp, 1}, {:erl_stdlib_errors, :_re_compile_error, 1}},
     {{:erl_stdlib_errors, :_re_compile_error, 1}, {:erl_stdlib_errors, :_is_iodata, 1}},
     {{:erl_stdlib_errors, :_re_compile_error, 1}, {:erlang, :iolist_to_binary, 1}},
-    {{:erl_stdlib_errors, :_unicode_char_data, 1}, {:unicode, :_chardata_to_utf8_binary, 1}},
+    {{:erl_stdlib_errors, :_unicode_char_data, 1}, {:unicode, :_build_utf8, 2}},
+    {{:erl_stdlib_errors, :_unicode_char_data, 1}, {:unicode, :_utf8_need, 1}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_binary_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_error_map, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_ets_error, 3}},
+    {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_io_error, 3}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_lists_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_maps_error, 2}},
     {{:erl_stdlib_errors, :format_error, 2}, {:erl_stdlib_errors, :_format_math_error, 2}},
@@ -397,6 +420,9 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :update_element, 4}, {:ets, :_update_element, 1}},
     {{:file, :read_file_info, 1}, {:file, :_is_path, 1}},
     {{:file, :read_link, 1}, {:file, :_is_path, 1}},
+    {{:io, :_style_ansi_text, 2}, {:io, :_ansi_style_to_css, 1}},
+    {{:io, :_style_ansi_text, 2}, {:io, :_apply_ansi_codes, 2}},
+    {{:io, :_style_ansi_text, 2}, {:io, :_read_ansi_sequence, 2}},
     {{:lists, :filter, 2}, {:erlang, :error, 1}},
     {{:lists, :flatten, 1}, {:lists, :_do_flatten, 2}},
     {{:lists, :flatten, 2}, {:lists, :_do_flatten, 2}},
@@ -424,7 +450,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:re, :run, 2}, {:re, :run, 3}},
     {{:re, :run, 3}, {:erlang, :iolist_to_binary, 1}},
     {{:sets, :filter, 2}, {:erlang, :error, 1}},
-    {{:unicode, :_chardata_to_utf8_binary, 1}, {:unicode, :_flatten_chardata, 1}},
     {{:unicode, :_normalize_to_binary, 3}, {:unicode, :_read_normalization_input, 1}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_build_utf8, 2}},
     {{:unicode, :characters_to_binary, 2}, {:unicode, :_utf8_need, 1}},
@@ -603,6 +628,13 @@ defmodule Hologram.Compiler.CallGraph do
     {URI, :encode, 2}
   ]
 
+  # What the port of an Elixir function calls that is too large for the runtime of every app. The
+  # vertices of ported functions are taken out of the graph the bundles are built from (see
+  # remove_ported_vertices/1), so each caller of the port gets the edge in its place.
+  @manually_ported_elixir_mfa_edges [
+    {{IO, :inspect, 3}, {:io, :put_chars, 2}}
+  ]
+
   @mfas_used_by_all_pages_and_components [
     # Used by __params__/0 and __props__/0 functions injected into page and component modules respectively.
     {Enum, :reverse, 1},
@@ -679,7 +711,8 @@ defmodule Hologram.Compiler.CallGraph do
       {Exception, :format_mfa, 3}
     ],
     manually_ported_io_module: [
-      {:erlang, :iolist_to_binary, 1}
+      {String.Chars, :to_string, 1},
+      {:unicode, :characters_to_binary, 2}
     ],
     manually_ported_protocol_undefined_error_module: [
       {Kernel, :inspect, 2}
@@ -718,6 +751,11 @@ defmodule Hologram.Compiler.CallGraph do
       {:maps, :is_key, 2},
       {:maps, :merge, 2},
       {:maps, :put, 3}
+    ],
+    standard_devices_class: [
+      # Interpreter.applySync, for the requests that name a function to call.
+      {:erlang, :apply, 3},
+      {:unicode, :characters_to_binary, 2}
     ],
     type_class: [
       {:maps, :is_key, 2}
@@ -803,8 +841,10 @@ defmodule Hologram.Compiler.CallGraph do
   Erlang functions depending on other Erlang functions, dynamic dispatch
   where the callee module is read from data (e.g. a struct's calendar field),
   edges needed by client-runtime mechanisms (e.g. error message derivation),
-  and an edge from each ported Erlang function that calls callbacks to the
-  callback call vertex (see `callback_call_vertex/0`).
+  edges from the functions of IO.ANSI that return escape codes to the port that
+  shows them in the browser's console, and an edge from each ported Erlang
+  function that calls callbacks to the callback call vertex (see
+  `callback_call_vertex/0`).
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
@@ -815,6 +855,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     update_graph(pid, fn graph ->
       graph
+      |> Digraph.add_edges(@ansi_edges)
       |> Digraph.add_edges(client_runtime_edges)
       |> Digraph.add_edges(@dynamic_dispatch_edges)
       |> Digraph.add_edges(@erlang_mfa_edges)
@@ -1173,14 +1214,14 @@ defmodule Hologram.Compiler.CallGraph do
     # the pages are listed on (see remove_manually_ported_mfas/1). Such a function runs as
     # hand-written JavaScript on the client, so what its Elixir body calls is not what the client
     # can call, and what the JavaScript calls is among the runtime's entries (see
-    # @mfas_used_by_client_runtime). Kernel.inspect/2 is one: its port prints every value itself
-    # and dispatches no protocol, so Inspect is no client protocol on its account. A port that
-    # dispatches a protocol names the protocol's function among its dependencies, which makes the
-    # protocol a client protocol.
+    # @mfas_used_by_client_runtime) or @manually_ported_elixir_mfa_edges. Kernel.inspect/2 is one:
+    # its port prints every value itself and dispatches no protocol, so Inspect is no client protocol
+    # on its account. A port that dispatches a protocol names the protocol's function among its
+    # dependencies, which makes the protocol a client protocol.
     client_protocols =
       read_graph(pid, fn graph ->
         graph
-        |> Digraph.remove_vertices(@manually_ported_elixir_mfas)
+        |> remove_ported_vertices()
         |> list_client_protocols(pages, components, module_info_plt)
       end)
 
@@ -2091,7 +2132,7 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec page_impl_seeds(Digraph.t(), PLT.t() | nil) :: page_impl_seeds
   def page_impl_seeds(graph, module_info_plt) do
-    client_graph = Digraph.remove_vertices(graph, @manually_ported_elixir_mfas)
+    client_graph = remove_ported_vertices(graph)
     analyses = PLT.start()
 
     try do
@@ -2349,13 +2390,15 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
-  Removes call graph vertices for Elixir functions ported manually.
+  Removes call graph vertices for Elixir functions ported manually. A function that calls one of them
+  gets an edge to what its port calls and the runtime doesn't have.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/remove_manually_ported_mfas_1/README.md
   """
   @spec remove_manually_ported_mfas(t) :: t
-  def remove_manually_ported_mfas(call_graph) do
-    remove_vertices(call_graph, @manually_ported_elixir_mfas)
+  def remove_manually_ported_mfas(%{pid: pid} = call_graph) do
+    update_graph(pid, &remove_ported_vertices/1)
+    call_graph
   end
 
   @doc """
@@ -4022,6 +4065,20 @@ defmodule Hologram.Compiler.CallGraph do
     )
 
     call_graph
+  end
+
+  # Removes the vertices of the manually ported Elixir functions, with an edge from each caller to
+  # what the port calls (see @manually_ported_elixir_mfa_edges).
+  defp remove_ported_vertices(graph) do
+    caller_edges =
+      for {ported_mfa, called_mfa} <- @manually_ported_elixir_mfa_edges,
+          {caller, _ported_mfa} <- Digraph.incoming_edges(graph, ported_mfa) do
+        {caller, called_mfa}
+      end
+
+    graph
+    |> Digraph.add_edges(caller_edges)
+    |> Digraph.remove_vertices(@manually_ported_elixir_mfas)
   end
 
   # Resolves an error_info map key to an atom: an absent key resolves to the

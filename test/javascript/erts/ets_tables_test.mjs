@@ -620,7 +620,7 @@ describe("EtsTables", () => {
         NodeTable.clientCreation,
       ]);
       const rootHeir = {pid: rootPidCopy, data: null};
-      const otherHeir = {pid: Scheduler.pidFor(1), data: null};
+      const otherHeir = {pid: Scheduler.pidFor(3), data: null};
 
       assert.strictEqual(create({heir: rootHeir}).heir, rootHeir);
       assert.isNull(create({heir: otherHeir}).heir);

@@ -85,6 +85,26 @@ function etsStacktrace(functionName, argsOrArity, cause = null) {
   ]);
 }
 
+function formatIoError(functionName, args, cause) {
+  const info = Type.map([
+    [Type.atom("cause"), cause],
+    [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+  ]);
+
+  const location = Type.keywordList([[Type.atom("error_info"), info]]);
+  const frame = Type.tuple([
+    Type.atom("io"),
+    Type.atom(functionName),
+    args,
+    location,
+  ]);
+
+  return Erlang_Erl_Stdlib_Errors["format_error/2"](
+    Type.atom("badarg"),
+    Type.list([frame]),
+  );
+}
+
 function listsStacktrace(functionName, argsOrArity) {
   return Type.list([
     Type.tuple([
@@ -2602,6 +2622,170 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
+    it("io format: terminated device", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([Type.atom("my_device"), Type.bitstring("a"), Type.list()]),
+        Type.tuple([Type.atom("io"), Type.atom("terminated")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("the device has terminated")],
+        ]),
+      );
+    });
+
+    it("io fwrite: current process as the device", () => {
+      const result = formatIoError(
+        "fwrite",
+        Type.list([Type.atom("my_device"), Type.bitstring("a"), Type.list()]),
+        Type.tuple([Type.atom("io"), Type.atom("calling_self")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "the device is not allowed to be the current process",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("io nl: terminated default device", () => {
+      const result = formatIoError(
+        "nl",
+        Type.list(),
+        Type.tuple([Type.atom("io"), Type.atom("terminated")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.atom("general"), Type.bitstring("the device has terminated")],
+        ]),
+      );
+    });
+
+    it("io nl: another error of the device", () => {
+      const result = formatIoError(
+        "nl",
+        Type.list([Type.atom("my_device")]),
+        Type.tuple([Type.atom("device"), Type.atom("abc")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.atom("general"), Type.bitstring("unknown error: abc")],
+        ]),
+      );
+    });
+
+    it("io put_chars: unknown device", () => {
+      const result = formatIoError(
+        "put_chars",
+        Type.list([Type.atom("my_device"), Type.bitstring("a")]),
+        Type.tuple([Type.atom("io"), Type.atom("arguments")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("the device does not exist")],
+        ]),
+      );
+    });
+
+    it("io put_chars: bad characters", () => {
+      const result = formatIoError(
+        "put_chars",
+        Type.list([Type.atom("my_device"), Type.list([Type.atom("x")])]),
+        Type.tuple([Type.atom("device"), Type.atom("put_chars")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not valid character data (an iodata term)"),
+          ],
+        ]),
+      );
+    });
+
+    it("io put_chars: invalid UTF-8", () => {
+      const result = formatIoError(
+        "put_chars",
+        Type.list([
+          Type.atom("my_device"),
+          Type.list([Bitstring.fromBytes([255]), Type.integer(10)]),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("put_chars")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not valid character data (an iodata term)"),
+          ],
+        ]),
+      );
+    });
+
+    it("io write: unknown device", () => {
+      const result = formatIoError(
+        "write",
+        Type.list([Type.atom("my_device"), Type.integer(1)]),
+        Type.tuple([Type.atom("io"), Type.atom("arguments")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("the device does not exist")],
+        ]),
+      );
+    });
+
+    it("io other functions: terminated device", () => {
+      const result = formatIoError(
+        "get_line",
+        Type.list([Type.atom("my_device"), Type.bitstring("a")]),
+        Type.tuple([Type.atom("io"), Type.atom("terminated")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.atom("general"), Type.bitstring("the device has terminated")],
+        ]),
+      );
+    });
+
+    // OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+    it("io put_chars: bad characters for the user device", () => {
+      const chars = Type.list([Type.atom("x")]);
+      const reason = Type.tuple([
+        Type.atom("put_chars"),
+        Type.atom("unicode"),
+        chars,
+      ]);
+      const cause = Type.tuple([Type.atom("device"), reason]);
+      const args = Type.list([Type.atom("my_device"), chars]);
+      const result = formatIoError("put_chars", args, cause);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("lists keyfind: bad position", () => {
       const stacktrace = listsStacktrace(
         "keyfind",
@@ -5007,6 +5191,21 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           ":erl_stdlib_errors.format_binary_error/3",
           [Type.atom("match"), Type.integer(2), Type.atom("none")],
         ),
+      );
+    });
+
+    it("raises FunctionClauseError for an unknown io cause", () => {
+      const cause = Type.tuple([Type.atom("io"), Type.atom("abc")]);
+
+      assertBoxedError(
+        () => formatIoError("nl", Type.list(), cause),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_io_error/4", [
+          Type.atom("nl"),
+          Type.list(),
+          cause,
+          Type.boolean(false),
+        ]),
       );
     });
 

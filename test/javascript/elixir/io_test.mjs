@@ -2,15 +2,16 @@ import {
   assert,
   assertBoxedError,
   assertCallbackCantWaitError,
+  buildArgumentErrorMsg,
   buildFunctionClauseErrorMsg,
   contextFixture,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
 
+import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_IO from "../../../assets/js/elixir/io.mjs";
-import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
-import NodeTable from "../../../assets/js/erts/node_table.mjs";
+import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -23,6 +24,7 @@ describe("Elixir_IO", () => {
   let consoleLogStub;
 
   beforeEach(() => {
+    StandardDevices.reset();
     consoleLogStub = sinon.stub(console, "log").callsFake((_msg) => undefined);
   });
 
@@ -39,7 +41,7 @@ describe("Elixir_IO", () => {
 
       assert.deepStrictEqual(result, term);
 
-      sinon.assert.calledOnceWithExactly(consoleLogStub, "true\n");
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "true");
     });
   });
 
@@ -63,7 +65,7 @@ describe("Elixir_IO", () => {
 
       assert.deepStrictEqual(result, term);
 
-      sinon.assert.calledOnceWithExactly(consoleLogStub, "%{a: 1, b: 2}\n");
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "%{a: 1, b: 2}");
     });
   });
 
@@ -90,18 +92,71 @@ describe("Elixir_IO", () => {
 
       assert.deepStrictEqual(result, term);
 
-      sinon.assert.calledOnceWithExactly(consoleLogStub, "%{a: 1, b: 2}\n");
+      sinon.assert.calledOnceWithExactly(consoleLogStub, "%{a: 1, b: 2}");
     });
 
     it("outputs inspected term to the :stderr device", () => {
+      const consoleErrorStub = sinon.stub(console, "error");
       const device = Type.atom("stderr");
       const term = Type.integer(123);
 
       const result = inspect(device, term, Type.keywordList());
+      console.error.restore();
 
       assert.deepStrictEqual(result, term);
 
-      sinon.assert.calledOnceWithExactly(consoleLogStub, "123\n");
+      sinon.assert.calledOnceWithExactly(consoleErrorStub, "123");
+    });
+
+    describe("label", () => {
+      const inspectWithLabel = (label) =>
+        inspect(
+          Type.atom("stdio"),
+          Type.integer(1),
+          Type.keywordList([[Type.atom("label"), label]]),
+        );
+
+      for (const [name, label, expected] of [
+        ["string", Type.bitstring("abc"), "abc: 1"],
+        ["charlist", Type.charlist("żó"), "żó: 1"],
+        ["atom", Type.atom("abc"), "abc: 1"],
+        ["false", Type.boolean(false), "1"],
+      ]) {
+        it(name, () => {
+          inspectWithLabel(label);
+          sinon.assert.calledOnceWithExactly(consoleLogStub, expected);
+        });
+      }
+
+      it("invalid chardata", () => {
+        assertBoxedError(
+          () => inspectWithLabel(Type.list([Type.atom("x")])),
+          "ArgumentError",
+          "argument error",
+        );
+      });
+    });
+
+    // The compiled :io.put_chars/2, which unit tests don't load, raises for a wrong name.
+    it("passes a device that isn't the browser's own to :io.put_chars/2", () => {
+      const device = Type.atom("my_device");
+      const putChars = sinon.stub();
+
+      globalThis.Erlang_Io["put_chars/2"] = putChars;
+      inspect(device, Type.integer(1), Type.keywordList());
+      delete globalThis.Erlang_Io["put_chars/2"];
+
+      const line = Type.list([Type.list(), Type.bitstring("1")]);
+      const chardata = Type.list([line, Type.integer(10)]);
+
+      sinon.assert.calledOnceWithExactly(putChars, device, chardata);
+    });
+
+    it("outputs to a device given by its name or PID", () => {
+      inspect(Type.atom("user"), Type.integer(1), Type.keywordList());
+      inspect(StandardDevices.userPid, Type.integer(2), Type.keywordList());
+
+      assert.deepStrictEqual(consoleLogStub.args, [["1"], ["2"]]);
     });
 
     // The attempted function clauses come from the clause heads the runtime script
@@ -144,33 +199,6 @@ describe("Elixir_IO", () => {
           errorInfo: null,
         },
       ]);
-    });
-
-    describe("client-only behaviour", () => {
-      const term = Type.atom("abc");
-      const opts = Type.keywordList();
-
-      it("raises HologramInterpreterError if the given device is a PID", () => {
-        NodeTable.reset();
-
-        const device = Type.pid("my_node@my_host", [11, 222, 3]);
-
-        assert.throw(
-          () => inspect(device, term, opts),
-          HologramInterpreterError,
-          `device #PID<1.11.222> was attempted to be used on the client side (only :stdio and :stderr devices are available)"`,
-        );
-      });
-
-      it("raises HologramInterpreterError if the given device is an atom other than :stdio or :stderr", () => {
-        const device = Type.atom("std123");
-
-        assert.throw(
-          () => inspect(device, term, opts),
-          HologramInterpreterError,
-          `device :std123 was attempted to be used on the client side (only :stdio and :stderr devices are available)"`,
-        );
-      });
     });
   });
 
@@ -243,6 +271,20 @@ describe("Elixir_IO", () => {
 
       assert.deepStrictEqual(result, Type.atom("ok"));
       sinon.assert.calledOnceWithExactly(consoleWarnStub, "hello world");
+    });
+
+    it("handles a message with code points over 255", () => {
+      warn(Type.charlist("żó"), Type.list());
+
+      sinon.assert.calledOnceWithExactly(consoleWarnStub, "żó");
+    });
+
+    it("raises ArgumentError for invalid UTF-8", () => {
+      assertBoxedError(
+        () => warn(Bitstring.fromBytes([255]), Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not valid character data (an iodata term)"),
+      );
     });
   });
 
