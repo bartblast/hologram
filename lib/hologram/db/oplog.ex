@@ -55,12 +55,14 @@ defmodule Hologram.DB.Oplog do
           transaction_id: non_neg_integer
         }
 
-  # An entry of one row (see `row_entries/2`). The digest is nil when the entry's model isn't recorded.
+  # An entry of one row (see `row_entries/2`). The digest is nil when the entry's model isn't recorded. The
+  # late edits are those the record of the entry's batch has (see `Hologram.WriteBatch.Translation`).
   @type row_entry :: %{
           authority: Authority.t() | String.t(),
           data_model_digest: String.t() | nil,
           entity_type: module | String.t(),
           fields: list(String.t()),
+          late_edits: list(map),
           new_data: map | nil,
           old_data: map | nil,
           op: atom,
@@ -974,7 +976,8 @@ defmodule Hologram.DB.Oplog do
 
   Each entry has the digest of the model whose names it uses, and the names of the fields its new data
   holds as `:fields`. The data itself is read for a migration's entries alone, as stored, and nil for
-  any other.
+  any other. The late edits are the ones recorded for the whole batch the entry is of, none for an entry
+  of no batch.
 
   Read for the writes of a tab built against an older model, to tell what became of the row's fields
   since: a range scan of the index on the log's entity_id and seq.
@@ -989,9 +992,12 @@ defmodule Hologram.DB.Oplog do
            "entry"."authority", "model"."digest", "entry"."replica_id", "entry"."write_batch_seq",
            ARRAY(SELECT jsonb_object_keys("entry"."new_data")),
            CASE WHEN "entry"."authority" = 'migration' THEN "entry"."new_data" END,
-           CASE WHEN "entry"."authority" = 'migration' THEN "entry"."old_data" END
+           CASE WHEN "entry"."authority" = 'migration' THEN "entry"."old_data" END,
+           "batch"."translation"->'late_edits'
     FROM "#{system_schema}"."oplog" AS "entry"
     LEFT JOIN "#{system_schema}"."data_model" AS "model" ON "model"."id" = "entry"."data_model_id"
+    LEFT JOIN "#{system_schema}"."write_batch" AS "batch"
+      ON "batch"."replica_id" = "entry"."replica_id" AND "batch"."seq" = "entry"."write_batch_seq"
     WHERE "entry"."entity_id" = $2 AND "entry"."entity_type"::text = ANY($1::text[])
       AND "entry"."op" IN ('create', 'update', 'delete')
     ORDER BY "entry"."seq"
@@ -1203,13 +1209,15 @@ defmodule Hologram.DB.Oplog do
          write_batch_seq,
          fields,
          new_data,
-         old_data
+         old_data,
+         late_edits
        ]) do
     %{
       authority: known_label(authority),
       data_model_digest: digest && ModelHistory.decode_digest(digest),
       entity_type: entity_type(entity_type),
       fields: fields,
+      late_edits: late_edits || [],
       new_data: new_data,
       old_data: old_data,
       op: known_label(op),

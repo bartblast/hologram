@@ -1542,6 +1542,7 @@ defmodule Hologram.WriteBatch do
       "data_model_digest" => History.client_digest(),
       "filled" => info.filled,
       "holds" => info.holds,
+      "late_edits" => info.late_edits,
       "moved" => info.moved,
       "names" => info.names,
       "positions" => info.positions,
@@ -1686,10 +1687,11 @@ defmodule Hologram.WriteBatch do
     native_answer(answer, raw, actor_id)
   end
 
-  defp replay(%{result: answer, translation: recorded}, raw, actor_id) do
+  defp replay(%{result: answer, translation: recorded} = record, raw, actor_id) do
     info = %{
       filled: recorded["filled"],
       holds: recorded["holds"],
+      late_edits: [],
       leads: %{},
       made: %{},
       made_for: %{},
@@ -1704,7 +1706,7 @@ defmodule Hologram.WriteBatch do
     }
 
     case recorded["data_model_digest"] == History.client_digest() &&
-           retranslate(raw, info, actor_id) do
+           retranslate(recorded_as(raw, record), info, actor_id) do
       {translated, writes} ->
         answer
         |> current_answer(writes, actor_id)
@@ -1714,6 +1716,11 @@ defmodule Hologram.WriteBatch do
         old_answer(answer, new_translation(raw, info, nil))
     end
   end
+
+  # The batch under the replica and the number it landed under, which the oplog has its entries by, as a
+  # resend can come under others.
+  defp recorded_as(raw, %{replica_id: replica_id, seq: seq}),
+    do: Map.merge(raw, %{"replica_id" => replica_id, "seq" => seq})
 
   # The revisions the row made for an older build's update is stored with in place of its stamp. The batch
   # was rewritten before its transaction, so the reference is read again here, with its row locked until the
@@ -1763,6 +1770,7 @@ defmodule Hologram.WriteBatch do
         info = %{
           filled: %{},
           holds: %{},
+          late_edits: [],
           leads: %{},
           made: %{},
           made_for: %{},

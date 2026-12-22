@@ -10,6 +10,10 @@ defmodule Hologram.WriteBatch.Translation.Past do
   # model digest is at. An entry of a point before the batch's can't be read, nor can one whose digest no
   # point has, or whose points call the field differently.
   #
+  # An old batch that landed since left no entry of the deleted fields it sent, but its record says which of
+  # them it made a field of a row from: its late edits (see `Hologram.WriteBatch.Translation`). They're found
+  # by the entries of that row, so only a fill of the same field of the same row knows of them.
+  #
   # Every answer needs evidence. Where the log could be missing an entry, or holds one that can't be
   # read, the answer is that nothing is known, and the caller does what it does without a log.
 
@@ -38,12 +42,18 @@ defmodule Hologram.WriteBatch.Translation.Past do
           steps: list(History.step())
         }
 
+  # A deleted field a landed batch sent, as `late_edit/3` spells it.
+  @type late_edit :: %{String.t() => any}
+
   # The entries of one row, whose type and fields are named as the model after the given number of
   # steps names them. Each is an `t:Hologram.DB.Oplog.row_entry/0` with `:certain`, which is false when
-  # it can be of another type's row with the same id, as its type's name was given to another type.
+  # it can be of another type's row with the same id, as its type's name was given to another type. The late
+  # edits are the ones the questions about the row's fields count, of any row.
   @type t :: %{
           entity_type: module,
           entries: list(%{atom => any}),
+          id: Entity.id(),
+          late_edits: list(late_edit),
           log: log,
           step: non_neg_integer
         }
@@ -87,10 +97,11 @@ defmodule Hologram.WriteBatch.Translation.Past do
 
   @doc """
   Returns the log's entries of the row with the given id, for the questions below. The entity type,
-  and every field asked about, is named as the model after the given number of steps names it.
+  and every field asked about, is named as the model after the given number of steps names it. The late
+  edits are those of the field being filled (see `late_edits/2`).
   """
-  @spec read(log, module, non_neg_integer, Entity.id()) :: t
-  def read(log, entity_type, step, id) do
+  @spec read(log, module, non_neg_integer, Entity.id(), list(late_edit)) :: t
+  def read(log, entity_type, step, id, late_edits \\ []) do
     types =
       {:entity, entity_type}
       |> track(step, log)
@@ -100,20 +111,159 @@ defmodule Hologram.WriteBatch.Translation.Past do
     labels = for type when type != nil <- types, uniq: true, do: Codec.encode_enum_value(type)
     reused = reused_types(types, log)
 
+    {own, others} =
+      labels
+      |> Oplog.row_entries(id)
+      |> Enum.split_with(
+        &(&1.replica_id == log.batch.replica_id and &1.write_batch_seq == log.batch.seq)
+      )
+
     entries =
-      for entry <- Oplog.row_entries(labels, id),
-          entry.replica_id != log.batch.replica_id or entry.write_batch_seq != log.batch.seq,
+      for entry <- others,
           certain = own_row?(entry, types, reused, log),
           certain != false,
-          do: Map.put(entry, :certain, certain == true)
+          do: Map.merge(entry, %{certain: certain == true, late_edits: earlier_edits(entry, own)})
 
-    %{entity_type: entity_type, entries: entries, log: log, step: step}
+    %{
+      entity_type: entity_type,
+      entries: entries,
+      id: id,
+      late_edits: late_edits,
+      log: log,
+      step: step
+    }
+  end
+
+  # A resend is rewritten without what landed after the batch did.
+  defp earlier_edits(entry, [%{seq: landed} | _later]) when entry.seq > landed, do: []
+
+  defp earlier_edits(entry, _own), do: entry.late_edits
+
+  @doc """
+  Returns the edits of deleted fields that landed old batches made the given field of the row from, in the
+  order they landed.
+  """
+  @spec late_edits(t, String.t()) :: list(late_edit)
+  def late_edits(past, field) do
+    case member(past, field) do
+      nil ->
+        []
+
+      member ->
+        names =
+          member
+          |> track(past.step, past.log)
+          |> names(past.log)
+
+        for entry <- past.entries,
+            landed <- landings(entry, names, past),
+            source <- landed["sources"],
+            do: source
+    end
+  end
+
+  # What the record of the given entry's batch says it made the field from. A record names the field as the
+  # entry does.
+  defp landings(%{late_edits: []}, _names, _past), do: []
+
+  defp landings(entry, names, past) do
+    case name_in(entry, names, past.log) do
+      {entity_type, field} ->
+        label = Codec.encode_enum_value(entity_type)
+
+        for %{"entity_type" => ^label, "field" => ^field, "id" => id} = landed <- entry.late_edits,
+            id == past.id,
+            do: landed
+
+      _none_or_unknown ->
+        []
+    end
+  end
+
+  @doc """
+  Returns whether one of the row's late edits is of the given field.
+  """
+  @spec late_edited?(t, String.t()) :: boolean
+  def late_edited?(past, field) do
+    case member(past, field) do
+      nil -> false
+      member -> edits_of(past.late_edits, track(member, past.step, past.log), past) != []
+    end
+  end
+
+  @doc """
+  Returns the version of the migration file the given step is in, by how many steps lead to it.
+  """
+  @spec file_version(log, non_neg_integer) :: String.t()
+  def file_version(log, step), do: Enum.at(log.points, file_of(step, log)).version
+
+  @doc """
+  Returns what a batch's record keeps of the value it sent of a field a later step deletes: the field and its
+  type as the file deleting it finds them, that file's version, the row's id, the write's stamp and the value
+  as the wire carries it. The type and the field are given as the model after the given number of steps names
+  them. The value is left out when it's `:unknown`, or isn't one that file would find in the field.
+
+  Returns `:error` when the field isn't there yet where that file starts.
+  """
+  @spec late_edit(log, non_neg_integer, %{
+          entity_type: module,
+          field: String.t(),
+          id: Entity.id(),
+          stamp: pos_integer,
+          value: {:ok, any} | :unknown
+        }) :: {:ok, late_edit} | :error
+  def late_edit(log, step, %{entity_type: entity_type, id: id, stamp: stamp, value: value} = edit) do
+    past = %{entity_type: entity_type, log: log, step: step}
+
+    tracked =
+      past
+      |> member(edit.field)
+      |> track(step, log)
+
+    with {:ok, named} <- name_at_delete(tracked, past) do
+      kept = Map.merge(named, %{"id" => id, "stamp" => stamp})
+      {:ok, deleted_at} = deleted_at(tracked, step)
+
+      with {:ok, sent} <- value,
+           {:ok, _type} <- kept_type(tracked, {file_start(deleted_at, log), deleted_at}, past) do
+        {:ok, Map.put(kept, "value", sent)}
+      else
+        :unknown -> {:ok, kept}
+      end
+    end
+  end
+
+  # The field as the file deleting it finds it, which tells it from any other field, the version being that
+  # file's.
+  defp name_at_delete(tracked, %{log: log, step: step}) do
+    with {:ok, deleted_at} <- deleted_at(tracked, step),
+         names = names(tracked, log),
+         {entity_type, field} <- Enum.at(names, file_of(deleted_at, log) - 1) do
+      {:ok,
+       %{
+         "entity_type" => Codec.encode_enum_value(entity_type),
+         "field" => field,
+         "version" => file_version(log, deleted_at)
+       }}
+    else
+      _stands_or_not_there -> :error
+    end
+  end
+
+  # Those of the given late edits that are of the given field of the row.
+  defp edits_of(late_edits, tracked, past) do
+    with [_edit | _others] <- late_edits,
+         {:ok, named} <- name_at_delete(tracked, past) do
+      Enum.filter(late_edits, &(&1["id"] == past.id and Map.take(&1, Map.keys(named)) == named))
+    else
+      _none -> []
+    end
   end
 
   @doc """
   Returns when the given field was last edited, as the writer's time in Unix microseconds, or nil when
   it wasn't since the log began. A delete of the row counts, as a row brought back was changed by it,
-  and a migration's own writes don't.
+  and a migration's own writes don't. So does a late edit.
 
   Returns `:unknown` when the log doesn't reach back far enough to judge an edit of the given stamp, or
   holds an entry at least as new as it that can't be read.
@@ -124,17 +274,19 @@ defmodule Hologram.WriteBatch.Translation.Past do
          edits = edits(past, names(tracked, past.log)),
          false <- Enum.any?(edits, fn {edited, time} -> edited == :unknown and time >= stamp end) do
       times = for {true, time} <- edits, do: time
+      late = for edit <- edits_of(past.late_edits, tracked, past), do: edit["stamp"]
 
-      {:ok, Enum.max(times, fn -> nil end)}
+      {:ok, Enum.max(times ++ late, fn -> nil end)}
     else
       _unknown -> :unknown
     end
   end
 
   @doc """
-  Returns what the given field held when the file deleting it ran, or `:unknown`: when no later step
-  deletes it, when it had another type or other enum values then, when the row can't be told to have
-  been there, and when the log doesn't reach back far enough (see `newest_edit/3`).
+  Returns what the given field held when the file deleting it ran, or what the newest late edit of it set it
+  to since. Returns `:unknown` when no later step deletes it, when it had another type or other enum values
+  then, when the row can't be told to have been there, when the late edit has no value, and when the log
+  doesn't reach back far enough (see `newest_edit/3`).
 
   A file logs no value that was nil, so a row it logged nothing of has to have an entry from before the
   file's first one.
@@ -143,23 +295,43 @@ defmodule Hologram.WriteBatch.Translation.Past do
   def value_at_delete(past, field, stamp) do
     with {:ok, tracked} <- judge(past, field, stamp),
          {:ok, deleted_at} <- deleted_at(tracked, past.step),
-         file = file_of(deleted_at, past.log),
-         start = Enum.at(past.log.points, file - 1).steps,
-         {:ok, type} <- kept_type(tracked, {start, deleted_at}, past),
-         {:ok, value} <- logged_value(past, names(tracked, past.log), file),
-         {:ok, decoded} <- Codec.decode_json(value, type) do
+         {:ok, type} <- kept_type(tracked, {file_start(deleted_at, past.log), deleted_at}, past),
+         {:ok, decoded} <- last_value(past, tracked, file_of(deleted_at, past.log), type) do
       {:ok, decoded}
     else
       _unknown -> :unknown
     end
   end
 
+  # Of two late edits of one time, the one that landed first won.
+  defp last_value(past, tracked, file, type) do
+    newest =
+      past.late_edits
+      |> edits_of(tracked, past)
+      |> Enum.max_by(& &1["stamp"], fn -> nil end)
+
+    case newest do
+      nil ->
+        with {:ok, value} <- logged_value(past, names(tracked, past.log), file),
+             do: Codec.decode_json(value, type)
+
+      %{"value" => value} ->
+        Codec.decode_wire(value, type)
+
+      _no_value ->
+        :unknown
+    end
+  end
+
   @doc """
   Returns whether the given field is known to hold what a migration file filled it with, the one with the
   last of the steps the row's names are after: the log has the entry of that file's fill, and none after it
-  by anyone else that wrote the field, or can't be read. A later file's fill says nothing of it, as it can
+  by anyone else that wrote the field, or can't be read. An old batch that made the field from late edits
+  by the same file's fill leaves it as filled. One that made another field of the row from this one, deleted since, doesn't, as
+  nothing says what else it made this one from. A later file's fill says nothing of it, as it can
   fill a nil somebody left. A type change is logged as a fill is, but the value it converts can be an app's,
-  so it's none.
+  so it's none. When the file fills the field more than once, its entry doesn't say which fill gave the row its
+  value, so the field isn't known to hold that of either.
   """
   @spec as_filled?(t, String.t(), pos_integer) :: boolean
   def as_filled?(past, field, stamp) do
@@ -170,11 +342,19 @@ defmodule Hologram.WriteBatch.Translation.Past do
          %{seq: seq} <-
            Enum.find(past.entries, fn entry ->
              places(entry, past.log) == [file] and fills?(entry, names, tracked, past.log)
-           end) do
-      Enum.all?(past.entries, fn entry ->
-        entry.authority == :migration or entry.op == :delete or entry.seq < seq or
-          edited?(entry, names, past.log) == false
-      end)
+           end),
+         true <- filled_once?(tracked, file, past.log) do
+      version = file_version(past.log, past.step - 1)
+
+      recorded =
+        for entry <- past.entries, landed <- entry.late_edits, edit <- landed["sources"], do: edit
+
+      edits_of(recorded, tracked, past) == [] and
+        Enum.all?(past.entries, fn entry ->
+          entry.authority == :migration or entry.op == :delete or entry.seq < seq or
+            edited?(entry, names, past.log) == false or
+            Enum.any?(landings(entry, names, past), &(&1["filled_by"] == version))
+        end)
     else
       _not_known -> false
     end
@@ -341,6 +521,9 @@ defmodule Hologram.WriteBatch.Translation.Past do
   # The place among the points of the one the file of the given step leaves.
   defp file_of(place, log), do: Enum.find_index(log.points, &(&1.steps > place))
 
+  # How many steps lead to where the file of the given step starts.
+  defp file_start(place, log), do: Enum.at(log.points, file_of(place, log) - 1).steps
+
   # The type the field had at the start of the file deleting it, when a value of then is one the asked
   # model would hold: the file changed nothing but names on the way to the delete, and between the two
   # no enum value was added, deleted or renamed and no to-one was pointed at another type.
@@ -450,6 +633,30 @@ defmodule Hologram.WriteBatch.Translation.Past do
   defp removal?(%{authority: :migration, op: :update, fields: []}), do: true
 
   defp removal?(_entry), do: false
+
+  # Whether at most one step of the file at the given place can have filled the field.
+  defp filled_once?(tracked, file, log) do
+    [%{steps: start}, %{steps: finish}] = Enum.slice(log.points, (file - 1)..file)
+
+    Enum.count(start..(finish - 1)//1, fn place ->
+      {op, _pre_model, _post_model, _chunk_model} = Enum.at(log.steps, place)
+
+      gives_value?(op, elem(tracked, place + 1))
+    end) <= 1
+  end
+
+  defp gives_value?(%{op: :add_attribute, entity_type: type, name: name}, member),
+    do: member == {:attribute, type, name}
+
+  defp gives_value?(%{op: :add_relationship, entity_type: type, name: name}, member),
+    do: member == {:relationship, type, name}
+
+  defp gives_value?(%{op: op_name, changes: changes} = op, member) when op_name in @update_ops do
+    changes_member?(op, member) and
+      (Keyword.has_key?(changes, :backfill) or changes[:optional] == false)
+  end
+
+  defp gives_value?(_op, _member), do: false
 
   # Whether the entry is a file's fill of the field. A digest the batch's point or an earlier one has too
   # can be of a fill the tab was built after.

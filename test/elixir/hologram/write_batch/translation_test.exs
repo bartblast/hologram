@@ -157,6 +157,7 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info == %{
              filled: %{},
              holds: %{},
+             late_edits: [],
              leads: %{},
              made: %{},
              made_for: %{},
@@ -2649,6 +2650,7 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info == %{
              filled: %{},
              holds: %{},
+             late_edits: [],
              leads: %{},
              made: %{},
              made_for: %{},
@@ -2864,6 +2866,7 @@ defmodule Hologram.WriteBatch.TranslationTest do
     assert info == %{
              filled: %{},
              holds: %{},
+             late_edits: [],
              leads: %{},
              made: %{},
              made_for: %{},
@@ -5455,6 +5458,7 @@ defmodule Hologram.WriteBatch.TranslationTest do
               %{
                 filled: %{},
                 holds: %{},
+                late_edits: [],
                 leads: %{},
                 made: %{},
                 made_for: %{},

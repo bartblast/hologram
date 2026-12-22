@@ -40,6 +40,9 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # server-only then. One of the write's own row that was makes the filled one hidden. A fill that can't
   # settle goes as it would without any of this.
   #
+  # What a batch settled a field with goes with the value: the edits of deleted fields it was made from, which
+  # a later old batch filling the same field of the row counts beside what the log says of them.
+  #
   # What is read at rest is read under the names it has now, and cast back to the types the model at
   # the op gives it, an enum value to the label it had there. A to-one a write of the batch sets is
   # followed by the reference it sets, into the type the to-one points at in that model, whatever
@@ -60,6 +63,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   alias Hologram.Migration.Value.Loader
   alias Hologram.Migration.Value.Resolver
   alias Hologram.Reflection
+  alias Hologram.WriteBatch
   alias Hologram.WriteBatch.Translation.BatchRows
   alias Hologram.WriteBatch.Translation.Cast
   alias Hologram.WriteBatch.Translation.Past
@@ -70,6 +74,10 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   @label_ops [:add_enum_value, :delete_enum_value, :rename_enum_value]
 
   @framework_owned Enum.map(Job.framework_field_names(), &Atom.to_string/1)
+
+  # What a row read to settle a field holds the late edits of its own fields under, which no field is
+  # called.
+  @late_edits :"$late_edits"
 
   @system_fields Enum.map(Entity.system_attributes(), &elem(&1, 0))
 
@@ -119,13 +127,18 @@ defmodule Hologram.WriteBatch.Translation.Fill do
           later: list(History.step()),
           log: Past.log() | nil,
           model: %{atom => any},
-          settled: %{BatchRows.key() => %{String.t() => pos_integer | :gone}},
+          settled: %{BatchRows.key() => %{String.t() => settled}},
           settles?: boolean,
           step: non_neg_integer,
           superseded: MapSet.t(field),
           unreadable: MapSet.t(field),
           unsettled: %{BatchRows.key() => MapSet.t(field)}
         }
+
+  # The revision the row holds of a settled field, `:gone` when the running model doesn't have the field, and
+  # what the batch's record says of it: the version of the file filling it and, as the sources, the edits of
+  # deleted fields the batch made it from.
+  @type settled :: {pos_integer | :gone, %{String.t() => any}}
 
   # A field as the wire spells it, or the links of a to-many.
   @type field :: String.t() | {:links, String.t()} | {:unchanged, String.t()}
@@ -450,8 +463,8 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   returns `:not_filled` when it doesn't, or when a required field would get nil.
 
   The answer comes with the fields of the row the fill would have read whose values a newer edit had
-  replaced, each with the key of the write setting it, and with the revision the row holds of the filled
-  field when the value settles it, `:gone` when the running model doesn't have it. It's nil otherwise.
+  replaced, each with the key of the write setting it, and with what settles the filled field when the value
+  does (see `t:settled/0`), nil otherwise.
   """
   @spec value(t, map, context) ::
           {{:ok, any, list(String.t()), boolean}
@@ -459,7 +472,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
            | :skip
            | :superseded
            | :unfillable
-           | :unsourced, list({String.t(), BatchRows.key()}), pos_integer | :gone | nil}
+           | :unsourced, list({String.t(), BatchRows.key()}), settled | nil}
   def value(%{backfill: {:constant, value}} = fill, _entry, context) do
     {{:ok, Codec.encode_wire(value, fill.type), [], server_only_fill?(fill, context)}, [], nil}
   end
@@ -486,18 +499,18 @@ defmodule Hologram.WriteBatch.Translation.Fill do
           do: refilled(value, fill, found, context),
           else: filled(value, lost?, {fill, entry}, found.replaced, context)
 
-      revision = if is_tuple(result), do: found.revision
+      settled = if is_tuple(result), do: found.settled
 
       if result == :not_filled,
         do: {:not_filled, [], nil},
-        else: {result, found.replaced, revision}
+        else: {result, found.replaced, settled}
     else
       :skip -> {if(refill?(fill, entry, context), do: :not_filled, else: :skip), [], nil}
     end
   end
 
-  defp refilled({:ok, value, _read, _hidden?} = made, fill, %{revision: revision}, context)
-       when revision != nil,
+  defp refilled({:ok, value, _read, _hidden?} = made, fill, %{settled: settled}, context)
+       when settled != nil,
        do: if(value == nil and required?(fill, context), do: :not_filled, else: made)
 
   defp refilled(_not_made, _fill, _found, _context), do: :not_filled
@@ -529,7 +542,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   end
 
   defp filled_without_log?(fill, entry, context) do
-    {result, _replaced, _revision} =
+    {result, _replaced, _settled} =
       value(fill, entry, %{context | log: nil, superseded: MapSet.new()})
 
     is_tuple(result)
@@ -579,7 +592,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # snapshot. With the row comes whether the fill made its value from a hidden field, or from a
   # server-only one not as the sender set it. Beside it comes what only the oplog tells: the fields of the
   # row the fill reads whose values a newer edit had replaced, each with the key of the write setting it, and
-  # the revision the filled field has when it settles. A refill is of no use without that.
+  # what settles the filled field when the value does. A refill is of no use without that.
   defp read_row(%{backfill: {:computed, term}} = fill, entry, {refill?, sources}, context) do
     label = Codec.encode_enum_value(context.entity)
     life = BatchRows.of_write(context.batch, label, entry["entity_id"], context.index)
@@ -595,6 +608,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
         hide_own?: false,
         keep_gone?: life.gone,
         keep_sent?: fill.nulls_only or entry["op"] == "create",
+        late_edits: [],
         nulls_only?: fill.nulls_only,
         own: {context.entity, entry["entity_id"], life.base},
         settling?: false,
@@ -614,7 +628,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
         found
 
       read ->
-        %{read: read, replaced: [], revision: nil}
+        %{read: read, replaced: [], settled: nil}
     end
   end
 
@@ -625,34 +639,66 @@ defmodule Hologram.WriteBatch.Translation.Fill do
          {refill?, sources, current_field},
          context
        ) do
-    source = own_source(row, context)
+    {source, late_edits} = own_source(row, fill, context)
     replaced = replaced_values(source, own_reads(term, context.model, context.entity), context)
 
     fields = MapSet.new(replaced, &elem(&1, 0))
-    context = Map.update!(context, :superseded, &MapSet.union(&1, fields))
+
+    context = %{
+      context
+      | late_edits: late_edits,
+        superseded: MapSet.union(context.superseded, fields)
+    }
 
     with true <- edits?(sources, replaced, context),
          true <- as_filled?(source, fill, current_field, context),
-         {:ok, _row, _hidden?} = read <- read_marked(row, paths, %{context | settling?: true}) do
+         {:ok, made_from, _hidden?} = read <-
+           read_marked(row, paths, %{context | settling?: true}) do
       revision = Map.get(source.revisions, current_field, :gone)
 
-      %{read: read, replaced: replaced, revision: revision}
+      %{read: read, replaced: replaced, settled: {revision, landing(made_from, context)}}
     else
       _not_settled ->
         read = if refill?, do: :skip, else: read_marked(row, paths, context)
 
-        %{read: read, replaced: replaced, revision: nil}
+        %{read: read, replaced: replaced, settled: nil}
     end
   end
 
-  # The write's own row, when there is something to ask the log about it.
-  defp own_source(_row, %{log: nil}), do: nil
+  # The write's own row, when there is something to ask the log about it, with the late edits recorded for the
+  # field of the given fill, which is there only after the op.
+  defp own_source(_row, _fill, %{log: nil}), do: {nil, []}
 
-  defp own_source({id, _life} = row, context) do
+  defp own_source({id, _life} = row, fill, context) do
     case load_sources([row], context.entity, context) do
-      {:ok, %{^id => source}} -> source
-      _not_loaded -> nil
+      {:ok, %{^id => %{past: past} = source}} when past != nil ->
+        late_edits = Past.late_edits(%{past | step: context.step + 1}, fill.field)
+
+        {%{source | past: %{past | late_edits: late_edits}}, late_edits}
+
+      {:ok, %{^id => source}} ->
+        {source, []}
+
+      _not_loaded ->
+        {nil, []}
     end
+  end
+
+  defp landing(made_from, context) do
+    %{
+      "filled_by" => Past.file_version(context.log, context.step),
+      "sources" => batch_edits(made_from)
+    }
+  end
+
+  # The edits of deleted fields the batch made the given row from, the rows it was read with included.
+  defp batch_edits(row) do
+    related =
+      for {_name, value} <- row,
+          %{@late_edits => _edits} = related <- List.wrap(value),
+          do: related
+
+    Enum.uniq(row[@late_edits] ++ Enum.flat_map(related, &batch_edits/1))
   end
 
   # Whether one of the given sources the write carries is an edit of a field deleted since that still stands.
@@ -1079,13 +1125,54 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   defp read_source(source, entity_type, paths, context) do
     paths
     |> Enum.group_by(&hd/1, &tl/1)
-    |> reduce_ok(%{id: source.id}, fn {head, rests}, acc ->
+    |> reduce_ok(%{@late_edits => [], id: source.id}, fn {head, rests}, acc ->
       subpaths = Enum.reject(rests, &(&1 == []))
 
       with {:ok, value} <- read_head(source, entity_type, head, subpaths, context) do
-        {:ok, Map.put(acc, head, value)}
+        edits = late_edits(source, entity_type, head, context)
+
+        {:ok, Map.merge(acc, %{@late_edits => edits ++ acc[@late_edits], head => value})}
       end
     end)
+  end
+
+  # What the batch set a field to that a later step deletes, for a settled value made from it. The newest of
+  # its writes won. No value is kept where the batch's own is more than that write sent: an amount moved it,
+  # or a fill made it, from what the record doesn't say.
+  defp late_edits(source, entity_type, head, %{settling?: true} = context) when is_atom(head) do
+    name =
+      if field?(context.model, entity_type, head), do: head, else: reference_key(head)
+
+    key = Atom.to_string(name)
+    field = %{entity: entity_type, key: key, name: name}
+
+    writes =
+      for {entry, index, _unreadable} <- source.life.changes,
+          own_value = sent_value(entry, Map.get(context.settled, index, %{}), key),
+          own_value == :unknown or not replaced?(entry, source, field, context),
+          do: {entry["stamp"], own_value}
+
+    with [_write | _others] <- writes,
+         true <- deleted_as(context, entity_type, name) != nil,
+         {stamp, newest} = Enum.max_by(writes, &elem(&1, 0)),
+         value = if(List.keymember?(writes, :unknown, 1), do: :unknown, else: newest),
+         edit = %{entity_type: entity_type, field: key, id: source.id, stamp: stamp, value: value},
+         {:ok, late_edit} <- Past.late_edit(context.log, context.step, edit) do
+      [late_edit]
+    else
+      _none -> []
+    end
+  end
+
+  defp late_edits(_source, _entity_type, _set, _context), do: []
+
+  # What the write sets the field to, `:unknown` when it moves it or a fill gave it, nil when it does neither.
+  defp sent_value(entry, settled, key) do
+    case part(entry, "new_data") do
+      %{^key => value} when not is_map_key(settled, key) -> {:ok, value}
+      %{^key => _filled} -> :unknown
+      _not_set -> if is_map_key(part(entry, "attribute_ops"), key), do: :unknown
+    end
   end
 
   defp read_head(source, entity_type, {_type, _ref} = set, subpaths, context),
@@ -1302,7 +1389,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   defp read_past({stored, life}, entity_type, context) do
     if Enum.any?(life.changes, &changes_fields?/1) and
          Auth.can?(context.actor_id, :read, stored),
-       do: Past.read(context.log, entity_type, context.step, stored.id)
+       do: Past.read(context.log, entity_type, context.step, stored.id, context.late_edits)
   end
 
   defp readable_type(entity_type, context) do
@@ -1325,10 +1412,21 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
     changes = if field.type == nil, do: [], else: source.life.changes
 
-    with {:ok, {value, _revision}} <-
+    with false <- context.settling? and Enum.any?(changes, &ahead?(&1, field.key)),
+         {:ok, {value, _revision}} <-
            reduce_ok(changes, {:base, nil}, &apply_change(&1, &2, source, field, context)) do
       settled_value(value, source, field, context)
+    else
+      true -> :unweighed
+      failed -> failed
     end
+  end
+
+  # Whether the write changes the field with a stamp ahead of the clock. One that leaves nothing to land never
+  # has its stamp checked otherwise, and on record it would beat every later edit.
+  defp ahead?({entry, _index, _unreadable}, key) do
+    (is_map_key(part(entry, "new_data"), key) or is_map_key(part(entry, "attribute_ops"), key)) and
+      entry["stamp"] > System.os_time(:microsecond) + WriteBatch.clock_allowance_ms() * 1000
   end
 
   defp own_types(model, entity_type) do
@@ -1371,7 +1469,23 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     end
   end
 
+  # A late edit of the field is newer than what the tab was given of it.
   defp unchanged_value(source, field, context) do
+    if context.settling? and late_edited?(source, field, context),
+      do: :unreadable,
+      else: sent_unchanged(source, field, context)
+  end
+
+  defp late_edited?(_source, _field, %{late_edits: []}), do: false
+
+  defp late_edited?(source, field, context) do
+    own? = own?({source.id, source.life}, field.entity, context)
+    past = past_of(source, field.entity, own?, context)
+
+    past != nil and Past.late_edited?(past, field.key)
+  end
+
+  defp sent_unchanged(source, field, context) do
     Enum.find_value(source.life.changes, :unreadable, fn {entry, index, _unreadable} ->
       with %{unchanged: %{} = values} when is_map_key(values, field.key) <- entry,
            true <-
@@ -1412,7 +1526,9 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   defp past_of(source, _entity_type, true, _context), do: source.past
 
   defp past_of(source, entity_type, false, context),
-    do: source.past || Past.read(context.log, entity_type, context.step, source.id)
+    do:
+      source.past ||
+        Past.read(context.log, entity_type, context.step, source.id, context.late_edits)
 
   # What the field holds after one more write of the batch, with the revision it has then, nil as
   # long as it's the one at rest.
@@ -1476,7 +1592,8 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
   # Whether a value of the batch can go into a settled one, as its own merge can be told: the log has to
   # judge one of a field deleted since. One of the write's own row that still stands is merged only when it
-  # lands, when it can lose to a save made meanwhile.
+  # lands, when it can lose to a save made meanwhile. Neither can one a fill settled once an old batch that
+  # landed gave the field another value, which can be made from newer edits.
   defp weighed?(_change, %{life: %{base: :created}}, _field, _context), do: true
 
   defp weighed?({entry, index}, source, field, context) do
@@ -1485,7 +1602,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
         false
 
       is_map_key(Map.get(context.settled, index, %{}), field.key) ->
-        true
+        not late_edited?(source, field, context)
 
       judged?(context, field.entity, field.name) ->
         source.past != nil and is_integer(entry["stamp"]) and

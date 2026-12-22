@@ -8,6 +8,7 @@ defmodule Hologram.DB.OplogTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.ModelHistory
+  alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Job.Ref, as: JobRef
   alias Hologram.Sync.Cursor
@@ -15,6 +16,7 @@ defmodule Hologram.DB.OplogTest do
   alias Hologram.Test.Fixtures.Entity.Module2
   alias Hologram.Test.Fixtures.Entity.Module3
   alias Hologram.Test.Fixtures.Job.Module3, as: JobModule3
+  alias Hologram.WriteBatch.Record
   alias Hologram.WriteBatch.Ref, as: WriteBatchRef
 
   @replica_id_1 "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11"
@@ -1315,6 +1317,7 @@ defmodule Hologram.DB.OplogTest do
         data_model_digest: Model.digest(),
         entity_type: Module2,
         fields: [],
+        late_edits: [],
         new_data: nil,
         old_data: nil,
         op: :update,
@@ -1344,6 +1347,29 @@ defmodule Hologram.DB.OplogTest do
                Map.merge(base, %{fields: ["d"], new_data: %{"d" => "filled"}, seq: fill_seq})
 
       assert delete == Map.merge(base, %{authority: :trust, op: :delete, seq: delete_seq})
+    end
+
+    test "returns the late edits recorded for the batch of an entry" do
+      late_edits = [%{"field" => "title", "sources" => []}]
+
+      for {seq, translation} <- [{7, %{"late_edits" => late_edits}}, {8, nil}] do
+        Record.claim!(@replica_id_1, seq, Entity.generate_id(), nil, Model.digest())
+        Record.complete!(@replica_id_1, seq, %{"status" => "confirmed"}, translation)
+
+        seed(200 + seq, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+          replica_id: @replica_id_1,
+          write_batch_seq: seq
+        })
+      end
+
+      # Of a number no batch is recorded under.
+      seed(209, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+        replica_id: @replica_id_1,
+        write_batch_seq: 9
+      })
+
+      assert [%{late_edits: ^late_edits}, %{late_edits: []}, %{late_edits: []}] =
+               row_entries(@labels, @entity_id)
     end
 
     test "leaves out other rows, other types and links" do

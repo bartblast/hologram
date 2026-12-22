@@ -3,6 +3,7 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
 
   import Hologram.WriteBatch.Translation.Past
 
+  alias Hologram.DB.Codec
   alias Hologram.DB.ModelHistory
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -10,6 +11,7 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
   alias Hologram.Test.Fixtures.Entity.Module14, as: Address
   alias Hologram.Test.Fixtures.Entity.Module2, as: OldVisit
   alias Hologram.Test.Fixtures.Entity.Module3, as: Visit
+  alias Hologram.WriteBatch.Record
 
   @batch %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11", seq: 3}
 
@@ -127,6 +129,48 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
     |> log(stood.steps, @batch)
     |> read(Keyword.get(opts, :type, Visit), Keyword.get(opts, :step, 0), id)
   end
+
+  # An old batch's update of the row's label that landed after the file at place 1, made from the given edits.
+  defp late_landing(stood, id, hours, seq, sources, filled_by \\ version(1)) do
+    late_edits = [
+      %{
+        "entity_type" => label(Visit),
+        "field" => "label",
+        "filled_by" => filled_by,
+        "id" => id,
+        "sources" => sources
+      }
+    ]
+
+    Record.claim!(@batch.replica_id, seq, Entity.generate_id(), nil, Model.digest())
+
+    Record.complete!(@batch.replica_id, seq, %{"status" => "confirmed"}, %{
+      "late_edits" => late_edits
+    })
+
+    entry(stood, id, 1, "update", hours, %{
+      new_data: %{label: "late"},
+      replica_id: @batch.replica_id,
+      write_batch_seq: seq
+    })
+  end
+
+  # A late edit of a visit's city, which the file at place 1 deletes, or of the field given instead.
+  defp city_edit(id, hours, value, overrides \\ %{}) do
+    Map.merge(
+      %{
+        "entity_type" => label(Visit),
+        "field" => "city",
+        "id" => id,
+        "stamp" => stamp(hours),
+        "value" => value,
+        "version" => version(1)
+      },
+      overrides
+    )
+  end
+
+  defp label(entity_type), do: Codec.encode_enum_value(entity_type)
 
   # A digest no point has, as one of a Hologram that spelled the model another way.
   defp unplaced_digest do
@@ -561,6 +605,160 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
 
   # The second file renames the row's type and gives its name to another type, a row of which has the
   # same id.
+  describe "late_edit/3" do
+    setup do
+      [edit: %{entity_type: Visit, field: "city", id: "a", stamp: 5, value: {:ok, "Oslo"}}]
+    end
+
+    test "names the field as the file deleting it finds it", %{edit: edit} do
+      rename = %{op: :rename_attribute, entity_type: Visit, from: :city, to: :town}
+      delete = %{op: :delete_attribute, entity_type: Visit, name: :town}
+      %{points: points, steps: steps} = stand([@create, [rename], [delete]])
+
+      assert late_edit(log(points, steps, @batch), 0, edit) ==
+               {:ok,
+                %{
+                  "entity_type" => label(Visit),
+                  "field" => "town",
+                  "id" => "a",
+                  "stamp" => 5,
+                  "value" => "Oslo",
+                  "version" => version(2)
+                }}
+    end
+
+    test "leaves out a value that isn't known, or that the file would find in another type", %{
+      edit: edit
+    } do
+      retype = %{
+        op: :update_attribute,
+        entity_type: Visit,
+        name: :city,
+        changes: [type: :integer]
+      }
+
+      %{points: points, steps: steps} = stand([@create, [retype], [@delete_city]])
+      log = log(points, steps, @batch)
+
+      assert {:ok, retyped} = late_edit(log, 0, edit)
+      refute is_map_key(retyped, "value")
+
+      assert {:ok, unknown} = late_edit(log, 1, %{edit | value: :unknown})
+      refute is_map_key(unknown, "value")
+    end
+
+    test "has no name for a field the file deleting it added", %{edit: edit} do
+      delete = %{op: :delete_attribute, entity_type: Visit, name: :label}
+      %{points: points, steps: steps} = stand([@create, [@fill_label, delete]])
+
+      assert late_edit(log(points, steps, @batch), 1, %{edit | field: "label"}) == :error
+    end
+  end
+
+  describe "late edits" do
+    setup %{id: id} do
+      stood = stand([@create, [@fill_label, @delete_city]])
+      removal(stood, id, 1, %{city: "Oslo"})
+      fill(stood, id, 1, %{label: "Oslo"})
+
+      [stood: stood]
+    end
+
+    test "are those recorded for the field of the row, in the order they landed", %{
+      id: id,
+      stood: stood
+    } do
+      [first, second] = [city_edit(id, 1.7, "Moss"), city_edit(id, 1.5, "Voss")]
+      late_landing(stood, id, 2.5, 1, [first])
+      late_landing(stood, id, 2.6, 2, [second])
+      late_landing(stood, Entity.generate_id(), 2.7, 4, [city_edit(id, 1.8, "Bonn")])
+
+      assert late_edits(past(stood, id, step: 1), "label") == [first, second]
+      assert late_edits(past(stood, id, step: 1), "city") == []
+    end
+
+    test "leave out those that landed after the batch itself did", %{id: id, stood: stood} do
+      late_landing(stood, id, 2.5, 1, [city_edit(id, 1.5, "Moss")])
+      late_landing(stood, id, 2.6, @batch.seq, [city_edit(id, 1.6, "Voss")])
+      late_landing(stood, id, 2.7, 4, [city_edit(id, 1.7, "Bonn")])
+
+      assert late_edits(past(stood, id, step: 1), "label") == [city_edit(id, 1.5, "Moss")]
+    end
+
+    test "count as edits of their field alone", %{id: id, stood: stood} do
+      newest = fn edits ->
+        newest_edit(%{past(stood, id) | late_edits: edits}, "city", stamp(1.2))
+      end
+
+      assert newest.([city_edit(id, 1.7, "Moss"), city_edit(id, 1.5, "Voss")]) ==
+               {:ok, stamp(1.7)}
+
+      for other <- [
+            city_edit(Entity.generate_id(), 1.7, "Moss"),
+            city_edit(id, 1.7, "Moss", %{"entity_type" => label(Address)}),
+            city_edit(id, 1.7, "Moss", %{"field" => "town"}),
+            city_edit(id, 1.7, "Moss", %{"version" => version(2)})
+          ] do
+        assert newest.([other]) == {:ok, nil}
+      end
+    end
+
+    test "give the field the value of the newest one", %{id: id, stood: stood} do
+      value = fn edits ->
+        value_at_delete(%{past(stood, id) | late_edits: edits}, "city", stamp(1.2))
+      end
+
+      assert value.([]) == {:ok, "Oslo"}
+      assert value.([city_edit(id, 1.7, "Moss"), city_edit(id, 1.5, "Voss")]) == {:ok, "Moss"}
+      assert value.([city_edit(id, 1.7, "Moss"), city_edit(id, 1.7, "Voss")]) == {:ok, "Moss"}
+      assert value.([city_edit(id, 1.7, nil)]) == {:ok, nil}
+
+      unknown =
+        id
+        |> city_edit(1.7, nil)
+        |> Map.delete("value")
+
+      assert value.([unknown, city_edit(id, 1.5, "Voss")]) == :unknown
+    end
+
+    test "leave the field made from them as filled until it's edited", %{id: id, stood: stood} do
+      late_landing(stood, id, 2.5, 1, [city_edit(id, 1.5, "Moss")])
+      assert as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+
+      entry(stood, id, 1, "update", 2.6, %{new_data: %{label: "mine"}})
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+  end
+
+  # The second file filled only the labels the first one left nil.
+  test "a late landing by one file's fill doesn't leave the field as another one filled it", %{
+    id: id
+  } do
+    stood = stand([@create, [@fill_label], [@delete_city]])
+    fill(stood, id, 1, %{label: nil})
+    fill(stood, id, 2, %{label: "none"})
+    late_landing(stood, id, 3.5, 1, [city_edit(id, 1.5, "Moss", %{"version" => version(2)})])
+
+    assert as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    refute as_filled?(past(stood, id, step: 2), "label", stamp(1.2))
+  end
+
+  # The label is made from the city, and is deleted once another field is made from it.
+  test "a filled field deleted since isn't as filled once a late edit names it", %{id: id} do
+    delete = %{op: :delete_attribute, entity_type: Visit, name: :label}
+    title = %{@fill_label | name: :title}
+    stood = stand([@create, [@fill_label, @delete_city], [title, delete]])
+    fill(stood, id, 1, %{label: "Oslo"})
+    fill(stood, id, 2, %{title: "Oslo"})
+
+    assert as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+
+    source = city_edit(id, 1.5, nil, %{"field" => "label", "version" => version(2)})
+    late_landing(stood, id, 3.5, 1, [source])
+
+    refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+  end
+
   describe "a type name given to another type" do
     setup do
       note = %{op: :add_attribute, entity_type: Visit, name: :note, type: :string, opts: []}
@@ -715,6 +913,21 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
       fill(stood, id, 1, %{label: "Oslo"})
 
       refute as_filled?(past(stood, id), "label", stamp(2.2))
+    end
+
+    test "is false for a field its file filled twice", %{id: id} do
+      tighten = %{
+        op: :update_attribute,
+        entity_type: Visit,
+        name: :label,
+        changes: [optional: false]
+      }
+
+      stood = stand([@create, [@fill_label, tighten]])
+      fill(stood, id, 1, %{label: "Oslo"})
+
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+      refute as_filled?(past(stood, id, step: 2), "label", stamp(1.2))
     end
 
     test "is false when the log starts after the edit", %{id: id} do

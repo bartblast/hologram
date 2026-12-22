@@ -57,6 +57,7 @@ defmodule Hologram.WriteBatch.Translation do
           leads: %{non_neg_integer => non_neg_integer},
           filled: %{String.t() => list(String.t())},
           holds: %{String.t() => %{String.t() => list(String.t())}},
+          late_edits: list(%{String.t() => any}),
           made: %{non_neg_integer => %{String.t() => String.t()}},
           made_for: %{
             non_neg_integer => %{
@@ -92,6 +93,10 @@ defmodule Hologram.WriteBatch.Translation do
   - `holds` - per write a fill gave a field, each of its fields under its current name, mapped to the
     fields the write sent that it holds or was made from, spelled as it spelled them, without those a
     link of the write holds, as a link is never kept out by a newer edit
+  - `late_edits` - the settled fields, each by its row's type and id and its name, with the edits of deleted
+    fields the batch made it from as `sources` (see `Hologram.WriteBatch.Translation.Past.late_edit/3`)
+    and the version of the file filling it as `filled_by`. They're recorded for an old batch that lands
+    later and fills the same field, to weigh its own values against and to fill the others from
   - `made` - per rewritten write making a row a create backfill made, or updating the row a value moved
     to, by its own index, each of its fields made from a single field of the write it came of, mapped to
     the name that write spelled it by
@@ -326,6 +331,7 @@ defmodule Hologram.WriteBatch.Translation do
          %{
            filled: %{},
            holds: %{},
+           late_edits: [],
            leads: %{},
            made: %{},
            made_for: %{},
@@ -484,6 +490,7 @@ defmodule Hologram.WriteBatch.Translation do
     %{
       filled: filled_fields(walked),
       holds: held_fields(walked),
+      late_edits: late_edits(walked),
       leads: leads,
       made: made_names(walked),
       made_for: made_for(walked),
@@ -501,12 +508,32 @@ defmodule Hologram.WriteBatch.Translation do
   defp settled_fields(walked) do
     for {{%{"op" => "update", "new_data" => %{} = new_data}, key}, place} <-
           Enum.with_index(walked.writes),
-        settled = Map.get(walked.settled, key, %{}),
-        fields = Map.take(settled, Map.keys(new_data)),
-        fields = Map.filter(fields, fn {_field, revision} -> is_integer(revision) end),
-        fields != %{},
+        fields =
+          for(
+            {field, revision, _landing} <- settled(walked, key, new_data),
+            do: {field, revision}
+          ),
+        fields != [],
         into: %{},
-        do: {Integer.to_string(place), fields}
+        do: {Integer.to_string(place), Map.new(fields)}
+  end
+
+  defp late_edits(walked) do
+    for {%{"op" => "update", "new_data" => %{} = new_data} = entry, key} <- walked.writes,
+        {field, _revision, landing} <- settled(walked, key, new_data),
+        do:
+          Map.merge(landing, %{
+            "entity_type" => type_label(entry),
+            "field" => field,
+            "id" => entry["entity_id"]
+          })
+  end
+
+  # The settled fields the write with the given key and data still sets.
+  defp settled(walked, key, new_data) do
+    for {field, {revision, landing}} <- Map.get(walked.settled, key, %{}),
+        is_integer(revision) and is_map_key(new_data, field),
+        do: {field, revision, landing}
   end
 
   defp made_names(walked) do
@@ -1752,12 +1779,12 @@ defmodule Hologram.WriteBatch.Translation do
   # An enum value the column has no label for is as good as unread, so the write's field isn't held by the row.
   defp column_value(%{fill: fill, labels: labels}, entry, context) do
     case Fill.value(fill, entry, context) do
-      {{:ok, value, fields, hidden?}, superseded, _revision} when is_map_key(labels, value) ->
+      {{:ok, value, fields, hidden?}, superseded, _settled} when is_map_key(labels, value) ->
         if label = labels[value],
           do: {{:ok, label, fields, hidden?}, superseded},
           else: {:unreadable, superseded}
 
-      {result, superseded, _revision} ->
+      {result, superseded, _settled} ->
         {result, superseded}
     end
   end
@@ -2534,9 +2561,9 @@ defmodule Hologram.WriteBatch.Translation do
     }
 
     with %{} = new_data <- fill_data(entry, fill, context),
-         {result, superseded, revision} when result != :not_filled <-
+         {result, superseded, settled} when result != :not_filled <-
            Fill.value(fill, entry, settling) do
-      {filled, walked} =
+      {filled, given} =
         put_result(
           write,
           put_outdated(walked, write, superseded),
@@ -2544,7 +2571,7 @@ defmodule Hologram.WriteBatch.Translation do
           context
         )
 
-      {filled, put_settled(walked, index, fill.field, {result, revision})}
+      {filled, put_settled(given, index, fill.field, {result, settled})}
     else
       _not_to_fill ->
         fill_unchanged(write, put_left_out(walked, write, fill, context), fill, context)
@@ -2555,8 +2582,8 @@ defmodule Hologram.WriteBatch.Translation do
   defp put_settled(walked, index, field, {result, nil}),
     do: if(is_tuple(result), do: put_member(walked, :unsettled, index, field), else: walked)
 
-  defp put_settled(walked, index, field, {_result, revision}),
-    do: update_in(walked.settled[index], &Map.put(&1 || %{}, field, revision))
+  defp put_settled(walked, index, field, {_result, settled}),
+    do: update_in(walked.settled[index], &Map.put(&1 || %{}, field, settled))
 
   # The fields no write of the row was given, as what they'd be filled from was replaced by a newer edit.
   defp left_out(%{left_out: left_out}, _write, _context) when left_out == %{}, do: MapSet.new()
@@ -2628,7 +2655,7 @@ defmodule Hologram.WriteBatch.Translation do
     with %{unchanged: %{} = values} <- entry,
          true <- fills_unchanged?(entry, fill, context) do
       case Fill.value(fill, entry, context) do
-        {{:ok, value, _read, hidden?}, _superseded, _revision} ->
+        {{:ok, value, _read, hidden?}, _superseded, _settled} ->
           filled = %{entry | unchanged: Map.put(values, fill.field, value)}
 
           {{filled, index}, put_hidden(walked, index, {:unchanged, fill.field}, hidden?)}
