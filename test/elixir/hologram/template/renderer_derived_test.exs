@@ -14,12 +14,14 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Auth
   alias Hologram.Auth.Context
+  alias Hologram.Auth.RoleGrant
   alias Hologram.Commons.ETS
   alias Hologram.Controller
   alias Hologram.DB
   alias Hologram.DB.Connection
   alias Hologram.DB.QueryCache
   alias Hologram.Entity
+  alias Hologram.Entity.Model
   alias Hologram.Entity.NotIncluded
   alias Hologram.Entity.ServerOnly
   alias Hologram.Policy
@@ -83,6 +85,7 @@ defmodule Hologram.Template.RendererDerivedTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module178
   alias Hologram.Test.Fixtures.Template.Renderer.Module179
   alias Hologram.Test.Fixtures.Template.Renderer.Module180
+  alias Hologram.Test.Fixtures.Template.Renderer.Module181
   alias Hologram.Test.Fixtures.Template.Renderer.Module182
   alias Hologram.Test.Fixtures.Template.Renderer.Module183
   alias Hologram.Test.Fixtures.Template.Renderer.Module192
@@ -1415,6 +1418,9 @@ defmodule Hologram.Template.RendererDerivedTest do
 
   # The page's writes go out under the session the init left behind, so that's who it renders for.
   describe "a page whose init/3 changes who is signed in" do
+    # A layout or component changing the user logs a warning.
+    @describetag :capture_log
+
     setup do
       setup_page_rendering([
         {Module178, :dummy_module_178_digest},
@@ -1429,6 +1435,7 @@ defmodule Hologram.Template.RendererDerivedTest do
       QueryCache.init(nil)
 
       Process.delete(:module_180_inits)
+      Process.delete(:module_182_user_ids)
 
       public_entity =
         %{priority: 1, public: true}
@@ -1448,6 +1455,18 @@ defmodule Hologram.Template.RendererDerivedTest do
       Auth.grant_role(user, :viewer, private_entity)
 
       {:ok, private_entity: private_entity, public_entity: public_entity, user: user}
+    end
+
+    defp assert_warned_once(log, module, user_id) do
+      message =
+        "Hologram: #{inspect(module)} changed the logged-in user in its init/3 while the page was " <>
+          "rendering. The page's init/3 has already run for the previous user and may run a " <>
+          "second time. Change the user in the page's middleware or in a command instead. A " <>
+          "later version of Hologram will raise an error here."
+
+      assert log =~ message
+      assert length(String.split(log, "changed the logged-in user")) == 2
+      refute log =~ user_id
     end
 
     defp boot_row_ids(boot, type) do
@@ -1691,9 +1710,101 @@ defmodule Hologram.Template.RendererDerivedTest do
 
       node = {:component, Module180, [{"cid", [text: "c"]}, {"user_id", [text: "abc"]}], []}
 
-      render_dom(node, @env, @server)
+      log = capture_log(fn -> render_dom(node, @env, @server) end)
 
       assert Context.actor_user_id() == nil
+      assert log == ""
+    end
+
+    # The recorded user ids are newest first.
+    test "runs the page's init/3 again for the user a layout's init/3 signed in", %{user: user} do
+      render_page(Module182, %{user_id: user.id}, %Server{}, @page_opts)
+
+      assert Process.get(:module_182_user_ids) == [user.id, nil]
+    end
+
+    test "runs the page's init/3 once when the user a layout's init/3 puts is signed in already",
+         %{user: user} do
+      render_page(Module182, %{user_id: user.id}, %Server{user_id: user.id}, @page_opts)
+
+      assert Process.get(:module_182_user_ids) == [user.id]
+    end
+
+    test "warns once when a layout's init/3 signs in", %{user: user} do
+      log =
+        capture_log(fn ->
+          render_page(Module182, %{user_id: user.id}, %Server{}, @page_opts)
+        end)
+
+      assert_warned_once(log, Module181, user.id)
+    end
+
+    test "warns once when a child's init/3 signs in", %{user: user} do
+      log =
+        capture_log(fn ->
+          render_page(Module179, %{user_id: user.id}, %Server{}, @page_opts)
+        end)
+
+      assert_warned_once(log, Module180, user.id)
+    end
+
+    test "warns once when a layout's init/3 signs out", %{user: user} do
+      log =
+        capture_log(fn ->
+          render_page(Module182, %{user_id: nil}, %Server{user_id: user.id}, @page_opts)
+        end)
+
+      assert_warned_once(log, Module181, user.id)
+    end
+
+    test "warns once when the render for the new user changes the user again", %{user: user} do
+      log =
+        capture_log(fn ->
+          assert_raise Hologram.MisuseError, fn ->
+            render_page(
+              Module179,
+              %{change_each_time: true, user_id: user.id},
+              %Server{},
+              @page_opts
+            )
+          end
+        end)
+
+      assert_warned_once(log, Module180, "user-1")
+    end
+
+    # With no user entity and nothing read, the render goes on as the new user.
+    test "warns when a child's init/3 signs in and the page isn't rendered again", %{user: user} do
+      on_exit(&reset_model_caches/0)
+
+      Model.put_facts([], [], nil)
+      RoleGrant.reset_resolution_cache()
+
+      log =
+        capture_log(fn ->
+          render_page(Module183, %{user_id: user.id}, %Server{}, @page_opts)
+        end)
+
+      assert Process.get(:module_180_inits) == 1
+      assert_warned_once(log, Module180, user.id)
+    end
+
+    test "doesn't warn when the user a layout's init/3 puts is signed in already", %{user: user} do
+      log =
+        capture_log(fn ->
+          render_page(Module182, %{user_id: user.id}, %Server{user_id: user.id}, @page_opts)
+        end)
+
+      assert log == ""
+    end
+
+    test "doesn't warn when the page's own init/3 signs in", %{user: user} do
+      log =
+        capture_log(fn ->
+          render_page(Module178, %{user_id: user.id}, %Server{}, @page_opts)
+        end)
+
+      assert log == ""
     end
   end
 

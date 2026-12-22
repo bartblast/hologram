@@ -560,6 +560,11 @@ defmodule Hologram.Template.Renderer do
     render_page_once(page_module, params, server_struct, opts)
   catch
     :throw, {@restart_render, user_id, changes} ->
+      # Logged here and not where it's thrown, so a change in the render for the new user, which
+      # raises, doesn't log it a second time.
+      {module, _cid} = changes.component
+      warn_user_changed(module)
+
       Process.put(@response_changes_key, changes)
 
       try do
@@ -1872,8 +1877,18 @@ defmodule Hologram.Template.Renderer do
         throw({@restart_render, user_id, changes})
 
       true ->
+        warn_user_changed(module)
         Context.put_actor(user_id)
     end
+  end
+
+  defp warn_user_changed(module) do
+    Logger.warning(
+      "Hologram: #{inspect(module)} changed the logged-in user in its init/3 while the page was " <>
+        "rendering. The page's init/3 has already run for the previous user and may run a second " <>
+        "time. Change the user in the page's middleware or in a command instead. A later version " <>
+        "of Hologram will raise an error here."
+    )
   end
 
   # The session entries, cookies and response headers one init/3 set or deleted, each as the key
