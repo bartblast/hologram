@@ -1059,13 +1059,16 @@ export default class LocalDatabase {
   // Keeps the seq the session read the given row at when it found the row readable, or none when it
   // named none. A higher one held stays, since a page rendered after that read can have brought the row
   // back. A row an answer changed since is left as it is: the read can be from before the change
-  // (see #answeredRows).
-  static noteHeldLogSeq(type, id, logSeq) {
+  // (see #answeredRows). `held` is the seq the row had before the links told with it were filed.
+  static noteHeldLogSeq(
+    type,
+    id,
+    logSeq,
+    held = LocalDatabase.logSeq(type, id),
+  ) {
     if (LocalDatabase.#answeredRows.has(`${type}${SEPARATOR}${id}`)) {
       return;
     }
-
-    const held = LocalDatabase.logSeq(type, id);
 
     LocalDatabase.noteLogSeq(
       type,

@@ -936,6 +936,15 @@ export default class SyncStream {
     // What a frame before it left (see LocalDatabase.takeStoredFactRemovals).
     LocalDatabase.takeStoredFactRemovals();
 
+    // Read before the links are filed, since filing one makes its row forget its seq.
+    const heldLogSeqs = new Map();
+
+    for (const [type, ids] of Object.entries(idsByType)) {
+      for (const id of ids) {
+        heldLogSeqs.set(`${type} ${id}`, LocalDatabase.logSeq(type, id));
+      }
+    }
+
     $.#relink(idsByType, links);
 
     const told = [];
@@ -955,7 +964,12 @@ export default class SyncStream {
         LocalDatabase.unmarkCarried(type, id);
 
         if (isHeld) {
-          LocalDatabase.noteHeldLogSeq(type, id, logSeq);
+          LocalDatabase.noteHeldLogSeq(
+            type,
+            id,
+            logSeq,
+            heldLogSeqs.get(`${type} ${id}`),
+          );
           written.push(`${type} ${id}`);
         }
       }

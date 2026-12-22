@@ -2325,6 +2325,21 @@ describe("SyncStream", () => {
         assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 7);
       });
 
+      // A page rendered after the session read the row can have brought it back.
+      it("leaves a higher one with a held row whose links it tells again", () => {
+        LocalDatabase.replaceFacts(PROJECT, "tasks", "p1", ["t1"]);
+        LocalDatabase.noteLogSeq(PROJECT, "p1", 9);
+
+        query({
+          ids: {[PROJECT]: ["p1"], [TASK]: ["t1"]},
+          links: {[PROJECT]: {tasks: {p1: ["t1"]}}},
+          log_seq: 7,
+          scope: "held",
+        });
+
+        assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 9);
+      });
+
       // The answer to the batch can come before what the session read ahead of the batch.
       it("keeps none with a row an answer to this client's own batch changed", () => {
         const batch = new Batch("cid");
