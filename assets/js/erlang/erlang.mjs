@@ -2500,6 +2500,47 @@ const Erlang = {
   // End abs/1
   // Deps: []
 
+  // Start alias/1
+  "alias/1": (options) => {
+    const scheduler = Interpreter.scheduler();
+
+    // The BEAM gives no cause for a bad option.
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "alias", [options]);
+
+    if (!Type.isProperList(options)) {
+      raiseBadarg();
+    }
+
+    let mode = "explicit_unalias";
+    let priority = false;
+
+    for (const option of Type.listItems(options)) {
+      const name = Type.isAtom(option) ? Type.atomToString(option) : null;
+
+      switch (name) {
+        case "explicit_unalias":
+        case "reply":
+          mode = name;
+          break;
+
+        case "priority":
+          priority = true;
+          break;
+
+        default:
+          raiseBadarg();
+      }
+    }
+
+    const ref = ERTS.uniqueReference();
+    scheduler.alias(scheduler.current(), ref, mode, priority);
+
+    return ref;
+  },
+  // End alias/1
+  // Deps: []
+
   // Start and/2
   "and/2": (left, right) => {
     if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
@@ -4375,7 +4416,7 @@ const Erlang = {
 
   // The client has no distribution and no live ports, so a signal to a PID of another node or to a
   // port goes nowhere, as one to a process that has ended. A reference names a process alias, which
-  // the client doesn't make yet (#2672), so it goes nowhere too.
+  // the client doesn't send signals to yet (#2672), so it goes nowhere too.
   // Start exit/2
   "exit/2": (dest, reason) => {
     const scheduler = Interpreter.scheduler();
@@ -5789,7 +5830,8 @@ const Erlang = {
     const isOwn = localIncarnationId === 0;
 
     // The BEAM's own references have 3 ID words. It also reads 5, for aliases, and keeps the
-    // first 3 of them when there's no such alias. The browser has no aliases.
+    // first 3 of them when there's no such alias. The client's aliases have 3 words, like its other
+    // references.
     if (isOwn && idWords.length !== 3 && idWords.length !== 5) {
       raiseBadarg();
     }
@@ -7343,8 +7385,13 @@ const Erlang = {
       return message;
     }
 
-    // The client has no live ports or aliases, and the BEAM drops a message sent to a dead one.
-    if (Type.isReference(dest) || Type.isPort(dest)) {
+    if (Type.isReference(dest)) {
+      scheduler.sendToAlias(dest, message);
+      return message;
+    }
+
+    // The client has no live ports, and the BEAM drops a message sent to a dead one.
+    if (Type.isPort(dest)) {
       return message;
     }
 
@@ -7852,6 +7899,19 @@ const Erlang = {
     return Type.list(Type.tupleToArray(tuple));
   },
   // End tuple_to_list/1
+  // Deps: []
+
+  // Start unalias/1
+  "unalias/1": (ref) => {
+    const scheduler = Interpreter.scheduler();
+
+    if (!Type.isReference(ref)) {
+      Interpreter.raiseBifError("badarg", "erlang", "unalias", [ref]);
+    }
+
+    return Type.boolean(scheduler.unalias(scheduler.current(), ref));
+  },
+  // End unalias/1
   // Deps: []
 
   // Start unique_integer/0

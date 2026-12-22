@@ -629,6 +629,7 @@ describe("Scheduler", () => {
 
     function assertNothingLeft(process) {
       assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.aliases);
       assert.isNull(process.dictionary);
       assert.isNull(process.flags);
       assert.isNull(process.frames);
@@ -1141,6 +1142,7 @@ describe("Scheduler", () => {
       assert.isNull(process.result);
 
       assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.aliases);
       assert.isNull(process.dictionary);
       assert.isNull(process.flags);
       assert.isNull(process.frames);
@@ -2176,6 +2178,186 @@ describe("Scheduler", () => {
         assert.strictEqual(other.monitors.size, 1);
         assert.strictEqual(target2.monitoredBy.size, 1);
       });
+    });
+  });
+
+  describe("aliases", () => {
+    const message1 = Type.atom("my_message_1");
+    const message2 = Type.atom("my_message_2");
+
+    // Makes an alias of the process, and returns its reference.
+    function alias(process, mode = "explicit_unalias", priority = false) {
+      const ref = ERTS.uniqueReference();
+      Scheduler.alias(process, ref, mode, priority);
+
+      return ref;
+    }
+
+    function spawnPaused() {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    it("alias() makes an alias of the process, which lookupAlias() finds", () => {
+      const process = spawnPaused();
+
+      const ref1 = alias(process);
+      const ref2 = alias(process, "reply", true);
+
+      assert.deepStrictEqual(Scheduler.lookupAlias(ref1), {
+        process,
+        mode: "explicit_unalias",
+        priority: false,
+      });
+
+      assert.deepStrictEqual(Scheduler.lookupAlias(ref2), {
+        process,
+        mode: "reply",
+        priority: true,
+      });
+
+      assert.deepStrictEqual(
+        [...process.aliases],
+        [Type.encodeMapKey(ref1), Type.encodeMapKey(ref2)],
+      );
+    });
+
+    it("alias() throws for a process that ended, and makes no alias", () => {
+      const process = Scheduler.spawn(identity, []);
+      Scheduler.run();
+      const ref = ERTS.uniqueReference();
+
+      assert.throw(
+        () => Scheduler.alias(process, ref, "explicit_unalias", false),
+        HologramInterpreterError,
+        "can't make an alias of a process that has ended",
+      );
+
+      assert.isNull(Scheduler.lookupAlias(ref));
+      assert.isNull(process.aliases);
+    });
+
+    it("lookupAlias() gives null for a reference of no alias", () => {
+      assert.isNull(Scheduler.lookupAlias(ERTS.uniqueReference()));
+    });
+
+    it("a reference of another node or page load is no alias, and isn't added to the node table", () => {
+      const process = Scheduler.current();
+      const ref = alias(process);
+
+      const sequenceBefore = NodeTable.sequence;
+
+      for (const [node, creation] of [
+        ["my_other_node@my_host", ref.creation],
+        [NodeTable.CLIENT_NODE, ref.creation + 1],
+      ]) {
+        const otherRef = Type.reference(node, creation, ref.idWords);
+
+        assert.isNull(Scheduler.lookupAlias(otherRef));
+        assert.isFalse(Scheduler.unalias(process, otherRef));
+        Scheduler.sendToAlias(otherRef, message1);
+      }
+
+      assert.strictEqual(NodeTable.sequence, sequenceBefore);
+      assert.deepStrictEqual(liveMessages(process), []);
+      assert.isNotNull(Scheduler.lookupAlias(ref));
+    });
+
+    it("sendToAlias() sends any number of messages to an explicit_unalias alias", () => {
+      const process = spawnPaused();
+      const ref = alias(process);
+
+      Scheduler.sendToAlias(ref, message1);
+      Scheduler.sendToAlias(ref, message2);
+
+      assert.deepStrictEqual(liveMessages(process), [message1, message2]);
+      assert.isNotNull(Scheduler.lookupAlias(ref));
+    });
+
+    it("sendToAlias() sends one message to a reply alias, and takes the alias away", () => {
+      const process = spawnPaused();
+      const ref = alias(process, "reply");
+      const otherRef = alias(process, "reply");
+
+      Scheduler.sendToAlias(ref, message1);
+      Scheduler.sendToAlias(ref, message2);
+
+      assert.deepStrictEqual(liveMessages(process), [message1]);
+      assert.isNull(Scheduler.lookupAlias(ref));
+
+      assert.deepStrictEqual(
+        [...process.aliases],
+        [Type.encodeMapKey(otherRef)],
+      );
+    });
+
+    it("sendToAlias() wakes a process that waits for a message", () => {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+      Scheduler.run();
+
+      Scheduler.sendToAlias(alias(process), message1);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, message1);
+    });
+
+    it("sendToAlias() drops a message to a reference of no alias", () => {
+      Scheduler.sendToAlias(ERTS.uniqueReference(), message1);
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    it("unalias() takes the alias away, once", () => {
+      const process = spawnPaused();
+      const ref = alias(process);
+
+      assert.isTrue(Scheduler.unalias(process, ref));
+      assert.isFalse(Scheduler.unalias(process, ref));
+
+      Scheduler.sendToAlias(ref, message1);
+
+      assert.isNull(Scheduler.lookupAlias(ref));
+      assert.strictEqual(process.aliases.size, 0);
+      assert.deepStrictEqual(liveMessages(process), []);
+    });
+
+    it("unalias() leaves an alias of another process", () => {
+      const process = spawnPaused();
+      const otherProcess = spawnPaused();
+      const ref = alias(process);
+      const otherRef = alias(otherProcess);
+
+      assert.isFalse(Scheduler.unalias(otherProcess, ref));
+      assert.isFalse(Scheduler.unalias(Scheduler.current(), otherRef));
+
+      assert.strictEqual(Scheduler.lookupAlias(ref).process, process);
+      assert.strictEqual(Scheduler.lookupAlias(otherRef).process, otherProcess);
+    });
+
+    it("the end of a process takes its aliases away, and only its own", () => {
+      const process = spawnPaused();
+      const otherProcess = spawnPaused();
+      const refs = [alias(process), alias(process, "reply")];
+      const otherRef = alias(otherProcess);
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.isNull(process.aliases);
+
+      for (const ref of refs) {
+        assert.isNull(Scheduler.lookupAlias(ref));
+        Scheduler.sendToAlias(ref, message1);
+      }
+
+      assert.strictEqual(Scheduler.lookupAlias(otherRef).process, otherProcess);
     });
   });
 
@@ -6653,6 +6835,25 @@ describe("Scheduler", () => {
       Scheduler.reset();
 
       assert.isNull(Scheduler.lookup(process.pid));
+    });
+
+    it("drops the aliases", () => {
+      const ref = ERTS.uniqueReference();
+      const rootRef = ERTS.uniqueReference();
+
+      Scheduler.alias(
+        Scheduler.spawn(pauser, []),
+        ref,
+        "explicit_unalias",
+        false,
+      );
+      Scheduler.alias(Scheduler.current(), rootRef, "reply", false);
+
+      Scheduler.reset();
+
+      assert.isNull(Scheduler.lookupAlias(ref));
+      assert.isNull(Scheduler.lookupAlias(rootRef));
+      assert.isNull(Scheduler.current().aliases);
     });
 
     it("frees the registered names", () => {

@@ -115,6 +115,11 @@ import Type from "../type.mjs";
 // as the exit signals, so a process gets them in the order they were sent. demonitor() takes a
 // monitor away before it fires.
 //
+// alias() makes an alias of a process: a reference that messages can be sent to with sendToAlias().
+// Its mode is "explicit_unalias", which keeps it until unalias(), or "reply", which also takes it
+// away when one message has been sent through it. The end of the process takes its aliases away. A
+// message sent to an alias that is gone is dropped.
+//
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
 // are delivered. No compiled code catches it, so it reaches the loop, which ends the process.
@@ -138,9 +143,9 @@ import Type from "../type.mjs";
 // from JS, so it's empty outside them. Scheduler.current() is the running process, or the root
 // process outside the loop, also during a call from JS, when state.process stays null. reset()
 // starts the counter and the table over, makes a new root process, frees the registered names and
-// drops the ETS tables. The counter also starts over in each page load, but each has its own
-// creation (see NodeTable.clientCreation), so the PIDs of another page load or tab match no process
-// here.
+// drops the aliases and the ETS tables. The counter also starts over in each page load, but each
+// has its own creation (see NodeTable.clientCreation), so the PIDs of another page load or tab
+// match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -197,6 +202,11 @@ const processTable = new Map();
 // The live processes with a registered name, by the name's string.
 const processNames = new Map();
 
+// The aliases of the live processes by the map key of their reference. An entry is
+// {process, mode, priority}: the process, the alias's mode (see the header) and whether it was made
+// with the priority option.
+const processAliases = new Map();
+
 // The number the next spawned process's PID is made from.
 let nextProcessNumber = 1;
 
@@ -237,6 +247,12 @@ function deliver(process, message) {
   if (process.waitingForMessage) {
     Scheduler.resume(process);
   }
+}
+
+// Takes an alias away from its process, by the map key of its reference.
+function dropAlias(process, key) {
+  processAliases.delete(key);
+  process.aliases.delete(key);
 }
 
 // Takes a message timer out of the active ones. Its JS timeout keeps running unless it's cancelled.
@@ -312,6 +328,14 @@ function closeProcess(process, status, reason, signals) {
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
   ERTS.etsTables.releaseFixedBy(process.pid);
+
+  if (process.aliases !== null) {
+    for (const key of process.aliases) {
+      processAliases.delete(key);
+    }
+
+    process.aliases = null;
+  }
 
   if (process.monitors !== null) {
     for (const entry of process.monitors.values()) {
@@ -853,6 +877,23 @@ function unwind(process, error, base) {
 export default class Scheduler {
   static state = state;
 
+  // Makes the reference ref an alias of a live process. See the header for the modes. priority is
+  // whether it was made with the priority option. Throws when the process has ended, since nothing
+  // would ever take that alias away.
+  static alias(process, ref, mode, priority) {
+    if (process.exitReason !== null) {
+      throw new HologramInterpreterError(
+        "can't make an alias of a process that has ended",
+      );
+    }
+
+    const key = Type.encodeMapKey(ref);
+    processAliases.set(key, {process, mode, priority});
+
+    process.aliases ??= new Set();
+    process.aliases.add(key);
+  }
+
   // For blocks: ends the block with a call of erlang:apply/3 with the given terms. Returns the
   // function's entry block, with the args loaded into x[0..], or makes the plain call when the
   // function can't pause, and returns the continuation on the stack. A bad call raises.
@@ -1168,6 +1209,18 @@ export default class Scheduler {
     return processTable.get(number) ?? null;
   }
 
+  // The entry {process, mode, priority} of the alias with the reference ref, or null when the
+  // reference is of no alias, or of one that is gone.
+  static lookupAlias(ref) {
+    // A reference of another node or page load is never an alias here, and encoding it would add it
+    // to the node table.
+    if (!NodeTable.isLocal(ref.node, ref.creation)) {
+      return null;
+    }
+
+    return processAliases.get(Type.encodeMapKey(ref)) ?? null;
+  }
+
   // The live process registered under the name (an atom), or null when nobody has it.
   static lookupName(name) {
     return processNames.get(Type.atomToString(name)) ?? null;
@@ -1279,6 +1332,7 @@ export default class Scheduler {
     messageTimers.clear();
     processTable.clear();
     processNames.clear();
+    processAliases.clear();
     nextProcessNumber = 1;
     rootProcess = null;
     queue.length = 0;
@@ -1445,6 +1499,24 @@ export default class Scheduler {
     }
   }
 
+  // Sends the message to the process with the alias ref, and takes a reply alias away. The message
+  // is dropped when the reference is of no alias, or of one that is gone.
+  static sendToAlias(ref, message) {
+    const entry = Scheduler.lookupAlias(ref);
+
+    if (entry === null) {
+      return;
+    }
+
+    const {process, mode} = entry;
+
+    if (mode === "reply") {
+      dropAlias(process, Type.encodeMapKey(ref));
+    }
+
+    deliver(process, message);
+  }
+
   // Sends the message to the process registered under the name (an atom) and returns true, or returns
   // false when nobody has the name.
   static sendToName(name, message) {
@@ -1541,6 +1613,18 @@ export default class Scheduler {
 
       return block(stack);
     };
+  }
+
+  // Takes away the alias ref of the process. Returns whether the process had it, false for an alias
+  // of another process, which stays.
+  static unalias(process, ref) {
+    if (Scheduler.lookupAlias(ref)?.process !== process) {
+      return false;
+    }
+
+    dropAlias(process, Type.encodeMapKey(ref));
+
+    return true;
   }
 
   // Takes the link between two processes away. Does nothing when they aren't linked.

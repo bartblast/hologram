@@ -1803,6 +1803,45 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang alias: not a list", () => {
+      const stacktrace = erlangStacktrace("alias", Type.list([Type.atom("a")]));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang alias: not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "alias",
+        Type.list([Type.improperList([Type.atom("reply"), Type.atom("a")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang alias: invalid option", () => {
+      const stacktrace = erlangStacktrace(
+        "alias",
+        Type.list([Type.list([Type.atom("a")])]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
     it("erlang append_element: not a tuple", () => {
       const stacktrace = erlangStacktrace(
         "append_element",
@@ -5134,6 +5173,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a tuple")]]),
+      );
+    });
+
+    it("erlang unalias: not a reference", () => {
+      const stacktrace = erlangStacktrace(
+        "unalias",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a reference")]]),
       );
     });
 

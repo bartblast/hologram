@@ -2431,6 +2431,94 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "alias/1" do
+    # The client-only tests have no counterparts here:
+    # "keeps whether priority was given"
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    # Sends two messages to an alias made with the options, and returns how many of them came.
+    defp count_delivered(opts) do
+      ref = :erlang.alias(opts)
+      send(ref, {ref, 1})
+      send(ref, {ref, 2})
+
+      # A process's signals to itself keep their order, so the ones to the alias are handled by now.
+      send(self(), {ref, :done})
+
+      count_until_done(ref, 0)
+    end
+
+    defp count_until_done(ref, count) do
+      receive do
+        {^ref, :done} -> count
+        {^ref, _number} -> count_until_done(ref, count + 1)
+      end
+    end
+
+    test "returns a new reference each time" do
+      ref_1 = :erlang.alias([])
+      ref_2 = :erlang.alias([])
+
+      assert is_reference(ref_1)
+      refute ref_1 == ref_2
+    end
+
+    test "makes an alias that takes any number of messages by default" do
+      assert count_delivered([]) == 2
+    end
+
+    test "explicit_unalias" do
+      assert count_delivered([:explicit_unalias]) == 2
+    end
+
+    test "reply makes an alias that takes one message" do
+      assert count_delivered([:reply]) == 1
+    end
+
+    test "the last one of explicit_unalias and reply wins" do
+      assert count_delivered([:reply, :explicit_unalias]) == 2
+      assert count_delivered([:explicit_unalias, :reply]) == 1
+    end
+
+    test "priority goes with either mode" do
+      assert count_delivered([:priority]) == 2
+      assert count_delivered([:reply, :priority]) == 1
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      for option <- [:a, :demonitor, {:alias, :reply}, 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid option in list"),
+                     {:erlang, :alias, [[:reply, option]]}
+      end
+    end
+
+    test "raises ArgumentError if the argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :alias, [:a]}
+    end
+
+    test "raises ArgumentError if the argument is an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a proper list"),
+                   {:erlang, :alias, [[:reply | :a]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.alias(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :alias, [:a], @erts_info}
+    end
+  end
+
   describe "and/2" do
     test "true and true" do
       assert apply(:erlang, :and, wrap_term([true, true])) == true
@@ -15754,6 +15842,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end_process(pid)
     end
 
+    test "sends to an alias" do
+      ref = :erlang.alias([])
+
+      assert :erlang.send(ref, @message) === @message
+      assert_receive @message
+    end
+
+    test "drops a message to an alias of an ended process" do
+      parent = self()
+
+      {pid, monitor} = spawn_monitor(fn -> send(parent, {:alias, :erlang.alias([])}) end)
+
+      assert_receive {:alias, ref}
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      assert :erlang.send(ref, @message) === @message
+      refute_received @message
+    end
+
     test "drops a message to an ended process" do
       {pid, monitor} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
@@ -17584,6 +17691,80 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert top_frame ==
                {:erlang, :tuple_to_list, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "unalias/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "takes the alias away, so messages to it are dropped" do
+      ref = :erlang.alias([])
+      send(ref, 1)
+      assert_receive 1
+
+      assert :erlang.unalias(ref) === true
+
+      send(ref, 2)
+      refute_receive 2, 20
+    end
+
+    test "returns false for an alias that is gone" do
+      ref = :erlang.alias([])
+      :erlang.unalias(ref)
+
+      reply_ref = :erlang.alias([:reply])
+      send(reply_ref, 1)
+      assert_receive 1
+
+      assert :erlang.unalias(ref) === false
+      assert :erlang.unalias(reply_ref) === false
+    end
+
+    test "returns false for an alias of another process, which stays" do
+      parent = self()
+
+      spawn_link(fn ->
+        send(parent, {:alias, :erlang.alias([])})
+
+        receive do
+          message -> send(parent, {:got, message})
+        end
+      end)
+
+      assert_receive {:alias, ref}
+
+      assert :erlang.unalias(ref) === false
+
+      send(ref, 1)
+      assert_receive {:got, 1}
+    end
+
+    test "returns false for a reference of no alias, also of another node" do
+      remote_ref =
+        :erlang.binary_to_term(<<131, 90, 3::16, 119, 6, "a@host", 1::32, 3::32, 2::32, 1::32>>)
+
+      assert :erlang.unalias(make_ref()) === false
+      assert :erlang.unalias(remote_ref) === false
+    end
+
+    test "raises ArgumentError if the argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :unalias, [:a]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.unalias(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :unalias, [:a], @erts_info}
     end
   end
 

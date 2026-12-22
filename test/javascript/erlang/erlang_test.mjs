@@ -4661,6 +4661,131 @@ describe("Erlang", () => {
     });
   });
 
+  describe("alias/1", () => {
+    const alias = Erlang["alias/1"];
+    const send = Erlang["send/2"];
+
+    // The options as a list of atoms.
+    const options = (...names) =>
+      Type.list(names.map((name) => Type.atom(name)));
+
+    // Sends two messages to an alias made with the options, and returns how many of them came.
+    function countDelivered(opts) {
+      const ref = alias(opts);
+      const {mailbox} = Scheduler.current();
+      const count = mailbox.length;
+
+      send(ref, integer1);
+      send(ref, integer2);
+
+      return mailbox.length - count;
+    }
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns a new reference each time", () => {
+      const ref1 = alias(options());
+      const ref2 = alias(options());
+
+      assert.isTrue(Type.isReference(ref1));
+      assert.isFalse(Interpreter.isStrictlyEqual(ref1, ref2));
+    });
+
+    it("makes an alias that takes any number of messages by default", () => {
+      assert.strictEqual(countDelivered(options()), 2);
+    });
+
+    it("explicit_unalias", () => {
+      assert.strictEqual(countDelivered(options("explicit_unalias")), 2);
+    });
+
+    it("reply makes an alias that takes one message", () => {
+      assert.strictEqual(countDelivered(options("reply")), 1);
+    });
+
+    it("the last one of explicit_unalias and reply wins", () => {
+      assert.strictEqual(
+        countDelivered(options("reply", "explicit_unalias")),
+        2,
+      );
+
+      assert.strictEqual(
+        countDelivered(options("explicit_unalias", "reply")),
+        1,
+      );
+    });
+
+    it("priority goes with either mode", () => {
+      assert.strictEqual(countDelivered(options("priority")), 2);
+      assert.strictEqual(countDelivered(options("reply", "priority")), 1);
+    });
+
+    // Client-only
+    it("keeps whether priority was given", () => {
+      assert.isTrue(Scheduler.lookupAlias(alias(options("priority"))).priority);
+
+      assert.isFalse(Scheduler.lookupAlias(alias(options())).priority);
+    });
+
+    it("raises ArgumentError if an option is invalid", () => {
+      for (const option of [
+        atomA,
+        Type.atom("demonitor"),
+        Type.tuple([Type.atom("alias"), Type.atom("reply")]),
+        integer1,
+      ]) {
+        assertBoxedError(
+          () => alias(Type.list([Type.atom("reply"), option])),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid option in list"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the argument is not a list", () => {
+      assertBoxedError(
+        () => alias(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is an improper list", () => {
+      assertBoxedError(
+        () => alias(Type.improperList([Type.atom("reply"), atomA])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a proper list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(catchError(() => alias(atomA)).stacktrace, [
+        ertsErrorFrame("alias", Type.list([atomA])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const arg of [options(), atomA]) {
+        assert.throw(
+          () => alias(arg),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("and/2", () => {
     const andFun = Erlang["and/2"];
 
@@ -28306,6 +28431,26 @@ describe("Erlang", () => {
       assert.deepStrictEqual(Scheduler.current().mailbox, []);
     });
 
+    it("sends to an alias", () => {
+      const ref = Erlang["alias/1"](Type.list());
+
+      assert.strictEqual(send(ref, message), message);
+      assert.deepStrictEqual(Scheduler.current().mailbox, [message]);
+    });
+
+    it("drops a message to an alias of an ended process", () => {
+      let ref = null;
+
+      const process = runProcess(() => {
+        ref = Erlang["alias/1"](Type.list());
+        return Scheduler.state.stack.pop();
+      });
+
+      assert.strictEqual(process.status, "done");
+
+      assertDropped(ref);
+    });
+
     it("drops a message to an ended process", () => {
       const process = runProcess(() => Scheduler.state.stack.pop());
       assert.strictEqual(process.status, "done");
@@ -31798,6 +31943,92 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("tuple_to_list", Type.list([Type.atom("abc")])),
       ]);
+    });
+  });
+
+  describe("unalias/1", () => {
+    const alias = Erlang["alias/1"];
+    const send = Erlang["send/2"];
+    const unalias = Erlang["unalias/1"];
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("takes the alias away, so messages to it are dropped", () => {
+      const ref = alias(Type.list());
+      send(ref, integer1);
+
+      assertBoxedTrue(unalias(ref));
+
+      send(ref, integer2);
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, [integer1]);
+    });
+
+    it("returns false for an alias that is gone", () => {
+      const ref = alias(Type.list());
+      unalias(ref);
+
+      const replyRef = alias(Type.list([Type.atom("reply")]));
+      send(replyRef, integer1);
+
+      assertBoxedFalse(unalias(ref));
+      assertBoxedFalse(unalias(replyRef));
+    });
+
+    it("returns false for an alias of another process, which stays", () => {
+      let ref = null;
+
+      const process = Scheduler.spawn(() => {
+        ref = alias(Type.list());
+        return Scheduler.pause(() => null);
+      }, []);
+      Scheduler.run();
+
+      assertBoxedFalse(unalias(ref));
+
+      send(ref, integer1);
+
+      assert.deepStrictEqual(process.mailbox, [integer1]);
+    });
+
+    it("returns false for a reference of no alias, also of another node", () => {
+      assertBoxedFalse(unalias(Erlang["make_ref/0"]()));
+      assertBoxedFalse(unalias(Type.reference("a@host", 1, [3, 2, 1])));
+    });
+
+    it("raises ArgumentError if the argument is not a reference", () => {
+      assertBoxedError(
+        () => unalias(atomA),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a reference"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      assert.deepStrictEqual(catchError(() => unalias(atomA)).stacktrace, [
+        ertsErrorFrame("unalias", Type.list([atomA])),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const arg of [Erlang["make_ref/0"](), atomA]) {
+        assert.throw(
+          () => unalias(arg),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
     });
   });
 

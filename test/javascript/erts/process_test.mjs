@@ -32,6 +32,9 @@ describe("Process", () => {
     assert.isFalse(process.trapExit);
     assert.isNull(process.flags);
     assert.isNull(process.links);
+    assert.isNull(process.monitors);
+    assert.isNull(process.monitoredBy);
+    assert.isNull(process.aliases);
     assert.deepStrictEqual(process.mailbox, []);
     assert.strictEqual(process.mailboxHead, 0);
     assert.strictEqual(process.receiveIndex, 0);

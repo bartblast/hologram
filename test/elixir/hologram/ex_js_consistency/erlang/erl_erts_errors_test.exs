@@ -781,6 +781,26 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a number"}
     end
 
+    test "erlang alias: not a list" do
+      stacktrace = [{:erlang, :alias, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a list"}
+    end
+
+    test "erlang alias: not a proper list" do
+      stacktrace = [{:erlang, :alias, [[:reply | :a]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a proper list"}
+    end
+
+    test "erlang alias: invalid option" do
+      stacktrace = [{:erlang, :alias, [[:a]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "invalid option in list"
+             }
+    end
+
     test "erlang append_element: not a tuple" do
       stacktrace = [{:erlang, :append_element, [:a, :b], @error_info}]
 
@@ -2326,6 +2346,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :tuple_size, [:a], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a tuple"}
+    end
+
+    test "erlang unalias: not a reference" do
+      stacktrace = [{:erlang, :unalias, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a reference"}
     end
 
     test "erlang unique_integer: not a list" do

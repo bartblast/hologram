@@ -328,6 +328,9 @@ const Erlang_Erl_Erts_Errors = {
       case "trunc":
         return ["not_number"];
 
+      case "alias":
+        return args?.length === 1 ? [mustBeOptionList(args[0])] : [];
+
       case "append_element":
         return ["not_tuple"];
 
@@ -1118,6 +1121,9 @@ const Erlang_Erl_Erts_Errors = {
 
         return ["bad_universaltime"];
       }
+
+      case "unalias":
+        return args?.length === 1 ? ["not_ref"] : [];
 
       case "unlink":
         return args?.length === 1 ? ["not_pid"] : [];
