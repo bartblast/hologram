@@ -2732,15 +2732,16 @@ defmodule Hologram.Compiler.CallGraph do
   defp beam_call_edges(call_graph, module, info, protocol?) do
     own_records_targets = if info.records?, do: [records_vertex(module)], else: []
 
-    for {{function, arity}, calls} <- info.compiled,
-        from_vertex = {module, function, arity},
-        names_modules? = names_modules?(from_vertex, call_graph.module_info_plt),
-        target <-
-          own_records_targets ++
-            Enum.flat_map(calls, &erlang_call_targets(&1, module, names_modules?)),
-        not (protocol? and target == @callback_call_vertex) do
-      {from_vertex, target}
-    end
+    Enum.flat_map(info.compiled, fn {{function, arity}, calls} ->
+      from_vertex = {module, function, arity}
+      names_modules? = names_modules?(from_vertex, call_graph.module_info_plt)
+      call_targets = Enum.flat_map(calls, &erlang_call_targets(&1, module, names_modules?))
+
+      for target <- own_records_targets ++ call_targets,
+          not (protocol? and target == @callback_call_vertex) do
+        {from_vertex, target}
+      end
+    end)
   end
 
   # The edges to the functions called in the guards of the module's compiled functions, which the

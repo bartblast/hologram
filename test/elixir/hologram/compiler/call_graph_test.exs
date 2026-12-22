@@ -2645,6 +2645,19 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert module_edges == []
     end
 
+    test "adds the edges to the functions a consolidated protocol's metadata functions call",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(String.Chars, @erlang_js_dir)
+
+      build_beam_module(call_graph, String.Chars, info, nil)
+
+      from_vertex = {String.Chars, :impl_for!, 1}
+
+      assert has_edge?(call_graph, from_vertex, {String.Chars, :impl_for, 1})
+      assert has_edge?(call_graph, from_vertex, {Protocol.UndefinedError, :exception, 1})
+      assert has_edge?(call_graph, from_vertex, {:erlang, :error, 1})
+    end
+
     test "builds an Elixir module with a vertex per function and the edges of its module vertex",
          %{empty_call_graph: call_graph} do
       info = CompiledErlang.info(Module45, @erlang_js_dir)
@@ -6090,6 +6103,57 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {String.Chars, :impl_for!, 1} in result
       assert {String.Chars, :struct_impl_for, 1} in result
       assert {Protocol.UndefinedError, :exception, 1} in result
+    end
+
+    # The graph is built here for the reason given at the pattern makers' test above.
+    test "a standard library protocol built from its BEAM file ships its whole dispatcher, in the runtime or in the page",
+         %{ir_plt: ir_plt, module_info_plt: module_info_plt} do
+      std_lib_modules = Reflection.list_std_lib_elixir_modules()
+      protocols = Enum.filter(std_lib_modules, &Reflection.protocol?(&1, module_info_plt))
+
+      call_graph =
+        start(
+          beam_elixir_modules: MapSet.new(std_lib_modules),
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir,
+          module_info_plt: module_info_plt
+        )
+
+      page_edges =
+        for protocol <- protocols, {function, arity} <- protocol.__protocol__(:functions) do
+          {{Module14, :template, 0}, {protocol, function, arity}}
+        end
+
+      build_for_module(call_graph, ir_plt, Module14)
+
+      call_graph
+      |> add_edges(page_edges)
+      |> add_non_discoverable_edges()
+
+      Compiler.build_reach!(call_graph, ir_plt, %{
+        added_modules: [Module14],
+        edited_modules: [],
+        removed_modules: []
+      })
+
+      remove_manually_ported_mfas(call_graph)
+      runtime_mfas = list_runtime_mfas(call_graph)
+
+      page_mfas =
+        call_graph
+        |> remove_runtime_mfas!(runtime_mfas)
+        |> get_graph()
+        |> list_page_mfas(Module14, PLT.start(), module_info_plt)
+
+      # The page brings the dispatchers the runtime doesn't have.
+      assert {String.Chars, :impl_for!, 1} in runtime_mfas
+      assert {List.Chars, :impl_for!, 1} in page_mfas
+
+      shipped_mfas = MapSet.new(runtime_mfas ++ page_mfas)
+
+      for protocol <- protocols, function <- [:impl_for!, :impl_for] do
+        assert {protocol, function, 1} in shipped_mfas
+      end
     end
 
     test "excludes protocol implementations whose type is used only by a page", %{

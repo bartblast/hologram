@@ -1482,7 +1482,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
     assert File.exists?(call_graph_dump_path)
 
     erlang_info_plt = PLT.start()
-    call_graph = CallGraph.start(erlang_info_plt: erlang_info_plt)
+    beam_elixir_modules = MapSet.new(Hologram.bytecode_elixir_modules())
+
+    call_graph =
+      CallGraph.start(beam_elixir_modules: beam_elixir_modules, erlang_info_plt: erlang_info_plt)
+
     assert CallGraph.load(call_graph, call_graph_dump_path) == :ok
 
     # The info of each Erlang module the walk reached is kept with the graph, its hand-ported
