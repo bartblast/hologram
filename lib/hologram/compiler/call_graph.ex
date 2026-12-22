@@ -380,6 +380,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :_ms_compile, 1}, {:ets, :_ms_print_term, 3}},
     {{:ets, :lookup_element, 3}, {:ets, :_lookup_element, 1}},
     {{:ets, :lookup_element, 4}, {:ets, :_lookup_element, 1}},
+    {{:ets, :safe_fixtable, 2}, {:erlang, :monotonic_time, 0}},
+    {{:ets, :safe_fixtable, 2}, {:erlang, :timestamp, 0}},
     {{:ets, :update_counter, 3}, {:ets, :_update_counter, 1}},
     {{:ets, :update_counter, 4}, {:ets, :_update_counter, 1}},
     {{:ets, :update_element, 3}, {:ets, :_update_element, 1}},

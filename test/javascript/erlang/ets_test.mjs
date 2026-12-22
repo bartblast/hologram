@@ -10,6 +10,7 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
@@ -2780,6 +2781,42 @@ describe("Erlang_Ets", () => {
       Scheduler.run();
 
       assertNoPlace(table);
+    });
+
+    it("the table keeps the times it was first fixed", () => {
+      const toBigInt = Type.integerToBigInt;
+
+      // The timestamp as a number of microseconds.
+      const microseconds = (timestamp) => {
+        const [megaSecs, secs, microSecs] = Type.tupleToArray(timestamp).map(
+          (part) => toBigInt(part),
+        );
+
+        return (megaSecs * 1_000_000n + secs) * 1_000_000n + microSecs;
+      };
+
+      const table = newFilledTable("set");
+
+      const monotonicBefore = Erlang["monotonic_time/0"]();
+      const timestampBefore = Erlang["timestamp/0"]();
+      ets_safe_fixtable(table, isTrue);
+      const timestampAfter = Erlang["timestamp/0"]();
+      const monotonicAfter = Erlang["monotonic_time/0"]();
+
+      const {fixedAt} = ERTS.etsTables.find(table, "read");
+      const {monotonic, timestamp} = fixedAt;
+
+      assert.isTrue(Type.isInteger(monotonic));
+      assert.isTrue(toBigInt(monotonic) >= toBigInt(monotonicBefore));
+      assert.isTrue(toBigInt(monotonic) <= toBigInt(monotonicAfter));
+
+      assert.isTrue(microseconds(timestamp) >= microseconds(timestampBefore));
+      assert.isTrue(microseconds(timestamp) <= microseconds(timestampAfter));
+
+      runInProcess(() => ets_safe_fixtable(table, isTrue));
+      ets_safe_fixtable(table, isFalse);
+
+      assert.strictEqual(ERTS.etsTables.find(table, "read").fixedAt, fixedAt);
     });
 
     it("raises ArgumentError if the second argument isn't a boolean", () => {

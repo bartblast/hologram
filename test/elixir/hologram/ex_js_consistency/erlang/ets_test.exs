@@ -2203,6 +2203,30 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       assert_no_place(table)
     end
 
+    test "the table keeps the times it was first fixed" do
+      table = new_filled_table(:set)
+
+      monotonic_before = :erlang.monotonic_time()
+      timestamp_before = :erlang.timestamp()
+      :ets.safe_fixtable(table, true)
+      timestamp_after = :erlang.timestamp()
+      monotonic_after = :erlang.monotonic_time()
+
+      {monotonic, _processes} = :ets.info(table, :safe_fixed_monotonic_time)
+      {timestamp, _processes} = :ets.info(table, :safe_fixed)
+
+      assert monotonic in monotonic_before..monotonic_after
+
+      assert timestamp >= timestamp_before
+      assert timestamp <= timestamp_after
+
+      run_in_process(fn -> :ets.safe_fixtable(table, true) end)
+      :ets.safe_fixtable(table, false)
+
+      assert {^monotonic, [_process]} = :ets.info(table, :safe_fixed_monotonic_time)
+      assert {^timestamp, [_process]} = :ets.info(table, :safe_fixed)
+    end
+
     test "raises ArgumentError if the second argument isn't a boolean" do
       for arg <- [:a, 1, nil] do
         assert_error ArgumentError,

@@ -16,6 +16,11 @@ defineRuntimeGlobals();
 
 const myTable = Type.atom("my_table");
 
+const time = {
+  monotonic: Type.integer(1),
+  timestamp: Type.tuple([Type.integer(0), Type.integer(0), Type.integer(1)]),
+};
+
 const DEFAULT_OPTIONS = {
   hasDecentralizedCounters: false,
   hasReadConcurrency: false,
@@ -324,9 +329,9 @@ describe("EtsTables", () => {
     it("takes the table out of the fixed ones of each process", () => {
       const table = create();
       const otherTable = create();
-      EtsTables.fix(table);
-      EtsTables.fix(otherTable);
-      runInProcess(() => EtsTables.fix(table));
+      EtsTables.fix(table, time);
+      EtsTables.fix(otherTable, time);
+      runInProcess(() => EtsTables.fix(table, time));
 
       EtsTables.delete(table);
 
@@ -470,10 +475,10 @@ describe("EtsTables", () => {
   describe("fix(), unfix() and releaseFixedBy()", () => {
     it("count the fixations of each process", () => {
       const table = create();
-      EtsTables.fix(table);
-      EtsTables.fix(table);
+      EtsTables.fix(table, time);
+      EtsTables.fix(table, time);
 
-      const {process} = runInProcess(() => EtsTables.fix(table));
+      const {process} = runInProcess(() => EtsTables.fix(table, time));
 
       assert.deepStrictEqual(
         [...table.fixations],
@@ -499,9 +504,17 @@ describe("EtsTables", () => {
       assert.isNull(table.deletedKeys);
     });
 
+    it("the table keeps the time it was first fixed", () => {
+      const table = create();
+      EtsTables.fix(table, time);
+      runInProcess(() => EtsTables.fix(table, {...time}));
+
+      assert.strictEqual(table.fixedAt, time);
+    });
+
     it("an ordered set keeps no deleted keys", () => {
       const table = create({type: "ordered_set"});
-      EtsTables.fix(table);
+      EtsTables.fix(table, time);
 
       assert.strictEqual(table.fixations.size, 1);
       assert.isNull(table.deletedKeys);
@@ -553,7 +566,7 @@ describe("EtsTables", () => {
 
     const unnamedTable = create();
     const namedTable = createNamed();
-    EtsTables.fix(namedTable);
+    EtsTables.fix(namedTable, time);
 
     EtsTables.reset();
 
@@ -609,7 +622,7 @@ describe("EtsTables", () => {
     it("the root process fixes the tables", () => {
       const table = create();
 
-      EtsTables.fix(table);
+      EtsTables.fix(table, time);
       assert.deepStrictEqual([...table.fixations], [[ERTS.INIT_PID, 1]]);
 
       EtsTables.unfix(table);

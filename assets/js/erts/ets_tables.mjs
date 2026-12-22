@@ -188,11 +188,12 @@ export default class EtsTables {
   }
 
   // Fixes the table for the current process, on top of the fixations it has already. While a table is
-  // fixed, a walk can go on from a key deleted since.
-  static fix(table) {
+  // fixed, a walk can go on from a key deleted since. The time is the current one, as the table's
+  // fixedAt keeps it.
+  static fix(table, time) {
     const pid = currentPid();
 
-    table.fix(pid);
+    table.fix(pid, time);
     addToIndex(fixed, pid, table);
   }
 

@@ -17,6 +17,15 @@ const a = atom("a");
 const b = atom("b");
 const c = atom("c");
 
+const time1 = {
+  monotonic: integer(1),
+  timestamp: tuple([integer(0), integer(0), integer(1)]),
+};
+const time2 = {
+  monotonic: integer(2),
+  timestamp: tuple([integer(0), integer(0), integer(2)]),
+};
+
 const ALL_TYPES = ["set", "ordered_set", "bag", "duplicate_bag"];
 
 function buildTable(type, keypos = 1, writeConcurrency = false) {
@@ -238,7 +247,7 @@ describe("EtsTable", () => {
         assert.isFalse(table.has(b));
 
         // A key deleted from a fixed table keeps its place, but the table doesn't have it.
-        table.fix(ERTS.INIT_PID);
+        table.fix(ERTS.INIT_PID, time1);
         table.delete(a);
         assert.isFalse(table.has(a));
       });
@@ -501,7 +510,7 @@ describe("EtsTable", () => {
     it(`${type} keeps a key's place in a fixed table once its last object is deleted`, () => {
       const table = buildTable(type);
       insertAll(table, [tuple([a, b]), tuple([a, c])]);
-      table.fix(ERTS.INIT_PID);
+      table.fix(ERTS.INIT_PID, time1);
 
       table.deleteObject(tuple([a, b]));
       assert.deepStrictEqual(table.lookup(a), [tuple([a, c])]);
@@ -509,6 +518,48 @@ describe("EtsTable", () => {
       table.deleteObject(tuple([a, c]));
       assert.isFalse(table.has(a));
       assert.isTrue(table.hasPlace(a));
+    });
+  }
+
+  for (const type of ALL_TYPES) {
+    describe(`${type} fixedAt`, () => {
+      const otherPid = Type.pid(ERTS.INIT_PID.node, [0, 1, 0]);
+
+      it("is the time of the first fixation", () => {
+        const table = buildTable(type);
+        assert.isNull(table.fixedAt);
+
+        table.fix(ERTS.INIT_PID, time1);
+        table.fix(ERTS.INIT_PID, time2);
+        table.fix(otherPid, time2);
+        assert.strictEqual(table.fixedAt, time1);
+
+        table.unfix(ERTS.INIT_PID);
+        assert.strictEqual(table.fixedAt, time1);
+      });
+
+      it("stays when the process that fixed first lets go and another one doesn't", () => {
+        const table = buildTable(type);
+        table.fix(ERTS.INIT_PID, time1);
+        table.fix(otherPid, time2);
+
+        table.unfix(ERTS.INIT_PID);
+        assert.strictEqual(table.fixedAt, time1);
+      });
+
+      it("goes with the last fixation", () => {
+        const table = buildTable(type);
+
+        table.fix(ERTS.INIT_PID, time1);
+        table.unfix(ERTS.INIT_PID);
+        assert.isNull(table.fixedAt);
+
+        table.fix(ERTS.INIT_PID, time2);
+        assert.strictEqual(table.fixedAt, time2);
+
+        table.releaseFixations(ERTS.INIT_PID);
+        assert.isNull(table.fixedAt);
+      });
     });
   }
 
@@ -571,7 +622,7 @@ describe("EtsTable", () => {
           insertAll(table, [tuple([a, b]), tuple([a, c]), tuple([b])]);
 
           if (isFixed) {
-            table.fix(ERTS.INIT_PID);
+            table.fix(ERTS.INIT_PID, time1);
           }
 
           table.delete(c);
@@ -685,7 +736,7 @@ describe("EtsTable", () => {
       table.insert(tuple([key]));
       const size = table.memorySize();
 
-      table.fix(ERTS.INIT_PID);
+      table.fix(ERTS.INIT_PID, time1);
       table.delete(key);
       assert.strictEqual(table.memorySize(), 32 + 56);
 
@@ -790,7 +841,7 @@ describe("EtsTable", () => {
         insertAll(table, [tuple([a]), tuple([b]), tuple([c])]);
 
         table.delete(c);
-        table.fix(ERTS.INIT_PID);
+        table.fix(ERTS.INIT_PID, time1);
         assert.strictEqual(table.stats().keptCount, 0);
 
         table.delete(a);

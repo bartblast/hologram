@@ -5445,16 +5445,25 @@ describe("Scheduler", () => {
       const rootTable = createTable();
       let ownTable;
 
+      const time = {
+        monotonic: Type.integer(1),
+        timestamp: Type.tuple([
+          Type.integer(0),
+          Type.integer(0),
+          Type.integer(1),
+        ]),
+      };
+
       Scheduler.spawn(() => {
         ownTable = createTable({heir: {pid: ERTS.INIT_PID, data: null}});
-        EtsTables.fix(rootTable);
-        EtsTables.fix(ownTable);
-        EtsTables.fix(createTable());
+        EtsTables.fix(rootTable, time);
+        EtsTables.fix(ownTable, time);
+        EtsTables.fix(createTable(), time);
 
         return identity;
       }, []);
 
-      EtsTables.fix(rootTable);
+      EtsTables.fix(rootTable, time);
       Scheduler.run();
 
       assert.strictEqual(ownTable.owner, ERTS.INIT_PID);

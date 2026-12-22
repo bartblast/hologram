@@ -41,6 +41,8 @@ const ORDERED_OBJECT_COST = 8;
 //   it on average, which is too slow for large tables. Null in the other types.
 // - fixations: how many times each process has fixed the table, by the process's own PID object. Only
 //   the processes that have it fixed are there.
+// - fixedAt: {monotonic, timestamp}, the terms of the time when the first of the current fixations was
+//   made. It stays when that fixation goes and others are left. Null while the table isn't fixed.
 // - deletedKeys: for every type but ordered_set, a HashMap with the keys deleted while the table is
 //   fixed, so that a walk can go on from them. A key that comes back can stay there. Null while the
 //   table isn't fixed, and always in an ordered_set, where a walk goes on from any key.
@@ -83,6 +85,7 @@ export default class EtsTable {
     this.chunks = isOrdered ? [] : null;
 
     this.fixations = new Map();
+    this.fixedAt = null;
     this.deletedKeys = null;
   }
 
@@ -132,8 +135,10 @@ export default class EtsTable {
       : this.#hashStep(HashMap.first(this.objects));
   }
 
-  // Adds a fixation of the process with the given PID, which must be its own PID object.
-  fix(pid) {
+  // Adds a fixation of the process with the given PID, which must be its own PID object. The time is
+  // the current one, as fixedAt keeps it.
+  fix(pid, time) {
+    this.fixedAt ??= time;
     this.fixations.set(pid, (this.fixations.get(pid) ?? 0) + 1);
 
     if (this.type !== "ordered_set") {
@@ -292,6 +297,7 @@ export default class EtsTable {
     this.fixations.delete(pid);
 
     if (this.fixations.size === 0) {
+      this.fixedAt = null;
       this.deletedKeys = null;
     }
   }

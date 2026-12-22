@@ -1,6 +1,7 @@
 "use strict";
 
 import ERTS from "../erts.mjs";
+import Erlang from "./erlang.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -1976,7 +1977,10 @@ const Erlang_Ets = {
     }
 
     if (Type.isTrue(isFixed)) {
-      ERTS.etsTables.fix(table);
+      ERTS.etsTables.fix(table, {
+        monotonic: Erlang["monotonic_time/0"](),
+        timestamp: Erlang["timestamp/0"](),
+      });
     } else {
       ERTS.etsTables.unfix(table);
     }
@@ -1984,7 +1988,7 @@ const Erlang_Ets = {
     return Type.boolean(true);
   },
   // End safe_fixtable/2
-  // Deps: []
+  // Deps: [:erlang.monotonic_time/0, :erlang.timestamp/0]
 
   // Start slot/2
   "slot/2": (tableId, index) => {
