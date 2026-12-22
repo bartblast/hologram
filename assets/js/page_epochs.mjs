@@ -1,7 +1,8 @@
 "use strict";
 
 // Which page is on screen, which one the component registry answers for, and which are left or
-// dead. Each page has an epoch, a number that grows with every navigation.
+// dead. Each page has an epoch, a number one higher than the last one begun (see latest). A page
+// restored from history gets a new one.
 export default class PageEpochs {
   // The epoch of the page whose components the component registry holds. A history restore moves
   // registryEpoch on to its page as soon as it is decided on, while the registry still holds the
@@ -40,14 +41,15 @@ export default class PageEpochs {
     return epoch < $.latest() || $.deadEpochs.has(epoch);
   }
 
-  // Whether the page on screen is the one the registry answers for. It isn't while a navigation or
-  // a history restore is between the two.
+  // Whether the page on screen is the one the registry answers for. It isn't from the moment a new
+  // page arrives, or a history restore is decided on, until the two are level again. A navigation
+  // still waiting for its page, as after a click on a link, leaves them level.
   static isSettled() {
     return $.domEpoch === $.registryEpoch;
   }
 
-  // The epoch of the page the latest navigation goes to, or of the mounted page when none is under
-  // way.
+  // The highest epoch begun so far, which is the mounted page's while no other page has begun one.
+  // A navigation begins one only once its page arrives, or its restore is decided on.
   static latest() {
     return Math.max($.domEpoch, $.registryEpoch);
   }
