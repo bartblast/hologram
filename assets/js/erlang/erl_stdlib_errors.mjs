@@ -14,11 +14,150 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Erl_Stdlib_Errors = {
+  // Mirrors erl_lint:check_format_string/2 when it's not strict. Returns {types}, the types of the
+  // arguments the format string takes ("float", "fun", "int", "string" or "term"), or {error} with
+  // the text that says what is wrong with it. The error is null for a control sequence that ends in
+  // an integer that is no character, for which OTP raises or gives a text that is no valid chardata.
+  // Start _check_format_string/1
+  "_check_format_string/1": (format) => {
+    let chars;
+
+    if (Type.isAtom(format)) {
+      chars = Array.from(Type.atomToString(format), (char) =>
+        char.codePointAt(0),
+      );
+    } else if (Type.isBinary(format)) {
+      // OTP reads the bytes of a binary as characters, also when it's UTF-8 text.
+      chars = Array.from(Bitstring.toBytes(format));
+    } else {
+      chars = Type.listToArray(format).map((char) =>
+        Number(Type.integerToBigInt(char)),
+      );
+    }
+
+    // The character at the index as text, "" for one that is not ASCII and null after the end.
+    const at = (index) => {
+      if (index >= chars.length) {
+        return null;
+      }
+
+      return chars[index] >= 0 && chars[index] < 128
+        ? String.fromCharCode(chars[index])
+        : "";
+    };
+
+    const isDigit = (char) => char !== null && char >= "0" && char <= "9";
+
+    const typesByControl = {
+      "~": [],
+      n: [],
+      c: ["int"],
+      f: ["float"],
+      e: ["float"],
+      g: ["float"],
+      s: ["string"],
+      w: ["term"],
+      p: ["term"],
+      W: ["term", "int"],
+      P: ["term", "int"],
+      b: ["int"],
+      B: ["int"],
+      x: ["int", "string"],
+      X: ["int", "string"],
+      "+": ["term"],
+      "#": ["term"],
+      i: ["term"],
+    };
+
+    const types = [];
+    let index = 0;
+
+    const skipDigits = () => {
+      while (isDigit(at(index))) {
+        ++index;
+      }
+    };
+
+    while (index < chars.length) {
+      if (at(index++) !== "~") {
+        continue;
+      }
+
+      // The field width. A "-" that nothing follows is left for the control character.
+      const widthIndex = at(index) === "-" ? index + 1 : index;
+
+      if (at(widthIndex) === "*") {
+        types.push("int");
+        index = widthIndex + 1;
+      } else if (isDigit(at(widthIndex))) {
+        index = widthIndex;
+        skipDigits();
+      }
+
+      // The precision, then the padding character, which can be any character.
+      let hasPrecision = false;
+
+      if (at(index) === ".") {
+        hasPrecision = true;
+        ++index;
+
+        if (at(index) === "*") {
+          types.push("int");
+          ++index;
+        } else {
+          skipDigits();
+        }
+      }
+
+      if (hasPrecision && at(index) === "." && at(index + 1) !== null) {
+        if (at(index + 1) === "*") {
+          types.push("int");
+        }
+
+        index += 2;
+      }
+
+      while (["K", "k", "l", "t"].includes(at(index))) {
+        if (at(index) === "K") {
+          types.push("fun");
+        }
+
+        ++index;
+      }
+
+      if (index >= chars.length) {
+        return {error: "truncated"};
+      }
+
+      const control = at(index);
+
+      if (!Object.hasOwn(typesByControl, control)) {
+        const char = chars[index];
+
+        const isCharacter =
+          char >= 0 && char <= 0x10ffff && !(char >= 0xd800 && char <= 0xdfff);
+
+        return {
+          error: isCharacter
+            ? `invalid control ~${String.fromCodePoint(char)}`
+            : null,
+        };
+      }
+
+      types.push(...typesByControl[control]);
+      ++index;
+    }
+
+    return {types};
+  },
+  // End _check_format_string/1
+  // Deps: []
+
   // Mirrors OTP's private check_io_format/2 and the part of format_io_error_cause/4 that calls it.
   // Takes the arguments or the arity from the frame, the reason the device gave, and whether the
   // arguments start with the device. It ships only in apps that reach a function of :io that takes a
   // format, so its texts are here and not in _expand_error/1, which ships in every app.
-  // TODO: in #2738, explain an invalid format string and arguments that don't fit it.
+  // TODO: in #2738, explain arguments of wrong types.
   // Start _check_io_format/3
   "_check_io_format/3": (argsOrArity, reason, hasDevice) => {
     const isFormat = (term) =>
@@ -59,10 +198,37 @@ const Erlang_Erl_Stdlib_Errors = {
         : fragments;
     }
 
-    return listError === "not_list" ? [...deviceFragments, "", listError] : [];
+    if (listError === "not_list") {
+      return [...deviceFragments, "", listError];
+    }
+
+    const {error, types} =
+      Erlang_Erl_Stdlib_Errors["_check_format_string/1"](format);
+
+    // The server has no message to match for this error, and no fragments give the bare "argument
+    // error".
+    if (error === null) {
+      return [];
+    }
+
+    if (error !== undefined) {
+      return [...deviceFragments, `format string invalid (${error})`];
+    }
+
+    // OTP doesn't count the arguments in an improper list.
+    if (listError === "" && types.length !== Type.listLength(args)) {
+      const fragments = [...deviceFragments, "wrong number of arguments"];
+
+      // With an atom first, the call looks like io:format(user, "text").
+      return Type.isAtom(format)
+        ? [...fragments, {general: "possibly missing argument list"}]
+        : fragments;
+    }
+
+    return [];
   },
   // End _check_io_format/3
-  // Deps: [:erl_stdlib_errors._must_be_list/1]
+  // Deps: [:erl_stdlib_errors._check_format_string/1, :erl_stdlib_errors._must_be_list/1]
 
   // Mirrors OTP's private expand_error/1, returning boxed chardata. Every
   // fragment text is colocated here, except the ones of _check_io_format/3,

@@ -29,7 +29,13 @@ defmodule HologramFeatureTests.IOTest do
     end
 
     feature "raises for arguments that don't match the format", %{session: session} do
-      assert_client_error session, ArgumentError, "argument error", fn ->
+      expected_msg = """
+      errors were found at the given arguments:
+
+        * 1st argument: wrong number of arguments
+      """
+
+      assert_client_error session, ArgumentError, expected_msg, fn ->
         session
         |> visit(IOPage)
         |> click(button("Format badly"))

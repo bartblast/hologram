@@ -6099,8 +6099,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     # Only an app whose code reaches a function of :io that takes a format pays for it.
-    test "excludes the port that explains format errors", %{runtime_mfas: result} do
-      refute {:erl_stdlib_errors, :_check_io_format, 3} in result
+    test "excludes the ports that explain format errors", %{runtime_mfas: result} do
+      for port <- [
+            {:erl_stdlib_errors, :_check_format_string, 1},
+            {:erl_stdlib_errors, :_check_io_format, 3}
+          ] do
+        refute port in result
+      end
     end
 
     test "excludes MFAs with non-existing modules", %{full_call_graph: call_graph} do
