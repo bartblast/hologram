@@ -185,7 +185,9 @@ defmodule Hologram.WriteBatch.Translation do
   the write and at its index, with the write's stamp and the revision the value is based on, and is
   checked and merged like any other write of the row. Its row is the one the reference names once the
   batch's writes so far are made. The value is left out when there is none, the acting user may not read
-  it, or the reference was changed after the write.
+  it, or the reference was changed after the write. So it is when `most_common` moved the values there and
+  the oplog has a row that stopped pointing at that one after the write and before the move, as the value
+  there is newer than the write then.
 
   With such a reference nil at rest, and set by no write of the batch, an update carrying a value of
   it that isn't nil makes the row instead, as a create would, and sets the reference to it. Any other value
@@ -392,7 +394,11 @@ defmodule Hologram.WriteBatch.Translation do
 
     with true <- Enum.any?(set, fn {type, field} -> Past.deleted?(steps, type, field) end),
          {:ok, found} <- points.() do
-      Past.log(found, steps, %{replica_id: raw["replica_id"], seq: raw["seq"]})
+      Past.log(found, steps, %{
+        copy: raw["copy"],
+        replica_id: raw["replica_id"],
+        seq: raw["seq"]
+      })
     else
       _none_or_unknown -> nil
     end
@@ -3102,11 +3108,22 @@ defmodule Hologram.WriteBatch.Translation do
        ) do
     with true <- is_map(entry) and type_label(entry) == label,
          true <- movable?(write, walked, field),
-         {:ok, id} <- Moved.target(write, done, route, context) do
-      move_value(write, {done, walked}, {field, route, last_values}, id)
+         {:ok, ids} <- Moved.target(write, done, route, context),
+         false <- left_since?(walked.log, entry["stamp"], route.fills, ids) do
+      move_value(write, {done, walked}, {field, route, last_values}, List.last(ids))
     else
       _not_moved -> {[write | done], walked}
     end
+  end
+
+  # The value `most_common` gave a row counts as newer than the edit when a row stopped pointing at that one
+  # in between.
+  defp left_since?(nil, _stamp, _fills, _ids), do: false
+
+  defp left_since?(log, stamp, fills, ids) do
+    fills
+    |> Enum.zip(ids)
+    |> Enum.any?(fn {fill, id} -> fill != nil and Past.left_since?(log, fill, id, stamp) end)
   end
 
   # A value a fill gave is one to move when it holds something the write sent, and no other row may tell of

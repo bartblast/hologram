@@ -105,6 +105,22 @@ defmodule Hologram.Sync.Cursor do
   def decode(_not_a_cursor), do: :error
 
   @doc """
+  Returns the place the given cursor names, when it's one in this log: under the digest of the sync tokens
+  it has now, at an entry it still holds. Anything else is nil, what isn't a cursor included.
+  """
+  @spec held_place(term) :: Oplog.place() | nil
+  def held_place(cursor) do
+    with {:ok, place, sync_tokens_digest, _policy_digest, _types_digest, _rebuild_seq} <-
+           decode(cursor),
+         true <- sync_tokens_digest == Oplog.sync_tokens_digest(),
+         true <- Oplog.holds_place?(place) do
+      place
+    else
+      _no_place -> nil
+    end
+  end
+
+  @doc """
   Returns the digest a cursor names the given entity types by - the types sync sends (see
   `Hologram.DB.QueryCache.synced_types/0`) - those of them sync sends only the rows queries read
   (see `Hologram.DB.QueryCache.lazy_types/0`), whether the browser checks permissions (see

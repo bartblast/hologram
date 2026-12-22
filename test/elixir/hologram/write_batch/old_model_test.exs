@@ -8844,6 +8844,154 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert EntityOperations.get(Upload, edited.id).label == "N1"
   end
 
+  # Moves the visits' city to the stop they point at.
+  defp stand_logged_most_common(moved) do
+    move = [
+      visit_member(Stop, :city, :string,
+        backfill: %Value{term: {:most_common, {:referencing, Visit, :stop}, :city}},
+        optional: true
+      )
+    ]
+
+    delete = [visit_delete(:delete_attribute, Visit, :city, [:stop, :city])]
+    added = Enum.concat(visit_base(), [visit_member(Visit, :stop, Stop, optional: true)])
+
+    if moved == :moved_before,
+      do: stand_logged(added ++ move, delete),
+      else: stand_logged(added, move ++ delete)
+
+    stop = create_stop(%{city: "Oslo"})
+    set_revisions(Stop, stop.id, %{"city" => stamp_ago(60)})
+
+    visit = create_visit(%{stop_id: stop.id})
+    set_revisions(Visit, visit.id, %{"stop_id" => stamp_ago(60)})
+
+    {stop, visit}
+  end
+
+  defp last_copy do
+    {entry, _run} = Oplog.last_entry_through(Oplog.last_serial())
+
+    entry
+    |> Oplog.place()
+    |> Cursor.encode(Oplog.sync_tokens_digest(), "0", "0", 0)
+  end
+
+  # Another row of the type that stopped pointing at the stop.
+  defp log_leaving(op, entity_type, minutes, old_data, new_data \\ nil) do
+    insert_oplog_row(%{
+      authority: "rules",
+      data_model_id: ModelHistory.model_id(@old_digest),
+      entity_type: entity_type,
+      new_data: new_data,
+      old_data: old_data,
+      op: op,
+      server_written_at: minutes_ago(minutes),
+      written_at: minutes_ago(minutes)
+    })
+  end
+
+  defp city_update(visit, copy) do
+    [visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(30))]
+    |> envelope()
+    |> Map.put("copy", copy)
+  end
+
+  test "leaves out an old update's value most_common moved to a row another row left since, a resend too" do
+    for {op, new_stop} <- [{"delete", nil}, {"update", Entity.generate_id()}, {"update", :none}] do
+      {stop, visit} = stand_logged_most_common(:moved_since)
+      copy = last_copy()
+
+      new_data =
+        case new_stop do
+          nil -> nil
+          :none -> %{"stop_id" => nil}
+          id -> %{"stop_id" => id}
+        end
+
+      log_leaving(op, Visit, 20, %{"stop_id" => stop.id}, new_data)
+      log_fill(Stop, stop.id, %{"city" => "Oslo"})
+
+      batch = city_update(visit, copy)
+
+      capture_log(fn ->
+        assert {:ok,
+                %{
+                  "status" => "confirmed",
+                  "untranslated_values" => %{"0" => %{"city" => "Moss"}}
+                }} = answer = run(batch, server())
+
+        assert run(batch, server()) == answer
+      end)
+
+      assert stored_stop(stop).city == "Oslo"
+    end
+  end
+
+  test "saves an old update's value most_common moved when no row is known to have left since" do
+    leave = fn stop, minutes ->
+      log_leaving("delete", Visit, minutes, %{"stop_id" => stop.id})
+    end
+
+    fill = fn stop -> log_fill(Stop, stop.id, %{"city" => "Oslo"}) end
+
+    for {moved, copy?, log} <- [
+          {:moved_since, true, fn stop -> {leave.(stop, 40), fill.(stop)} end},
+          {:moved_since, true, fn stop -> {fill.(stop), leave.(stop, 5)} end},
+          {:moved_since, true,
+           fn stop -> {leave.(%{id: Entity.generate_id()}, 20), fill.(stop)} end},
+          {:moved_since, false, fn stop -> {leave.(stop, 20), fill.(stop)} end},
+          {:moved_before, true, fn stop -> leave.(stop, 20) end}
+        ] do
+      {stop, visit} = stand_logged_most_common(moved)
+      copy = if copy?, do: last_copy()
+      log.(stop)
+
+      assert run(city_update(visit, copy), server()) == confirmed(%{})
+      assert stored_stop(stop).city == "Moss"
+    end
+  end
+
+  test "leaves out an old update's value a chain of most_common moved when a row left on the way" do
+    for {left_type, field} <- [{Visit, "stop_id"}, {Stop, "area_id"}] do
+      referencing = fn type, to_one, read ->
+        %Value{term: {:most_common, {:referencing, type, to_one}, read}}
+      end
+
+      added = Enum.concat(visit_base(), [visit_member(Visit, :stop, Stop, optional: true)])
+
+      stand_logged(added, [
+        visit_member(Stop, :town, :string,
+          backfill: referencing.(Visit, :stop, :city),
+          optional: true
+        ),
+        visit_member(Stop, :city, :string,
+          backfill: referencing.(Stop, :area, :town),
+          optional: true
+        ),
+        visit_delete(:delete_attribute, Visit, :city, [:stop, :area, :city]),
+        %{op: :delete_attribute, entity_type: Stop, name: :town}
+      ])
+
+      area = create_stop(%{city: "Oslo"})
+      stop = create_stop(%{area_id: area.id})
+      visit = create_visit(%{stop_id: stop.id})
+      set_revisions(Stop, area.id, %{"city" => stamp_ago(60)})
+      set_revisions(Stop, stop.id, %{"area_id" => stamp_ago(60)})
+      set_revisions(Visit, visit.id, %{"stop_id" => stamp_ago(60)})
+
+      copy = last_copy()
+      left = if left_type == Visit, do: stop, else: area
+      log_leaving("delete", left_type, 20, %{field => left.id})
+
+      capture_log(fn ->
+        assert {:ok, %{"status" => "confirmed"}} = run(city_update(visit, copy), server())
+      end)
+
+      assert stored_stop(area).city == "Oslo"
+    end
+  end
+
   # Makes the last ops of the history's last file a file of their own, and returns the digest of the model the
   # ones before them leave.
   defp split_last_file(count) do

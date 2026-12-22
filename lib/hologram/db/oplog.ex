@@ -42,6 +42,9 @@ defmodule Hologram.DB.Oplog do
   # delete of a row with thousands of edges.
   @max_rows_per_insert 5_000
 
+  # The largest number the log's seq can be.
+  @max_seq 9_223_372_036_854_775_807
+
   # The columns every read of effects ends with, after the seq, op, entity type, entity ID, new data
   # and old data.
   @event_tail ~s|"transaction_id", "data_model_id", "actor_id", "replica_id", "write_batch_seq", "server_written_at"|
@@ -1007,6 +1010,73 @@ defmodule Hologram.DB.Oplog do
       Connection.query!(statement, [labels, Codec.encode(id, :id)])
 
     Enum.map(rows, &row_entry/1)
+  end
+
+  @doc """
+  Returns whether a row stopped pointing at the row with the given id at the given writer's time or later, by
+  an update or a delete with a seq above the given one that landed before a migration file did. A
+  migration's own writes don't count.
+
+  Each reference says what the pointing type and the reference field are called under one data model digest,
+  and an entry is read by the one of its own digest. The file's first entry is found by the digests of the
+  model before it, which what it removed is logged under, and those of the model it leaves, which its other
+  writes are. A file that logged nothing bounds nothing.
+
+  Reads the log from the seq up, as no index finds an entry by what its old data names.
+  """
+  @spec left_after?(
+          list(%{digest: String.t(), entity_type: module, field: String.t()}),
+          String.t(),
+          DateTime.t(),
+          non_neg_integer,
+          list(String.t()),
+          list(String.t())
+        ) :: boolean
+  def left_after?([], _id, _written_at, _seq, _digests_before, _digests_after), do: false
+
+  def left_after?(references, id, written_at, seq, digests_before, digests_after) do
+    system_schema = Mapper.system_schema()
+
+    # The type is compared as text, so one the column's enum doesn't have matches nothing instead of raising.
+    statement = """
+    WITH "file" AS (
+      SELECT MIN("entry"."seq") AS "first_seq"
+      FROM "#{system_schema}"."oplog" AS "entry"
+      JOIN "#{system_schema}"."data_model" AS "model" ON "model"."id" = "entry"."data_model_id"
+      WHERE "entry"."seq" > $6 AND "entry"."authority" = 'migration'
+        AND ("model"."digest" = ANY($8::bytea[])
+          OR ("model"."digest" = ANY($7::bytea[])
+            AND ("entry"."op" IN ('delete', 'delete_relationship') OR "entry"."new_data" = '{}'::jsonb)))
+    )
+    SELECT EXISTS (
+      SELECT 1
+      FROM "#{system_schema}"."oplog" AS "entry"
+      JOIN "#{system_schema}"."data_model" AS "model" ON "model"."id" = "entry"."data_model_id"
+      JOIN unnest($1::bytea[], $2::text[], $3::text[]) AS "reference" ("digest", "entity_type", "field")
+        ON "reference"."digest" = "model"."digest"
+        AND "reference"."entity_type" = "entry"."entity_type"::text
+      WHERE "entry"."seq" > $6
+        AND "entry"."seq" < COALESCE((SELECT "first_seq" FROM "file"), #{@max_seq})
+        AND "entry"."op" IN ('update', 'delete') AND "entry"."authority" <> 'migration'
+        AND "entry"."written_at" >= $5
+        AND "entry"."old_data"->>"reference"."field" = $4
+    )
+    """
+
+    params = [
+      Enum.map(references, &ModelHistory.encode_digest(&1.digest)),
+      Enum.map(references, &Codec.encode_enum_value(&1.entity_type)),
+      Enum.map(references, & &1.field),
+      Codec.encode_json(id, :id),
+      Codec.encode(written_at, :datetime),
+      seq,
+      Enum.map(digests_before, &ModelHistory.encode_digest/1),
+      Enum.map(digests_after, &ModelHistory.encode_digest/1)
+    ]
+
+    %Postgrex.Result{rows: [[left?]]} = Connection.query!(statement, params)
+
+    left?
   end
 
   defp attribute_type(entity_type, name) do

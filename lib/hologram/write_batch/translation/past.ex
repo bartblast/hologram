@@ -24,7 +24,9 @@ defmodule Hologram.WriteBatch.Translation.Past do
   alias Hologram.Migration.History
   alias Hologram.Migration.History.Names
   alias Hologram.Reflection
+  alias Hologram.Sync.Cursor
   alias Hologram.WriteBatch
+  alias Hologram.WriteBatch.Translation.Moved
 
   @update_ops [:update_attribute, :update_relationship]
 
@@ -34,10 +36,10 @@ defmodule Hologram.WriteBatch.Translation.Past do
   @reach_margin_ms 60_000
 
   # What is read once for a batch: the points since its own with the digests of the ones before, the
-  # steps between them, the batch, whose own entries say nothing of what came before it, and the time
-  # of the log's first entry.
+  # steps between them, the batch, whose own entries say nothing of what came before it, with the cursor
+  # its writer's copy stood at when it's needed, and the time of the log's first entry.
   @type log :: %{
-          batch: %{replica_id: String.t(), seq: non_neg_integer},
+          batch: batch,
           earlier: list(String.t()),
           oldest: DateTime.t() | nil,
           points: list(History.point()),
@@ -46,6 +48,12 @@ defmodule Hologram.WriteBatch.Translation.Past do
 
   # A deleted field a landed batch sent, as `late_edit/3` spells it.
   @type late_edit :: %{String.t() => any}
+
+  @type batch :: %{
+          optional(:copy) => any,
+          required(:replica_id) => String.t(),
+          required(:seq) => non_neg_integer
+        }
 
   # The entries of one row, whose type and fields are named as the model after the given number of
   # steps names them. Each is an `t:Hologram.DB.Oplog.row_entry/0` with `:certain`, which is false when
@@ -71,7 +79,7 @@ defmodule Hologram.WriteBatch.Translation.Past do
   @spec log(
           %{earlier: list(String.t()), points: list(History.point())},
           list(History.step()),
-          %{replica_id: String.t(), seq: non_neg_integer}
+          batch
         ) :: log
   def log(%{earlier: earlier, points: points}, steps, batch) do
     %{
@@ -383,6 +391,69 @@ defmodule Hologram.WriteBatch.Translation.Past do
           not framework_update?(entry, past.entity_type)
       end)
   end
+
+  @doc """
+  Returns whether a row stopped pointing at the one with the given id by the to-one of the given fill (see
+  `t:Hologram.WriteBatch.Translation.Moved.fill/0`) at the given stamp or later, and before the file with
+  the fill: it was deleted, or its to-one was cleared or set to another row.
+
+  It's false when the log doesn't reach back far enough (see `newest_edit/3`), and when the batch's copy names no
+  place in it, as only the log above that place is searched. An entry the to-one's name can't be told for
+  doesn't count.
+  """
+  @spec left_since?(log, Moved.fill(), Entity.id(), any) :: boolean
+  def left_since?(log, %{place: place, reference: reference}, id, stamp) do
+    with true <- is_integer(stamp) and reaches?(log, stamp),
+         {:ok, written_at} <- DateTime.from_unix(stamp, :microsecond),
+         {copy_seq, _transaction_id, _copy_at} <- Cursor.held_place(log.batch[:copy]) do
+      file = file_of(place, log)
+
+      reference
+      |> references_before(place, file, log)
+      |> Oplog.left_after?(
+        id,
+        written_at,
+        copy_seq,
+        Enum.at(log.points, file - 1).digests,
+        Enum.at(log.points, file).digests
+      )
+    else
+      _not_known -> false
+    end
+  end
+
+  # What the to-one is called under each digest of the points before the given file. A digest a later point has
+  # too can be of an entry written after the file, and one whose points call the to-one differently says
+  # nothing.
+  defp references_before({entity_type, name}, place, file, log) do
+    to_one = {:relationship, entity_type, name}
+    {_name, target, _opts} = definition(to_one, model_at(place, log))
+
+    to_ones = track(to_one, place, log)
+    targets = track({:entity, target}, place, log)
+    {before, later} = Enum.split(log.points, file)
+
+    named =
+      for %{digests: digests, steps: step} <- before,
+          digest <- digests,
+          not Enum.any?(later, &(digest in &1.digests)),
+          do:
+            {digest, reference_at(elem(to_ones, step), elem(targets, step), model_at(step, log))}
+
+    for {digest, references} <- Enum.group_by(named, &elem(&1, 0), &elem(&1, 1)),
+        [{pointing_type, field}] <- [Enum.uniq(references)],
+        do: %{digest: digest, entity_type: pointing_type, field: field}
+  end
+
+  # A to-one pointed at another type since names rows of that one.
+  defp reference_at({:relationship, entity_type, name} = to_one, {:entity, target}, model) do
+    case definition(to_one, model) do
+      {_name, ^target, _opts} -> {entity_type, "#{name}_id"}
+      _other_target -> nil
+    end
+  end
+
+  defp reference_at(_to_one, _target, _model), do: nil
 
   defp widened?(%{log: log} = past) do
     types = track({:entity, past.entity_type}, past.step, log)

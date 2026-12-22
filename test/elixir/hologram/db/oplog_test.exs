@@ -1399,6 +1399,115 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  describe "left_after?/6" do
+    @before_digest "00000000000000000000000000000001"
+    @after_digest "00000000000000000000000000000002"
+    @type_label "Hologram.Test.Fixtures.Entity.Module2"
+
+    setup do
+      ids =
+        for digest <- [@before_digest, @after_digest], into: %{} do
+          ModelHistory.record_model(digest, Model.empty(), "0.5.0")
+
+          {digest, ModelHistory.model_id(digest)}
+        end
+
+      [ids: ids, start: seed(100, "delete", @type_label, Entity.generate_id())]
+    end
+
+    defp left?(start, id \\ @target_id) do
+      left_after?(
+        [%{digest: @before_digest, entity_type: Module2, field: "c_id"}],
+        id,
+        @written_at,
+        start,
+        [@before_digest],
+        [@after_digest]
+      )
+    end
+
+    defp seed_left(ids, op, columns \\ %{}) do
+      defaults = %{
+        authority: "rules",
+        data_model_id: ids[@before_digest],
+        old_data: %{c_id: @target_id},
+        written_at: @written_at
+      }
+
+      seed(200, op, @type_label, @entity_id, Map.merge(defaults, columns))
+    end
+
+    test "is true after an update or a delete that took the row off the given one", %{
+      ids: ids,
+      start: start
+    } do
+      for op <- ["update", "delete"] do
+        refute left?(last_serial())
+
+        seq = seed_left(ids, op)
+
+        assert left?(start)
+        assert left?(seq - 1)
+        refute left?(seq)
+        refute left?(start, @entity_id)
+      end
+    end
+
+    test "leaves out older and migrations' entries, and those of other models, types and fields",
+         %{ids: ids, start: start} do
+      for columns <- [
+            %{written_at: DateTime.add(@written_at, -1, :microsecond)},
+            %{authority: "migration"},
+            %{data_model_id: ids[@after_digest]},
+            %{entity_type: "Hologram.Test.Fixtures.Entity.Module3"},
+            %{old_data: %{d_id: @target_id}}
+          ] do
+        seed_left(ids, "update", columns)
+
+        refute left?(start)
+      end
+    end
+
+    test "leaves out entries after the first one of the file, its fill's or its removal's", %{
+      ids: ids
+    } do
+      for {digest, op, data} <- [
+            {@after_digest, "update", %{new_data: %{a: "filled"}}},
+            {@before_digest, "update", %{new_data: %{}, old_data: %{b: 1}}},
+            {@before_digest, "delete", %{old_data: %{b: 1}}}
+          ] do
+        start = last_serial()
+        migration = %{authority: "migration", data_model_id: ids[digest]}
+
+        seed(200, op, @type_label, @target_id, Map.merge(migration, data))
+        seed_left(ids, "delete")
+
+        refute left?(start)
+      end
+    end
+
+    test "takes a fill under the model before the file for an earlier file's", %{
+      ids: ids,
+      start: start
+    } do
+      seed(200, "update", @type_label, @target_id, %{
+        authority: "migration",
+        data_model_id: ids[@before_digest],
+        new_data: %{a: "filled"}
+      })
+
+      seed_left(ids, "delete")
+
+      assert left?(start)
+    end
+
+    test "is false for no references", %{ids: ids, start: start} do
+      seed_left(ids, "delete")
+
+      refute left_after?([], @target_id, @written_at, start, [@before_digest], [@after_digest])
+    end
+  end
+
   describe "reference_writers_after/4" do
     test "returns nothing for no references" do
       assert reference_writers_after([], @target_id, 0, @replica_id_1) == %{}

@@ -5,9 +5,11 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
 
   alias Hologram.DB.Codec
   alias Hologram.DB.ModelHistory
+  alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
   alias Hologram.Migration.History
+  alias Hologram.Sync.Cursor
   alias Hologram.Test.Fixtures.Entity.Module14, as: Address
   alias Hologram.Test.Fixtures.Entity.Module2, as: OldVisit
   alias Hologram.Test.Fixtures.Entity.Module3, as: Visit
@@ -935,6 +937,128 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
       fill(stood, id, 1, %{label: "Oslo"})
 
       refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+  end
+
+  describe "left_since?/4" do
+    @fill_town %{
+      op: :add_attribute,
+      entity_type: Address,
+      name: :town,
+      type: :string,
+      opts: [optional: true]
+    }
+
+    @old_visit [
+      %{op: :create_entity_type, entity_type: Address},
+      %{op: :create_entity_type, entity_type: OldVisit},
+      %{
+        op: :add_relationship,
+        entity_type: OldVisit,
+        name: :place,
+        type: Address,
+        opts: [optional: true]
+      }
+    ]
+
+    @renames [
+      %{op: :rename_entity_type, from: OldVisit, to: Visit},
+      %{op: :rename_relationship, entity_type: Visit, from: :place, to: :address}
+    ]
+
+    defp copy do
+      %{server_written_at: at(0.5)}
+      |> insert_oplog_row()
+      |> Oplog.place()
+      |> Cursor.encode(Oplog.sync_tokens_digest(), "0", "0", 0)
+    end
+
+    # Of an edit made half an hour after the first file. The address's fill is the last step.
+    defp left_since?(stood, id, copy) do
+      stood.points
+      |> log(stood.steps, Map.put(@batch, :copy, copy))
+      |> left_since?(
+        %{place: length(stood.steps) - 1, reference: {Visit, :address}},
+        id,
+        stamp(1.5)
+      )
+    end
+
+    # A delete of a row that pointed at the given one, under the model of the file at the given place.
+    defp leaving(stood, id, place, hours, type, field) do
+      entry(stood, Entity.generate_id(), place, "delete", hours, %{
+        entity_type: type,
+        old_data: %{field => id}
+      })
+    end
+
+    test "reads the to-one by the name each entry's model has for it", %{id: id} do
+      for {place, type, field, left?} <- [
+            {0, OldVisit, "place_id", true},
+            {1, Visit, "address_id", true},
+            {0, Visit, "address_id", false},
+            {1, OldVisit, "place_id", false}
+          ] do
+        stood = stand([@old_visit, @renames, [@fill_town]])
+        copy = copy()
+        leaving(stood, id, place, 2.5, type, field)
+
+        assert left_since?(stood, id, copy) == left?
+        refute left_since?(stood, Entity.generate_id(), copy)
+      end
+    end
+
+    test "is false for an entry that landed after the file, whatever its model", %{id: id} do
+      stood = stand([@old_visit, @renames, [@fill_town]])
+      copy = copy()
+      fill(stood, id, 2, %{town: "Oslo"})
+      leaving(stood, id, 1, 3.5, Visit, "address_id")
+
+      refute left_since?(stood, id, copy)
+    end
+
+    test "is false for a to-one that pointed at another type then", %{id: id} do
+      retarget = %{
+        op: :update_relationship,
+        entity_type: Visit,
+        name: :address,
+        changes: [type: Address]
+      }
+
+      [address, visit, place] = @old_visit
+
+      stood =
+        stand([
+          [address, visit, Map.put(place, :type, OldVisit)],
+          Enum.concat(@renames, [retarget]),
+          [@fill_town]
+        ])
+
+      copy = copy()
+      leaving(stood, id, 0, 1.6, OldVisit, "place_id")
+      refute left_since?(stood, id, copy)
+
+      leaving(stood, id, 1, 2.5, Visit, "address_id")
+      assert left_since?(stood, id, copy)
+    end
+
+    test "is false without a copy that names a place in the log below the entry", %{id: id} do
+      stood = stand([@old_visit, @renames, [@fill_town]])
+      copy = copy()
+      leaving(stood, id, 1, 2.5, Visit, "address_id")
+
+      assert left_since?(stood, id, copy)
+      refute left_since?(stood, id, nil)
+      refute left_since?(stood, id, "unreadable")
+      refute left_since?(stood, id, copy())
+    end
+
+    test "is false when the log starts after the edit", %{id: id} do
+      stood = stand([@old_visit, @renames, [@fill_town]], log_starts: 1.45)
+      copy = copy()
+      leaving(stood, id, 1, 2.5, Visit, "address_id")
+
+      refute left_since?(stood, id, copy)
     end
   end
 

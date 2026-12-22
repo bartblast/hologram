@@ -542,7 +542,7 @@ defmodule Hologram.WriteBatch do
       |> Enum.reduce(
         %{
           answered_through: envelope.answered_through,
-          copy_place: copy_place(envelope.copy),
+          copy_place: Cursor.held_place(envelope.copy),
           created: MapSet.new(),
           dropped: MapSet.new(),
           dropped_writes: MapSet.new(),
@@ -1950,21 +1950,6 @@ defmodule Hologram.WriteBatch do
   # count.
   defp set_by_other?(referrer, writers, replica_id) do
     Map.has_key?(writers, referrer) and writers[referrer] != replica_id
-  end
-
-  # The place the writer's copy stood at, when it's one in this log: under the digest of the sync
-  # tokens it has now, at an entry it still holds. Anything else, no copy included, is nil.
-  defp copy_place(nil), do: nil
-
-  defp copy_place(copy) do
-    with {:ok, place, sync_tokens_digest, _policy_digest, _types_digest, _rebuild_seq} <-
-           Cursor.decode(copy),
-         true <- sync_tokens_digest == Oplog.sync_tokens_digest(),
-         true <- Oplog.holds_place?(place) do
-      place
-    else
-      _no_place -> nil
-    end
   end
 
   defp copy_seq({seq, _transaction_id, _at}), do: seq
