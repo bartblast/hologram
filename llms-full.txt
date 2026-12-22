@@ -2091,7 +2091,7 @@ If a load takes time, turn the event off during the load, and once there's nothi
 
 Keep a loading row outside the scroll container, since inside it counts as added content.
 
-The event doesn't fire when a shorter list replaces the current one, like after a tab or filter change. The action that switches lists should load enough items to fill the container.
+The event doesn't fire when a shorter list replaces the current one while the edge stays in range, like after a tab or filter change. The action that switches lists should load enough items to put the edge out of range, or all of them if there are fewer. With the default range, that means content more than twice the size of the container.
 
 Append `within(distance)` to set how far before the edge it fires - a length such as `200px` or a percentage of the container such as `50%`. The default is `100%` - the container's height for the top and bottom edges, its width for the left and right.
 
