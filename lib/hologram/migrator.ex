@@ -1061,13 +1061,19 @@ defmodule Hologram.Migrator do
   end
 
   # Converting each column to the rebuilt type rewrites its table, which rebuilds every index
-  # on it - see the alter_column clause above.
+  # on it - see the alter_column clause above. Without a remap every row keeps its label, so no key
+  # of a retired index can come to repeat, and the index stands - see drop_retired_indexes_ahead/3.
   defp apply_op(%{op: :rebuild_enum_type} = op, later_ops) do
+    drop_ahead =
+      if Map.get(op, :remap, []) == [],
+        do: &drop_unbuilt_indexes_ahead/3,
+        else: &drop_removed_indexes/3
+
     op.columns
     |> Enum.group_by(fn {table, _column} -> table end, fn {_table, column} -> column end)
     |> Enum.sort()
     |> Enum.each(fn {table, columns} ->
-      drop_removed_indexes(table, {:rewrite, columns}, later_ops)
+      drop_ahead.(table, {:rewrite, columns}, later_ops)
     end)
 
     execute_statements(DDL.statements(op))
@@ -1592,7 +1598,10 @@ defmodule Hologram.Migrator do
   # for :drop_index and :rename_index.
   defp drop_removed_indexes(table, change, later_ops) do
     drop_retired_indexes_ahead(table, change, later_ops)
+    drop_unbuilt_indexes_ahead(table, change, later_ops)
+  end
 
+  defp drop_unbuilt_indexes_ahead(table, change, later_ops) do
     removable? = fn index, covered? -> removed_later?(index, table, covered?, later_ops) end
 
     table
