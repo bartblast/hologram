@@ -16,7 +16,54 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
   @deep_nesting 50_000
 
+  # The process flags with another value and the default for each. The default of a monitor_nodes flag
+  # is its count, which false gives and sets to 0.
+  @process_flags [
+    {:async_dist, true, false},
+    {:error_handler, :my_handler, :error_handler},
+    {:fullsweep_after, 3, 65_535},
+    {:max_heap_size, 9_000_000,
+     %{size: 0, kill: true, error_logger: true, include_shared_binaries: false}},
+    {:message_queue_data, :off_heap, :on_heap},
+    {:min_bin_vheap_size, 100_000, 46_422},
+    {:min_heap_size, 5_000, 233},
+    {:monitor_nodes, true, 0},
+    {{:monitor_nodes, %{node_type: :all}}, true, 0},
+    {:priority, :high, :normal},
+    {:save_calls, 10, 0},
+    {:scheduler, 1, 0},
+    {:sensitive, true, false},
+    {:trap_exit, true, false}
+  ]
+
   @erts_info [error_info: %{module: :erl_erts_errors}]
+
+  # Gives each flag of the caller a value other than its default, then checks that a process the
+  # spawner makes to run the function it gets has the default of each.
+  defp assert_default_process_flags(spawner) do
+    parent = self()
+    ref = make_ref()
+
+    read = fn ->
+      flags =
+        for {flag, _other, default} <- @process_flags do
+          {flag,
+           :erlang.process_flag(flag, if(default == 0, do: reset_value(flag), else: default))}
+        end
+
+      send(parent, {ref, flags})
+    end
+
+    for {flag, other, _default} <- @process_flags, do: :erlang.process_flag(flag, other)
+    spawner.(read)
+
+    assert_receive {^ref, flags}
+
+    # The test process may still have to load a module.
+    :erlang.process_flag(:error_handler, :error_handler)
+
+    assert flags == for({flag, _other, default} <- @process_flags, do: {flag, default})
+  end
 
   # Gives the start_time or end_time of the BEAM's clock in milliseconds.
   defp clock_limit(item) do
@@ -147,6 +194,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   defp remote_port do
     :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
   end
+
+  # The value that gives the old value of a flag whose default reads as 0.
+  defp reset_value(:monitor_nodes), do: false
+  defp reset_value({:monitor_nodes, _options}), do: false
+  defp reset_value(_flag), do: 0
 
   # Gives the fun's result. The new process starts with an empty process dictionary.
   defp run_in_new_process(fun) do
@@ -17590,6 +17642,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_receive {:EXIT, ^pid, :boom}
     end
 
+    test "the new process's flags have the defaults, whatever the parent's flags are" do
+      assert_default_process_flags(&:erlang.spawn_link(:erlang, :apply, [&1, []]))
+    end
+
     test "raises ArgumentError if the first argument is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
@@ -17822,18 +17878,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "the new process's flags have the defaults without options, whatever the parent's flags are" do
-      Process.flag(:async_dist, true)
-      Process.flag(:fullsweep_after, 3)
-      Process.flag(:max_heap_size, 9_000_000)
-      Process.flag(:message_queue_data, :off_heap)
-      Process.flag(:min_bin_vheap_size, 100_000)
-      Process.flag(:min_heap_size, 5_000)
-      Process.flag(:priority, :high)
-      Process.flag(:scheduler, 1)
-
-      for {name, value} <- @spawn_flag_defaults do
-        assert child_flag(name, []) == value
-      end
+      assert_default_process_flags(&:erlang.spawn_opt(:erlang, :apply, [&1, []], []))
     end
 
     test "compares max_heap_size with the last min_heap_size, rounded up to a heap size" do

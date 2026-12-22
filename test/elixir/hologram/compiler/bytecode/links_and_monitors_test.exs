@@ -1242,6 +1242,30 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
       assert flags[:scheduler] == 1
     end
 
+    test "the parent's flags aren't the new process's, also the ones that aren't options", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:spawn_test_flag_inheritance, "f/1, read/1", """
+        flags() ->
+          [{error_handler, my_handler, error_handler}, {monitor_nodes, true, false},
+           {{monitor_nodes, \#{node_type => all}}, true, false}, {priority, high, normal},
+           {save_calls, 10, 0}, {sensitive, true, false}, {trap_exit, true, false}].
+        read(Parent) ->
+          Parent ! {flags, [process_flag(F, V) || {F, _, V} <- flags()]}.
+        f(Function) ->
+          [process_flag(F, V) || {F, V, _} <- flags()],
+          Args = [spawn_test_flag_inheritance, read, [self()]],
+          apply(erlang, Function, case Function of spawn_opt -> Args ++ [[]]; _ -> Args end),
+          receive {flags, Flags} -> Flags end.
+        """)
+
+      calls = [{:f, [:spawn_link]}, {:f, [:spawn_opt]}]
+      defaults = [:error_handler, 0, 0, :normal, 0, false, false]
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == [ok: defaults, ok: defaults]
+    end
+
     test "with a bad option or argument", %{tmp_dir: tmp_dir} do
       source =
         source(:spawn_test_spawn_opt_badarg, "f/1, link/3, opt/3", """

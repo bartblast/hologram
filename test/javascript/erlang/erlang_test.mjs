@@ -10,6 +10,7 @@ import {
   assertBoxedStrictEqual,
   assertBoxedTrue,
   assertCallbackCantWaitError,
+  assertPortOnceInTrace,
   asyncFunFixture,
   waitingFunFixture,
   buildArgumentErrorMsg,
@@ -27,6 +28,7 @@ import {
   deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  raiseWithFrames,
   sinon,
   syncFunFixture,
 } from "../support/helpers.mjs";
@@ -343,50 +345,64 @@ function assertPriorityExits(functionName) {
   }
 }
 
-// Runs the function from an empty call stack with frame tracking on, and
-// returns what it raised.
-function raiseWithFrames(fun) {
-  globalThis.Hologram.config.stacktraces = true;
+// The process flags with their defaults and another value for each.
+function processFlags() {
+  const atom = Type.atom;
+  const boolean = Type.boolean;
+  const integer = Type.integer;
 
-  try {
-    fun();
-  } catch (error) {
-    return error;
-  } finally {
-    globalThis.Hologram.config.stacktraces = false;
-    CallStack.reset();
-  }
+  const maxHeapSize = Type.map([
+    [atom("size"), integer(0)],
+    [atom("error_logger"), boolean(true)],
+    [atom("include_shared_binaries"), boolean(false)],
+    [atom("kill"), boolean(true)],
+  ]);
 
-  assert.fail("nothing was raised");
+  const monitorNodesWithOptions = Type.tuple([
+    atom("monitor_nodes"),
+    Type.map([[atom("node_type"), atom("all")]]),
+  ]);
+
+  // The default of a monitor_nodes flag is its count, which false gives and sets to 0.
+  return [
+    [atom("async_dist"), boolean(false), boolean(true)],
+    [atom("error_handler"), atom("error_handler"), atom("my_handler")],
+    [atom("fullsweep_after"), integer(65535), integer(3)],
+    [atom("max_heap_size"), maxHeapSize, integer(9000000)],
+    [atom("message_queue_data"), atom("on_heap"), atom("off_heap")],
+    [atom("min_bin_vheap_size"), integer(46422), integer(100000)],
+    [atom("min_heap_size"), integer(233), integer(5000)],
+    [atom("monitor_nodes"), integer(0), boolean(true), boolean(false)],
+    [monitorNodesWithOptions, integer(0), boolean(true), boolean(false)],
+    [atom("priority"), atom("normal"), atom("high")],
+    [atom("save_calls"), integer(0), integer(10)],
+    [atom("scheduler"), integer(0), integer(1)],
+    [atom("sensitive"), boolean(false), boolean(true)],
+    [atom("trap_exit"), boolean(false), boolean(true)],
+  ];
 }
 
-// Calls the port with the args from my_module:my_fun/1, with frames tracked for it and for the private
-// port that raises for it, and checks that the trace names the port once, above its caller.
-function assertPortOnceInTrace(functionName, args, privateName, privateArity) {
-  const privateKey = `${privateName}/${privateArity}`;
-  const privatePort = Erlang[privateKey];
-  const callerFrame = buildFrame("my_module", "my_fun");
-
-  Erlang[privateKey] = wrapPort(privateName, privateArity);
-
-  let error;
-
-  try {
-    error = raiseWithFrames(() => {
-      CallStack.push(callerFrame);
-      wrapPort(functionName, args.length)(...args);
-    });
-  } finally {
-    Erlang[privateKey] = privatePort;
+// Gives each flag of the current process a value other than its default.
+function setAllProcessFlags() {
+  for (const [flag, _default, other] of processFlags()) {
+    Erlang["process_flag/2"](flag, other);
   }
+}
 
-  assert.deepStrictEqual(
-    error.stacktrace.map((frame) => frame.function),
-    [functionName, "my_fun"],
-  );
+// Checks that a process made by spawn, which gets the name and the args of an erlang function to
+// run, has the default of each flag.
+function assertDefaultProcessFlags(spawn) {
+  for (const [flag, defaultValue, _other, value] of processFlags()) {
+    const args = Type.list([flag, value ?? defaultValue]);
+    const process = Scheduler.lookup(spawn(Type.atom("process_flag"), args));
+    Scheduler.run();
 
-  assert.deepStrictEqual(error.stacktrace[0].arityOrArgs, Type.list(args));
-  assert.equal(error.stacktrace[1], callerFrame);
+    assert.deepStrictEqual(
+      process.result,
+      defaultValue,
+      Interpreter.inspect(flag),
+    );
+  }
 }
 
 // IMPORTANT!
@@ -11579,7 +11595,14 @@ describe("Erlang", () => {
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace("cancel_timer", [atomA], "_stop_or_read_timer", 3);
+      assertPortOnceInTrace(
+        "erlang",
+        Erlang,
+        "cancel_timer",
+        [atomA],
+        "_stop_or_read_timer",
+        3,
+      );
     });
 
     // Client-only
@@ -12243,7 +12266,14 @@ describe("Erlang", () => {
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace("demonitor", [atomA], "_demonitor", 2);
+      assertPortOnceInTrace(
+        "erlang",
+        Erlang,
+        "demonitor",
+        [atomA],
+        "_demonitor",
+        2,
+      );
     });
 
     // Client-only
@@ -14131,7 +14161,14 @@ describe("Erlang", () => {
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace("exit", [atomA, reason], "_exit", 4);
+      assertPortOnceInTrace(
+        "erlang",
+        Erlang,
+        "exit",
+        [atomA, reason],
+        "_exit",
+        4,
+      );
     });
 
     // Client-only
@@ -14259,7 +14296,14 @@ describe("Erlang", () => {
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace("exit", [atomA, reason, Type.list()], "_exit", 4);
+      assertPortOnceInTrace(
+        "erlang",
+        Erlang,
+        "exit",
+        [atomA, reason, Type.list()],
+        "_exit",
+        4,
+      );
     });
 
     // Client-only
@@ -14330,7 +14374,14 @@ describe("Erlang", () => {
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace("exit_signal", [atomA, reason], "_exit", 4);
+      assertPortOnceInTrace(
+        "erlang",
+        Erlang,
+        "exit_signal",
+        [atomA, reason],
+        "_exit",
+        4,
+      );
     });
 
     // Client-only
@@ -14457,6 +14508,8 @@ describe("Erlang", () => {
     // Client-only
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
+        "erlang",
+        Erlang,
         "exit_signal",
         [atomA, reason, Type.list()],
         "_exit",
@@ -18800,7 +18853,7 @@ describe("Erlang", () => {
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace("link", [atomA], "_link", 2);
+      assertPortOnceInTrace("erlang", Erlang, "link", [atomA], "_link", 2);
     });
 
     // Client-only
@@ -19049,7 +19102,14 @@ describe("Erlang", () => {
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace("link", [atomA, Type.list()], "_link", 2);
+      assertPortOnceInTrace(
+        "erlang",
+        Erlang,
+        "link",
+        [atomA, Type.list()],
+        "_link",
+        2,
+      );
     });
 
     // Client-only
@@ -24264,7 +24324,14 @@ describe("Erlang", () => {
 
     // Client-only
     it("is in the trace once, above its caller", () => {
-      assertPortOnceInTrace("monitor", [atomA, atomB], "_monitor", 3);
+      assertPortOnceInTrace(
+        "erlang",
+        Erlang,
+        "monitor",
+        [atomA, atomB],
+        "_monitor",
+        3,
+      );
     });
 
     // Client-only
@@ -30308,6 +30375,8 @@ describe("Erlang", () => {
     // Client-only
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
+        "erlang",
+        Erlang,
         "send_after",
         [atomA, atomB, atomC],
         "_start_timer",
@@ -31251,6 +31320,14 @@ describe("Erlang", () => {
       ]);
     });
 
+    it("the new process's flags have the defaults, whatever the parent's flags are", () => {
+      setAllProcessFlags();
+
+      assertDefaultProcessFlags((functionName, args) =>
+        spawnLink(erlang, functionName, args),
+      );
+    });
+
     it("raises ArgumentError if the first argument is not an atom", () => {
       assertBoxedError(
         () => spawnLink(integer123, atomA, Type.list()),
@@ -31313,6 +31390,8 @@ describe("Erlang", () => {
     // Client-only
     it("is in the trace once, above its caller", () => {
       assertPortOnceInTrace(
+        "erlang",
+        Erlang,
         "spawn_link",
         [atomA, atomB, atomC],
         "_spawn_with_options",
@@ -31631,24 +31710,11 @@ describe("Erlang", () => {
       });
 
       it("have the defaults without options, whatever the parent's flags are", () => {
-        const parentFlags = {
-          async_dist: Type.boolean(true),
-          fullsweep_after: integer3,
-          max_heap_size: Type.integer(9000000),
-          message_queue_data: Type.atom("off_heap"),
-          min_bin_vheap_size: Type.integer(100000),
-          min_heap_size: Type.integer(5000),
-          priority: Type.atom("high"),
-          scheduler: integer1,
-        };
+        setAllProcessFlags();
 
-        for (const [name, value] of Object.entries(parentFlags)) {
-          Erlang["process_flag/2"](Type.atom(name), value);
-        }
-
-        for (const [name, value] of Object.entries(defaults)) {
-          assert.deepStrictEqual(childFlag(name, []), value, name);
-        }
+        assertDefaultProcessFlags((functionName, args) =>
+          spawnOpt(erlang, functionName, args, Type.list()),
+        );
       });
     });
 
