@@ -81,6 +81,15 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:timer_functions) == List.duplicate([{:param, 0}, :other], 3)
     end
 
+    test "call of a spawn function itself" do
+      assert [[{:other, _time_ir}, {:literal, module_ir}, {:literal, _function_ir}, _args]] =
+               :timer_functions
+               |> clause(Module3)
+               |> call_args(Module3, {:timer, :apply_after, 4})
+
+      assert module_ir == %IR.AtomType{value: Module3}
+    end
+
     test "a local call is not a call of another module's function of the same name" do
       assert :local_call
              |> clause(Module3)

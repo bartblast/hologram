@@ -143,15 +143,20 @@ defmodule Hologram.Compiler.DynamicCallSites do
          calls
        )
        when is_spawn(caller_module, caller, length(caller_args)) do
+    direct_calls =
+      if {caller_module, caller, length(caller_args)} == callee,
+        do: [caller_args | calls],
+        else: calls
+
     new_calls =
       case SpawnFunctions.split(caller_module, caller, caller_args, &atom_ir?/1) do
         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
          _other_args}
         when {module, function, length(args)} == callee ->
-          [args | calls]
+          [args | direct_calls]
 
         _no_call ->
-          calls
+          direct_calls
       end
 
     collect_calls(Map.from_struct(ir), clause_module, callee, new_calls)
