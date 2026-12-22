@@ -16,6 +16,7 @@ import {
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
+import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -29,6 +30,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
+import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
@@ -52,7 +54,7 @@ describe("BackForward", () => {
     BackForward.pageUrl = ownUrl();
 
     ScriptRegistry.failureHandler = (digest) =>
-      Hologram.handleScriptFailure(digest);
+      PageCode.handleScriptFailure(digest);
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
@@ -101,7 +103,7 @@ describe("BackForward", () => {
     block.textContent = JSON.stringify({pageDigest: "page-1", ...pageFields});
     document.body.appendChild(block);
 
-    Hologram.readBootData();
+    BootData.read();
   };
 
   // Both ways a snapshot is restored: into the document on screen, on a popstate, and into a
@@ -284,7 +286,7 @@ describe("BackForward", () => {
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
       removeBlock();
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of documentFieldNames) {
         globalThis.Hologram[name] = originalFields[name];
@@ -455,7 +457,7 @@ describe("BackForward", () => {
         globalThis.Hologram.config.liveReload = true;
 
         const isRegisteredStub = sinon
-          .stub(Hologram, "isPageModuleRegistered")
+          .stub(PageCode, "isPageModuleRegistered")
           .returns(false);
 
         fetchPageDigestStub.callsFake(() => {
@@ -546,7 +548,7 @@ describe("BackForward", () => {
     // Nothing else says the navigation is over: the tab keeps the page being left.
     it("ends the navigation when the page's bundle fails after the chunks are in, on Back or Forward in a document", async () => {
       ScriptRegistry.failureHandler = (digest) =>
-        Hologram.handleScriptFailure(digest);
+        PageCode.handleScriptFailure(digest);
 
       await goBackTo(snapshot());
       await waitForEventLoop();
@@ -5332,7 +5334,7 @@ describe("BackForward", () => {
       });
 
       document.body.appendChild(block);
-      Hologram.readBootData();
+      BootData.read();
 
       ingestMountDataSpy = sinon.spy();
       restoreAnswersSpy = sinon.spy();
@@ -5355,7 +5357,7 @@ describe("BackForward", () => {
         .forEach((block) => block.remove());
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of bootFieldNames) {
         globalThis.Hologram[name] = originalBootFields[name];
@@ -5510,7 +5512,7 @@ describe("BackForward", () => {
     };
 
     beforeEach(() => {
-      requestChunksStub = sinon.stub(Hologram, "requestChunks");
+      requestChunksStub = sinon.stub(PageCode, "requestChunks");
       restoreStub = sinon.stub(BackForward, "restoreDocumentSnapshot");
 
       IdentityTracker.init("1.tag-1");
@@ -5539,7 +5541,7 @@ describe("BackForward", () => {
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
       removeBlock();
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of documentFieldNames) {
         globalThis.Hologram[name] = originalFields[name];
@@ -5664,7 +5666,7 @@ describe("BackForward", () => {
 
     it("passes over a snapshot in a document with no boot data", async () => {
       removeBlock();
-      Hologram.readBootData();
+      BootData.read();
 
       await assertPassedOver(snapshot());
     });

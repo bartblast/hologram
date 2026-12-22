@@ -25,6 +25,7 @@ import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import Batches from "../../assets/js/batches.mjs";
+import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -47,8 +48,10 @@ import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
+import MountData from "../../assets/js/mount_data.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
@@ -82,7 +85,7 @@ describe("Hologram", () => {
     BackForward.pageUrl = ownUrl();
 
     ScriptRegistry.failureHandler = (digest) =>
-      Hologram.handleScriptFailure(digest);
+      PageCode.handleScriptFailure(digest);
   });
 
   // A script a test requested keeps its path, which a later test marking the script failed would
@@ -95,168 +98,6 @@ describe("Hologram", () => {
 
     ScriptRegistry.failureHandler = null;
     ScriptRegistry.paths.clear();
-  });
-
-  describe("defineDataModel()", () => {
-    let originalSync;
-
-    // The document's state is stubbed on the document itself, over the one jsdom's prototype gives.
-    const stubReadyState = (readyState) =>
-      Object.defineProperty(document, "readyState", {
-        configurable: true,
-        get: () => readyState,
-      });
-
-    const runBundle = (define) => {
-      globalThis.Hologram.pendingDataModel = define;
-      document.dispatchEvent(new CustomEvent("hologram:dataModelLoaded"));
-    };
-
-    beforeEach(() => {
-      originalSync = globalThis.Hologram.sync;
-      delete globalThis.Hologram.sync;
-    });
-
-    afterEach(() => {
-      delete document.readyState;
-      delete globalThis.Hologram.pendingDataModel;
-      globalThis.Hologram.sync = originalSync;
-    });
-
-    // A build without a data layer, whose runtime sets the constants to null itself.
-    it("resolves at once when the runtime set the constants to null", async () => {
-      globalThis.Hologram.sync = null;
-      globalThis.Hologram.pendingDataModel = sinon.spy();
-
-      await Hologram.defineDataModel();
-
-      assert.isNull(globalThis.Hologram.sync);
-      sinon.assert.notCalled(globalThis.Hologram.pendingDataModel);
-    });
-
-    it("resolves at once when the constants are set already", async () => {
-      const sync = {dataModelDigest: "my_data_model_digest"};
-      globalThis.Hologram.sync = sync;
-
-      await Hologram.defineDataModel();
-
-      assert.equal(globalThis.Hologram.sync, sync);
-    });
-
-    it("defines the data model from a bundle that ran before the runtime", async () => {
-      stubReadyState("interactive");
-
-      const define = sinon.spy((deps) => {
-        globalThis.Hologram.sync = {model: {}, type: deps.Type};
-      });
-
-      globalThis.Hologram.pendingDataModel = define;
-
-      await Hologram.defineDataModel();
-
-      sinon.assert.calledOnce(define);
-      assert.equal(globalThis.Hologram.sync.type, Type);
-      assert.isUndefined(globalThis.Hologram.pendingDataModel);
-    });
-
-    // A bundle that ran before the document finished loading has left its function behind.
-    it("defines the data model from a bundle that ran before, once the document has loaded", async () => {
-      stubReadyState("complete");
-      globalThis.Hologram.pendingDataModel = () => {
-        globalThis.Hologram.sync = {dataModelDigest: "my_data_model_digest"};
-      };
-
-      await Hologram.defineDataModel();
-
-      assert.deepStrictEqual(globalThis.Hologram.sync, {
-        dataModelDigest: "my_data_model_digest",
-      });
-    });
-
-    it("waits for a bundle that runs after the runtime", async () => {
-      stubReadyState("interactive");
-
-      let isSettled = false;
-
-      const promise = Hologram.defineDataModel().then(() => {
-        isSettled = true;
-      });
-
-      await waitForEventLoop();
-
-      assert.isFalse(isSettled);
-      assert.isUndefined(globalThis.Hologram.sync);
-
-      runBundle((deps) => {
-        globalThis.Hologram.sync = {type: deps.Type};
-      });
-
-      await promise;
-
-      assert.equal(globalThis.Hologram.sync.type, Type);
-      assert.isUndefined(globalThis.Hologram.pendingDataModel);
-    });
-
-    it("stops listening once the data model is defined", async () => {
-      stubReadyState("interactive");
-
-      const promise = Hologram.defineDataModel();
-      runBundle(() => (globalThis.Hologram.sync = {}));
-      await promise;
-
-      const define = sinon.spy();
-      runBundle(define);
-      window.dispatchEvent(new Event("load"));
-
-      sinon.assert.notCalled(define);
-    });
-
-    // The bundle could not be fetched, or the document names none.
-    it("rejects when the document has loaded without the bundle", async () => {
-      stubReadyState("complete");
-
-      try {
-        await Hologram.defineDataModel();
-        assert.fail("expected a rejection");
-      } catch (error) {
-        assert.instanceOf(error, HologramRuntimeError);
-        assert.equal(error.message, "Failed to load the data model bundle");
-      }
-
-      assert.isUndefined(globalThis.Hologram.sync);
-    });
-
-    it("rejects when the document finishes loading before the bundle came", async () => {
-      stubReadyState("interactive");
-
-      const promise = Hologram.defineDataModel();
-      window.dispatchEvent(new Event("load"));
-
-      try {
-        await promise;
-        assert.fail("expected a rejection");
-      } catch (error) {
-        assert.instanceOf(error, HologramRuntimeError);
-        assert.equal(error.message, "Failed to load the data model bundle");
-      }
-    });
-
-    it("rejects with the error the bundle's function raises", async () => {
-      stubReadyState("interactive");
-
-      const error = new Error("my_error");
-
-      globalThis.Hologram.pendingDataModel = () => {
-        throw error;
-      };
-
-      try {
-        await Hologram.defineDataModel();
-        assert.fail("expected a rejection");
-      } catch (caught) {
-        assert.equal(caught, error);
-      }
-    });
   });
 
   // A navigation that fails records its epoch dead for the rest of the session, and every later
@@ -5620,7 +5461,7 @@ describe("Hologram", () => {
       // The state a snapshot holds can carry values of struct types whose protocol implementations
       // only chunks have, so the snapshot names the chunks to load before it is restored.
       it("names the chunks the tab has loaded", async () => {
-        Hologram.requestChunks(["SNAPSHOT1", "SNAPSHOT2", "SNAPSHOT3"]);
+        PageCode.requestChunks(["SNAPSHOT1", "SNAPSHOT2", "SNAPSHOT3"]);
 
         ScriptRegistry.statuses.set("SNAPSHOT1", "loaded");
         ScriptRegistry.statuses.set("SNAPSHOT2", "failed");
@@ -6087,7 +5928,7 @@ describe("Hologram", () => {
         document.body.appendChild(block);
 
         try {
-          Hologram.readBootData();
+          BootData.read();
 
           Hologram.mountDocument();
 
@@ -6098,7 +5939,7 @@ describe("Hologram", () => {
           assert.equal(LiveReload.heldPageDigest(pageModule), "document");
         } finally {
           block.remove();
-          Hologram.readBootData();
+          BootData.read();
 
           for (const name of bootFieldNames) {
             globalThis.Hologram[name] = bootFields[name];
@@ -9237,7 +9078,7 @@ describe("Hologram", () => {
         removeBundleScripts();
 
         // The mount data of a page that never mounted, which the next test's mount would read.
-        Hologram.ingestBootData();
+        MountData.drop();
       });
 
       it("raises rather than leaving the navigation unfinished", async () => {
@@ -10133,7 +9974,7 @@ describe("Hologram", () => {
       });
 
       document.body.appendChild(block);
-      Hologram.readBootData();
+      BootData.read();
 
       // Stopped right after the ingest, before the page is registered for the tests after.
       const ingestMountData = sinon.stub().throws(new Error("mount failed"));
@@ -10169,7 +10010,7 @@ describe("Hologram", () => {
         Hologram.isMounting = false;
         Hologram.dataLayer = null;
         block.remove();
-        Hologram.readBootData();
+        BootData.read();
         ComponentRegistry.clear();
         LiveReload.pageBundleDigests.delete(pageModule.value);
       }
@@ -10495,153 +10336,6 @@ describe("Hologram", () => {
     });
   });
 
-  describe("readBootData()", () => {
-    const fieldNames = [
-      "assetManifest",
-      "chunksDigest",
-      "csrfToken",
-      "identityTag",
-      "initialChunkDigests",
-      "initialPageDigest",
-      "instanceId",
-      "userSeal",
-    ];
-
-    let originalFields;
-
-    const bootDataJson = (instanceId) =>
-      JSON.stringify({
-        assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
-        chunks: ["CCCCCCCC"],
-        chunksDigest: "my_chunks_digest",
-        csrfToken: "my_csrf_token",
-        identityTag: "my_identity_tag",
-        instanceId: instanceId,
-        pageDigest: "my_page_digest",
-        userSeal: "my_user_seal",
-      });
-
-    const appendBlock = (instanceId, nonce = null, extraAttrs = {}) => {
-      const block = document.createElement("script");
-      block.type = "application/json";
-      block.id = "hologram-boot-data";
-
-      if (nonce !== null) {
-        block.nonce = nonce;
-      }
-
-      for (const [name, value] of Object.entries(extraAttrs)) {
-        block.setAttribute(name, value);
-      }
-
-      block.textContent = bootDataJson(instanceId);
-      document.body.appendChild(block);
-    };
-
-    beforeEach(() => {
-      originalFields = Object.fromEntries(
-        fieldNames.map((name) => [name, globalThis.Hologram[name]]),
-      );
-    });
-
-    afterEach(() => {
-      document
-        .querySelectorAll("#hologram-boot-data")
-        .forEach((block) => block.remove());
-
-      // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
-
-      for (const name of fieldNames) {
-        globalThis.Hologram[name] = originalFields[name];
-      }
-
-      App.cspNonce = null;
-    });
-
-    it("puts the block's plain fields where the runtime reads them", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.deepStrictEqual(globalThis.Hologram.assetManifest, {
-        "hologram/runtime.js": "/hologram/runtime-AAAA.js",
-      });
-
-      assert.equal(globalThis.Hologram.chunksDigest, "my_chunks_digest");
-      assert.equal(globalThis.Hologram.csrfToken, "my_csrf_token");
-      assert.equal(globalThis.Hologram.identityTag, "my_identity_tag");
-
-      assert.deepStrictEqual(globalThis.Hologram.initialChunkDigests, [
-        "CCCCCCCC",
-      ]);
-
-      assert.equal(globalThis.Hologram.initialPageDigest, "my_page_digest");
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-      assert.equal(globalThis.Hologram.userSeal, "my_user_seal");
-    });
-
-    it("passes over a block without the document's nonce in favor of the one with it", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "other_nonce");
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("passes over a block whose attributes hold an absorbed script tag", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "my_nonce", {
-        "data-x": '<script id="a"',
-      });
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("passes over a block whose attributes hold an absorbed style tag, whatever its case", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "my_nonce", {"data-x": "<STYLE>"});
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("throws when no block carries the document's nonce", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "other_nonce");
-
-      assert.throws(
-        () => Hologram.readBootData(),
-        HologramRuntimeError,
-        "The page's boot data could not be read: no boot data block carries the document's nonce",
-      );
-    });
-
-    it("takes the one block there is in a document without a nonce", () => {
-      appendBlock("my_instance_id");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("sets nothing in a document with no block", () => {
-      globalThis.Hologram.instanceId = "untouched";
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "untouched");
-    });
-  });
-
   describe("render()", () => {
     let clock = null;
 
@@ -10917,7 +10611,7 @@ describe("Hologram", () => {
           .forEach((element) => element.remove());
 
         // With no block left, a read holds no boot data, so none leaks into a later test.
-        Hologram.readBootData();
+        BootData.read();
 
         for (const name of fieldNames) {
           globalThis.Hologram[name] = originalFields[name];
@@ -10979,7 +10673,7 @@ describe("Hologram", () => {
         const forgedBlock = appendBlock("forged_instance_id", "other_nonce");
         const block = appendBlock("my_instance_id", "my_nonce");
 
-        Hologram.readBootData();
+        BootData.read();
         // The block carries no mount data, so the page mounted with the state it was served with.
         Hologram.isServedStateMounted = true;
         stubFirstRender();
@@ -11011,7 +10705,7 @@ describe("Hologram", () => {
         App.cspNonce = "my_nonce";
         const block = appendBlock("my_instance_id", "my_nonce");
 
-        Hologram.readBootData();
+        BootData.read();
         nameInitialScripts();
 
         const scripts = [
@@ -11147,7 +10841,7 @@ describe("Hologram", () => {
 
         document.body.appendChild(block);
 
-        Hologram.readBootData();
+        BootData.read();
 
         ComponentRegistry.entries = mountedRegistry;
         Hologram.isServedStateMounted = false;
@@ -11158,7 +10852,7 @@ describe("Hologram", () => {
         block.remove();
 
         // With no block left, a read holds no boot data, so none leaks into a later test.
-        Hologram.readBootData();
+        BootData.read();
 
         for (const name of fieldNames) {
           globalThis.Hologram[name] = originalFields[name];
@@ -11225,7 +10919,7 @@ describe("Hologram", () => {
 
       it("is not rendered when the document has no boot data", () => {
         block.remove();
-        Hologram.readBootData();
+        BootData.read();
 
         const {mirrorStub, renderPageStub} = stubFirstRender();
 
@@ -11668,54 +11362,6 @@ describe("Hologram", () => {
     });
   });
 
-  describe("requestChunks()", () => {
-    const chunkScripts = () =>
-      Array.from(
-        document.head.querySelectorAll("script[src^='/hologram/chunk-']"),
-      );
-
-    afterEach(() => {
-      chunkScripts().forEach((script) => script.remove());
-      ScriptRegistry.statuses.clear();
-    });
-
-    it("fetches each chunk from the path its digest names", () => {
-      Hologram.requestChunks(["AAAAAAAA", "BBBBBBBB"]);
-
-      assert.deepStrictEqual(
-        chunkScripts().map((script) => script.getAttribute("src")),
-        ["/hologram/chunk-AAAAAAAA.js", "/hologram/chunk-BBBBBBBB.js"],
-      );
-
-      assert.deepStrictEqual(Array.from(ScriptRegistry.statuses), [
-        ["AAAAAAAA", "requested"],
-        ["BBBBBBBB", "requested"],
-      ]);
-    });
-
-    it("passes over a chunk the tab has", () => {
-      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
-
-      Hologram.requestChunks(["AAAAAAAA"]);
-
-      assert.deepStrictEqual(chunkScripts(), []);
-    });
-
-    it("raises when a chunk fails to load", () => {
-      Hologram.requestChunks(["AAAAAAAA"]);
-
-      const [script] = chunkScripts();
-
-      assertRaisedLater(
-        () => script.onerror(),
-        HologramRuntimeError,
-        "Failed to load script: /hologram/chunk-AAAAAAAA.js",
-      );
-
-      assert.equal(ScriptRegistry.statuses.get("AAAAAAAA"), "failed");
-    });
-  });
-
   describe("run()", () => {
     const errorPageModule = Type.atom(
       "Elixir.Hologram.Test.Fixtures.DocumentErrorPage",
@@ -11783,7 +11429,7 @@ describe("Hologram", () => {
     const runDocument = async () => {
       IdentityTracker.init(bootData.identityTag, bootData.userSeal);
       ScriptRegistry.defineLoaded({});
-      Hologram.readBootData();
+      BootData.read();
       Hologram.run();
       await waitForEventLoop();
     };
@@ -11806,7 +11452,7 @@ describe("Hologram", () => {
       sandbox.stub(document, "addEventListener");
       sandbox.stub(window, "scrollTo");
       sandbox.stub(Client, "connect");
-      sandbox.stub(Hologram, "defineDataModel").resolves();
+      sandbox.stub(PageCode, "defineDataModel").resolves();
       sandbox.stub(Interpreter, "defineManuallyPortedFunction");
       sandbox.stub(Sse, "start");
       sandbox.stub(BackForward, "isBackForwardLoad").returns(true);
@@ -11834,7 +11480,7 @@ describe("Hologram", () => {
       block.remove();
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of globalFieldNames) {
         globalThis.Hologram[name] = originalGlobalFields[name];
@@ -12386,500 +12032,6 @@ describe("Hologram", () => {
       } finally {
         warnStub.restore();
       }
-    });
-  });
-
-  describe("trackInitialScripts()", () => {
-    const globalFieldNames = [
-      "assetManifest",
-      "csrfToken",
-      "identityTag",
-      "initialChunkDigests",
-      "initialPageDigest",
-      "instanceId",
-    ];
-
-    const url = (path) => new URL(path, document.baseURI).href;
-
-    const chunkUrl = url("/hologram/chunk-CCCCCCCC.js");
-    const pageUrl = url("/hologram/page-MyPage-my_page_digest.js");
-
-    let block,
-      documentAddEventListenerStub,
-      originalGlobalFields,
-      originalPendingScripts,
-      windowAddEventListenerStub;
-
-    // The capture-phase listener the call adds to the target for the event.
-    const listener = (addEventListenerStub, eventType) => {
-      const call = addEventListenerStub
-        .getCalls()
-        .find((call) => call.args[0] === eventType);
-
-      assert.isTrue(call.args[2]);
-
-      return call.args[1];
-    };
-
-    // A load event doesn't reach the window, so it is listened for on the document.
-    const loadListener = () => listener(documentAddEventListenerStub, "load");
-
-    const errorListener = () => listener(windowAddEventListenerStub, "error");
-
-    const scriptWithSrc = (src) => {
-      const script = document.createElement("script");
-      script.src = src;
-
-      return script;
-    };
-
-    const statuses = () => Array.from(ScriptRegistry.statuses);
-
-    beforeEach(() => {
-      originalGlobalFields = Object.fromEntries(
-        globalFieldNames.map((name) => [name, globalThis.Hologram[name]]),
-      );
-
-      originalPendingScripts = globalThis.Hologram.pendingScripts;
-
-      block = document.createElement("script");
-      block.type = "application/json";
-      block.id = "hologram-boot-data";
-
-      block.textContent = JSON.stringify({
-        assetManifest: {},
-        chunks: ["CCCCCCCC"],
-        pageDigest: "my_page_digest",
-        pageModule: JSON.parse(
-          Serializer.serialize(Type.atom("Elixir.MyPage"), "server"),
-        ),
-      });
-
-      document.body.appendChild(block);
-      Hologram.readBootData();
-
-      ScriptRegistry.statuses.set("CCCCCCCC", "requested");
-      ScriptRegistry.statuses.set("my_page_digest", "requested");
-
-      documentAddEventListenerStub = sinon.stub(document, "addEventListener");
-      windowAddEventListenerStub = sinon.stub(window, "addEventListener");
-    });
-
-    afterEach(() => {
-      documentAddEventListenerStub.restore();
-      windowAddEventListenerStub.restore();
-      block.remove();
-
-      // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
-
-      for (const name of globalFieldNames) {
-        globalThis.Hologram[name] = originalGlobalFields[name];
-      }
-
-      globalThis.Hologram.pendingScripts = originalPendingScripts;
-      delete globalThis.Hologram._failedScripts;
-      delete globalThis.Hologram._loadedScripts;
-      PageEpochs.deadEpochs.clear();
-      MountGate.require([]);
-      MountGate.cancel();
-      ScriptRegistry.statuses.clear();
-    });
-
-    // What the start does before it tracks the scripts (see Hologram.#init).
-    const requireInitialScripts = () => {
-      ScriptRegistry.statuses.clear();
-
-      ScriptRegistry.markRequested([
-        {
-          digest: "my_page_digest",
-          path: "/hologram/page-MyPage-my_page_digest.js",
-        },
-        {digest: "CCCCCCCC", path: "/hologram/chunk-CCCCCCCC.js"},
-      ]);
-
-      MountGate.require(["my_page_digest", "CCCCCCCC"]);
-    };
-
-    const messages = (errors) =>
-      errors.map((error) => [error.constructor, error.message]);
-
-    const pageEpoch = () =>
-      Math.max(PageEpochs.domEpoch, PageEpochs.registryEpoch);
-
-    // Left in place, the shell's listeners would record every script loaded later, for good.
-    it("removes the shell's listeners and what they recorded once it has replayed it", () => {
-      const documentRemoveEventListenerStub = sinon.stub(
-        document,
-        "removeEventListener",
-      );
-
-      const windowRemoveEventListenerStub = sinon.stub(
-        window,
-        "removeEventListener",
-      );
-
-      const recordFailedScript = () => {};
-      const recordLoadedScript = () => {};
-
-      requireInitialScripts();
-
-      globalThis.Hologram._failedScripts = [];
-      globalThis.Hologram._loadedScripts = [];
-      globalThis.Hologram._recordFailedScript = recordFailedScript;
-      globalThis.Hologram._recordLoadedScript = recordLoadedScript;
-
-      try {
-        Hologram.trackInitialScripts();
-
-        sinon.assert.calledOnceWithExactly(
-          windowRemoveEventListenerStub,
-          "error",
-          recordFailedScript,
-          true,
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          documentRemoveEventListenerStub,
-          "load",
-          recordLoadedScript,
-          true,
-        );
-
-        assert.notProperty(globalThis.Hologram, "_failedScripts");
-        assert.notProperty(globalThis.Hologram, "_loadedScripts");
-        assert.notProperty(globalThis.Hologram, "_recordFailedScript");
-        assert.notProperty(globalThis.Hologram, "_recordLoadedScript");
-      } finally {
-        documentRemoveEventListenerStub.restore();
-        windowRemoveEventListenerStub.restore();
-        delete globalThis.Hologram._recordFailedScript;
-        delete globalThis.Hologram._recordLoadedScript;
-      }
-    });
-
-    // An empty or cut-off file, for one, which would otherwise leave a dead page and a clean
-    // console.
-    it("reports the document's own scripts that failed before it, records the page's epoch dead and tracks the rest", () => {
-      requireInitialScripts();
-
-      globalThis.Hologram._failedScripts = [pageUrl];
-      globalThis.Hologram._loadedScripts = [chunkUrl];
-
-      const errors = errorsRaisedLater(() => Hologram.trackInitialScripts());
-
-      assert.deepStrictEqual(messages(errors), [
-        [
-          HologramRuntimeError,
-          "Failed to load script: /hologram/page-MyPage-my_page_digest.js",
-        ],
-        [
-          HologramRuntimeError,
-          "Failed to run script: /hologram/chunk-CCCCCCCC.js",
-        ],
-      ]);
-
-      assert.deepStrictEqual(Array.from(PageEpochs.deadEpochs), [pageEpoch()]);
-      assert.isFunction(errorListener());
-      assert.isFunction(loadListener());
-    });
-
-    it("reports the document's own scripts that fail after it, and ends the mount that waits for them", () => {
-      requireInitialScripts();
-      MountGate.mountWhenReady(() => null);
-
-      Hologram.trackInitialScripts();
-
-      assertRaisedLater(
-        () => errorListener()({target: scriptWithSrc(pageUrl)}),
-        HologramRuntimeError,
-        "Failed to load script: /hologram/page-MyPage-my_page_digest.js",
-      );
-
-      assert.isNull(MountGate.pendingMount);
-      assert.deepStrictEqual(Array.from(PageEpochs.deadEpochs), [pageEpoch()]);
-    });
-
-    // The document's own page bundle runs whether or not its first mount does, so a live reload
-    // must know of it from the start.
-    it("records the document's own page bundle for live reload before the first mount", () => {
-      LiveReload.requestedPageDigests = new Map();
-
-      try {
-        Hologram.trackInitialScripts();
-
-        assert.deepStrictEqual(
-          LiveReload.requestedPageDigests,
-          new Map([["Elixir.MyPage", new Set(["my_page_digest"])]]),
-        );
-      } finally {
-        LiveReload.requestedPageDigests = new Map();
-      }
-    });
-
-    // Another tool can add a script with the same file under a query string of its own.
-    it("keeps a document's own script loaded when a script with its path fails later", () => {
-      requireInitialScripts();
-      ScriptRegistry.statuses.set("CCCCCCCC", "loaded");
-
-      Hologram.trackInitialScripts();
-
-      const errors = errorsRaisedLater(() =>
-        errorListener()({target: scriptWithSrc(chunkUrl)}),
-      );
-
-      assert.deepStrictEqual(errors, []);
-
-      assert.deepStrictEqual(statuses(), [
-        ["my_page_digest", "requested"],
-        ["CCCCCCCC", "loaded"],
-      ]);
-    });
-
-    it("leaves a document's own script loading when a script with its path and a query string fails", () => {
-      requireInitialScripts();
-
-      Hologram.trackInitialScripts();
-
-      const errors = errorsRaisedLater(() =>
-        errorListener()({target: scriptWithSrc(`${chunkUrl}?v=2`)}),
-      );
-
-      assert.deepStrictEqual(errors, []);
-
-      assert.deepStrictEqual(statuses(), [
-        ["my_page_digest", "requested"],
-        ["CCCCCCCC", "requested"],
-      ]);
-    });
-
-    it("leaves a document's own script loading when a script with its path and an empty query string fails", () => {
-      requireInitialScripts();
-
-      Hologram.trackInitialScripts();
-
-      const errors = errorsRaisedLater(() =>
-        errorListener()({target: scriptWithSrc(`${chunkUrl}?`)}),
-      );
-
-      assert.deepStrictEqual(errors, []);
-
-      assert.deepStrictEqual(statuses(), [
-        ["my_page_digest", "requested"],
-        ["CCCCCCCC", "requested"],
-      ]);
-    });
-
-    it("leaves a document's own script loading when the shell recorded a failed script with its path and a fragment", () => {
-      requireInitialScripts();
-      globalThis.Hologram._failedScripts = [`${chunkUrl}#v2`];
-
-      Hologram.trackInitialScripts();
-
-      assert.deepStrictEqual(statuses(), [
-        ["my_page_digest", "requested"],
-        ["CCCCCCCC", "requested"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts that failed before it, from the URLs the shell recorded", () => {
-      globalThis.Hologram._failedScripts = [chunkUrl, pageUrl];
-
-      Hologram.trackInitialScripts();
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "failed"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts served under a path of the app's own", () => {
-      globalThis.Hologram._failedScripts = [
-        url("/app/hologram/chunk-CCCCCCCC.js"),
-      ];
-
-      Hologram.trackInitialScripts();
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when another tool's script whose file name ends with the same digest fails", () => {
-      globalThis.Hologram._failedScripts = [url("/assets/widget-CCCCCCCC.js")];
-
-      Hologram.trackInitialScripts();
-
-      const onError = errorListener();
-      onError({target: scriptWithSrc(url("/assets/widget-CCCCCCCC.js"))});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts that failed before it when a script whose src isn't a URL failed too", () => {
-      globalThis.Hologram._failedScripts = ["http://[", chunkUrl];
-
-      Hologram.trackInitialScripts();
-
-      errorListener()({
-        target: {
-          localName: "script",
-          namespaceURI: "http://www.w3.org/1999/xhtml",
-          src: "http://[",
-        },
-      });
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    // Safari before version 17.
-    it("marks failed the document's own scripts that failed before it where the browser has no URL.canParse", () => {
-      const canParse = URL.canParse;
-      delete URL.canParse;
-
-      try {
-        globalThis.Hologram._failedScripts = [chunkUrl];
-
-        Hologram.trackInitialScripts();
-      } finally {
-        URL.canParse = canParse;
-      }
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts that fail after it", () => {
-      Hologram.trackInitialScripts();
-
-      const onError = errorListener();
-      onError({target: scriptWithSrc(chunkUrl)});
-      onError({target: scriptWithSrc(pageUrl)});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "failed"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when other scripts fail", () => {
-      globalThis.Hologram._failedScripts = [
-        url("/assets/app.js"),
-        url("/hologram/chunk-DDDDDDDD.js"),
-      ];
-
-      Hologram.trackInitialScripts();
-
-      errorListener()({
-        target: scriptWithSrc(url("/hologram/page-MyPage-other.js")),
-      });
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when an element other than a script fails", () => {
-      Hologram.trackInitialScripts();
-
-      const image = document.createElement("img");
-      image.src = chunkUrl;
-
-      errorListener()({target: image});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when an SVG script fails or loads", () => {
-      Hologram.trackInitialScripts();
-
-      const svgScript = document.createElementNS(
-        "http://www.w3.org/2000/svg",
-        "script",
-      );
-
-      errorListener()({target: svgScript});
-      loadListener()({target: svgScript});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
-    });
-
-    // A script that runs without announcing itself never defines anything, so nothing waiting for
-    // it would ever be done.
-    it("marks failed the document's own scripts that ran before it without announcing themselves, from the URLs the shell recorded", () => {
-      globalThis.Hologram._loadedScripts = [chunkUrl, pageUrl];
-
-      Hologram.trackInitialScripts();
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "failed"],
-      ]);
-    });
-
-    it("marks failed the document's own scripts that run after it without announcing themselves", () => {
-      Hologram.trackInitialScripts();
-
-      const onLoad = loadListener();
-      onLoad({target: scriptWithSrc(chunkUrl)});
-      onLoad({target: scriptWithSrc(pageUrl)});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "failed"],
-        ["my_page_digest", "failed"],
-      ]);
-    });
-
-    it("leaves the document's own scripts that ran and announced themselves as they are", () => {
-      globalThis.Hologram.pendingScripts = [
-        {define: () => null, digest: "CCCCCCCC"},
-      ];
-
-      ScriptRegistry.statuses.set("my_page_digest", "loaded");
-      globalThis.Hologram._loadedScripts = [chunkUrl];
-
-      Hologram.trackInitialScripts();
-
-      loadListener()({target: scriptWithSrc(pageUrl)});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "loaded"],
-      ]);
-    });
-
-    it("leaves the document's own scripts as they are when other scripts or other elements load", () => {
-      globalThis.Hologram._loadedScripts = [url("/hologram/chunk-DDDDDDDD.js")];
-
-      Hologram.trackInitialScripts();
-
-      const image = document.createElement("img");
-      image.src = chunkUrl;
-
-      const onLoad = loadListener();
-      onLoad({target: scriptWithSrc(url("/assets/app.js"))});
-      onLoad({target: image});
-
-      assert.deepStrictEqual(statuses(), [
-        ["CCCCCCCC", "requested"],
-        ["my_page_digest", "requested"],
-      ]);
     });
   });
 });

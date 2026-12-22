@@ -6,6 +6,7 @@ import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
+import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
@@ -14,22 +15,22 @@ import Config from "./config.mjs";
 import Debouncer from "./debouncer.mjs";
 import Deserializer from "./deserializer.mjs";
 import Dispatch from "./dispatch.mjs";
-import ERTS from "./erts.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import EtsStorage from "./ets_storage.mjs";
 import EventListenerRegistry from "./event_listener_registry.mjs";
 import EventListeners from "./event_listeners.mjs";
 import GlobalRegistry from "./global_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
-import HologramInterpreterError from "./errors/interpreter_error.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
+import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
 import JsInterop from "./js_interop.mjs";
 import LiveReload from "./live_reload.mjs";
-import MemoryStorage from "./memory_storage.mjs";
+import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
+import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageUser from "./page_user.mjs";
@@ -130,18 +131,6 @@ export default class Hologram {
   // Made public to make tests easier
   static virtualDocument = null;
 
-  static #deps = {
-    Bitstring: Bitstring,
-    ERTS: ERTS,
-    ElementRefRegistry: ElementRefRegistry,
-    HologramBoxedError: HologramBoxedError,
-    HologramInterpreterError: HologramInterpreterError,
-    Interpreter: Interpreter,
-    MemoryStorage: MemoryStorage,
-    Type: Type,
-    Utils: Utils,
-  };
-
   // Component ids whose action is running asynchronously, each with the epoch of the page it
   // belongs to, from the action's start to the commit of its result. The queue waits for it on
   // that component only: the next action for the component reads its state, and the state it must
@@ -150,19 +139,6 @@ export default class Hologram {
   // Emptied when the page is left: what was awaiting belongs to the page being left, and the
   // destination may hold the same cids.
   static #awaitingTargets = new Map();
-
-  // The first page's boot data as parsed from the block the server wrote, held for the mount, which
-  // reads its terms, and for a restore from a snapshot, which reads its data-layer fields. Null in a
-  // document with no block.
-  static bootData = null;
-
-  // The boot data block the boot data was read from, held until the first render takes it out of
-  // the page (see #removeBootNodes). Null in a document with no block, and once it is removed.
-  static #bootDataBlock = null;
-
-  // The digests of the chunks this document was told of: the ones the document the server sent
-  // carries and the ones requested since. A snapshot saves the loaded ones.
-  static chunkDigests = new Set();
 
   // The snapshot of the history entry this document was loaded for, found while the runtime was
   // starting and handed by run() to the restore, which can still pass it over (see
@@ -176,11 +152,6 @@ export default class Hologram {
   // walk already on the stack rather than by a nested one, which would run it in the middle of its
   // parent.
   static #isRunningActions = false;
-
-  // A navigation's mount data, held between #showNewPage and the mount. The two are not always
-  // adjacent: when the destination's code has not loaded yet the mount runs from the bundle's
-  // announcement instead, so the state waits here rather than being passed along.
-  static #mountData = null;
 
   // The module of the page a navigation in flight is to mount, which hasn't mounted or been
   // restored since, or null.
@@ -201,75 +172,9 @@ export default class Hologram {
   // Made public to make tests easier
   static pendingJsInteropActions = [];
 
-  static #registeredPageModules = new Set();
-
   // The page that was asked for when the page this tab shows is an error page rendered in its
   // place, with its params. Null on any other page.
   static #requestedPage = null;
-
-  static #scrollPosition = null;
-
-  // The lines of the server exception the page about to mount is shown for, which the server sends
-  // only with an error page and only in dev and test. Held apart from the mount data, since a
-  // document whose page is restored from a snapshot reads none, and its error page is shown for an
-  // exception all the same.
-  static #serverError = null;
-
-  static #shouldLoadMountData = true;
-
-  // Made public to make tests easier
-  //
-  // Sets globalThis.Hologram.sync from the data model bundle, which a build with a data layer loads
-  // next to the runtime (see Hologram.Compiler.build_data_model_js/1). The bundle cannot set it when
-  // it runs: its terms are built with the runtime's classes, and it can run before the runtime does.
-  // So it leaves a function behind and dispatches hologram:dataModelLoaded, and this calls the
-  // function with the deps, whichever of the two scripts ran first. Resolves at once when the
-  // runtime set the constants itself, which a build without a data layer does, to null.
-  //
-  // The document's async scripts hold back its load event, so a bundle that is not in when the
-  // document has loaded never came: it could not be fetched, or the document names none. Rejected
-  // then, rather than leaving the boot waiting in silence.
-  static defineDataModel() {
-    if (globalThis.Hologram.sync !== undefined) {
-      return Promise.resolve();
-    }
-
-    return new Promise((resolve, reject) => {
-      const settle = () => {
-        document.removeEventListener("hologram:dataModelLoaded", settle);
-        window.removeEventListener("load", settle);
-
-        const define = globalThis.Hologram.pendingDataModel;
-
-        if (define === undefined) {
-          reject(
-            new HologramRuntimeError("Failed to load the data model bundle"),
-          );
-
-          return;
-        }
-
-        delete globalThis.Hologram.pendingDataModel;
-
-        try {
-          define(Hologram.#deps);
-          resolve();
-        } catch (error) {
-          reject(error);
-        }
-      };
-
-      if (
-        globalThis.Hologram.pendingDataModel !== undefined ||
-        document.readyState === "complete"
-      ) {
-        settle();
-      } else {
-        document.addEventListener("hologram:dataModelLoaded", settle);
-        window.addEventListener("load", settle);
-      }
-    });
-  }
 
   // Public API for dispatching actions from JavaScript.
   // Converts plain JS values to Hologram types and schedules the action for execution.
@@ -1001,7 +906,7 @@ export default class Hologram {
       pageModule: Hologram.pageModule(),
       pageParams: Hologram.#pageParams,
       requestedPage: Hologram.#requestedPage,
-      scrollPosition: $.#scrollPosition,
+      scrollPosition: MountData.scrollPosition,
     };
   }
 
@@ -1049,64 +954,6 @@ export default class Hologram {
     }
   }
 
-  // Reads the boot data block the server wrote into the first page: a script element of type
-  // application/json, which the browser never runs, so the policy never checks it. The runtime
-  // checks it instead. In a document with a nonce it takes only the block carrying that nonce, read
-  // through the property, since a policy sent in a header blanks the attribute. An element injected
-  // into the page cannot carry the nonce, so a forged block is passed over rather than read. A
-  // document without a nonce has no policy, and takes the one block there is.
-  //
-  // The plain fields go on globalThis.Hologram, under the names the rest of the runtime reads them
-  // by. A document with no block, which a test document is, sets nothing and holds no boot data.
-  //
-  // Made public to make tests easier
-  static readBootData() {
-    $.bootData = null;
-    $.#bootDataBlock = null;
-    $.#serverError = null;
-
-    const blocks = Array.from(
-      document.querySelectorAll(
-        'script[type="application/json"]#hologram-boot-data',
-      ),
-    );
-
-    if (blocks.length === 0) {
-      return;
-    }
-
-    const block =
-      App.cspNonce === null
-        ? blocks[0]
-        : blocks.find(
-            (element) =>
-              element.nonce === App.cspNonce && $.#isNonceable(element),
-          );
-
-    if (block === undefined) {
-      throw new HologramRuntimeError(
-        "The page's boot data could not be read: no boot data block carries the document's nonce",
-      );
-    }
-
-    const bootData = JSON.parse(block.textContent);
-
-    globalThis.Hologram.assetManifest = bootData.assetManifest;
-    globalThis.Hologram.chunksDigest = bootData.chunksDigest;
-    globalThis.Hologram.csrfToken = bootData.csrfToken;
-    globalThis.Hologram.identityTag = bootData.identityTag;
-    globalThis.Hologram.initialChunkDigests = bootData.chunks;
-    globalThis.Hologram.initialPageDigest = bootData.pageDigest;
-    globalThis.Hologram.instanceId = bootData.instanceId;
-    globalThis.Hologram.replicaId = bootData.replicaId;
-    globalThis.Hologram.replicaToken = bootData.replicaToken;
-    globalThis.Hologram.userSeal = bootData.userSeal;
-
-    $.bootData = bootData;
-    $.#bootDataBlock = block;
-    $.#serverError = bootData.serverError ?? null;
-  }
-
   // Made public to make tests easier
   static render() {
     const startTime = performance.now();
@@ -1134,7 +981,7 @@ export default class Hologram {
       // goes from there to the mounted state's render. Rendered before the page's own render,
       // since each render resets the bindings it collects.
       const servedVirtualDocument =
-        isBootRender && !$.isServedStateMounted && $.bootData !== null
+        isBootRender && !$.isServedStateMounted && BootData.data !== null
           ? $.#renderServedPage()
           : null;
 
@@ -1154,10 +1001,11 @@ export default class Hologram {
       // The patch then adopts those nodes instead of recreating the whole page.
       if (isBootRender) {
         // Phoenix's live reload iframe and the nodes the runtime renders for the first load only
-        // are taken out before the mirror reads the page (see LiveReload.removePhoenixReloader()
-        // and #removeBootNodes()).
+        // are taken out before the mirror reads the page (see LiveReload.removePhoenixReloader(),
+        // BootData.removeBlock() and InitialScripts.remove()).
         LiveReload.removePhoenixReloader();
-        $.#removeBootNodes();
+        BootData.removeBlock();
+        InitialScripts.remove();
 
         Hologram.virtualDocument = Vdom.mirror(
           servedVirtualDocument ?? newVirtualDocument,
@@ -1236,21 +1084,6 @@ export default class Hologram {
     Hologram.#runActions();
   }
 
-  // Fetches the chunks with the given digests, unless the document has them (see ScriptRegistry).
-  // A chunk holds code of struct types that no bundle carries, their struct functions and their
-  // protocol implementations, and is named when a value of such a type, or the type's module, is
-  // on its way to the browser.
-  static requestChunks(digests) {
-    digests.forEach((digest) => $.chunkDigests.add(digest));
-
-    ScriptRegistry.request(
-      digests.map((digest) => ({
-        digest: digest,
-        path: $.#chunkBundlePath(digest),
-      })),
-    );
-  }
-
   // The module of the page asked for when this tab shows an error page in its place, else null.
   static requestedPageModule() {
     return Hologram.#requestedPage?.pageModule ?? null;
@@ -1286,7 +1119,7 @@ export default class Hologram {
 
     // When one of the document's own scripts fails the mount never comes (see #init), and the start
     // has failed.
-    ScriptRegistry.whenLoaded($.initialScriptDigests()).catch(() =>
+    ScriptRegistry.whenLoaded(InitialScripts.digests()).catch(() =>
       BootState.fail(),
     );
 
@@ -1356,7 +1189,7 @@ export default class Hologram {
     epoch = PageEpochs.componentsEpoch,
     actorKeyChanges = PageUser.actorKeyChanges(),
   ) {
-    $.requestChunks(chunkDigests);
+    PageCode.requestChunks(chunkDigests);
 
     if (ScriptRegistry.isLoaded(chunkDigests)) {
       $.scheduleAction(action, epoch, actorKeyChanges, true);
@@ -1373,111 +1206,6 @@ export default class Hologram {
         );
       },
     );
-  }
-
-  // Made public to make tests easier
-  //
-  // Marks failed the document's own scripts (see initialScriptDigests) that fail: the ones that
-  // can't be fetched, and the ones that ran without announcing themselves, as a script with a
-  // syntax error does (see ScriptRegistry.markFailedUnlessAnnounced). The ones that failed before
-  // this point are read from what the shell recorded (see Hologram.UI.Runtime), the rest as they
-  // fail. A script's error and load events don't bubble, so they are caught in the capture phase,
-  // and a load event never reaches the window. A script is told by its path, which the URL's path
-  // ends with, so that a script of another tool whose file name ends with the same digest isn't
-  // taken for it. By its end, since the app can be served under a path of its own. The server
-  // writes a src with no query string or fragment, so a script whose src has one, like a copy
-  // another tool loads with a version of its own, is another request, whose failure says nothing
-  // about the document's own, even while that one still loads. A script of another tool can have a
-  // src that isn't a URL, which the src property then gives as written, and which is none of the
-  // document's own.
-  static trackInitialScripts() {
-    $.#recordInitialPageBundle();
-
-    const initialScripts = $.#initialScripts();
-
-    const withInitialDigest = (src, callback) => {
-      let url;
-
-      // URL.canParse would read better, but Safari has it only from version 17.
-      try {
-        url = new URL(src, document.baseURI);
-      } catch {
-        return;
-      }
-
-      // By the serialized URL, since a bare ? or # leaves search and hash empty.
-      if (url.href.includes("?") || url.href.includes("#")) {
-        return;
-      }
-
-      const script = initialScripts.find(({path}) =>
-        url.pathname.endsWith(path),
-      );
-
-      if (script !== undefined) {
-        callback(script.digest);
-      }
-    };
-
-    // A script with the address of one that has its functions defined, like one another tool adds
-    // with a query string of its own, says nothing about the code Hologram has. Marked failed, its
-    // file would be fetched again on the next need, and left out of a copy of the page saved
-    // meanwhile.
-    const markFailed = (src) =>
-      withInitialDigest(
-        src,
-        (digest) =>
-          !ScriptRegistry.isLoaded([digest]) &&
-          ScriptRegistry.markFailed(digest),
-      );
-
-    const markFailedUnlessAnnounced = (src) =>
-      withInitialDigest(src, (digest) =>
-        ScriptRegistry.markFailedUnlessAnnounced(digest),
-      );
-
-    // Told by name and namespace rather than with instanceof, which an element of another realm
-    // fails. An SVG script has no src, and the document's own scripts are HTML ones. An error a
-    // script raises targets the window, which has no name.
-    const isScript = (event) =>
-      event.target.localName === "script" &&
-      event.target.namespaceURI === "http://www.w3.org/1999/xhtml";
-
-    window.addEventListener(
-      "error",
-      (event) => isScript(event) && markFailed(event.target.src),
-      true,
-    );
-
-    document.addEventListener(
-      "load",
-      (event) => isScript(event) && markFailedUnlessAnnounced(event.target.src),
-      true,
-    );
-
-    // The shell's listeners give way to these, which see every event from here on, and what they
-    // recorded is replayed once. Nothing is recorded twice or kept after.
-    window.removeEventListener(
-      "error",
-      globalThis.Hologram._recordFailedScript,
-      true,
-    );
-
-    document.removeEventListener(
-      "load",
-      globalThis.Hologram._recordLoadedScript,
-      true,
-    );
-
-    (globalThis.Hologram._failedScripts ?? []).forEach(markFailed);
-    (globalThis.Hologram._loadedScripts ?? []).forEach(
-      markFailedUnlessAnnounced,
-    );
-
-    delete globalThis.Hologram._failedScripts;
-    delete globalThis.Hologram._loadedScripts;
-    delete globalThis.Hologram._recordFailedScript;
-    delete globalThis.Hologram._recordLoadedScript;
   }
 
   // Takes the next number for a navigation the visitor began (see navigationCount).
@@ -1510,37 +1238,6 @@ export default class Hologram {
     );
   }
 
-  // The mount data of the first page, from its boot data block. Its terms are read here rather than
-  // at boot, when the mount asks for them, as a navigation's are read when its payload arrives.
-  static #bootMountData() {
-    const bootData = $.bootData;
-
-    return {
-      actorEntityId: bootData.actorEntityId,
-      actorKey: bootData.actorKey,
-      componentRegistry: Deserializer.deserialize(bootData.componentRegistry),
-      // A loaded document's state was rendered for the identity the document was loaded for.
-      identityPeriod: IdentityTracker.documentPeriod,
-      isServedState: true,
-      pageDigest: bootData.pageDigest,
-      pageModule: Deserializer.deserialize(bootData.pageModule),
-      pageParams: Deserializer.deserialize(bootData.pageParams),
-      requestedPage: $.deserializeRequestedPage(bootData.requestedPage),
-      selfEchoes: Deserializer.deserialize(bootData.selfEchoes),
-      subReceiptAdds: Deserializer.deserialize(bootData.subReceiptAdds),
-      subReceiptDrops: Deserializer.deserialize(bootData.subReceiptDrops),
-      syncCountTypes: bootData.syncCountTypes,
-      syncCounts: bootData.syncCounts,
-      syncLazyKeys: bootData.syncLazyKeys,
-      syncLogSeq: bootData.syncLogSeq,
-      syncPoint: bootData.syncPoint,
-      syncPolicyDigest: bootData.syncPolicyDigest,
-      syncRebuildSeq: bootData.syncRebuildSeq,
-      syncRows: bootData.syncRows,
-      syncTokensDigest: bootData.syncTokensDigest,
-    };
-  }
-
   static #buildPagePath(toParam) {
     return Bitstring.toText(
       Elixir_Hologram_Router_Helpers["page_path/1"](toParam),
@@ -1551,14 +1248,6 @@ export default class Hologram {
     return `${eventTargetNode.__hologramId__}:${pagePath}`;
   }
 
-  // The digest of the bundle the document's asset manifest names under the given static path, or
-  // null when it names none.
-  static #bundleDigest(staticPath) {
-    const path = globalThis.Hologram.assetManifest?.[staticPath];
-
-    return path?.match(/-([^-]+)\.js$/)?.[1] ?? null;
-  }
-
   // Whether a press can become a click that navigates: one of the main button or the first finger,
   // judged by the same modifier rule as the click itself. A touch that turns into a scroll or a long
   // press passes too, since it looks the same as a tap when it starts, and the head start on taps is
@@ -1567,63 +1256,6 @@ export default class Hologram {
     return (
       event.isPrimary && event.button === 0 && !ClickEvent.isEventIgnored(event)
     );
-  }
-
-  // Mirrors Hologram.Router.Helpers.chunk_bundle_path/1
-  static #chunkBundlePath(chunkDigest) {
-    return `/hologram/chunk-${chunkDigest}.js`;
-  }
-
-  // The digest of the chunk files of the build the document was served from, sent in the boot data.
-  static chunksDigest() {
-    return globalThis.Hologram.chunksDigest ?? null;
-  }
-
-  static dataModelBundleDigest() {
-    return $.#bundleDigest("hologram/data-model.js");
-  }
-
-  // Defines the functions of the scripts that announced themselves (see ScriptRegistry), and lets
-  // the waiting mount through when they were the last ones it waited for.
-  static #defineLoadedScripts() {
-    let defineError = null;
-
-    try {
-      ScriptRegistry.defineLoaded(Hologram.#deps);
-    } catch (error) {
-      defineError = error;
-    }
-
-    if (defineError === null) {
-      MountGate.settle();
-      return;
-    }
-
-    // The scripts defined besides one whose definitions raised still let the mount through. The
-    // definition's error is raised first, and one the mount raises after it, in a task of its own,
-    // so that neither hides the other.
-    try {
-      MountGate.settle();
-    } catch (settleError) {
-      setTimeout(() => {
-        throw settleError;
-      });
-    }
-
-    throw defineError;
-  }
-
-  // The requested page of an error page's payload or boot data, which carry none for any other
-  // page.
-  static deserializeRequestedPage(requestedPage) {
-    if (requestedPage === undefined) {
-      return null;
-    }
-
-    return {
-      pageModule: Deserializer.deserialize(requestedPage.pageModule),
-      pageParams: Deserializer.deserialize(requestedPage.pageParams),
-    };
   }
 
   // Everything the page being left armed is dropped at the boundary: a debounce or throttle
@@ -1647,7 +1279,7 @@ export default class Hologram {
     $.#awaitingTargets.clear();
 
     // A page left before it mounted never showed its exception.
-    $.#serverError = null;
+    MountData.holdServerError(null);
 
     // Nothing of the destination is on screen yet, whichever way it arrives.
     $.isPageShown = false;
@@ -1665,7 +1297,7 @@ export default class Hologram {
   //
   // The document is the one just built from the tree, so it is edited in place.
   static #dropPageBundleScript(virtualDocument, pageModule, pageDigest) {
-    const key = `__hologramScript__:${$.#pageBundlePath(pageModule, pageDigest)}`;
+    const key = `__hologramScript__:${PageCode.pageBundlePath(pageModule, pageDigest)}`;
 
     const headVnode = virtualDocument.children.find(
       (childVnode) => childVnode?.sel === "head",
@@ -1898,34 +1530,12 @@ export default class Hologram {
     }
   }
 
-  // Made public to make tests easier
-  //
-  // A page bundle or a chunk failed, one the document carried from the start or one requested
-  // since (see ScriptRegistry.failureHandler). When the mount waits for it, the mount is never
-  // going to run, so the epoch is recorded dead: what belongs to it is dropped rather than held
-  // (see #runActions). A script no longer required belongs to a navigation a later one superseded,
-  // and its failure says nothing about the one now in flight.
-  //
-  // Answers whether the failure is one the tab is prepared for, which is what keeps it from being
-  // raised: a chunk that only a snapshot restore waits for, which goes on without the snapshot when
-  // it cannot have it.
-  static handleScriptFailure(digest) {
-    if (MountGate.requires(digest)) {
-      MountGate.cancel();
-      PageEpochs.markDead(PageEpochs.latest());
-
-      return false;
-    }
-
-    return BackForward.isRestoreWaitingFor(digest);
-  }
-
   // Executed only once, on the initial page load.
   // Deps: [:maps.get/2]
   static async #init() {
     // First, since everything below can read the data model: the handlers registered here as much
     // as the boot itself.
-    await $.defineDataModel();
+    await PageCode.defineDataModel();
 
     // Next, since the ETS tables restored below can hold stored functions, which compile through a
     // script element that needs the nonce.
@@ -1933,7 +1543,7 @@ export default class Hologram {
 
     // Then, since the identity, the data layer's boot and the document's own scripts below are read
     // from it.
-    $.readBootData();
+    BootData.read();
 
     window.addEventListener("error", (event) => {
       UncaughtErrors.handle(event.error);
@@ -2004,7 +1614,7 @@ export default class Hologram {
     // The actor is read only when the group is named by it - the mount finds it already read, as it
     // has always taken what is held over what the page defines.
     await Hologram.dataLayer?.boot({
-      readActorKey: () => ($.#mountData ??= $.#bootMountData()).actorKey,
+      readActorKey: () => MountData.holdBootData(BootData.data).actorKey,
       replica: {
         id: globalThis.Hologram.replicaId,
         token: globalThis.Hologram.replicaToken,
@@ -2042,38 +1652,25 @@ export default class Hologram {
     // before or after this point: the ones that ran already are defined here, the rest as they
     // announce themselves.
     document.addEventListener("hologram:scriptLoaded", () =>
-      Hologram.#defineLoadedScripts(),
+      PageCode.defineLoadedScripts(),
     );
 
     // The document's own page bundle and chunks are what its mount waits for. Their script
     // elements are in the document the server sent, so they are not requested. The mount's wait
     // and the failure handler are set before the scripts are tracked, which can find some of them
     // failed already.
-    MountGate.require($.initialScriptDigests());
-    ScriptRegistry.failureHandler = (digest) => $.handleScriptFailure(digest);
+    MountGate.require(InitialScripts.digests());
+    ScriptRegistry.failureHandler = (digest) =>
+      PageCode.handleScriptFailure(digest);
 
-    ScriptRegistry.markRequested($.#initialScripts());
-    $.trackInitialScripts();
+    ScriptRegistry.markRequested(InitialScripts.list());
+    InitialScripts.track();
 
-    (globalThis.Hologram.initialChunkDigests ?? []).forEach((digest) =>
-      $.chunkDigests.add(digest),
-    );
+    PageCode.noteChunks(globalThis.Hologram.initialChunkDigests ?? []);
 
-    Hologram.#defineLoadedScripts();
+    PageCode.defineLoadedScripts();
 
     Hologram.#isInitiated = true;
-  }
-
-  // The digests of the scripts the document the server sent carries script elements for, besides
-  // the runtime: its page bundle and the chunks its page needs. A document that names none (a test
-  // one) has none.
-  static initialScriptDigests() {
-    const pageDigest = globalThis.Hologram.initialPageDigest;
-    const chunkDigests = globalThis.Hologram.initialChunkDigests ?? [];
-
-    return pageDigest === undefined
-      ? chunkDigests
-      : [pageDigest, ...chunkDigests];
   }
 
   // Whether what's waiting to mount was made for an identity the tab has moved on from while its
@@ -2081,69 +1678,21 @@ export default class Hologram {
   // tab back to that user. A page of the same user in a new session has nothing to lose. A
   // restored snapshot says nothing about which user it holds, so it's enough that its period ended.
   static #isMountOfPreviousUser() {
-    if (!$.#shouldLoadMountData) {
+    if (!MountData.isExpected) {
       return (
         PageUser.identityPeriod !== null &&
         !IdentityTracker.isCurrent(PageUser.identityPeriod)
       );
     }
 
-    const period = $.#mountData?.identityPeriod;
+    const period = MountData.held?.identityPeriod;
 
     return (
       period !== null &&
       period !== undefined &&
       !IdentityTracker.isCurrent(period) &&
-      Hologram.dataLayer?.holdsOtherUser($.#mountData.actorKey) === true
+      Hologram.dataLayer?.holdsOtherUser(MountData.held.actorKey) === true
     );
-  }
-
-  // The document's own page bundle runs whether or not its first mount does, so a live reload must
-  // know of it before then (see LiveReload.handleReload()).
-  static #recordInitialPageBundle() {
-    const pageDigest = globalThis.Hologram.initialPageDigest;
-
-    if (pageDigest !== undefined) {
-      LiveReload.recordPageBundleRequest(
-        Deserializer.deserialize($.bootData.pageModule),
-        pageDigest,
-      );
-    }
-  }
-
-  // The scripts initialScriptDigests names, each as {digest, path}, the path built the way a
-  // navigation builds the one it requests.
-  static #initialScripts() {
-    const pageDigest = globalThis.Hologram.initialPageDigest;
-
-    const chunkScripts = (globalThis.Hologram.initialChunkDigests ?? []).map(
-      (digest) => ({digest: digest, path: $.#chunkBundlePath(digest)}),
-    );
-
-    if (pageDigest === undefined) {
-      return chunkScripts;
-    }
-
-    const pageModule = Deserializer.deserialize($.bootData.pageModule);
-
-    return [
-      {digest: pageDigest, path: $.#pageBundlePath(pageModule, pageDigest)},
-      ...chunkScripts,
-    ];
-  }
-
-  // Whether the element can be the one the server wrote, as the CSP specification decides whether an
-  // element is nonceable: an attribute holding "<script" or "<style" is the trace of an injected
-  // unclosed tag that has absorbed the real element's attributes, its nonce among them.
-  static #isNonceable(element) {
-    return Array.from(element.attributes).every(({name, value}) => {
-      const text = `${name} ${value}`.toLowerCase();
-      return !text.includes("<script") && !text.includes("<style");
-    });
-  }
-
-  static isPageModuleRegistered(pageModule) {
-    return $.#registeredPageModules.has(pageModule.value);
   }
 
   // A fetched page that won't be mounted lets go of the receipts its request claimed, which the
@@ -2195,50 +1744,11 @@ export default class Hologram {
     );
   }
 
-  // The data layer's part of the mount data, for a document whose first mount restores a snapshot
-  // and so reads no mount data. It belongs to the document rather than to the state: who the
-  // document was rendered for, the rows its render read, the point it read them at with the digest
-  // of the sync tokens the point was worked out under, how far the log went when it read them, the
-  // rules they were judged by, and the rebuild its node knew. A new document's database starts with
-  // none of them, so without them the restored page would act as nobody - its queries and checks
-  // answered for an anonymous session, its writes made by nobody, and its stored rows cleared as
-  // somebody else's - and read none of the rows the server just sent.
-  static ingestBootData() {
-    Hologram.dataLayer?.ingestMountData({
-      actorEntityId: $.bootData.actorEntityId,
-      actorKey: $.bootData.actorKey,
-      identityPeriod: IdentityTracker.documentPeriod,
-      syncCountTypes: $.bootData.syncCountTypes,
-      syncCounts: $.bootData.syncCounts,
-      syncLazyKeys: $.bootData.syncLazyKeys,
-      syncLogSeq: $.bootData.syncLogSeq,
-      syncPoint: $.bootData.syncPoint,
-      syncPolicyDigest: $.bootData.syncPolicyDigest,
-      syncRebuildSeq: $.bootData.syncRebuildSeq,
-      syncRows: $.bootData.syncRows,
-      syncTokensDigest: $.bootData.syncTokensDigest,
-    });
-
-    // The data layer's boot may have read the actor through the whole mount data, which only a
-    // mount that reads it lets go of.
-    $.#mountData = null;
-  }
-
-  // Whether this document's data layer is still waiting for its first mount, which is what reads
-  // the store. Only a document with a boot data block has one to take in.
-  static isFirstMountPending() {
-    return $.bootData !== null && Hologram.dataLayer?.isStoreRestored === false;
-  }
-
-  // What the page was mounted with, left behind by the script the server wrote into the page.
-  // A navigation reaches it the same way a document load does, by patching in the page the
-  // server described, that script included.
-  // A navigation carries the mount data as payload fields, which #showNewPage decodes and holds.
-  // A loaded document has no payload, so it carries the same values in its boot data block.
+  // Takes in what the page is mounted with. A navigation carries the mount data as payload fields,
+  // which #showNewPage decodes and holds. A loaded document has no payload, so it carries the same
+  // values in its boot data block.
   static #loadMountData(isPageModuleRegistered) {
-    const mountData = $.#mountData ?? $.#bootMountData();
-
-    $.#mountData = null;
+    const mountData = MountData.take(BootData.data);
 
     Hologram.#pageModule = mountData.pageModule;
     Hologram.loadingPageModule = null;
@@ -2294,14 +1804,14 @@ export default class Hologram {
     // from here.
     const changesBefore = PageUser.changesBeforeMount(epoch);
 
-    if ($.#shouldLoadMountData) {
+    if (MountData.isExpected) {
       // A navigation's mount data is held by now. Otherwise the mount reads the boot data block's,
       // which the data layer's boot may have read already.
-      $.isServedStateMounted = $.#mountData?.isServedState ?? true;
+      $.isServedStateMounted = MountData.held?.isServedState ?? true;
       mountData = Hologram.#loadMountData(isPageModuleRegistered);
     } else {
       $.isServedStateMounted = false;
-      $.#shouldLoadMountData = true;
+      MountData.takeRestored();
 
       // A restored page has no mount data to take in, which tells the data layer otherwise.
       Hologram.dataLayer?.mountRestoredPage();
@@ -2310,7 +1820,7 @@ export default class Hologram {
     PageUser.noteMount(epoch, changesBefore);
 
     if (!isPageModuleRegistered) {
-      $.#registerPageModule($.#pageModule);
+      PageCode.registerPageModule($.#pageModule);
     }
 
     Hologram.#maybeInitAssetPathRegistry();
@@ -2353,8 +1863,7 @@ export default class Hologram {
 
     // Taken here rather than in the frame below, by which time a later navigation may have put its
     // own in place.
-    const serverError = $.#serverError;
-    $.#serverError = null;
+    const serverError = MountData.takeServerError();
 
     window.requestAnimationFrame(() => {
       // The render below is what puts the mounted page's markup on screen (see the top of
@@ -2393,10 +1902,7 @@ export default class Hologram {
         }
       }
 
-      if ($.#scrollPosition) {
-        window.scrollTo($.#scrollPosition[0], $.#scrollPosition[1]);
-        $.#scrollPosition = null;
-      }
+      MountData.restoreScroll();
 
       GlobalRegistry.set("mountedPage", Interpreter.inspect($.#pageModule));
 
@@ -2480,10 +1986,10 @@ export default class Hologram {
         BackForward.loadHistoryEntryPage(
           BackForward.historyId,
           {
-            pageModule: $.#mountData?.pageModule ?? $.#pageModule,
-            pageParams: $.#mountData?.pageParams ?? $.#pageParams,
-            requestedPage: $.#mountData
-              ? $.#mountData.requestedPage
+            pageModule: MountData.held?.pageModule ?? $.#pageModule,
+            pageParams: MountData.held?.pageParams ?? $.#pageParams,
+            requestedPage: MountData.held
+              ? MountData.held.requestedPage
               : $.#requestedPage,
           },
           PageEpochs.latest(),
@@ -2538,11 +2044,6 @@ export default class Hologram {
         callback();
       });
     }
-  }
-
-  // Mirrors Hologram.Router.Helpers.page_bundle_path/2
-  static #pageBundlePath(pageModule, pageDigest) {
-    return `/hologram/page-${Interpreter.moduleExName(pageModule)}-${pageDigest}.js`;
   }
 
   // Goes where a page's middleware or init/3 said to go instead, by asking for the page it named.
@@ -2644,9 +2145,9 @@ export default class Hologram {
   // both renders agree on are for.
   //
   // The scripts the server would have served with the page ride in the tree and are patched in
-  // with everything else, so the inline script leaving the mount data behind runs here, the same
-  // way it runs when the browser loads a document. The page's own bundle is the exception, taken
-  // out by #dropPageBundleScript.
+  // with everything else, so they run here, the same way they run when the browser loads a
+  // document. The mount data isn't among them: it comes beside the tree, as payload fields. The
+  // page's own bundle is the exception, taken out by #dropPageBundleScript.
   //
   // A page this client has already run needs no bundle at all, so it mounts as soon as the patch
   // is done. Otherwise the bundle is fetched, and running it announces the page is ready to
@@ -2672,7 +2173,7 @@ export default class Hologram {
     Client.abortBinding();
 
     const pageModule = Deserializer.deserialize(payload.pageModule);
-    const isPageModuleRegistered = $.isPageModuleRegistered(pageModule);
+    const isPageModuleRegistered = PageCode.isPageModuleRegistered(pageModule);
 
     // Whether or not the tab holds the page's code, a live reload of it before the mount reloads
     // the tab (see LiveReload.handleReload()).
@@ -2691,47 +2192,18 @@ export default class Hologram {
       MountGate.require(chunkDigests);
     } else {
       MountGate.require([payload.pageDigest, ...chunkDigests]);
-      $.requestPageBundle(pageModule, payload.pageDigest);
+      PageCode.requestPageBundle(pageModule, payload.pageDigest);
     }
 
-    $.requestChunks(chunkDigests);
+    PageCode.requestChunks(chunkDigests);
 
-    // What a restore left for the mount was abandoned, or this page wouldn't have come.
-    $.#scrollPosition = null;
-    $.#shouldLoadMountData = true;
+    MountData.expectPage();
 
     // Readable before the patch, rather than as a side effect of a script the patch inserts and
-    // the browser then runs. The page module is already decoded above, so it is reused. A payload
-    // with no identity period gives a page whose snapshot is never restored.
-    // The data-layer values travel as plain JSON rather than as serialized terms, as they do in the
-    // boot data block: the local database reads them, not compiled code. A server that predates
-    // them sends none, which the mount reads as nothing to ingest.
-    $.#mountData = {
-      actorEntityId: payload.actorEntityId,
-      actorKey: payload.actorKey,
-      claimedSubReceipts: payload.claimedSubReceipts ?? null,
-      componentRegistry: Deserializer.deserialize(payload.componentRegistry),
-      identityPeriod: payload.identityPeriod ?? null,
-      isPrefetched: payload.isPrefetched ?? false,
-      pageDigest: payload.pageDigest,
-      pageModule: pageModule,
-      pageParams: Deserializer.deserialize(payload.pageParams),
-      requestedPage: $.deserializeRequestedPage(payload.requestedPage),
-      selfEchoes: Deserializer.deserialize(payload.selfEchoes),
-      subReceiptAdds: Deserializer.deserialize(payload.subReceiptAdds),
-      subReceiptDrops: Deserializer.deserialize(payload.subReceiptDrops),
-      syncCountTypes: payload.syncCountTypes,
-      syncCounts: payload.syncCounts,
-      syncLazyKeys: payload.syncLazyKeys,
-      syncLogSeq: payload.syncLogSeq,
-      syncPoint: payload.syncPoint,
-      syncPolicyDigest: payload.syncPolicyDigest,
-      syncRebuildSeq: payload.syncRebuildSeq,
-      syncRows: payload.syncRows,
-      syncTokensDigest: payload.syncTokensDigest,
-    };
+    // the browser then runs.
+    MountData.hold(MountData.fromPayload(payload, pageModule));
 
-    $.#serverError = payload.serverError ?? null;
+    MountData.holdServerError(payload.serverError ?? null);
 
     // See: docs/navigation_payload_wire_format.md
     const tree = Renderer.decodeTree(payload.tree);
@@ -2939,57 +2411,6 @@ export default class Hologram {
     }
   }
 
-  static #registerPageModule(pageModule) {
-    $.#registeredPageModules.add(pageModule.value);
-  }
-
-  // Takes out of the page the nodes Hologram.UI.Runtime renders for the first load only, which the
-  // client render leaves out: the boot data block the boot data was read from, and the scripts
-  // that loaded the runtime bundle, the data model bundle, the document's chunks and its page
-  // bundle. Its inline script
-  // has removed itself already. The block taken is the very one that was read, since another
-  // block, one without the document's nonce, is some other tool's node. The page bundle is found
-  // by the digest, not the page module, since a snapshot restore mounts the snapshot's page.
-  //
-  // A script still loading keeps loading when its element is removed. The scripts the runtime
-  // requested since the document loaded are not taken out, as the element of a loaded script holds
-  // nothing the page needs.
-  static #removeBootNodes() {
-    $.#bootDataBlock?.remove();
-    $.#bootDataBlock = null;
-
-    const paths = new Set(
-      (globalThis.Hologram.initialChunkDigests ?? []).map((digest) =>
-        $.#chunkBundlePath(digest),
-      ),
-    );
-
-    ["hologram/data-model.js", "hologram/runtime.js"].forEach((staticPath) => {
-      const path = globalThis.Hologram.assetManifest?.[staticPath];
-
-      if (path) {
-        paths.add(path);
-      }
-    });
-
-    const pageDigest = globalThis.Hologram.initialPageDigest;
-    const pageBundleSuffix = pageDigest ? `-${pageDigest}.js` : null;
-
-    document.querySelectorAll("script[src]").forEach((script) => {
-      // The attribute, as the property holds the absolute URL.
-      const src = script.getAttribute("src");
-
-      const isPageBundle =
-        pageBundleSuffix !== null &&
-        src.startsWith("/hologram/page-") &&
-        src.endsWith(pageBundleSuffix);
-
-      if (paths.has(src) || isPageBundle) {
-        script.remove();
-      }
-    });
-  }
-
   // Renders the page for the user the tab moved to, so that an action about to run reads the new
   // user's props (see DataLayer.isRenderedForPreviousUser).
   //
@@ -3010,7 +2431,7 @@ export default class Hologram {
   // the served state. The mounted registry is put back afterwards, whether the render finished or
   // raised.
   static #renderServedPage() {
-    const mountData = $.#bootMountData();
+    const mountData = MountData.fromBootData(BootData.data);
     const mountedEntries = ComponentRegistry.entries;
 
     ComponentRegistry.populate(mountData.componentRegistry);
@@ -3020,16 +2441,6 @@ export default class Hologram {
     } finally {
       ComponentRegistry.populate(mountedEntries);
     }
-  }
-
-  // Fetches a page's own code, which announces itself when it has run (see ScriptRegistry). A
-  // bundle that cannot be fetched ends the navigation: see handleScriptFailure.
-  static requestPageBundle(pageModule, pageDigest) {
-    LiveReload.recordPageBundleRequest(pageModule, pageDigest);
-
-    ScriptRegistry.request([
-      {digest: pageDigest, path: $.#pageBundlePath(pageModule, pageDigest)},
-    ]);
   }
 
   // The identity period is the one the restored state answers for, which the page keeps.
@@ -3069,11 +2480,7 @@ export default class Hologram {
 
     PageUser.takePeriod(identityPeriod);
 
-    $.#scrollPosition = scrollPosition;
-
-    // What a page that never got to mount left behind. The restored state takes its place.
-    $.#mountData = null;
-    $.#shouldLoadMountData = false;
+    MountData.holdRestored(scrollPosition);
   }
 
   // Walks the queue and runs every entry that can run, in order, until the walk is over or the
@@ -3209,12 +2616,6 @@ export default class Hologram {
     if (firstError !== undefined) {
       throw firstError;
     }
-  }
-
-  // The digest of the runtime bundle this document runs, read from the path the asset manifest from
-  // the boot data block holds for it.
-  static runtimeDigest() {
-    return $.#bundleDigest("hologram/runtime.js");
   }
 
   static #startClickHold(event) {
