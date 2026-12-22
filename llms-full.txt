@@ -3838,6 +3838,12 @@ defmodule MyApp.Middleware.RequireAdmin do
 end
 ```
 
+When middleware ends a command, what happens in the browser depends on the status:
+
+- **A redirect** opens its target. A page of the app opens without reloading the document, and the browser handles any other URL. If the visitor went to another page while the command was on its way, Hologram ignores the redirect.
+- **A 2xx status** leaves the page as it is and reports no error. Hologram doesn't send the body you set.
+- **An error status** leaves the page as it is too, and the browser reports an uncaught error like `command failed: 403`. To show the visitor why, check in the command itself and put an action.
+
 A page's `init/3` can end the request the same way, as described in the Pages documentation. A component's or layout's `init/3` and a command can't. A status set there raises. Broadcasts queued before the response are sent. See the Realtime documentation.
 
 #### Proxy and Trust Model
@@ -3873,8 +3879,8 @@ These helpers are imported into pages, components, and `use Hologram.Middleware`
 - `get_response_header(server, name)` - reads a header already set on the response.
 - `put_redirect(server, url_or_page)` - a 302 redirect to either a URL string or a page module. It sets a status, so it works in the same places as `put_status`.
 - `put_redirect(server, page, params)` - a 302 redirect to a page module with route params.
-- `put_response_body(server, body)` - sets the response body (iodata). Not terminal on its own - pair it with `put_status`. With an error status, the body is sent instead of the app's error page.
-- `put_response_header(server, name, value)` - sets a response header (name lower-cased), replacing any existing value. Raises on `cookie` / `set-cookie` - use the cookie helpers for those. A `content-type` describes the body, and a page's `content-security-policy` belongs in config, as the Security documentation explains. So each is allowed only on a response that middleware or a page's `init/3` ends with `put_status`. Anywhere else it raises.
+- `put_response_body(server, body)` - sets the response body (iodata). Not terminal on its own - pair it with `put_status`. With an error status, the body is sent instead of the app's error page. When middleware ends a command, Hologram sends the body only with an error status, and not when middleware also changed subscriptions.
+- `put_response_header(server, name, value)` - sets a response header (name lower-cased), replacing any existing value. Raises on `cookie` / `set-cookie` - use the cookie helpers for those. A `content-type` describes the body, and a page's `content-security-policy` belongs in config, as the Security documentation explains. So each is allowed only on a response that middleware or a page's `init/3` ends with `put_status`. Anywhere else it raises. When middleware ends a command with a redirect or a 2xx status, or after changing subscriptions, Hologram writes the body itself and drops both headers.
 - `put_status(server, status)` - sets the response status and ends the request. Works in middleware and in a page's `init/3`. On a page request, an error status with no body shows the app's error page for it. In a component's or layout's `init/3` and in a command, a status raises. `status` is an integer like `403` or an atom alias like `:forbidden` or `:not_found`. An unknown alias or out-of-range integer raises. The full alias set is in Status Aliases below.
 
 ##### Identity
@@ -4038,7 +4044,7 @@ In `dev` and `test`, an overlay on top of the error page shows the exception's m
 
 #### When No Error Page Is Shown
 
-Hologram sends the response as it is when it has a body (an empty string counts as one), when no error page covers its status, and when a command's middleware set the status.
+Hologram sends the response as it is when it has a body (an empty string counts as one) and when no error page covers its status. A status set by a command's middleware never shows an error page. The Middleware documentation describes what it does in the browser.
 
 URLs that no route matches don't show an error page, and neither do these exceptions:
 
@@ -4504,7 +4510,7 @@ That's why a broadcast can't leak from a handler that fails partway through. On 
 
 Middleware can broadcast too. Inline middleware calls `put_broadcast` the way a handler does. A `use Hologram.Middleware` module doesn't import it, so call `Hologram.Component.put_broadcast` there.
 
-A response that middleware or a page's `init/3` ends with a status isn't a failure, so the broadcasts queued before it are sent. When Hologram shows an error page for that status, it sends them once the error page has rendered, and drops them if the error page raises. Subscriptions queued before a page request ends this way are dropped, since the requested page never opens. The error page's own subscriptions take effect.
+A response that middleware or a page's `init/3` ends with a status isn't a failure, so the broadcasts queued before it are sent. When Hologram shows an error page for that status, it sends them once the error page has rendered, and drops them if the error page raises. Subscriptions queued before a page request ends this way are dropped, since the requested page never opens. The error page's own subscriptions take effect. When middleware ends a command with a 2xx or an error status, the subscription changes queued before it take effect. A page opened by a redirect has its own subscriptions.
 
 #### Realtime Functions
 
@@ -4625,7 +4631,9 @@ put_broadcast_except(
 
 Yes. With `put_broadcast`, the instance that triggered the broadcast receives it too, on any of its components subscribed to the channel. In the typing example above, the person typing would see their own indicator, through the same `show_typing` handler as everyone else. If you don't want that, exclude your own instance with `put_broadcast_except` and `{:instance, server.instance_id}`.
 
-When middleware or a page's `init/3` ends the request with a status, the instance gets its copy only if it's already connected and still subscribed to the channel. On a first load it isn't connected yet. When Hologram shows an error page, the instance gets its copy on the error page's components subscribed to the channel, as on any page.
+When middleware or a page's `init/3` ends a page request with a status, the instance gets its copy only if it's already connected and still subscribed to the channel. On a first load it isn't connected yet. When Hologram shows an error page, the instance gets its copy on the error page's components subscribed to the channel, as on any page.
+
+When middleware ends a command with a 2xx status, the reply brings the instance its own copy, as it does after a command that ran. The same goes for an error status when middleware also changed subscriptions. With a redirect, or with an error status and no subscription changes, the instance gets its copy only if it's connected and still subscribed to the channel.
 
 ##### Inspecting Queued Broadcasts
 
@@ -9815,6 +9823,7 @@ Escaping makes a value safe where it stands as text. It can't help when a value 
 - **An interpolation without quotes in a `<script>` or `<style>`**, as in `const id = {@id};`. A value like `1;alert(document.domain)` runs as code, and the page's nonce covers it, since the script is yours. Put the value in quotes, `"{@id}"`, and convert it in JavaScript, or pass it through JS interop.
 - **User input in code you pass to `JS.eval/1` or `JS.exec/1`**, as in `JS.exec("highlight('#{query}')")`. The string runs as code, with the page's nonce. Pass the value as an argument with `JS.call/3` instead. The `~JS` sigil doesn't interpolate, so its code is always yours.
 - **A user-supplied URL in `href` or `src`.** It can be a `javascript:` URL. Check the scheme before you render it.
+- **A user-supplied URL in `put_redirect`**, as in `put_redirect(server, params.return_to)`. Hologram refuses to open a `javascript:` target, but other schemes and other sites still go through, so a crafted link can send your visitor to a phishing page. Redirect to a page module, or check the URL against a list of your own.
 - **Attribute names or tag names taken from user input**, through an attribute spread or a dynamic tag. Build them from values you control.
 - **HTML marked with `trust_html/1`.** It goes on the page as markup, unescaped and unsanitized, with its `<script>` elements removed. Sanitize anything a user wrote before you trust it.
 - **A statement you build for `DB.sql` from user input**, as in `DB.sql("SELECT * FROM hologram_data.task WHERE title = '#{title}'")`. Write `$1` in the statement and pass the value in the list after it: `DB.sql("SELECT * FROM hologram_data.task WHERE title = $1", [title])`.
