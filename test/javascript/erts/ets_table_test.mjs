@@ -836,6 +836,19 @@ describe("EtsTable", () => {
         assert.strictEqual(stats.max, Math.max(...lengths));
       });
 
+      it("more objects than a 32-bit float can count", () => {
+        const table = buildTable(type);
+
+        // Stands in for 2^24 + 3 objects, which are too many to insert here.
+        table.size = 2 ** 24 + 3;
+        table.slot = (index) => new Array(index < 3 ? 65_537 : 65_536);
+
+        const stats = table.stats();
+
+        assert.strictEqual(stats.average, Math.fround((2 ** 24 + 3) / 256));
+        assert.approximately(stats.standardDeviation, 0.107617, 1e-6);
+      });
+
       it("deleted keys of a fixed table", () => {
         const table = buildTable(type);
         insertAll(table, [tuple([a]), tuple([b]), tuple([c])]);

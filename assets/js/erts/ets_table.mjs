@@ -349,10 +349,12 @@ export default class EtsTable {
       squareSum += length * length;
     }
 
-    const average = Math.fround(this.size / slotCount);
+    // Rounded only in the result, since a rounded average can make the variance of a huge table
+    // negative.
+    const average = this.size / slotCount;
 
     return {
-      average,
+      average: Math.fround(average),
       standardDeviation: Math.fround(
         Math.sqrt((squareSum - average * this.size) / slotCount),
       ),
