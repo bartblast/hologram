@@ -12485,6 +12485,70 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                term_error_result(["Special form 'self' called with arguments in {self,'$0'}."])
     end
 
+    # The specs are what ets:fun2ms/1 makes of the funs in the comments.
+    test "runs specs made by ets:fun2ms/1 that use special forms" do
+      head = {:"$1", :"$2"}
+      is_none = {:"=:=", :"$2", :none}
+      starts_with_1 = {:"=:=", {:hd, :"$2"}, 1}
+
+      # fun({K, V}) when is_list(V) andalso hd(V) =:= 1 -> K end
+      andalso_guard = [{head, [{:andalso, {:is_list, :"$2"}, starts_with_1}], [:"$1"]}]
+
+      # fun({K, V}) when V =:= none orelse hd(V) =:= 1 -> K end
+      orelse_guard = [{head, [{:orelse, is_none, starts_with_1}], [:"$1"]}]
+
+      # fun({K, V}) when V =:= none orelse (hd(V) =:= 1 andalso length(V) > 1) -> K end
+      nested_guard = [
+        {head, [{:orelse, is_none, {:andalso, starts_with_1, {:>, {:length, :"$2"}, 1}}}],
+         [:"$1"]}
+      ]
+
+      # fun({K, V}) when is_list(V) and (hd(V) =:= 1) -> K end
+      and_guard = [{head, [{:and, {:is_list, :"$2"}, starts_with_1}], [:"$1"]}]
+
+      # fun({K, V}) when (V =:= none) or (hd(V) =:= 1) -> K end
+      or_guard = [{head, [{:or, is_none, starts_with_1}], [:"$1"]}]
+
+      # fun({K, V}) when V =:= self() -> {K, self()} end
+      own_pid = [{head, [{:"=:=", :"$2", {:self}}], [{{:"$1", {:self}}}]}]
+
+      # fun({K, V}) -> {K, V andalso K} end
+      andalso_body = [{head, [], [{{:"$1", {:andalso, :"$2", :"$1"}}}]}]
+
+      rows = [
+        {andalso_guard, {7, [1]}, 7},
+        {andalso_guard, {7, [2]}, false},
+        {andalso_guard, {7, :none}, false},
+        {andalso_guard, {7, []}, false},
+        {orelse_guard, {7, :none}, 7},
+        {orelse_guard, {7, [1]}, 7},
+        {orelse_guard, {7, [2]}, false},
+        {orelse_guard, {7, []}, false},
+        {nested_guard, {7, :none}, 7},
+        {nested_guard, {7, [1, 2]}, 7},
+        {nested_guard, {7, [1]}, false},
+        {nested_guard, {7, [2, 1]}, false},
+        {nested_guard, {7, []}, false},
+        {nested_guard, {7, [1 | 2]}, false},
+        {and_guard, {7, [1]}, 7},
+        {and_guard, {7, [2]}, false},
+        {and_guard, {7, :none}, false},
+        {or_guard, {7, [1]}, 7},
+        {or_guard, {7, [2]}, false},
+        # The first operand is true, but the second one fails.
+        {or_guard, {7, :none}, false},
+        {own_pid, {7, self()}, {7, self()}},
+        {own_pid, {7, :none}, false},
+        {andalso_body, {7, true}, {7, 7}},
+        {andalso_body, {7, false}, {7, false}},
+        {andalso_body, {7, :none}, {7, :EXIT}}
+      ]
+
+      for {spec, term, expected} <- rows do
+        assert :erlang.match_spec_test(term, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
     test "builds nested tuples and lists" do
       rows = [
         {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},

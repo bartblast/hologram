@@ -23476,6 +23476,103 @@ describe("Erlang", () => {
             ),
           );
         });
+
+        // The specs are what ets:fun2ms/1 makes of the funs in the comments.
+        it("runs specs made by ets:fun2ms/1 that use special forms", () => {
+          const atomNone = Type.atom("none");
+          const integer7 = Type.integer(7);
+          const pid = Erlang["self/0"]();
+          const isList = call("is_list", var2);
+          const isNone = call("=:=", var2, atomNone);
+          const startsWith1 = call("=:=", call("hd", var2), integer1);
+
+          const buildSpec = (guards, expression) =>
+            Type.list([
+              clause(head, Type.list(guards), Type.list([expression])),
+            ]);
+
+          // fun({K, V}) when is_list(V) andalso hd(V) =:= 1 -> K end
+          const andalsoGuard = buildSpec(
+            [call("andalso", isList, startsWith1)],
+            var1,
+          );
+
+          // fun({K, V}) when V =:= none orelse hd(V) =:= 1 -> K end
+          const orelseGuard = buildSpec(
+            [call("orelse", isNone, startsWith1)],
+            var1,
+          );
+
+          // fun({K, V}) when V =:= none orelse (hd(V) =:= 1 andalso length(V) > 1) -> K end
+          const nestedGuard = buildSpec(
+            [
+              call(
+                "orelse",
+                isNone,
+                call(
+                  "andalso",
+                  startsWith1,
+                  call(">", call("length", var2), integer1),
+                ),
+              ),
+            ],
+            var1,
+          );
+
+          // fun({K, V}) when is_list(V) and (hd(V) =:= 1) -> K end
+          const andGuard = buildSpec([call("and", isList, startsWith1)], var1);
+
+          // fun({K, V}) when (V =:= none) or (hd(V) =:= 1) -> K end
+          const orGuard = buildSpec([call("or", isNone, startsWith1)], var1);
+
+          // fun({K, V}) when V =:= self() -> {K, self()} end
+          const ownPid = buildSpec(
+            [call("=:=", var2, call("self"))],
+            tupleExpr(var1, call("self")),
+          );
+
+          // fun({K, V}) -> {K, V andalso K} end
+          const andalsoBody = buildSpec(
+            [],
+            tupleExpr(var1, call("andalso", var2, var1)),
+          );
+
+          const rows = [
+            [andalsoGuard, Type.list([integer1]), integer7],
+            [andalsoGuard, Type.list([integer2]), atomFalse],
+            [andalsoGuard, atomNone, atomFalse],
+            [andalsoGuard, Type.list(), atomFalse],
+            [orelseGuard, atomNone, integer7],
+            [orelseGuard, Type.list([integer1]), integer7],
+            [orelseGuard, Type.list([integer2]), atomFalse],
+            [orelseGuard, Type.list(), atomFalse],
+            [nestedGuard, atomNone, integer7],
+            [nestedGuard, Type.list([integer1, integer2]), integer7],
+            [nestedGuard, Type.list([integer1]), atomFalse],
+            [nestedGuard, Type.list([integer2, integer1]), atomFalse],
+            [nestedGuard, Type.list(), atomFalse],
+            [nestedGuard, Type.improperList([integer1, integer2]), atomFalse],
+            [andGuard, Type.list([integer1]), integer7],
+            [andGuard, Type.list([integer2]), atomFalse],
+            [andGuard, atomNone, atomFalse],
+            [orGuard, Type.list([integer1]), integer7],
+            [orGuard, Type.list([integer2]), atomFalse],
+            // The first operand is true, but the second one fails.
+            [orGuard, atomNone, atomFalse],
+            [ownPid, pid, Type.tuple([integer7, pid])],
+            [ownPid, atomNone, atomFalse],
+            [andalsoBody, atomTrue, Type.tuple([integer7, integer7])],
+            [andalsoBody, atomFalse, Type.tuple([integer7, atomFalse])],
+            [andalsoBody, atomNone, Type.tuple([integer7, atomExit])],
+          ];
+
+          for (const [spec, value, expected] of rows) {
+            assertBoxedStrictEqual(
+              match_spec_test(Type.tuple([integer7, value]), spec, atomTable),
+              okResult(expected),
+            );
+          }
+        });
       });
 
       describe("excessive nesting", () => {
