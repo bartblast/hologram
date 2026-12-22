@@ -6,6 +6,8 @@ defmodule HologramFeatureTests.MiddlewareTest do
   alias HologramFeatureTests.Middleware.Page14
   alias HologramFeatureTests.Middleware.Page15
   alias HologramFeatureTests.Middleware.Page16
+  alias HologramFeatureTests.Middleware.Page17
+  alias HologramFeatureTests.Middleware.Page18
   alias HologramFeatureTests.Middleware.Page3
   alias HologramFeatureTests.Middleware.Page5
   alias HologramFeatureTests.Middleware.Page6
@@ -115,6 +117,92 @@ defmodule HologramFeatureTests.MiddlewareTest do
       |> visit(Page6)
       |> click(css("button[id='run_command']"))
       |> assert_text(css("#result"), "shared middleware ran / inline middleware")
+    end
+
+    feature "a redirect lands on the target, with the target's path", %{session: session} do
+      session
+      |> visit(Page17)
+      |> click(css("#redirect_to_page"))
+      |> assert_page(Page18)
+      |> assert_text(css("#result"), "middleware runs: 1, init runs: 1")
+    end
+
+    feature "a redirect does not reload the document", %{session: session} do
+      session
+      |> visit(Page17)
+      # The origin's inline script counts its own runs, and a document load would run it again.
+      |> assert_script_result("return window.__documentLoads;", 1)
+      |> click(css("#redirect_to_page"))
+      |> assert_page(Page18)
+      |> assert_script_result("return window.__documentLoads;", 1)
+    end
+
+    feature "a redirect leaves one history entry, holding the target", %{session: session} do
+      session
+      |> visit(Page17)
+      |> click(css("#redirect_to_page"))
+      |> assert_page(Page18)
+      |> go_back()
+      |> assert_page(Page17)
+      |> assert_text(css("#result"), "command origin")
+    end
+
+    feature "a component's middleware redirects the component's command", %{session: session} do
+      session
+      |> visit(Page17)
+      |> click(css("#run_gated_command"))
+      |> assert_page(Page3)
+      |> assert_text(css("#result"), "redirect target reached")
+    end
+
+    feature "a redirect passes the params to the target page", %{session: session} do
+      session
+      |> visit(Page17)
+      |> click(css("#redirect_to_page_with_params"))
+      |> assert_page(Page13, a: 5, b: "command_redirect")
+      |> assert_text(css("#result"), inspect(%{a: 5, b: "command_redirect"}))
+    end
+
+    # A target no page owns is one only the browser can reach, so this one does load the document.
+    feature "a redirect to a path no page owns goes to the browser", %{session: session} do
+      session
+      |> visit(Page17)
+      |> click(css("#redirect_to_non_page"))
+      |> assert_text("pong")
+      |> assert_script_result("return window.location.pathname;", "/hologram/ping")
+    end
+
+    feature "a redirect to another origin goes to the browser", %{session: session} do
+      session
+      |> visit(Page17)
+      |> assert_script_result("return window.location.hostname;", "localhost")
+      |> click(css("#redirect_to_other_origin"))
+      |> assert_text("pong")
+      |> assert_script_result("return window.location.hostname;", "127.0.0.1")
+    end
+
+    # Wallaby raises when the browser logs an uncaught JavaScript error, so the steps after the
+    # first click also check that the 204 left none.
+    feature "a 204 leaves the page as it is, and its next command works", %{session: session} do
+      session
+      |> visit(Page17)
+      |> click(css("#no_content"))
+      |> assert_text(css("#result"), "command origin")
+      |> click(css("#pass"))
+      |> assert_text(css("#result"), "command ran")
+      |> assert_page(Page17)
+    end
+
+    feature "a 403 fails the command, and the page stays", %{session: session} do
+      visit(session, Page17)
+
+      assert_js_error(session, "command failed: 403", fn ->
+        click(session, css("#forbidden"))
+      end)
+
+      session
+      |> assert_page(Page17)
+      |> assert_text(css("#result"), "command origin")
     end
   end
 
