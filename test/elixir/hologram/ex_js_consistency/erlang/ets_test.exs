@@ -2864,6 +2864,172 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     end
   end
 
+  describe "select/2" do
+    @objects [{:b, 2}, {:c, 3}, {:a, 1}]
+
+    # Checks the results in each type of table. They're in key order only in an ordered set.
+    defp assert_selected(objects, spec, expected, options \\ []) do
+      for type <- @table_types do
+        table = new_table_with(type, objects, options)
+        result = :ets.select(table, spec)
+
+        if type == :ordered_set do
+          assert result === expected
+        else
+          assert Enum.sort(result) === Enum.sort(expected)
+        end
+      end
+    end
+
+    defp new_table_with(type, objects, options \\ []) do
+      table = new_table([type | options])
+      :ets.insert(table, objects)
+
+      table
+    end
+
+    test "no results" do
+      assert_selected(@objects, [], [])
+      assert_selected([], [{:_, [], [:"$_"]}], [])
+      assert_selected([], [{{:a, :_}, [], [:"$_"]}], [])
+      assert_selected(@objects, [{{:_, 4}, [], [:"$_"]}], [])
+      assert_selected(@objects, [{{:a, 4}, [], [:"$_"]}], [])
+    end
+
+    test "a head that matches any object" do
+      all = [{:a, 1}, {:b, 2}, {:c, 3}]
+
+      assert_selected(@objects, [{:_, [], [:"$_"]}], all)
+      assert_selected(@objects, [{:"$1", [], [:"$1"]}], all)
+    end
+
+    test "the first clause that matches gives the result" do
+      spec = [{{:b, :_}, [], [1]}, {{:_, :"$2"}, [], [:"$2"]}, {:_, [], [:"$_"]}]
+
+      assert_selected(@objects, spec, [1, 1, 3])
+    end
+
+    test "a failing guard skips the clause" do
+      clause = {{:_, :"$2"}, [{:hd, :"$2"}], [1]}
+
+      assert_selected(@objects, [clause], [])
+      assert_selected(@objects, [clause, {{:"$1", :_}, [], [:"$1"]}], [:a, :b, :c])
+    end
+
+    test "a failing body gives EXIT" do
+      assert_selected(@objects, [{{:_, :"$2"}, [], [{:hd, :"$2"}]}], [:EXIT, :EXIT, :EXIT])
+    end
+
+    test "bound keys" do
+      assert_selected(@objects, [{{:b, :_}, [], [:"$_"]}], [{:b, 2}])
+
+      spec = [{{:c, :_}, [], [:"$_"]}, {{:a, :_}, [], [:"$_"]}]
+      assert_selected(@objects, spec, [{:a, 1}, {:c, 3}])
+    end
+
+    test "keypos other than 1" do
+      spec = [{{:_, 3}, [], [:"$_"]}, {{:"$1", 1}, [], [:"$_"]}]
+      assert_selected(@objects, spec, [{:a, 1}, {:c, 3}], keypos: 2)
+
+      # The head is too small to have a key.
+      assert_selected(@objects, [{{:a}, [], [:"$_"]}], [], keypos: 2)
+    end
+
+    test "heads that can't match" do
+      spec = [{{}, [], [:"$_"]}, {:foo, [], [:"$_"]}]
+
+      assert_selected(@objects, spec, [])
+      assert_selected(@objects, [{{:b, :_}, [], [:"$_"]} | spec], [{:b, 2}])
+    end
+
+    test "a bound key next to a head with no bound key" do
+      spec = [{{:b, :_}, [], [:"$_"]}, {{:_, 1}, [], [:"$_"]}]
+
+      assert_selected(@objects, spec, [{:a, 1}, {:b, 2}])
+    end
+
+    test "keys that are containers" do
+      map = %{a: 1, b: 1}
+      objects = [{[{map}], 1}, {[:a, 1], 1}, {[], 1}, {map, 1}, {{:a, 1}, 1}]
+
+      for {key, expected} <- [
+            {{:a, 1}, {{:a, 1}, 1}},
+            {{:a, :"$1"}, {{:a, 1}, 1}},
+            {{:_, 1}, {{:a, 1}, 1}},
+            {%{a: 1}, {map, 1}},
+            {[], {[], 1}},
+            {[:a, 1], {[:a, 1], 1}},
+            {[:a, :"$1"], {[:a, 1], 1}},
+            {[:a | :_], {[:a, 1], 1}},
+            {[{%{a: 1}}], {[{map}], 1}}
+          ] do
+        assert_selected(objects, [{{key, :_}, [], [:"$_"]}], [expected])
+      end
+    end
+
+    test "a key that is equal but not strictly equal" do
+      object = {1.0, :a}
+      integer_clause = {{1, :_}, [], [:"$_"]}
+      float_clause = {{1.0, :_}, [], [:"$_"]}
+
+      assert_selected([object], [integer_clause], [])
+      assert_selected([object], [float_clause, integer_clause], [object])
+      assert_selected([object], [integer_clause, float_clause], [object])
+    end
+
+    test "raises for a bad match spec, also when the table is empty" do
+      deep = Enum.reduce(1..100_000, [], fn _index, list -> [list] end)
+
+      message = build_argument_error_msg(2, "not a valid match specification")
+
+      limit_message =
+        "a system limit has been reached due to " <> String.replace(message, "were found ", "")
+
+      for type <- @table_types, objects <- [[], @objects] do
+        table = new_table_with(type, objects)
+
+        for spec <- [
+              :a,
+              [{:_, [], [:"$_"]} | :a],
+              [{:_, []}],
+              [{:_, [{1}], [1]}],
+              [{:_, [], [{1}, deep]}]
+            ] do
+          assert_error ArgumentError, message, {:ets, :select, [table, spec]}
+        end
+
+        for spec <- [
+              [{:_, [], [deep]}],
+              [{:_, [], [deep, {1}]}],
+              [{:_, [deep], [1]}]
+            ] do
+          assert_error SystemLimitError, limit_message, {:ets, :select, [table, spec]}
+        end
+      end
+    end
+
+    # The match spec is wrong too, but only the table is reported.
+    test "raises ArgumentError if the table can't be read" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for {table, message} <- [
+            {private_table,
+             "the table identifier refers to an ETS table with insufficient access rights"},
+            {@table_name, "the table identifier does not refer to an existing ETS table"},
+            {deleted_table, "the table identifier does not refer to an existing ETS table"},
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :select, [table, :a]}
+      end
+    end
+  end
+
   describe "setopts/2" do
     # :ets.info/2 doesn't give the heir's data, so the messages below show it.
     test "heir with data, without data and none" do
