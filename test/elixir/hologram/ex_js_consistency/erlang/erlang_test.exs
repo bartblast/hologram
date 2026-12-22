@@ -2822,6 +2822,98 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "binary_part/2" do
+    test "length is positive" do
+      assert :erlang.binary_part("goldfish", {4, 4}) == "fish"
+    end
+
+    test "length is negative" do
+      assert :erlang.binary_part("goldfish", {8, -4}) == "fish"
+    end
+
+    test "length is zero" do
+      assert :erlang.binary_part("goldfish", {8, 0}) == ""
+    end
+
+    test "takes whole binary" do
+      assert :erlang.binary_part("goldfish", {0, 8}) == "goldfish"
+    end
+
+    test "raises ArgumentError if the first argument is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :binary_part, [:abc, {1, 2}]}
+    end
+
+    test "raises ArgumentError if the first argument is a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :binary_part, [<<1::1, 0::1, 1::1>>, {0, 0}]}
+    end
+
+    test "raises ArgumentError if the second argument is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   {:erlang, :binary_part, ["goldfish", :abc]}
+    end
+
+    test "raises ArgumentError if the second argument is a tuple of another size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   {:erlang, :binary_part, ["goldfish", {1, 2, 3}]}
+    end
+
+    test "raises ArgumentError if the start is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   {:erlang, :binary_part, ["goldfish", {1.0, 2}]}
+    end
+
+    test "raises ArgumentError if the length is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   {:erlang, :binary_part, ["goldfish", {1, 2.0}]}
+    end
+
+    test "raises ArgumentError if the start is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_part, ["goldfish", {-1, 2}]}
+    end
+
+    test "raises ArgumentError if the part ends after the end of the binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_part, ["goldfish", {1, 8}]}
+    end
+
+    test "raises ArgumentError if the part starts before the start of the binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_part, ["goldfish", {4, -5}]}
+    end
+
+    # OTP's error formatter fails for these arguments
+    test "raises ArgumentError without details if the start is larger than the size of the binary" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :binary_part, ["goldfish", {9, 0}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.binary_part("abc", arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :binary_part, ["abc", :a], @erts_info}
+    end
+  end
+
   describe "binary_part/3" do
     test "subject is a text binary" do
       assert :erlang.binary_part("mygoldfish", 6, 4) == "fish"
@@ -11997,6 +12089,174 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "calls functions in a body" do
+      rows = [
+        {{:is_atom, :a}, true},
+        {{:is_atom, :"$1"}, false},
+        {{:>, :"$2", :"$1"}, true},
+        {{:-, :"$1"}, -1},
+        {{:-, :"$2", 3}, -1},
+        {{:element, :"$2", :"$_"}, 2},
+        {{:map_get, :a, %{a: :"$1"}}, 1},
+        {{:size, :"$_"}, 2},
+        {{:binary_part, "abc", {{:"$1", 1}}}, "b"},
+        {{:binary_part, "abc", :"$1", :"$2"}, "bc"},
+        {{:length, :"$$"}, 2},
+        # The client's node is another one.
+        {{:node}, :nonode@nohost},
+        {{:+, {:*, :"$2", 3}, {:hd, :"$$"}}, 7},
+        {{{{:is_atom, :a}, :b}}, {true, :b}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "gives 'EXIT' for a call that fails in a body, and goes on with the rest" do
+      rows = [
+        {{:hd, 1}, :EXIT},
+        {{:+, :a, 1}, :EXIT},
+        {{:/, :"$1", 0}, :EXIT},
+        {{:/, :"$1", -0.0}, :EXIT},
+        {{:*, 1.0e308, 10}, :EXIT},
+        {{:map_size, :"$1"}, :EXIT},
+        {{:map_get, :a, %{}}, :EXIT},
+        {{:element, 3, :"$_"}, :EXIT},
+        {{:bsl, :"$1", 100_000_000}, :EXIT},
+        {{:is_atom, {:hd, 1}}, true},
+        {{{{:hd, 1}, :"$1"}}, {:EXIT, 1}},
+        {[{:hd, 1}, :"$1"], [:EXIT, 1]},
+        {%{a: {:hd, 1}}, %{a: :EXIT}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "tries the next clause when a call in a guard fails or doesn't give true" do
+      rows = [
+        {[{:<, :"$1", :"$2"}], :a},
+        {[{:<, :"$1", :"$2"}, {:is_list, :"$$"}], :a},
+        {[{:>, :"$1", :"$2"}], :b},
+        {[{:+, :"$1", :"$2"}], :b},
+        {[{:hd, 1}], :b},
+        {[{:<, :"$1", :"$2"}, {:hd, 1}], :b},
+        {[{:element, 3, :"$_"}], :b},
+        # These would be true with :EXIT in place of the failing call.
+        {[{:is_atom, {:hd, 1}}], :b},
+        {[{:is_tuple, {{{:hd, 1}}}}], :b},
+        {[{:is_list, [{:hd, 1}]}], :b},
+        {[{:is_map, %{a: {:hd, 1}}}], :b}
+      ]
+
+      for {guards, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, guards, [:a]}, {:_, [], [:b]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    # OTP 28 has no is_integer/3, and its is_record/3 fails for an atom as the last argument.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "calls is_integer/3, and is_record/3 with an atom as the last argument" do
+        rows = [
+          {{:is_integer, :"$2", :"$1", 3}, true},
+          {{:is_integer, :"$2", 1.0, 3}, :EXIT},
+          {{:is_record, :"$_", :a, :b}, false}
+        ]
+
+        for {expression, expected} <- rows do
+          spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+          assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+        end
+      end
+    end
+
+    # The specs are what ets:fun2ms/1 makes of the funs in the comments.
+    test "runs specs made by ets:fun2ms/1" do
+      # fun({A, B} = O) when A < B, is_integer(A), element(2, O) =/= 3 -> {B, A} end
+      compare = [
+        {{:"$1", :"$2"},
+         [{:<, :"$1", :"$2"}, {:is_integer, :"$1"}, {:"=/=", {:element, 2, :"$_"}, 3}],
+         [{{:"$2", :"$1"}}]}
+      ]
+
+      # fun({K, M}) when map_get(age, M) >= 18 -> {K, map_get(name, M)} end
+      read_map = [
+        {{:"$1", :"$2"}, [{:>=, {:map_get, :age, :"$2"}, 18}],
+         [{{:"$1", {:map_get, :name, :"$2"}}}]}
+      ]
+
+      # fun(O) when is_record(O, user) -> {found, element(2, O)} end
+      check_record = [
+        {:"$1", [{:is_record, :"$1", :user, 3}], [{{:found, {:element, 2, :"$1"}}}]}
+      ]
+
+      # fun(#user{} = U) when U#user.age > 30 -> U#user.name end
+      read_record = [{{:user, :_, :_}, [{:>, {:element, 3, :"$_"}, 30}], [{:element, 2, :"$_"}]}]
+
+      # fun({A, B}) when is_atom(A) -> {A, a}; ({A, B}) -> [{A}, A + B * 2] end
+      clauses = [
+        {{:"$1", :"$2"}, [{:is_atom, :"$1"}], [{{:"$1", :a}}]},
+        {{:"$1", :"$2"}, [], [[{{:"$1"}}, {:+, :"$1", {:*, :"$2", 2}}]]}
+      ]
+
+      rows = [
+        {compare, {1, 2}, {2, 1}},
+        {compare, {1, 3}, false},
+        {compare, {1.0, 2}, false},
+        {read_map, {1, %{age: 18, name: "x"}}, {1, "x"}},
+        {read_map, {1, %{age: 17, name: "x"}}, false},
+        {read_map, {1, %{name: "x"}}, false},
+        {read_map, {1, %{age: 18}}, {1, :EXIT}},
+        {check_record, {:user, "x", 31}, {:found, "x"}},
+        {check_record, {:user, "x"}, false},
+        {read_record, {:user, "x", 31}, "x"},
+        {read_record, {:user, "x", 30}, false},
+        {clauses, {:b, 2}, {:b, :a}},
+        {clauses, {1, 2}, [{1}, 5]}
+      ]
+
+      for {spec, term, expected} <- rows do
+        assert :erlang.match_spec_test(term, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "returns the errors for functions that can't be called and for the arguments" do
+      unknown = &"Function #{&1} does_not_exist."
+      trace_only = &"Function #{&1} cannot be called in this context."
+
+      rows = [
+        {{:foo, :"$3"}, [unknown.("foo/1")]},
+        {{:min, :"$1", :"$2", :"$3"}, [unknown.("min/3")]},
+        {{:get_tcw, 1}, [unknown.("get_tcw/1")]},
+        {{:_}, [unknown.("'_'/0")]},
+        {{:"$_"}, [unknown.("'$_'/0")]},
+        {{:"is a"}, [unknown.("'is a'/0")]},
+        {{:<=, 1, 2}, [unknown.("'<='/2")]},
+        {{:get_tcw}, [trace_only.("get_tcw/0")]},
+        {{:set_tcw, 1}, [trace_only.("set_tcw/1")]},
+        {{:set_tcw_fake, :"$3"}, [trace_only.("set_tcw_fake/1")]},
+        {{:+, :"$3", {:hd, :"$4"}}, ["Variable $4 is unbound.", "Variable $3 is unbound."]},
+        {{{{:foo}, {:hd, {:bar}}}}, [unknown.("bar/0"), unknown.("foo/0")]}
+      ]
+
+      for {expression, errors} <- rows do
+        expected = term_error_result(errors)
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, [expression], [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
+      end
+    end
+
     test "builds nested tuples and lists" do
       rows = [
         {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
@@ -16359,6 +16619,51 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :setnode, [:a@host, 1], @erts_info}
+    end
+  end
+
+  describe "size/1" do
+    test "returns the number of elements in a tuple" do
+      assert :erlang.size({:a, :b}) == 2
+    end
+
+    test "returns 0 for an empty tuple" do
+      assert :erlang.size({}) == 0
+    end
+
+    test "returns the number of bytes in a binary" do
+      assert :erlang.size("abc") == 3
+    end
+
+    test "returns 0 for an empty binary" do
+      assert :erlang.size("") == 0
+    end
+
+    test "rounds the size of a bitstring down to whole bytes" do
+      assert :erlang.size(<<1, 2, 3::3>>) == 2
+    end
+
+    test "returns 0 for a bitstring shorter than a byte" do
+      assert :erlang.size(<<3::3>>) == 0
+    end
+
+    test "raises ArgumentError if the argument is not a tuple or a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not tuple or binary"),
+                   {:erlang, :size, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.size(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :size, [:abc], @erts_info}
     end
   end
 

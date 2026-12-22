@@ -5839,6 +5839,178 @@ describe("Erlang", () => {
     });
   });
 
+  describe("binary_part/2", () => {
+    const binary_part = Erlang["binary_part/2"];
+
+    it("length is positive", () => {
+      const result = binary_part(
+        Type.bitstring("goldfish"),
+        Type.tuple([Type.integer(4), Type.integer(4)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring("fish"));
+    });
+
+    it("length is negative", () => {
+      const result = binary_part(
+        Type.bitstring("goldfish"),
+        Type.tuple([Type.integer(8), Type.integer(-4)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring("fish"));
+    });
+
+    it("length is zero", () => {
+      const result = binary_part(
+        Type.bitstring("goldfish"),
+        Type.tuple([Type.integer(8), Type.integer(0)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring(""));
+    });
+
+    it("takes whole binary", () => {
+      const result = binary_part(
+        Type.bitstring("goldfish"),
+        Type.tuple([Type.integer(0), Type.integer(8)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring("goldfish"));
+    });
+
+    it("raises ArgumentError if the first argument is not a binary", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.atom("abc"),
+            Type.tuple([Type.integer(1), Type.integer(2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring([1, 0, 1]),
+            Type.tuple([Type.integer(0), Type.integer(0)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a tuple", () => {
+      assertBoxedError(
+        () => binary_part(Type.bitstring("goldfish"), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is a tuple of another size", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError if the start is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.float(1.0), Type.integer(2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError if the length is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(1), Type.float(2.0)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError if the start is negative", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(-1), Type.integer(2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the part ends after the end of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(1), Type.integer(8)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the part starts before the start of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(4), Type.integer(-5)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    // OTP's error formatter fails for these arguments
+    it("raises ArgumentError without details if the start is larger than the size of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(9), Type.integer(0)]),
+          ),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.bitstring("abc"), Type.atom("a")];
+      let caught;
+
+      try {
+        binary_part(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("binary_part", Type.list(args)),
+      ]);
+    });
+  });
+
   describe("binary_part/3", () => {
     const binary_part = Erlang["binary_part/3"];
 
@@ -22724,6 +22896,266 @@ describe("Erlang", () => {
         }
       });
 
+      describe("function calls", () => {
+        const call = (name, ...args) => Type.tuple([Type.atom(name), ...args]);
+
+        const atomExit = Type.atom("EXIT");
+        const failingCall = call("hd", integer1);
+
+        it("calls functions in a body", () => {
+          const rows = [
+            [call("is_atom", atomA), Type.boolean(true)],
+            [call("is_atom", var1), Type.boolean(false)],
+            [call(">", var2, var1), Type.boolean(true)],
+            [call("-", var1), Type.integer(-1)],
+            [call("-", var2, integer3), Type.integer(-1)],
+            [call("element", var2, wholeTerm), integer2],
+            [call("map_get", atomA, Type.map([[atomA, var1]])), integer1],
+            [call("size", wholeTerm), integer2],
+            [
+              call(
+                "binary_part",
+                Type.bitstring("abc"),
+                tupleExpr(var1, integer1),
+              ),
+              Type.bitstring("b"),
+            ],
+            [
+              call("binary_part", Type.bitstring("abc"), var1, var2),
+              Type.bitstring("bc"),
+            ],
+            [call("length", allVars), integer2],
+            // The server's node is another one.
+            [call("node"), Type.atom("hologram_client")],
+            [
+              call("+", call("*", var2, integer3), call("hd", allVars)),
+              Type.integer(7),
+            ],
+            [
+              tupleExpr(call("is_atom", atomA), atomB),
+              Type.tuple([Type.boolean(true), atomB]),
+            ],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("gives 'EXIT' for a call that fails in a body, and goes on with the rest", () => {
+          const rows = [
+            [failingCall, atomExit],
+            [call("+", atomA, integer1), atomExit],
+            [call("/", var1, Type.integer(0)), atomExit],
+            [call("/", var1, Type.float(-0.0)), atomExit],
+            [call("*", Type.float(1.0e308), Type.integer(10)), atomExit],
+            [call("map_size", var1), atomExit],
+            [call("map_get", atomA, Type.map()), atomExit],
+            [call("element", integer3, wholeTerm), atomExit],
+            [call("bsl", var1, Type.integer(100_000_000)), atomExit],
+            [call("is_atom", failingCall), Type.boolean(true)],
+            [tupleExpr(failingCall, var1), Type.tuple([atomExit, integer1])],
+            [Type.list([failingCall, var1]), Type.list([atomExit, integer1])],
+            [Type.map([[atomA, failingCall]]), Type.map([[atomA, atomExit]])],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("tries the next clause when a call in a guard fails or doesn't give true", () => {
+          const rows = [
+            [[call("<", var1, var2)], atomA],
+            [[call("<", var1, var2), call("is_list", allVars)], atomA],
+            [[call(">", var1, var2)], atomB],
+            [[call("+", var1, var2)], atomB],
+            [[failingCall], atomB],
+            [[call("<", var1, var2), failingCall], atomB],
+            [[call("element", integer3, wholeTerm)], atomB],
+            // These would be true with 'EXIT' in place of the failing call.
+            [[call("is_atom", failingCall)], atomB],
+            [[call("is_tuple", tupleExpr(failingCall))], atomB],
+            [[call("is_list", Type.list([failingCall]))], atomB],
+            [[call("is_map", Type.map([[atomA, failingCall]]))], atomB],
+          ];
+
+          for (const [guards, expected] of rows) {
+            const spec = Type.list([
+              clause(head, Type.list(guards), Type.list([atomA])),
+              clause(Type.atom("_"), Type.list(), Type.list([atomB])),
+            ]);
+
+            assertBoxedStrictEqual(
+              match_spec_test(term, spec, atomTable),
+              okResult(expected),
+            );
+          }
+        });
+
+        // OTP 28 has no is_integer/3, and its is_record/3 fails for an atom as the last argument.
+        it("calls is_integer/3, and is_record/3 with an atom as the last argument", () => {
+          const rows = [
+            [call("is_integer", var2, var1, integer3), Type.boolean(true)],
+            [call("is_integer", var2, Type.float(1.0), integer3), atomExit],
+            [call("is_record", wholeTerm, atomA, atomB), Type.boolean(false)],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        // The specs are what ets:fun2ms/1 makes of the funs in the comments.
+        it("runs specs made by ets:fun2ms/1", () => {
+          const atomAge = Type.atom("age");
+          const atomName = Type.atom("name");
+          const atomUser = Type.atom("user");
+          const nameX = Type.bitstring("x");
+          const noMatch = Type.boolean(false);
+          const underscore = Type.atom("_");
+
+          const buildClause = (clauseHead, guards, expression) =>
+            clause(clauseHead, Type.list(guards), Type.list([expression]));
+
+          // fun({A, B} = O) when A < B, is_integer(A), element(2, O) =/= 3 -> {B, A} end
+          const compare = Type.list([
+            buildClause(
+              head,
+              [
+                call("<", var1, var2),
+                call("is_integer", var1),
+                call("=/=", call("element", integer2, wholeTerm), integer3),
+              ],
+              tupleExpr(var2, var1),
+            ),
+          ]);
+
+          // fun({K, M}) when map_get(age, M) >= 18 -> {K, map_get(name, M)} end
+          const readMap = Type.list([
+            buildClause(
+              head,
+              [call(">=", call("map_get", atomAge, var2), Type.integer(18))],
+              tupleExpr(var1, call("map_get", atomName, var2)),
+            ),
+          ]);
+
+          // fun(O) when is_record(O, user) -> {found, element(2, O)} end
+          const checkRecord = Type.list([
+            buildClause(
+              var1,
+              [call("is_record", var1, atomUser, integer3)],
+              tupleExpr(Type.atom("found"), call("element", integer2, var1)),
+            ),
+          ]);
+
+          // fun(#user{} = U) when U#user.age > 30 -> U#user.name end
+          const readRecord = Type.list([
+            buildClause(
+              Type.tuple([atomUser, underscore, underscore]),
+              [
+                call(
+                  ">",
+                  call("element", integer3, wholeTerm),
+                  Type.integer(30),
+                ),
+              ],
+              call("element", integer2, wholeTerm),
+            ),
+          ]);
+
+          // fun({A, B}) when is_atom(A) -> {A, a}; ({A, B}) -> [{A}, A + B * 2] end
+          const clauses = Type.list([
+            buildClause(head, [call("is_atom", var1)], tupleExpr(var1, atomA)),
+            buildClause(
+              head,
+              [],
+              Type.list([
+                tupleExpr(var1),
+                call("+", var1, call("*", var2, integer2)),
+              ]),
+            ),
+          ]);
+
+          const age = (value) => [atomAge, Type.integer(value)];
+          const name = [atomName, nameX];
+
+          const rows = [
+            [compare, [integer1, integer2], Type.tuple([integer2, integer1])],
+            [compare, [integer1, integer3], noMatch],
+            [compare, [float1, integer2], noMatch],
+            [
+              readMap,
+              [integer1, Type.map([age(18), name])],
+              Type.tuple([integer1, nameX]),
+            ],
+            [readMap, [integer1, Type.map([age(17), name])], noMatch],
+            [readMap, [integer1, Type.map([name])], noMatch],
+            [
+              readMap,
+              [integer1, Type.map([age(18)])],
+              Type.tuple([integer1, atomExit]),
+            ],
+            [
+              checkRecord,
+              [atomUser, nameX, Type.integer(31)],
+              Type.tuple([Type.atom("found"), nameX]),
+            ],
+            [checkRecord, [atomUser, nameX], noMatch],
+            [readRecord, [atomUser, nameX, Type.integer(31)], nameX],
+            [readRecord, [atomUser, nameX, Type.integer(30)], noMatch],
+            [clauses, [atomB, integer2], Type.tuple([atomB, atomA])],
+            [
+              clauses,
+              [integer1, integer2],
+              Type.list([Type.tuple([integer1]), Type.integer(5)]),
+            ],
+          ];
+
+          for (const [spec, elements, expected] of rows) {
+            assertBoxedStrictEqual(
+              match_spec_test(Type.tuple(elements), spec, atomTable),
+              okResult(expected),
+            );
+          }
+        });
+
+        it("returns the errors for functions that can't be called and for the arguments", () => {
+          const unknown = (key) => `Function ${key} does_not_exist.`;
+
+          const traceOnly = (key) =>
+            `Function ${key} cannot be called in this context.`;
+
+          const rows = [
+            [call("foo", var3), [unknown("foo/1")]],
+            [call("min", var1, var2, var3), [unknown("min/3")]],
+            [call("get_tcw", integer1), [unknown("get_tcw/1")]],
+            [call("_"), [unknown("'_'/0")]],
+            [call("$_"), [unknown("'$_'/0")]],
+            [call("is a"), [unknown("'is a'/0")]],
+            [call("<=", integer1, integer2), [unknown("'<='/2")]],
+            [call("get_tcw"), [traceOnly("get_tcw/0")]],
+            [call("set_tcw", integer1), [traceOnly("set_tcw/1")]],
+            [call("set_tcw_fake", var3), [traceOnly("set_tcw_fake/1")]],
+            [
+              call("+", var3, call("hd", var4)),
+              ["Variable $4 is unbound.", "Variable $3 is unbound."],
+            ],
+            [
+              tupleExpr(call("foo"), call("hd", call("bar"))),
+              [unknown("bar/0"), unknown("foo/0")],
+            ],
+          ];
+
+          for (const [expression, errors] of rows) {
+            const expected = termErrorResult(...errors);
+
+            assertBoxedStrictEqual(run([expression], [atomOk]), expected);
+            assertBoxedStrictEqual(run([], [expression]), expected);
+          }
+        });
+      });
+
       describe("excessive nesting", () => {
         const depth = 100_000;
         const wrapList = (nested) => Type.list([nested]);
@@ -22895,8 +23327,7 @@ describe("Erlang", () => {
       );
     });
 
-    // The server answers these, so they can't be mirrored by the consistency tests. A bare tuple
-    // like {is_atom, a} is a function call.
+    // The server answers these, so they can't be mirrored by the consistency tests.
     describe("what Hologram doesn't implement yet", () => {
       it("throws for the trace dialect", () => {
         const spec = Type.list([
@@ -22910,10 +23341,10 @@ describe("Erlang", () => {
         );
       });
 
-      const call = Type.tuple([Type.atom("is_atom"), atomA]);
+      const specialForm = Type.tuple([Type.atom("self")]);
 
-      const callsMessage =
-        "function calls in match specification guards and bodies are not yet implemented in Hologram";
+      const formsMessage =
+        "special forms in match specification guards and bodies are not yet implemented in Hologram";
 
       const assertThrows = (guards, body, message) => {
         const spec = Type.list([clause(atomA, guards, body)]);
@@ -22925,29 +23356,43 @@ describe("Erlang", () => {
         );
       };
 
-      it("throws for a function call in a body", () => {
+      it("throws for a special form in a body", () => {
         const malformedTuple = Type.tuple([integer1]);
 
         const expressions = [
-          call,
-          Type.list([atomA, call]),
-          Type.improperList([atomA, call]),
+          specialForm,
+          Type.list([atomA, specialForm]),
+          Type.improperList([atomA, specialForm]),
           // The malformed tuple is compiled first, and its error doesn't end the clause.
-          Type.tuple([Type.tuple([call, malformedTuple])]),
-          Type.map([[atomA, call]]),
+          Type.tuple([Type.tuple([specialForm, malformedTuple])]),
+          Type.map([[atomA, specialForm]]),
         ];
 
         for (const expression of expressions) {
-          assertThrows(Type.list(), Type.list([expression]), callsMessage);
+          assertThrows(Type.list(), Type.list([expression]), formsMessage);
         }
       });
 
-      it("throws for a clause that has both an error and a function call", () => {
-        assertThrows(Type.list([call]), atomX, callsMessage);
+      it("throws for every special form but const, whatever its arity", () => {
+        const names =
+          "and andalso andthen caller caller_line current_stacktrace disable_trace display enable_trace exception_trace get_seq_token is_seq_trace message or orelse process_dump return_trace self set_seq_token silent trace";
+
+        for (const name of names.split(" ")) {
+          const expressions = Type.list([
+            Type.tuple([Type.atom(name), atomA, atomB, atomX, atomY]),
+          ]);
+
+          assertThrows(expressions, Type.list([atomOk]), formsMessage);
+          assertThrows(Type.list(), expressions, formsMessage);
+        }
       });
 
-      it("returns the error of a clause before the clause with a function call", () => {
-        const body = Type.list([call]);
+      it("throws for a clause that has both an error and a special form", () => {
+        assertThrows(Type.list([specialForm]), atomX, formsMessage);
+      });
+
+      it("returns the error of a clause before the clause with a special form", () => {
+        const body = Type.list([specialForm]);
 
         const spec = Type.list([
           clause(atomA, Type.list(), Type.list()),
@@ -29306,6 +29751,72 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("setnode", Type.list([Type.atom("a@host"), integer1])),
+      ]);
+    });
+  });
+
+  describe("size/1", () => {
+    const size = Erlang["size/1"];
+
+    it("returns the number of elements in a tuple", () => {
+      const result = size(Type.tuple([Type.atom("a"), Type.atom("b")]));
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("returns 0 for an empty tuple", () => {
+      const result = size(Type.tuple());
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns the number of bytes in a binary", () => {
+      const result = size(Type.bitstring("abc"));
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("returns 0 for an empty binary", () => {
+      const result = size(Type.bitstring(""));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("rounds the size of a bitstring down to whole bytes", () => {
+      const result = size(
+        Type.bitstring([
+          0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1,
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("returns 0 for a bitstring shorter than a byte", () => {
+      const result = size(Type.bitstring([0, 1, 1]));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("raises ArgumentError if the argument is not a tuple or a bitstring", () => {
+      assertBoxedError(
+        () => size(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not tuple or binary"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        size(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("size", Type.list([Type.atom("abc")])),
       ]);
     });
   });
