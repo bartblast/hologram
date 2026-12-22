@@ -1972,6 +1972,7 @@ export default class Interpreter {
   }
 
   static #areFunctionsEqual(function1, function2) {
+    if (function1 === function2) return true;
     if (function1.capturedModule === null) return false;
 
     return (
@@ -2348,10 +2349,7 @@ export default class Interpreter {
   // Ordering two different functions is #2434, so only the same closure or
   // strictly equal captures compare, as 0.
   static #compareFunctions(function1, function2) {
-    if (
-      function1 === function2 ||
-      Interpreter.isStrictlyEqual(function1, function2)
-    ) {
+    if (Interpreter.isStrictlyEqual(function1, function2)) {
       return 0;
     }
 
