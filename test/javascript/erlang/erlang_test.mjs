@@ -255,6 +255,35 @@ function raiseWithFrames(fun) {
   assert.fail("nothing was raised");
 }
 
+// Calls the port with the args from my_module:my_fun/1, with frames tracked for it and for the private
+// port that raises for it, and checks that the trace names the port once, above its caller.
+function assertPortOnceInTrace(functionName, args, privateName, privateArity) {
+  const privateKey = `${privateName}/${privateArity}`;
+  const privatePort = Erlang[privateKey];
+  const callerFrame = buildFrame("my_module", "my_fun");
+
+  Erlang[privateKey] = wrapPort(privateName, privateArity);
+
+  let error;
+
+  try {
+    error = raiseWithFrames(() => {
+      CallStack.push(callerFrame);
+      wrapPort(functionName, args.length)(...args);
+    });
+  } finally {
+    Erlang[privateKey] = privatePort;
+  }
+
+  assert.deepStrictEqual(
+    error.stacktrace.map((frame) => frame.function),
+    [functionName, "my_fun"],
+  );
+
+  assert.deepStrictEqual(error.stacktrace[0].arityOrArgs, Type.list(args));
+  assert.equal(error.stacktrace[1], callerFrame);
+}
+
 // IMPORTANT!
 // Each JavaScript test has a related Elixir consistency test in test/elixir/hologram/ex_js_consistency/erlang/erlang_test.exs
 // Always update both together.
@@ -11444,6 +11473,11 @@ describe("Erlang", () => {
     });
 
     // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace("cancel_timer", [atomA], "_stop_or_read_timer", 3);
+    });
+
+    // Client-only
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -12100,6 +12134,11 @@ describe("Erlang", () => {
       assert.deepStrictEqual(catchError(() => demonitor(atomA)).stacktrace, [
         ertsErrorFrame("demonitor", Type.list([atomA])),
       ]);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace("demonitor", [atomA], "_demonitor", 2);
     });
 
     // Client-only
@@ -23534,6 +23573,11 @@ describe("Erlang", () => {
     });
 
     // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace("monitor", [atomA, atomB], "_monitor", 3);
+    });
+
+    // Client-only
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -29463,6 +29507,16 @@ describe("Erlang", () => {
     });
 
     // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "send_after",
+        [atomA, atomB, atomC],
+        "_start_timer",
+        5,
+      );
+    });
+
+    // Client-only
     it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
       ERTS.scheduler = null;
 
@@ -30448,6 +30502,16 @@ describe("Erlang", () => {
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("spawn_link", Type.list(args)),
       ]);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "spawn_link",
+        [atomA, atomB, atomC],
+        "_spawn_with_options",
+        5,
+      );
     });
 
     // Client-only
