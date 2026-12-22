@@ -11049,6 +11049,20 @@ defmodule Hologram.CompilerTest do
       assert result == nil
     end
 
+    test "ported functions use no helper declared next to them, which the extracted code would miss" do
+      helpers =
+        for path <- Path.wildcard("#{@erlang_js_dir}/*.mjs"),
+            [_match, name] <-
+              Regex.scan(
+                ~r/^(?:async )?(?:class|const|function\*?|let|var) (\w+)/m,
+                File.read!(path)
+              ),
+            name != "Erlang" and not String.starts_with?(name, "Erlang_"),
+            do: {Path.basename(path), name}
+
+      assert helpers == []
+    end
+
     test ":maps module function that is implemented" do
       result = Compiler.get_erlang_function_js(:maps, :get, 2, @erlang_js_dir)
 
