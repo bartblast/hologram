@@ -86,6 +86,11 @@ describe("Erlang_Ets", () => {
     return {process, result};
   }
 
+  // An option that's a pair, given the texts of its atoms.
+  function pair(key, value) {
+    return tuple([atom(key), atom(value)]);
+  }
+
   // Makes a table with the given options and returns its settings.
   function settingsOf(options) {
     return ERTS.etsTables.find(newTable(options), "read");
@@ -1902,6 +1907,10 @@ describe("Erlang_Ets", () => {
       assert.isNull(settings.heir);
       assert.isFalse(settings.isNamed);
       assert.strictEqual(settings.owner, ERTS.INIT_PID);
+      assert.isFalse(settings.isCompressed);
+      assert.isFalse(settings.hasReadConcurrency);
+      assert.isFalse(settings.writeConcurrency);
+      assert.isFalse(settings.hasDecentralizedCounters);
     });
 
     it("table types", () => {
@@ -1998,6 +2007,135 @@ describe("Erlang_Ets", () => {
       }
     });
 
+    it("compressed", () => {
+      for (const protection of ["private", "protected", "public"]) {
+        const options = [atom("compressed"), atom(protection)];
+
+        assert.isTrue(settingsOf(options).isCompressed);
+      }
+    });
+
+    it("read_concurrency", () => {
+      const off = pair("read_concurrency", "false");
+      const on = pair("read_concurrency", "true");
+
+      for (const [options, expected] of [
+        [[off], false],
+        [[on], true],
+        [[on, off], false],
+        [[off, on], true],
+        [[atom("ordered_set"), on], true],
+        [[atom("public"), on], true],
+        [[atom("private"), on], false],
+        [[on, atom("private")], false],
+      ]) {
+        assert.strictEqual(settingsOf(options).hasReadConcurrency, expected);
+      }
+    });
+
+    it("write_concurrency", () => {
+      const auto = pair("write_concurrency", "auto");
+      const locks = fixedLocks(integer(128));
+      const off = pair("write_concurrency", "false");
+      const on = pair("write_concurrency", "true");
+
+      for (const [options, expected] of [
+        [[off], false],
+        [[on], true],
+        [[auto], "auto"],
+        [[locks], 128],
+        [[on, off], false],
+        [[auto, off], false],
+        [[locks, off], false],
+        [[auto, on], true],
+        [[locks, on], true],
+        [[on, auto], "auto"],
+        [[locks, auto], "auto"],
+        [[on, locks], 128],
+        [[atom("ordered_set"), on], true],
+        [[atom("ordered_set"), auto], "auto"],
+        [[atom("public"), on], true],
+        [[atom("private"), on], false],
+        [[atom("private"), auto], false],
+        [[atom("private"), locks], false],
+        [[on, atom("private")], false],
+        [[atom("ordered_set"), atom("private"), on], false],
+      ]) {
+        assert.strictEqual(settingsOf(options).writeConcurrency, expected);
+      }
+    });
+
+    it("a fixed number of locks is rounded down to a power of two, at least 64", () => {
+      for (const [count, expected] of [
+        [1, 64],
+        [63, 64],
+        [64, 64],
+        [127, 64],
+        [128, 128],
+        [1000, 512],
+        [32767, 16384],
+        [32768, 32768],
+      ]) {
+        assert.strictEqual(
+          settingsOf([fixedLocks(integer(count))]).writeConcurrency,
+          expected,
+        );
+      }
+    });
+
+    it("decentralized_counters", () => {
+      const auto = pair("write_concurrency", "auto");
+      const countersOff = pair("decentralized_counters", "false");
+      const countersOn = pair("decentralized_counters", "true");
+      const locks = fixedLocks(integer(64));
+      const off = pair("write_concurrency", "false");
+      const on = pair("write_concurrency", "true");
+      const orderedSet = atom("ordered_set");
+      const privateMode = atom("private");
+
+      for (const [options, expected] of [
+        // Without the option, the type and write_concurrency decide.
+        [[on], false],
+        [[auto], true],
+        [[locks], true],
+        [[auto, on], false],
+        [[locks, on], false],
+        [[on, auto], true],
+        [[auto, off], false],
+        [[auto, off, on], false],
+        [[orderedSet], false],
+        [[orderedSet, on], true],
+        [[on, orderedSet], true],
+        [[orderedSet, auto], true],
+
+        // The type at the point of the write_concurrency option counts.
+        [[orderedSet, on, atom("bag")], true],
+        [[orderedSet, atom("bag"), on], false],
+
+        // The option wins, wherever it is.
+        [[countersOn, on], true],
+        [[on, countersOn], true],
+        [[countersOff, auto], false],
+        [[auto, countersOff], false],
+        [[countersOff, orderedSet, on], false],
+        [[on, countersOff, countersOn], true],
+        [[on, countersOn, countersOff], false],
+
+        // They are off without write concurrency.
+        [[countersOn], false],
+        [[countersOn, off], false],
+        [[orderedSet, countersOn], false],
+        [[privateMode, auto], false],
+        [[privateMode, on, countersOn], false],
+        [[orderedSet, on, privateMode], false],
+      ]) {
+        assert.strictEqual(
+          settingsOf(options).hasDecentralizedCounters,
+          expected,
+        );
+      }
+    });
+
     it("the last option of each kind wins", () => {
       const settings = settingsOf([
         atom("bag"),
@@ -2064,6 +2202,7 @@ describe("Erlang_Ets", () => {
         [orderedSet, locks],
         [locks, orderedSet],
         [orderedSet, locks, atom("set")],
+        [orderedSet, locks, atom("private")],
       ]) {
         assertBoxedError(
           () => newTable(options),

@@ -21,7 +21,10 @@ const ALL_TYPES = ["set", "ordered_set", "bag", "duplicate_bag"];
 
 function buildTable(type, keypos = 1) {
   return new EtsTable({
+    hasDecentralizedCounters: false,
+    hasReadConcurrency: false,
     heir: null,
+    isCompressed: false,
     isNamed: true,
     keypos,
     name: atom("my_table"),
@@ -29,6 +32,7 @@ function buildTable(type, keypos = 1) {
     protection: "protected",
     reference: ERTS.uniqueReference(),
     type,
+    writeConcurrency: false,
   });
 }
 
@@ -80,7 +84,10 @@ describe("EtsTable", () => {
     const reference = ERTS.uniqueReference();
 
     const table = new EtsTable({
+      hasDecentralizedCounters: true,
+      hasReadConcurrency: true,
       heir,
+      isCompressed: true,
       isNamed: true,
       keypos: 2,
       name,
@@ -88,9 +95,13 @@ describe("EtsTable", () => {
       protection: "private",
       reference,
       type: "bag",
+      writeConcurrency: 64,
     });
 
+    assert.isTrue(table.hasDecentralizedCounters);
+    assert.isTrue(table.hasReadConcurrency);
     assert.strictEqual(table.heir, heir);
+    assert.isTrue(table.isCompressed);
     assert.isTrue(table.isNamed);
     assert.strictEqual(table.keypos, 2);
     assert.strictEqual(table.name, name);
@@ -100,17 +111,23 @@ describe("EtsTable", () => {
 
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.strictEqual(table.type, "bag");
+
+    assert.strictEqual(table.writeConcurrency, 64);
   });
 
   it("id", () => {
     const options = {
+      hasDecentralizedCounters: false,
+      hasReadConcurrency: false,
       heir: null,
+      isCompressed: false,
       keypos: 1,
       name: a,
       owner: ERTS.INIT_PID,
       protection: "protected",
       reference: ERTS.uniqueReference(),
       type: "set",
+      writeConcurrency: false,
     };
 
     const namedTable = new EtsTable({...options, isNamed: true});

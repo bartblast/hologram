@@ -17,6 +17,9 @@ import Type from "../type.mjs";
 // - isNamed: whether the table is a named one.
 // - owner: the PID term of the process that owns it.
 // - heir: null, or {pid, data}, where data is null when the heir gets no message.
+// - isCompressed, hasReadConcurrency, writeConcurrency, hasDecentralizedCounters: the settings that
+//   tune the BEAM's speed and memory use, as the BEAM would report them. They change nothing here.
+//   writeConcurrency is false, true, "auto" or a number of locks, and the others are booleans.
 // - objects: for every type but ordered_set, a HashMap that tells keys apart by =:=. It maps a key
 //   to its object in a set, and to a JS array of its objects, oldest first, in a bag or a duplicate
 //   bag. Null in an ordered_set.
@@ -33,7 +36,10 @@ export default class EtsTable {
   static MAX_CHUNK_SIZE = 512;
 
   constructor({
+    hasDecentralizedCounters,
+    hasReadConcurrency,
     heir,
+    isCompressed,
     isNamed,
     keypos,
     name,
@@ -42,6 +48,7 @@ export default class EtsTable {
     reference,
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     type,
+    writeConcurrency,
   }) {
     this.type = type;
     this.keypos = keypos;
@@ -51,6 +58,10 @@ export default class EtsTable {
     this.isNamed = isNamed;
     this.owner = owner;
     this.heir = heir;
+    this.isCompressed = isCompressed;
+    this.hasReadConcurrency = hasReadConcurrency;
+    this.writeConcurrency = writeConcurrency;
+    this.hasDecentralizedCounters = hasDecentralizedCounters;
 
     const isOrdered = type === "ordered_set";
     this.objects = isOrdered ? null : HashMap.EMPTY;

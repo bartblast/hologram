@@ -110,9 +110,9 @@ export default class EtsTables {
   }
 
   // Makes an empty table owned by the current process and returns it, or returns null when the name
-  // is taken. The options must be valid: type, keypos, protection and heir as in EtsTable, isNamed
-  // and the name atom. An heir that isn't alive is stored as none, the way the BEAM does it. The PID
-  // of a stored heir can be a copy, not its process's own PID object.
+  // is taken. The options must be valid: type, keypos, protection, heir and the tuning settings as in
+  // EtsTable, isNamed and the name atom. An heir that isn't alive is stored as none, the way the BEAM
+  // does it. The PID of a stored heir can be a copy, not its process's own PID object.
   static create(options) {
     const {heir, isNamed, name} = options;
 

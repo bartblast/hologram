@@ -17,12 +17,16 @@ defineRuntimeGlobals();
 const myTable = Type.atom("my_table");
 
 const DEFAULT_OPTIONS = {
+  hasDecentralizedCounters: false,
+  hasReadConcurrency: false,
   heir: null,
+  isCompressed: false,
   isNamed: false,
   keypos: 1,
   name: myTable,
   protection: "protected",
   type: "set",
+  writeConcurrency: false,
 };
 
 // An equal reference that is another object, as a decoder builds it before canonicalReference().

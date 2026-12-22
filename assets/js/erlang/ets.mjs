@@ -1577,6 +1577,7 @@ const Erlang_Ets = {
     // The highest keypos the BEAM takes, 2^59 - 1
     const MAX_KEYPOS = 576460752303423487n;
 
+    const MIN_LOCK_COUNT = 64;
     const MAX_LOCK_COUNT = 32768;
 
     const raiseBadarg = (cause) =>
@@ -1597,33 +1598,43 @@ const Erlang_Ets = {
     }
 
     const settings = {
+      hasDecentralizedCounters: false,
+      hasReadConcurrency: false,
       heir: null,
+      isCompressed: false,
       isNamed: false,
       keypos: 1,
       name,
       protection: "protected",
       type: "set",
+      writeConcurrency: false,
     };
 
-    // Whether the last write_concurrency option gives a number of locks
-    let hasFixedLocks = false;
+    // The value of the last decentralized_counters option, null when there's none
+    let decentralizedCountersOption = null;
 
     const isAtomNamed = (term, text) =>
       Type.isAtom(term) && Type.atomToString(term) === text;
 
-    // An undocumented debug option
-    const isFixedLocks = (term) => {
+    // Returns the number of locks the BEAM would use for an undocumented debug option, or null when
+    // the term isn't that option.
+    const fixedLockCount = (term) => {
       if (
         !Type.isTuple(term) ||
         Type.tupleSize(term) !== 2 ||
         !isAtomNamed(Type.tupleGet(term, 0), "debug_hash_fixed_number_of_locks")
       ) {
-        return false;
+        return null;
       }
 
       const count = Type.tupleGet(term, 1);
 
-      return Type.isInteger(count) && count >= 1 && count <= MAX_LOCK_COUNT;
+      if (!Type.isInteger(count) || count < 1 || count > MAX_LOCK_COUNT) {
+        return null;
+      }
+
+      // Rounded down to a power of two
+      return Math.max(1 << (31 - Math.clz32(Number(count))), MIN_LOCK_COUNT);
     };
 
     // These return false for an option that isn't valid.
@@ -1637,6 +1648,12 @@ const Erlang_Ets = {
         case "ordered_set":
           // eslint-disable-next-line hologram/no-term-field-access -- not a term
           settings.type = optionName;
+
+          // On the BEAM an ordered set turns them on, and a later type leaves them so.
+          if (optionName === "ordered_set") {
+            settings.hasDecentralizedCounters = true;
+          }
+
           return true;
 
         case "private":
@@ -1653,13 +1670,37 @@ const Erlang_Ets = {
         case "set":
           return true;
 
-        // Only saves memory on the BEAM
         case "compressed":
+          settings.isCompressed = true;
           return true;
 
         default:
           return false;
       }
+    };
+
+    const applyWriteConcurrency = (value) => {
+      if (Type.isBoolean(value)) {
+        settings.writeConcurrency = Type.isTrue(value);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        if (settings.writeConcurrency && settings.type !== "ordered_set") {
+          settings.hasDecentralizedCounters = false;
+        }
+
+        return true;
+      }
+
+      const mode = isAtomNamed(value, "auto") ? "auto" : fixedLockCount(value);
+
+      if (mode === null) {
+        return false;
+      }
+
+      settings.writeConcurrency = mode;
+      settings.hasDecentralizedCounters = true;
+
+      return true;
     };
 
     const applyPair = (key, value) => {
@@ -1684,18 +1725,16 @@ const Erlang_Ets = {
           );
           return true;
 
-        // These only tune the speed on the BEAM
-
         case "decentralized_counters":
+          decentralizedCountersOption = Type.isTrue(value);
+          return Type.isBoolean(value);
+
         case "read_concurrency":
+          settings.hasReadConcurrency = Type.isTrue(value);
           return Type.isBoolean(value);
 
         case "write_concurrency":
-          hasFixedLocks = isFixedLocks(value);
-
-          return (
-            hasFixedLocks || Type.isBoolean(value) || isAtomNamed(value, "auto")
-          );
+          return applyWriteConcurrency(value);
 
         default:
           return false;
@@ -1742,10 +1781,23 @@ const Erlang_Ets = {
     }
 
     // An ordered set has no hash table to lock.
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    if (hasFixedLocks && settings.type === "ordered_set") {
+    if (
+      typeof settings.writeConcurrency === "number" &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      settings.type === "ordered_set"
+    ) {
       raiseBadarg();
     }
+
+    // Only the owner uses a private table, so the BEAM ignores these settings for it.
+    if (settings.protection === "private") {
+      settings.hasReadConcurrency = false;
+      settings.writeConcurrency = false;
+    }
+
+    settings.hasDecentralizedCounters =
+      settings.writeConcurrency !== false &&
+      (decentralizedCountersOption ?? settings.hasDecentralizedCounters);
 
     const table = ERTS.etsTables.create(settings);
 

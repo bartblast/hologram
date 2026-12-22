@@ -11,6 +11,9 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
 
   @new_name :hologram_ets_test_renamed
 
+  # With one scheduler the BEAM turns write concurrency off, which the client doesn't mirror.
+  @skip_write_concurrency System.schedulers() == 1 && "needs 2 or more schedulers"
+
   # The functions that step from a key, with the ones that start their walks.
   @step_functions [
     next: :first,
@@ -1510,6 +1513,10 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       assert :ets.info(table, :heir) == :none
       assert :ets.info(table, :named_table) == false
       assert :ets.info(table, :owner) == self()
+      assert :ets.info(table, :compressed) == false
+      assert :ets.info(table, :read_concurrency) == false
+      assert :ets.info(table, :write_concurrency) == false
+      assert :ets.info(table, :decentralized_counters) == false
     end
 
     test "table types" do
@@ -1589,6 +1596,129 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       end
     end
 
+    test "compressed" do
+      for protection <- [:private, :protected, :public] do
+        assert setting([:compressed, protection], :compressed) == true
+      end
+    end
+
+    test "read_concurrency" do
+      off = {:read_concurrency, false}
+      on = {:read_concurrency, true}
+
+      for {options, expected} <- [
+            {[off], false},
+            {[on], true},
+            {[on, off], false},
+            {[off, on], true},
+            {[:ordered_set, on], true},
+            {[:public, on], true},
+            {[:private, on], false},
+            {[on, :private], false}
+          ] do
+        assert setting(options, :read_concurrency) == expected
+      end
+    end
+
+    @tag skip: @skip_write_concurrency
+    test "write_concurrency" do
+      auto = {:write_concurrency, :auto}
+      locks = fixed_locks(128)
+      off = {:write_concurrency, false}
+      on = {:write_concurrency, true}
+
+      for {options, expected} <- [
+            {[off], false},
+            {[on], true},
+            {[auto], :auto},
+            {[locks], {:debug_hash_fixed_number_of_locks, 128}},
+            {[on, off], false},
+            {[auto, off], false},
+            {[locks, off], false},
+            {[auto, on], true},
+            {[locks, on], true},
+            {[on, auto], :auto},
+            {[locks, auto], :auto},
+            {[on, locks], {:debug_hash_fixed_number_of_locks, 128}},
+            {[:ordered_set, on], true},
+            {[:ordered_set, auto], :auto},
+            {[:public, on], true},
+            {[:private, on], false},
+            {[:private, auto], false},
+            {[:private, locks], false},
+            {[on, :private], false},
+            {[:ordered_set, :private, on], false}
+          ] do
+        assert setting(options, :write_concurrency) == expected
+      end
+    end
+
+    @tag skip: @skip_write_concurrency
+    test "a fixed number of locks is rounded down to a power of two, at least 64" do
+      for {count, expected} <- [
+            {1, 64},
+            {63, 64},
+            {64, 64},
+            {127, 64},
+            {128, 128},
+            {1000, 512},
+            {32_767, 16_384},
+            {32_768, 32_768}
+          ] do
+        assert setting([fixed_locks(count)], :write_concurrency) ==
+                 {:debug_hash_fixed_number_of_locks, expected}
+      end
+    end
+
+    @tag skip: @skip_write_concurrency
+    test "decentralized_counters" do
+      auto = {:write_concurrency, :auto}
+      counters_off = {:decentralized_counters, false}
+      counters_on = {:decentralized_counters, true}
+      locks = fixed_locks(64)
+      off = {:write_concurrency, false}
+      on = {:write_concurrency, true}
+
+      for {options, expected} <- [
+            # Without the option, the type and write_concurrency decide.
+            {[on], false},
+            {[auto], true},
+            {[locks], true},
+            {[auto, on], false},
+            {[locks, on], false},
+            {[on, auto], true},
+            {[auto, off], false},
+            {[auto, off, on], false},
+            {[:ordered_set], false},
+            {[:ordered_set, on], true},
+            {[on, :ordered_set], true},
+            {[:ordered_set, auto], true},
+
+            # The type at the point of the write_concurrency option counts.
+            {[:ordered_set, on, :bag], true},
+            {[:ordered_set, :bag, on], false},
+
+            # The option wins, wherever it is.
+            {[counters_on, on], true},
+            {[on, counters_on], true},
+            {[counters_off, auto], false},
+            {[auto, counters_off], false},
+            {[counters_off, :ordered_set, on], false},
+            {[on, counters_off, counters_on], true},
+            {[on, counters_on, counters_off], false},
+
+            # They are off without write concurrency.
+            {[counters_on], false},
+            {[counters_on, off], false},
+            {[:ordered_set, counters_on], false},
+            {[:private, auto], false},
+            {[:private, on, counters_on], false},
+            {[:ordered_set, on, :private], false}
+          ] do
+        assert setting(options, :decentralized_counters) == expected
+      end
+    end
+
     test "the last option of each kind wins" do
       table =
         new_table([
@@ -1634,7 +1764,12 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     test "raises ArgumentError if an ordered set has a fixed number of locks" do
       locks = fixed_locks(64)
 
-      for options <- [[:ordered_set, locks], [locks, :ordered_set], [:ordered_set, locks, :set]] do
+      for options <- [
+            [:ordered_set, locks],
+            [locks, :ordered_set],
+            [:ordered_set, locks, :set],
+            [:ordered_set, locks, :private]
+          ] do
         assert_error ArgumentError,
                      build_argument_error_msg(2, "invalid options"),
                      {:ets, :new, [@table_name, options]}
