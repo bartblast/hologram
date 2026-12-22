@@ -2468,8 +2468,9 @@ export default class Interpreter {
     // their keys again.
     const sharedEncodedKeys = new Set();
 
-    // Keys that encode the same can still differ exactly, like -0.0 and 0.0
-    // (#1309), so they count as shared only when they are exactly equal.
+    // Keys that encode the same can still differ exactly, like a function
+    // restored from a page snapshot and one made after the reload (#2465), so
+    // they count as shared only when they are exactly equal.
     for (const encodedKey of encodedKeys1) {
       const [key1, value1] = map1.data[encodedKey];
       const entry2 = map2.data[encodedKey];
