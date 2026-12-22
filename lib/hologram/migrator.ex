@@ -923,14 +923,15 @@ defmodule Hologram.Migrator do
   end
 
   # The NULLs take the declared default before the column tightens over them. Only when
-  # there are any: an enum value added in this transaction cannot be used in it, not even as
-  # the parameter of an UPDATE that matches no row. Asked before the fill: under a unique
-  # index that stands, a fill making rows repeat a key would fail in PostgreSQL - and so would
-  # one writing a row that already repeats the key of an invalid one that still checks writes.
+  # there are any: an enum value the file added can't be used, not even as the parameter of an
+  # UPDATE that matches no row, and the rebuild of its type before this op, which makes it usable,
+  # is skipped when there are none. The unique indexes are asked about before the fill: under
+  # a unique index that stands, a fill making rows repeat a key would fail in PostgreSQL - and so
+  # would one writing a row that already repeats the key of an invalid one that still checks writes.
   # The filled rows' ids are kept for their log entries, so a role that may not create temporary
   # tables can't turn a column required over rows holding nil - see FillLog.create_filled!/0.
   defp apply_op(%{op: :alter_column, fill: value} = op, later_ops) do
-    if nulls?(op) do
+    if nulls?(op.table, op.column) do
       drop_removed_indexes(op.table, {:fill, op.column}, later_ops)
       Preflight.check_fill!(op)
       fill_with_companions(op, value)
@@ -972,7 +973,7 @@ defmodule Hologram.Migrator do
   # An Elixir fn has no SQL, so it can't be asked about beforehand: what it writes meets the
   # column's indexes page by page, and the rules are read back after, as for any computed fill.
   defp apply_op(%{op: :fill_column, function: _function, nulls_only: true} = op, later_ops) do
-    if nulls?(op) do
+    if nulls?(op.table, op.column) do
       drop_removed_indexes(op.table, {:fill, op.column}, later_ops)
       FillCheck.create_filled_ids!()
 
@@ -999,9 +1000,10 @@ defmodule Hologram.Migrator do
 
   # Only the rows holding nil take the expression, so the ones that already hold a value keep it,
   # and only the filled rows' keys and rules are asked about. With no row holding nil there's
-  # nothing to fill, and an enum value this transaction added stays unused.
+  # nothing to fill, and an enum value the file added can't be used, since the rebuild of its type
+  # before this op is skipped then.
   defp apply_op(%{op: :fill_column, nulls_only: true} = op, later_ops) do
-    if nulls?(op) do
+    if nulls?(op.table, op.column) do
       drop_removed_indexes(op.table, {:fill, op.column}, later_ops)
       FillCheck.check_bytes!(op)
       Preflight.check_computed_fill!(op)
@@ -1047,14 +1049,31 @@ defmodule Hologram.Migrator do
     execute_statements(DDL.statements(op))
   end
 
+  # A rebuild making an added enum value usable for a fill of the rows holding NULL in a column does
+  # nothing when no row does: the fill after it doesn't run then either, and the rewrite would be
+  # for nothing - see Hologram.DB.EnumRebuild.
+  defp apply_op(%{op: :rebuild_enum_type, nulls_in: {table, column}} = op, later_ops) do
+    if nulls?(table, column) do
+      op
+      |> Map.delete(:nulls_in)
+      |> apply_op(later_ops)
+    end
+  end
+
   # Converting each column to the rebuilt type rewrites its table, which rebuilds every index
-  # on it - see the alter_column clause above.
+  # on it - see the alter_column clause above. Without a remap every row keeps its label, so no key
+  # of a retired index can come to repeat, and the index stands - see drop_retired_indexes_ahead/3.
   defp apply_op(%{op: :rebuild_enum_type} = op, later_ops) do
+    drop_ahead =
+      if Map.get(op, :remap, []) == [],
+        do: &drop_unbuilt_indexes_ahead/3,
+        else: &drop_removed_indexes/3
+
     op.columns
     |> Enum.group_by(fn {table, _column} -> table end, fn {_table, column} -> column end)
     |> Enum.sort()
     |> Enum.each(fn {table, columns} ->
-      drop_removed_indexes(table, {:rewrite, columns}, later_ops)
+      drop_ahead.(table, {:rewrite, columns}, later_ops)
     end)
 
     execute_statements(DDL.statements(op))
@@ -1411,8 +1430,8 @@ defmodule Hologram.Migrator do
     count
   end
 
-  defp nulls?(op) do
-    statement = DDL.null_exists_statement(op.table, op.column)
+  defp nulls?(table, column) do
+    statement = DDL.null_exists_statement(table, column)
     {:ok, %{rows: [[nulls?]]}} = Connection.query(statement)
 
     nulls?
@@ -1579,7 +1598,10 @@ defmodule Hologram.Migrator do
   # for :drop_index and :rename_index.
   defp drop_removed_indexes(table, change, later_ops) do
     drop_retired_indexes_ahead(table, change, later_ops)
+    drop_unbuilt_indexes_ahead(table, change, later_ops)
+  end
 
+  defp drop_unbuilt_indexes_ahead(table, change, later_ops) do
     removable? = fn index, covered? -> removed_later?(index, table, covered?, later_ops) end
 
     table

@@ -233,6 +233,34 @@ defmodule Hologram.DB.DDL do
   end
 
   @doc """
+  Returns the parameterized statement counting, per entity type, the keys that hold both of two
+  roles in the given role grant table - the grants that would repeat once one role takes the
+  other's name. The given column holds the role, and a key is the grant's other identity columns.
+  The first two parameters are the roles, the third the entity type to look at, or NULL for every
+  one. Each row holds an entity type as text and its count, sorted by the entity type.
+
+  NULLs group together, as the store's unique index compares them. Labels are compared as text,
+  since PostgreSQL refuses an enum value the same transaction added.
+  """
+  @spec grant_clash_check_statement(String.t(), String.t(), String.t()) :: String.t()
+  def grant_clash_check_statement(table, column, entity_type_column) do
+    quoted_column = Mapper.quote_identifier(column)
+    quoted_entity_type = Mapper.quote_identifier(entity_type_column)
+
+    key_columns =
+      RoleGrant.identity_columns()
+      |> List.delete(column)
+      |> Enum.map_join(", ", &Mapper.quote_identifier/1)
+
+    ~s{SELECT #{quoted_entity_type}::text, COUNT(*) } <>
+      ~s{FROM (SELECT #{quoted_entity_type} FROM #{qualified(table)} } <>
+      ~s{WHERE #{quoted_column}::text IN ($1, $2) } <>
+      ~s{AND ($3::text IS NULL OR #{quoted_entity_type}::text = $3) } <>
+      ~s{GROUP BY #{key_columns} HAVING COUNT(DISTINCT #{quoted_column}) > 1) AS clashes } <>
+      "GROUP BY 1 ORDER BY 1"
+  end
+
+  @doc """
   Returns the parameterized statement counting the key groups of the four identity columns that
   more than one of the given role grant table's grants holding the first parameter in the given
   column share. NULLs group together, as the store's unique index compares them.
@@ -512,7 +540,8 @@ defmodule Hologram.DB.DDL do
   the optional value remap as a searched CASE expression), then drop the old type. A
   remap entry carries :from, :to, and :scope - nil to remap the value wherever it
   stands, or {column, value} to remap it only in the rows where that other column holds
-  that value.
+  that value. The :renamed_role_of and :grants_relabeled a role rename's rebuild can carry are for
+  the pre-flight check alone (see `Hologram.DB.Preflight.check!/1`) and render nothing.
   """
   @spec statements(%{atom => any}) :: list(String.t())
   def statements(%{op: :add_column} = op) do
@@ -838,9 +867,11 @@ defmodule Hologram.DB.DDL do
     "WHEN #{quoted_column}::text = #{literal(entry.from)} THEN #{literal(entry.to)}"
   end
 
+  # The scope column is compared as text, because PostgreSQL would read the literal as a value
+  # of the column's enum type, and refuses one the same transaction added.
   defp remap_branch(%{scope: {column, value}} = entry, quoted_column) do
     "WHEN #{quoted_column}::text = #{literal(entry.from)} " <>
-      "AND #{Mapper.quote_identifier(column)} = #{literal(value)} " <>
+      "AND #{Mapper.quote_identifier(column)}::text = #{literal(value)} " <>
       "THEN #{literal(entry.to)}"
   end
 

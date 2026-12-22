@@ -101,19 +101,22 @@ defmodule Hologram.Migration.RowEffects do
   # The keys of a physical op, at any depth, that differ between renders of the same fill: where the
   # line is, what the column's byte limit and rules are where the chunk ends, how the render numbers
   # its fills and created rows, the companions, the revision times and whether a link keeps one, the
-  # mapping and entry the chunk ends with, and whether a fill is checked to leave no nil, none of
-  # which is a member value of a row that predates the draft. A required fill that left a nil would
-  # have stopped the render that ran it.
+  # mapping and entry the chunk ends with, whether a fill is checked to leave no nil, and whose role
+  # a rebuild renames and whether a rename above it moved grants, for its preflight, none of which
+  # is a member value of a row that predates the draft. A required fill that left a nil would have
+  # stopped the render that ran it.
   @unstable_keys [
     :companions,
     :created_max_bytes,
     :entry,
     :fill_number,
+    :grants_relabeled,
     :line,
     :link_kept,
     :mapping,
     :max_bytes,
     :number,
+    :renamed_role_of,
     :required,
     :rules,
     :skipped_times,

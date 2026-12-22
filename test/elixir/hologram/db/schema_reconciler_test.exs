@@ -412,6 +412,72 @@ defmodule Hologram.DB.SchemaReconcilerTest do
     end)
   end
 
+  # Module4's mapping with "c" optional, before added_enum_default_context/0's.
+  defp optional_enum_context do
+    [Module4]
+    |> reconcile_context()
+    |> update_mapping_column(Module4, "c", &%{&1 | default: nil, null: true})
+  end
+
+  # Module4's mapping with a new value "z" of "c", between the ones it has, as the default of
+  # the column, which is required.
+  defp added_enum_default_context do
+    [Module4]
+    |> reconcile_context()
+    |> update_mapping_column(
+      Module4,
+      "c",
+      &%{&1 | default: :z, enum_values: ["x", "z", "y"], null: false}
+    )
+  end
+
+  # Module4's rows, one per given value of "c", which is nil for NULL.
+  defp insert_module4_rows(c_values) do
+    c_values
+    |> Enum.with_index(1)
+    |> Enum.each(fn {c_value, index} ->
+      statement = """
+      INSERT INTO "hologram_data"."test_fixtures_entity_module4"
+        ("id", "a", "b", "c", "d", "created_at", "server_created_at", "server_created_seq", "server_updated_at", "server_updated_seq", "updated_at", "$revisions")
+      VALUES ('00000000-0000-0000-0000-00000000000#{index}', '2026-01-01', now(),
+              #{if c_value, do: "'#{c_value}'", else: "NULL"}, 1.5, now(), now(), 0, now(), 0, now(), '{}')
+      """
+
+      {:ok, _result} = Connection.query(statement)
+    end)
+  end
+
+  defp module4_c_values do
+    {:ok, %{rows: rows}} =
+      Connection.query(
+        ~s(SELECT "c"::text FROM "hologram_data"."test_fixtures_entity_module4" ORDER BY "id")
+      )
+
+    List.flatten(rows)
+  end
+
+  # The file the table's rows are in, which a rewrite of the table replaces.
+  defp module4_file do
+    {:ok, %{rows: [[file]]}} =
+      Connection.query(
+        "SELECT relfilenode FROM pg_catalog.pg_class WHERE oid = $1::text::regclass",
+        [@module4_table]
+      )
+
+    file
+  end
+
+  # The given context with a key over "a" and "c" of Module4.
+  defp with_a_c_key(context) do
+    update_mapping_indexes(context, Module4, fn indexes ->
+      Map.put(indexes, "test_fixtures_entity_module4_a_c_$uidx", %{
+        columns: ["a", "c"],
+        nulls_distinct: true,
+        unique: true
+      })
+    end)
+  end
+
   # Module2's mapping with a unique index over "c".
   defp unique_c_context do
     [Module2]
@@ -2434,6 +2500,96 @@ defmodule Hologram.DB.SchemaReconcilerTest do
 
       assert rows == [[42]]
       assert Introspection.schema() == expected_schema(context)
+    end
+
+    test "fills NULLs with an enum value the run adds" do
+      reconcile(optional_enum_context())
+      insert_module4_rows([nil, "y"])
+
+      context = added_enum_default_context()
+      reconcile(context)
+
+      assert module4_c_values() == ["z", "y"]
+      assert Introspection.schema() == expected_schema(context)
+      assert reconcile(context).ops == []
+    end
+
+    test "fills NULLs with an enum value the run adds under a key that stands" do
+      reconcile(with_a_c_key(optional_enum_context()))
+      insert_module4_rows([nil, "y"])
+
+      context = with_a_c_key(added_enum_default_context())
+      reconcile(context)
+
+      assert module4_c_values() == ["z", "y"]
+      assert Introspection.schema() == expected_schema(context)
+    end
+
+    test "fills NULLs with a value the run adds to an enum type under an old name" do
+      reconcile(optional_enum_context())
+      insert_module4_rows([nil, "y"])
+
+      rename_enum_type_by_hand(
+        "test_fixtures_entity_module4_c_$enum",
+        "test_fixtures_entity_module4_old_$enum"
+      )
+
+      context = added_enum_default_context()
+      reconcile(context)
+
+      assert module4_c_values() == ["z", "y"]
+      assert Introspection.schema() == expected_schema(context)
+    end
+
+    test "makes a column of an empty table required with an enum value the run adds as its default" do
+      reconcile(optional_enum_context())
+
+      context = added_enum_default_context()
+      reconcile(context)
+
+      assert Introspection.schema() == expected_schema(context)
+    end
+
+    test "doesn't rewrite the table for an enum value the run adds when no row holds NULL" do
+      reconcile(optional_enum_context())
+      insert_module4_rows(["x", "y"])
+      file = module4_file()
+
+      context = added_enum_default_context()
+      reconcile(context)
+
+      assert module4_file() == file
+      assert module4_c_values() == ["x", "y"]
+      assert Introspection.schema() == expected_schema(context)
+    end
+
+    test "neither returns nor logs the rebuild that makes an enum value the run adds usable" do
+      reconcile(optional_enum_context())
+      insert_module4_rows([nil])
+
+      {result, log} =
+        ExUnit.CaptureLog.with_log(fn -> reconcile(added_enum_default_context()) end)
+
+      assert Enum.map(result.ops, & &1.op) == [:add_enum_value, :alter_column]
+      refute log =~ "rebuilt enum type"
+    end
+
+    test "raises when filling NULLs with an enum value the run adds makes rows repeat a key" do
+      optional_context = with_a_c_key(optional_enum_context())
+      reconcile(optional_context)
+      insert_module4_rows([nil, nil])
+
+      expected_msg =
+        ~s(cannot make column "c" on table "test_fixtures_entity_module4" required - ) <>
+          ~s{filling its NULLs with the default would make 1 key repeat over ("a", "c") - } <>
+          "fix the data, keep the attribute optional: true, or drop the unique declaration " <>
+          "before making it required"
+
+      assert_error RuntimeError, expected_msg, fn ->
+        reconcile(with_a_c_key(added_enum_default_context()))
+      end
+
+      assert Introspection.schema() == expected_schema(optional_context)
     end
 
     test "fills the sort and search keys of a string it fills when making the string required" do

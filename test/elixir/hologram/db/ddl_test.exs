@@ -332,6 +332,18 @@ defmodule Hologram.DB.DDLTest do
     end
   end
 
+  describe "grant_clash_check_statement/3" do
+    test "counts the keys holding both roles, per entity type" do
+      assert grant_clash_check_statement("hologram_role_grant", "role", "entity_type") ==
+               ~s{SELECT "entity_type"::text, COUNT(*) FROM (SELECT "entity_type" } <>
+                 ~s{FROM "hologram_data"."hologram_role_grant" } <>
+                 ~s{WHERE "role"::text IN ($1, $2) } <>
+                 ~s{AND ($3::text IS NULL OR "entity_type"::text = $3) } <>
+                 ~s{GROUP BY "user_id", "entity_type", "entity_id" } <>
+                 ~s{HAVING COUNT(DISTINCT "role") > 1) AS clashes GROUP BY 1 ORDER BY 1}
+    end
+  end
+
   describe "grant_repeat_check_statement/2" do
     test "counts the identity key groups that repeat among the grants holding the label" do
       assert grant_repeat_check_statement("hologram_role_grant", "role") ==
@@ -1100,7 +1112,7 @@ defmodule Hologram.DB.DDLTest do
 
       assert cast_statement =~
                ~s{USING (CASE WHEN "role"::text = 'editor' } <>
-                 ~s{AND "entity_type" = 'MyApp.Task' THEN 'reviewer' } <>
+                 ~s{AND "entity_type"::text = 'MyApp.Task' THEN 'reviewer' } <>
                  ~s{ELSE "role"::text END)}
     end
 

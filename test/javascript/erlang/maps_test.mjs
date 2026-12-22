@@ -498,6 +498,28 @@ describe("Erlang_Maps", () => {
       assert.deepStrictEqual(result, value);
     });
 
+    it("keeps apart tuple keys whose atoms would join the same way", () => {
+      const key1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const key2 = Type.tuple([Type.atom("a),atom(b")]);
+
+      const map = Type.map([
+        [key1, integer1],
+        [key2, integer2],
+      ]);
+
+      assert.deepStrictEqual(get(key1, map), integer1);
+      assert.deepStrictEqual(get(key2, map), integer2);
+    });
+
+    it("finds the value by another capture of the same function", () => {
+      const buildCapture = () =>
+        Type.functionCapture("String", "length", 1, [], contextFixture());
+
+      const map = Type.map([[buildCapture(), integer1]]);
+
+      assert.deepStrictEqual(get(buildCapture(), map), integer1);
+    });
+
     describe("decoded identifier keys", () => {
       // NEW_PID_EXT of nonode@nohost, ID=11, Serial=222, Creation=0
       const pidBinary = Bitstring.fromBytes([
@@ -1188,6 +1210,15 @@ describe("Erlang_Maps", () => {
 
     it("returns false if the given map doesn't have the given key", () => {
       assertBoxedFalse(is_key(atomC, mapA1B2));
+    });
+
+    it("keeps apart tuple keys whose atoms would join the same way", () => {
+      const key1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const key2 = Type.tuple([Type.atom("a),atom(b")]);
+      const map = Type.map([[key1, integer1]]);
+
+      assertBoxedTrue(is_key(key1, map));
+      assertBoxedFalse(is_key(key2, map));
     });
 
     it("raises BadMapError if the second argument is not a map", () => {
@@ -2020,6 +2051,28 @@ describe("Erlang_Maps", () => {
       ]);
 
       assert.deepStrictEqual(result, expected);
+    });
+
+    it("keeps apart tuple keys whose atoms would join the same way", () => {
+      const key1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const key2 = Type.tuple([Type.atom("a),atom(b")]);
+      const result = put(key2, integer2, Type.map([[key1, integer1]]));
+
+      assert.deepStrictEqual(Object.values(result.data), [
+        [key1, integer1],
+        [key2, integer2],
+      ]);
+    });
+
+    it("keeps apart 0.0 and -0.0 keys", () => {
+      const key1 = Type.float(0.0);
+      const key2 = Type.float(-0.0);
+      const result = put(key2, integer2, Type.map([[key1, integer1]]));
+
+      assert.deepStrictEqual(Object.values(result.data), [
+        [key1, integer1],
+        [key2, integer2],
+      ]);
     });
 
     it("raises BadMapError if the third argument is not a map", () => {
