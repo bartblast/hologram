@@ -5044,7 +5044,7 @@ defmodule Hologram.CompilerTest do
 
       mfas = [
         # implemented in C
-        {:erlang, :group_leader, 0},
+        {:erlang, :load_nif, 2},
         # implemented in C, in a module with no port file
         {:atomics, :get, 2},
         # uses an instruction that can't be compiled yet
@@ -5086,11 +5086,11 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       render: render
     } do
-      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :group_leader, 0}]
+      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :load_nif, 2}]
       result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
 
       port_js = Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
-      stub_js = Encoder.encode_erlang_function(:erlang, :group_leader, 0, @erlang_js_dir)
+      stub_js = Encoder.encode_erlang_function(:erlang, :load_nif, 2, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
       # One line per runtime class and module, after the ports.
