@@ -255,6 +255,7 @@ describe("Elixir_IO", () => {
         sinon.assert.calledOnceWithExactly(consoleErrorStub, "1");
         sinon.assert.notCalled(consoleLogStub);
       } finally {
+        consoleErrorStub.restore();
         Scheduler.reset();
         ERTS.scheduler = null;
       }
