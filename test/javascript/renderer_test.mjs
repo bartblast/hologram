@@ -129,6 +129,7 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Once from "../../assets/js/once.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import Type from "../../assets/js/type.mjs";
 import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
@@ -20144,7 +20145,7 @@ describe("Renderer", () => {
         Type.bitstring("custom_target_from_init"),
       );
 
-      assert.equal(ActionQueue.entries[0].epoch, Hologram.registryEpoch);
+      assert.equal(ActionQueue.entries[0].epoch, PageEpochs.registryEpoch);
     });
 
     it("sets the current component as the target when init/2 sets next action that doesn't have target specified", () => {
@@ -20291,7 +20292,7 @@ describe("Renderer", () => {
           cid,
         );
 
-        assert.equal(epoch, Hologram.registryEpoch);
+        assert.equal(epoch, PageEpochs.registryEpoch);
         assert.strictEqual(ActionQueue.entries.length, 0);
       } finally {
         scheduleActionStub.restore();

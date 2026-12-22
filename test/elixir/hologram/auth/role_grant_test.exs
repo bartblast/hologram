@@ -270,6 +270,22 @@ defmodule Hologram.Auth.RoleGrantTest do
     end
   end
 
+  describe "__declared_relationships__/0" do
+    test "targets the user entity placeholder" do
+      assert RoleGrant.__declared_relationships__() == [
+               {:granted_by, :user_entity, [optional: true]},
+               {:user, :user_entity, []}
+             ]
+    end
+
+    test "resolves to the relationships of the compiled data model" do
+      resolved =
+        Hologram.Entity.resolve_relationships(RoleGrant.__declared_relationships__(), Module14)
+
+      assert resolved == RoleGrant.__relationships__()
+    end
+  end
+
   test "__is_hologram_entity__/0" do
     assert RoleGrant.__is_hologram_entity__()
   end

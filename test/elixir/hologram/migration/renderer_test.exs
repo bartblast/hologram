@@ -9,8 +9,6 @@ defmodule Hologram.Migration.RendererTest do
   alias Hologram.Migration.Value
   alias Hologram.Test.Fixtures.Entity.Module14, as: UserEntity
 
-  @moved_with_names "the next migration file, under the names things have there"
-
   @job_attributes [
     {:actor_kind, :enum, [values: [:user, :visitor, :server]]},
     {:attempt, :integer, []},
@@ -39,6 +37,29 @@ defmodule Hologram.Migration.RendererTest do
   end
 
   defp op_kinds(ops), do: Enum.map(ops, & &1.op)
+
+  # The op right before the one op of the given kind.
+  defp op_before(ops, kind) do
+    [index] = for {%{op: ^kind}, index} <- Enum.with_index(ops), do: index
+
+    Enum.at(ops, index - 1)
+  end
+
+  defp rebuild(table, column, values) do
+    %{
+      op: :rebuild_enum_type,
+      enum_type: "#{table}_#{column}_$enum",
+      values: values,
+      columns: [{table, column}]
+    }
+  end
+
+  # The rebuild before a fill of the rows holding NULL in the column.
+  defp rebuild_for_nulls(table, column, values) do
+    table
+    |> rebuild(column, values)
+    |> Map.put(:nulls_in, {table, column})
+  end
 
   # Two entity types created with required to-ones onto each other, then a rename starting a chunk.
   defp cycle_ops(later_ops \\ []) do
@@ -658,7 +679,7 @@ defmodule Hologram.Migration.RendererTest do
                Enum.at(transactional, position - 1)
     end
 
-    test "refuses a given enum value the file adds to the target's type",
+    test "rebuilds the target's type before creating rows with a given value the file adds to it",
          %{pre_model: pre_model} do
       with_phase =
         put_in(pre_model, [:entity_types, MyApp.User, :attributes], [
@@ -684,12 +705,13 @@ defmodule Hologram.Migration.RendererTest do
         }
       ]
 
-      assert_raise Hologram.CompileError,
-                   ~r/uses the enum value "fresh", which this file adds to its type/,
-                   fn -> render(ops, with_phase) end
+      %{transactional: transactional} = render(ops, with_phase)
+
+      assert op_before(transactional, :create_rows) ==
+               rebuild("my_app_user", "phase", ["draft", "fresh"])
     end
 
-    test "refuses a defaulted enum value the file adds to the target's type",
+    test "rebuilds the target's type before creating rows with a default the file adds to it",
          %{pre_model: pre_model} do
       with_phase =
         put_in(pre_model, [:entity_types, MyApp.User, :attributes], [
@@ -723,9 +745,10 @@ defmodule Hologram.Migration.RendererTest do
         }
       ]
 
-      assert_raise Hologram.CompileError,
-                   ~r/uses the enum value "fresh", which this file adds to its type/,
-                   fn -> render(ops, with_phase) end
+      %{transactional: transactional} = render(ops, with_phase)
+
+      assert op_before(transactional, :create_rows) ==
+               rebuild("my_app_user", "phase", ["draft", "fresh"])
     end
 
     test "refuses an enum value an op above deletes", %{pre_model: pre_model} do
@@ -1161,7 +1184,9 @@ defmodule Hologram.Migration.RendererTest do
                render([create_zone, add_zone, fill], pre_model)
     end
 
-    test "refuses a default the file adds to its enum after a cut", %{pre_model: pre_model} do
+    test "rebuilds an enum before filling a default the file adds to it after a cut", %{
+      pre_model: pre_model
+    } do
       ops = [
         %{
           op: :add_attribute,
@@ -1189,14 +1214,10 @@ defmodule Hologram.Migration.RendererTest do
         }
       ]
 
-      error =
-        assert_raise Hologram.CompileError,
-                     ~r/the default "fresh" of column "grade".*#1687/,
-                     fn ->
-                       render(ops, pre_model)
-                     end
+      %{transactional: transactional} = render(ops, pre_model)
 
-      assert String.ends_with?(error.message, @moved_with_names)
+      assert op_before(transactional, :alter_column) ==
+               rebuild_for_nulls("my_app_task", "grade", ["a", "fresh"])
     end
 
     test "marks a tightening filling a value the file adds below a cut" do
@@ -1817,9 +1838,9 @@ defmodule Hologram.Migration.RendererTest do
       %{op: :rename_attribute, entity_type: MyApp.Task, from: from, to: to, line: 6}
     end
 
-    @refusal ~r/uses the enum value "fresh", which this file adds to its type .*#1687/
-
-    test "refuses a literal of the added value", %{pre_model: pre_model} do
+    test "rebuilds the type before a fill holding a literal of the added value", %{
+      pre_model: pre_model
+    } do
       ops = [
         add_value(:kind, :fresh),
         enum_fill(
@@ -1829,10 +1850,13 @@ defmodule Hologram.Migration.RendererTest do
         )
       ]
 
-      error = assert_raise Hologram.CompileError, @refusal, fn -> render(ops, pre_model) end
+      %{transactional: transactional} = render(ops, pre_model)
 
-      assert error.message =~
-               "so move the op adding the member, with its backfill, to " <> @moved_with_names
+      assert op_kinds(transactional) ==
+               [:add_enum_value, :create_enum_type, :add_column, :rebuild_enum_type, :fill_column]
+
+      assert op_before(transactional, :fill_column) ==
+               rebuild("my_app_task", "kind", ["draft", "live", "fresh"])
     end
 
     test "follows a value renamed after its add", %{pre_model: pre_model} do
@@ -1853,7 +1877,10 @@ defmodule Hologram.Migration.RendererTest do
         ])
       ]
 
-      assert_raise Hologram.CompileError, @refusal, fn -> render(ops, pre_model) end
+      %{transactional: transactional} = render(ops, pre_model)
+
+      assert op_before(transactional, :fill_column) ==
+               rebuild("my_app_task", "kind", ["draft", "live", "fresh"])
     end
 
     test "follows the type through an attribute rename", %{pre_model: pre_model} do
@@ -1867,10 +1894,13 @@ defmodule Hologram.Migration.RendererTest do
         ])
       ]
 
-      assert_raise Hologram.CompileError, @refusal, fn -> render(ops, pre_model) end
+      %{transactional: transactional} = render(ops, pre_model)
+
+      assert op_before(transactional, :fill_column) ==
+               rebuild("my_app_task", "sort", ["draft", "live", "fresh"])
     end
 
-    test "refuses a value added after a rename split the type's own chunk", %{
+    test "rebuilds the type for a value added after a rename split the type's own chunk", %{
       pre_model: pre_model
     } do
       ops = [
@@ -1887,7 +1917,10 @@ defmodule Hologram.Migration.RendererTest do
         enum_fill(:copy, {:coalesce, [{:name, [:grade]}, {:value, :fresh}]}, [:a, :fresh])
       ]
 
-      assert_raise Hologram.CompileError, @refusal, fn -> render(ops, pre_model) end
+      %{transactional: transactional} = render(ops, pre_model)
+
+      assert op_before(transactional, :fill_column) ==
+               rebuild("my_app_task", "grade", ["a", "fresh"])
     end
 
     test "accepts a value on a type the same chunk created", %{pre_model: pre_model} do
@@ -1904,10 +1937,10 @@ defmodule Hologram.Migration.RendererTest do
         enum_fill(:copy, {:coalesce, [{:name, [:grade]}, {:value, :fresh}]}, [:a, :fresh])
       ]
 
-      assert %{transactional: _transactional} = render(ops, pre_model)
+      refute :rebuild_enum_type in op_kinds(render(ops, pre_model).transactional)
     end
 
-    test "refuses a constant tightening using the added value" do
+    test "rebuilds the type before a constant tightening using the added value" do
       pre_model =
         model(%{
           MyApp.Task => %{attributes: [{:kind, :enum, [optional: true, values: [:draft]]}]}
@@ -1924,15 +1957,16 @@ defmodule Hologram.Migration.RendererTest do
         }
       ]
 
-      error =
-        assert_raise Hologram.CompileError,
-                     ~r/the backfill "fresh" of column "kind".*#1687/,
-                     fn -> render(ops, pre_model) end
+      assert [
+               %{op: :add_enum_value},
+               rebuild,
+               %{op: :alter_column, column: "kind", fill: "fresh"}
+             ] = render(ops, pre_model).transactional
 
-      assert String.ends_with?(error.message, @moved_with_names)
+      assert rebuild == rebuild_for_nulls("my_app_task", "kind", ["draft", "fresh"])
     end
 
-    test "refuses a copy into a standing type that the file added a value to" do
+    test "rebuilds a standing type before a copy into it that can hold the added value" do
       pre_model =
         model(%{
           MyApp.Task => %{
@@ -1954,11 +1988,14 @@ defmodule Hologram.Migration.RendererTest do
         }
       ]
 
-      error = assert_raise Hologram.CompileError, @refusal, fn -> render(ops, pre_model) end
+      assert [
+               %{op: :add_enum_value},
+               rebuild,
+               %{op: :fill_column, column: "grade"},
+               %{op: :alter_column, column: "grade"}
+             ] = render(ops, pre_model).transactional
 
-      assert error.message =~
-               "so move the op making the member required, with its backfill, to " <>
-                 @moved_with_names
+      assert rebuild == rebuild_for_nulls("my_app_task", "grade", ["a", "fresh"])
     end
 
     test "accepts a value a rebuild has carried into a new type", %{pre_model: pre_model} do
@@ -1996,7 +2033,12 @@ defmodule Hologram.Migration.RendererTest do
         ])
       ]
 
-      assert %{transactional: _transactional} = render(ops, pre_model)
+      refute :rebuild_enum_type in op_kinds(render(ops, pre_model).transactional)
+    end
+
+    test "rebuilds nothing for an added value no op uses", %{pre_model: pre_model} do
+      assert op_kinds(render([add_value(:kind, :fresh)], pre_model).transactional) ==
+               [:add_enum_value]
     end
   end
 
@@ -4548,6 +4590,93 @@ defmodule Hologram.Migration.RendererTest do
                  value: "reviewer"
                }
              ]
+    end
+
+    # The label can be on grants a deleted role left behind, which the preflight looks for.
+    test "marks the scoped rebuild of a role rename to a label the role type has" do
+      pre =
+        model(%{
+          MyApp.Other => %{roles: [{:editor, []}, {:viewer, []}]},
+          MyApp.Task => %{roles: [{:editor, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [%{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :viewer, line: 3}]
+
+      assert [rebuild_op, %{op: :rederive_grant_ids}] = render(ops, pre).transactional
+
+      assert rebuild_op == %{
+               op: :rebuild_enum_type,
+               enum_type: "hologram_role_grant_role_$enum",
+               values: ["editor", "viewer"],
+               columns: [{"hologram_role_grant", "role"}],
+               remap: [
+                 %{from: "editor", to: "viewer", scope: {"entity_type", "MyApp.Task"}}
+               ],
+               renamed_role_of: {"entity_type", "MyApp.Task"}
+             }
+    end
+
+    test "marks the unscoped rebuild of a role rename to a label the role type has" do
+      pre =
+        model(%{
+          MyApp.Other => %{roles: [{:viewer, []}]},
+          MyApp.Task => %{roles: [{:editor, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [%{op: :rename_role, entity_type: MyApp.Task, from: :editor, to: :viewer, line: 3}]
+
+      assert [rebuild_op, %{op: :rederive_grant_ids}] = render(ops, pre).transactional
+
+      assert rebuild_op == %{
+               op: :rebuild_enum_type,
+               enum_type: "hologram_role_grant_role_$enum",
+               values: ["viewer"],
+               columns: [{"hologram_role_grant", "role"}],
+               remap: [%{from: "editor", to: "viewer", scope: nil}],
+               renamed_role_of: {"entity_type", "MyApp.Task"}
+             }
+    end
+
+    # The refusal of such a rename takes the file back, and the labels the renames above it gave.
+    test "marks a role rename to a label the role type has below a rename that moved grants" do
+      pre =
+        model(%{
+          MyApp.Other => %{roles: [{:editor, []}, {:viewer, []}]},
+          MyApp.Task => %{roles: [{:editor, []}, {:owner, []}]},
+          UserEntity => %{}
+        })
+
+      type_rename = %{op: :rename_entity_type, from: MyApp.Other, to: MyApp.Another, line: 3}
+
+      other_role_rename = %{
+        op: :rename_role,
+        entity_type: MyApp.Task,
+        from: :owner,
+        to: :admin,
+        line: 3
+      }
+
+      role_rename = %{
+        op: :rename_role,
+        entity_type: MyApp.Task,
+        from: :editor,
+        to: :viewer,
+        line: 4
+      }
+
+      relabeled? = fn ops ->
+        ops
+        |> render(pre)
+        |> Map.fetch!(:transactional)
+        |> Enum.find(&Map.has_key?(&1, :renamed_role_of))
+        |> Map.has_key?(:grants_relabeled)
+      end
+
+      assert relabeled?.([type_rename, role_rename])
+      assert relabeled?.([other_role_rename, role_rename])
+      refute relabeled?.([role_rename, other_role_rename])
     end
 
     test "renders a global role rename as the grant store's value rename" do

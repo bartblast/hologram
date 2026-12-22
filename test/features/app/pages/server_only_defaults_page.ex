@@ -21,6 +21,7 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
       <button $click="build_with_literal"> Build with a literal </button>
       <button $click="build_with_new"> Build with new </button>
       <button $click="build_in_erlang_named_module"> Build in an Erlang-named module </button>
+      <button $click="build_with_same_date"> Build with the same date </button>
       <button $click="create_voucher"> Create a voucher </button>
     </p>
     <p>
@@ -30,7 +31,7 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
   end
 
   # Every action runs in the BROWSER, where a struct never holds the default the type declares for
-  # its code.
+  # its server-only fields.
   def action(:build_with_literal, _params, component) do
     put_state(component, :result, "literal_#{kinds(%Voucher{name: "alpha"})}")
   end
@@ -45,6 +46,13 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
     voucher = Entity.new(Voucher, name: "alpha")
 
     put_state(component, :result, "new_#{kinds(voucher)}")
+  end
+
+  # The date is the default the type declares, written again in the page's own code.
+  def action(:build_with_same_date, _params, component) do
+    voucher = %Voucher{expires_on: ~D[2031-02-03], name: "alpha"}
+
+    put_state(component, :result, "date_#{kind(voucher.expires_on)}")
   end
 
   def action(:create_voucher, _params, component) do

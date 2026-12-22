@@ -6378,12 +6378,12 @@ defmodule Hologram.CompilerTest do
       assert normalize_newlines(result) == normalize_newlines(expected)
     end
 
-    # The runtime calls the function with these deps (see defineDataModel() in hologram.mjs).
+    # The runtime calls the function with these deps (see PageCode.defineDataModel() in page_code.mjs).
     test "takes from the deps the classes the runtime hands every script" do
       [_full_match, deps_body] =
         Regex.run(
           ~r/static #deps = \{(.*?)\};/s,
-          File.read!(Path.join([@root_dir, "assets", "js", "hologram.mjs"]))
+          File.read!(Path.join([@root_dir, "assets", "js", "page_code.mjs"]))
         )
 
       runtime_deps = Regex.scan(~r/(\w+):/, deps_body, capture: :all_but_first)
@@ -8002,7 +8002,7 @@ defmodule Hologram.CompilerTest do
       refute String.contains?(js, "globalThis.Hologram.sync")
     end
 
-    # So the runtime waits for no data model bundle (see defineDataModel() in hologram.mjs).
+    # So the runtime waits for no data model bundle (see PageCode.defineDataModel() in page_code.mjs).
     test "sets the data layer constants to null for a build without the data layer" do
       js =
         build_runtime_js([], PLT.start(), PLT.start(), @mfa_sets, [],
@@ -11597,6 +11597,38 @@ defmodule Hologram.CompilerTest do
       assert hide_server_only_defaults(module_def) == module_def
     end
 
+    test "puts the placeholder in a hand-written Inspect lookup of a default that a sigil writes" do
+      module = __MODULE__.InspectHandWrittenSigil
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :expires_on, :date, default: ~D[2031-02-03], server_only: true
+
+        defimpl Inspect do
+          def inspect(_entity, opts) do
+            field = opts.custom_options[:field]
+
+            case %{expires_on: ~D[2031-02-03]} do
+              %{^field => default} -> default
+              %{} -> ""
+            end
+          end
+        end
+      end
+      """
+
+      {_module, impl, beam} = compile_with_inspect(module, code)
+
+      result =
+        impl
+        |> IR.for_module(beam)
+        |> hide_server_only_defaults()
+
+      assert inspect_defaults_ir(result) == %{expires_on: sentinel_ir(:expires_on)}
+    end
+
     test "leaves the derived Inspect the server runs with the defaults" do
       {module, impl, _beam} = derive_inspect(__MODULE__.InspectServer, optional: [:token])
 
@@ -11807,6 +11839,81 @@ defmodule Hologram.CompilerTest do
         assert fields[:h] == IR.for_term!("kept")
         assert Keyword.take(fields, [:a, :b, :c, :d, :e, :f, :g]) == []
       end
+    end
+
+    # The IR of the given function before and after hiding, in a module that defines it with the given
+    # body. The body can use the entity type, whose name starts with the module's, as Entity.
+    defp date_and_time_literal_irs(module, body) do
+      entity_type = "#{inspect(module)}.Entity"
+
+      code = """
+      defmodule #{entity_type} do
+        use Hologram.Entity
+
+        attribute :a, :date, default: ~D[2031-02-03], server_only: true
+        attribute :b, :datetime, default: ~U[2031-02-03 04:05:06.000000Z], server_only: true
+        attribute :c, :time, default: ~T[04:05:06.000000], server_only: true
+        attribute :d, :date, default: ~D[2031-02-03], server_only: true
+      end
+
+      defmodule #{inspect(module)} do
+        alias #{entity_type}
+
+        def literal, do: #{body}
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      {body_ir(module_def, :literal), body_ir(hide_server_only_defaults(module_def), :literal)}
+    end
+
+    test "drops a server-only date or time default that a struct literal writes itself" do
+      {before, result} =
+        date_and_time_literal_irs(__MODULE__.WrittenDefaults, """
+        %Entity{
+          a: ~D[2031-02-03],
+          b: ~U[2031-02-03 04:05:06.000000Z],
+          c: ~T[04:05:06.000000],
+          d: %Date{year: 2031, month: 2, day: 3}
+        }
+        """)
+
+      fields = literal_fields_ir(before)
+
+      for name <- [:a, :b, :c, :d] do
+        assert %IR.RemoteFunctionCall{function: :__struct__} = fields[name]
+      end
+
+      assert literal_fields_ir(result) == Keyword.drop(fields, [:a, :b, :c, :d])
+    end
+
+    test "keeps a server-only date that a struct literal sets to another value than the default" do
+      {before, result} =
+        date_and_time_literal_irs(
+          __MODULE__.WrittenOtherDate,
+          "%Entity{a: ~D[2031-02-03], d: ~D[2031-02-04]}"
+        )
+
+      fields = literal_fields_ir(before)
+
+      assert %IR.RemoteFunctionCall{function: :__struct__} = fields[:d]
+      assert literal_fields_ir(result) == Keyword.drop(fields, [:a, :b, :c])
+    end
+
+    test "puts the placeholder in a map literal of some fields that writes a date default itself" do
+      {before, result} =
+        date_and_time_literal_irs(
+          __MODULE__.WrittenPartialMap,
+          "%{__struct__: Entity, a: ~D[2031-02-03], id: 1}"
+        )
+
+      assert %IR.MapType{} = before
+      assert %IR.MapType{} = result
+
+      fields = literal_fields_ir(before)
+
+      assert literal_fields_ir(result) == Keyword.replace!(fields, :a, sentinel_ir(:a))
     end
 
     test "keeps a negative zero where the default is zero" do

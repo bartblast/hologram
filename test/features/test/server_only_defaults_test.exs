@@ -58,6 +58,15 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
     |> assert_text(css("#result"), ~r/^erlang_named_server_only_alpha$/)
   end
 
+  feature "a struct literal that sets a date to its default shows the field as server-only", %{
+    session: session
+  } do
+    session
+    |> visit(ServerOnlyDefaultsPage)
+    |> click(button("Build with the same date"))
+    |> assert_text(css("#result"), ~r/^date_server_only$/)
+  end
+
   feature "a row created in the browser holds the default on the server", %{session: session} do
     session
     |> visit(ServerOnlyDefaultsPage)

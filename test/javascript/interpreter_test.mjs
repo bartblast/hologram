@@ -5493,6 +5493,32 @@ describe("Interpreter", () => {
         assert.equal(result, 1);
       });
 
+      it("equal references with different trailing zero words as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5]), Type.integer(1)],
+          ]),
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5, 0, 0]), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 0);
+      });
+
+      it("values decide under equal references with different trailing zero words as keys", () => {
+        const result = Interpreter.compareTerms(
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5]), Type.integer(2)],
+          ]),
+          Type.map([
+            [Type.reference("my_node@my_host", 1, [5, 0, 0]), Type.integer(1)],
+          ]),
+        );
+
+        assert.equal(result, 1);
+      });
+
       it("function keys decide in order", () => {
         const fun1 = Type.anonymousFunction(0, [], contextFixture());
         const fun2 = Type.anonymousFunction(0, [], contextFixture());
@@ -13028,6 +13054,31 @@ describe("Interpreter", () => {
       assert.isTrue(Interpreter.isEqual(left, right));
     });
 
+    // fun == fun
+    it("returns true for a boxed local function compared to itself", () => {
+      const fun = Type.anonymousFunction(0, [], contextFixture());
+
+      assert.isTrue(Interpreter.isEqual(fun, fun));
+    });
+
+    // {fun} == {fun}
+    it("returns true for boxed tuples holding the same local function", () => {
+      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const left = Type.tuple([fun]);
+      const right = Type.tuple([fun]);
+
+      assert.isTrue(Interpreter.isEqual(left, right));
+    });
+
+    // %{a: fun} == %{a: fun}
+    it("returns true for boxed maps whose value is the same local function", () => {
+      const fun = Type.anonymousFunction(0, [], contextFixture());
+      const left = Type.map([[Type.atom("a"), fun]]);
+      const right = Type.map([[Type.atom("a"), fun]]);
+
+      assert.isTrue(Interpreter.isEqual(left, right));
+    });
+
     it("returns true for native records sharing a definition", () => {
       const left = nativeRecordFixture();
 
@@ -13747,6 +13798,26 @@ describe("Interpreter", () => {
         );
 
         assert.isFalse(isStrictlyEqual(function1, function2));
+      });
+
+      it("the same local function", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+
+        assert.isTrue(isStrictlyEqual(fun, fun));
+      });
+
+      it("the same local function inside a tuple", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+
+        assert.isTrue(isStrictlyEqual(Type.tuple([fun]), Type.tuple([fun])));
+      });
+
+      it("the same local function as a map value", () => {
+        const fun = Type.anonymousFunction(3, dummyClauses, context);
+        const map1 = Type.map([[Type.atom("a"), fun]]);
+        const map2 = Type.map([[Type.atom("a"), fun]]);
+
+        assert.isTrue(isStrictlyEqual(map1, map2));
       });
     });
 

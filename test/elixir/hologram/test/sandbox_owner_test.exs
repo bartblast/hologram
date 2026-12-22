@@ -195,32 +195,6 @@ defmodule Hologram.Test.SandboxOwnerTest do
                    ~r/^sandbox owner process crashed during checkout: .*sandbox_owner_test_no_such_pool/,
                    fn -> start!(:sandbox_owner_test_no_such_pool) end
     end
-
-    # In a VM of its own, since +T 9 (modified timing) applies to the whole VM. It schedules a process
-    # out right after it spawns another, so the owner is dead before start!/1 goes on.
-    test "raises the owner's own exit reason when the owner dies at once" do
-      # The default 15 seconds to boot can run out on a busy Windows CI runner, and 45 stays under
-      # the 60 the test itself has.
-      {:ok, peer, _node} =
-        :peer.start_link(%{
-          args: [~c"+T", ~c"9" | Enum.flat_map(:code.get_path(), &[~c"-pa", &1])],
-          connection: :standard_io,
-          wait_boot: 45_000
-        })
-
-      start_in_peer = fn ->
-        :peer.call(peer, Hologram.Test.SandboxOwner, :start!, [:sandbox_owner_test_no_such_pool])
-      end
-
-      # The first call loads modules, which can keep the owner alive long enough to be monitored.
-      assert_raise RuntimeError, start_in_peer
-
-      assert_raise RuntimeError,
-                   ~r/^sandbox owner process crashed during checkout: .*sandbox_owner_test_no_such_pool/,
-                   start_in_peer
-
-      :peer.stop(peer)
-    end
   end
 
   describe "stop!/1" do

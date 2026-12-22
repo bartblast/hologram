@@ -24,6 +24,7 @@ import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Logger from "../../assets/js/logger.mjs";
+import PageUser from "../../assets/js/page_user.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
@@ -2134,7 +2135,7 @@ describe("Sse", () => {
       });
 
       // The receipts are the page's, and a page mounted for the new identity holds them before
-      // any handshake under it answers (see Hologram.pageIdentityPeriod).
+      // any handshake under it answers (see PageUser.identityPeriod).
       it("reloads when a page mounted for the new identity had every receipt rejected", async () => {
         Sse.receiptsPeriod = IdentityTracker.period;
 
@@ -2149,7 +2150,7 @@ describe("Sse", () => {
       // The page stays on screen, and a receipt added for the new identity is the new identity's.
       it("reloads when a receipt added after the first handshake under it is rejected", async () => {
         // The page was mounted for the identity the tab left.
-        Hologram.pageIdentityPeriod = Sse.receiptsPeriod;
+        PageUser.identityPeriod = Sse.receiptsPeriod;
 
         try {
           stubHandshakeResponse({refreshedReceipts: Type.list()});
@@ -2164,7 +2165,7 @@ describe("Sse", () => {
 
           sinon.assert.calledOnce(globalThis.window.location.reload);
         } finally {
-          Hologram.pageIdentityPeriod = null;
+          PageUser.identityPeriod = null;
         }
       });
     });

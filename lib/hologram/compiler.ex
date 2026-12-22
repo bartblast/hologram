@@ -111,7 +111,7 @@ defmodule Hologram.Compiler do
   ]
 
   # The runtime's classes a page bundle, a chunk or the data model bundle is defined with (see
-  # render_script_deps/1). The keys of Hologram.#deps in assets/js/hologram.mjs.
+  # render_script_deps/1). The keys of PageCode.#deps in assets/js/page_code.mjs.
   @script_deps ~w(
     Bitstring
     ERTS
@@ -860,8 +860,8 @@ defmodule Hologram.Compiler do
   The statement cannot run when the bundle does: the terms it builds need the runtime's classes,
   and the bundle can run before the runtime has. So the bundle leaves a function behind that runs
   the statement given the runtime's classes, and dispatches `hologram:dataModelLoaded`, and the
-  runtime calls the function before it boots (see `defineDataModel()` in
-  `assets/js/hologram.mjs`).
+  runtime calls the function before it boots (see `PageCode.defineDataModel()` in
+  `assets/js/page_code.mjs`).
   """
   @spec build_data_model_js(String.t()) :: String.t()
   def build_data_model_js(sync_constants_js) do
@@ -1479,7 +1479,7 @@ defmodule Hologram.Compiler do
     subsystems = Enum.map(subsystem_keys, &fetch_optional_runtime_subsystem!/1)
 
     # Set here only by a build without the data layer, so that the runtime does not wait for a data
-    # model bundle (see defineDataModel() in assets/js/hologram.mjs).
+    # model bundle (see PageCode.defineDataModel() in assets/js/page_code.mjs).
     sync_constants_js =
       if :data_layer in subsystem_keys, do: "", else: "\n\nglobalThis.Hologram.sync = null;"
 
@@ -5118,7 +5118,7 @@ defmodule Hologram.Compiler do
   # value is the default it stands in for (see hidden_values/2), or the value itself.
   defp hidden_value(%IR.AtomType{value: name}, value, hidden_values) do
     with {default, sentinel} <- hidden_values[name],
-         true <- sort_map_pairs(value) === default do
+         true <- normalize_literal(value) === default do
       sentinel
     else
       _other_value -> value
@@ -5497,7 +5497,7 @@ defmodule Hologram.Compiler do
           sentinel = sentinels[name],
           into: %{} do
         default_ir = IR.for_term!(opts[:default])
-        {name, {sort_map_pairs(default_ir), sentinel}}
+        {name, {normalize_literal(default_ir), sentinel}}
       end
     else
       %{}
@@ -5836,6 +5836,46 @@ defmodule Hologram.Compiler do
     info.records? and Enum.any?(module_mfas, &CallGraph.records_vertex?/1)
   end
 
+  # The given literal's IR in the one form that the same term always gets, for a comparison. The order a
+  # literal of a map or a struct (like a date) lists its pairs in differs between the beam and the IR of
+  # the same term, so the pairs of each map in it are sorted. A struct that code writes itself, a sigil
+  # like ~D included, is a call of the type's __struct__/1, so it becomes the map that the call builds.
+  defp normalize_literal(%IR.MapType{data: data}) do
+    sorted_data =
+      data
+      |> Enum.map(fn {key, value} -> {normalize_literal(key), normalize_literal(value)} end)
+      |> Enum.sort()
+
+    %IR.MapType{data: sorted_data}
+  end
+
+  defp normalize_literal(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{} = module,
+           function: :__struct__,
+           args: [%IR.ListType{data: pairs}]
+         } = call
+       ) do
+    if Enum.all?(pairs, &match?(%IR.TupleType{data: [_key, _value]}, &1)) do
+      fields = Enum.map(pairs, fn %IR.TupleType{data: [key, value]} -> {key, value} end)
+
+      normalize_literal(%IR.MapType{data: [{@struct_key_ir, module} | fields]})
+    else
+      call
+    end
+  end
+
+  # IR.for_term!/1 builds an improper list as nested cons operators.
+  defp normalize_literal(%IR.ConsOperator{head: head, tail: tail} = ir) do
+    %{ir | head: normalize_literal(head), tail: normalize_literal(tail)}
+  end
+
+  defp normalize_literal(%{data: data} = ir) when is_list(data) do
+    %{ir | data: Enum.map(data, &normalize_literal/1)}
+  end
+
+  defp normalize_literal(ir), do: ir
+
   # The statuses of an error page, nil for a page with a route. A page whose entry holds neither has
   # a route built at runtime, or its beam has no literals to read, so the page is asked.
   defp page_error_statuses(page_module, %{error_statuses: nil, route: nil}) do
@@ -6164,38 +6204,15 @@ defmodule Hologram.Compiler do
     |> Map.new(&{&1, IR.for_term!(%ServerOnly{__meta__: %{field: &1}})})
   end
 
-  # Mirrors evaluate_prop_value/1 in the renderer: a lone expression yields its term as it is, and
-  # anything else is rendered to a string. So a value is known here only when the expression is a
-  # literal, or when the value is text with nothing interpolated into it.
-
   defp shared_prefix_length([head | first_rest], [head | second_rest]) do
     1 + shared_prefix_length(first_rest, second_rest)
   end
 
   defp shared_prefix_length(_first, _second), do: 0
 
-  # The given literal's IR with the pairs of each map in it sorted. The order a literal of a map or a
-  # struct (like a date) lists its pairs in differs between the beam and the IR of the same term.
-  defp sort_map_pairs(%IR.MapType{data: data}) do
-    sorted_data =
-      data
-      |> Enum.map(fn {key, value} -> {sort_map_pairs(key), sort_map_pairs(value)} end)
-      |> Enum.sort()
-
-    %IR.MapType{data: sorted_data}
-  end
-
-  # IR.for_term!/1 builds an improper list as nested cons operators.
-  defp sort_map_pairs(%IR.ConsOperator{head: head, tail: tail} = ir) do
-    %{ir | head: sort_map_pairs(head), tail: sort_map_pairs(tail)}
-  end
-
-  defp sort_map_pairs(%{data: data} = ir) when is_list(data) do
-    %{ir | data: Enum.map(data, &sort_map_pairs/1)}
-  end
-
-  defp sort_map_pairs(ir), do: ir
-
+  # Mirrors evaluate_prop_value/1 in the renderer: a lone expression yields its term as it is, and
+  # anything else is rendered to a string. So a value is known here only when the expression is a
+  # literal, or when the value is text with nothing interpolated into it.
   defp static_prop_value([
          %IR.TupleType{data: [%IR.AtomType{value: :expression}, %IR.TupleType{data: [expr]}]}
        ]) do

@@ -18,6 +18,7 @@ import Interpreter from "./interpreter.mjs";
 import KeyboardEvent from "./events/keyboard_event.mjs";
 import Nesting from "./nesting.mjs";
 import Once from "./once.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
@@ -3786,7 +3787,7 @@ export default class Renderer {
       // the page it rendered into - or once its delay has elapsed, when it has one.
       Hologram.enqueueActionAfterDelay(
         actionWithTarget,
-        Hologram.registryEpoch,
+        PageEpochs.registryEpoch,
       );
     }
   }

@@ -849,12 +849,13 @@ export default class DataLayer {
       }
 
       // After the follow above, whose reset would clear it: the store read judges the page's rows
-      // by the point its render read at, the digest of the sync tokens it was worked out under and
-      // the rebuild its node knew (see LocalDatabase.restore).
+      // by the point its render read at, the digest of the sync tokens it was worked out under, the
+      // rebuild its node knew and the rules they were judged by (see LocalDatabase.restore).
       LocalDatabase.noteCarriedPoint(
         mountData.syncPoint ?? null,
         syncTokensDigest,
         rebuildSeq,
+        mountData.syncPolicyDigest ?? null,
       );
 
       // Only while no digest of the sync tokens is known. A page can name an older digest than the
@@ -865,8 +866,15 @@ export default class DataLayer {
         LocalDatabase.adoptSyncTokensDigest(syncTokensDigest);
       }
 
+      // How far the log went when the rows were read says something only under the digest of the sync
+      // tokens held, as the rows' numbers do.
+      const isUnderHeldDigest =
+        syncTokensDigest !== null &&
+        syncTokensDigest === LocalDatabase.syncTokensDigest();
+
       const filed = Deltas.apply(mountData.syncRows, {
         insertOnly: true,
+        logSeq: isUnderHeldDigest ? (mountData.syncLogSeq ?? null) : null,
         syncTokensDigest,
       });
 

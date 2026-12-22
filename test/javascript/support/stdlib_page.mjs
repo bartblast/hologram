@@ -6,11 +6,11 @@
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import ElementRefRegistry from "../../../assets/js/element_ref_registry.mjs";
-import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import MemoryStorage from "../../../assets/js/memory_storage.mjs";
+import PortedFunctions from "../../../assets/js/ported_functions.mjs";
 import ScriptRegistry from "../../../assets/js/script_registry.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
@@ -21,7 +21,7 @@ import {
   resultJson,
 } from "./bytecode_runner.mjs";
 
-// The classes a script's define function takes, the ones the Hologram class hands to it.
+// The classes a script's define function takes, the ones PageCode hands to it (see PageCode.#deps).
 export const deps = {
   Bitstring,
   ERTS,
@@ -199,6 +199,6 @@ export function start({appVersions, config, pcre2Version}) {
   ERTS.appVersions = appVersions;
   ERTS.pcre2Version = pcre2Version;
 
-  Hologram.defineManuallyPortedFunctions();
+  PortedFunctions.define();
   ScriptRegistry.defineLoaded(deps);
 }
