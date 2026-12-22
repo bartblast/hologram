@@ -802,6 +802,14 @@ defmodule Hologram.Compiler.CallGraph do
     {Regex, :safe_run, 3}
   ]
 
+  # The edges only a build with pausable execution on needs. The error formatter of :io, which is in
+  # every app's runtime, explains a POSIX error with :erl_posix_msg. Only a device process the app
+  # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer.
+  # TODO: in #2304, move these edges to @erlang_mfa_edges once pausable execution is always on.
+  @pausable_execution_edges [
+    {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
+  ]
+
   # The functions that run only on the server: the SQL surface, which reads the database through
   # the driver and hands back names for SQL text. A page whose client code reaches one would have
   # its server call tree transpiled into the bundle, down to the driver, so the build refuses it (see
@@ -848,9 +856,10 @@ defmodule Hologram.Compiler.CallGraph do
   where the callee module is read from data (e.g. a struct's calendar field),
   edges needed by client-runtime mechanisms (e.g. error message derivation),
   edges from the functions of IO.ANSI that return escape codes to the port that
-  shows them in the browser's console, and an edge from each ported Erlang
+  shows them in the browser's console, an edge from each ported Erlang
   function that calls callbacks to the callback call vertex (see
-  `callback_call_vertex/0`).
+  `callback_call_vertex/0`), and the edges only a build with pausable execution
+  on needs (see `Hologram.pausable_execution?/0`).
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
@@ -859,6 +868,12 @@ defmodule Hologram.Compiler.CallGraph do
 
     callback_call_edges = Enum.map(@async_ported_erlang_mfas, &{&1, @callback_call_vertex})
 
+    # The digest of an Erlang module holds the setting (see CompiledErlang.digest/3), so switching it
+    # rebuilds the modules these edges start from, which drops the edges. That needs those modules to
+    # be in every graph, which holds for :io, as the client runtime reaches it.
+    pausable_execution_edges =
+      if Hologram.pausable_execution?(), do: @pausable_execution_edges, else: []
+
     update_graph(pid, fn graph ->
       graph
       |> Digraph.add_edges(@ansi_edges)
@@ -866,6 +881,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Digraph.add_edges(@dynamic_dispatch_edges)
       |> Digraph.add_edges(@erlang_mfa_edges)
       |> Digraph.add_edges(callback_call_edges)
+      |> Digraph.add_edges(pausable_execution_edges)
     end)
 
     call_graph

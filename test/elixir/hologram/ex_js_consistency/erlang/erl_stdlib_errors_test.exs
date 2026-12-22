@@ -1166,6 +1166,142 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    # The functions with the device given.
+    @io_calls_with_device [
+      format: [:my_device, "a", []],
+      fwrite: [:my_device, "a", []],
+      nl: [:my_device],
+      put_chars: [:my_device, "a"],
+      write: [:my_device, 1]
+    ]
+
+    @io_calls_without_device [
+      format: ["a", []],
+      fwrite: ["a", []],
+      nl: [],
+      put_chars: ["a"],
+      write: [1]
+    ]
+
+    @no_translation {:device, {:no_translation, :unicode, :latin1}}
+    @no_translation_text "device failed to transcode string from unicode to latin1"
+
+    # What io_lib:format("~ts (~tp)", ...) gives.
+    @posix_text [~c"operation not supported", ?\s, ?(, ~c"enotsup", ?)]
+
+    test "io: reasons of a device process: failed translation, with the device given" do
+      for {name, args} <- @io_calls_with_device do
+        assert format_io_error(name, args, @no_translation) == %{1 => @no_translation_text}
+      end
+    end
+
+    test "io: reasons of a device process: failed translation, without the device" do
+      for {name, args} <- @io_calls_without_device do
+        assert format_io_error(name, args, @no_translation) == %{general: @no_translation_text}
+      end
+    end
+
+    test "io: reasons of a device process: failed translation, another function" do
+      assert format_io_error(:get_line, [:my_device], @no_translation) == %{
+               general: @no_translation_text
+             }
+    end
+
+    test "io: reasons of a device process: failed translation, encodings that aren't plain atoms" do
+      long_list = Enum.to_list(1000..1030)
+
+      test_cases = [
+        {"é", :"Ã©", ~s(device failed to transcode string from <<"Ã©">> to 'Ã©')},
+        {long_list, :latin1,
+         "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" <>
+           "                                        1007,1008,1009,1010,1011,1012,1013,\n" <>
+           "                                        1014,1015,1016,1017,1018,1019,1020,\n" <>
+           "                                        1021,1022,1023,1024,1025,1026,1027,\n" <>
+           "                                        1028,1029,1030] to latin1"},
+        {:unicode, long_list,
+         "device failed to transcode string from unicode to [1000,1001,1002,1003,1004,\n" <>
+           "                                                   1005,1006,1007,1008,1009,\n" <>
+           "                                                   1010,1011,1012,1013,1014,\n" <>
+           "                                                   1015,1016,1017,1018,1019,\n" <>
+           "                                                   1020,1021,1022,1023,1024,\n" <>
+           "                                                   1025,1026,1027,1028,1029,\n" <>
+           "                                                   1030]"},
+        {long_list, long_list,
+         "device failed to transcode string from [1000,1001,1002,1003,1004,1005,1006,\n" <>
+           "                                        1007,1008,1009,1010,1011,1012,1013,\n" <>
+           "                                        1014,1015,1016,1017,1018,1019,1020,\n" <>
+           "                                        1021,1022,1023,1024,1025,1026,1027,\n" <>
+           "                                        1028,1029,1030] to [1000,1001,1002,\n" <>
+           "                                                            1003,1004,1005,\n" <>
+           "                                                            1006,1007,1008,\n" <>
+           "                                                            1009,1010,1011,\n" <>
+           "                                                            1012,1013,1014,\n" <>
+           "                                                            1015,1016,1017,\n" <>
+           "                                                            1018,1019,1020,\n" <>
+           "                                                            1021,1022,1023,\n" <>
+           "                                                            1024,1025,1026,\n" <>
+           "                                                            1027,1028,1029,\n" <>
+           "                                                            1030]"}
+      ]
+
+      for {from, to, text} <- test_cases do
+        cause = {:device, {:no_translation, from, to}}
+
+        assert format_io_error(:nl, [:my_device], cause) == %{1 => text}
+      end
+    end
+
+    test "io: reasons of a device process: POSIX error, with the device given" do
+      for {name, args} <- @io_calls_with_device do
+        assert format_io_error(name, args, {:device, :enotsup}) == %{1 => @posix_text}
+      end
+    end
+
+    test "io: reasons of a device process: POSIX error, without the device" do
+      for {name, args} <- @io_calls_without_device do
+        assert format_io_error(name, args, {:device, :enotsup}) == %{general: @posix_text}
+      end
+    end
+
+    test "io: reasons of a device process: POSIX error, put_chars with bad characters" do
+      bad_char_data = "not valid character data (an iodata term)"
+
+      assert format_io_error(:put_chars, [:my_device, [:x]], {:device, :enotsup}) == %{
+               1 => @posix_text,
+               2 => bad_char_data
+             }
+
+      assert format_io_error(:put_chars, [[:x]], {:device, :enotsup}) == %{
+               :general => @posix_text,
+               1 => bad_char_data
+             }
+    end
+
+    test "io: reasons of a device process: POSIX error, another function" do
+      assert format_io_error(:get_line, [:my_device], {:device, :enotsup}) == %{}
+    end
+
+    # The JavaScript test also covers format and fwrite, which OTP explains by the format string.
+    test "io: reasons of a device process: another atom, quoted when Erlang quotes it" do
+      for {reason, text} <- [
+            {:"Foo bar", "unknown error: 'Foo bar'"},
+            {:zażółć, "unknown error: 'zażółć'"}
+          ],
+          {name, args} <- @io_calls_with_device ++ @io_calls_without_device,
+          name not in [:format, :fwrite] do
+        assert format_io_error(name, args, {:device, reason}) == %{general: text}
+      end
+    end
+
+    # OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+    test "io: reasons of a device process: a reason that isn't an atom" do
+      for {name, args} <- @io_calls_with_device ++ @io_calls_without_device do
+        assert_raise ArgumentError, fn ->
+          format_io_error(name, args, {:device, {:foo, 1}})
+        end
+      end
+    end
+
     test "lists keyfind: bad position" do
       stacktrace = [{:lists, :keyfind, [:k, :bad, [k: 1]], @error_info}]
 

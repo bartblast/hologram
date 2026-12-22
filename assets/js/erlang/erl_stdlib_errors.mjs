@@ -5,6 +5,7 @@ import Erlang from "./erlang.mjs";
 import Erlang_Binary from "../erlang/binary.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Unicode from "../erlang/unicode.mjs";
+import ErlangTermPrinter from "../erlang_term_printer.mjs";
 import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -788,13 +789,14 @@ const Erlang_Erl_Stdlib_Errors = {
   // End _format_ets_error/3
   // Deps: [:erl_stdlib_errors._must_be_list/1]
 
-  // Mirrors OTP's private format_io_error/3 and its format_io_error/4 and format_io_error_cause/4
-  // helpers. The cause is {io, Reason} when the io module found the error itself, and
-  // {device, Reason} when it's the device's reply. OTP explains a reason of a device that is a POSIX
-  // error or a failed translation to latin1 too. The browser's devices never answer with them to the
-  // requests of these functions, so those clauses are omitted. The atoms they do answer with need no
-  // quotes.
-  // TODO: in #2733, explain these reasons of a device process the app wrote, and quote its atoms.
+  // Mirrors OTP's private format_io_error/3 and its format_io_error/4, format_io_error_cause/4 and
+  // maybe_posix_message/2 helpers. The cause is {io, Reason} when the io module found the error
+  // itself, and {device, Reason} when it's the device's reply.
+  //
+  // The text of a POSIX error comes from OTP's erl_posix_msg, which only a build with pausable
+  // execution has (see Hologram.Compiler.CallGraph.add_non_discoverable_edges/1), since only a device
+  // process the app wrote answers with such an error. It's no dep of this function, because every
+  // app's runtime has this function.
   // Start _format_io_error/3
   "_format_io_error/3": (fun, argsOrArity, cause) => {
     const args = Type.isProperList(argsOrArity)
@@ -859,6 +861,24 @@ const Erlang_Erl_Stdlib_Errors = {
       raiseFunctionClause();
     }
 
+    if (
+      Type.isTuple(reason) &&
+      Type.tupleSize(reason) === 3 &&
+      Interpreter.isStrictlyEqual(
+        Type.tupleGet(reason, 0),
+        Type.atom("no_translation"),
+      )
+    ) {
+      const [from, to] = Type.tupleToArray(reason).slice(1);
+
+      let fragment = "device failed to transcode string from ";
+      fragment += ErlangTermPrinter.printAfter(fragment, from);
+      fragment += " to ";
+      fragment += ErlangTermPrinter.printAfter(fragment, to);
+
+      return hasDevice ? [fragment] : [{general: fragment}];
+    }
+
     // OTP's formatter crashes when the reason isn't an atom, like the {put_chars, unicode, Chars}
     // of the user device, or when the arguments are missing. Elixir rescues that into the bare
     // "argument error", which no fragments give.
@@ -866,10 +886,51 @@ const Erlang_Erl_Stdlib_Errors = {
       return [];
     }
 
+    // The fragments with the text of the reason's POSIX error, or null when it's no such error. The
+    // text is chardata of the same shape as OTP's.
+    const maybePosixFragments = () => {
+      // Looked up for each error, since a page's bundle can bring the module later. A missing
+      // function reads as one that raises, hence the check for an own property.
+      const posixModule = globalThis.Erlang_Erl_Posix_Msg ?? {};
+
+      if (!Object.hasOwn(posixModule, "message/1")) {
+        return null;
+      }
+
+      const message = posixModule["message/1"](reason);
+
+      const text = Type.listToArray(message)
+        .map((char) => String.fromCodePoint(Number(Type.integerToBigInt(char))))
+        .join("");
+
+      if (text.startsWith("unknown POSIX error")) {
+        return null;
+      }
+
+      const fragment = Type.list([
+        message,
+        Type.integer(32),
+        Type.integer(40),
+        Type.charlist(reasonName),
+        Type.integer(41),
+      ]);
+
+      return hasDevice ? [fragment] : [{general: fragment}];
+    };
+
+    const unknownErrorFragment = () => ({
+      general: `unknown error: ${ErlangTermPrinter.printAtom(reason)}`,
+    });
+
     switch (funName) {
+      // TODO: in #2738, explain a wrong format string or wrong arguments of format and fwrite.
+      case "format":
+      case "fwrite":
+        return maybePosixFragments() ?? [];
+
       case "nl":
       case "write":
-        return [{general: `unknown error: ${reasonName}`}];
+        return maybePosixFragments() ?? [unknownErrorFragment()];
 
       case "put_chars": {
         if (!Type.isList(argsOrArity) || Type.isEmptyList(argsOrArity)) {
@@ -881,15 +942,18 @@ const Erlang_Erl_Stdlib_Errors = {
           hasDevice ? args[1] : Type.listHead(argsOrArity),
         );
 
+        const posixFragments = maybePosixFragments();
+
+        if (posixFragments !== null) {
+          return [...posixFragments, charsError];
+        }
+
         const fragment =
-          charsError === ""
-            ? {general: `unknown error: ${reasonName}`}
-            : charsError;
+          charsError === "" ? unknownErrorFragment() : charsError;
 
         return hasDevice ? ["", fragment] : [fragment];
       }
 
-      // TODO: in #2738, explain a wrong format string or wrong arguments of format and fwrite.
       default:
         return [];
     }
