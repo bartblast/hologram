@@ -7457,6 +7457,33 @@ defmodule Hologram.CompilerTest do
       assert with_ansi =~ ~s/defineErlangFunction("io", "_style_ansi_text", 2/
     end
 
+    test "renders the port that explains format errors only when it's reached", %{
+      call_graph: call_graph,
+      encode_plt: encode_plt,
+      ir_plt: ir_plt
+    } do
+      # As the compile lists them.
+      runtime_mfas =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+        |> CallGraph.list_runtime_mfas()
+
+      opts = [js_dir: @js_dir, subsystems: [:data_layer]]
+      format_mfas = [{:erl_stdlib_errors, :_check_io_format, 3}, {:io, :format, 2}]
+
+      without_format = build_runtime_js(runtime_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      with_format =
+        build_runtime_js(runtime_mfas ++ format_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      # The runtime has the port's name either way, since it looks the port up by it.
+      definition = ~s/defineErlangFunction("erl_stdlib_errors", "_check_io_format", 3/
+
+      refute without_format =~ definition
+      assert with_format =~ definition
+    end
+
     test "renders nothing for the records vertex of a module that defines no records", %{
       encode_plt: encode_plt,
       ir_plt: ir_plt

@@ -291,4 +291,30 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
 
     assert_runs_like_beam(source, calls, tmp_dir, otp_opts())
   end
+
+  # The device answers put_chars both when formatting fails and when it can't print the text, so the
+  # formatter runs io_lib:format/2 again to tell them apart.
+  test "explaining format errors of standard_error", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_format_error).
+    -export([explain/1]).
+    explain(Args) ->
+      Info = \#{cause => {device, put_chars}, module => erl_stdlib_errors},
+      erl_stdlib_errors:format_error(badarg, [{io, format, Args, [{error_info, Info}]}]).
+    """
+
+    calls = [
+      {:explain, [["~s", [[300]]]]},
+      {:explain, [[:standard_error, "~ts", [[0xD800]]]]},
+      {:explain, [[:standard_error, "~p", []]]}
+    ]
+
+    assert run_beam(compile_erlang(source), calls) == [
+             {:ok, %{1 => "failed to format string"}},
+             {:ok, %{general: "unknown error: put_chars"}},
+             {:ok, %{2 => "wrong number of arguments"}}
+           ]
+
+    assert_runs_like_beam(source, calls, tmp_dir, otp_opts())
+  end
 end
