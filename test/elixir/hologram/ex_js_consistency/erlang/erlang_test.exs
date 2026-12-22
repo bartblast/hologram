@@ -12257,6 +12257,123 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "gives the values of and, or and self in a body" do
+      and_false = {:and, true, false}
+      or_true = {:or, false, true}
+
+      rows = [
+        {{:and, true}, true},
+        {{:and, true, true, false}, false},
+        {{:or, false, false, true}, true},
+        {{:or, false}, false},
+        {{{and_false, :"$1"}}, {false, 1}},
+        {[:"$1", or_true], [1, true]},
+        {%{a: and_false}, %{a: false}},
+        {{:and, {:<, :"$1", :"$2"}, {:is_list, :"$$"}}, true},
+        {{:or, and_false, {:not, or_true}}, false},
+        {{:self}, self()},
+        {{{{:self}, :"$1"}}, {self(), 1}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "gives 'EXIT' for an and or an or that fails in a body, and goes on with the rest" do
+      rows = [
+        {{:and, 5}, :EXIT},
+        {{:and, false, {:hd, :"$1"}}, :EXIT},
+        {{:or, true, {:hd, :"$1"}}, :EXIT},
+        {{:and, false, 5}, :EXIT},
+        {{{:"$1", {:or, 5}, :"$2"}}, {1, :EXIT, 2}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "tries the next clause when a special form in a guard fails or doesn't give true" do
+      rows = [
+        {{:and, true}, :a},
+        {{:and, true, true, false}, :b},
+        {{:or, false, false, true}, :a},
+        {{:or, false}, :b},
+        {{:and, {:<, :"$1", :"$2"}, {:is_list, :"$$"}}, :a},
+        {{:is_pid, {:self}}, :a},
+        {{:self}, :b},
+        {{:and, 5}, :b},
+        {{:and, false, {:hd, :"$1"}}, :b},
+        {{:or, true, {:hd, :"$1"}}, :b},
+        {{:or, true, 5}, :b},
+        # This would be true with :EXIT in place of the failing form.
+        {{:is_atom, {:and, 5}}, :b}
+      ]
+
+      for {guard, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [guard], [:a]}, {:_, [], [:b]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "returns the errors for and, or and self" do
+      rows = [
+        {{:and}, ["Special form 'and' called without arguments in {and}."]},
+        {{:or}, ["Special form 'or' called without arguments in {or}."]},
+        {{:self, 1}, ["Special form 'self' called with arguments in {self,1}."]},
+        # The arguments aren't compiled, so the unbound variable gives no error.
+        {{:self, :"$3"}, ["Special form 'self' called with arguments in {self,'$3'}."]},
+        {{:and, :"$3", :"$4"}, ["Variable $4 is unbound.", "Variable $3 is unbound."]}
+      ]
+
+      for {expression, errors} <- rows do
+        expected = term_error_result(errors)
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, [expression], [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
+      end
+    end
+
+    test "returns the errors for the forms of the trace dialect, whatever their arity" do
+      wrong_dialect = &"Special form '#{&1}' used in wrong dialect."
+
+      names =
+        ~w(caller caller_line current_stacktrace disable_trace display enable_trace exception_trace get_seq_token is_seq_trace message process_dump return_trace set_seq_token silent trace)a
+
+      form_rows =
+        Enum.flat_map(names, fn name ->
+          printed_name = if name == :set_seq_token, do: :set_seq_trace, else: name
+          errors = [wrong_dialect.(printed_name)]
+
+          # The arguments aren't compiled, so the unbound variable gives no error.
+          [{{name}, errors}, {{name, :"$3", :a, :b, 1}, errors}]
+        end)
+
+      # The operands are compiled last to first.
+      nested_row =
+        {{:and, {:message}, {:caller}}, [wrong_dialect.("caller"), wrong_dialect.("message")]}
+
+      for {expression, errors} <- [nested_row | form_rows] do
+        expected = term_error_result(errors)
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, [expression], [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
+      end
+    end
+
+    test "renumbers the variables in the error for self when a head has $25" do
+      assert :erlang.match_spec_test(:a, [{{:"$25"}, [], [{:self, :"$25"}]}], :table) ==
+               term_error_result(["Special form 'self' called with arguments in {self,'$0'}."])
+    end
+
     test "builds nested tuples and lists" do
       rows = [
         {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
@@ -12339,6 +12456,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [body]}], :table) ==
                term_error_result([nesting_error(String.duplicate("{", 99))])
+    end
+
+    test "returns the error for a special form nested too deep" do
+      rows = [
+        # The form has an error of its own, but it isn't compiled.
+        {nest_deeply({:and}, &{{&1}}, 100_000), String.duplicate("{", 99)},
+        {nest_deeply(:"$1", &{:and, &1}, 100_000), String.duplicate("{and,", 99)}
+      ]
+
+      for {expression, printed_term} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+                 term_error_result([nesting_error(printed_term)])
+      end
     end
 
     test "doesn't limit how deep a constant is" do

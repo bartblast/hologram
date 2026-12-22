@@ -217,8 +217,8 @@ const Erlang_Ets = {
     // compiled once, so running the program only matches against what's compiled here: a head
     // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
     // both run in a loop, so neither compiling nor running recurses. Throws
-    // HologramInterpreterError for a clause with a special form other than const in its guards or
-    // body, like {'andalso', ...}, which Hologram can't compile yet.
+    // HologramInterpreterError for a clause with andalso, andthen or orelse in its guards or body,
+    // which Hologram can't compile yet.
     // On the BEAM, ets:select/2 and the other functions that compile a spec raise by its first error:
     // system_limit when it's the one for excessive nesting, badarg when it's any other. The errors
     // given here don't tell the two apart yet.
@@ -340,11 +340,11 @@ const Erlang_Ets = {
     // The functions of guard_tab that only the trace dialect can call
     const TRACE_FUNCTIONS = ["get_tcw/0", "set_tcw/1", "set_tcw_fake/1"];
 
-    // The names dmc_fun() takes as special forms, whatever their arity, besides const
-    const SPECIAL_FORMS = [
-      "and",
-      "andalso",
-      "andthen",
+    // The special forms Hologram can't compile yet, whatever their arity
+    const SPECIAL_FORMS = ["andalso", "andthen", "orelse"];
+
+    // The special forms that only the trace dialect can use, whatever their arity
+    const TRACE_FORMS = [
       "caller",
       "caller_line",
       "current_stacktrace",
@@ -355,11 +355,8 @@ const Erlang_Ets = {
       "get_seq_token",
       "is_seq_trace",
       "message",
-      "or",
-      "orelse",
       "process_dump",
       "return_trace",
-      "self",
       "set_seq_token",
       "silent",
       "trace",
@@ -830,8 +827,22 @@ const Erlang_Ets = {
       }
     };
 
-    // A function call that fails gives 'EXIT' in a body, and the rest of the expression goes on. In
-    // a guard it ends the evaluation, which then gives undefined.
+    // Gives the value of an and or an or, or undefined when any operand isn't a boolean, also when
+    // another one decides the result.
+    const combineBooleans = (op, operands) => {
+      if (!operands.every((operand) => Type.isBoolean(operand))) {
+        return undefined;
+      }
+
+      return Type.boolean(
+        op === "and"
+          ? operands.every((operand) => Type.isTrue(operand))
+          : operands.some((operand) => Type.isTrue(operand)),
+      );
+    };
+
+    // A function call, an and or an or that fails gives 'EXIT' in a body, and the rest of the
+    // expression goes on. In a guard it ends the evaluation, which then gives undefined.
     const evaluate = (instructions, term, bindings, isGuard) => {
       const values = [];
 
@@ -857,7 +868,13 @@ const Erlang_Ets = {
             );
             break;
 
-          case "call": {
+          case "self":
+            values.push(Erlang["self/0"]());
+            break;
+
+          case "and":
+          case "call":
+          case "or": {
             const args = [];
 
             // The arguments were pushed last to first.
@@ -865,7 +882,10 @@ const Erlang_Ets = {
               args.push(values.pop());
             }
 
-            const value = callFunction(instruction.key, args);
+            const value =
+              instruction.op === "call"
+                ? callFunction(instruction.key, args)
+                : combineBooleans(instruction.op, args);
 
             if (value === undefined && isGuard) {
               return undefined;
@@ -961,19 +981,19 @@ const Erlang_Ets = {
 
         // Compiles an expression into instructions that push values on a stack, and build containers
         // and call functions from the values on it. The parts are visited in the order dmc_expr()
-        // takes them, which is the order the BEAM lists the errors in: a tuple's elements and a
-        // function call's arguments last to first, a list cell's head and then its tail, a flat
-        // map's values last to first and then its keys last to first, a big map's entries first to
-        // last, each key before its value. The client can keep the entries of a map with more than
-        // 32 keys, or with several atom keys, in another order than the BEAM, so the errors of
-        // different entries can be listed in another order.
+        // takes them, which is the order the BEAM lists the errors in: a tuple's elements, a
+        // function call's arguments and the operands of an and or an or last to first, a list
+        // cell's head and then its tail, a flat map's values last to first and then its keys last
+        // to first, a big map's entries first to last, each key before its value. The client can keep
+        // the entries of a map with more than 32 keys, or with several atom keys, in another order
+        // than the BEAM, so the errors of different entries can be listed in another order.
         const compileExpression = (root) => {
           const instructions = [];
 
           // What's left to do, the next one last: an expression to visit, with its depth, or the
-          // instruction that builds a container or calls a function once its parts are visited. A
-          // part is one level deeper than its container or call, and so is a list's tail, as in
-          // dmc_expr().
+          // instruction that builds a container, calls a function or combines the operands of an and
+          // or an or once its parts are visited. A part is one level deeper than what it's a part
+          // of, and so is a list's tail, as in dmc_expr().
           const pending = [{expression: root, depth: 0}];
 
           // The placeholder stands for a part that can't be compiled, so a container still finds one
@@ -985,11 +1005,12 @@ const Erlang_Ets = {
             const {expression, depth, instruction} = pending.pop();
             const partDepth = depth + 1;
 
-            if (instruction?.op === "call") {
-              // A call is never a constant, even when all of its arguments are.
-              instructions.push(instruction);
-            } else if (instruction !== undefined) {
+            if (instruction?.partCount !== undefined) {
               addBuildInstruction(instructions, instruction);
+            } else if (instruction !== undefined) {
+              // Only a container can be a constant. A call, an and or an or never is, even when all
+              // of its arguments are.
+              instructions.push(instruction);
             } else if (depth > MAX_NESTING_DEPTH) {
               addTermError(
                 "Excessive nesting; system limit reached near: ",
@@ -1033,14 +1054,48 @@ const Erlang_Ets = {
                 const name = Type.atomToString(first);
                 const arity = Type.tupleSize(expression) - 1;
                 const key = `${name}/${arity}`;
+                const isBooleanForm = name === "and" || name === "or";
 
                 if (SPECIAL_FORMS.includes(name)) {
                   unsupported =
-                    "special forms in match specification guards and bodies are not yet implemented in Hologram";
+                    "andalso, andthen and orelse in match specification guards and bodies are not yet implemented in Hologram";
 
                   addPlaceholder();
-                } else if (FUNCTIONS[key] !== undefined) {
-                  pending.push({instruction: {op: "call", key, arity}});
+                } else if (TRACE_FORMS.includes(name)) {
+                  // The arguments aren't compiled, so they give no errors.
+                  const printedName =
+                    name === "set_seq_token" ? "set_seq_trace" : name;
+
+                  addError(
+                    `Special form '${printedName}' used in wrong dialect.`,
+                  );
+
+                  addPlaceholder();
+                } else if (name === "self" && arity === 0) {
+                  instructions.push({op: "self"});
+                } else if (name === "self") {
+                  // The arguments aren't compiled here either.
+                  addTermError(
+                    "Special form 'self' called with arguments in ",
+                    expression,
+                    ".",
+                  );
+
+                  addPlaceholder();
+                } else if (isBooleanForm && arity === 0) {
+                  addTermError(
+                    `Special form '${name}' called without arguments in `,
+                    expression,
+                    ".",
+                  );
+
+                  addPlaceholder();
+                } else if (isBooleanForm || FUNCTIONS[key] !== undefined) {
+                  pending.push({
+                    instruction: isBooleanForm
+                      ? {op: name, arity}
+                      : {op: "call", key, arity},
+                  });
 
                   for (const arg of Type.tupleToArray(expression).slice(1)) {
                     pending.push({expression: arg, depth: partDepth});
@@ -1223,7 +1278,7 @@ const Erlang_Ets = {
     return {program: {run}};
   },
   // End _ms_compile/1
-  // Deps: [:erlang.*/2, :erlang.+/1, :erlang.+/2, :erlang.-/1, :erlang.-/2, :erlang.//2, :erlang./=/2, :erlang.</2, :erlang.=/=/2, :erlang.=:=/2, :erlang.=</2, :erlang.==/2, :erlang.>/2, :erlang.>=/2, :erlang.abs/1, :erlang.band/2, :erlang.binary_part/2, :erlang.binary_part/3, :erlang.bit_size/1, :erlang.bnot/1, :erlang.bor/2, :erlang.bsl/2, :erlang.bsr/2, :erlang.bxor/2, :erlang.byte_size/1, :erlang.ceil/1, :erlang.div/2, :erlang.element/2, :erlang.float/1, :erlang.floor/1, :erlang.hd/1, :erlang.is_atom/1, :erlang.is_binary/1, :erlang.is_bitstring/1, :erlang.is_boolean/1, :erlang.is_float/1, :erlang.is_function/1, :erlang.is_function/2, :erlang.is_integer/1, :erlang.is_integer/3, :erlang.is_list/1, :erlang.is_map/1, :erlang.is_map_key/2, :erlang.is_number/1, :erlang.is_pid/1, :erlang.is_port/1, :erlang.is_record/3, :erlang.is_reference/1, :erlang.is_tuple/1, :erlang.length/1, :erlang.map_get/2, :erlang.map_size/1, :erlang.max/2, :erlang.min/2, :erlang.node/0, :erlang.node/1, :erlang.not/1, :erlang.rem/2, :erlang.round/1, :erlang.size/1, :erlang.tl/1, :erlang.trunc/1, :erlang.tuple_size/1, :erlang.xor/2, :ets._ms_print_term/3]
+  // Deps: [:erlang.*/2, :erlang.+/1, :erlang.+/2, :erlang.-/1, :erlang.-/2, :erlang.//2, :erlang./=/2, :erlang.</2, :erlang.=/=/2, :erlang.=:=/2, :erlang.=</2, :erlang.==/2, :erlang.>/2, :erlang.>=/2, :erlang.abs/1, :erlang.band/2, :erlang.binary_part/2, :erlang.binary_part/3, :erlang.bit_size/1, :erlang.bnot/1, :erlang.bor/2, :erlang.bsl/2, :erlang.bsr/2, :erlang.bxor/2, :erlang.byte_size/1, :erlang.ceil/1, :erlang.div/2, :erlang.element/2, :erlang.float/1, :erlang.floor/1, :erlang.hd/1, :erlang.is_atom/1, :erlang.is_binary/1, :erlang.is_bitstring/1, :erlang.is_boolean/1, :erlang.is_float/1, :erlang.is_function/1, :erlang.is_function/2, :erlang.is_integer/1, :erlang.is_integer/3, :erlang.is_list/1, :erlang.is_map/1, :erlang.is_map_key/2, :erlang.is_number/1, :erlang.is_pid/1, :erlang.is_port/1, :erlang.is_record/3, :erlang.is_reference/1, :erlang.is_tuple/1, :erlang.length/1, :erlang.map_get/2, :erlang.map_size/1, :erlang.max/2, :erlang.min/2, :erlang.node/0, :erlang.node/1, :erlang.not/1, :erlang.rem/2, :erlang.round/1, :erlang.self/0, :erlang.size/1, :erlang.tl/1, :erlang.trunc/1, :erlang.tuple_size/1, :erlang.xor/2, :ets._ms_print_term/3]
 
   // Start _ms_print_term/3
   "_ms_print_term/3": (term, maxByteCount, renameAtom) => {

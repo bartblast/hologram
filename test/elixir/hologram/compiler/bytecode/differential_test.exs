@@ -167,13 +167,14 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
-  # Calls every function a match spec can call with each combination of the terms, in a body, as a
-  # guard, and in a guard that is true for any value, so that it fails only when the call does.
+  # Calls every function a match spec can call, and the special forms and, or and self, with each
+  # combination of the terms, in a body, as a guard, and in a guard that is true for any value, so
+  # that it fails only when the call does. With three operands, and and or take only booleans and 1.
   #
   # Left out are the names of nodes, which differ by design, and what OTP 28 does in another way than
   # OTP 29: is_integer/3, is_record/3 with an atom as the last argument, and integers of 2^64 and more
   # turned into floats.
-  test "function calls in ETS match specs", %{tmp_dir: tmp_dir} do
+  test "function calls and special forms in ETS match specs", %{tmp_dir: tmp_dir} do
     source = """
     -module(ets_match_spec_calls).
     -export([call/2]).
@@ -191,6 +192,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         {ok, IsCalled} = Test([{'=:=', Call, Call}], passed),
         {[plain(Arg) || Arg <- Args], plain(Value), IsTrue, IsCalled}.
 
+    args(_, 0) -> [[]];
     args(node, 1) -> [[Term] || Term <- terms(), not is_pid(Term)];
     args(is_record, 3) ->
         [[A, B, C] || A <- [{a, 1}, {a}, {}, {1, a}, a, [a]], B <- [a, b, 1], C <- [0, 1, 2, -1, 2.0, 1 bsl 62]];
@@ -198,7 +200,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
         Numbers = [0, 1, 3, 4, -1, -3, 1.0, a, 1 bsl 62],
         [[A, B, C] || A <- [<<"abc">>, <<>>, <<1, 2:3>>, a], B <- Numbers, C <- Numbers];
     args(_, 1) -> [[Term] || Term <- terms()];
-    args(_, 2) -> [[A, B] || A <- terms(), B <- terms()].
+    args(_, 2) -> [[A, B] || A <- terms(), B <- terms()];
+    args(_, 3) -> [[A, B, C] || A <- [true, false, 1], B <- [true, false, 1], C <- [true, false, 1]].
 
     terms() ->
         [0, 1, 2, -3, 70, 1 bsl 62, -(1 bsl 62) - 1, 0.0, -0.0, 1.0, -2.5, 1.0e308, a, true, false,
@@ -210,10 +213,13 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     plain(Term) -> Term.
     """
 
-    calls =
+    function_calls =
       for {{:ets, :_ms_compile, 1}, {:erlang, name, arity}} <- CallGraph.erlang_mfa_edges(),
           {name, arity} not in [is_integer: 3, node: 0],
           do: {:call, [name, arity]}
+
+    form_calls = for name <- [:and, :or], arity <- 1..3, do: {:call, [name, arity]}
+    calls = function_calls ++ form_calls
 
     other_modules =
       Enum.map([:ets, :lists], fn module ->
