@@ -1915,6 +1915,99 @@ defmodule Hologram.Template.RendererTest do
     end
   end
 
+  describe "dynamic tag node, line break right after the start tag" do
+    for tag_name <- ["listing", "pre", "textarea"] do
+      test "#{tag_name}, dropped from the text" do
+        # <{"pre"}>\nx</{"pre"}>
+        for line_break <- ["\n", "\r\n", "\r"] do
+          assert rendered_children(unquote(tag_name), text: line_break <> "x") == [text: "x"]
+        end
+      end
+    end
+
+    test "only the first one is dropped" do
+      assert rendered_children("pre", text: "\n\nx\n") == [text: "\nx\n"]
+      assert rendered_children("pre", text: "\r\n\r\nx") == [text: "\r\nx"]
+      assert rendered_children("pre", text: "\n", text: "\nx") == [text: "\nx"]
+    end
+
+    test "text that is only a line break leaves no node" do
+      # <{"pre"}>\n</{"pre"}>
+      assert rendered_children("pre", text: "\n") == []
+
+      # <{"pre"}>\n{"\nx"}</{"pre"}>
+      assert rendered_children("pre", text: "\n", expression: {"\nx"}) == [text: "\nx"]
+    end
+
+    test "no children" do
+      # <{"pre"}></{"pre"}>
+      assert rendered_children("pre", []) == []
+    end
+
+    test "kept in a value" do
+      # <{"pre"}>{"\nx"}</{"pre"}>
+      assert rendered_children("pre", expression: {"\nx"}) == [text: "\nx"]
+    end
+
+    test "kept after other content" do
+      # <{"pre"}> \nx</{"pre"}>
+      assert rendered_children("pre", text: " \nx") == [text: " \nx"]
+
+      # <{"pre"}>{%if false}{/if}\nx</{"pre"}>
+      assert rendered_children("pre", [nil, {:text, "\nx"}]) == [text: "\nx"]
+    end
+
+    test "kept in an element other than pre, textarea and listing" do
+      # <{"div"}>\nx</{"div"}>
+      assert rendered_children("div", text: "\nx") == [text: "\nx"]
+    end
+
+    test "kept in textarea in SVG" do
+      # <svg><{"textarea"}>\nx</{"textarea"}></svg>
+      node = {:element, "svg", [], [{:dynamic_tag, {"textarea"}, [], [text: "\nx"]}]}
+
+      assert {{:element, "svg", [], [{:element, "textarea", [], [text: "\nx"]}]}, %{}, @server} =
+               render_tree(node, @env, @server)
+    end
+
+    test "dropped when the elements it sits in aren't known" do
+      # <hologram-fill><{"pre"}>\nx</{"pre"}></hologram-fill>
+      env = %{@env | ancestors: nil}
+      node = {:dynamic_tag, {"pre"}, [], [text: "\nx"]}
+
+      assert {{:element, "pre", [], [text: "x"]}, %{}, @server} =
+               render_tree(node, env, @server)
+    end
+
+    # The name isn't known when the template compiles, so these two differ from a static tag.
+
+    test "an if block's text loses it in slot content, and keeps it elsewhere" do
+      # <{"pre"}>{%if true}\nx{/if}</{"pre"}>
+      node = {:dynamic_tag, {"pre"}, [], [[text: "\nx"]]}
+
+      assert {{:element, "pre", [], [text: "\nx"]}, %{}, @server} =
+               render_tree(node, @env, @server)
+
+      # <Module8><{"pre"}>{%if true}\nx{/if}</{"pre"}></Module8>
+      assert render_dom({:component, Module8, [], [node]}, @env, @server) ==
+               {"abc<pre>x</pre>xyz", %{}, @server}
+    end
+
+    test "an encoded carriage return is dropped, since the compiled template holds it decoded" do
+      # <{"pre"}>&#13;x</{"pre"}>
+      assert rendered_children("pre", text: "\rx") == [text: "x"]
+    end
+
+    defp rendered_children(tag_name, children_dom) do
+      node = {:dynamic_tag, {tag_name}, [], children_dom}
+
+      assert {{:element, ^tag_name, [], children}, %{}, @server} =
+               render_tree(node, @env, @server)
+
+      children
+    end
+  end
+
   describe "dynamic tag node, component branch" do
     test "stateless component without props" do
       # <{Module1} />

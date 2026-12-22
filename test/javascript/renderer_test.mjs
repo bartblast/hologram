@@ -8959,6 +8959,165 @@ describe("Renderer", () => {
     });
   });
 
+  describe("dynamic tag node, line break right after the start tag", () => {
+    const dynamicTag = (tagName, children) =>
+      Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring(tagName)]),
+        Type.list(),
+        Type.list(children),
+      ]);
+
+    const expression = (value) =>
+      Type.tuple([
+        Type.atom("expression"),
+        Type.tuple([Type.bitstring(value)]),
+      ]);
+
+    const text = (value) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(value)]);
+
+    const render = (node, ancestors = []) =>
+      Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+        null,
+        null,
+        null,
+        ancestors,
+      );
+
+    const childTexts = (vnode) => vnode.children.map((child) => child.text);
+
+    const renderedTexts = (tagName, children) =>
+      childTexts(render(dynamicTag(tagName, children)));
+
+    it("dropped from the text", () => {
+      // <{"pre"}>\nx</{"pre"}>
+      for (const tagName of ["listing", "pre", "textarea"]) {
+        for (const lineBreak of ["\n", "\r\n", "\r"]) {
+          assert.deepStrictEqual(
+            render(dynamicTag(tagName, [text(`${lineBreak}x`)])),
+            vnode(tagName, {attrs: {}, on: {}}, ["x"]),
+          );
+        }
+      }
+    });
+
+    it("only the first one is dropped", () => {
+      assert.deepStrictEqual(renderedTexts("pre", [text("\n\nx\n")]), [
+        "\nx\n",
+      ]);
+
+      assert.deepStrictEqual(renderedTexts("pre", [text("\r\n\r\nx")]), [
+        "\r\nx",
+      ]);
+
+      assert.deepStrictEqual(renderedTexts("pre", [text("\n"), text("\nx")]), [
+        "\nx",
+      ]);
+    });
+
+    it("text that is only a line break leaves no node", () => {
+      // <{"pre"}>\n</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text("\n")]), []);
+
+      // <{"pre"}>\n{"\nx"}</{"pre"}>
+      assert.deepStrictEqual(
+        renderedTexts("pre", [text("\n"), expression("\nx")]),
+        ["\nx"],
+      );
+    });
+
+    it("no children", () => {
+      // <{"pre"}></{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", []), []);
+    });
+
+    it("kept in a value", () => {
+      // <{"pre"}>{"\nx"}</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [expression("\nx")]), [
+        "\nx",
+      ]);
+    });
+
+    it("kept after other content", () => {
+      // <{"pre"}> \nx</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text(" \nx")]), [" \nx"]);
+
+      // <{"pre"}>{%if false}{/if}\nx</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [Type.nil(), text("\nx")]), [
+        "\nx",
+      ]);
+    });
+
+    it("kept in an element other than pre, textarea and listing", () => {
+      // <{"div"}>\nx</{"div"}>
+      assert.deepStrictEqual(renderedTexts("div", [text("\nx")]), ["\nx"]);
+    });
+
+    it("kept in textarea in SVG", () => {
+      // <svg><{"textarea"}>\nx</{"textarea"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag("textarea", [text("\nx")])]),
+      ]);
+
+      assert.deepStrictEqual(childTexts(render(node).children[0]), ["\nx"]);
+    });
+
+    it("dropped when the elements it sits in aren't known", () => {
+      // <hologram-fill><{"pre"}>\nx</{"pre"}></hologram-fill>
+      const result = render(dynamicTag("pre", [text("\nx")]), null);
+
+      assert.deepStrictEqual(childTexts(result), ["x"]);
+    });
+
+    it("kept in a tree the server rendered", () => {
+      const node = Type.tuple([
+        Type.atom("tree_element"),
+        Type.bitstring("pre"),
+        Type.list(),
+        Type.list([text("\nx")]),
+      ]);
+
+      assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
+    });
+
+    // The name isn't known when the template compiles, so these two differ from a static tag.
+
+    it("an if block's text loses it in slot content, and keeps it elsewhere", () => {
+      // <{"pre"}>{%if true}\nx{/if}</{"pre"}>
+      const node = dynamicTag("pre", [Type.list([text("\nx")])]);
+
+      assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
+
+      // <Module8><{"pre"}>{%if true}\nx{/if}</{"pre"}></Module8>
+      const componentNode = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module8"),
+        Type.list(),
+        Type.list([node]),
+      ]);
+
+      assert.deepStrictEqual(render(componentNode), [
+        "abc",
+        vnode("pre", {attrs: {}, on: {}}, ["x"]),
+        "xyz",
+      ]);
+    });
+
+    it("an encoded carriage return is dropped, since the compiled template holds it decoded", () => {
+      // <{"pre"}>&#13;x</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text("\rx")]), ["x"]);
+    });
+  });
+
   describe("dynamic tag node, component branch", () => {
     const dynamicTag = (
       value,

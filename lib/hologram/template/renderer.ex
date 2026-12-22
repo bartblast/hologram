@@ -1329,6 +1329,26 @@ defmodule Hologram.Template.Renderer do
 
   defp drop_attribute_prop_reads(attr_dom), do: attr_dom
 
+  # Drops the line break the HTML parser drops at the start of a pre, a textarea or a listing from the
+  # children of a dynamic tag naming one, and the text node itself when nothing is left of it. Only
+  # template text is a text node here, so the line break a value starts with stays. Takes the elements
+  # the children sit in, nil when they aren't known, and then the element is read as an HTML one.
+  #
+  # WARNING: must match the client renderer's #dropLeadingLineBreak (renderer.mjs).
+  defp drop_leading_line_break([{:text, text} | rest] = children_dom, tag_name, ancestors)
+       when tag_name in @leading_line_feed_elems do
+    if ancestors == nil or hd(ancestors).namespace == :html do
+      case String.replace(text, ~r/\A(\r\n|\n|\r)/, "") do
+        "" -> rest
+        kept_text -> [{:text, kept_text} | rest]
+      end
+    else
+      children_dom
+    end
+  end
+
+  defp drop_leading_line_break(children_dom, _tag_name, _ancestors), do: children_dom
+
   # What Hologram.Template.PropReads records tells which props aren't ready, which on the server they
   # always are.
   defp drop_prop_reads(attrs_dom), do: Enum.map(attrs_dom, &drop_attribute_prop_reads/1)
@@ -2601,8 +2621,16 @@ defmodule Hologram.Template.Renderer do
         tag_name: tag_name
     }
 
+    # The template compiler does this for a tag whose name is written in the template.
+    kept_children_dom =
+      if origin == :dynamic_tag do
+        drop_leading_line_break(children_dom, tag_name, children_ancestors)
+      else
+        children_dom
+      end
+
     {children, component_registry, mutated_server_struct} =
-      render_tree(children_dom, children_env, server_struct)
+      render_tree(kept_children_dom, children_env, server_struct)
 
     # Checked on the rendered children rather than where the value is interpolated, since the value
     # can get here through a nested element, which doesn't carry this tag name, and the browser
