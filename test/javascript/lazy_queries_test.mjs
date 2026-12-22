@@ -1628,6 +1628,36 @@ describe("LazyQueries", () => {
     });
   });
 
+  describe("takeHeldRecords()", () => {
+    it("takes how far the log went with each row it files", () => {
+      const record = (id, extra = {}) => ({
+        facts: {},
+        id,
+        row: {id},
+        type: TASK,
+        waiting: null,
+        ...extra,
+      });
+
+      LocalDatabase.putRow(TASK, {id: "t2"});
+      LocalDatabase.markCarried(TASK, "t2");
+      LocalDatabase.noteLogSeq(TASK, "t2", 5);
+
+      LocalDatabase.putRow(TASK, {id: "t3"});
+      LocalDatabase.noteLogSeq(TASK, "t3", 5);
+
+      LazyQueries.takeHeldRecords([
+        record("t1", {logSeq: 7}),
+        record("t2"),
+        record("t3", {logSeq: 7}),
+      ]);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 7);
+      assert.isNull(LocalDatabase.logSeq(TASK, "t2"));
+      assert.equal(LocalDatabase.logSeq(TASK, "t3"), 5);
+    });
+  });
+
   describe("keepsCurrent()", () => {
     beforeEach(async () => {
       LazyQueries.started("token_1");

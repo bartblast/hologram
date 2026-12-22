@@ -201,6 +201,8 @@ export default class Overlay {
         write.op === "create" &&
         LocalDatabase.baseRow(write.entity_type, write.entity_id) === null;
 
+      LocalDatabase.markAnswered(write.entity_type, write.entity_id);
+
       Overlay.#absorb(write, replacementEntry, syncTokensDigest);
 
       // A delete answered with a whole row leaves that row standing: the server dropped it, or a
@@ -636,6 +638,8 @@ export default class Overlay {
         inverse.type === write.entity_type &&
         LocalDatabase.hasFacts(relationship.type, name, write.target_id)
       ) {
+        LocalDatabase.markAnswered(relationship.type, write.target_id);
+
         apply(relationship.type, name, write.target_id, write.entity_id);
       }
     }

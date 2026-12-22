@@ -1621,6 +1621,239 @@ describe("Deltas", () => {
     });
   });
 
+  describe("apply() - how far the log went when the rows were read", () => {
+    const apply = (deltas, logSeq) => Deltas.apply(deltas, {logSeq});
+    const logSeqs = (type, ...ids) =>
+      ids.map((id) => LocalDatabase.logSeq(type, id));
+
+    it("keeps the frame's seq with each row put", () => {
+      apply({put_entity: {[TASK]: [{id: "t1"}, {id: "t2"}]}}, 5);
+
+      assert.deepStrictEqual(logSeqs(TASK, "t1", "t2"), [5, 5]);
+    });
+
+    it("keeps it with a row put whose sets are named", () => {
+      apply({put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]}}, 5);
+
+      assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 5);
+    });
+
+    it("raises the one held for a row put again", () => {
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, 5);
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, 8);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 8);
+    });
+
+    it("keeps the one held when it's higher than the frame's", () => {
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, 8);
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, 5);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 8);
+    });
+
+    it("compares seqs past what a Number holds exactly, and keeps them as they came", () => {
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, "9007199254740993");
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, "9007199254740992");
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), "9007199254740993");
+    });
+
+    it("raises the one held for a row patched", () => {
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, 5);
+      apply({patch_entity: {[TASK]: [{id: "t1", title: "Moved"}]}}, 8);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 8);
+    });
+
+    it("keeps the one held when it's higher than the frame's for a row patched", () => {
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, 8);
+      apply({patch_entity: {[TASK]: [{id: "t1", title: "Moved"}]}}, 5);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 8);
+    });
+
+    // A fill's row states no set of a lazy type.
+    it("keeps none with a row put over a set it doesn't state", () => {
+      Deltas.apply(
+        {put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]}},
+        {insertOnly: true},
+      );
+
+      apply({put_entity: {[PROJECT]: [{id: "p1"}]}}, 5);
+
+      assert.isNull(LocalDatabase.logSeq(PROJECT, "p1"));
+    });
+
+    it("raises the one held for a row put over a set it doesn't state", () => {
+      apply({put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]}}, 5);
+      apply({put_entity: {[PROJECT]: [{id: "p1"}]}}, 8);
+
+      assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 8);
+    });
+
+    it("keeps none with a row patched that held none", () => {
+      Deltas.apply({put_entity: {[TASK]: [{id: "t1"}]}}, {insertOnly: true});
+      apply({patch_entity: {[TASK]: [{id: "t1", title: "Moved"}]}}, 8);
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+
+    it("keeps none with a row patched that isn't held", () => {
+      apply({patch_entity: {[TASK]: [{id: "t1", title: "Moved"}]}}, 8);
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+
+    for (const op of ["put_relationship", "unsync_relationship"]) {
+      const edges = (...ids) => ({
+        [op]: {
+          [PROJECT]: ids.map((id) => ({
+            id,
+            relationship: "tasks",
+            target_id: "t1",
+          })),
+        },
+      });
+
+      it(`raises the one held for a row with a ${op}`, () => {
+        apply({put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]}}, 5);
+        apply(edges("p1"), 8);
+
+        assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 8);
+      });
+
+      it(`keeps the one held when it's higher than the frame's for a row with a ${op}`, () => {
+        apply({put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]}}, 8);
+        apply(edges("p1"), 5);
+
+        assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 8);
+      });
+
+      it(`keeps none with a row with a ${op} that held none`, () => {
+        LocalDatabase.putRow(PROJECT, {id: "p1"});
+        LocalDatabase.addFact(PROJECT, "tasks", "p1", "t1");
+        apply(edges("p1"), 8);
+
+        assert.isNull(LocalDatabase.logSeq(PROJECT, "p1"));
+      });
+
+      it(`keeps the frame's with a row put beside a ${op}`, () => {
+        apply(
+          {
+            put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]},
+            ...edges("p1"),
+          },
+          8,
+        );
+
+        assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 8);
+      });
+    }
+
+    it("leaves none with the rows of a frame that names none", () => {
+      const rows = [{id: "t1"}, {id: "t2"}];
+
+      apply({put_entity: {[TASK]: rows}}, 5);
+
+      Deltas.apply({
+        patch_entity: {[TASK]: [{id: "t2", title: "Moved"}]},
+        put_entity: {[TASK]: [{id: "t1"}]},
+      });
+
+      assert.deepStrictEqual(logSeqs(TASK, "t1", "t2"), [null, null]);
+    });
+
+    it("keeps none with a row a page carried", () => {
+      Deltas.apply({put_entity: {[TASK]: [{id: "t1"}]}}, {insertOnly: true});
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+
+    it("leaves the one of a held row a page carries again", () => {
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, 5);
+      Deltas.apply({put_entity: {[TASK]: [{id: "t1"}]}}, {insertOnly: true});
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 5);
+    });
+
+    it("forgets the one of a row dropped", () => {
+      apply({put_entity: {[TASK]: [{id: "t1"}]}}, 5);
+      apply({unsync_entity: {[TASK]: ["t1"]}}, 8);
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+
+    it("forgets the one of a row whose set names a dropped row, and no other", () => {
+      apply(
+        {
+          put_entity: {
+            [PROJECT]: [
+              {id: "p1", tasks: ["t1"]},
+              {id: "p2", tasks: ["t2"]},
+            ],
+          },
+        },
+        5,
+      );
+
+      apply({unsync_entity: {[TASK]: ["t1"]}}, 8);
+
+      assert.deepStrictEqual(logSeqs(PROJECT, "p1", "p2"), [null, 5]);
+    });
+
+    it("keeps none with a row put whose set names a row the frame drops", () => {
+      apply(
+        {
+          put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]},
+          unsync_entity: {[TASK]: ["t1"]},
+        },
+        8,
+      );
+
+      assert.isNull(LocalDatabase.logSeq(PROJECT, "p1"));
+    });
+
+    it("forgets the one of a row whose set names a row dropped by hash", () => {
+      apply(
+        {
+          put_entity: {
+            [PROJECT]: [{id: "p1", tasks: ["t1"]}],
+            [TASK]: [{id: "t1"}],
+          },
+        },
+        5,
+      );
+
+      apply(
+        {
+          unsync_hashed: {
+            [TASK]: [
+              {digests: [DropDigest.digest("salt", "t1")], salt: "salt"},
+            ],
+          },
+        },
+        8,
+      );
+
+      assert.isNull(LocalDatabase.logSeq(PROJECT, "p1"));
+    });
+
+    it("keeps the higher one held before the frame with a row put after a drop out of its set", () => {
+      apply({put_entity: {[PROJECT]: [{id: "p1", tasks: ["t1"]}]}}, 9);
+
+      apply(
+        {
+          keep_hashed: {[TASK]: [{digests: [], salt: "salt"}]},
+          put_entity: {[PROJECT]: [{id: "p1", tasks: []}]},
+        },
+        8,
+      );
+
+      assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 9);
+    });
+  });
+
   describe("apply() - an op this build does not know", () => {
     it("raises rather than passing it over", () => {
       assert.throw(

@@ -1929,6 +1929,196 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("logSeq()", () => {
+    const PROJECT = "MyApp.Project";
+    const TASK = "MyApp.Task";
+
+    const logSeq = () => LocalDatabase.logSeq(PROJECT, "p1");
+
+    afterEach(() => Model.reset());
+
+    beforeEach(() => {
+      LocalDatabase.putRow(PROJECT, {id: "p1", server_updated_seq: null});
+      LocalDatabase.replaceFacts(PROJECT, "tasks", "p1", ["t1"]);
+      LocalDatabase.noteLogSeq(PROJECT, "p1", 5);
+    });
+
+    it("answers the seq noted for the row, as it came", () => {
+      LocalDatabase.noteLogSeq(PROJECT, "p2", "9007199254740993");
+
+      assert.equal(logSeq(), 5);
+      assert.equal(LocalDatabase.logSeq(PROJECT, "p2"), "9007199254740993");
+    });
+
+    it("answers null for a row none was noted for", () => {
+      assert.isNull(LocalDatabase.logSeq(PROJECT, "p2"));
+      assert.isNull(LocalDatabase.logSeq(TASK, "p1"));
+    });
+
+    for (const none of [null, undefined]) {
+      it(`is forgotten by noting ${none}`, () => {
+        LocalDatabase.noteLogSeq(PROJECT, "p1", none);
+
+        assert.isNull(logSeq());
+      });
+    }
+
+    for (const [name, write] of [
+      ["putting the row", () => LocalDatabase.putRow(PROJECT, {id: "p1"})],
+      [
+        "adding a pair to a set of the row",
+        () => LocalDatabase.addFact(PROJECT, "tasks", "p1", "t2"),
+      ],
+      [
+        "taking a pair out of a set of the row",
+        () => LocalDatabase.deleteFact(PROJECT, "tasks", "p1", "t1"),
+      ],
+      [
+        "replacing a set of the row",
+        () => LocalDatabase.replaceFacts(PROJECT, "tasks", "p1", ["t1"]),
+      ],
+      ["deleting the row", () => LocalDatabase.deleteRow(PROJECT, "p1")],
+      ["forgetting the numbers", () => LocalDatabase.forgetFinal()],
+      [
+        "adopting a digest of the sync tokens",
+        () => LocalDatabase.adoptSyncTokensDigest("digest-1"),
+      ],
+      ["a reset", () => LocalDatabase.reset()],
+    ]) {
+      it(`is forgotten by ${name}`, () => {
+        write();
+
+        assert.isNull(logSeq());
+      });
+    }
+
+    it("stays when a pair to take out isn't in the set", () => {
+      LocalDatabase.deleteFact(PROJECT, "tasks", "p1", "t2");
+
+      assert.equal(logSeq(), 5);
+    });
+
+    it("stays when another row is written", () => {
+      LocalDatabase.putRow(PROJECT, {id: "p2"});
+      LocalDatabase.putRow(TASK, {id: "p1"});
+
+      assert.equal(logSeq(), 5);
+    });
+
+    it("stays when a waiting number of the row becomes final", () => {
+      globalThis.Hologram.sync = {
+        model: {
+          [PROJECT]: {
+            attributes: {id: "id", server_updated_seq: "integer"},
+            relationships: {},
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+
+      LocalDatabase.raiseFinal(10);
+
+      LocalDatabase.putRow(
+        PROJECT,
+        LocalDatabase.holdNumbers(PROJECT, {id: "p1", server_updated_seq: 12}),
+      );
+
+      LocalDatabase.noteLogSeq(PROJECT, "p1", 12);
+      LocalDatabase.raiseFinal(20);
+
+      assert.equal(LocalDatabase.baseRow(PROJECT, "p1").server_updated_seq, 12);
+
+      assert.equal(logSeq(), 12);
+    });
+  });
+
+  describe("noteFiledLogSeq()", () => {
+    const TASK = "MyApp.Task";
+
+    const note = (logSeq, stated) =>
+      LocalDatabase.noteFiledLogSeq(TASK, "t1", logSeq, stated);
+
+    beforeEach(() => {
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g1"]);
+      LocalDatabase.replaceFacts(TASK, "labels", "t2", ["l1"]);
+    });
+
+    it("notes the seq of a row with only the stated sets", () => {
+      note(7, {tags: ["g1"]});
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 7);
+    });
+
+    it("notes none when none is given", () => {
+      LocalDatabase.noteLogSeq(TASK, "t1", 5);
+      note(undefined, {tags: ["g1"]});
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+
+    it("notes none for a row with a set that isn't stated", () => {
+      note(7, {});
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+  });
+
+  describe("noteHeldLogSeq()", () => {
+    const TASK = "MyApp.Task";
+
+    const answer = () => {
+      LocalDatabase.markAnswered(TASK, "t1");
+      LocalDatabase.putRow(TASK, {id: "t1", title: "Mine"});
+    };
+
+    beforeEach(() => {
+      LocalDatabase.putRow(TASK, {id: "t1"});
+    });
+
+    it("notes the seq", () => {
+      LocalDatabase.noteHeldLogSeq(TASK, "t1", 7);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 7);
+    });
+
+    it("notes none for a row an answer changed", () => {
+      answer();
+      LocalDatabase.noteHeldLogSeq(TASK, "t1", 7);
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+
+    it("notes the seq again once one covering the whole row was noted", () => {
+      answer();
+      LocalDatabase.noteFiledLogSeq(TASK, "t1", 8, {});
+      LocalDatabase.noteHeldLogSeq(TASK, "t1", 9);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 9);
+    });
+
+    // A page can bring the row back before what the session read ahead of the delete arrives.
+    it("notes none for a row an answer changed that was deleted and filed again", () => {
+      answer();
+      LocalDatabase.deleteRow(TASK, "t1");
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.noteHeldLogSeq(TASK, "t1", 7);
+
+      assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+    });
+
+    it("notes the seq for a row filed again after a reset", () => {
+      answer();
+      LocalDatabase.reset();
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.noteHeldLogSeq(TASK, "t1", 7);
+
+      assert.equal(LocalDatabase.logSeq(TASK, "t1"), 7);
+    });
+  });
+
   describe("getRow()", () => {
     it("returns the held row", () => {
       const row = {id: "t1", title: "Draft copy"};
@@ -2705,6 +2895,20 @@ describe("LocalDatabase", () => {
       );
     });
 
+    it("names how far the log went when the row was read, when it's known", () => {
+      LocalDatabase.putRow(TASK, {id: "t1"});
+      LocalDatabase.putRow(TASK, {id: "t2"});
+      LocalDatabase.noteLogSeq(TASK, "t1", 7);
+
+      const [known, unknown] = LocalDatabase.records([
+        `${TASK} t1`,
+        `${TASK} t2`,
+      ]);
+
+      assert.equal(known.logSeq, 7);
+      assert.notProperty(unknown, "logSeq");
+    });
+
     // What goes to durable storage is what the SERVER said, never what this client has written and
     // not yet had answered - a pending delete's row is still the server's row until it lands.
     it("reads the base, not the overlay", () => {
@@ -2833,6 +3037,81 @@ describe("LocalDatabase", () => {
         Array.from(LocalDatabase.baseTargetIds(TASK, "tags", "t1")),
         [],
       );
+    });
+
+    describe("how far the log went when the stored row was read", () => {
+      const seqRecord = (attributes, facts = {}) => ({
+        ...record("t1", attributes, facts),
+        logSeq: 7,
+      });
+
+      const logSeq = () => LocalDatabase.logSeq(TASK, "t1");
+
+      afterEach(() => Model.reset());
+
+      it("is kept with a row the base does not hold", () => {
+        LocalDatabase.restore([seqRecord({}, {tags: ["g1"]})]);
+
+        assert.equal(logSeq(), 7);
+      });
+
+      it("is kept when the restore files a waiting number of the row", () => {
+        globalThis.Hologram.sync = {
+          model: {
+            [TASK]: {
+              attributes: {id: "id", server_updated_seq: "integer"},
+              relationships: {},
+              serverOnly: [],
+            },
+          },
+        };
+
+        Model.reset();
+
+        LocalDatabase.restore(
+          [
+            {
+              ...seqRecord({server_updated_seq: null}),
+              waiting: {numbers: {server_updated_seq: 6}, own: false},
+            },
+          ],
+          10,
+        );
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").server_updated_seq, 6);
+        assert.equal(logSeq(), 7);
+      });
+
+      it("is not known for a record naming none", () => {
+        LocalDatabase.restore([record("t1")]);
+
+        assert.isNull(logSeq());
+      });
+
+      it("is kept with a stored row put whole over a held one", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
+        LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g2"]);
+        LocalDatabase.restore([seqRecord({title: "Draft"}, {tags: ["g1"]})]);
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "Draft");
+        assert.equal(logSeq(), 7);
+      });
+
+      it("is not kept when a set the page filed stays", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
+        LocalDatabase.replaceFacts(TASK, "tags", "t1", ["g2"]);
+        LocalDatabase.restore([seqRecord({title: "Draft"})]);
+
+        assert.isNull(logSeq());
+      });
+
+      it("is not kept with a page's row that stays", () => {
+        LocalDatabase.putRow(TASK, {id: "t1", title: "Ship it"});
+        restoreUnderPage([seqRecord({title: "Draft"}, {tags: ["g1"]})]);
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "Ship it");
+        assert.isNull(logSeq());
+      });
     });
 
     // The record naming a gone row is passed over and the one behind it is still filed - a skip
@@ -3427,10 +3706,19 @@ describe("LocalDatabase", () => {
         describe(name, () => {
           const restore = (
             stored,
-            {facts = {}, own, cursor = place(seq), queued} = {},
+            {facts = {}, own, cursor = place(seq), logSeq, queued} = {},
           ) =>
             LocalDatabase.restore(
-              [{facts, id: "n1", row: stored, type: NOTE, waiting: own}],
+              [
+                {
+                  facts,
+                  id: "n1",
+                  logSeq,
+                  row: stored,
+                  type: NOTE,
+                  waiting: own,
+                },
+              ],
               5,
               cursor,
               leadsFromStore,
@@ -3625,6 +3913,79 @@ describe("LocalDatabase", () => {
               own: false,
             });
           });
+
+          it("keeps how far the log went with a stored row put whole for a queued counter move", () => {
+            carry(pageRow());
+            note();
+            restore(storedRow(), {
+              facts: {tags: []},
+              logSeq: 7,
+              queued: [
+                {
+                  writes: [
+                    {
+                      attribute_ops: {likes: 1},
+                      entity_id: "n1",
+                      entity_type: NOTE,
+                    },
+                  ],
+                },
+              ],
+            });
+
+            assert.equal(held().title, "Old title");
+            assert.equal(LocalDatabase.logSeq(NOTE, "n1"), 7);
+          });
+
+          it("keeps none with a page's row made again since the stored version", () => {
+            carry(pageRow({server_created_seq: 8}));
+            note();
+            restore(storedRow(), {logSeq: 7});
+
+            assert.equal(held().title, "New title");
+            assert.isNull(LocalDatabase.logSeq(NOTE, "n1"));
+          });
+
+          for (const [name, page, stored, expected] of [
+            [
+              "with the stored row put whole",
+              () => pageRow(),
+              () => storedRow({server_updated_seq: 10}),
+              7,
+            ],
+            [
+              "with no value from the page and the same number",
+              () => row(),
+              () => storedRow(),
+              7,
+            ],
+            [
+              "with a value from the page",
+              () => pageRow({server_updated_seq: 4}),
+              () => storedRow(),
+              null,
+            ],
+            [
+              "with the page's numbers",
+              () => pageRow({title: "Old title"}, {title: 100}),
+              () => storedRow(),
+              null,
+            ],
+            [
+              "with the page's verdicts",
+              () => row({$verdicts: {update: true}}),
+              () => storedRow(),
+              null,
+            ],
+          ]) {
+            it(`${expected === null ? "forgets" : "keeps"} how far the log went ${name}`, () => {
+              carry(page());
+              note();
+              restore(stored(), {facts: {tags: []}, logSeq: 7});
+
+              assert.equal(LocalDatabase.logSeq(NOTE, "n1"), expected);
+            });
+          }
 
           for (const [copy, pageNumbers, storedNumbers] of [
             [

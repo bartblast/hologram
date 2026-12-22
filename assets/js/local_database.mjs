@@ -149,6 +149,18 @@ export default class LocalDatabase {
 
   static #syncedTypes = new Set();
 
+  // type -> id -> how far the log went when what the row holds was read, as the wire spelled it: every
+  // logged change in the row, its sets and its verdicts is at or below it. Every write to a row
+  // forgets its seq, and whoever wrote it notes one again when it knows one covering all the row
+  // holds. Taken under the digest of the sync tokens held, as the numbers are.
+  static #logSeqs = {};
+
+  // The rows an answer to one of this client's own batches can have changed since a seq covering all
+  // they hold was last noted (see #logSeqs). An answer can overtake what the session read before the
+  // batch, so the seq of that read doesn't cover the change. Deleting a row leaves it here, since a page
+  // can bring the row back before what the session read ahead of the delete arrives.
+  static #answeredRows = new Set();
+
   // The bundle's lazy types (Hologram.sync.lazyTypes) as a set, with the list it was made from.
   static #lazy = {list: null, set: new Set()};
 
@@ -256,6 +268,7 @@ export default class LocalDatabase {
 
   static addFact(type, relationship, sourceId, targetId) {
     LocalDatabase.#filings += 1;
+    LocalDatabase.#forgetLogSeq(type, sourceId);
     LocalDatabase.#targetIds(type, relationship, sourceId).add(targetId);
   }
 
@@ -535,7 +548,11 @@ export default class LocalDatabase {
   static deleteFact(type, relationship, sourceId, targetId) {
     LocalDatabase.#removals += 1;
 
-    LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId);
+    if (
+      LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId)
+    ) {
+      LocalDatabase.#forgetLogSeq(type, sourceId);
+    }
   }
 
   // Drops the last ready answer kept for the given field slot (see #answers).
@@ -666,6 +683,7 @@ export default class LocalDatabase {
   // nothing once there is no row to read them from.
   static deleteRow(type, id) {
     LocalDatabase.#removals += 1;
+    LocalDatabase.#forgetLogSeq(type, id);
     LocalDatabase.#promotedSeqs.delete(`${type}${SEPARATOR}${id}`);
 
     const table = LocalDatabase.#tables[type];
@@ -762,7 +780,8 @@ export default class LocalDatabase {
   // Keeping a page's is safe, since a page naming no digest shows numbers only in a test sandbox,
   // where every number is final. The same goes for a user row. A stored record's come once the
   // digest stored with them is adopted (see restore and Tabs.#takeStore), and that doesn't vouch
-  // for the ones of a store naming no digest.
+  // for the ones of a store naming no digest. The seqs of the log kept with the rows go too, since
+  // they are never a page's.
   //
   // Null or undefined names no digest, so nothing is adopted.
   static adoptSyncTokensDigest(syncTokensDigest) {
@@ -780,6 +799,7 @@ export default class LocalDatabase {
       Object.keys(LocalDatabase.#typeFinalSeqs).length === 0
     ) {
       LocalDatabase.#dropHidden();
+      LocalDatabase.#logSeqs = {};
     } else {
       LocalDatabase.forgetFinal();
     }
@@ -793,17 +813,18 @@ export default class LocalDatabase {
   }
 
   // Forgets the digest of the sync tokens, how far the numbers are final, the numbers waiting for
-  // it and the numbers the rows hold: the digest they were taken under is no longer the server's,
-  // and under another one the server may give the same numbers to other saves, so none of them says
-  // anything about the numbers that follow. A row kept its number in place of one that waits, and a
-  // stored waiting number is taken up only over an older one, so a number taken under the old
-  // digest left in a row would stay there past the refill. A wrong number or point would stay the
-  // same way, so a rebuild forgets them too. Each row goes on a copy, since readers hold the rows
-  // they were handed.
+  // it, the numbers the rows hold and the seqs of the log kept with them: the digest they were
+  // taken under is no longer the server's, and under another one the server may give the same
+  // numbers to other saves, so none of them says anything about the numbers that follow. A row kept
+  // its number in place of one that waits, and a stored waiting number is taken up only over an
+  // older one, so a number taken under the old digest left in a row would stay there past the
+  // refill. A wrong number or point would stay the same way, so a rebuild forgets them too. Each
+  // row goes on a copy, since readers hold the rows they were handed.
   static forgetFinal() {
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#syncTokensDigest = null;
     LocalDatabase.#dropTypeFinals();
+    LocalDatabase.#logSeqs = {};
     LocalDatabase.#waiting = {};
 
     for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
@@ -978,6 +999,51 @@ export default class LocalDatabase {
   // `shown`, or null when it waits for none.
   static waitingNumbers(type, id) {
     return LocalDatabase.#waiting[type]?.[id] ?? null;
+  }
+
+  // How far the log went when what the given row holds was read, as the wire spelled it, or null when
+  // it isn't known (see #logSeqs).
+  static logSeq(type, id) {
+    return LocalDatabase.#logSeqs[type]?.[id] ?? null;
+  }
+
+  // Keeps the given seq with the given row, or none for null or undefined (see #logSeqs). It has to
+  // cover all the row holds. Called once the row and its sets are filed, since filing them forgets it.
+  static noteLogSeq(type, id, logSeq) {
+    if (logSeq === null || logSeq === undefined) {
+      LocalDatabase.#forgetLogSeq(type, id);
+      return;
+    }
+
+    (LocalDatabase.#logSeqs[type] ??= {})[id] = logSeq;
+    LocalDatabase.#answeredRows.delete(`${type}${SEPARATOR}${id}`);
+  }
+
+  // Keeps the given seq with a row just filed whole, with the sets that are keys of `stated`, or none
+  // when the row has a set besides those: it stayed from another copy, which the seq says nothing of.
+  // A fill's row states no set of a lazy type, for one.
+  static noteFiledLogSeq(type, id, logSeq, stated) {
+    const isWhole = Object.entries(LocalDatabase.#facts[type] ?? {}).every(
+      ([relationship, targetIdsById]) =>
+        targetIdsById[id] === undefined || Object.hasOwn(stated, relationship),
+    );
+
+    LocalDatabase.noteLogSeq(type, id, isWhole ? logSeq : null);
+  }
+
+  // Keeps the seq the session read the given row at when it found the row readable, or none when it
+  // named none. A row an answer changed since is left as it is: the read can be from before the change
+  // (see #answeredRows).
+  static noteHeldLogSeq(type, id, logSeq) {
+    if (!LocalDatabase.#answeredRows.has(`${type}${SEPARATOR}${id}`)) {
+      LocalDatabase.noteLogSeq(type, id, logSeq);
+    }
+  }
+
+  // Notes that an answer to one of this client's own batches is about to change the given row, or a
+  // set of it (see #answeredRows).
+  static markAnswered(type, id) {
+    LocalDatabase.#answeredRows.add(`${type}${SEPARATOR}${id}`);
   }
 
   // Answers a number that moves whenever a row or a pair is filed, so a caller holding what it read
@@ -1308,6 +1374,7 @@ export default class LocalDatabase {
 
   static putRow(type, row) {
     LocalDatabase.#filings += 1;
+    LocalDatabase.#forgetLogSeq(type, row.id);
 
     let table = LocalDatabase.#tables[type];
 
@@ -1332,7 +1399,8 @@ export default class LocalDatabase {
   // deleted or unsynced one leaves behind. Deciding what to do about that is the reader's.
   //
   // The numbers a row waits for ride beside it as `waiting`, so the next page load holds them back
-  // the way this one does (see `restore`).
+  // the way this one does (see `restore`). So does how far the log went when what the row holds was
+  // read, as `logSeq`, when it's known (see #logSeqs).
   static records(rowKeys) {
     return Array.from(rowKeys, (rowKey) => {
       const separator = rowKey.indexOf(" ");
@@ -1350,11 +1418,18 @@ export default class LocalDatabase {
         row,
         type,
       };
+      const logSeq = LocalDatabase.logSeq(type, id);
       const waiting = LocalDatabase.waitingNumbers(type, id);
 
-      return waiting === null
-        ? record
-        : {...record, waiting: LocalDatabase.#copyEntry(waiting)};
+      if (logSeq !== null) {
+        record.logSeq = logSeq;
+      }
+
+      if (waiting !== null) {
+        record.waiting = LocalDatabase.#copyEntry(waiting);
+      }
+
+      return record;
     });
   }
 
@@ -1394,6 +1469,7 @@ export default class LocalDatabase {
   // id list carries, replacing whatever pairs were held before.
   static replaceFacts(type, relationship, sourceId, targetIds) {
     LocalDatabase.#filings += 1;
+    LocalDatabase.#forgetLogSeq(type, sourceId);
 
     delete LocalDatabase.#storedOnlyFacts[type]?.[relationship]?.[sourceId];
 
@@ -1528,6 +1604,9 @@ export default class LocalDatabase {
   //
   // A stored row can hold a number the stored point doesn't reach, which goes back beside it (see
   // #holdStoredAbove). The noted point is used up: the rows filed from here on aren't judged by it.
+  //
+  // A row that is the stored record whole keeps the record's `logSeq`. One holding anything of a
+  // page's keeps none, since the seq doesn't cover what the page read (see #logSeqs).
   static restore(
     records,
     finalSeq = null,
@@ -1568,17 +1647,25 @@ export default class LocalDatabase {
       const madeAgain =
         held && merges && LocalDatabase.#isMadeAgain(type, row, record.waiting);
 
+      // Whether the row ends up as the record has it, with nothing of another copy.
+      let isWhole = !held;
+
       if (held && (ahead || isMoved) && !madeAgain) {
         if (merges) {
-          LocalDatabase.#mergeStored(type, row, record.waiting);
+          isWhole = LocalDatabase.#mergeStored(type, row, record.waiting);
         } else {
           LocalDatabase.putStored(type, row, record.waiting);
+          isWhole = true;
         }
 
         LocalDatabase.unmarkCarried(type, id);
 
         for (const [relationship, targetIds] of Object.entries(facts)) {
           LocalDatabase.replaceFacts(type, relationship, id, targetIds);
+        }
+
+        if (isWhole) {
+          LocalDatabase.noteFiledLogSeq(type, id, record.logSeq, facts);
         }
 
         continue;
@@ -1601,7 +1688,12 @@ export default class LocalDatabase {
           LocalDatabase.replaceFacts(type, relationship, id, targetIds);
         } else {
           LocalDatabase.#noteStoredOnly(type, relationship, id, targetIds);
+          isWhole = false;
         }
+      }
+
+      if (isWhole) {
+        LocalDatabase.noteFiledLogSeq(type, id, record.logSeq, facts);
       }
     }
 
@@ -1681,7 +1773,8 @@ export default class LocalDatabase {
   // version's, and goes. They are the ones held beside the row now, and the given ones, which
   // `shownNumbers` took before the row was dropped. The numbers the page's render hid go with the
   // page's row, since they are its version's, and the store's row brings its own. A number the
-  // store's point doesn't reach goes back beside the row, as `restore` does with it.
+  // store's point doesn't reach goes back beside the row, as `restore` does with it. The caller notes
+  // the record's `logSeq` once it has filed the record's sets too (see noteFiledLogSeq).
   static putStored(type, row, waiting, shown = {}) {
     const kept = Object.entries(
       Object.assign({}, LocalDatabase.#waiting[type]?.[row.id]?.shown),
@@ -1780,6 +1873,7 @@ export default class LocalDatabase {
     LocalDatabase.syncCountsPeriod = null;
     LocalDatabase.#everSyncedAll = false;
     LocalDatabase.#everSyncedTypes = new Set();
+    LocalDatabase.#answeredRows = new Set();
     LocalDatabase.#carried = new Set();
     LocalDatabase.#answers = new Map();
     LocalDatabase.#carriedPoint = null;
@@ -1788,6 +1882,7 @@ export default class LocalDatabase {
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#liveCounts = new Map();
+    LocalDatabase.#logSeqs = {};
     LocalDatabase.#promotedSeqs = new Map();
     LocalDatabase.#queries = new Map();
     LocalDatabase.#refilled = new Set();
@@ -1946,6 +2041,10 @@ export default class LocalDatabase {
     delete LocalDatabase.syncCountTypes[key];
   }
 
+  static #forgetLogSeq(type, id) {
+    delete LocalDatabase.#logSeqs[type]?.[id];
+  }
+
   // A count reading a lazy type is never countable: the client holds only part of the type.
   static #isCountable(types) {
     return (
@@ -2101,6 +2200,8 @@ export default class LocalDatabase {
   //
   // The stored verdicts stay, and the page's do when the store has none. The merged row is a copy,
   // since readers hold the rows they were handed.
+  //
+  // Answers whether the row is the stored one whole, with nothing of the page's in it.
   static #mergeStored(type, row, waiting) {
     const held = LocalDatabase.baseRow(type, row.id);
     const storedNumber = LocalDatabase.#versionNumber(row, waiting);
@@ -2116,12 +2217,15 @@ export default class LocalDatabase {
       storedNumber > heldNumber
     ) {
       LocalDatabase.putStored(type, row, waiting);
-      return;
+      return true;
     }
 
     const merged = Object.assign({}, row);
 
-    if (!Object.hasOwn(row, "$verdicts") && Object.hasOwn(held, "$verdicts")) {
+    const takesVerdicts =
+      !Object.hasOwn(row, "$verdicts") && Object.hasOwn(held, "$verdicts");
+
+    if (takesVerdicts) {
       merged.$verdicts = held.$verdicts;
     }
 
@@ -2144,7 +2248,7 @@ export default class LocalDatabase {
 
     if (heldNumber === storedNumber) {
       LocalDatabase.putStored(type, merged, waiting);
-      return;
+      return newer.length === 0 && !takesVerdicts;
     }
 
     for (const field of [...SEQUENCE_FIELDS, "server_updated_at"]) {
@@ -2165,6 +2269,8 @@ export default class LocalDatabase {
 
     LocalDatabase.putRow(type, merged);
     LocalDatabase.#takeOwn(type, row.id, waiting);
+
+    return false;
   }
 
   static #noteStoredOnly(type, relationship, sourceId, storedIds) {
@@ -2306,8 +2412,12 @@ export default class LocalDatabase {
       }
     }
 
+    // Filing a number changes nothing else the row holds, so the seq still covers it.
     if (row !== null) {
+      const logSeq = LocalDatabase.logSeq(type, id);
+
       LocalDatabase.putRow(type, Model.readIntegers(type, row));
+      LocalDatabase.noteLogSeq(type, id, logSeq);
     }
 
     LocalDatabase.#settleEntry(type, id);

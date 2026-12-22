@@ -298,7 +298,7 @@ export default class SyncStream {
       }
 
       if (frame.scope === "held") {
-        $.#receiveHeld(frame.ids, frame.links);
+        $.#receiveHeld(frame.ids, frame.links, frame.log_seq);
 
         return;
       }
@@ -505,7 +505,7 @@ export default class SyncStream {
 
         $.noteServedModel(frame.data_model_digest);
 
-        const written = Deltas.apply(frame.deltas);
+        const written = Deltas.apply(frame.deltas, {logSeq: frame.log_seq});
 
         // The whole row is here, and the group is handed the frame, so no tab has to be told of it.
         for (const [type, rows] of Object.entries(
@@ -931,8 +931,8 @@ export default class SyncStream {
 
   // The rows the session found this client may read, out of a page it was shown, as type -> ids, and
   // the links at them (see #relink). From here on the stream vouches for the rows, so they are
-  // stored.
-  static #receiveHeld(idsByType, links) {
+  // stored, each with how far the log went when the session read them.
+  static #receiveHeld(idsByType, links, logSeq) {
     // What a frame before it left (see LocalDatabase.takeStoredFactRemovals).
     LocalDatabase.takeStoredFactRemovals();
 
@@ -955,6 +955,7 @@ export default class SyncStream {
         LocalDatabase.unmarkCarried(type, id);
 
         if (isHeld) {
+          LocalDatabase.noteHeldLogSeq(type, id, logSeq);
           written.push(`${type} ${id}`);
         }
       }

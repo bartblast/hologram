@@ -2167,6 +2167,8 @@ export default class Durability {
 
   // One read per record, applying all its removals at once: two reads of one record would both see
   // it as stored, and the second put would undo the first.
+  //
+  // A record that loses a pair here loses its `logSeq`: the drop can be of a change above it.
   static #removeStoredFacts(entities, factRemovals) {
     const byRecord = new Map();
 
@@ -2188,18 +2190,28 @@ export default class Durability {
         }
 
         const facts = {...record.facts};
+        let losesPair = false;
 
         for (const {relationship, targetIds} of removals) {
           if (facts[relationship] !== undefined) {
+            const count = facts[relationship].length;
             const removed = new Set(targetIds);
 
             facts[relationship] = facts[relationship].filter(
               (targetId) => !removed.has(targetId),
             );
+
+            losesPair ||= facts[relationship].length < count;
           }
         }
 
-        entities.put({...record, facts});
+        const rewritten = {...record, facts};
+
+        if (losesPair) {
+          delete rewritten.logSeq;
+        }
+
+        entities.put(rewritten);
       };
     }
   }

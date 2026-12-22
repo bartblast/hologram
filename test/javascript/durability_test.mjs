@@ -3458,6 +3458,49 @@ describe("Durability", () => {
       ]);
     });
 
+    // The drop can be of a change the seq doesn't cover.
+    it("takes how far the log went out of a record it takes a pair out of", async () => {
+      const stored = (id) => ({
+        facts: {tags: ["g1"]},
+        id,
+        logSeq: 7,
+        row: {id},
+        type: "MyApp.Task",
+      });
+
+      await Durability.open();
+      await Durability.load();
+      await Durability.persistFrame([stored("t1"), stored("t2")], "place-1");
+
+      await Durability.persistFrame([], "place-2", [
+        {id: "t1", relationship: "tags", targetIds: ["g1"], type: "MyApp.Task"},
+      ]);
+
+      assert.deepStrictEqual(await readAll("entities"), [
+        {facts: {tags: []}, id: "t1", row: {id: "t1"}, type: "MyApp.Task"},
+        stored("t2"),
+      ]);
+    });
+
+    it("keeps how far the log went in a record that doesn't hold the pair to take out", async () => {
+      const written = {
+        facts: {tags: ["g1"]},
+        id: "t1",
+        logSeq: 7,
+        row: {id: "t1"},
+        type: "MyApp.Task",
+      };
+
+      await Durability.open();
+      await Durability.load();
+
+      await Durability.persistFrame([written], "place-1", [
+        {id: "t1", relationship: "tags", targetIds: ["g2"], type: "MyApp.Task"},
+      ]);
+
+      assert.deepStrictEqual(await readAll("entities"), [written]);
+    });
+
     it("takes pairs out of two sets of one record", async () => {
       const stored = {
         facts: {labels: ["l1", "x"], tags: ["g1", "x"]},

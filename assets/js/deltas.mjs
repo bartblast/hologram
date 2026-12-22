@@ -50,6 +50,10 @@ export default class Deltas {
   // counter of the row. Otherwise the stored copy goes over it, less the values the page is known to
   // have newer (see LocalDatabase.restore).
   //
+  // `logSeq` is how far the log went when the frame's rows were read, null or undefined for a frame
+  // that doesn't say and for rows a page carried. It's kept with the rows the frame leaves as it told
+  // them (see #noteLogSeq).
+  //
   // Answers the rows this frame WROTE, each keyed "<type> <id>" - what a pending write of this
   // client's is matched against to learn that the base now holds its effect.
   //
@@ -63,6 +67,7 @@ export default class Deltas {
 
     const written = new Set();
     const dropped = new Map();
+    const heldLogSeqs = Deltas.#heldLogSeqs(deltas);
 
     for (const [op, byType] of Object.entries(deltas)) {
       for (const [type, items] of Object.entries(byType)) {
@@ -80,9 +85,18 @@ export default class Deltas {
         }
 
         for (const item of items) {
+          const heldLogSeq =
+            op === "put_entity"
+              ? heldLogSeqs.get(`${type} ${item.id}`)
+              : LocalDatabase.logSeq(type, item.id);
+
           const id = Deltas.#applyOne(op, type, item, opts);
 
           if (id !== null) {
+            if (op !== "unsync_entity") {
+              Deltas.#noteLogSeq(op, type, item, heldLogSeq, opts.logSeq);
+            }
+
             written.add(`${type} ${id}`);
           }
         }
@@ -226,6 +240,24 @@ export default class Deltas {
       );
   }
 
+  // The log seqs held with the rows the frame puts, keyed "<type> <id>", read before it's applied: a
+  // drop earlier in the frame can take a pair out of such a row, which forgets its seq.
+  static #heldLogSeqs(deltas) {
+    const held = new Map();
+
+    for (const [type, rows] of Object.entries(deltas.put_entity ?? {})) {
+      for (const {id} of rows) {
+        const logSeq = LocalDatabase.logSeq(type, id);
+
+        if (logSeq !== null) {
+          held.set(`${type} ${id}`, logSeq);
+        }
+      }
+    }
+
+    return held;
+  }
+
   static #hashedIds(type, salt) {
     if (Deltas.#digests.salt !== salt) {
       Deltas.#digests = {byType: new Map(), salt};
@@ -257,6 +289,29 @@ export default class Deltas {
     }
 
     return hashed;
+  }
+
+  // Keeps the frame's log seq with the row the given item just wrote, or the one held before when
+  // that's higher. Without one held before, nothing says how far what the item doesn't state goes, so
+  // the row gets the frame's only from a put, and only when it has no set the put leaves out. A drop
+  // later in the frame that takes a pair out of the row forgets the seq again. Never called for a
+  // dropped row, whose item is its id.
+  static #noteLogSeq(op, type, item, heldLogSeq, logSeq) {
+    const held = heldLogSeq ?? null;
+
+    if (logSeq === null || logSeq === undefined) {
+      LocalDatabase.noteLogSeq(type, item.id, null);
+    } else if (held !== null) {
+      LocalDatabase.noteLogSeq(
+        type,
+        item.id,
+        BigInt(held) > BigInt(logSeq) ? held : logSeq,
+      );
+    } else if (op === "put_entity") {
+      LocalDatabase.noteFiledLogSeq(type, item.id, logSeq, item);
+    } else {
+      LocalDatabase.noteLogSeq(type, item.id, null);
+    }
   }
 
   // A patch names a row the client was told about, so one naming a row it does not hold is one
