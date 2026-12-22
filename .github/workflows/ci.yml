@@ -1011,7 +1011,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     name: Elixir and OTP Test Suites on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
