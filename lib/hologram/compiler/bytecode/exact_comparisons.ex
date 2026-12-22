@@ -48,8 +48,7 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisons do
       end)
 
     checks = [
-      "Type.isTuple(#{js})",
-      "Type.tupleSize(#{js}) === #{tuple_size(value)}" | element_checks
+      "Type.isTupleOfSize(#{js}, #{tuple_size(value)})" | element_checks
     ]
 
     {Enum.join(checks, " && "), new_context}

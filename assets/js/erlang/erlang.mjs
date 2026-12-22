@@ -395,7 +395,7 @@ const Erlang = {
 
     const encodeNode = (node, creation) => {
       // The local form leaves out the name of the browser's own node.
-      if (local && node === ERTS.nodeTable.CLIENT_NODE && creation === 0) {
+      if (local && ERTS.nodeTable.isLocal(node, creation)) {
         writeUint8(NIL_EXT);
       } else {
         encodeAtom(Type.atom(node));
@@ -3325,11 +3325,9 @@ const Erlang = {
       return creation;
     };
 
-    // OTP ignores the creation when the node's name is left out.
-    const nodeCreation = (node, creation) => (node.isOmitted ? 0 : creation);
-
-    const isOwnNode = (name, creation) =>
-      name === ERTS.nodeTable.CLIENT_NODE && creation === 0;
+    // OTP ignores the creation when the node's name is left out, and takes the node's own.
+    const nodeCreation = (node, creation) =>
+      node.isOmitted ? ERTS.nodeTable.clientCreation : creation;
 
     const decodeReferenceWithOptions = (dataView, bytes, offset, options) => {
       let currentOffset = offset;
@@ -3393,7 +3391,9 @@ const Erlang = {
           Type.reference(
             nodeResult.name,
             creation,
-            isOwnNode(nodeResult.name, creation) ? ownIdWords : idWords,
+            ERTS.nodeTable.isLocal(nodeResult.name, creation)
+              ? ownIdWords
+              : idWords,
           ),
         ),
         newOffset: currentOffset,
@@ -3431,11 +3431,11 @@ const Erlang = {
 
     // OTP limits the ID of the node's own PIDs to 28 bits
     const isValidPidId = (node, id, creation) =>
-      !isOwnNode(node, creation) || id <= 0xfffffff;
+      !ERTS.nodeTable.isLocal(node, creation) || id <= 0xfffffff;
 
     // OTP limits the ID of the node's own ports to 60 bits
     const isValidPortId = (node, id, creation) =>
-      !isOwnNode(node, creation) || id <= 0xfffffffffffffffn;
+      !ERTS.nodeTable.isLocal(node, creation) || id <= 0xfffffffffffffffn;
 
     const decodePid = (dataView, bytes, offset) => {
       let currentOffset = offset;
@@ -4019,6 +4019,80 @@ const Erlang = {
   },
   // End demonitor/2
   // Deps: [:erlang._demonitor/2]
+
+  // The term is laid out as io_lib's ~p does it. The BEAM uses a C printer for debugging here, which
+  // never breaks a line and writes some terms in another way, like 1.5 as 1.500000e+00.
+  // Start display/1
+  "display/1": (term) => {
+    ERTS.standardDevices.display(term);
+    return Type.boolean(true);
+  },
+  // End display/1
+  // Deps: []
+
+  // display_string/1, which prints to stderr, is Erlang code that calls this function, so it's
+  // compiled.
+  // Start display_string/2
+  "display_string/2": (device, string) => {
+    const raiseBadarg = (cause = null) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "display_string",
+        [device, string],
+        "erl_erts_errors",
+        cause,
+      );
+
+    const deviceName = Type.isAtom(device) ? Type.atomToString(device) : null;
+
+    // On the BEAM, stdin stands for the terminal the OS process runs in. A browser has none, and
+    // this is the error the BEAM gives without one, before it looks at the string.
+    if (deviceName === "stdin") {
+      raiseBadarg("enxio");
+    }
+
+    if (deviceName !== "stdout" && deviceName !== "stderr") {
+      raiseBadarg();
+    }
+
+    let text = "";
+
+    if (Type.isBinary(string)) {
+      text = Bitstring.toText(string);
+
+      // The BEAM writes the bytes as they are, and a terminal shows the invalid ones as U+FFFD. Each
+      // call is decoded on its own here, so a character split between two calls prints as U+FFFD
+      // too, where a terminal would show the character.
+      if (text === false) {
+        text = new TextDecoder("utf-8", {ignoreBOM: true}).decode(
+          Bitstring.toBytes(string),
+        );
+      }
+    } else if (Type.isProperList(string)) {
+      for (const codePoint of Type.listItems(string)) {
+        if (
+          !Type.isInteger(codePoint) ||
+          !Bitstring.isUnicodeScalarValue(Type.integerToNumber(codePoint))
+        ) {
+          raiseBadarg();
+        }
+
+        text += String.fromCodePoint(Type.integerToNumber(codePoint));
+      }
+    } else {
+      raiseBadarg();
+    }
+
+    ERTS.standardDevices.write(
+      deviceName === "stdout" ? "user" : "standard_error",
+      text,
+    );
+
+    return Type.boolean(true);
+  },
+  // End display_string/2
+  // Deps: []
 
   // The client never has distribution started, so there's nothing for this function to act on.
   // Start dist_ctrl_get_data/1
@@ -4817,6 +4891,15 @@ const Erlang = {
     return Type.list(keys);
   },
   // End get_keys/1
+  // Deps: []
+
+  // All processes have the same group leader.
+  // TODO: in #2733, give each process its own.
+  // Start group_leader/0
+  "group_leader/0": () => {
+    return ERTS.standardDevices.groupLeader;
+  },
+  // End group_leader/0
   // Deps: []
 
   // Start hd/1
@@ -5675,8 +5758,7 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const isOwn =
-      refInfo.node === ERTS.nodeTable.CLIENT_NODE && refInfo.creation === 0;
+    const isOwn = localIncarnationId === 0;
 
     // The BEAM's own references have 3 ID words. It also reads 5, for aliases, and keeps the
     // first 3 of them when there's no such alias. The browser has no aliases.
@@ -7213,7 +7295,10 @@ const Erlang = {
       raiseBadarg("registered_name");
     }
 
-    if (scheduler.lookupName(name) !== null) {
+    if (
+      ERTS.standardDevices.lookup(name) !== null ||
+      scheduler.lookupName(name) !== null
+    ) {
       raiseBadarg("none");
     }
 
@@ -7224,10 +7309,14 @@ const Erlang = {
   // End register/2
   // Deps: []
 
-  // A build without pausable execution has no scheduler, so no process has a name.
+  // A build without pausable execution has no scheduler, so only the standard output devices have a
+  // name.
   // Start registered/0
   "registered/0": () => {
-    return Type.list(ERTS.scheduler?.registeredNames() ?? []);
+    return Type.list([
+      ...ERTS.standardDevices.registeredNames(),
+      ...(ERTS.scheduler?.registeredNames() ?? []),
+    ]);
   },
   // End registered/0
   // Deps: []
@@ -8003,14 +8092,19 @@ const Erlang = {
   // End unregister/1
   // Deps: []
 
-  // A build without pausable execution has no scheduler, so no process has a name.
+  // A build without pausable execution has no scheduler, so only the standard output devices have a
+  // name.
   // Start whereis/1
   "whereis/1": (name) => {
     if (!Type.isAtom(name)) {
       Interpreter.raiseBifError("badarg", "erlang", "whereis", [name]);
     }
 
-    return ERTS.scheduler?.lookupName(name)?.pid ?? Type.atom("undefined");
+    return (
+      ERTS.standardDevices.lookup(name) ??
+      ERTS.scheduler?.lookupName(name)?.pid ??
+      Type.atom("undefined")
+    );
   },
   // End whereis/1
   // Deps: []

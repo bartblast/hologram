@@ -11,6 +11,7 @@ import {
 
 import ActionLock from "../../../assets/js/action_lock.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import Deserializer from "../../../assets/js/deserializer.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -20,6 +21,8 @@ import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import ProcessDictionary from "../../../assets/js/erts/process_dictionary.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import Serializer from "../../../assets/js/serializer.mjs";
+import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -93,7 +96,11 @@ function buildThrower(error) {
 }
 
 function clientPid(id, serial = 0) {
-  return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
+  return Type.pid(NodeTable.CLIENT_NODE, [
+    id,
+    serial,
+    NodeTable.clientCreation,
+  ]);
 }
 
 // The messages in the process's mailbox that haven't been removed, oldest first.
@@ -397,14 +404,28 @@ describe("Scheduler", () => {
   });
 
   describe("processes", () => {
-    it("gives spawned processes PIDs made from a counter that starts at 1", () => {
+    it("gives spawned processes PIDs made from a counter that starts at 3", () => {
       const process1 = Scheduler.spawn(identity, []);
       const process2 = Scheduler.spawn(identity, []);
 
-      assert.deepStrictEqual(process1.pid, clientPid(1));
-      assert.strictEqual(process1.id, 1);
-      assert.deepStrictEqual(process2.pid, clientPid(2));
-      assert.strictEqual(process2.id, 2);
+      assert.deepStrictEqual(process1.pid, clientPid(3));
+      assert.strictEqual(process1.id, 3);
+      assert.deepStrictEqual(process2.pid, clientPid(4));
+      assert.strictEqual(process2.id, 4);
+    });
+
+    it("gives no spawned process the PID of a standard output device", () => {
+      for (let i = 0; i < 3; ++i) {
+        const process = Scheduler.spawn(identity, []);
+        assert.isFalse(StandardDevices.isDevice(process.pid));
+      }
+    });
+
+    it("gives spawned processes PIDs with this page load's creation", () => {
+      const process = Scheduler.spawn(identity, []);
+
+      assert.strictEqual(process.pid.node, NodeTable.CLIENT_NODE);
+      assert.strictEqual(process.pid.segments[2], NodeTable.clientCreation);
     });
 
     it("current() is the running process inside a block", () => {
@@ -439,7 +460,7 @@ describe("Scheduler", () => {
       Scheduler.spawn(identity, []);
       const process = Scheduler.spawn(identity, []);
 
-      assert.strictEqual(Scheduler.lookup(clientPid(2)), process);
+      assert.strictEqual(Scheduler.lookup(clientPid(4)), process);
     });
 
     it("lookup() finds the root process", () => {
@@ -447,27 +468,68 @@ describe("Scheduler", () => {
     });
 
     it("lookup() gives null for a PID no process has had", () => {
-      assert.isNull(Scheduler.lookup(clientPid(1)));
+      assert.isNull(Scheduler.lookup(clientPid(3)));
     });
 
     it("lookup() gives null for a PID of another node", () => {
       Scheduler.spawn(identity, []);
 
-      assert.isNull(Scheduler.lookup(Type.pid("my_node@my_host", [1, 0, 0])));
+      assert.isNull(Scheduler.lookup(Type.pid("my_node@my_host", [3, 0, 0])));
     });
 
     it("lookup() gives null for a PID of another creation", () => {
       Scheduler.spawn(identity, []);
 
       assert.isNull(
-        Scheduler.lookup(Type.pid(NodeTable.CLIENT_NODE, [1, 0, 1])),
+        Scheduler.lookup(Type.pid(NodeTable.CLIENT_NODE, [3, 0, 1])),
       );
+    });
+
+    describe("a PID saved by an earlier page load", () => {
+      const clientCreation = NodeTable.clientCreation;
+
+      afterEach(() => {
+        NodeTable.clientCreation = clientCreation;
+        Scheduler.reset();
+      });
+
+      // Plays the next page load, and returns the PID read back in it.
+      function restoreInNextPageLoad(pid) {
+        const serialized = Serializer.serialize(pid, "client");
+
+        Scheduler.reset();
+        NodeTable.clientCreation = (clientCreation ^ 1) >>> 0;
+
+        return Deserializer.deserialize(serialized);
+      }
+
+      it("isn't the PID of the process that has its number now", () => {
+        const oldPid = restoreInNextPageLoad(Scheduler.spawn(pauser, []).pid);
+        const process = Scheduler.spawn(pauser, []);
+
+        assert.strictEqual(oldPid.segments[0], process.pid.segments[0]);
+        assert.isFalse(Interpreter.isStrictlyEqual(oldPid, process.pid));
+        assert.isNull(Scheduler.lookup(oldPid));
+        assert.strictEqual(Scheduler.lookup(process.pid), process);
+      });
+
+      it("isn't the PID of the root process", () => {
+        const oldPid = restoreInNextPageLoad(ERTS.INIT_PID);
+
+        assert.isFalse(Interpreter.isStrictlyEqual(oldPid, ERTS.INIT_PID));
+        assert.isNull(Scheduler.lookup(oldPid));
+
+        assert.strictEqual(
+          Scheduler.lookup(ERTS.INIT_PID),
+          Scheduler.current(),
+        );
+      });
     });
 
     it("lookup() gives null for a PID with the id of a live process but another serial", () => {
       Scheduler.spawn(identity, []);
 
-      assert.isNull(Scheduler.lookup(clientPid(1, 1)));
+      assert.isNull(Scheduler.lookup(clientPid(3, 1)));
     });
 
     it("lookup() gives null for a PID whose id is past 28 bits", () => {
@@ -801,7 +863,7 @@ describe("Scheduler", () => {
 
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
-          `Process #PID<0.1.0> raised an exception\n** (MyError) my message\n${stacktraceText}`,
+          `Process #PID<0.3.0> raised an exception\n** (MyError) my message\n${stacktraceText}`,
         );
       });
 
@@ -810,7 +872,7 @@ describe("Scheduler", () => {
 
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
-          "Process #PID<0.1.0> raised an exception\n** (MyError) my message",
+          "Process #PID<0.3.0> raised an exception\n** (MyError) my message",
         );
       });
 
@@ -820,7 +882,7 @@ describe("Scheduler", () => {
 
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
-          "Process #PID<0.1.0> raised an exception\n** (MyError) my message",
+          "Process #PID<0.3.0> raised an exception\n** (MyError) my message",
         );
       });
 
@@ -829,7 +891,7 @@ describe("Scheduler", () => {
 
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
-          `Process #PID<0.1.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}\n${stacktraceText}`,
+          `Process #PID<0.3.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}\n${stacktraceText}`,
         );
       });
 
@@ -840,7 +902,7 @@ describe("Scheduler", () => {
 
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
-          "Process #PID<0.1.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}",
+          "Process #PID<0.3.0> raised an exception\n** (ErlangError) Erlang error: {:nocatch, :t}",
         );
       });
 
@@ -850,7 +912,7 @@ describe("Scheduler", () => {
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
           "%s",
-          "Process #PID<0.1.0> raised an exception\n** (TypeError) my error",
+          "Process #PID<0.3.0> raised an exception\n** (TypeError) my error",
           process.error,
         );
       });
@@ -861,7 +923,7 @@ describe("Scheduler", () => {
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
           "%s",
-          "Process #PID<0.1.0> raised an exception\n** (Error) bad %s width",
+          "Process #PID<0.3.0> raised an exception\n** (Error) bad %s width",
           process.error,
         );
       });
@@ -872,7 +934,7 @@ describe("Scheduler", () => {
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
           "%s",
-          "Process #PID<0.1.0> raised an exception\n** (throw) my value",
+          "Process #PID<0.3.0> raised an exception\n** (throw) my value",
           "my value",
         );
       });
@@ -884,7 +946,7 @@ describe("Scheduler", () => {
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
           "%s",
-          "Process #PID<0.1.0> raised an exception\n** (throw) unprintable JavaScript value",
+          "Process #PID<0.3.0> raised an exception\n** (throw) unprintable JavaScript value",
           value,
         );
       });
@@ -901,7 +963,7 @@ describe("Scheduler", () => {
 
         assert.strictEqual(
           consoleErrorStub.firstCall.args[1],
-          "Process #PID<0.1.0> raised an exception\n** (throw) unprintable JavaScript value",
+          "Process #PID<0.3.0> raised an exception\n** (throw) unprintable JavaScript value",
         );
       });
 
@@ -924,7 +986,7 @@ describe("Scheduler", () => {
 
         sinon.assert.calledOnceWithExactly(
           consoleErrorStub,
-          "Process #PID<0.1.0> raised an exception\n** (throw) :t",
+          "Process #PID<0.3.0> raised an exception\n** (throw) :t",
         );
       });
 
@@ -1683,6 +1745,20 @@ describe("Scheduler", () => {
 
         assertReturned(process);
         assertIgnoredExitLogged(process, ":my_reason");
+        assertRootLives();
+      });
+
+      it("from a PID of another creation are logged with the PID as a non-local one", () => {
+        NodeTable.reset();
+
+        const from = Type.pid(NodeTable.CLIENT_NODE, [5, 0, 1]);
+
+        runInProcess(() => Scheduler.exitSignal(from, root, reason, "link"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.0.0> can't end, so it ignored an exit signal from #PID<1.5.0>\n** (exit) :my_reason",
+        );
         assertRootLives();
       });
 
@@ -3241,7 +3317,7 @@ describe("Scheduler", () => {
     it("drops a message sent to a PID of another node", () => {
       const process = Scheduler.spawn(pauser, []);
 
-      Scheduler.send(Type.pid("my_node@my_host", [1, 0, 0]), a);
+      Scheduler.send(Type.pid("my_node@my_host", [3, 0, 0]), a);
 
       assert.deepStrictEqual(liveMessages(process), []);
     });
@@ -5249,12 +5325,16 @@ describe("Scheduler", () => {
 
     function createTable(options = {}) {
       return EtsTables.create({
+        hasDecentralizedCounters: false,
+        hasReadConcurrency: false,
         heir: null,
+        isCompressed: false,
         isNamed: false,
         keypos: 1,
         name: tableName,
         protection: "protected",
         type: "set",
+        writeConcurrency: false,
         ...options,
       });
     }
@@ -5499,16 +5579,25 @@ describe("Scheduler", () => {
       const rootTable = createTable();
       let ownTable;
 
+      const time = {
+        monotonic: Type.integer(1),
+        timestamp: Type.tuple([
+          Type.integer(0),
+          Type.integer(0),
+          Type.integer(1),
+        ]),
+      };
+
       Scheduler.spawn(() => {
         ownTable = createTable({heir: {pid: ERTS.INIT_PID, data: null}});
-        EtsTables.fix(rootTable);
-        EtsTables.fix(ownTable);
-        EtsTables.fix(createTable());
+        EtsTables.fix(rootTable, time);
+        EtsTables.fix(ownTable, time);
+        EtsTables.fix(createTable(), time);
 
         return identity;
       }, []);
 
-      EtsTables.fix(rootTable);
+      EtsTables.fix(rootTable, time);
       Scheduler.run();
 
       assert.strictEqual(ownTable.owner, ERTS.INIT_PID);
@@ -6693,12 +6782,16 @@ describe("Scheduler", () => {
       const name = Type.atom("my_table");
 
       EtsTables.create({
+        hasDecentralizedCounters: false,
+        hasReadConcurrency: false,
         heir: null,
+        isCompressed: false,
         isNamed: true,
         keypos: 1,
         name,
         protection: "protected",
         type: "set",
+        writeConcurrency: false,
       });
 
       Scheduler.reset();
@@ -6725,7 +6818,7 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "runnable");
     });
 
-    it("starts the PIDs over at 1", () => {
+    it("starts the PIDs over at 3", () => {
       Scheduler.spawn(identity, []);
       Scheduler.spawn(identity, []);
 
@@ -6733,7 +6826,7 @@ describe("Scheduler", () => {
 
       const process = Scheduler.spawn(identity, []);
 
-      assert.deepStrictEqual(process.pid, clientPid(1));
+      assert.deepStrictEqual(process.pid, clientPid(3));
     });
 
     it("empties the process table", () => {

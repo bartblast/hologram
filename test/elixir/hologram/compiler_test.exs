@@ -374,6 +374,15 @@ defmodule Hologram.CompilerTest do
     PLT.start(items: items)
   end
 
+  # The MFA sets the waiting graph of put_waiting_pages/2 goes with.
+  defp waiting_mfa_sets(page_modules) do
+    %{
+      @mfa_sets
+      | async_mfas: MapSet.new(page_modules, &{&1, :action, 3}),
+        copy_mfas: MapSet.new(page_modules, &{&1, :helper, 1})
+    }
+  end
+
   # A copy of the given module info PLT in which the given entity type is the user entity type and
   # no other is.
   defp with_user_entity(module_info_plt, user_entity) do
@@ -541,6 +550,27 @@ defmodule Hologram.CompilerTest do
     Application.put_env(:hologram, :bytecode_elixir_modules, modules)
   end
 
+  # Records an action that waits and the given reached copies in the kept state of each page, and
+  # returns a waiting graph where each action reaches a helper of its page.
+  defp put_waiting_pages(pages_plt, reached_copies_by_page) do
+    Enum.each(reached_copies_by_page, fn {page_module, reached_copies} ->
+      page_state = PLT.get!(pages_plt, page_module)
+
+      PLT.put(pages_plt, page_module, %{
+        page_state
+        | reached_copies: reached_copies,
+          waiting_mfas: [{page_module, :action, 3}]
+      })
+    end)
+
+    edges =
+      Enum.map(reached_copies_by_page, fn {page_module, _reached_copies} ->
+        {{page_module, :action, 3}, {page_module, :helper, 1}}
+      end)
+
+    Digraph.add_edges(Digraph.new(), edges)
+  end
+
   # Bundles the given regex script and returns the names of the regex files in the bundle, sorted.
   # The script's entry file has to be the only other one: the runtime's classes come from the runtime.
   defp regex_bundle_sources(js, opts) do
@@ -588,6 +618,25 @@ defmodule Hologram.CompilerTest do
     [opts: [js_dir: js_dir]]
   end
 
+  # A graph of two actions that wait and the helpers they reach, with the MFA sets it goes with.
+  defp setup_waiting_graph(_context) do
+    waiting_graph =
+      Digraph.add_edges(Digraph.new(), [
+        {{Module1, :action, 3}, {Module2, :helper, 1}},
+        {{Module2, :helper, 1}, {Module3, :mapper, 2}},
+        {{Module4, :action, 3}, {Module5, :helper, 1}}
+      ])
+
+    mfa_sets = %{
+      @mfa_sets
+      | async_mfas: MapSet.new([{Module1, :action, 3}, {Module4, :action, 3}]),
+        copy_mfas:
+          MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}])
+    }
+
+    [mfa_sets: mfa_sets, waiting_graph: waiting_graph]
+  end
+
   # A module info PLT holding Module1, Module2, Module3 and Hologram.JS, the module of the manually
   # ported MFAs, so that the modules outside it are the ones a lister leaves out.
   defp small_module_info_plt do
@@ -607,6 +656,15 @@ defmodule Hologram.CompilerTest do
     |> List.flatten()
   end
 
+  # The compiled code of the given module in the script, from its module name constant to the end of
+  # its IIFE, or an empty string when the script doesn't hold the module.
+  defp compiled_module_js(js, module) do
+    ~r/^const m = "#{Regex.escape("#{module}")}";$.*?^\}\)\(\);$/ms
+    |> Regex.run(js)
+    |> List.wrap()
+    |> Enum.join()
+  end
+
   # The plain functions of the given Erlang module that the script defines, sorted.
   defp defined_erlang_functions(js, module),
     do: functions_defined_with(js, "defineErlangFunction", module)
@@ -616,8 +674,8 @@ defmodule Hologram.CompilerTest do
     do: functions_defined_with(js, "definePausableFunction", module)
 
   defp functions_defined_with(js, define, module) do
-    ~r/Interpreter\.#{define}\("#{module}", "([^"]+)", (\d+),/
-    |> Regex.scan(js, capture: :all_but_first)
+    ~r/\$Interpreter_#{define}\(m, "([^"]+)", (\d+),/
+    |> Regex.scan(compiled_module_js(js, module), capture: :all_but_first)
     |> Enum.map(&Enum.join(&1, "/"))
     |> Enum.sort()
   end
@@ -1365,8 +1423,8 @@ defmodule Hologram.CompilerTest do
 
       assert CallGraph.has_edge?(
                call_graph,
-               {:code, :ensure_modules_loaded, 1},
-               {:code, :ensure_modules_loaded_1, 1}
+               {:code, :get_object_code, 1},
+               {:code, :call, 1}
              )
 
       # Hand-ported functions aren't compiled.
@@ -4947,12 +5005,15 @@ defmodule Hologram.CompilerTest do
       assert [module_js, queue_js] = erlang_iifes(result)
 
       for function <- ["run", "other", "helper"] do
-        assert module_js =~
-                 ~s/Interpreter.defineErlangFunction("compiler_test_erlang_render", "#{function}", 1,/
+        assert compiled_module_js(module_js, module) =~
+                 ~s/$Interpreter_defineErlangFunction(m, "#{function}", 1,/
       end
 
       refute module_js =~ ~s/"unused"/
-      assert queue_js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+
+      assert compiled_module_js(queue_js, :queue) =~
+               ~s/$Interpreter_defineErlangFunction(m, "peek", 1,/
+
       refute result =~ "defineNotImplementedErlangFunction"
     end
 
@@ -4985,14 +5046,14 @@ defmodule Hologram.CompilerTest do
         # implemented in C
         {:erlang, :group_leader, 0},
         # implemented in C, in a module with no port file
-        {:ets, :info, 1},
+        {:atomics, :get, 2},
         # uses an instruction that can't be compiled yet
         {module, :wait, 0},
         # not defined by its module
         {module, :undefined, 0}
       ]
 
-      result = render.(mfas, [:erlang, :ets, module], ir_plt)
+      result = render.(mfas, [:atomics, :erlang, module], ir_plt)
 
       for {stub_module, function, arity} <- mfas do
         assert result =~
@@ -5013,9 +5074,12 @@ defmodule Hologram.CompilerTest do
       result = render.([{:lists, :umerge, 2}, {:lists, :reverse, 2}], [:lists], ir_plt)
 
       assert [module_js] = erlang_iifes(result)
-      assert module_js =~ ~s/Interpreter.defineErlangFunction("lists", "umerge", 2,/
+
+      assert compiled_module_js(module_js, :lists) =~
+               ~s/$Interpreter_defineErlangFunction(m, "umerge", 2,/
+
       assert module_js =~ ~s/Erlang_Lists["reverse\/2"](/
-      refute module_js =~ ~s/defineErlangFunction("lists", "reverse"/
+      refute compiled_module_js(module_js, :lists) =~ ~s/defineErlangFunction(m, "reverse"/
     end
 
     test "renders the compiled functions after the ports and the not implemented functions", %{
@@ -5029,7 +5093,52 @@ defmodule Hologram.CompilerTest do
       stub_js = Encoder.encode_erlang_function(:erlang, :group_leader, 0, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
-      assert result =~ Enum.join([port_js, stub_js, compiled_js], "\n\n")
+      # One line per runtime class and module, after the ports.
+      [declarations_js] = Regex.run(~r/^const \{.*(?:\nconst .*)*/m, result)
+
+      assert declarations_js =~ ~s/defineErlangFunction: $Interpreter_defineErlangFunction/
+
+      assert result =~ Enum.join([port_js, stub_js, declarations_js, compiled_js], "\n\n")
+    end
+
+    test "declares the names the compiled modules share once", %{ir_plt: ir_plt, render: render} do
+      result = render.([{:queue, :peek, 1}, {:lists, :umerge, 2}], [:lists, :queue], ir_plt)
+
+      modules_js = erlang_iifes(result)
+      assert [_lists_js, _queue_js] = modules_js
+
+      for module_js <- modules_js do
+        assert module_js =~ "$Interpreter_defineErlangFunction("
+        refute module_js =~ ~r/\b(?:Interpreter|Type|Bitstring)\./
+      end
+
+      assert [[declarations_js]] =
+               Regex.scan(~r/^const \{[^}]*\} = Interpreter;$/m, result)
+
+      assert [_before, _after] = String.split(declarations_js, "defineErlangFunction:")
+
+      # Each used name is declared, and nothing else is.
+      used_names =
+        ~r/\$(?:Interpreter|Type|Bitstring|Number|module)_[\w$]+/
+        |> Regex.scan(Enum.join(modules_js))
+        |> List.flatten()
+        |> Enum.uniq()
+
+      declared_names =
+        ~r/(?::|^const) (\$\w+_[\w$]+)/m
+        |> Regex.scan(result, capture: :all_but_first)
+        |> List.flatten()
+
+      assert Enum.sort(declared_names) == Enum.sort(used_names)
+    end
+
+    test "declares no names without compiled modules", %{ir_plt: ir_plt, render: render} do
+      result = render.([{:lists, :reverse, 2}], [:lists], ir_plt)
+
+      assert result =~ ~s/Interpreter.defineErlangFunction("lists", "reverse", 2/
+      assert erlang_iifes(result) == []
+      refute result =~ "$Interpreter_"
+      refute result =~ "} = Interpreter;"
     end
 
     @tag :tmp_dir
@@ -5055,7 +5164,7 @@ defmodule Hologram.CompilerTest do
 
       assert [module_js] = erlang_iifes(result)
       assert module_js =~ ~s/Erlang_Compiler_Test_Erlang_Render_Proxy["wait\/0"]()/
-      refute module_js =~ ~s/defineErlangFunction("#{module}", "wait"/
+      refute compiled_module_js(module_js, module) =~ ~s/defineErlangFunction(m, "wait"/
 
       assert result =~
                ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
@@ -5084,7 +5193,10 @@ defmodule Hologram.CompilerTest do
         result = render.([CallGraph.records_vertex(module)], [module], ir_plt)
 
         assert [module_js] = erlang_iifes(result)
-        assert module_js =~ ~s/Interpreter.defineNativeRecord("#{module}", "point"/
+
+        assert compiled_module_js(module_js, module) =~
+                 ~s/$Interpreter_defineNativeRecord(m, "point"/
+
         refute result =~ "defineErlangFunction"
         refute result =~ "defineNotImplementedErlangFunction"
       end
@@ -5111,7 +5223,9 @@ defmodule Hologram.CompilerTest do
       expected = render.(erlang_info_plt: erlang_info_plt)
       opts = [compiled_erlang_plt: compiled_erlang_plt, erlang_info_plt: erlang_info_plt]
 
-      assert expected =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+      assert compiled_module_js(expected, :queue) =~
+               ~s/$Interpreter_defineErlangFunction(m, "peek", 1,/
+
       assert render.(opts) == expected
 
       # With no BEAM to read any more, from the disk or the PLT, the compiled code can only come from
@@ -5152,7 +5266,10 @@ defmodule Hologram.CompilerTest do
           )
 
         assert [module_js] = erlang_iifes(js)
-        assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
+
+        assert compiled_module_js(module_js, module) =~
+                 ~s/$Interpreter_defineErlangFunction(m, "run", 1,/
+
         module_js
       end
 
@@ -5163,8 +5280,8 @@ defmodule Hologram.CompilerTest do
     test "on writes the source locations", %{render: render} do
       js = render.(true)
 
-      assert js =~ "Interpreter.setFrameLocation("
-      assert js =~ "Interpreter.markTailCall("
+      assert js =~ "$Interpreter_setFrameLocation("
+      assert js =~ "$Interpreter_markTailCall("
       assert js =~ "compiler_test_erlang_locations.erl"
     end
 
@@ -5207,8 +5324,13 @@ defmodule Hologram.CompilerTest do
     # instruction that can't be compiled yet.
     defp assert_unprefixed_module_rendered(js, module) do
       assert [module_js] = erlang_iifes(js)
-      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
-      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1,/
+
+      assert compiled_module_js(module_js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "run", 1,/
+
+      assert compiled_module_js(module_js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "helper", 1,/
+
       refute module_js =~ ~s/"wait"/
 
       assert js =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
@@ -5243,8 +5365,11 @@ defmodule Hologram.CompilerTest do
     # Asserts that the script holds run/1, which is in the async set, as an async function, and
     # helper/1, which isn't, as a plain one.
     defp assert_unprefixed_module_async(js, module) do
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1, async (x0) => {/
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1, (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "run", 1, async (x0) => {/
+
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "helper", 1, (x0) => {/
     end
 
     @tag :tmp_dir
@@ -5286,8 +5411,11 @@ defmodule Hologram.CompilerTest do
 
       js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
 
-      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
-      refute js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1,/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
+
+      refute compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "helper", 1,/
     end
 
     # The page's copy set leaves helper/1 out, as it does when another bundle owns helper/1, but the
@@ -5311,10 +5439,11 @@ defmodule Hologram.CompilerTest do
 
       js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
 
-      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
 
-      assert js =~
-               ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1, async (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "helper", 1, async (x0) => {/
     end
 
     @tag :tmp_dir
@@ -5328,15 +5457,21 @@ defmodule Hologram.CompilerTest do
 
       js = build_runtime_js(mfas, ir_plt, PLT.start(), mfa_sets, [], opts)
 
-      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
     end
 
     # Asserts that the script holds run/1, which is in the pausable set, as a pausable function, and
     # helper/1, which isn't, as a plain one.
     defp assert_unprefixed_module_pausable(js, module) do
-      assert js =~ ~s/Interpreter.definePausableFunction("#{module}", "run", 1,/
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1, (x0) => {/
-      refute js =~ ~s/Interpreter.definePausableFunction("#{module}", "helper", 1,/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_definePausableFunction(m, "run", 1,/
+
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "helper", 1, (x0) => {/
+
+      refute compiled_module_js(js, module) =~
+               ~s/$Interpreter_definePausableFunction(m, "helper", 1,/
     end
 
     @tag :tmp_dir
@@ -5386,7 +5521,7 @@ defmodule Hologram.CompilerTest do
       assert_unprefixed_module_pausable(js, module)
 
       # The compiled module reads the scheduler when it's defined.
-      assert [before_definitions, _definitions] = String.split(js, "Interpreter.scheduler()")
+      assert [before_definitions, _definitions] = String.split(js, "$Interpreter_scheduler()")
       assert before_definitions =~ "ERTS.scheduler = Scheduler;"
     end
 
@@ -5426,8 +5561,8 @@ defmodule Hologram.CompilerTest do
           js_dir: @js_dir
         )
 
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
-      assert js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+      assert compiled_module_js(js, module) =~ ~s/$Interpreter_defineErlangFunction(m, "run", 1,/
+      assert compiled_module_js(js, :queue) =~ ~s/$Interpreter_defineErlangFunction(m, "peek", 1,/
     end
 
     # Writes a module that builds a struct of an entity type with a server-only default, and returns
@@ -5450,7 +5585,9 @@ defmodule Hologram.CompilerTest do
 
     # Asserts that the script holds the module's code with the placeholder in place of the default.
     defp assert_entity_default_hidden(js, module) do
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "build", 1,/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "build", 1,/
+
       assert js =~ ~s/"Elixir.Hologram.Entity.ServerOnly"/
       refute js =~ "token-default"
     end
@@ -5591,12 +5728,14 @@ defmodule Hologram.CompilerTest do
     end
 
     # The definitions a page script leaves for the runtime, to run in a script that has the runtime's
-    # classes in its scope. The script's wrapper has CRLF line endings on a Windows checkout.
+    # classes in its scope. They are in braces, as a page script has them in a function, so that the
+    # definitions of two scripts can declare the same names. The script's wrapper has CRLF line
+    # endings on a Windows checkout.
     defp page_defs_js(page_js) do
       [_before, rest] = String.split(page_js, "} = deps;", parts: 2)
       [defs_js, _after] = String.split(rest, ~r/\r?\n  \}\),\r?\n\}\);/, parts: 2)
 
-      defs_js
+      "{\n#{defs_js}\n}\n"
     end
 
     @tag :tmp_dir
@@ -7292,6 +7431,30 @@ defmodule Hologram.CompilerTest do
       assert with_plt == without_plt
       assert checks_without_plt > 0
       assert checks_with_plt == 0
+    end
+
+    test "renders the port that styles ANSI codes only when it's reached", %{
+      call_graph: call_graph,
+      encode_plt: encode_plt,
+      ir_plt: ir_plt
+    } do
+      # As the compile lists them, since the Elixir code of ported functions reaches IO.ANSI.
+      runtime_mfas =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+        |> CallGraph.list_runtime_mfas()
+
+      opts = [js_dir: @js_dir, subsystems: [:data_layer]]
+      ansi_mfas = [{IO.ANSI, :red, 0}, {:io, :_style_ansi_text, 2}]
+
+      without_ansi = build_runtime_js(runtime_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      with_ansi =
+        build_runtime_js(runtime_mfas ++ ansi_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      refute without_ansi =~ "_style_ansi_text"
+      assert with_ansi =~ ~s/defineErlangFunction("io", "_style_ansi_text", 2/
     end
 
     test "renders nothing for the records vertex of a module that defines no records", %{
@@ -9382,7 +9545,7 @@ defmodule Hologram.CompilerTest do
 
         assert [module_js] = erlang_iifes(js)
         assert defined_erlang_functions(module_js, module) == defined_functions
-        assert PLT.get!(plt, {:js, module, functions, []}) == module_js
+        assert {^module_js, _names} = PLT.get!(plt, {:js, module, functions, []})
       end
     end
 
@@ -10884,6 +11047,20 @@ defmodule Hologram.CompilerTest do
     test ":erlang module function that is not implemented" do
       result = Compiler.get_erlang_function_js(:erlang, :not_implemented, 2, @erlang_js_dir)
       assert result == nil
+    end
+
+    test "ported functions use no helper declared next to them, which the extracted code would miss" do
+      helpers =
+        for path <- Path.wildcard("#{@erlang_js_dir}/*.mjs"),
+            [_match, name] <-
+              Regex.scan(
+                ~r/^(?:async )?(?:class|const|function\*?|let|var) (\w+)/m,
+                File.read!(path)
+              ),
+            name != "Erlang" and not String.starts_with?(name, "Erlang_"),
+            do: {Path.basename(path), name}
+
+      assert helpers == []
     end
 
     test ":maps module function that is implemented" do
@@ -12585,7 +12762,7 @@ defmodule Hologram.CompilerTest do
         gate: %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         }
       ]
 
@@ -12718,7 +12895,7 @@ defmodule Hologram.CompilerTest do
         gate: %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         }
       ]
 
@@ -12858,23 +13035,7 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_page_copy_mfas/3" do
-    setup do
-      waiting_graph =
-        Digraph.add_edges(Digraph.new(), [
-          {{Module1, :action, 3}, {Module2, :helper, 1}},
-          {{Module2, :helper, 1}, {Module3, :mapper, 2}},
-          {{Module4, :action, 3}, {Module5, :helper, 1}}
-        ])
-
-      mfa_sets = %{
-        @mfa_sets
-        | async_mfas: MapSet.new([{Module1, :action, 3}, {Module4, :action, 3}]),
-          copy_mfas:
-            MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}])
-      }
-
-      [mfa_sets: mfa_sets, waiting_graph: waiting_graph]
-    end
+    setup :setup_waiting_graph
 
     test "a page with no waiting function holds no copy", %{
       mfa_sets: mfa_sets,
@@ -12958,6 +13119,39 @@ defmodule Hologram.CompilerTest do
                Module1 => MapSet.new([Module2]),
                Module2 => MapSet.new()
              }
+    end
+  end
+
+  describe "list_reached_copy_mfas/4" do
+    setup :setup_waiting_graph
+
+    test "lists the copies of the modules' functions the waiting functions reach only", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      modules = MapSet.new([Module1, Module2, Module3, Module5])
+
+      assert list_reached_copy_mfas([{Module1, :action, 3}], modules, mfa_sets, waiting_graph) ==
+               MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}])
+    end
+
+    test "leaves out the copies of other modules' functions, but walks through them", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      modules = MapSet.new([Module1, Module3])
+
+      assert list_reached_copy_mfas([{Module1, :action, 3}], modules, mfa_sets, waiting_graph) ==
+               MapSet.new([{Module3, :mapper, 2}])
+    end
+
+    test "lists nothing without waiting functions", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      modules = MapSet.new([Module1, Module2, Module3])
+
+      assert list_reached_copy_mfas([], modules, mfa_sets, waiting_graph) == MapSet.new()
     end
   end
 
@@ -13408,7 +13602,9 @@ defmodule Hologram.CompilerTest do
             static_bundle_path: bundle_path,
             static_source_map_path: bundle_path <> ".map"
           },
-          modules: MapSet.new(mfas, &elem(&1, 0))
+          modules: MapSet.new(mfas, &elem(&1, 0)),
+          reached_copies: MapSet.new(),
+          waiting_mfas: []
         })
 
         PLT.put(page_mfas_plt, page_module, mfas)
@@ -13545,7 +13741,7 @@ defmodule Hologram.CompilerTest do
       gate = %{
         beam_elixir_modules: MapSet.new(),
         ir_plt: PLT.start(),
-        runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+        runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
       }
 
       # The kept lists are the ones the pages are built from with this gate.
@@ -13646,6 +13842,52 @@ defmodule Hologram.CompilerTest do
                )
 
       assert Enum.sort(rebuilt) == Enum.sort(page_modules)
+    end
+
+    test "rebuilds a page whose waiting code reaches other copies than recorded only", %{
+      page_modules: page_modules,
+      pages_plt: pages_plt,
+      static_dir: static_dir
+    } do
+      [changed_page, unchanged_page | _rest] = page_modules
+
+      waiting_graph =
+        put_waiting_pages(pages_plt, %{
+          changed_page => MapSet.new(),
+          unchanged_page => MapSet.new([{unchanged_page, :helper, 1}])
+        })
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(page_modules, nil,
+          mfa_sets: waiting_mfa_sets([changed_page, unchanged_page]),
+          pages_plt: pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: static_dir,
+          waiting_graph: waiting_graph
+        )
+
+      assert rebuilt == [changed_page]
+      assert length(kept) == length(page_modules) - 1
+      refute changed_page in Enum.map(kept, &elem(&1, 0))
+    end
+
+    test "checks no copies without a waiting graph", %{
+      page_modules: page_modules,
+      pages_plt: pages_plt,
+      static_dir: static_dir
+    } do
+      [changed_page | _rest] = page_modules
+      put_waiting_pages(pages_plt, %{changed_page => MapSet.new()})
+
+      assert {[], kept} =
+               partition_pages_to_rebuild(page_modules, nil,
+                 mfa_sets: waiting_mfa_sets([changed_page]),
+                 pages_plt: pages_plt,
+                 reaching_modules: MapSet.new(),
+                 static_dir: static_dir
+               )
+
+      assert length(kept) == length(page_modules)
     end
   end
 

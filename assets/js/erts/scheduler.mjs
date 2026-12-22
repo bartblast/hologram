@@ -23,7 +23,9 @@ import Type from "../type.mjs";
 //    run. Or it returns a label, a JS number: the next block is then the function on top of the
 //    stack, which the loop pops and calls with the stack and the label. All the blocks of a compiled
 //    function are one JS function, which starts at the label it's given, or at its first one when
-//    given none, so it's the function's entry block too.
+//    given none, so it's the function's entry block too. The blocks of functions of one module that
+//    call each other in a cycle can be one JS function together. The entry block of each of them is
+//    then a function of its own, which starts the shared one at the function's first label.
 // 2. Scheduler.state is {process, stack, x}: the running process, its stack and the register file.
 //    The loop sets process and stack when it switches a process in, and callEntry() sets stack for
 //    the time of a call. The object and the x array are never replaced, so compiled code may keep
@@ -31,17 +33,18 @@ import Type from "../type.mjs";
 // 3. A call pushes what the caller needs after the call (saved values, then its continuation) on the
 //    stack and returns the callee's entry block. The continuation is a block, or a function and then
 //    the label to call it with. A return puts the result in x[0] and returns stack.pop(), which is
-//    the caller's continuation block or its label. A function whose own block is the continuation,
+//    the caller's continuation block or its label. A function whose JS function is the continuation,
 //    under its label, may instead pop both and go on at that label in place, as the loop would run
 //    it, but only when the code at that label reads nothing but x[0] and what it pops, and not its
 //    thrown parameter, since the jump keeps the JS locals and parameters of the invocation that
-//    returns. A function may also enter itself by jumping to its own entry. The frame layout is the
-//    compiled code's choice: the runtime only places the bottom entry, the exit block, the one
-//    callEntry() puts below a call from JS, and the frame markers (see 8), which compiled code pops
-//    like any continuation. Blocks are the only JS functions on the stack: a saved value is a term or
-//    a plain JS value, never a bare function. A saved value may be a JS number too, like a handler's
-//    label. It's never taken for a continuation's label, because a block pops its own saved values
-//    before it returns stack.pop().
+//    returns. A function may also enter itself, or another function that shares its JS function, by
+//    jumping to its entry, with the args in the JS locals instead of x. In a call that isn't a tail
+//    call it pushes the same first. The frame layout is the compiled code's choice: the runtime only
+//    places the bottom entry, the exit block, the one callEntry() puts below a call from JS, and the
+//    frame markers (see 8), which compiled code pops like any continuation. Blocks are the only JS
+//    functions on the stack: a saved value is a term or a plain JS value, never a bare function. A
+//    saved value may be a JS number too, like a handler's label. It's never taken for a
+//    continuation's label, because a block pops its own saved values before it returns stack.pop().
 // 4. When a process's first function returns, the exit block records x[0] as the process's result,
 //    marks it done and returns null, which ends the loop for that process.
 // 5. A block that has to wait returns Scheduler.pause(next): the process waits, and next is the
@@ -128,14 +131,17 @@ import Type from "../type.mjs";
 // it would wait, raise a HologramInterpreterError. Compiled code can't catch that error.
 //
 // Each process has a PID, and the process table maps it to the process while the process lives. A
-// spawned process gets the PID made from the next number of a counter that starts at 1 (see
-// pidFor()), and is the table's entry for that number. Code that runs outside the loop, like actions
-// and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0),
-// never queued and never ending, with a mailbox but no entry. Its stack is used only by the calls
-// from JS, so it's empty outside them. Scheduler.current() is the running process, or the root
-// process outside the loop, also during a call from JS, when state.process stays null. reset()
-// starts the counter and the table over, makes a new root process, frees the registered names and
-// drops the ETS tables.
+// spawned process gets the PID made from the next number of a counter that starts at 3 (see
+// pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the PIDs of the standard
+// output devices (erts/standard_devices.mjs), which aren't in the table. Code that runs outside the
+// loop, like actions and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID
+// (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry. Its stack is
+// used only by the calls from JS, so it's empty outside them. Scheduler.current() is the running
+// process, or the root process outside the loop, also during a call from JS, when state.process
+// stays null. reset() starts the counter and the table over, makes a new root process, frees the
+// registered names and drops the ETS tables. The counter also starts over in each page load, but each
+// has its own creation (see NodeTable.clientCreation), so the PIDs of another page load or tab match
+// no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -190,6 +196,9 @@ import Type from "../type.mjs";
 // The BEAM's local PID id is 28 bits (see list_to_pid/1). A number past that carries into the serial.
 const PID_ID_LIMIT = 2 ** 28;
 
+// The numbers below are the root process's and the ones of the standard output devices.
+const FIRST_SPAWNED_NUMBER = 3;
+
 const state = {process: null, stack: null, x: []};
 
 // The live spawned processes by their number. The root process isn't in it.
@@ -199,7 +208,7 @@ const processTable = new Map();
 const processNames = new Map();
 
 // The number the next spawned process's PID is made from.
-let nextProcessNumber = 1;
+let nextProcessNumber = FIRST_SPAWNED_NUMBER;
 
 // Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
 // Null until then and after reset().
@@ -430,10 +439,16 @@ function enqueue(process) {
   }
 }
 
-// Prints a PID of a spawned process the way Interpreter.inspect prints it.
+// Prints a PID the way Interpreter.inspect prints it.
 function inspectPid(pid) {
-  const [id, serial] = pid.segments;
-  return `#PID<0.${id}.${serial}>`;
+  const [id, serial, creation] = pid.segments;
+
+  const localIncarnationId = NodeTable.getLocalIncarnationId(
+    pid.node,
+    creation,
+  );
+
+  return `#PID<${localIncarnationId}.${id}.${serial}>`;
 }
 
 function getRootProcess() {
@@ -1146,9 +1161,9 @@ export default class Scheduler {
       : next();
   }
 
-  // Whether the PID is of this client, so of a process that lives, ended or never existed here.
+  // Whether the PID is of this page load, so of a process that lives, ended or never existed here.
   static isLocalPid(pid) {
-    return pid.node === NodeTable.CLIENT_NODE && pid.segments[2] === 0;
+    return NodeTable.isLocal(pid.node, pid.segments[2]);
   }
 
   // Links two live processes. Does nothing when they are linked already, or for a process and itself,
@@ -1249,7 +1264,11 @@ export default class Scheduler {
     const id = number % PID_ID_LIMIT;
     const serial = Math.floor(number / PID_ID_LIMIT);
 
-    return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
+    return Type.pid(NodeTable.CLIENT_NODE, [
+      id,
+      serial,
+      NodeTable.clientCreation,
+    ]);
   }
 
   // The whole milliseconds the message timer with the given reference has left, or null when the
@@ -1302,7 +1321,7 @@ export default class Scheduler {
     messageTimers.clear();
     processTable.clear();
     processNames.clear();
-    nextProcessNumber = 1;
+    nextProcessNumber = FIRST_SPAWNED_NUMBER;
     rootProcess = null;
     kernelSupervisor = null;
     queue.length = 0;

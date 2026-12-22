@@ -10,9 +10,12 @@ import {
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -29,6 +32,9 @@ describe("Erlang_Ets", () => {
   const ets_delete_object = Erlang_Ets["delete_object/2"];
   const ets_first = Erlang_Ets["first/1"];
   const ets_first_lookup = Erlang_Ets["first_lookup/1"];
+  const ets_give_away = Erlang_Ets["give_away/3"];
+  const ets_info_1 = Erlang_Ets["info/1"];
+  const ets_info_2 = Erlang_Ets["info/2"];
   const ets_insert = Erlang_Ets["insert/2"];
   const ets_insert_new = Erlang_Ets["insert_new/2"];
   const ets_last = Erlang_Ets["last/1"];
@@ -41,6 +47,7 @@ describe("Erlang_Ets", () => {
   const ets_next = Erlang_Ets["next/2"];
   const ets_rename = Erlang_Ets["rename/2"];
   const ets_safe_fixtable = Erlang_Ets["safe_fixtable/2"];
+  const ets_setopts = Erlang_Ets["setopts/2"];
   const ets_slot = Erlang_Ets["slot/2"];
   const ets_take = Erlang_Ets["take/2"];
   const ets_whereis = Erlang_Ets["whereis/1"];
@@ -55,6 +62,8 @@ describe("Erlang_Ets", () => {
   const a = atom("a");
   const b = atom("b");
   const endOfTable = atom("$end_of_table");
+  const isFalse = Type.boolean(false);
+  const isTrue = Type.boolean(true);
   const namedTable = atom("named_table");
   const newName = atom("hologram_ets_test_renamed");
   const tableName = atom("hologram_ets_test");
@@ -84,6 +93,11 @@ describe("Erlang_Ets", () => {
     assert.strictEqual(process.status, "waiting");
 
     return {process, result};
+  }
+
+  // An option that's a pair, given the texts of its atoms.
+  function pair(key, value) {
+    return tuple([atom(key), atom(value)]);
   }
 
   // Makes a table with the given options and returns its settings.
@@ -798,6 +812,834 @@ describe("Erlang_Ets", () => {
           () => ets_first_lookup(table),
           "ArgumentError",
           buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("give_away/3", () => {
+    const gift = tuple([integer(1)]);
+
+    function assertRaises(table, pid, ...messages) {
+      assertBoxedError(
+        () => ets_give_away(table, pid, gift),
+        "ArgumentError",
+        buildMultiArgumentErrorMsg(messages),
+      );
+    }
+
+    function deadPid() {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      return process.pid;
+    }
+
+    // Ends a process of runInProcess().
+    function end(process) {
+      process.next = () => Scheduler.state.stack.pop();
+      Scheduler.resume(process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+    }
+
+    function info(table, item) {
+      return ets_info_2(table, atom(item));
+    }
+
+    function messages(process) {
+      return process.mailbox.slice(process.mailboxHead);
+    }
+
+    function transferMessage(table, fromPid) {
+      return tuple([atom("ETS-TRANSFER"), table, fromPid, gift]);
+    }
+
+    it("unnamed table", () => {
+      const {process} = runInProcess(() => null);
+      const table = newTable();
+
+      assertBoxedTrue(ets_give_away(table, process.pid, gift));
+
+      assert.deepStrictEqual(info(table, "owner"), process.pid);
+      assert.deepStrictEqual(messages(process), [
+        transferMessage(table, ERTS.INIT_PID),
+      ]);
+    });
+
+    it("named table, also when it's given by its reference", () => {
+      for (const getId of [() => tableName, () => ets_whereis(tableName)]) {
+        const {process} = runInProcess(() => null);
+        newTable([namedTable]);
+
+        assertBoxedTrue(ets_give_away(getId(), process.pid, gift));
+
+        assert.deepStrictEqual(info(tableName, "owner"), process.pid);
+        assert.deepStrictEqual(messages(process), [
+          transferMessage(tableName, ERTS.INIT_PID),
+        ]);
+
+        end(process);
+      }
+    });
+
+    it("the new owner gets the access, and the old one keeps what the protection gives", () => {
+      const object = tuple([a]);
+      const table = newTable();
+      ets_insert(table, object);
+
+      const {process} = runInProcess(() => null);
+      ets_give_away(table, process.pid, gift);
+
+      assert.deepStrictEqual(ets_lookup(table, a), Type.list([object]));
+
+      assertBoxedError(
+        () => ets_insert(table, object),
+        "ArgumentError",
+        buildArgumentErrorMsg(
+          1,
+          "the table identifier refers to an ETS table with insufficient access rights",
+        ),
+      );
+
+      let result;
+
+      process.next = () => {
+        result = ets_insert(table, tuple([b]));
+        return Scheduler.pause(null);
+      };
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assertBoxedTrue(result);
+      assert.deepStrictEqual(info(table, "size"), integer(2));
+    });
+
+    it("the table goes when its new owner ends", () => {
+      const {process} = runInProcess(() => null);
+      const table = newTable();
+      ets_give_away(table, process.pid, gift);
+      end(process);
+
+      assert.deepStrictEqual(info(table, "owner"), atom("undefined"));
+    });
+
+    it("the table stays when its old owner ends", () => {
+      const {process, result: table} = runInProcess(() => {
+        const table = newTable();
+        ets_give_away(table, ERTS.INIT_PID, gift);
+
+        return table;
+      });
+
+      end(process);
+
+      assert.deepStrictEqual(info(table, "owner"), ERTS.INIT_PID);
+      assertBoxedTrue(ets_insert(table, tuple([a])));
+      assert.deepStrictEqual(messages(Scheduler.lookup(ERTS.INIT_PID)), [
+        transferMessage(table, process.pid),
+      ]);
+    });
+
+    it("keeps the heir and the fixations", () => {
+      const {process} = runInProcess(() => null);
+      const table = newTable([tuple([atom("heir"), ERTS.INIT_PID, a])]);
+      ets_safe_fixtable(table, isTrue);
+      ets_give_away(table, process.pid, gift);
+
+      assert.deepStrictEqual(info(table, "heir"), ERTS.INIT_PID);
+
+      assert.deepStrictEqual(
+        Type.tupleGet(info(table, "safe_fixed"), 1),
+        Type.list([tuple([ERTS.INIT_PID, integer(1)])]),
+      );
+    });
+
+    it("the heir gets the table from the new owner when that one ends", () => {
+      const {process} = runInProcess(() => null);
+      const table = newTable([tuple([atom("heir"), ERTS.INIT_PID, gift])]);
+      ets_give_away(table, process.pid, a);
+      end(process);
+
+      assert.deepStrictEqual(info(table, "owner"), ERTS.INIT_PID);
+      assert.deepStrictEqual(messages(Scheduler.lookup(ERTS.INIT_PID)), [
+        transferMessage(table, process.pid),
+      ]);
+    });
+
+    // The Elixir test decodes the PID to get a copy.
+    it("a copy of the new owner's PID", () => {
+      const {process} = runInProcess(() => null);
+      const {node, segments} = process.pid;
+      const table = newTable();
+
+      ets_give_away(table, Type.pid(node, segments.slice()), gift);
+
+      assert.strictEqual(ERTS.etsTables.find(table, "info").owner, process.pid);
+
+      end(process);
+      assert.deepStrictEqual(info(table, "owner"), atom("undefined"));
+    });
+
+    it("raises ArgumentError if the process isn't alive", () => {
+      const table = newTable();
+
+      for (const pid of [deadPid(), Type.pid("x", [1, 0, 1])]) {
+        assertRaises(table, pid, [2, "the pid refers to a terminated process"]);
+      }
+
+      assert.deepStrictEqual(info(table, "owner"), ERTS.INIT_PID);
+    });
+
+    it("raises ArgumentError if the 2nd argument isn't a PID", () => {
+      const table = newTable();
+
+      for (const term of [a, integer(1), ERTS.uniqueReference()]) {
+        assertRaises(table, term, [2, "not a pid"]);
+      }
+    });
+
+    it("raises ArgumentError if the current process already owns the table", () => {
+      const table = newTable();
+
+      assertRaises(table, ERTS.INIT_PID, [
+        2,
+        "the process is already the owner of the table",
+      ]);
+    });
+
+    it("raises ArgumentError if the public table is another process's", () => {
+      const {process, result: table} = runInProcess(() =>
+        newTable([atom("public")]),
+      );
+
+      // To itself and to the owner
+      for (const pid of [ERTS.INIT_PID, process.pid]) {
+        assertRaises(table, pid, [2, "the current process is not the owner"]);
+      }
+
+      // The 2nd argument is checked first.
+      assertRaises(table, deadPid(), [
+        2,
+        "the pid refers to a terminated process",
+      ]);
+      assertRaises(table, a, [2, "not a pid"]);
+
+      assert.deepStrictEqual(info(table, "owner"), process.pid);
+    });
+
+    it("raises ArgumentError if the table can't be written to", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      const {result: protectedTable} = runInProcess(() => newTable());
+
+      const accessMessage =
+        "the table identifier refers to an ETS table with insufficient access rights";
+
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+
+      for (const [table, message] of [
+        [privateTable, accessMessage],
+        [protectedTable, accessMessage],
+        [tableName, idMessage],
+        [deletedTable, idMessage],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        // A process that isn't alive is left out, a term that isn't a PID is reported too.
+        assertRaises(table, ERTS.INIT_PID, [1, message]);
+        assertRaises(table, deadPid(), [1, message]);
+        assertRaises(table, a, [1, message], [2, "not a pid"]);
+      }
+    });
+
+    // There's no Elixir test for it, since the BEAM always has a scheduler.
+    it("always raises in a build without the scheduler", () => {
+      const {process} = runInProcess(() => null);
+      ERTS.scheduler = null;
+      const table = newTable();
+
+      assertRaises(table, process.pid, [
+        2,
+        "the pid refers to a terminated process",
+      ]);
+
+      assertRaises(table, ERTS.INIT_PID, [
+        2,
+        "the process is already the owner of the table",
+      ]);
+    });
+  });
+
+  describe("info/1", () => {
+    it("has the items in the BEAM's order", () => {
+      const {process} = runInProcess(() => null);
+
+      const table = newTable([
+        atom("bag"),
+        atom("public"),
+        atom("compressed"),
+        tuple([atom("keypos"), integer(2)]),
+        tuple([atom("heir"), process.pid, integer(1)]),
+        pair("read_concurrency", "true"),
+        pair("write_concurrency", "auto"),
+      ]);
+
+      ets_insert(table, tuple([a, b]));
+
+      assert.deepStrictEqual(
+        ets_info_1(table),
+        Type.keywordList([
+          [atom("id"), table],
+          [atom("decentralized_counters"), isTrue],
+          [atom("read_concurrency"), isTrue],
+          [atom("write_concurrency"), atom("auto")],
+          [atom("compressed"), isTrue],
+          [atom("memory"), ets_info_2(table, atom("memory"))],
+          [atom("owner"), ERTS.INIT_PID],
+          [atom("heir"), process.pid],
+          [atom("name"), tableName],
+          [atom("size"), integer(1)],
+          [atom("node"), atom("hologram_client")],
+          [atom("named_table"), isFalse],
+          [atom("type"), atom("bag")],
+          [atom("keypos"), integer(2)],
+          [atom("protection"), atom("public")],
+        ]),
+      );
+    });
+
+    it("has the values info/2 gives, for each table type", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        ets_insert(table, Type.list([tuple([a]), tuple([b])]));
+
+        const items = Type.listToArray(ets_info_1(table));
+        assert.strictEqual(items.length, 15);
+
+        for (const item of items) {
+          assert.deepStrictEqual(
+            Type.tupleGet(item, 1),
+            ets_info_2(table, Type.tupleGet(item, 0)),
+          );
+        }
+      }
+    });
+
+    it("a named table, by its name and by its reference", () => {
+      newTable([namedTable]);
+      const reference = ets_whereis(tableName);
+      const result = ets_info_1(tableName);
+
+      assert.deepStrictEqual(ets_info_1(reference), result);
+      assert.deepStrictEqual(
+        Type.listHead(result),
+        tuple([atom("id"), reference]),
+      );
+    });
+
+    it("a private table of another process", () => {
+      const {process, result: table} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      const items = Type.listToArray(ets_info_1(table));
+
+      assert.deepStrictEqual(items[6], tuple([atom("owner"), process.pid]));
+      assert.deepStrictEqual(
+        items[14],
+        tuple([atom("protection"), atom("private")]),
+      );
+    });
+
+    it("returns :undefined if there's no such table", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const table of [tableName, deletedTable]) {
+        assert.deepStrictEqual(ets_info_1(table), atom("undefined"));
+      }
+    });
+
+    it("raises ArgumentError if the argument can't be a table", () => {
+      for (const [table, message] of [
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_info_1(table),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("info/2", () => {
+    // The value of the item, given its name.
+    function info(table, itemName) {
+      return ets_info_2(table, atom(itemName));
+    }
+
+    function endProcess(process) {
+      process.next = () => Scheduler.state.stack.pop();
+      Scheduler.resume(process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+    }
+
+    it("id, name and named_table", () => {
+      const table = newTable();
+
+      assert.deepStrictEqual(info(table, "id"), table);
+      assert.deepStrictEqual(info(table, "name"), tableName);
+      assert.deepStrictEqual(info(table, "named_table"), isFalse);
+
+      newTable([namedTable]);
+
+      assert.deepStrictEqual(info(tableName, "id"), ets_whereis(tableName));
+      assert.deepStrictEqual(info(tableName, "name"), tableName);
+      assert.deepStrictEqual(info(tableName, "named_table"), isTrue);
+    });
+
+    it("name of a renamed table", () => {
+      const table = newTable();
+      ets_rename(table, newName);
+
+      assert.deepStrictEqual(info(table, "name"), newName);
+    });
+
+    it("type, keypos and protection", () => {
+      for (const type of TABLE_TYPES) {
+        assert.deepStrictEqual(
+          info(newTable([atom(type)]), "type"),
+          atom(type),
+        );
+      }
+
+      const table = newTable([tuple([atom("keypos"), integer(3)])]);
+      assert.deepStrictEqual(info(table, "keypos"), integer(3));
+
+      for (const protection of ["private", "protected", "public"]) {
+        assert.deepStrictEqual(
+          info(newTable([atom(protection)]), "protection"),
+          atom(protection),
+        );
+      }
+    });
+
+    it("owner and node", () => {
+      const table = newTable();
+
+      assert.deepStrictEqual(info(table, "owner"), ERTS.INIT_PID);
+      assert.deepStrictEqual(info(table, "node"), atom("hologram_client"));
+    });
+
+    it("heir", () => {
+      const {process} = runInProcess(() => null);
+      const heir = atom("heir");
+
+      const table1 = newTable();
+      const table2 = newTable([tuple([heir, process.pid])]);
+      const table3 = newTable([tuple([heir, process.pid, integer(1)])]);
+
+      assert.deepStrictEqual(info(table1, "heir"), atom("none"));
+      assert.deepStrictEqual(info(table2, "heir"), process.pid);
+      assert.deepStrictEqual(info(table3, "heir"), process.pid);
+
+      // It stays after the process ends.
+      endProcess(process);
+      assert.deepStrictEqual(info(table2, "heir"), process.pid);
+    });
+
+    it("size", () => {
+      for (const [type, expected] of [
+        ["bag", 3],
+        ["duplicate_bag", 4],
+        ["ordered_set", 2],
+        ["set", 2],
+      ]) {
+        const table = newTable([atom(type)]);
+        assert.deepStrictEqual(info(table, "size"), integer(0));
+
+        ets_insert(
+          table,
+          Type.list([tuple([a]), tuple([a]), tuple([a, b]), tuple([b])]),
+        );
+
+        assert.deepStrictEqual(info(table, "size"), integer(expected));
+      }
+    });
+
+    it("memory", () => {
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+        const emptyMemory = info(table, "memory");
+
+        // Only on the client, the BEAM counts the table itself too
+        assert.deepStrictEqual(emptyMemory, integer(0));
+
+        ets_insert(table, tuple([a, Type.bitstring("x".repeat(1000))]));
+        const memory = info(table, "memory");
+
+        assert.isTrue(Type.isInteger(memory));
+        assert.isTrue(memory > emptyMemory);
+
+        // In words of 8 bytes, rounded up
+        assert.deepStrictEqual(
+          memory,
+          integer(
+            Math.ceil(ERTS.etsTables.find(table, "read").memorySize() / 8),
+          ),
+        );
+      }
+    });
+
+    it("tuning settings", () => {
+      const auto = pair("write_concurrency", "auto");
+      const locks = fixedLocks(integer(200));
+      const on = pair("write_concurrency", "true");
+      const readOn = pair("read_concurrency", "true");
+
+      const locksInfo = tuple([
+        atom("debug_hash_fixed_number_of_locks"),
+        integer(128),
+      ]);
+
+      // The rules for more combinations are tested in new/2.
+      for (const [options, ...expected] of [
+        [[], isFalse, isFalse, isFalse, isFalse],
+        [[atom("compressed")], isTrue, isFalse, isFalse, isFalse],
+        [[readOn], isFalse, isTrue, isFalse, isFalse],
+        [[on], isFalse, isFalse, isTrue, isFalse],
+        [[auto], isFalse, isFalse, atom("auto"), isTrue],
+        [[locks], isFalse, isFalse, locksInfo, isTrue],
+        [[atom("ordered_set"), on], isFalse, isFalse, isTrue, isTrue],
+        [[atom("private"), readOn, on], isFalse, isFalse, isFalse, isFalse],
+      ]) {
+        const table = newTable(options);
+
+        const result = [
+          "compressed",
+          "read_concurrency",
+          "write_concurrency",
+          "decentralized_counters",
+        ].map((itemName) => info(table, itemName));
+
+        assert.deepStrictEqual(result, expected);
+      }
+    });
+
+    it("fixed, safe_fixed and safe_fixed_monotonic_time", () => {
+      const fixationItems = [
+        "fixed",
+        "safe_fixed",
+        "safe_fixed_monotonic_time",
+      ];
+
+      for (const type of TABLE_TYPES) {
+        const table = newTable([atom(type)]);
+
+        for (const itemName of fixationItems) {
+          assert.deepStrictEqual(info(table, itemName), isFalse);
+        }
+
+        ets_safe_fixtable(table, isTrue);
+        ets_safe_fixtable(table, isTrue);
+
+        const {process} = runInProcess(() => ets_safe_fixtable(table, isTrue));
+
+        assert.deepStrictEqual(info(table, "fixed"), isTrue);
+
+        const [timestamp, processes1] = Type.tupleToArray(
+          info(table, "safe_fixed"),
+        );
+
+        const [monotonicTime, processes2] = Type.tupleToArray(
+          info(table, "safe_fixed_monotonic_time"),
+        );
+
+        assert.strictEqual(Type.tupleSize(timestamp), 3);
+        assert.isTrue(Type.tupleToArray(timestamp).every(Type.isInteger));
+        assert.isTrue(Type.isInteger(monotonicTime));
+
+        // The BEAM's order isn't defined, so the Elixir test sorts them.
+        const expected = Type.list([
+          tuple([ERTS.INIT_PID, integer(2)]),
+          tuple([process.pid, integer(1)]),
+        ]);
+
+        assert.deepStrictEqual(processes1, expected);
+        assert.deepStrictEqual(processes2, expected);
+
+        endProcess(process);
+        ets_safe_fixtable(table, isFalse);
+        ets_safe_fixtable(table, isFalse);
+
+        for (const itemName of fixationItems) {
+          assert.deepStrictEqual(info(table, itemName), isFalse);
+        }
+      }
+    });
+
+    it("stats of an empty table", () => {
+      const orderedSet = atom("ordered_set");
+      const on = pair("write_concurrency", "true");
+
+      const emptyStats = (lockCount) =>
+        tuple([
+          integer(256),
+          float(0),
+          float(0),
+          float(0),
+          integer(0),
+          integer(0),
+          integer(0),
+          integer(lockCount),
+        ]);
+
+      for (const [options, expected] of [
+        [[], emptyStats(1)],
+        [[atom("bag")], emptyStats(1)],
+        [[atom("duplicate_bag")], emptyStats(1)],
+        [[on], emptyStats(64)],
+        [[pair("write_concurrency", "auto")], emptyStats(64)],
+        [[fixedLocks(integer(128))], emptyStats(128)],
+        [[orderedSet], isFalse],
+        [[orderedSet, on], tuple([integer(0), integer(1), integer(0)])],
+      ]) {
+        assert.deepStrictEqual(info(newTable(options), "stats"), expected);
+      }
+    });
+
+    it("stats of a table with one key", () => {
+      const set = newTable();
+      ets_insert(set, tuple([a]));
+
+      assert.deepStrictEqual(
+        info(set, "stats"),
+        tuple([
+          integer(256),
+          float(0.00390625),
+          float(0.06237781047821045),
+          float(0.06237781047821045),
+          integer(0),
+          integer(1),
+          integer(0),
+          integer(1),
+        ]),
+      );
+
+      const bag = newTable([atom("bag")]);
+      ets_insert(
+        bag,
+        Type.list([1, 2, 3].map((value) => tuple([a, integer(value)]))),
+      );
+
+      assert.deepStrictEqual(
+        info(bag, "stats"),
+        tuple([
+          integer(256),
+          float(0.01171875),
+          float(0.18713343143463135),
+          float(0.10804153978824615),
+          integer(0),
+          integer(3),
+          integer(0),
+          integer(1),
+        ]),
+      );
+    });
+
+    // The BEAM adds slots as the table grows, so the Elixir test checks only the shape.
+    it("stats of a table with many keys", () => {
+      const table = newTable();
+      const keys = Array.from({length: 1000}, (_item, i) => integer(i));
+      ets_insert(table, Type.list(keys.map((key) => tuple([key]))));
+
+      const [
+        slotCount,
+        average,
+        deviation,
+        expectedDeviation,
+        min,
+        max,
+        ...rest
+      ] = Type.tupleToArray(info(table, "stats"));
+
+      assert.deepStrictEqual(slotCount, integer(256));
+      assert.deepStrictEqual(average, float(3.90625));
+      assert.isTrue(Type.isFloat(deviation));
+      assert.isTrue(Type.isFloat(expectedDeviation));
+      assert.isTrue(min <= 3);
+      assert.isTrue(max >= 4);
+      assert.deepStrictEqual(rest, [integer(0), integer(1)]);
+    });
+
+    // The BEAM counts the deleted objects in the slots too, so the Elixir test checks only the number
+    // of kept ones.
+    it("stats of a fixed table with a deleted key", () => {
+      const table = newTable();
+      ets_insert(table, tuple([a]));
+      ets_safe_fixtable(table, isTrue);
+      ets_delete_2(table, a);
+
+      assert.deepStrictEqual(
+        info(table, "stats"),
+        tuple([
+          integer(256),
+          float(0),
+          float(0),
+          float(0),
+          integer(0),
+          integer(0),
+          integer(1),
+          integer(1),
+        ]),
+      );
+
+      ets_safe_fixtable(table, isFalse);
+
+      assert.deepStrictEqual(
+        Type.tupleGet(info(table, "stats"), 6),
+        integer(0),
+      );
+    });
+
+    // The BEAM starts such a table with more slots, so the Elixir test checks only the locks.
+    it("stats of a table with more than 256 locks", () => {
+      const stats = info(newTable([fixedLocks(integer(512))]), "stats");
+
+      assert.deepStrictEqual(Type.tupleGet(stats, 0), integer(256));
+      assert.deepStrictEqual(Type.tupleGet(stats, 7), integer(512));
+    });
+
+    it("binary", () => {
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      for (const table of [newTable(), privateTable]) {
+        assert.deepStrictEqual(info(table, "binary"), Type.list());
+      }
+    });
+
+    // There's no Elixir test for it, because on the BEAM it prints the table to the VM's stdout.
+    it("data", () => {
+      assert.throws(
+        () => info(newTable(), "data"),
+        HologramInterpreterError,
+        "the :data ETS info item is not yet implemented in Hologram",
+      );
+    });
+
+    it("a private table of another process", () => {
+      const {process, result: table} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      assert.deepStrictEqual(info(table, "owner"), process.pid);
+      assert.deepStrictEqual(info(table, "size"), integer(0));
+    });
+
+    // The item isn't looked at.
+    it("returns :undefined if there's no such table", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const table of [tableName, deletedTable]) {
+        for (const item of [atom("size"), atom("abc"), integer(1)]) {
+          assert.deepStrictEqual(ets_info_2(table, item), atom("undefined"));
+        }
+      }
+    });
+
+    it("raises ArgumentError if the item isn't valid", () => {
+      for (const item of [
+        atom("abc"),
+        atom("nil"),
+        integer(1),
+        Type.bitstring("size"),
+        Type.list([atom("size")]),
+      ]) {
+        assertBoxedError(
+          () => ets_info_2(newTable(), item),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a valid info item"),
+        );
+      }
+    });
+
+    // Only the first argument is reported, also when the item is wrong too.
+    it("raises ArgumentError if the first argument can't be a table", () => {
+      for (const [table, message] of [
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        for (const itemName of ["size", "abc", "binary"]) {
+          assertBoxedError(
+            () => info(table, itemName),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, message),
+          );
+        }
+      }
+    });
+
+    it("the binary item's error comes from safe_fixtable/2", () => {
+      const infoPort = Interpreter.defineErlangFunction(
+        "ets",
+        "info",
+        2,
+        ets_info_2,
+        false,
+      );
+
+      globalThis.Hologram.config.stacktraces = true;
+      let error;
+
+      try {
+        infoPort(tableName, atom("binary"));
+      } catch (caught) {
+        error = caught;
+      } finally {
+        globalThis.Hologram.config.stacktraces = false;
+        CallStack.reset();
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => [
+          frame.module,
+          frame.function,
+          frame.arityOrArgs,
+        ]),
+        [
+          ["ets", "safe_fixtable", Type.list([tableName, isFalse])],
+          ["erts_internal", "ets_info_binary", 1],
+        ],
+      );
+    });
+
+    it("raises ArgumentError if the item is binary and there's no such table", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      for (const table of [tableName, deletedTable]) {
+        assertBoxedError(
+          () => info(table, "binary"),
+          "ArgumentError",
+          buildArgumentErrorMsg(
+            1,
+            "the table identifier does not refer to an existing ETS table",
+          ),
         );
       }
     });
@@ -1902,6 +2744,10 @@ describe("Erlang_Ets", () => {
       assert.isNull(settings.heir);
       assert.isFalse(settings.isNamed);
       assert.strictEqual(settings.owner, ERTS.INIT_PID);
+      assert.isFalse(settings.isCompressed);
+      assert.isFalse(settings.hasReadConcurrency);
+      assert.isFalse(settings.writeConcurrency);
+      assert.isFalse(settings.hasDecentralizedCounters);
     });
 
     it("table types", () => {
@@ -1998,6 +2844,135 @@ describe("Erlang_Ets", () => {
       }
     });
 
+    it("compressed", () => {
+      for (const protection of ["private", "protected", "public"]) {
+        const options = [atom("compressed"), atom(protection)];
+
+        assert.isTrue(settingsOf(options).isCompressed);
+      }
+    });
+
+    it("read_concurrency", () => {
+      const off = pair("read_concurrency", "false");
+      const on = pair("read_concurrency", "true");
+
+      for (const [options, expected] of [
+        [[off], false],
+        [[on], true],
+        [[on, off], false],
+        [[off, on], true],
+        [[atom("ordered_set"), on], true],
+        [[atom("public"), on], true],
+        [[atom("private"), on], false],
+        [[on, atom("private")], false],
+      ]) {
+        assert.strictEqual(settingsOf(options).hasReadConcurrency, expected);
+      }
+    });
+
+    it("write_concurrency", () => {
+      const auto = pair("write_concurrency", "auto");
+      const locks = fixedLocks(integer(128));
+      const off = pair("write_concurrency", "false");
+      const on = pair("write_concurrency", "true");
+
+      for (const [options, expected] of [
+        [[off], false],
+        [[on], true],
+        [[auto], "auto"],
+        [[locks], 128],
+        [[on, off], false],
+        [[auto, off], false],
+        [[locks, off], false],
+        [[auto, on], true],
+        [[locks, on], true],
+        [[on, auto], "auto"],
+        [[locks, auto], "auto"],
+        [[on, locks], 128],
+        [[atom("ordered_set"), on], true],
+        [[atom("ordered_set"), auto], "auto"],
+        [[atom("public"), on], true],
+        [[atom("private"), on], false],
+        [[atom("private"), auto], false],
+        [[atom("private"), locks], false],
+        [[on, atom("private")], false],
+        [[atom("ordered_set"), atom("private"), on], false],
+      ]) {
+        assert.strictEqual(settingsOf(options).writeConcurrency, expected);
+      }
+    });
+
+    it("a fixed number of locks is rounded down to a power of two, at least 64", () => {
+      for (const [count, expected] of [
+        [1, 64],
+        [63, 64],
+        [64, 64],
+        [127, 64],
+        [128, 128],
+        [1000, 512],
+        [32767, 16384],
+        [32768, 32768],
+      ]) {
+        assert.strictEqual(
+          settingsOf([fixedLocks(integer(count))]).writeConcurrency,
+          expected,
+        );
+      }
+    });
+
+    it("decentralized_counters", () => {
+      const auto = pair("write_concurrency", "auto");
+      const countersOff = pair("decentralized_counters", "false");
+      const countersOn = pair("decentralized_counters", "true");
+      const locks = fixedLocks(integer(64));
+      const off = pair("write_concurrency", "false");
+      const on = pair("write_concurrency", "true");
+      const orderedSet = atom("ordered_set");
+      const privateMode = atom("private");
+
+      for (const [options, expected] of [
+        // Without the option, the type and write_concurrency decide.
+        [[on], false],
+        [[auto], true],
+        [[locks], true],
+        [[auto, on], false],
+        [[locks, on], false],
+        [[on, auto], true],
+        [[auto, off], false],
+        [[auto, off, on], false],
+        [[orderedSet], false],
+        [[orderedSet, on], true],
+        [[on, orderedSet], true],
+        [[orderedSet, auto], true],
+
+        // The type at the point of the write_concurrency option counts.
+        [[orderedSet, on, atom("bag")], true],
+        [[orderedSet, atom("bag"), on], false],
+
+        // The option wins, wherever it is.
+        [[countersOn, on], true],
+        [[on, countersOn], true],
+        [[countersOff, auto], false],
+        [[auto, countersOff], false],
+        [[countersOff, orderedSet, on], false],
+        [[on, countersOff, countersOn], true],
+        [[on, countersOn, countersOff], false],
+
+        // They are off without write concurrency.
+        [[countersOn], false],
+        [[countersOn, off], false],
+        [[orderedSet, countersOn], false],
+        [[privateMode, auto], false],
+        [[privateMode, on, countersOn], false],
+        [[orderedSet, on, privateMode], false],
+      ]) {
+        assert.strictEqual(
+          settingsOf(options).hasDecentralizedCounters,
+          expected,
+        );
+      }
+    });
+
     it("the last option of each kind wins", () => {
       const settings = settingsOf([
         atom("bag"),
@@ -2064,6 +3039,7 @@ describe("Erlang_Ets", () => {
         [orderedSet, locks],
         [locks, orderedSet],
         [orderedSet, locks, atom("set")],
+        [orderedSet, locks, atom("private")],
       ]) {
         assertBoxedError(
           () => newTable(options),
@@ -2524,9 +3500,6 @@ describe("Erlang_Ets", () => {
   });
 
   describe("safe_fixtable/2", () => {
-    const isFalse = Type.boolean(false);
-    const isTrue = Type.boolean(true);
-
     // A public table with the object {:a}.
     function newFilledTable(type) {
       const table = newTable([atom(type), atom("public")]);
@@ -2643,6 +3616,42 @@ describe("Erlang_Ets", () => {
       assertNoPlace(table);
     });
 
+    it("the table keeps the times it was first fixed", () => {
+      const toBigInt = Type.integerToBigInt;
+
+      // The timestamp as a number of microseconds.
+      const microseconds = (timestamp) => {
+        const [megaSecs, secs, microSecs] = Type.tupleToArray(timestamp).map(
+          (part) => toBigInt(part),
+        );
+
+        return (megaSecs * 1_000_000n + secs) * 1_000_000n + microSecs;
+      };
+
+      const table = newFilledTable("set");
+
+      const monotonicBefore = Erlang["monotonic_time/0"]();
+      const timestampBefore = Erlang["timestamp/0"]();
+      ets_safe_fixtable(table, isTrue);
+      const timestampAfter = Erlang["timestamp/0"]();
+      const monotonicAfter = Erlang["monotonic_time/0"]();
+
+      const {fixedAt} = ERTS.etsTables.find(table, "read");
+      const {monotonic, timestamp} = fixedAt;
+
+      assert.isTrue(Type.isInteger(monotonic));
+      assert.isTrue(toBigInt(monotonic) >= toBigInt(monotonicBefore));
+      assert.isTrue(toBigInt(monotonic) <= toBigInt(monotonicAfter));
+
+      assert.isTrue(microseconds(timestamp) >= microseconds(timestampBefore));
+      assert.isTrue(microseconds(timestamp) <= microseconds(timestampAfter));
+
+      runInProcess(() => ets_safe_fixtable(table, isTrue));
+      ets_safe_fixtable(table, isFalse);
+
+      assert.strictEqual(ERTS.etsTables.find(table, "read").fixedAt, fixedAt);
+    });
+
     it("raises ArgumentError if the second argument isn't a boolean", () => {
       for (const arg of [a, integer(1), atom("nil")]) {
         assertBoxedError(
@@ -2680,6 +3689,319 @@ describe("Erlang_Ets", () => {
       ]) {
         assertBoxedError(
           () => ets_safe_fixtable(table, integer(1)),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, message),
+        );
+      }
+    });
+  });
+
+  describe("setopts/2", () => {
+    const heirNone = pair("heir", "none");
+
+    function assertInvalidOptions(table, options) {
+      assertBoxedError(
+        () => ets_setopts(table, options),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "invalid options"),
+      );
+    }
+
+    function heirOption(pid, ...data) {
+      return tuple([atom("heir"), pid, ...data]);
+    }
+
+    function info(table, item) {
+      return ets_info_2(table, atom(item));
+    }
+
+    // Starts a process that makes a table, sets the option and waits, and returns {process, table}.
+    // The process ends once it's resumed.
+    function spawnOwner(option) {
+      let table;
+
+      const process = Scheduler.spawn(() => {
+        table = newTable();
+        ets_setopts(table, option);
+
+        return Scheduler.pause(() => Scheduler.state.stack.pop());
+      }, []);
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return {process, table};
+    }
+
+    function end(process) {
+      Scheduler.resume(process);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+    }
+
+    it("heir with data, without data and none", () => {
+      const {process} = runInProcess(() => null);
+      const table = newTable();
+      const settings = ERTS.etsTables.find(table, "read");
+      const data = tuple([integer(1)]);
+
+      assertBoxedTrue(ets_setopts(table, heirOption(process.pid, data)));
+      assert.deepStrictEqual(info(table, "heir"), process.pid);
+      assert.deepStrictEqual(settings.heir, {pid: process.pid, data});
+
+      // The old data goes too.
+      assertBoxedTrue(ets_setopts(table, heirOption(process.pid)));
+      assert.deepStrictEqual(info(table, "heir"), process.pid);
+      assert.deepStrictEqual(settings.heir, {pid: process.pid, data: null});
+
+      assertBoxedTrue(ets_setopts(table, heirNone));
+      assert.deepStrictEqual(info(table, "heir"), atom("none"));
+    });
+
+    it("heir that isn't alive replaces the old one with none", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      for (const option of [
+        heirOption(process.pid),
+        heirOption(process.pid, integer(1)),
+      ]) {
+        const table = newTable([heirOption(ERTS.INIT_PID)]);
+
+        assertBoxedTrue(ets_setopts(table, option));
+        assert.deepStrictEqual(info(table, "heir"), atom("none"));
+      }
+    });
+
+    it("the heir gets the table when the owner ends, and a message when there's data", () => {
+      for (const [option, isMessageSent] of [
+        [heirOption(ERTS.INIT_PID), false],
+        [heirOption(ERTS.INIT_PID, a), true],
+      ]) {
+        const {process, table} = spawnOwner(option);
+        end(process);
+
+        assert.deepStrictEqual(info(table, "owner"), ERTS.INIT_PID);
+        assertBoxedTrue(ets_insert(table, tuple([a])));
+
+        const rootProcess = Scheduler.lookup(ERTS.INIT_PID);
+
+        assert.deepStrictEqual(
+          rootProcess.mailbox.slice(rootProcess.mailboxHead),
+          isMessageSent
+            ? [tuple([atom("ETS-TRANSFER"), table, process.pid, a])]
+            : [],
+        );
+      }
+    });
+
+    it("protection", () => {
+      const table = newTable();
+
+      for (const protection of ["private", "public", "protected"]) {
+        assertBoxedTrue(ets_setopts(table, pair("protection", protection)));
+        assert.deepStrictEqual(info(table, "protection"), atom(protection));
+      }
+    });
+
+    it("protection changes what another process may do", () => {
+      const table = newTable([atom("private")]);
+      const object = tuple([a]);
+
+      const insertInProcess = () =>
+        runInProcess(() => ets_insert(table, object)).result;
+
+      const lookupInProcess = () =>
+        runInProcess(() => ets_lookup(table, a)).result;
+
+      const assertNoAccess = (fun) =>
+        runInProcess(() =>
+          assertBoxedError(
+            fun,
+            "ArgumentError",
+            buildArgumentErrorMsg(
+              1,
+              "the table identifier refers to an ETS table with insufficient access rights",
+            ),
+          ),
+        );
+
+      ets_setopts(table, pair("protection", "public"));
+      assertBoxedTrue(insertInProcess());
+
+      ets_setopts(table, pair("protection", "protected"));
+      assert.deepStrictEqual(lookupInProcess(), Type.list([object]));
+      assertNoAccess(() => ets_insert(table, object));
+
+      ets_setopts(table, pair("protection", "private"));
+      assertNoAccess(() => ets_lookup(table, a));
+    });
+
+    it("protection doesn't change the tuning settings", () => {
+      const on = pair("read_concurrency", "true");
+      const table1 = newTable([on]);
+      const table2 = newTable([on, atom("private")]);
+
+      ets_setopts(table1, pair("protection", "private"));
+      ets_setopts(table2, pair("protection", "public"));
+
+      assertBoxedTrue(info(table1, "read_concurrency"));
+      assertBoxedFalse(info(table2, "read_concurrency"));
+    });
+
+    it("list of options", () => {
+      const protection = pair("protection", "private");
+
+      for (const options of [
+        [heirOption(ERTS.INIT_PID), protection],
+        [protection, heirOption(ERTS.INIT_PID, integer(1))],
+      ]) {
+        const table = newTable();
+
+        assertBoxedTrue(ets_setopts(table, Type.list(options)));
+        assert.deepStrictEqual(info(table, "heir"), ERTS.INIT_PID);
+        assert.deepStrictEqual(info(table, "protection"), atom("private"));
+      }
+    });
+
+    it("an option that isn't given stays as it was", () => {
+      const table = newTable([heirOption(ERTS.INIT_PID), atom("public")]);
+
+      assertBoxedTrue(ets_setopts(table, Type.list()));
+      assert.deepStrictEqual(info(table, "heir"), ERTS.INIT_PID);
+      assert.deepStrictEqual(info(table, "protection"), atom("public"));
+
+      ets_setopts(table, pair("protection", "private"));
+      assert.deepStrictEqual(info(table, "heir"), ERTS.INIT_PID);
+
+      ets_setopts(table, heirNone);
+      assert.deepStrictEqual(info(table, "protection"), atom("private"));
+    });
+
+    it("named table", () => {
+      newTable([namedTable]);
+
+      assertBoxedTrue(ets_setopts(tableName, pair("protection", "public")));
+      assert.deepStrictEqual(info(tableName, "protection"), atom("public"));
+    });
+
+    it("raises ArgumentError if an option is invalid", () => {
+      const reference = ERTS.uniqueReference();
+      const remotePid = Type.pid("x", [1, 0, 1]);
+      const table = newTable();
+
+      for (const option of [
+        tuple([]),
+        tuple([atom("heir")]),
+        tuple([atom("protection")]),
+        tuple([integer(1), integer(2)]),
+        pair("abc", "true"),
+        tuple([atom("keypos"), integer(1)]),
+        pair("heir", "abc"),
+        heirOption(reference),
+        heirOption(remotePid),
+        heirOption(atom("none"), integer(1)),
+        heirOption(reference, integer(1)),
+        heirOption(remotePid, integer(1)),
+        heirOption(ERTS.INIT_PID, integer(1), integer(2)),
+        pair("protection", "abc"),
+        tuple([atom("protection"), Type.bitstring("public")]),
+        tuple([atom("protection"), atom("public"), integer(1)]),
+      ]) {
+        assertInvalidOptions(table, option);
+        assertInvalidOptions(table, Type.list([option]));
+      }
+
+      for (const option of [atom("public"), integer(1), Type.list()]) {
+        assertInvalidOptions(table, Type.list([option]));
+      }
+    });
+
+    it("raises ArgumentError if the options aren't a tuple or a proper list", () => {
+      const table = newTable();
+
+      for (const options of [
+        atom("public"),
+        integer(1),
+        Type.improperList([heirNone, pair("protection", "public")]),
+      ]) {
+        assertInvalidOptions(table, options);
+      }
+    });
+
+    it("raises ArgumentError if an option is repeated", () => {
+      const table = newTable();
+
+      for (const options of [
+        [heirNone, heirNone],
+        [heirNone, heirOption(ERTS.INIT_PID)],
+        [heirOption(ERTS.INIT_PID), heirNone],
+        [pair("protection", "public"), pair("protection", "public")],
+        [pair("protection", "public"), pair("protection", "private")],
+      ]) {
+        assertInvalidOptions(table, Type.list(options));
+      }
+    });
+
+    it("changes nothing when an option is invalid", () => {
+      const table = newTable();
+
+      assertInvalidOptions(
+        table,
+        Type.list([
+          heirOption(ERTS.INIT_PID),
+          pair("protection", "public"),
+          atom("abc"),
+        ]),
+      );
+
+      assert.deepStrictEqual(info(table, "heir"), atom("none"));
+      assert.deepStrictEqual(info(table, "protection"), atom("protected"));
+    });
+
+    it("raises ArgumentError if the public table is another process's", () => {
+      const {result: table} = runInProcess(() => newTable([atom("public")]));
+
+      for (const options of [
+        heirOption(ERTS.INIT_PID),
+        pair("protection", "private"),
+        Type.list(),
+      ]) {
+        assertInvalidOptions(table, options);
+      }
+
+      assert.deepStrictEqual(info(table, "heir"), atom("none"));
+      assert.deepStrictEqual(info(table, "protection"), atom("public"));
+    });
+
+    // The options are invalid too, but only the table is reported.
+    it("raises ArgumentError if the table can't be written to", () => {
+      const deletedTable = newTable();
+      ets_delete_1(deletedTable);
+
+      const {result: privateTable} = runInProcess(() =>
+        newTable([atom("private")]),
+      );
+
+      const {result: protectedTable} = runInProcess(() => newTable());
+
+      const accessMessage =
+        "the table identifier refers to an ETS table with insufficient access rights";
+
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+
+      for (const [table, message] of [
+        [privateTable, accessMessage],
+        [protectedTable, accessMessage],
+        [tableName, idMessage],
+        [deletedTable, idMessage],
+        [ERTS.uniqueReference(), "not a valid table identifier"],
+        [integer(1), "not an atom or a table identifier"],
+      ]) {
+        assertBoxedError(
+          () => ets_setopts(table, atom("abc")),
           "ArgumentError",
           buildArgumentErrorMsg(1, message),
         );

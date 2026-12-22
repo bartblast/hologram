@@ -21,6 +21,8 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   #
   # TODO: in #2299, when Elixir app modules compile from bytecode, take the targets a spelled-out
   # spawn or hibernate/3 in Elixir code names from the IR, since this scan can miss them.
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1 skips a written-out spawn because of the
+  # edge its target gives the call graph, so a target missed here is seen by neither.
 
   import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 3]
 

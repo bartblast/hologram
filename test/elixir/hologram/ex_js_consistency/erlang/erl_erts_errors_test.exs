@@ -385,6 +385,41 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a number"}
     end
 
+    test "erlang display_string/1: not a string" do
+      stacktrace = [{:erlang, :display_string, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a list of characters"
+             }
+    end
+
+    test "erlang display_string/2: not a string" do
+      stacktrace = [{:erlang, :display_string, [:stdout, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a list of characters"
+             }
+    end
+
+    test "erlang display_string/2: not a device" do
+      stacktrace = [{:erlang, :display_string, [:a, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a valid device type"
+             }
+    end
+
+    test "erlang display_string/2: POSIX error" do
+      stacktrace = [
+        {:erlang, :display_string, [:stdin, ~c"a"],
+         [error_info: %{cause: :enxio, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "no such device or address (enxio)"
+             }
+    end
+
     test "erlang float_to_binary/1: not a float" do
       stacktrace = [{:erlang, :float_to_binary, [1], @error_info}]
 

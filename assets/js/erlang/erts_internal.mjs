@@ -148,7 +148,8 @@ const Erlang_Erts_Internal = {
   // End garbage_collect/1
   // Deps: []
 
-  // The client never has distribution started, so the node has no creation.
+  // The client never has distribution started, and a node without distribution has no creation to
+  // give here. The one its identifiers have is NodeTable.clientCreation.
   // Start get_creation/0
   "get_creation/0": () => {
     return Type.atom("undefined");
@@ -648,9 +649,7 @@ const Erlang_Erts_Internal = {
   // Start port_info/1
   "port_info/1": (port) => {
     const isLocalPort =
-      Type.isPort(port) &&
-      port.node === ERTS.nodeTable.CLIENT_NODE &&
-      port.segments[1] === 0;
+      Type.isPort(port) && ERTS.nodeTable.isLocal(port.node, port.segments[1]);
 
     return Type.atom(isLocalPort || Type.isAtom(port) ? "undefined" : "badarg");
   },
@@ -660,9 +659,7 @@ const Erlang_Erts_Internal = {
   // Start port_info/2
   "port_info/2": (port, _item) => {
     const isLocalPort =
-      Type.isPort(port) &&
-      port.node === ERTS.nodeTable.CLIENT_NODE &&
-      port.segments[1] === 0;
+      Type.isPort(port) && ERTS.nodeTable.isLocal(port.node, port.segments[1]);
 
     return Type.atom(
       isLocalPort || Type.isAtom(port) ? "undefined" : "badtype",

@@ -905,7 +905,11 @@ describe("Deserializer", () => {
         });
 
         it("of the client node, client destination", () => {
-          const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
+          const term = Type.pid(NodeTable.CLIENT_NODE, [
+            11,
+            222,
+            NodeTable.clientCreation,
+          ]);
 
           testTopLevelDeserialization(term, "client");
         });
@@ -945,7 +949,10 @@ describe("Deserializer", () => {
         });
 
         it("of the client node, client destination", () => {
-          const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
+          const term = Type.port(NodeTable.CLIENT_NODE, [
+            11,
+            NodeTable.clientCreation,
+          ]);
 
           testTopLevelDeserialization(term, "client");
         });
@@ -1001,7 +1008,11 @@ describe("Deserializer", () => {
 
       describe("Regex struct", () => {
         const buildRef = (seed) =>
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [seed, 2, 3]);
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [seed, 2, 3],
+          );
 
         const buildRegexStruct = (rePattern, source, opts) =>
           Type.map([

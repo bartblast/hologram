@@ -44,6 +44,7 @@ const Erlang_Erl_Erts_Errors = {
       not_binary: "not a binary",
       not_bitstring: "not a bitstring",
       not_cons: "not a nonempty list",
+      not_device: "not a valid device type",
       not_float: "not a float",
       not_fun: "not a fun",
       not_integer: "not an integer",
@@ -166,7 +167,7 @@ const Erlang_Erl_Erts_Errors = {
 
     // The client's node name with another creation counts as another node. OTP compares only the names.
     const isLocal = (term) =>
-      term.node === ERTS.nodeTable.CLIENT_NODE && term.segments.at(-1) === 0;
+      ERTS.nodeTable.isLocal(term.node, term.segments.at(-1));
 
     const mustBeLocalPid = (term) => {
       if (!Type.isPid(term)) {
@@ -515,6 +516,26 @@ const Erlang_Erl_Erts_Errors = {
         }
 
         return elementFragments(args[0], args[1]);
+      }
+
+      case "display_string": {
+        if (args?.length === 1) {
+          return ["not_string"];
+        }
+
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        // OTP has a text for each POSIX error here. This is the only one the client gives.
+        if (Type.isAtom(cause) && Type.atomToString(cause) === "enxio") {
+          return ["no such device or address (enxio)"];
+        }
+
+        return Type.isAtom(args[0]) &&
+          ["stdin", "stdout", "stderr"].includes(Type.atomToString(args[0]))
+          ? ["", "not_string"]
+          : ["not_device"];
       }
 
       case "exit":

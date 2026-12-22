@@ -98,7 +98,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Exceptions do
   def encode({:try, {:y, _n} = tag, {:f, label}}, context) do
     {tag, new_context} = Context.register(context, tag)
 
-    {"#{tag} = handler; handler = #{label};",
+    {"#{tag} = handler; handler = #{Context.label_js(new_context, label)};",
      new_context
      |> Context.local("handler")
      |> Context.local("caught")

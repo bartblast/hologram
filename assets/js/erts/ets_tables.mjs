@@ -54,17 +54,11 @@ function currentPid() {
 
 function isAccessible(table, operation) {
   return (
+    operation === "info" ||
     table.protection === "public" ||
     (table.protection === "protected" && operation === "read") ||
-    // An owner is always a live process's own PID object.
-    table.owner === currentPid()
+    $.isOwned(table)
   );
-}
-
-function isLive(pid) {
-  return ERTS.scheduler === null
-    ? Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)
-    : ERTS.scheduler.lookup(pid) !== null;
 }
 
 // Takes the table out of the tables that the index (owned or fixed) has for the process.
@@ -74,6 +68,13 @@ function removeFromIndex(index, pid, table) {
   if (tables?.delete(table) && tables.size === 0) {
     index.delete(pid);
   }
+}
+
+// Returns the heir setting to store for the given one, which can be null. An heir that isn't alive is
+// stored as none, the way the BEAM does it. The PID of a stored heir can be a copy, not its process's
+// own PID object.
+function storedHeir(heir) {
+  return heir !== null && $.livePid(heir.pid) !== null ? heir : null;
 }
 
 export default class EtsTables {
@@ -92,11 +93,10 @@ export default class EtsTables {
   // holding a decoded copy keeps a deleted table's reference known, as on the BEAM.
   static canonicalReference(reference) {
     // Every decoded reference comes through here, and most pages have no tables. A reference of
-    // another node is never a table's, and encoding it would add its node to the node table.
+    // another node or page load is never a table's, and encoding it would add it to the node table.
     if (
       (byReference.size === 0 && deletedIds.size === 0) ||
-      reference.node !== ERTS.nodeTable.CLIENT_NODE ||
-      reference.creation !== 0
+      !ERTS.nodeTable.isLocal(reference.node, reference.creation)
     ) {
       return reference;
     }
@@ -111,9 +111,8 @@ export default class EtsTables {
   }
 
   // Makes an empty table owned by the current process and returns it, or returns null when the name
-  // is taken. The options must be valid: type, keypos, protection and heir as in EtsTable, isNamed
-  // and the name atom. An heir that isn't alive is stored as none, the way the BEAM does it. The PID
-  // of a stored heir can be a copy, not its process's own PID object.
+  // is taken. The options must be valid: type, keypos, protection, heir and the tuning settings as in
+  // EtsTable, isNamed and the name atom. An heir that isn't alive is stored as none.
   static create(options) {
     const {heir, isNamed, name} = options;
 
@@ -123,7 +122,7 @@ export default class EtsTables {
 
     const table = new EtsTable({
       ...options,
-      heir: heir !== null && isLive(heir.pid) ? heir : null,
+      heir: storedHeir(heir),
       owner: currentPid(),
       reference: ERTS.uniqueReference(),
     });
@@ -159,8 +158,9 @@ export default class EtsTables {
     }
   }
 
-  // Returns the table with the given id when the current process may do the operation ("read" or
-  // "write") on it. Otherwise returns the cause of the error, as erl_stdlib_errors names it:
+  // Returns the table with the given id when the current process may do the operation ("info", "read"
+  // or "write") on it. Every process may do "info", which is reading the table's settings and sizes,
+  // on every table. Otherwise returns the cause of the error, as erl_stdlib_errors names it:
   // - "type": the id isn't an atom or a table's reference
   // - "id": there's no such table, or it was deleted
   // - "access": the current process has no right to do it
@@ -189,12 +189,53 @@ export default class EtsTables {
   }
 
   // Fixes the table for the current process, on top of the fixations it has already. While a table is
-  // fixed, a walk can go on from a key deleted since.
-  static fix(table) {
+  // fixed, a walk can go on from a key deleted since. The time is the current one, as the table's
+  // fixedAt keeps it.
+  static fix(table, time) {
     const pid = currentPid();
 
-    table.fix(pid);
+    table.fix(pid, time);
     addToIndex(fixed, pid, table);
+  }
+
+  // Makes the process the table's owner, given its own PID object, as livePid() returns it. The new
+  // owner gets a message about it with the data (a term), unless the data is null.
+  static giveAway(table, pid, data) {
+    const oldOwner = table.owner;
+
+    removeFromIndex(owned, oldOwner, table);
+    table.owner = pid;
+    addToIndex(owned, pid, table);
+
+    if (data !== null) {
+      ERTS.scheduler.send(
+        pid,
+        Type.tuple([Type.atom("ETS-TRANSFER"), table.id, oldOwner, data]),
+      );
+    }
+  }
+
+  // Returns whether the current process owns the table.
+  static isOwned(table) {
+    // An owner is always a live process's own PID object.
+    return table.owner === currentPid();
+  }
+
+  // Returns the own PID object of the live process with the given PID, which can be a copy, or null
+  // when the term isn't a PID or no process of this client that is alive has it. Owners are compared
+  // by identity, so only what this returns can be one.
+  static livePid(term) {
+    if (!Type.isPid(term)) {
+      return null;
+    }
+
+    if (ERTS.scheduler === null) {
+      return Interpreter.isStrictlyEqual(term, ERTS.INIT_PID)
+        ? ERTS.INIT_PID
+        : null;
+    }
+
+    return ERTS.scheduler.lookup(term)?.pid ?? null;
   }
 
   // For the scheduler: drops all fixations of a process that ended, given its own PID object.
@@ -213,29 +254,13 @@ export default class EtsTables {
   static releaseOwnedBy(pid) {
     for (const table of owned.get(pid) ?? []) {
       const heir = table.heir;
+      const heirPid = heir === null ? null : $.livePid(heir.pid);
 
-      const heirProcess =
-        heir === null ? null : ERTS.scheduler.lookup(heir.pid);
-
-      if (heirProcess === null) {
+      if (heirPid === null) {
         $.delete(table);
-        continue;
-      }
-
-      removeFromIndex(owned, table.owner, table);
-
-      // Not heir.pid, which can be a copy, while owners are compared by identity.
-      table.owner = heirProcess.pid;
-      addToIndex(owned, table.owner, table);
-
-      // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      const data = heir.data;
-
-      if (data !== null) {
-        ERTS.scheduler.send(
-          heirProcess.pid,
-          Type.tuple([Type.atom("ETS-TRANSFER"), table.id, pid, data]),
-        );
+      } else {
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        $.giveAway(table, heirPid, heir.data);
       }
     }
   }
@@ -267,6 +292,11 @@ export default class EtsTables {
     owned.clear();
     fixed.clear();
     deletedIds.clear();
+  }
+
+  // Replaces the heir setting, given as in EtsTable. An heir that isn't alive is stored as none.
+  static setHeir(table, heir) {
+    table.heir = storedHeir(heir);
   }
 
   // Drops one fixation of the current process. Does nothing when the process has none.

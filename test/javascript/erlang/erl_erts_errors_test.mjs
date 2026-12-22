@@ -18,8 +18,15 @@ defineRuntimeGlobals();
 
 const errorInfo = buildErrorInfo();
 
-const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
-const localPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+  0,
+  1,
+  ERTS.nodeTable.clientCreation,
+]);
+const localPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+  99999,
+  ERTS.nodeTable.clientCreation,
+]);
 const remotePid = Type.pid("a@host", [5, 0, 7]);
 const remotePort = Type.port("a@host", [5, 7]);
 
@@ -1959,6 +1966,74 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not a reference")]]),
+      );
+    });
+
+    it("erlang display_string/1: not a string", () => {
+      const stacktrace = erlangStacktrace(
+        "display_string",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a list of characters")],
+        ]),
+      );
+    });
+
+    it("erlang display_string/2: not a string", () => {
+      const stacktrace = erlangStacktrace(
+        "display_string",
+        Type.list([Type.atom("stdout"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a list of characters")],
+        ]),
+      );
+    });
+
+    it("erlang display_string/2: not a device", () => {
+      const stacktrace = erlangStacktrace(
+        "display_string",
+        Type.list([Type.atom("a"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid device type")],
+        ]),
+      );
+    });
+
+    it("erlang display_string/2: POSIX error", () => {
+      const stacktrace = erlangStacktrace(
+        "display_string",
+        Type.list([Type.atom("stdin"), Type.charlist("a")]),
+        "enxio",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring("no such device or address (enxio)"),
+          ],
+        ]),
       );
     });
 

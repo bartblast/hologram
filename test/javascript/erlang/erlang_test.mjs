@@ -47,6 +47,7 @@ import HologramInterpreterError from "../../../assets/js/errors/interpreter_erro
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -277,7 +278,14 @@ function ertsErrorFrame(functionName, args, cause = null) {
 }
 
 describe("Erlang", () => {
-  const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [99999, 0]);
+  const clientCreationBytes = [24, 16, 8, 0].map(
+    (shift) => (ERTS.nodeTable.clientCreation >>> shift) & 255,
+  );
+
+  const closedPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+    99999,
+    ERTS.nodeTable.clientCreation,
+  ]);
   const dataAbc = Type.bitstring("abc");
   const otherCreationPort = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 7]);
   const remotePort = Type.port("a@host", [5, 7]);
@@ -792,23 +800,27 @@ describe("Erlang", () => {
       });
 
       it("of the client node", () => {
-        assertEncoded(Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]), [
-          131,
-          88,
-          ...clientNodeBytes,
-          0,
-          0,
-          0,
-          1,
-          0,
-          0,
-          0,
-          2,
-          0,
-          0,
-          0,
-          0,
-        ]);
+        assertEncoded(
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+            1,
+            2,
+            ERTS.nodeTable.clientCreation,
+          ]),
+          [
+            131,
+            88,
+            ...clientNodeBytes,
+            0,
+            0,
+            0,
+            1,
+            0,
+            0,
+            0,
+            2,
+            ...clientCreationBytes,
+          ],
+        );
       });
     });
 
@@ -824,13 +836,19 @@ describe("Erlang", () => {
       });
 
       it("of the client node", () => {
-        assertEncoded(Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]), [
-          131,
-          120,
-          ...clientNodeBytes,
-          ...[0, 0, 0, 0, 0, 0, 0, 5],
-          ...[0, 0, 0, 0],
-        ]);
+        assertEncoded(
+          Type.port(ERTS.nodeTable.CLIENT_NODE, [
+            5,
+            ERTS.nodeTable.clientCreation,
+          ]),
+          [
+            131,
+            120,
+            ...clientNodeBytes,
+            ...[0, 0, 0, 0, 0, 0, 0, 5],
+            ...clientCreationBytes,
+          ],
+        );
       });
 
       it("the largest id held as a number", () => {
@@ -867,13 +885,17 @@ describe("Erlang", () => {
 
       it("of the client node", () => {
         assertEncoded(
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [3, 2, 1],
+          ),
           [
             131,
             90,
             ...[0, 3],
             ...clientNodeBytes,
-            ...[0, 0, 0, 0],
+            ...clientCreationBytes,
             ...[0, 0, 0, 3, 0, 0, 0, 2, 0, 0, 0, 1],
           ],
         );
@@ -934,7 +956,12 @@ describe("Erlang", () => {
 
     // The layout is the BEAM's. The uniq bytes and the node of the PID are the client's own.
     describe("local funs", () => {
-      const initPidBytes = [88, ...clientNodeBytes, ...new Array(12).fill(0)];
+      const initPidBytes = [
+        88,
+        ...clientNodeBytes,
+        ...new Array(8).fill(0),
+        ...clientCreationBytes,
+      ];
 
       // Funs of the Erlang module u.
       const buildCompiledFun = (arity, index, env) =>
@@ -1510,27 +1537,70 @@ describe("Erlang", () => {
       };
 
       it("own PID", () => {
-        const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]);
+        const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          1,
+          2,
+          ERTS.nodeTable.clientCreation,
+        ]);
 
-        assertEncodedLocal(term, [88, 106, 0, 0, 0, 1, 0, 0, 0, 2, 0, 0, 0, 0]);
+        assertEncodedLocal(term, [
+          88,
+          106,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          2,
+          ...clientCreationBytes,
+        ]);
       });
 
       it("own port", () => {
-        const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+        const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+          5,
+          ERTS.nodeTable.clientCreation,
+        ]);
 
-        assertEncodedLocal(
-          term,
-          [120, 106, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0],
-        );
+        assertEncodedLocal(term, [
+          120,
+          106,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          0,
+          5,
+          ...clientCreationBytes,
+        ]);
       });
 
       it("own reference", () => {
-        const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2]);
-
-        assertEncodedLocal(
-          term,
-          [90, 0, 2, 106, 0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 2],
+        const term = Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation,
+          [1, 2],
         );
+
+        assertEncodedLocal(term, [
+          90,
+          0,
+          2,
+          106,
+          ...clientCreationBytes,
+          0,
+          0,
+          0,
+          1,
+          0,
+          0,
+          0,
+          2,
+        ]);
       });
 
       it("identifiers of another node", () => {
@@ -1605,7 +1675,12 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(
           creatorBytes,
-          Uint8Array.from([88, 106, ...new Array(12).fill(0)]),
+          Uint8Array.from([
+            88,
+            106,
+            ...new Array(8).fill(0),
+            ...clientCreationBytes,
+          ]),
         );
 
         // The size covers everything after the tag.
@@ -6561,6 +6636,18 @@ describe("Erlang", () => {
   describe("binary_to_term/1", () => {
     const binary_to_term = Erlang["binary_to_term/1"];
 
+    // LOCAL_EXT, the hash of the term's bytes, then the term's bytes.
+    const local = (termBytes, hashOffset = 0) => {
+      const hash =
+        Erlang["_local_term_hash/1"](Uint8Array.from(termBytes)) + hashOffset;
+
+      return [
+        121,
+        ...[24, 16, 8, 0].map((shift) => (hash >>> shift) & 255),
+        ...termBytes,
+      ];
+    };
+
     describe("integers", () => {
       it("decodes small positive integer (SMALL_INTEGER_EXT)", () => {
         // :erlang.term_to_binary(42) = <<131, 97, 42>>
@@ -8179,34 +8266,41 @@ describe("Erlang", () => {
       it("gives the node's own references 3 ID words", () => {
         const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
 
-        const decode = (creation, idWords) =>
+        const decode = (creationBytes, idWords) =>
           binary_to_term(
             Bitstring.fromBytes([
-              ...[131, 90, 0, idWords.length, ...node, 0, 0, 0, creation],
+              ...[131, 90, 0, idWords.length, ...node, ...creationBytes],
               ...idWords.flatMap((word) => [0, 0, 0, word]),
             ]),
           );
 
         const ownReference = (idWords) =>
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, idWords);
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            idWords,
+          );
 
-        assert.deepStrictEqual(decode(0, [7]), ownReference([7, 0, 0]));
-        assert.deepStrictEqual(decode(0, [7, 8]), ownReference([7, 8, 0]));
-        assert.deepStrictEqual(decode(0, [7, 8, 9]), ownReference([7, 8, 9]));
+        const decodeOwn = (idWords) => decode(clientCreationBytes, idWords);
+
+        assert.deepStrictEqual(decodeOwn([7]), ownReference([7, 0, 0]));
+        assert.deepStrictEqual(decodeOwn([7, 8]), ownReference([7, 8, 0]));
+        assert.deepStrictEqual(decodeOwn([7, 8, 9]), ownReference([7, 8, 9]));
 
         assert.deepStrictEqual(
-          decode(0, [7, 8, 9, 10, 11]),
+          decodeOwn([7, 8, 9, 10, 11]),
           ownReference([7, 8, 9]),
         );
 
-        // The dropped words are still skipped, here in NEW_REFERENCE_EXT (114).
+        // The dropped words are still skipped, here in NEW_REFERENCE_EXT (114). Its creation has 1
+        // byte, so it can be the node's own only with the node left out.
         const words = [7, 8, 9, 10, 11].flatMap((word) => [0, 0, 0, word]);
 
         assert.deepStrictEqual(
           binary_to_term(
             Bitstring.fromBytes([
-              ...[131, 104, 2, 114, 0, 5, ...node, 0, ...words],
-              ...[97, 1],
+              131,
+              ...local([104, 2, 114, 0, 5, 106, 0, ...words, 97, 1]),
             ]),
           ),
           Type.tuple([ownReference([7, 8, 9]), integer1]),
@@ -8214,7 +8308,7 @@ describe("Erlang", () => {
 
         // Another creation means another node.
         assert.deepStrictEqual(
-          decode(1, [7]),
+          decode([0, 0, 0, 1], [7]),
           Type.reference(ERTS.nodeTable.CLIENT_NODE, 1, [7]),
         );
       });
@@ -8350,27 +8444,28 @@ describe("Erlang", () => {
       });
 
       it("decodes the largest ID and serial of the node's own PID", () => {
-        const pid = Type.pid(
-          ERTS.nodeTable.CLIENT_NODE,
-          [268435455, 4294967295, 0],
-        );
+        const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+          268435455,
+          4294967295,
+          ERTS.nodeTable.clientCreation,
+        ]);
 
         const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
 
         // prettier-ignore
         const binary = Bitstring.fromBytes([
-          131, 88, 119, node.length, ...node, 15, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0,
+          131, 88, 119, node.length, ...node, 15, 255, 255, 255, 255, 255, 255, 255, ...clientCreationBytes,
         ]);
 
         assert.deepStrictEqual(binary_to_term(binary), pid);
       });
 
       it("raises ArgumentError for PID_EXT with a too large ID of the node's own PID", () => {
-        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
-
-        // prettier-ignore
+        // The creation of PID_EXT has 1 byte, so it can be the node's own only with the node left
+        // out.
         const binary = Bitstring.fromBytes([
-          131, 103, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0,
+          131,
+          ...local([103, 106, 16, 0, 0, 0, 0, 0, 0, 0, 0]),
         ]);
 
         assertBoxedError(
@@ -8380,12 +8475,26 @@ describe("Erlang", () => {
         );
       });
 
+      it("decodes PID_EXT with the client's node and an ID over 28 bits, as the PID of another creation", () => {
+        const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
+
+        // prettier-ignore
+        const binary = Bitstring.fromBytes([
+          131, 103, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0,
+        ]);
+
+        assert.deepStrictEqual(
+          binary_to_term(binary),
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [268435456, 0, 0]),
+        );
+      });
+
       it("raises ArgumentError for NEW_PID_EXT with a too large ID of the node's own PID", () => {
         const node = [...new TextEncoder().encode(ERTS.nodeTable.CLIENT_NODE)];
 
         // prettier-ignore
         const binary = Bitstring.fromBytes([
-          131, 88, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+          131, 88, 119, node.length, ...node, 16, 0, 0, 0, 0, 0, 0, 0, ...clientCreationBytes,
         ]);
 
         assertBoxedError(
@@ -8575,25 +8684,28 @@ describe("Erlang", () => {
       it("decodes the largest ID of the node's own port", () => {
         const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
 
-        // ID=2^60 - 1, Creation=0
+        // ID=2^60 - 1
         const binary = Bitstring.fromBytes([
           ...[131, 120, ...node],
-          ...[15, 255, 255, 255, 255, 255, 255, 255, 0, 0, 0, 0],
+          ...[15, 255, 255, 255, 255, 255, 255, 255, ...clientCreationBytes],
         ]);
 
         assert.deepStrictEqual(
           binary_to_term(binary),
-          Type.port(ERTS.nodeTable.CLIENT_NODE, [0xfffffffffffffffn, 0]),
+          Type.port(ERTS.nodeTable.CLIENT_NODE, [
+            0xfffffffffffffffn,
+            ERTS.nodeTable.clientCreation,
+          ]),
         );
       });
 
       it("raises ArgumentError for V4_PORT_EXT with a too large ID of the node's own port", () => {
         const node = [119, 15, ...Buffer.from(ERTS.nodeTable.CLIENT_NODE)];
 
-        // ID=2^60, Creation=0
+        // ID=2^60
         const binary = Bitstring.fromBytes([
           ...[131, 120, ...node],
-          ...[16, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+          ...[16, 0, 0, 0, 0, 0, 0, 0, ...clientCreationBytes],
         ]);
 
         assertBoxedError(
@@ -8833,7 +8945,8 @@ describe("Erlang", () => {
         119,
         15,
         ...textBytes("hologram_client"),
-        ...new Array(12).fill(0),
+        ...new Array(8).fill(0),
+        ...clientCreationBytes,
       ];
 
       const invalidTermMsg = buildArgumentErrorMsg(
@@ -9896,25 +10009,14 @@ describe("Erlang", () => {
 
     describe("local form", () => {
       const clientNode = ERTS.nodeTable.CLIENT_NODE;
-      const ownPid = Type.pid(clientNode, [5, 6, 0]);
+      const clientCreation = ERTS.nodeTable.clientCreation;
+      const ownPid = Type.pid(clientNode, [5, 6, clientCreation]);
 
       // NEW_PID_EXT with NIL_EXT in place of the node.
       const ownPidBytes = [88, 106, 0, 0, 0, 5, 0, 0, 0, 6, 0, 0, 0, 0];
 
       const decode = (bytes) =>
         binary_to_term(Bitstring.fromBytes([131, ...bytes]));
-
-      // LOCAL_EXT, the hash of the term's bytes, then the term's bytes.
-      const local = (termBytes, hashOffset = 0) => {
-        const hash =
-          Erlang["_local_term_hash/1"](Uint8Array.from(termBytes)) + hashOffset;
-
-        return [
-          121,
-          ...[24, 16, 8, 0].map((shift) => (hash >>> shift) & 255),
-          ...termBytes,
-        ];
-      };
 
       const assertRaises = (bytes) =>
         assertBoxedError(
@@ -9926,7 +10028,7 @@ describe("Erlang", () => {
       it("gives back what the encoder wrote", () => {
         const term = Type.tuple([
           ERTS.INIT_PID,
-          Type.port(clientNode, [5, 0]),
+          Type.port(clientNode, [5, clientCreation]),
           ERTS.uniqueReference(),
           Type.pid(clientNode, [1, 2, 3]),
           Type.pid("n", [1, 2, 3]),
@@ -9949,7 +10051,7 @@ describe("Erlang", () => {
 
         assert.deepStrictEqual(decode(local(ownPidBytes)), ownPid);
 
-        const port = Type.port(clientNode, [5, 0]);
+        const port = Type.port(clientNode, [5, clientCreation]);
 
         assert.deepStrictEqual(decode(local([102, 106, 0, 0, 0, 5, 0])), port);
 
@@ -9963,7 +10065,7 @@ describe("Erlang", () => {
           port,
         );
 
-        const reference = Type.reference(clientNode, 0, [7, 0, 0]);
+        const reference = Type.reference(clientNode, clientCreation, [7, 0, 0]);
 
         assert.deepStrictEqual(
           decode(local([101, 106, 0, 0, 0, 7, 0])),
@@ -12143,10 +12245,129 @@ describe("Erlang", () => {
     });
   });
 
+  describe("display/1", () => {
+    const display = Erlang["display/1"];
+
+    afterEach(() => {
+      StandardDevices.reset();
+    });
+
+    // The text is client-only: on the BEAM it goes to the OS process's stdout.
+    it("prints the term and returns true", () => {
+      const writes = [];
+
+      StandardDevices.terminal = {write: (...args) => writes.push(args)};
+
+      const result = display(
+        Type.tuple([
+          Type.atom("my atom"),
+          Type.bitstring("abc"),
+          Type.charlist("abc"),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        ]),
+      );
+
+      assertBoxedTrue(result);
+
+      assert.deepStrictEqual(writes, [
+        ['{\'my atom\',<<"abc">>,"abc",[1|2]}\n', "user"],
+      ]);
+    });
+  });
+
+  describe("display_string/2", () => {
+    const display_string = Erlang["display_string/2"];
+    const stderr = Type.atom("stderr");
+    const stdin = Type.atom("stdin");
+    const stdout = Type.atom("stdout");
+
+    let writes;
+
+    beforeEach(() => {
+      writes = [];
+      StandardDevices.terminal = {write: (...args) => writes.push(args)};
+    });
+
+    afterEach(() => {
+      StandardDevices.reset();
+    });
+
+    // The texts are client-only: on the BEAM they go to the OS process's stdout and stderr.
+    it("prints a charlist to stdout", () => {
+      assertBoxedTrue(display_string(stdout, Type.charlist("aż😀\n")));
+      assert.deepStrictEqual(writes, [["aż😀\n", "user"]]);
+    });
+
+    it("prints a binary to stderr", () => {
+      assertBoxedTrue(display_string(stderr, Type.bitstring("aż😀\n")));
+      assert.deepStrictEqual(writes, [["aż😀\n", "standard_error"]]);
+    });
+
+    it("prints a binary that isn't valid UTF-8", () => {
+      const binary = Bitstring.fromBytes([97, 255, 98]);
+
+      assertBoxedTrue(display_string(stdout, binary));
+      assert.deepStrictEqual(writes, [["a\uFFFDb", "user"]]);
+    });
+
+    it("returns true for an empty string", () => {
+      assertBoxedTrue(display_string(stdout, Type.list()));
+      assert.deepStrictEqual(writes, []);
+    });
+
+    it("raises ArgumentError if the string isn't a flat list of characters or a binary", () => {
+      const invalidStrings = [
+        Type.atom("a"),
+        Type.bitstring([1, 0, 1]),
+        Type.improperList([Type.integer(97), Type.integer(98)]),
+        Type.list([Type.integer(97), Type.atom("x")]),
+        Type.list([Type.charlist("a")]),
+        Type.list([Type.integer(-1)]),
+        Type.list([Type.integer(0xd800)]),
+        Type.list([Type.integer(0x110000)]),
+      ];
+
+      for (const string of invalidStrings) {
+        assertBoxedError(
+          () => display_string(stdout, string),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a list of characters"),
+        );
+      }
+
+      assert.deepStrictEqual(writes, []);
+    });
+
+    it("raises ArgumentError if the device isn't valid, also with an invalid string", () => {
+      for (const device of [Type.atom("user"), Type.bitstring("stdout")]) {
+        assertBoxedError(
+          () => display_string(device, Type.atom("a")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a valid device type"),
+        );
+      }
+    });
+
+    // Client-only: a BEAM started in a terminal prints to it.
+    it("raises ArgumentError for stdin, also with an invalid string", () => {
+      for (const string of [Type.charlist("a"), Type.atom("a")]) {
+        assertBoxedError(
+          () => display_string(stdin, string),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "no such device or address (enxio)"),
+        );
+      }
+    });
+  });
+
   describe("dist_ctrl_get_data/1", () => {
     const dist_ctrl_get_data = Erlang["dist_ctrl_get_data/1"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -12183,7 +12404,11 @@ describe("Erlang", () => {
     const dist_ctrl_get_data_notification =
       Erlang["dist_ctrl_get_data_notification/1"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -12219,7 +12444,11 @@ describe("Erlang", () => {
   describe("dist_ctrl_get_opt/2", () => {
     const dist_ctrl_get_opt = Erlang["dist_ctrl_get_opt/2"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -12258,7 +12487,11 @@ describe("Erlang", () => {
   describe("dist_ctrl_input_handler/2", () => {
     const dist_ctrl_input_handler = Erlang["dist_ctrl_input_handler/2"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -12294,7 +12527,11 @@ describe("Erlang", () => {
   describe("dist_ctrl_put_data/2", () => {
     const dist_ctrl_put_data = Erlang["dist_ctrl_put_data/2"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -12333,7 +12570,11 @@ describe("Erlang", () => {
   describe("dist_ctrl_set_opt/3", () => {
     const dist_ctrl_set_opt = Erlang["dist_ctrl_set_opt/3"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -12373,7 +12614,11 @@ describe("Erlang", () => {
   describe("dist_get_stat/1", () => {
     const dist_get_stat = Erlang["dist_get_stat/1"];
 
-    const handle = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+    const handle = Type.reference(
+      ERTS.nodeTable.CLIENT_NODE,
+      ERTS.nodeTable.clientCreation,
+      [1, 2, 3],
+    );
 
     it("plausible args", () => {
       assertBoxedError(
@@ -13553,7 +13798,11 @@ describe("Erlang", () => {
         remotePid,
         closedPort,
         otherCreationPort,
-        Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+        Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation,
+          [3, 2, 1],
+        ),
         Type.reference("a@host", 5, [3, 2, 1]),
       ]) {
         assertBoxedTrue(exit(dest, kill));
@@ -16372,6 +16621,35 @@ describe("Erlang", () => {
     });
   });
 
+  describe("group_leader/0", () => {
+    const group_leader = Erlang["group_leader/0"];
+
+    afterEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the PID of the group leader", () => {
+      assert.isTrue(Type.isPid(group_leader()));
+    });
+
+    // Client-only
+    it("returns the user device by default, with and without the scheduler", () => {
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
+
+      ERTS.scheduler = Scheduler;
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
+    });
+
+    // Client-only
+    it("returns the group leader that was set", () => {
+      StandardDevices.groupLeader = ERTS.INIT_PID;
+
+      assert.strictEqual(group_leader(), ERTS.INIT_PID);
+    });
+  });
+
   describe("hd/1", () => {
     const hd = Erlang["hd/1"];
 
@@ -18987,7 +19265,11 @@ describe("Erlang", () => {
       ]);
 
       const result = fun(list);
-      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19017,10 +19299,11 @@ describe("Erlang", () => {
     it("largest numbers", () => {
       const result = fun(charlist("<0.268435455.4294967295>"));
 
-      const expected = Type.pid(
-        ERTS.nodeTable.CLIENT_NODE,
-        [268435455, 4294967295, 0],
-      );
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        268435455,
+        4294967295,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19030,14 +19313,22 @@ describe("Erlang", () => {
         charlist("<0.18446744073709551627.18446744073709551838>"),
       );
 
-      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("local incarnation ID that wraps around at 64 bits", () => {
       const result = fun(charlist("<18446744073709551616.11.222>"));
-      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19062,7 +19353,11 @@ describe("Erlang", () => {
 
     it("64 characters", () => {
       const result = fun(charlist(`<0.11.${"0".repeat(54)}222>`));
-      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const expected = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19209,7 +19504,10 @@ describe("Erlang", () => {
 
     it("valid textual representation of port", () => {
       const result = list_to_port(Type.charlist("#Port<0.11>"));
-      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]);
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19242,7 +19540,7 @@ describe("Erlang", () => {
       const result = list_to_port(Type.charlist("#Port<0.9007199254740993>"));
       const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
         9007199254740993n,
-        0,
+        ERTS.nodeTable.clientCreation,
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -19254,7 +19552,7 @@ describe("Erlang", () => {
       );
       const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
         1152921504606846975n,
-        0,
+        ERTS.nodeTable.clientCreation,
       ]);
 
       assert.deepStrictEqual(result, expected);
@@ -19264,21 +19562,30 @@ describe("Erlang", () => {
       const result = list_to_port(
         Type.charlist("#Port<0.18446744073709551621>"),
       );
-      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        5,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("local incarnation ID that wraps around at 32 bits", () => {
       const result = list_to_port(Type.charlist("#Port<4294967296.5>"));
-      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        5,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("38 characters", () => {
       const result = list_to_port(Type.charlist(`#Port<0.${"0".repeat(28)}5>`));
-      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+      const expected = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        5,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19445,7 +19752,11 @@ describe("Erlang", () => {
       ]);
 
       const result = list_to_ref(list);
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [3, 2, 1],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19491,7 +19802,7 @@ describe("Erlang", () => {
 
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
-        0,
+        ERTS.nodeTable.clientCreation,
         [4294967295, 4294967295, 4294967295],
       );
 
@@ -19503,7 +19814,7 @@ describe("Erlang", () => {
 
       const expected = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
-        0,
+        ERTS.nodeTable.clientCreation,
         [3, 2, 4294967295],
       );
 
@@ -19512,14 +19823,22 @@ describe("Erlang", () => {
 
     it("numbers that wrap around at 64 bits", () => {
       const result = list_to_ref(charlist("#Ref<0.18446744073709551617.2.3>"));
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [3, 2, 1],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
 
     it("local incarnation ID that wraps around at 64 bits", () => {
       const result = list_to_ref(charlist("#Ref<18446744073709551616.1.2.3>"));
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [3, 2, 1],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19527,7 +19846,7 @@ describe("Erlang", () => {
     it("reads back what ref_to_list/1 writes for a reference with the largest numbers", () => {
       const ref = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
-        0,
+        ERTS.nodeTable.clientCreation,
         [4294967295, 4294967295, 4294967295],
       );
 
@@ -19538,7 +19857,11 @@ describe("Erlang", () => {
 
     it("71 characters", () => {
       const result = list_to_ref(charlist(`#Ref<0.1.2.${"0".repeat(58)}3>`));
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [3, 2, 1],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -19595,7 +19918,11 @@ describe("Erlang", () => {
 
     it("own reference with 5 ID words keeps the first 3 of them", () => {
       const result = list_to_ref(charlist("#Ref<0.11.10.9.0.7>"));
-      const expected = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [7, 0, 9]);
+      const expected = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [7, 0, 9],
+      );
 
       assert.deepStrictEqual(result, expected);
     });
@@ -22092,6 +22419,191 @@ describe("Erlang", () => {
         }
       });
 
+      it("prints floats in errors", () => {
+        const rows = [
+          [Type.float(1.5), "1.500000e+00"],
+          [Type.float(0.0), "0.000000e+00"],
+          [Type.float(-0.0), "-0.000000e+00"],
+          // Halfway between two texts, so the last digit is rounded to an even one.
+          [Type.float(10000005.0), "1.000000e+07"],
+          [Type.float(-10000005.0), "-1.000000e+07"],
+          [Type.float(10000015.0), "1.000002e+07"],
+          [Type.float(4.8828125e-4), "4.882812e-04"],
+          // The closest float is a bit below the halfway point.
+          [Type.float(9.9999995), "9.999999e+00"],
+          [Type.float(1.0e-5), "1.000000e-05"],
+          [Type.float(1.0e100), "1.000000e+100"],
+          [Type.float(Number.MIN_VALUE), "4.940656e-324"],
+          [Type.float(1.7976931348623157e308), "1.797693e+308"],
+          [
+            Type.map([
+              [integer1, atomA],
+              [float1, atomB],
+            ]),
+            "#{1=>a,1.000000e+00=>b}",
+          ],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
+      it("prints bitstrings in errors", () => {
+        const repeat = (byte, count) => new Array(count).fill(byte);
+
+        // Views into a larger binary that start at its 4th bit
+        const unalignedBitstring = Bitstring.takeChunk(
+          Bitstring.fromBytes([0b00000000, 0b00100101, 0b00000000]),
+          3,
+          13,
+        );
+
+        const unalignedText = Bitstring.takeChunk(
+          Bitstring.fromBytes([0b00001100, 0b00101100, 0b01000000]),
+          3,
+          16,
+        );
+
+        const rows = [
+          [Type.bitstring("abc"), '<<"abc">>'],
+          [Type.bitstring('a"\\b'), '<<"a\\"\\b">>'],
+          [Type.bitstring(" ~"), '<<" ~">>'],
+          [Type.bitstring(""), "<<>>"],
+          [Bitstring.fromBytes([1, 2]), "<<1,2>>"],
+          [Type.bitstring("é"), "<<195,169>>"],
+          [Bitstring.fromBytes([31]), "<<31>>"],
+          [Bitstring.fromBytes([127]), "<<127>>"],
+          [Type.bitstring("a\n"), "<<97,10>>"],
+          [Bitstring.fromBytes([0b10100000], 3), "<<5:3>>"],
+          [Bitstring.fromBytes([1, 0b10100000], 3), "<<1,5:3>>"],
+          [Bitstring.fromBytes([97, 0b10100000], 3), "<<97,5:3>>"],
+          [unalignedBitstring, "<<1,5:5>>"],
+          [unalignedText, '<<"ab">>'],
+          // Cut at 99 bytes. The whole binary is checked for being printable, also past the cut.
+          [Type.bitstring("a".repeat(200)), '<<"' + "a".repeat(200)],
+          [Bitstring.fromBytes(repeat(1, 200)), "<<" + "1,".repeat(200)],
+          [
+            Bitstring.fromBytes([...repeat(97, 200), 1]),
+            "<<" + "97,".repeat(200),
+          ],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
+      it("prints external funs in errors", () => {
+        const buildCapture = (module, name, arity) =>
+          Type.functionCapture(module, name, arity, [], contextFixture());
+
+        const enumMap = buildCapture("Enum", "map", 2);
+
+        const rows = [
+          [buildCapture(":erlang", "length", 1), "fun erlang:length/1"],
+          [buildCapture(":erlang", "+", 2), "fun erlang:'+'/2"],
+          [enumMap, "fun 'Elixir.Enum':map/2"],
+          [
+            buildCapture("String.Chars", "to_string", 1),
+            "fun 'Elixir.String.Chars':to_string/1",
+          ],
+          [
+            Type.improperList([
+              Type.float(1.5),
+              Type.tuple([
+                Type.bitstring("abc"),
+                Bitstring.fromBytes([1, 0b10100000], 3),
+              ]),
+              enumMap,
+              float2,
+            ]),
+            "[1.500000e+00,{<<\"abc\">>,<<1,5:3>>},fun 'Elixir.Enum':map/2|2.000000e+00]",
+          ],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
+      // The server prints numbers of its own for these, so they can't be mirrored by the consistency
+      // tests.
+      it("prints PIDs, ports, references and local funs in errors", () => {
+        const clientNode = ERTS.nodeTable.CLIENT_NODE;
+        const clientCreation = ERTS.nodeTable.clientCreation;
+
+        const remoteId = ERTS.nodeTable.getLocalIncarnationId("a@host", 7);
+        assert.isAbove(remoteId, 0);
+
+        const buildCompiledFun = (module, oldIndex) =>
+          Type.compiledFunction(
+            Type.atom(module),
+            "-a/2-fun-0-",
+            0,
+            1,
+            33408613,
+            [],
+            () => integer1,
+            null,
+            oldIndex,
+          );
+
+        const interpretedFun = Type.anonymousFunction(
+          0,
+          [],
+          contextFixture({module: "MyModule"}),
+        );
+
+        const funWithoutModule = Type.anonymousFunction(
+          0,
+          [],
+          contextFixture({module: null}),
+        );
+
+        const rows = [
+          [Type.pid(clientNode, [1, 2, clientCreation]), "<0.1.2>"],
+          [Type.pid("a@host", [1, 2, 7]), `<${remoteId}.1.2>`],
+          [Type.port(clientNode, [5, clientCreation]), "#Port<0.5>"],
+          [Type.port("a@host", [5, 7]), `#Port<${remoteId}.5>`],
+          [
+            Type.reference(clientNode, clientCreation, [3, 2, 1]),
+            "#Ref<0.1.2.3>",
+          ],
+          [Type.reference("a@host", 7, [3, 2, 1]), `#Ref<${remoteId}.1.2.3>`],
+          [buildCompiledFun("u", null), "#Fun<u.1.33408613>"],
+          [buildCompiledFun("u", 4), "#Fun<u.4.33408613>"],
+          [
+            buildCompiledFun("Elixir.MyModule", null),
+            "#Fun<Elixir.MyModule.1.33408613>",
+          ],
+          [
+            interpretedFun,
+            `#Fun<Elixir.MyModule.${interpretedFun.uniq}.${interpretedFun.uniq}>`,
+          ],
+          [
+            funWithoutModule,
+            `#Fun<nil.${funWithoutModule.uniq}.${funWithoutModule.uniq}>`,
+          ],
+        ];
+
+        for (const [printed, text] of rows) {
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError(`{1,${text}}`)),
+          );
+        }
+      });
+
       it("renumbers the variables in a printed map when a head has $25", () => {
         const [var25, var26, var30, var4294967297] = [
           "$25",
@@ -22138,6 +22650,179 @@ describe("Erlang", () => {
         }
       });
 
+      describe("native records", () => {
+        const var0 = Type.atom("$0");
+        const var25 = Type.atom("$25");
+
+        const buildRecord = (fields, opts = {}) =>
+          nativeRecordFixture(Object.values(fields), {
+            name: "p",
+            fieldNames: Object.keys(fields),
+            ...opts,
+          });
+
+        const run25 = (body) =>
+          match_spec_test(
+            term,
+            Type.list([
+              clause(Type.tuple([var3, var25]), Type.list(), Type.list([body])),
+            ]),
+            atomTable,
+          );
+
+        it("prints native records in errors", () => {
+          const inner = buildRecord(
+            {x: Type.tuple([Type.float(1.5), Type.bitstring("a")])},
+            {name: "q"},
+          );
+
+          const rows = [
+            [buildRecord({x: integer1}), "#nr:p{x=1}"],
+            [buildRecord({x: integer1}, {isExported: false}), "#nr:p{x=1}"],
+            [buildRecord({}), "#nr:p{}"],
+            [
+              buildRecord({"X y": atomA}, {module: "A", name: "if1"}),
+              "#'A':if1{'X y'=a}",
+            ],
+            [
+              buildRecord({x: inner}),
+              '#nr:p{x=#nr:q{x={1.500000e+00,<<"a">>}}}',
+            ],
+            // Cut at 99 bytes.
+            [
+              buildRecord({x: Type.list(new Array(200).fill(atomA))}),
+              `#nr:p{x=[${new Array(200).fill("a").join(",")}]}`,
+            ],
+          ];
+
+          for (const [printed, text] of rows) {
+            assertBoxedStrictEqual(
+              run([], [Type.tuple([integer1, printed])]),
+              termErrorResult(neitherError(`{1,${text}}`)),
+            );
+          }
+        });
+
+        it("renumbers the variables in a printed native record when a head has $25", () => {
+          const rows = [
+            [
+              buildRecord({x: Type.tuple([var3, var25])}),
+              "#nr:p{x={'$0','$1'}}",
+            ],
+            [
+              buildRecord({$26: integer1}, {module: "$3", name: "$25"}),
+              "#'$0':'$1'{'$2'=1}",
+            ],
+          ];
+
+          for (const [printed, text] of rows) {
+            assertBoxedStrictEqual(
+              run25(Type.tuple([integer1, printed])),
+              termErrorResult(neitherError(`{1,${text}}`)),
+            );
+          }
+        });
+
+        it("renumbers the variables in a native record in a body when a head has $25", () => {
+          const opts = {isExported: false};
+          const record = buildRecord({x: Type.tuple([var3, var25])}, opts);
+          const renamed = buildRecord({x: Type.tuple([var0, var1])}, opts);
+
+          const rows = [
+            [constExpr(record), renamed],
+            [
+              constExpr(Type.tuple([atomA, record])),
+              Type.tuple([atomA, renamed]),
+            ],
+            [record, renamed],
+            [tupleExpr(record, var25), Type.tuple([renamed, integer2])],
+          ];
+
+          for (const [body, expected] of rows) {
+            assertBoxedStrictEqual(run25(body), okResult(expected));
+          }
+        });
+
+        it("renumbers the variables in the module, name and field names of a native record", () => {
+          const record = buildRecord(
+            {$26: integer1},
+            {module: "$3", name: "$25"},
+          );
+
+          const renamed = buildRecord(
+            {$2: integer1},
+            {module: "$0", name: "$1"},
+          );
+
+          assertBoxedStrictEqual(run25(constExpr(record)), okResult(renamed));
+        });
+
+        it("renumbers the variables in a native record in a head when the head has $25", () => {
+          const original = buildRecord({x: var3, y: var25});
+          const renamed = buildRecord({x: var0, y: var1});
+
+          const wrappers = [
+            (record) => record,
+            (record) => Type.map([[record, integer2]]),
+          ];
+
+          for (const wrap of wrappers) {
+            const head25 = Type.tuple([var25, wrap(original)]);
+
+            const spec = Type.list([
+              clause(head25, Type.list(), Type.list([var25])),
+            ]);
+
+            assertBoxedStrictEqual(
+              match_spec_test(
+                Type.tuple([integer1, wrap(renamed)]),
+                spec,
+                atomTable,
+              ),
+              okResult(integer1),
+            );
+
+            assertBoxedStrictEqual(
+              match_spec_test(
+                Type.tuple([integer1, wrap(original)]),
+                spec,
+                atomTable,
+              ),
+              okResult(Type.boolean(false)),
+            );
+          }
+        });
+
+        it("doesn't renumber the variables when $25 is only inside a native record in a head", () => {
+          const record = buildRecord({x: var25});
+          const constant = Type.tuple([var1, var25]);
+
+          const spec = Type.list([
+            clause(
+              Type.tuple([var1, record]),
+              Type.list(),
+              Type.list([constExpr(constant)]),
+            ),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(Type.tuple([integer1, record]), spec, atomTable),
+            okResult(constant),
+          );
+        });
+
+        // The server prints the fields in the order of its atom table, so this can't be mirrored by
+        // the consistency tests.
+        it("prints the fields of a native record in declaration order", () => {
+          const printed = buildRecord({y: integer1, x: integer2});
+
+          assertBoxedStrictEqual(
+            run([], [Type.tuple([integer1, printed])]),
+            termErrorResult(neitherError("{1,#nr:p{y=1,x=2}}")),
+          );
+        });
+      });
+
       it("builds nested tuples and lists", () => {
         const wrapList = (nested) => Type.list([nested]);
         const wrapTuple = (nested) => Type.tuple([nested]);
@@ -22156,27 +22841,154 @@ describe("Erlang", () => {
         }
       });
 
-      // The server refuses bodies this deep, so these can't be mirrored by the consistency tests.
-      it("builds terms of any depth without overflowing the stack", () => {
-        const wrapTuple = (nested) => Type.tuple([nested]);
+      describe("excessive nesting", () => {
         const depth = 100_000;
+        const wrapList = (nested) => Type.list([nested]);
+        const wrapMap = (nested) => Type.map([[Type.atom("k"), nested]]);
+        const wrapTuple = (nested) => Type.tuple([nested]);
 
-        const rows = [
-          [
-            nestTerm(var1, tupleExpr, depth),
-            nestTerm(integer1, wrapTuple, depth),
-          ],
-          [
-            Type.list(new Array(depth).fill(var1)),
-            Type.list(new Array(depth).fill(integer1)),
-          ],
-        ];
+        const deepMap = nestTerm(var1, wrapMap, depth);
+        const deepTuple = nestTerm(var1, tupleExpr, depth);
 
-        for (const [body, expected] of rows) {
-          assert.isTrue(
-            Interpreter.isStrictlyEqual(run([], [body]), okResult(expected)),
+        const flatList = (item, count) =>
+          Type.list(new Array(count).fill(item));
+
+        const nestingError = (printedTerm) =>
+          `Excessive nesting; system limit reached near: ${printedTerm}`;
+
+        const listError = nestingError("[".repeat(99));
+        const mapError = nestingError("#{k=>".repeat(99));
+        const tupleError = nestingError("{".repeat(99));
+
+        // Chai's deep equality recurses, so it can't compare deep terms.
+        const assertDeepEqual = (result, expected) =>
+          assert.isTrue(Interpreter.isStrictlyEqual(result, expected));
+
+        it("returns the errors for a guard or a body nested too deep, and for what follows it", () => {
+          const flatError = nestingError("[" + "a,".repeat(99));
+
+          const rows = [
+            [deepTuple, [tupleError]],
+            [nestTerm(var1, wrapList, depth), [listError, nestingError("[]")]],
+            [deepMap, [mapError, nestingError("k")]],
+            [flatList(atomA, depth), [nestingError("a"), flatError]],
+            [
+              Type.improperList([...new Array(depth).fill(atomA), atomB]),
+              [nestingError("a"), flatError],
+            ],
+          ];
+
+          for (const [expression, errors] of rows) {
+            const expected = termErrorResult(...errors, neitherError("{1}"));
+            const expressions = [expression, malformed(1)];
+
+            assertBoxedStrictEqual(run(expressions, [atomOk]), expected);
+            assertBoxedStrictEqual(run([], expressions), expected);
+          }
+        });
+
+        it("returns the errors for the other parts of an expression nested too deep", () => {
+          assertBoxedStrictEqual(
+            run([], [tupleExpr(deepMap, malformed(2), deepTuple)]),
+            termErrorResult(
+              tupleError,
+              neitherError("{2}"),
+              mapError,
+              nestingError("k"),
+            ),
           );
-        }
+        });
+
+        it("returns the error for a body nested too deep in an improper list of expressions", () => {
+          const body = Type.improperList([deepTuple, deepTuple]);
+          const spec = Type.list([clause(head, Type.list(), body)]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(term, spec, atomTable),
+            termErrorResult(
+              tupleError,
+              "Match expression is not a proper list.",
+            ),
+          );
+        });
+
+        it("renumbers the variables in the error for excessive nesting when a head has $25", () => {
+          const var25 = Type.atom("$25");
+
+          const spec = Type.list([
+            clause(
+              Type.tuple([var25]),
+              Type.list(),
+              Type.list([flatList(var25, depth)]),
+            ),
+          ]);
+
+          assertBoxedStrictEqual(
+            match_spec_test(atomA, spec, atomTable),
+            termErrorResult(
+              nestingError("'$0'"),
+              nestingError("[" + "'$0',".repeat(99)),
+            ),
+          );
+        });
+
+        it("doesn't compile a function call nested too deep", () => {
+          const call = Type.tuple([Type.atom("+"), var1, integer1]);
+
+          assertBoxedStrictEqual(
+            run([], [nestTerm(call, tupleExpr, depth)]),
+            termErrorResult(tupleError),
+          );
+        });
+
+        it("doesn't limit how deep a constant is", () => {
+          for (const wrap of [wrapTuple, wrapList]) {
+            const constant = nestTerm(var1, wrap, depth);
+
+            assertDeepEqual(run([], [constExpr(constant)]), okResult(constant));
+          }
+        });
+
+        // The limit is the client's own, since the server's depends on its C stack, so these can't be
+        // mirrored by the consistency tests.
+        it("builds terms up to 8,000 levels deep", () => {
+          const maxDepth = 8000;
+
+          const rows = [
+            [
+              nestTerm(var1, tupleExpr, maxDepth),
+              nestTerm(integer1, wrapTuple, maxDepth),
+            ],
+            [
+              nestTerm(var1, wrapMap, maxDepth),
+              nestTerm(integer1, wrapMap, maxDepth),
+            ],
+            [flatList(var1, maxDepth), flatList(integer1, maxDepth)],
+          ];
+
+          for (const [body, expected] of rows) {
+            assertDeepEqual(run([], [body]), okResult(expected));
+          }
+        });
+
+        // The limit is the client's own here too.
+        it("returns an error for a term 8,001 levels deep", () => {
+          const tooDeep = 8001;
+
+          const rows = [
+            [nestTerm(var1, tupleExpr, tooDeep), ["'$1'"]],
+            [nestTerm(var1, wrapMap, tooDeep), ["'$1'", "k"]],
+            // The tail of the last cell is one level deeper than the cell.
+            [flatList(var1, tooDeep), ["'$1'", "[]"]],
+          ];
+
+          for (const [body, printedTerms] of rows) {
+            assertBoxedStrictEqual(
+              run([], [body]),
+              termErrorResult(...printedTerms.map(nestingError)),
+            );
+          }
+        });
       });
     });
 
@@ -23043,7 +23855,11 @@ describe("Erlang", () => {
       for (const item of [
         Type.integer(1),
         closedPort,
-        Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+        Type.reference(
+          ERTS.nodeTable.CLIENT_NODE,
+          ERTS.nodeTable.clientCreation,
+          [3, 2, 1],
+        ),
         Type.tuple([name, Type.atom("a@host")]),
         Type.tuple([Type.integer(1), clientNode]),
         Type.tuple([name, clientNode, clientNode]),
@@ -23521,7 +24337,11 @@ describe("Erlang", () => {
     const node = Erlang["node/1"];
 
     it("local node's PID", () => {
-      const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const term = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
     });
@@ -23533,7 +24353,10 @@ describe("Erlang", () => {
     });
 
     it("local node's port", () => {
-      const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [5, 0]);
+      const term = Type.port(ERTS.nodeTable.CLIENT_NODE, [
+        5,
+        ERTS.nodeTable.clientCreation,
+      ]);
 
       assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
     });
@@ -23545,7 +24368,11 @@ describe("Erlang", () => {
     });
 
     it("local node's reference", () => {
-      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      const term = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [1, 2, 3],
+      );
 
       assert.deepStrictEqual(node(term), Type.atom(ERTS.nodeTable.CLIENT_NODE));
     });
@@ -25225,7 +26052,11 @@ describe("Erlang", () => {
     });
 
     it("single digit segments", () => {
-      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [1, 2, 0]);
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        1,
+        2,
+        ERTS.nodeTable.clientCreation,
+      ]);
       const result = testedFun(pid);
 
       // "<0.1.2>" has codepoints [60, 48, 46, 49, 46, 50, 62]
@@ -25243,7 +26074,11 @@ describe("Erlang", () => {
     });
 
     it("multi-digit segments", () => {
-      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [11, 222, 0]);
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        11,
+        222,
+        ERTS.nodeTable.clientCreation,
+      ]);
       const result = testedFun(pid);
 
       // "<0.11.222>" has codepoints [60, 48, 46, 49, 49, 46, 50, 50, 50, 62]
@@ -25678,7 +26513,11 @@ describe("Erlang", () => {
   describe("port_connect/2", () => {
     const port_connect = Erlang["port_connect/2"];
 
-    const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 1, 0]);
+    const localPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      0,
+      1,
+      ERTS.nodeTable.clientCreation,
+    ]);
     const remotePid = Type.pid("a@host", [5, 0, 7]);
 
     it("closed local port", () => {
@@ -26074,7 +26913,10 @@ describe("Erlang", () => {
 
     it("local port", () => {
       const result = port_to_list(
-        Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]),
+        Type.port(ERTS.nodeTable.CLIENT_NODE, [
+          11,
+          ERTS.nodeTable.clientCreation,
+        ]),
       );
 
       assert.deepStrictEqual(result, Type.charlist("#Port<0.11>"));
@@ -26082,7 +26924,10 @@ describe("Erlang", () => {
 
     it("ID over 2^53", () => {
       const result = port_to_list(
-        Type.port(ERTS.nodeTable.CLIENT_NODE, [9007199254740993n, 0]),
+        Type.port(ERTS.nodeTable.CLIENT_NODE, [
+          9007199254740993n,
+          ERTS.nodeTable.clientCreation,
+        ]),
       );
 
       assert.deepStrictEqual(
@@ -27679,7 +28524,7 @@ describe("Erlang", () => {
     it("reference for local node", () => {
       const reference = Type.reference(
         ERTS.nodeTable.CLIENT_NODE,
-        0,
+        ERTS.nodeTable.clientCreation,
         [3, 2, 1],
       );
 
@@ -27875,6 +28720,15 @@ describe("Erlang", () => {
       assert.strictEqual(whereis(name), pid);
     });
 
+    it("raises ArgumentError if a standard output device has the name", () => {
+      for (const deviceName of [
+        Type.atom("user"),
+        Type.atom("standard_error"),
+      ]) {
+        assertInvalid([deviceName, ERTS.INIT_PID], [[1, "name is in use"]]);
+      }
+    });
+
     it("blames the name if it's invalid and the process has ended", () => {
       assertInvalid(
         [Type.atom("undefined"), endedPid()],
@@ -27962,6 +28816,9 @@ describe("Erlang", () => {
     const name1 = Type.atom("my_registered_name_1");
     const name2 = Type.atom("my_registered_name_2");
 
+    // The standard output devices always have a name.
+    const deviceNames = [Type.atom("standard_error"), Type.atom("user")];
+
     beforeEach(() => {
       Scheduler.reset();
       ERTS.scheduler = Scheduler;
@@ -27980,20 +28837,28 @@ describe("Erlang", () => {
       const result = registered();
 
       assert.isTrue(Type.isProperList(result));
-      assert.sameDeepMembers(Type.listToArray(result), [name1, name2]);
+
+      assert.sameDeepMembers(Type.listToArray(result), [
+        ...deviceNames,
+        name1,
+        name2,
+      ]);
     });
 
     it("includes nil as a name", () => {
       Scheduler.register(Type.nil(), Scheduler.current());
 
-      assert.deepStrictEqual(registered(), Type.list([Type.nil()]));
+      assert.deepStrictEqual(
+        registered(),
+        Type.list([...deviceNames, Type.nil()]),
+      );
     });
 
     it("leaves out an unregistered name", () => {
       Scheduler.register(name1, Scheduler.current());
       Erlang["unregister/1"](name1);
 
-      assert.deepStrictEqual(registered(), Type.list());
+      assert.deepStrictEqual(registered(), Type.list(deviceNames));
     });
 
     it("leaves out the name of an ended process", () => {
@@ -28002,19 +28867,25 @@ describe("Erlang", () => {
       Scheduler.run();
 
       assert.strictEqual(process.status, "done");
-      assert.deepStrictEqual(registered(), Type.list());
+      assert.deepStrictEqual(registered(), Type.list(deviceNames));
     });
 
-    // Client-only: some processes always have a name on the BEAM.
-    it("returns an empty list when no process has a name", () => {
-      assert.deepStrictEqual(registered(), Type.list());
+    it("includes the standard output devices", () => {
+      const result = Type.listToArray(registered());
+
+      assert.includeDeepMembers(result, deviceNames);
+    });
+
+    // Client-only: more processes always have a name on the BEAM.
+    it("returns only the standard output devices when no process has a name", () => {
+      assert.deepStrictEqual(registered(), Type.list(deviceNames));
     });
 
     // Client-only
-    it("returns an empty list when the build doesn't ship the scheduler", () => {
+    it("returns only the standard output devices when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
-      assert.deepStrictEqual(registered(), Type.list());
+      assert.deepStrictEqual(registered(), Type.list(deviceNames));
     });
   });
 
@@ -28443,7 +29314,12 @@ describe("Erlang", () => {
     });
 
     it("drops a message to a port", () => {
-      assertDropped(Type.port(ERTS.nodeTable.CLIENT_NODE, [11, 0]));
+      assertDropped(
+        Type.port(ERTS.nodeTable.CLIENT_NODE, [
+          11,
+          ERTS.nodeTable.clientCreation,
+        ]),
+      );
     });
 
     it("drops a message to an unregistered name on the local node", () => {
@@ -29929,7 +30805,7 @@ describe("Erlang", () => {
         );
       }
 
-      assert.strictEqual(Scheduler.lookup(Scheduler.pidFor(1)), null);
+      assert.strictEqual(Scheduler.lookup(Scheduler.pidFor(3)), null);
     });
 
     // Client-only: the BEAM takes up to its number of schedulers.
@@ -30572,6 +31448,74 @@ describe("Erlang", () => {
       assertRoundTrip(integer1);
     });
 
+    it("identifiers of this page load", () => {
+      const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
+
+      assertRoundTrip(ERTS.INIT_PID);
+      assertRoundTrip(Type.pid(CLIENT_NODE, [1, 2, clientCreation]));
+      assertRoundTrip(Type.port(CLIENT_NODE, [5, clientCreation]));
+      assertRoundTrip(ERTS.uniqueReference());
+    });
+
+    describe("a PID saved by an earlier page load", () => {
+      const clientCreation = ERTS.nodeTable.clientCreation;
+
+      beforeEach(() => {
+        Scheduler.reset();
+        ERTS.scheduler = Scheduler;
+      });
+
+      afterEach(() => {
+        ERTS.nodeTable.clientCreation = clientCreation;
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      });
+
+      function spawnWaiting() {
+        const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+        Scheduler.run();
+
+        return process;
+      }
+
+      // Saves the PID the function gives, then plays the next page load, and returns the PID read
+      // back.
+      function restoreInNextPageLoad(getPid) {
+        const binary = term_to_binary(getPid());
+
+        Scheduler.reset();
+        ERTS.nodeTable.clientCreation = (clientCreation ^ 1) >>> 0;
+
+        return binary_to_term(binary);
+      }
+
+      it("isn't the process that has its number now", () => {
+        const oldPid = restoreInNextPageLoad(() => spawnWaiting().pid);
+        const process = spawnWaiting();
+
+        assert.strictEqual(oldPid.segments[0], process.pid.segments[0]);
+        assertBoxedFalse(Erlang["=:=/2"](oldPid, process.pid));
+
+        assertBoxedTrue(Erlang["exit/2"](oldPid, Type.atom("kill")));
+        assert.strictEqual(process.status, "waiting");
+        assert.strictEqual(Scheduler.lookup(process.pid), process);
+
+        assert.strictEqual(Erlang["send/2"](oldPid, atomA), atomA);
+        assert.deepStrictEqual(process.mailbox, []);
+      });
+
+      it("isn't the root process", () => {
+        const oldPid = restoreInNextPageLoad(() => Erlang["self/0"]());
+
+        assertBoxedFalse(Erlang["=:=/2"](oldPid, Erlang["self/0"]()));
+
+        assertBoxedTrue(Erlang["exit/2"](oldPid, Type.atom("kill")));
+
+        assert.strictEqual(Erlang["send/2"](oldPid, atomA), atomA);
+        assert.deepStrictEqual(Scheduler.current().mailbox, []);
+      });
+    });
+
     it("nested data", () => {
       // {:a, [1.0, "abc" | 2], %{b: [1, 2]}}
       const term = Type.tuple([
@@ -30839,6 +31783,21 @@ describe("Erlang", () => {
       19,
       226,
     ];
+
+    it("local, with identifiers of this page load", () => {
+      const {CLIENT_NODE, clientCreation} = ERTS.nodeTable;
+
+      const term = Type.list([
+        ERTS.INIT_PID,
+        Type.pid(CLIENT_NODE, [1, 2, clientCreation]),
+        Type.port(CLIENT_NODE, [5, clientCreation]),
+        ERTS.uniqueReference(),
+      ]);
+
+      const binary = term_to_binary(term, Type.list([local]));
+
+      assertBoxedStrictEqual(binary_to_term(binary), term);
+    });
 
     it("no options", () => {
       assertBytes(integer1, [], [131, 97, 1]);
@@ -32541,6 +33500,15 @@ describe("Erlang", () => {
       }
     });
 
+    it("finds the standard output devices", () => {
+      assert.strictEqual(whereis(Type.atom("user")), StandardDevices.userPid);
+
+      assert.strictEqual(
+        whereis(Type.atom("standard_error")),
+        StandardDevices.standardErrorPid,
+      );
+    });
+
     it("returns undefined if nobody has the name", () => {
       assert.deepStrictEqual(
         whereis(Type.atom("my_unused_name")),
@@ -32594,8 +33562,10 @@ describe("Erlang", () => {
     });
 
     // Client-only
-    it("returns undefined when the build doesn't ship the scheduler", () => {
+    it("finds only the standard output devices when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
+
+      assert.strictEqual(whereis(Type.atom("user")), StandardDevices.userPid);
 
       assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
     });

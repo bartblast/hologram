@@ -10,7 +10,11 @@ defineRuntimeGlobals();
 
 describe("Process", () => {
   it("constructor", () => {
-    const pid = Type.pid(NodeTable.CLIENT_NODE, [5, 0, 0]);
+    const pid = Type.pid(NodeTable.CLIENT_NODE, [
+      5,
+      0,
+      NodeTable.clientCreation,
+    ]);
     const entry = () => null;
     const args = [1, 2];
     const process = new Process(pid, 5, entry, args);

@@ -85,6 +85,26 @@ function etsStacktrace(functionName, argsOrArity, cause = null) {
   ]);
 }
 
+function formatIoError(functionName, args, cause) {
+  const info = Type.map([
+    [Type.atom("cause"), cause],
+    [Type.atom("module"), Type.atom("erl_stdlib_errors")],
+  ]);
+
+  const location = Type.keywordList([[Type.atom("error_info"), info]]);
+  const frame = Type.tuple([
+    Type.atom("io"),
+    Type.atom(functionName),
+    args,
+    location,
+  ]);
+
+  return Erlang_Erl_Stdlib_Errors["format_error/2"](
+    Type.atom("badarg"),
+    Type.list([frame]),
+  );
+}
+
 function listsStacktrace(functionName, argsOrArity) {
   return Type.list([
     Type.tuple([
@@ -1326,7 +1346,13 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("ets delete/1: id cause", () => {
       const stacktrace = etsStacktrace(
         "delete",
-        Type.list([Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3])]),
+        Type.list([
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
+        ]),
         "id",
       );
 
@@ -1348,7 +1374,13 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("ets delete/1: type cause with a reference", () => {
       const stacktrace = etsStacktrace(
         "delete",
-        Type.list([Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3])]),
+        Type.list([
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
+        ]),
         "type",
       );
 
@@ -1408,7 +1440,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "delete",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.atom("a"),
         ]),
         "id",
@@ -1433,7 +1469,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "delete",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.atom("a"),
         ]),
         "type",
@@ -1511,6 +1551,51 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
             etsStacktrace("delete_object", args, cause),
           ),
           Type.map(expected),
+        );
+      }
+    });
+
+    it("ets give_away: the table's cause, the owner causes and a bad process", () => {
+      const a = Type.atom("a");
+      const pid = Type.pid("my_node@my_host", [0, 1, 2]);
+      const table = Type.atom("my_table");
+
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+
+      const ownedMessage = "the process is already the owner of the table";
+      const notOwnedMessage = "the current process is not the owner";
+
+      for (const [args, cause, expected] of [
+        [
+          Type.list([table, pid, a]),
+          "none",
+          {2: "the pid refers to a terminated process"},
+        ],
+        [Type.list([table, a, a]), "none", {2: "not a pid"}],
+        [Type.list([table, pid, a]), "id", {1: idMessage}],
+        [Type.list([table, a, a]), "id", {1: idMessage, 2: "not a pid"}],
+        [Type.list([table, pid, a]), "owner", {2: ownedMessage}],
+        [Type.list([table, a, a]), "owner", {2: ownedMessage}],
+        [Type.list([table, pid, a]), "not_owner", {2: notOwnedMessage}],
+        [Type.list([table, a, a]), "not_owner", {2: notOwnedMessage}],
+        // Other arguments are formatted by the cause alone.
+        [Type.integer(3), "owner", {}],
+        [Type.integer(3), "id", {1: idMessage}],
+        [Type.list([table, a]), "none", {}],
+        [Type.improperList([table, a, a]), "none", {}],
+      ]) {
+        assert.deepStrictEqual(
+          format_error(
+            Type.atom("badarg"),
+            etsStacktrace("give_away", args, cause),
+          ),
+          Type.map(
+            Object.entries(expected).map(([position, message]) => [
+              Type.integer(Number(position)),
+              Type.bitstring(message),
+            ]),
+          ),
         );
       }
     });
@@ -1689,7 +1774,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "insert",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.tuple([Type.integer(1)]),
         ]),
         "type",
@@ -1885,7 +1974,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "lookup",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.atom("a"),
         ]),
         "type",
@@ -2296,11 +2389,13 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       }
     });
 
-    it("ets safe_fixtable and slot: a bad second argument, or only the table for a table cause", () => {
+    it("ets info, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause", () => {
       const args = Type.list([Type.atom("my_table"), Type.integer(-1)]);
 
       for (const [fun, message] of [
+        ["info", "not a valid info item"],
         ["safe_fixtable", "not a boolean value"],
+        ["setopts", "invalid options"],
         ["slot", "out of range"],
       ]) {
         for (const [argsOrArity, cause, position, expected] of [
@@ -2572,6 +2667,170 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
 
         assert.deepStrictEqual(result, Type.map());
       }
+    });
+
+    it("io format: terminated device", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([Type.atom("my_device"), Type.bitstring("a"), Type.list()]),
+        Type.tuple([Type.atom("io"), Type.atom("terminated")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("the device has terminated")],
+        ]),
+      );
+    });
+
+    it("io fwrite: current process as the device", () => {
+      const result = formatIoError(
+        "fwrite",
+        Type.list([Type.atom("my_device"), Type.bitstring("a"), Type.list()]),
+        Type.tuple([Type.atom("io"), Type.atom("calling_self")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "the device is not allowed to be the current process",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("io nl: terminated default device", () => {
+      const result = formatIoError(
+        "nl",
+        Type.list(),
+        Type.tuple([Type.atom("io"), Type.atom("terminated")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.atom("general"), Type.bitstring("the device has terminated")],
+        ]),
+      );
+    });
+
+    it("io nl: another error of the device", () => {
+      const result = formatIoError(
+        "nl",
+        Type.list([Type.atom("my_device")]),
+        Type.tuple([Type.atom("device"), Type.atom("abc")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.atom("general"), Type.bitstring("unknown error: abc")],
+        ]),
+      );
+    });
+
+    it("io put_chars: unknown device", () => {
+      const result = formatIoError(
+        "put_chars",
+        Type.list([Type.atom("my_device"), Type.bitstring("a")]),
+        Type.tuple([Type.atom("io"), Type.atom("arguments")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("the device does not exist")],
+        ]),
+      );
+    });
+
+    it("io put_chars: bad characters", () => {
+      const result = formatIoError(
+        "put_chars",
+        Type.list([Type.atom("my_device"), Type.list([Type.atom("x")])]),
+        Type.tuple([Type.atom("device"), Type.atom("put_chars")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not valid character data (an iodata term)"),
+          ],
+        ]),
+      );
+    });
+
+    it("io put_chars: invalid UTF-8", () => {
+      const result = formatIoError(
+        "put_chars",
+        Type.list([
+          Type.atom("my_device"),
+          Type.list([Bitstring.fromBytes([255]), Type.integer(10)]),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("put_chars")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("not valid character data (an iodata term)"),
+          ],
+        ]),
+      );
+    });
+
+    it("io write: unknown device", () => {
+      const result = formatIoError(
+        "write",
+        Type.list([Type.atom("my_device"), Type.integer(1)]),
+        Type.tuple([Type.atom("io"), Type.atom("arguments")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("the device does not exist")],
+        ]),
+      );
+    });
+
+    it("io other functions: terminated device", () => {
+      const result = formatIoError(
+        "get_line",
+        Type.list([Type.atom("my_device"), Type.bitstring("a")]),
+        Type.tuple([Type.atom("io"), Type.atom("terminated")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.atom("general"), Type.bitstring("the device has terminated")],
+        ]),
+      );
+    });
+
+    // OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+    it("io put_chars: bad characters for the user device", () => {
+      const chars = Type.list([Type.atom("x")]);
+      const reason = Type.tuple([
+        Type.atom("put_chars"),
+        Type.atom("unicode"),
+        chars,
+      ]);
+      const cause = Type.tuple([Type.atom("device"), reason]);
+      const args = Type.list([Type.atom("my_device"), chars]);
+      const result = formatIoError("put_chars", args, cause);
+
+      assert.deepStrictEqual(result, Type.map());
     });
 
     it("lists keyfind: bad position", () => {
@@ -3875,7 +4134,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     describe("with a compiled pattern that can't be built", () => {
-      const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [301, 2, 3]);
+      const ref = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [301, 2, 3],
+      );
 
       const rePattern = Type.tuple([
         Type.atom("re_pattern"),
@@ -4975,6 +5238,21 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           ":erl_stdlib_errors.format_binary_error/3",
           [Type.atom("match"), Type.integer(2), Type.atom("none")],
         ),
+      );
+    });
+
+    it("raises FunctionClauseError for an unknown io cause", () => {
+      const cause = Type.tuple([Type.atom("io"), Type.atom("abc")]);
+
+      assertBoxedError(
+        () => formatIoError("nl", Type.list(), cause),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_io_error/4", [
+          Type.atom("nl"),
+          Type.list(),
+          cause,
+          Type.boolean(false),
+        ]),
       );
     });
 

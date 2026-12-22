@@ -509,7 +509,11 @@ describe("Serializer", () => {
         });
 
         it("not built yet, with no regex engine or compiler loaded", () => {
-          const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [201, 2, 3]);
+          const ref = Type.reference(
+            NodeTable.CLIENT_NODE,
+            NodeTable.clientCreation,
+            [201, 2, 3],
+          );
           const originalEngine = ERTS.regex;
           const originalCompiler = ERTS.regexCompiler;
 
@@ -531,7 +535,11 @@ describe("Serializer", () => {
         });
 
         it("not built yet, that came without its parsed pattern", () => {
-          const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [203, 2, 3]);
+          const ref = Type.reference(
+            NodeTable.CLIENT_NODE,
+            NodeTable.clientCreation,
+            [203, 2, 3],
+          );
 
           ERTS.regexPatternRegistry.putUnbuilt(ref, () => {
             throw new Error("built");
@@ -554,7 +562,11 @@ describe("Serializer", () => {
         }
 
         it("whose pattern the page doesn't know", () => {
-          const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [202, 2, 3]);
+          const ref = Type.reference(
+            NodeTable.CLIENT_NODE,
+            NodeTable.clientCreation,
+            [202, 2, 3],
+          );
 
           assert.isUndefined(
             parsedPart(buildRegex(buildRePattern(ref)), "client"),
@@ -695,7 +707,11 @@ describe("Serializer", () => {
 
         describe("of the client node", () => {
           describe("top-level", () => {
-            const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
+            const term = Type.pid(NodeTable.CLIENT_NODE, [
+              11,
+              222,
+              NodeTable.clientCreation,
+            ]);
 
             it("server destination", () => {
               assert.throw(
@@ -706,7 +722,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,"phologram_client${DELIMITER}11,222,0"]`;
+              const expected = `[4,"phologram_client${DELIMITER}11,222,${NodeTable.clientCreation}"]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -714,7 +730,11 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]),
+              a: Type.pid(NodeTable.CLIENT_NODE, [
+                11,
+                222,
+                NodeTable.clientCreation,
+              ]),
             };
 
             it("server destination", () => {
@@ -726,7 +746,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,{"a":"phologram_client${DELIMITER}11,222,0"}]`;
+              const expected = `[4,{"a":"phologram_client${DELIMITER}11,222,${NodeTable.clientCreation}"}]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -768,7 +788,10 @@ describe("Serializer", () => {
 
         describe("of the client node", () => {
           describe("top-level", () => {
-            const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
+            const term = Type.port(NodeTable.CLIENT_NODE, [
+              11,
+              NodeTable.clientCreation,
+            ]);
 
             it("server destination", () => {
               assert.throw(
@@ -779,7 +802,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,"ohologram_client${DELIMITER}11,0"]`;
+              const expected = `[4,"ohologram_client${DELIMITER}11,${NodeTable.clientCreation}"]`;
 
               assert.equal(serialize(term, "client"), expected);
             });
@@ -787,7 +810,10 @@ describe("Serializer", () => {
 
           describe("nested", () => {
             const term = {
-              a: Type.port(NodeTable.CLIENT_NODE, [11, 0]),
+              a: Type.port(NodeTable.CLIENT_NODE, [
+                11,
+                NodeTable.clientCreation,
+              ]),
             };
 
             it("server destination", () => {
@@ -799,7 +825,7 @@ describe("Serializer", () => {
             });
 
             it("client destination", () => {
-              const expected = `[4,{"a":"ohologram_client${DELIMITER}11,0"}]`;
+              const expected = `[4,{"a":"ohologram_client${DELIMITER}11,${NodeTable.clientCreation}"}]`;
 
               assert.equal(serialize(term, "client"), expected);
             });

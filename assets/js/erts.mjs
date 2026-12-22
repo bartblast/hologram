@@ -10,6 +10,7 @@ import OsEnv from "./erts/os_env.mjs";
 import ProcessDictionary from "./erts/process_dictionary.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
+import StandardDevices from "./erts/standard_devices.mjs";
 import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
@@ -19,12 +20,16 @@ import Utils from "./utils.mjs";
 export default class ERTS {
   // The PID of the init process (#PID<0.0.0>), which is the first process started
   // by the Erlang runtime.
-  // Lazy getter to avoid circular dependency with Type.
+  // Lazy getter to avoid circular dependency with Type. The PID is made again when the page load's
+  // creation was assigned after it was made (see NodeTable.clientCreation).
   static #initPid = null;
   static get INIT_PID() {
-    if (!$.#initPid) {
-      $.#initPid = Type.pid(NodeTable.CLIENT_NODE, [0, 0, 0]);
+    const creation = NodeTable.clientCreation;
+
+    if ($.#initPid?.segments[2] !== creation) {
+      $.#initPid = Type.pid(NodeTable.CLIENT_NODE, [0, 0, creation]);
     }
+
     return $.#initPid;
   }
 
@@ -147,6 +152,13 @@ export default class ERTS {
   // put it in every build.
   static scheduler = null;
 
+  // The standard output devices, user and standard_error.
+  // Lazy getter for the same reason as regex: standard devices -> interpreter -> erts is a module
+  // cycle.
+  static get standardDevices() {
+    return StandardDevices;
+  }
+
   // The class the compiled table lookups of :unicode_util call, see StringUnicode.
   // Lazy getter for the same reason as regex: string unicode -> type -> erts is a module cycle.
   static get StringUnicode() {
@@ -242,7 +254,7 @@ export default class ERTS {
 
   static uniqueReference() {
     const node = $.nodeTable.CLIENT_NODE;
-    const creation = 0;
+    const creation = $.nodeTable.clientCreation;
 
     // TODO: implement ID words similarly to how it's done in Erlang
     const idWords = [

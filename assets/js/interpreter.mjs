@@ -865,9 +865,9 @@ export default class Interpreter {
   }
 
   // Returns the entry defineCompiledLambda() registered for the given module (atom text), index and
-  // version: {name, totalArity, lambda, newUniq, oldUniq}, or null when there is none. The version
-  // is the newUniq (the module's MD5 as a binary term), or the oldUniq when newUniq is null, which is
-  // how the BEAM finds a fun's code.
+  // version: {module, name, totalArity, index, oldUniq, lambda, newUniq}, where module is the module
+  // atom, or null when there is none. The version is the newUniq (the module's MD5 as a binary term),
+  // or the oldUniq when newUniq is null, which is how the BEAM finds a fun's code.
   static compiledLambda(module, index, oldUniq, newUniq = null) {
     return (
       Interpreter.#compiledLambdas
@@ -1120,7 +1120,8 @@ export default class Interpreter {
   // env values in. index and oldUniq identify a lambda in one version of a module, since erlc
   // derives oldUniq from the module's code. newUniq is the module's MD5 as a binary term, or null
   // when it isn't known: the lambda is then found by its oldUniq (see compiledLambda()). Defining a
-  // lambda again replaces it, as every bundle holding the module registers its own copy.
+  // lambda again replaces it, as every bundle holding the module registers its own copy. Returns the
+  // entry, which the module's code makes its funs from (see Type.compiledFunctionOf()).
   static defineCompiledLambda(
     module,
     name,
@@ -1145,10 +1146,19 @@ export default class Interpreter {
       moduleVersions.set(version, versionLambdas);
     }
 
-    versionLambdas.set(
+    const entry = Object.freeze({
+      module: Type.atom(module),
+      name,
+      totalArity,
       index,
-      Object.freeze({name, totalArity, lambda, newUniq, oldUniq}),
-    );
+      oldUniq,
+      lambda,
+      newUniq,
+    });
+
+    versionLambdas.set(index, entry);
+
+    return entry;
   }
 
   static defineElixirFunction(
@@ -1674,6 +1684,14 @@ export default class Interpreter {
     );
   }
 
+  // Returns whether the left term is greater than or equal to the right one in term order. A small
+  // integer is a JS number and every other term isn't.
+  static isAtLeast(left, right) {
+    return typeof left === "number" && typeof right === "number"
+      ? left >= right
+      : Interpreter.compareTerms(left, right) !== -1;
+  }
+
   static isEqual(left, right) {
     if (Type.isNumber(left)) {
       return (
@@ -1683,6 +1701,14 @@ export default class Interpreter {
     }
 
     return left === right || areEqual(left, right, $._isEqualStep);
+  }
+
+  // Returns whether the left term is less than the right one in term order. A small integer is a JS
+  // number and every other term isn't.
+  static isLess(left, right) {
+    return typeof left === "number" && typeof right === "number"
+      ? left < right
+      : Interpreter.compareTerms(left, right) === -1;
   }
 
   static isMatched(left, right, context) {
@@ -2181,8 +2207,15 @@ export default class Interpreter {
   // args with the file and line of the function head. That frame stands in
   // place of the function's own, which its wrapper pushed (with stacktraces off
   // there is no frame, and the trace holds only the raising one). The module is
-  // the atom text the wrapper registers, like "lists" or "Elixir.Foo".
-  static raiseFunctionClause(module, functionName, args, file, line) {
+  // the atom text the wrapper registers, like "lists" or "Elixir.Foo". The file
+  // and line are left out when they aren't known or client stacktraces are off.
+  static raiseFunctionClause(
+    module,
+    functionName,
+    args,
+    file = null,
+    line = null,
+  ) {
     const error = new HologramBoxedError(Type.atom("function_clause"));
 
     const raisingFrame = {
@@ -5267,10 +5300,11 @@ export default class Interpreter {
 
   // Raises the error with the raising frame in place of the running function's own, which is the
   // top one of the trace the error captured. A non-null caller is the {function, arityOrArgs} of the
-  // function of the same module that calls the raising one on the server, where its frame is in the
-  // trace too: the running function itself, or one that it tail-calls, which takes its place. The
-  // own frame then stays under the raising one, with these fields. With frame tracking disabled
-  // there is no own frame, so the raising frame stands alone.
+  // function that calls the raising one on the server, where its frame is in the trace too: the
+  // running function itself, or one that it tail-calls, which takes its place. It has a module too
+  // when that isn't the running function's. The own frame then stays under the raising one, with
+  // these fields. With frame tracking disabled there is no own frame, so the raising frame stands
+  // alone.
   static #raiseInPlaceOfOwnFrame(error, raisingFrame, caller = null) {
     const [ownFrame, ...outerFrames] = error.stacktrace;
 

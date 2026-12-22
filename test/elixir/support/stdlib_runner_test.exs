@@ -15,6 +15,13 @@ defmodule Hologram.Test.StdlibRunnerTest do
   @moduletag timeout: 300_000
   @moduletag :tmp_dir
 
+  # What the functions of a hand-written page answer: a promise that never settles, the result of a
+  # case that passed, and the results of an init callback that skipped and of one that returned ok.
+  @hang_js "new Promise(() => {})"
+  @ok_result_js ~s/JSON.stringify({ok: {atom: "ok"}})/
+  @ok_js "{case: #{@ok_result_js}}"
+  @skip_js ~s/JSON.stringify({ok: {tuple: [{atom: "skip"}, {atom: "my_reason"}]}})/
+
   describe "run/4" do
     test "runs an OTP suite, with a new browser after a case that hangs", %{tmp_dir: tmp_dir} do
       # Shows that browsers/0 finds a running browser, for the check that none is left. It starts
@@ -35,10 +42,12 @@ defmodule Hologram.Test.StdlibRunnerTest do
                  {:failed, ":missing_module.missing_function/1 isn't on the client"},
                returns_failure: {:failed, "returned {:failed, :returned}"},
                returns_skip: {:skipped, ~c"returned"},
+               saves_skip: {:skipped, ~c"saved"},
                throws_skip: {:skipped, ~c"thrown"},
                loops: {:failed, "no answer within 1000 ms"},
                never_settles: {:failed, "no answer within 1000 ms"},
-               passes_after_hangs: :passed
+               passes_after_hangs: :passed,
+               passes: :passed
              ] = statuses
 
       Task.await(browser_seen)
@@ -50,42 +59,288 @@ defmodule Hologram.Test.StdlibRunnerTest do
              |> File.exists?()
     end
 
+    test "calls init_per_testcase and end_per_testcase around each case", %{tmp_dir: tmp_dir} do
+      statuses =
+        @fixtures_dir
+        |> Path.join("stdlib/callbacks_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+        |> run_suite(tmp_dir, [])
+
+      assert statuses == [
+               case_gets_config: :passed,
+               end_gets_config:
+                 {:failed, "end_per_testcase returned {:fail, [case_name: :end_gets_config]}"},
+               init_returns_skip: {:skipped, ~c"returned"},
+               init_returns_skipped: {:skipped, ~c"returned"},
+               init_throws_skip: {:skipped, ~c"thrown"},
+               init_exits_with_skip: {:skipped, ~c"exited"},
+               init_skips_and_saves: {:skipped, ~c"saved"},
+               init_raises:
+                 {:failed, "init_per_testcase failed: ** (ArgumentError) argument error"},
+               init_raises_skip:
+                 {:failed,
+                  "init_per_testcase failed: ** (ErlangError) Erlang error: {:skip, ~c\"raised\"}"},
+               init_throws: {:failed, "init_per_testcase failed: ** (throw) :my_reason"},
+               init_returns_failure: {:failed, "init_per_testcase returned {:fail, :my_reason}"},
+               init_returns_no_list: {:failed, "init_per_testcase returned :ok"},
+               init_returns_other_items: {:failed, "init_per_testcase returned [:my_item]"},
+               skips: {:skipped, ~c"case"},
+               skips_and_end_raises:
+                 {:failed, "end_per_testcase failed: ** (ArgumentError) argument error"},
+               skips_and_end_returns_failure:
+                 {:failed, "end_per_testcase returned {:fail, :my_reason}"},
+               end_raises:
+                 {:failed, "end_per_testcase failed: ** (ArgumentError) argument error"},
+               end_throws_skip:
+                 {:failed, "end_per_testcase failed: ** (throw) {:skip, ~c\"thrown\"}"},
+               end_returns_failure: {:failed, "end_per_testcase returned {:fail, :my_reason}"},
+               end_returns_other_value: :passed,
+               fails_and_end_raises: {:failed, "** (exit) :case_reason"},
+               fails_and_end_returns_failure:
+                 {:failed, "end_per_testcase returned {:fail, :my_reason}"}
+             ]
+    end
+
+    test "calls the callbacks of the suite and its groups around the cases in them",
+         %{tmp_dir: tmp_dir} do
+      suite =
+        @fixtures_dir
+        |> Path.join("stdlib/scopes_SUITE.erl")
+        |> StdlibSuite.compile_otp!(Path.join(tmp_dir, "beams"))
+
+      results =
+        suite
+        |> run_built_suite(tmp_dir, case_timeout: 1_000, log_dir: tmp_dir, not_run: [:not_run])
+        |> Enum.map(&{&1.name, &1.groups, &1.callback?, &1.status})
+
+      # The calls since the browser started that replaced the one that hung in the second run of
+      # loops/1.
+      calls = [
+        :init_suite,
+        {:init, :hangs},
+        {:init, :hangs_inner},
+        :after_loop,
+        {:end, :hangs_inner, [:hangs_inner, :hangs]},
+        {:end, :hangs, [:hangs]},
+        :top,
+        {:init, :outer},
+        :in_outer,
+        {:init, :inner},
+        :in_inner,
+        {:end, :inner, [:inner, :outer]},
+        :after_inner,
+        {:end, :outer, [:outer]},
+        {:init, :twice},
+        :in_twice,
+        {:end, :twice, [:twice]},
+        {:init, :skips},
+        {:init, :raises},
+        {:init, :returns_failure},
+        {:init, :returns_no_config},
+        {:init, :end_raises},
+        :in_end_raises,
+        {:end, :end_raises, [:end_raises]},
+        {:init, :end_returns_failure},
+        :in_end_returns_failure,
+        {:end, :end_returns_failure, [:end_returns_failure]},
+        {:init, :twice},
+        :in_twice,
+        {:end, :twice, [:twice]}
+      ]
+
+      assert results == [
+               {:loops, [:hangs, :hangs_inner], false, {:failed, "no answer within 1000 ms"}},
+               {:after_loop, [:hangs, :hangs_inner], false, :passed},
+               {:top, [], false, :passed},
+               {:in_outer, [:outer], false, :passed},
+               {:in_inner, [:outer, :inner], false, :passed},
+               {:after_inner, [:outer], false, :passed},
+               {:in_twice, [:twice], false, :passed},
+               {:in_skips, [:skips], false, {:skipped, ~c"group"}},
+               {:in_skips_inner, [:skips, :skips_inner], false, {:skipped, ~c"group"}},
+               {:init_per_group, [:raises], true, {:failed, "** (ArgumentError) argument error"}},
+               {:init_per_group, [:returns_failure], true,
+                {:failed, "returned {:fail, :my_reason}"}},
+               {:init_per_group, [:returns_no_config], true, {:failed, "returned :ok"}},
+               {:in_end_raises, [:end_raises], false, :passed},
+               {:end_per_group, [:end_raises], true,
+                {:failed, "** (ArgumentError) argument error"}},
+               {:in_end_returns_failure, [:end_returns_failure], false, :passed},
+               {:end_per_group, [:end_returns_failure], true,
+                {:failed, "returned {:fail, :my_reason}"}},
+               {:in_twice, [:twice], false, :passed},
+               {:end_per_suite, [], true,
+                {:failed, "returned #{inspect({:fail, {:saw, calls, [path: []]}})}"}}
+             ]
+    end
+
+    test "skips all cases when init_per_suite skips", %{tmp_dir: tmp_dir} do
+      # A call to end_per_suite would fail.
+      page = %{open: "{init: #{@skip_js}}", close: "{end: #{@ok_result_js}}"}
+
+      assert {[
+                {:in_inner, [:outer, :inner], false, {:skipped, :my_reason}},
+                {:in_outer, [:outer], false, {:skipped, :my_reason}},
+                {:top, [], false, {:skipped, :my_reason}}
+              ], _output} = run_pages(tmp_dir, page, page)
+    end
+
+    test "gives only the failed callback when init_per_suite fails", %{tmp_dir: tmp_dir} do
+      page = %{open: "{init: #{@ok_result_js}}", close: "{end: #{@ok_result_js}}"}
+
+      assert {[{:init_per_suite, [], true, {:failed, "returned :ok"}}], _output} =
+               run_pages(tmp_dir, page, page)
+    end
+
+    test "gives only the failed callback when init_per_suite hangs in both browsers",
+         %{tmp_dir: tmp_dir} do
+      page = %{open: @hang_js, close: "{end: #{@ok_result_js}}"}
+
+      assert {[{:init_per_suite, [], true, {:failed, "no answer within 1000 ms"}}], _output} =
+               run_pages(tmp_dir, page, page)
+    end
+
     test "reports a case that hangs only in its first browser", %{tmp_dir: tmp_dir} do
-      page_path = Path.join(tmp_dir, "page.html")
-      answer = ~s/Promise.resolve('{"ok": {"atom": "ok"}}')/
-
-      write_page(page_path, "name === 'hangs_once' ? new Promise(() => {}) : #{answer}")
-
-      # The second browser gets a page on which every case answers.
-      :telemetry.attach(
-        page_path,
-        [:bandit, :request, :stop],
-        &__MODULE__.handle_request/4,
-        {page_path, answer}
-      )
-
-      on_exit(fn -> :telemetry.detach(page_path) end)
-
-      suite = %StdlibSuite{
-        beam_dir: tmp_dir,
-        cases: [my_suite: :passes, my_suite: :hangs_once],
-        kind: :otp,
-        modules: [:my_suite]
-      }
-
       {results, output} =
-        with_io(fn -> run(suite, "page.html", tmp_dir, case_timeout: 1_000, log_dir: tmp_dir) end)
+        run_pages(tmp_dir, %{case: "name === 'in_outer' ? #{@hang_js} : #{@ok_js}"}, %{})
 
-      assert [%{name: :passes, status: :passed}, %{name: :hangs_once, status: :passed}] = results
+      assert results == [
+               {:in_inner, [:outer, :inner], false, :passed},
+               {:in_outer, [:outer], false, :passed},
+               {:top, [], false, :passed}
+             ]
 
-      message =
-        ":my_suite :hangs_once answered only in a second browser: no answer within 1000 ms\n"
+      assert_recovery(tmp_dir, output, ":my_suite :in_outer")
+    end
 
-      assert output =~ message
+    test "reports an init callback that hangs only in its first browser", %{tmp_dir: tmp_dir} do
+      {results, output} = run_pages(tmp_dir, %{open: "group === 'inner' ? #{@hang_js} : {}"}, %{})
 
-      assert tmp_dir
+      assert results == [
+               {:in_inner, [:outer, :inner], false, :passed},
+               {:in_outer, [:outer], false, :passed},
+               {:top, [], false, :passed}
+             ]
+
+      assert_recovery(tmp_dir, output, ":my_suite :init_per_group in :outer > :inner")
+    end
+
+    test "fails an init callback that hangs in both browsers, and leaves out only its cases",
+         %{tmp_dir: tmp_dir} do
+      page = %{open: "group === 'inner' ? #{@hang_js} : {}"}
+
+      assert {[
+                {:init_per_group, [:outer, :inner], true, {:failed, "no answer within 1000 ms"}},
+                {:in_outer, [:outer], false, :passed},
+                {:top, [], false, :passed}
+              ], _output} = run_pages(tmp_dir, page, page)
+
+      refute tmp_dir
              |> Path.join("hangs.txt")
-             |> File.read!() == message
+             |> File.exists?()
+    end
+
+    test "keeps the error of an init callback that hangs when the group around it skips in the second browser",
+         %{tmp_dir: tmp_dir} do
+      first_page = %{open: "group === 'inner' ? #{@hang_js} : {}"}
+      second_page = %{open: "group === 'outer' ? {init: #{@skip_js}} : {}"}
+
+      assert {[
+                {:init_per_group, [:outer, :inner], true, {:failed, "no answer within 1000 ms"}},
+                {:in_inner, [:outer, :inner], false, {:skipped, :my_reason}},
+                {:in_outer, [:outer], false, {:skipped, :my_reason}},
+                {:top, [], false, :passed}
+              ], _output} = run_pages(tmp_dir, first_page, second_page)
+    end
+
+    test "keeps the error of a case that hangs when its group doesn't open in the second browser",
+         %{tmp_dir: tmp_dir} do
+      first_page = %{case: "name === 'in_inner' ? #{@hang_js} : #{@ok_js}"}
+
+      assert {[
+                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
+                {:in_outer, [:outer], false, {:skipped, :my_reason}},
+                {:top, [], false, :passed}
+              ], _output} =
+               run_pages(tmp_dir, first_page, %{
+                 open: "group === 'outer' ? {init: #{@skip_js}} : {}"
+               })
+    end
+
+    test "fails an init callback that fails when its group is opened again", %{tmp_dir: tmp_dir} do
+      first_page = %{case: "name === 'in_inner' ? #{@hang_js} : #{@ok_js}"}
+
+      assert {[
+                {:init_per_group, [:outer], true, {:failed, "returned :ok"}},
+                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
+                {:top, [], false, :passed}
+              ], _output} =
+               run_pages(tmp_dir, first_page, %{
+                 open: "group === 'outer' ? {init: #{@ok_result_js}} : {}"
+               })
+    end
+
+    test "fails an end callback that hangs without trying it again", %{tmp_dir: tmp_dir} do
+      # The second page's end callback would pass.
+      assert {[
+                {:in_inner, [:outer, :inner], false, :passed},
+                {:end_per_group, [:outer, :inner], true, {:failed, "no answer within 1000 ms"}},
+                {:in_outer, [:outer], false, :passed},
+                {:top, [], false, :passed}
+              ], _output} = run_pages(tmp_dir, %{close: @hang_js}, %{})
+    end
+
+    test "gives the end callbacks that were never called because of a new browser",
+         %{tmp_dir: tmp_dir} do
+      page = %{case: "name === 'top' ? #{@hang_js} : #{@ok_js}"}
+      callbacks = [end_per_group: 2, end_per_suite: 1]
+
+      # The groups are closed before the case that hangs.
+      assert {[
+                {:in_inner, [:outer, :inner], false, :passed},
+                {:in_outer, [:outer], false, :passed},
+                {:top, [], false, {:failed, "no answer within 1000 ms"}},
+                {:end_per_suite, [], true, :not_called}
+              ], _output} = run_pages(tmp_dir, page, page, callbacks)
+    end
+
+    test "gives an end callback that was never called only for a scope that isn't closed later",
+         %{tmp_dir: tmp_dir} do
+      page = %{case: "name === 'in_inner' ? #{@hang_js} : #{@ok_js}"}
+
+      # The next case opens the outer group and the suite again, and they're closed after it.
+      assert {[
+                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
+                {:in_outer, [:outer], false, :passed},
+                {:top, [], false, :passed},
+                {:end_per_group, [:outer, :inner], true, :not_called}
+              ], _output} =
+               run_pages(tmp_dir, page, page, end_per_group: 2, end_per_suite: 1)
+    end
+
+    test "gives only the end callbacks the suite has as never called", %{tmp_dir: tmp_dir} do
+      page = %{case: @hang_js}
+
+      assert {[
+                {:in_inner, [:outer, :inner], false, {:failed, "no answer within 1000 ms"}},
+                {:in_outer, [:outer], false, {:failed, "no answer within 1000 ms"}},
+                {:top, [], false, {:failed, "no answer within 1000 ms"}},
+                {:end_per_suite, [], true, :not_called}
+              ], _output} = run_pages(tmp_dir, page, page, end_per_suite: 1)
+    end
+
+    test "gives an end callback that hangs only as failed", %{tmp_dir: tmp_dir} do
+      page = %{close: @hang_js}
+
+      assert {[
+                {:in_inner, [:outer, :inner], false, :passed},
+                {:end_per_group, [:outer, :inner], true, {:failed, "no answer within 1000 ms"}},
+                {:in_outer, [:outer], false, :passed},
+                {:end_per_group, [:outer], true, {:failed, "no answer within 1000 ms"}},
+                {:top, [], false, :passed},
+                {:end_per_suite, [], true, {:failed, "no answer within 1000 ms"}}
+              ], _output} =
+               run_pages(tmp_dir, page, page, end_per_group: 2, end_per_suite: 1)
     end
 
     test "leaves no browser when it's cut off while the browser hangs", %{tmp_dir: tmp_dir} do
@@ -94,13 +349,14 @@ defmodule Hologram.Test.StdlibRunnerTest do
 
       tmp_dir
       |> Path.join("page.html")
-      |> write_page("null")
+      |> write_page(%{})
 
       suite = %StdlibSuite{
         beam_dir: tmp_dir,
-        cases: [my_suite: :my_case],
+        cases: [%{module: :my_suite, name: :my_case, groups: []}],
         kind: :otp,
-        modules: [:my_suite]
+        modules: [:my_suite],
+        callbacks: []
       }
 
       # ChromeDriver refuses the timeout, once the page is loaded.
@@ -133,9 +389,20 @@ defmodule Hologram.Test.StdlibRunnerTest do
   end
 
   @doc false
-  @spec handle_request([atom], map, map, {Path.t(), String.t()}) :: :ok
-  def handle_request(_event, _measurements, _metadata, {page_path, answer}),
-    do: write_page(page_path, answer)
+  @spec handle_request([atom], map, map, {Path.t(), map}) :: :ok
+  def handle_request(_event, _measurements, _metadata, {page_path, answers}),
+    do: write_page(page_path, answers)
+
+  # Checks that the callback or case is reported as one that answered only in a second browser.
+  defp assert_recovery(tmp_dir, output, label) do
+    message = "#{label} answered only in a second browser: no answer within 1000 ms\n"
+
+    assert output =~ message
+
+    assert tmp_dir
+           |> Path.join("hangs.txt")
+           |> File.read!() == message
+  end
 
   # The browsers this BEAM started, by the switch BrowserSession.start_wallaby/1 gives them.
   defp browsers do
@@ -146,16 +413,66 @@ defmodule Hologram.Test.StdlibRunnerTest do
     |> Enum.filter(&(&1 =~ ~r/--hologram-test-run=#{System.pid()}( |$)/))
   end
 
-  defp run_suite(suite, tmp_dir, opts) do
+  defp run_built_suite(suite, tmp_dir, opts) do
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
     page = StdlibPage.build!(suite, static_dir)
 
-    for result <- run(suite, page, static_dir, opts), do: {result.name, result.status}
+    run(suite, page, static_dir, opts)
   end
 
-  defp write_page(path, answer) do
-    File.write!(path, "<script>globalThis.runCase = (_module, name) => #{answer};</script>")
+  # Runs a suite with a case in a nested group, one in the group around it and one in none, with a
+  # hand-written page for the first browser and one for all the later ones. The callbacks only tell
+  # which end callbacks can be reported as never called. Returns the results, each as
+  # {name, groups, callback?, status}, and the output.
+  defp run_pages(tmp_dir, first_answers, later_answers, callbacks \\ []) do
+    page_path = Path.join(tmp_dir, "page.html")
+    write_page(page_path, first_answers)
+
+    :telemetry.attach(
+      page_path,
+      [:bandit, :request, :stop],
+      &__MODULE__.handle_request/4,
+      {page_path, later_answers}
+    )
+
+    on_exit(fn -> :telemetry.detach(page_path) end)
+
+    outer = %{id: 1, name: :outer}
+
+    suite = %StdlibSuite{
+      beam_dir: tmp_dir,
+      cases: [
+        %{module: :my_suite, name: :in_inner, groups: [outer, %{id: 2, name: :inner}]},
+        %{module: :my_suite, name: :in_outer, groups: [outer]},
+        %{module: :my_suite, name: :top, groups: []}
+      ],
+      kind: :otp,
+      modules: [:my_suite],
+      callbacks: callbacks
+    }
+
+    {results, output} =
+      with_io(fn -> run(suite, "page.html", tmp_dir, case_timeout: 1_000, log_dir: tmp_dir) end)
+
+    {Enum.map(results, &{&1.name, &1.groups, &1.callback?, &1.status}), output}
+  end
+
+  defp run_suite(suite, tmp_dir, opts) do
+    for result <- run_built_suite(suite, tmp_dir, opts), do: {result.name, result.status}
+  end
+
+  # The answers are JS expressions, by the function that gives them: :open, :case and :close.
+  defp write_page(path, answers) do
+    File.write!(path, """
+    <script>
+    const answer = async (value) => JSON.stringify(await value);
+
+    globalThis.openScope = (_module, group) => answer(#{answers[:open] || "{}"});
+    globalThis.runCase = (_module, name) => answer(#{answers[:case] || @ok_js});
+    globalThis.closeScope = (_module, group) => answer(#{answers[:close] || "{}"});
+    </script>
+    """)
   end
 end

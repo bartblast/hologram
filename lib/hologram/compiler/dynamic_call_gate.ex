@@ -16,6 +16,20 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # (the runtime calls a component's functions), and a caller whose code shows no call of the
   # function (a capture, a protocol dispatch, a call the graph was given by hand).
   #
+  # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
+  # `spawn_link(mod, :build, [x])`, is an indirect call (see
+  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1). So is every :erlang.hibernate/3 that
+  # names its function: a bytecode-built module runs that function when the process wakes up, but
+  # the graph of a module built from its IR has no edge to it. When the callers the graph has keep a
+  # call closed, the reached indirect calls that can land on the function are followed too: those
+  # with its name and arity, or with an argument list the code does not write out, on its module or
+  # on one the code does not name. Such a call may never run the function, so following it can open
+  # more than the page needs. Some callers stay unseen: a call whose function name is known only at
+  # runtime, a call an Erlang module makes on a module it does not name (`Mod:build(X)`), and a call
+  # in code that ships only in a struct type's chunk, which is outside the page's reach. A function
+  # only they call opens, as one no reached function calls, but when it has another caller too, that
+  # one alone decides.
+  #
   # The graph of a module built from its BEAM file (see beam_elixir_modules in
   # Hologram.Compiler.CallGraph) holds what erlc made of the code, while the arguments are read from
   # the module's IR. A function erlc inlined into its caller has no edge from that caller, so the
@@ -32,9 +46,10 @@ defmodule Hologram.Compiler.DynamicCallGate do
   alias Hologram.Compiler.IR
   alias Hologram.Reflection
 
-  # What the gate is given besides the page's reach: what the runtime's own dynamic calls open (see
-  # runtime_dynamic_calls/4), the IR PLT the callers' code is read from, where a module it does not
-  # hold yet is put once read, and the Elixir modules the graph holds from their BEAM files.
+  # What the gate is given besides the page's reach: what the runtime's own dynamic calls open and
+  # its indirect calls (see runtime_dynamic_calls/4), the IR PLT the callers' code is read from,
+  # where a module it does not hold yet is put once read, and the Elixir modules the graph holds from
+  # their BEAM files.
   @type t :: %{
           beam_elixir_modules: MapSet.t(module),
           ir_plt: PLT.t(),
@@ -61,7 +76,9 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
   The callers of a function are the reached ones the graph has. In a module the gate says was built
   from its BEAM file, they are also the ones its IR shows whose code runs, though the graph lacks
-  the call: erlc inlined the function into them, or inlined them into their own callers.
+  the call: erlc inlined the function into them, or inlined them into their own callers. When those
+  keep a call closed, the indirect calls among the vertices, and the runtime's, that can land on the
+  function are followed as well.
   """
   @spec open_functions(Digraph.t(), Enumerable.t(CallGraph.vertex()), [mfa], t | nil) ::
           MapSet.t({atom, arity})
@@ -72,16 +89,22 @@ defmodule Hologram.Compiler.DynamicCallGate do
   end
 
   def open_functions(graph, reached_vertices, entries, gate) do
+    %{
+      exposed: exposed,
+      indirect_calls: runtime_indirect_calls,
+      open: runtime_open,
+      page_callers: page_callers
+    } = gate.runtime
+
     context = %{
       beam_elixir_modules: gate.beam_elixir_modules,
       entries: MapSet.new(entries),
       graph: graph,
+      indirect_calls: index_indirect_calls(reached_vertices, runtime_indirect_calls),
       ir_plt: gate.ir_plt,
       module_callers?: false,
       reached: MapSet.new(reached_vertices)
     }
-
-    %{exposed: exposed, open: runtime_open, page_callers: page_callers} = gate.runtime
 
     {open, beam_modules} =
       Enum.reduce(reached_vertices, {runtime_open, %{}}, fn
@@ -106,10 +129,14 @@ defmodule Hologram.Compiler.DynamicCallGate do
   end
 
   @doc """
-  Returns what the runtime's own dynamic calls open for every page, from the graph that still holds
-  the runtime's MFAs, the MFAs, the IR PLT the callers' code is read from and the Elixir modules the
-  graph holds from their BEAM files, whose functions' callers are found as in open_functions/4:
+  Returns what the runtime's own dynamic calls open for every page, and the runtime's indirect
+  calls, from the graph that still holds the runtime's MFAs, the MFAs, the IR PLT the callers' code
+  is read from and the Elixir modules the graph holds from their BEAM files, whose functions' callers
+  are found as in open_functions/4:
 
+    * `:indirect_calls` - the indirect calls of the runtime's functions, each once, sorted, which
+      can land on a page's function. A runtime function's parameter counts as `:other` in them,
+      since the pages graph lacks the runtime's callers, which decide what it holds.
     * `:open` - the reflection functions, as `{name, arity}` tuples, that a runtime function's
       dynamic call opens, followed up the runtime's own functions from the runtime's entries.
     * `:exposed` - for a dynamic call on a parameter that the runtime's own callers keep closed,
@@ -123,19 +150,21 @@ defmodule Hologram.Compiler.DynamicCallGate do
   def runtime_dynamic_calls(graph, runtime_mfas, ir_plt, beam_elixir_modules) do
     runtime = MapSet.new(runtime_mfas)
 
+    callees =
+      for mfa <- runtime_mfas, {_mfa, callee} <- Digraph.outgoing_edges(graph, mfa), do: callee
+
     context = %{
       beam_elixir_modules: beam_elixir_modules,
       entries: MapSet.new(CallGraph.list_runtime_entry_mfas()),
       graph: graph,
+      indirect_calls: index_indirect_calls(callees, []),
       ir_plt: ir_plt,
       module_callers?: true,
       reached: runtime
     }
 
     sites =
-      for mfa <- runtime_mfas,
-          {_mfa, {:dynamic_call, function, name, arity, kind}} <-
-            Digraph.outgoing_edges(graph, mfa) do
+      for {:dynamic_call, function, name, arity, kind} <- callees do
         {function, {name, arity}, kind}
       end
 
@@ -158,7 +187,12 @@ defmodule Hologram.Compiler.DynamicCallGate do
       |> Enum.uniq()
       |> Map.new(&{&1, non_runtime_callers(graph, &1, runtime)})
 
-    %{exposed: exposed, open: open, page_callers: page_callers}
+    %{
+      exposed: exposed,
+      indirect_calls: indirect_calls_without_params(callees),
+      open: open,
+      page_callers: page_callers
+    }
   end
 
   # What the callers of a module built from its BEAM file are found with, taken from its IR:
@@ -280,6 +314,47 @@ defmodule Hologram.Compiler.DynamicCallGate do
   defp halt_when_open({:open, _state} = open), do: {:halt, open}
   defp halt_when_open(closed), do: {:cont, closed}
 
+  # The indirect calls among the given vertices and the given ones of the runtime, by the name and
+  # the arity they call, which is nil when the code does not show it. The caller of a runtime's call
+  # is nil: none of its arguments is a parameter (see runtime_dynamic_calls/4), so none needs it.
+  defp index_indirect_calls(vertices, runtime_indirect_calls) do
+    runtime_index =
+      Enum.group_by(
+        runtime_indirect_calls,
+        fn {{_module, name, arity}, _arg_kinds} -> {name, arity} end,
+        fn {{module, _name, _arity}, arg_kinds} -> {module, nil, arg_kinds} end
+      )
+
+    Enum.reduce(vertices, runtime_index, fn
+      {:indirect_call, caller, {module, name, arity}, arg_kinds}, acc ->
+        call = {module, caller, arg_kinds}
+        Map.update(acc, {name, arity}, [call], &[call | &1])
+
+      _vertex, acc ->
+        acc
+    end)
+  end
+
+  # The indirect calls that can land on the given function.
+  defp indirect_calls({module, name, arity}, context) do
+    for key <- [{name, arity}, {name, nil}],
+        {target_module, _caller, _arg_kinds} = call <- Map.get(context.indirect_calls, key, []),
+        target_module in [nil, module] do
+      call
+    end
+  end
+
+  # The indirect calls among the given vertices, each once, sorted, with every argument that is the
+  # caller's parameter taken for `:other`.
+  defp indirect_calls_without_params(vertices) do
+    indirect_calls =
+      for {:indirect_call, _caller, target, arg_kinds} <- vertices, uniq: true do
+        {target, arg_kinds && Enum.map(arg_kinds, &without_param/1)}
+      end
+
+    Enum.sort(indirect_calls)
+  end
+
   # The functions of the module that call each of its functions with a local call, each once.
   defp ir_local_callers(module, ir_plt) do
     case module_ir(module, ir_plt) do
@@ -351,14 +426,14 @@ defmodule Hologram.Compiler.DynamicCallGate do
   defp reached_caller?(caller, %{module_callers?: true}) when is_atom(caller), do: true
   defp reached_caller?(caller, context), do: MapSet.member?(context.reached, caller)
 
-  defp resolve_argument({:literal, _ir}, _caller, _context, state), do: {:closed, state}
+  defp resolve_argument(:literal, _caller, _context, state), do: {:closed, state}
 
-  defp resolve_argument({{:param, caller_index}, _ir}, caller, context, state) do
+  defp resolve_argument({:param, caller_index}, caller, context, state) do
     resolve_param(caller, caller_index, context, state)
   end
 
   # Anything else than an atom written in the code or the caller's own parameter opens.
-  defp resolve_argument({:other, _ir}, _caller, _context, state), do: {:open, state}
+  defp resolve_argument(:other, _caller, _context, state), do: {:open, state}
 
   defp resolve_caller({module, _name, _arity} = caller, function, index, context, state) do
     {code_functions, new_state} = code_functions(caller, context, state)
@@ -367,14 +442,16 @@ defmodule Hologram.Compiler.DynamicCallGate do
       for {code_function, clauses} <- code_functions,
           clause <- clauses,
           args <- DynamicCallSites.call_args(clause, module, function) do
-        {code_function, Enum.at(args, index)}
+        {arg_kind, _ir} = Enum.at(args, index)
+        {code_function, arg_kind}
       end
 
     if calls == [] do
       {:open, new_state}
     else
-      Enum.reduce_while(calls, {:closed, new_state}, fn {code_function, arg}, {:closed, acc} ->
-        arg
+      Enum.reduce_while(calls, {:closed, new_state}, fn {code_function, arg_kind},
+                                                        {:closed, acc} ->
+        arg_kind
         |> resolve_argument(code_function, context, acc)
         |> halt_when_open()
       end)
@@ -393,13 +470,42 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
   # A runtime function's closed dynamic call opens for a page when one of the page's reached
   # functions calls the runtime function with an argument that opens it. The runtime's own callers
-  # were followed already, so a page that reaches no such caller leaves it closed.
+  # were followed already, so a page that reaches no such caller leaves it closed. So were the
+  # runtime's own indirect calls, with what their arguments really are, so only the page's count
+  # here: the runtime's hold `:other` for a parameter, and would open the call for every page.
   defp resolve_exposed(function, index, page_callers, context, beam_modules) do
+    page_indirect_calls =
+      for {_module, caller, _arg_kinds} = call <- indirect_calls(function, context),
+          caller != nil do
+        call
+      end
+
     page_callers
     |> Map.fetch!(function)
     |> Enum.filter(&MapSet.member?(context.reached, &1))
     |> resolve_callers(function, index, context, start_state(beam_modules))
+    |> resolve_indirect_calls(page_indirect_calls, index, context)
     |> split_state()
+  end
+
+  # An indirect call whose arguments are not known opens.
+  defp resolve_indirect_call({_module, _caller, nil}, _index, _context, state), do: {:open, state}
+
+  defp resolve_indirect_call({_module, caller, arg_kinds}, index, context, state) do
+    arg_kinds
+    |> Enum.at(index)
+    |> resolve_argument(caller, context, state)
+  end
+
+  # Follows the indirect calls when the callers the graph has, whose result is given, opened nothing.
+  defp resolve_indirect_calls({:open, _state} = open, _indirect_calls, _index, _context), do: open
+
+  defp resolve_indirect_calls({:closed, _state} = closed, indirect_calls, index, context) do
+    Enum.reduce_while(indirect_calls, closed, fn indirect_call, {:closed, acc} ->
+      indirect_call
+      |> resolve_indirect_call(index, context, acc)
+      |> halt_when_open()
+    end)
   end
 
   # Whether a parameter can hold anything else than a module written in the code, with the
@@ -418,8 +524,13 @@ defmodule Hologram.Compiler.DynamicCallGate do
         visited_state = %{state | visited: MapSet.put(state.visited, {function, index})}
 
         case callers(function, context, visited_state) do
-          {[], new_state} -> {:open, new_state}
-          {callers, new_state} -> resolve_callers(callers, function, index, context, new_state)
+          {[], new_state} ->
+            {:open, new_state}
+
+          {callers, new_state} ->
+            callers
+            |> resolve_callers(function, index, context, new_state)
+            |> resolve_indirect_calls(indirect_calls(function, context), index, context)
         end
     end
   end
@@ -460,4 +571,7 @@ defmodule Hologram.Compiler.DynamicCallGate do
 
     with_inlined(new_functions ++ functions, inlined, Enum.into(new_functions, visited))
   end
+
+  defp without_param({:param, _index}), do: :other
+  defp without_param(arg_kind), do: arg_kind
 end
