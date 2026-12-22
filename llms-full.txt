@@ -3840,7 +3840,7 @@ end
 
 When middleware ends a command, what happens in the browser depends on the status:
 
-- **A redirect** set by the middleware takes the visitor to the page or URL it names, and the command doesn't run. If the visitor has already gone to another page, the redirect is ignored. Only middleware can redirect. To navigate from the command itself, return an action that calls `put_page`.
+- **A redirect** set by the middleware takes the visitor to the page or URL it names, and the command doesn't run. If the visitor has already gone to another page, the redirect is ignored. A command itself can't redirect. To navigate from one, return an action that calls `put_page`.
 - **A 2xx status** leaves the page as it is and reports no error. Hologram doesn't send the body you set.
 - **An error status** leaves the page as it is too, and the browser reports an uncaught error like `command failed: 403`. To show the visitor why, check in the command itself and put an action.
 
