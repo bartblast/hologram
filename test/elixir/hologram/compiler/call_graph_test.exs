@@ -58,6 +58,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module48
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module49
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module5
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module50
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module6
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
@@ -285,6 +286,21 @@ defmodule Hologram.Compiler.CallGraphTest do
         not String.starts_with?(file_path, @erlang_js_dir <> "/") do
       {Path.relative_to(file_path, js_dir), File.read!(file_path)}
     end
+  end
+
+  # The edges of the given call graph that lead to an OTP vertex or from the given module's one.
+  defp otp_edges(call_graph, module) do
+    call_graph
+    |> sorted_edges()
+    |> Enum.filter(fn {source, target} ->
+      otp_vertex?(target) or source == otp_vertex(module)
+    end)
+  end
+
+  # A call graph with pausable execution on, in which only the GenServer Module50 is built.
+  defp otp_call_graph_fixture do
+    call_graph = %{start(module_info_plt: module_info_plt_fixture()) | pausable_execution?: true}
+    build(call_graph, IR.for_module(Module50))
   end
 
   # Builds the given modules into the call graph, from reach_ir/2.
@@ -918,6 +934,18 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       with_entry = broadcast_caller_analysis(graph, module_info_plt)
       refute Module15 in with_entry.referenced_components
+    end
+
+    test "doesn't traverse through OTP vertices" do
+      result =
+        otp_call_graph_fixture()
+        |> add_edge({Module5, :my_fun, 0}, {Realtime, :broadcast_action, 2})
+        |> add_edge({Module5, :my_fun, 0}, Module15)
+        |> add_edge({Module5, :my_fun, 0}, Module50)
+        |> get_graph()
+        |> broadcast_caller_analysis(module_info_plt_fixture())
+
+      assert result.referenced_components == [Module15]
     end
   end
 
@@ -2470,6 +2498,45 @@ defmodule Hologram.Compiler.CallGraphTest do
                {:vertex_1, Module5}
              ]
     end
+
+    test "module with an OTP behaviour, with pausable execution on" do
+      otp_vertex = otp_vertex(Module50)
+
+      assert otp_edges(otp_call_graph_fixture(), Module50) == [
+               {Module50, otp_vertex},
+               {otp_vertex, {Module50, :child_spec, 1}},
+               {otp_vertex, {Module50, :handle_call, 3}},
+               {otp_vertex, {Module50, :handle_cast, 2}},
+               {otp_vertex, {Module50, :handle_info, 2}},
+               {otp_vertex, {Module50, :init, 1}},
+               {otp_vertex, {Module50, :terminate, 2}}
+             ]
+    end
+
+    test "module with an OTP behaviour, with pausable execution off", %{
+      empty_call_graph: call_graph
+    } do
+      build(call_graph, IR.for_module(Module50))
+
+      assert otp_edges(call_graph, Module50) == []
+      refute has_vertex?(call_graph, otp_vertex(Module50))
+    end
+
+    test "module with child_spec/1 and no OTP behaviour, with pausable execution on", %{
+      empty_call_graph: call_graph
+    } do
+      build(%{call_graph | pausable_execution?: true}, IR.for_module(Task))
+
+      assert otp_edges(call_graph, Task) == [{otp_vertex(Task), {Task, :child_spec, 1}}]
+    end
+
+    test "module with neither child_spec/1 nor an OTP behaviour, with pausable execution on", %{
+      empty_call_graph: call_graph
+    } do
+      build(%{call_graph | pausable_execution?: true}, IR.for_module(Module9))
+
+      refute has_vertex?(call_graph, otp_vertex(Module9))
+    end
   end
 
   test "build_for_module/3", %{empty_call_graph: call_graph} do
@@ -3109,6 +3176,30 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_vertex?(call_graph, {Protocol1, :my_fun, 1})
       assert indirect_calls(call_graph) == []
+    end
+
+    test "adds the same edges of the OTP vertex as the IR, only with pausable execution on",
+         %{module_info_plt: module_info_plt} do
+      start_call_graph = fn ->
+        start(
+          beam_elixir_modules: MapSet.new([Module50]),
+          erlang_info_plt: PLT.start(),
+          module_info_plt: module_info_plt
+        )
+      end
+
+      info = CompiledErlang.info(Module50, @erlang_js_dir)
+
+      pausable_call_graph = %{start_call_graph.() | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, Module50, info, nil)
+
+      ir_edges = otp_edges(otp_call_graph_fixture(), Module50)
+      assert otp_edges(pausable_call_graph, Module50) == ir_edges
+
+      plain_call_graph = %{start_call_graph.() | pausable_execution?: false}
+      build_beam_module(plain_call_graph, Module50, info, nil)
+
+      assert otp_edges(plain_call_graph, Module50) == []
     end
   end
 
@@ -4324,6 +4415,25 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert result == MapSet.new([{MyModule, :helper, 1}])
     end
+
+    test "doesn't list OTP vertices, what leads to a callback call only through one, or what only one leads to" do
+      async_mfas = MapSet.new([{MyModule, :action, 3}])
+      otp_vertex = otp_vertex(OtherModule)
+
+      # The edge right to the OTP vertex is there for the walks to meet it without the module vertex,
+      # which stops them too.
+      result =
+        start()
+        |> add_edge({MyModule, :action, 3}, {MyModule, :start, 0})
+        |> add_edge({MyModule, :start, 0}, OtherModule)
+        |> add_edge({MyModule, :start, 0}, otp_vertex)
+        |> add_edge(OtherModule, otp_vertex)
+        |> add_edge(otp_vertex, {OtherModule, :init, 1})
+        |> add_edge({OtherModule, :init, 1}, callback_call_vertex())
+        |> list_async_copy_mfas(async_mfas)
+
+      assert result == MapSet.new()
+    end
   end
 
   describe "list_async_mfas/1" do
@@ -4463,6 +4573,16 @@ defmodule Hologram.Compiler.CallGraphTest do
       async_mfas = call_without_copying_graph(fn -> list_async_mfas(call_graph) end)
 
       assert async_mfas == MapSet.new([{MyModule, :action, 3}, {Task, :await, 1}])
+    end
+
+    test "does not mark MFAs as async when they only name a module whose OTP callback awaits" do
+      result =
+        otp_call_graph_fixture()
+        |> add_edge({MyModule, :start, 0}, Module50)
+        |> add_edge({OtherModule, :start, 0}, otp_vertex(Module50))
+        |> list_async_mfas()
+
+      assert result == MapSet.new([{Module50, :handle_call, 3}, {Task, :await, 1}])
     end
   end
 
@@ -5960,6 +6080,36 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {Module24, :__changeset__, 0} in result
       refute {Module24, :__schema__, 2} in result
     end
+
+    test "includes the OTP callbacks and child_spec/1 of a module the client code names" do
+      call_graph = otp_call_graph_fixture()
+      build(call_graph, IR.for_module(Module14))
+      build(call_graph, IR.for_module(Module15))
+      add_edge(call_graph, {Module14, :action, 3}, Module50)
+
+      result = list_page_mfas_with_analysis(call_graph, Module14)
+
+      assert Enum.filter(result, &(elem(&1, 0) == Module50)) == [
+               {Module50, :child_spec, 1},
+               {Module50, :handle_call, 3},
+               {Module50, :handle_cast, 2},
+               {Module50, :handle_info, 2},
+               {Module50, :init, 1},
+               {Module50, :terminate, 2}
+             ]
+    end
+
+    test "gets nothing more from a module with OTP callbacks that only command/3 names" do
+      call_graph = otp_call_graph_fixture()
+      build(call_graph, IR.for_module(Module4))
+      build(call_graph, IR.for_module(Module14))
+      build(call_graph, IR.for_module(Module15))
+      result_before = list_page_mfas_with_analysis(call_graph, Module14)
+
+      add_edge(call_graph, {Module14, :command, 3}, Module50)
+
+      assert list_page_mfas_with_analysis(call_graph, Module14) == result_before
+    end
   end
 
   describe "list_pattern_makers/1" do
@@ -7105,6 +7255,24 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  test "otp_vertex/1" do
+    assert otp_vertex(MyModule) == {MyModule, :"$otp", 0}
+  end
+
+  describe "otp_vertex?/1" do
+    test "OTP vertex" do
+      assert otp_vertex?(otp_vertex(MyModule))
+    end
+
+    test "function" do
+      refute otp_vertex?({MyModule, :otp, 0})
+    end
+
+    test "module" do
+      refute otp_vertex?(MyModule)
+    end
+  end
+
   describe "page_impl_seeds/2" do
     test "lists the struct types broadcast callers' code names" do
       modules =
@@ -7952,6 +8120,16 @@ defmodule Hologram.Compiler.CallGraphTest do
                [{Module5, :my_fun, 0}]
     end
 
+    test "drops OTP vertices and keeps what they lead to" do
+      result =
+        otp_call_graph_fixture()
+        |> get_graph()
+        |> reachable_mfas([Module50], MapSet.new(), module_info_plt_fixture())
+
+      assert {Module50, :init, 1} in result
+      refute Enum.any?(result, &otp_vertex?/1)
+    end
+
     test "drops MFAs of Elixir-named modules the module info PLT does not know and keeps Erlang ones" do
       graph =
         Digraph.new()
@@ -8790,6 +8968,18 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert result[Module2].server_referenced_components == []
     end
+
+    test "doesn't traverse through OTP vertices" do
+      result =
+        otp_call_graph_fixture()
+        |> add_edge({Module2, :command, 3}, Module50)
+        |> get_graph()
+        |> server_callback_analysis_by_templatable([Module2], module_info_plt_fixture())
+
+      # Module4 and Struct1 are used only by Module50's callbacks.
+      assert result[Module2].server_referenced_components == []
+      refute Struct1 in result[Module2].dispatch_types
+    end
   end
 
   describe "start/1" do
@@ -8932,6 +9122,16 @@ defmodule Hologram.Compiler.CallGraphTest do
       graph = Digraph.add_edge(Digraph.new(), {Module5, :f5, 5}, callback_call_vertex())
 
       assert unbounded_reachable_mfas(graph, [{Module5, :f5, 5}]) == [{Module5, :f5, 5}]
+    end
+
+    test "drops OTP vertices and keeps what they lead to" do
+      result =
+        otp_call_graph_fixture()
+        |> get_graph()
+        |> unbounded_reachable_mfas([Module50])
+
+      assert {Module50, :init, 1} in result
+      refute Enum.any?(result, &otp_vertex?/1)
     end
   end
 
