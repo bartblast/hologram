@@ -18637,7 +18637,7 @@ describe("Erlang", () => {
     }
 
     function linkedPids(process) {
-      return [...(process.links?.values() ?? [])];
+      return [...(process.links?.values() ?? [])].map(({pid}) => pid);
     }
 
     it("links the caller and the process with the PID", () => {
@@ -18847,7 +18847,7 @@ describe("Erlang", () => {
     }
 
     function linkedPids(process) {
-      return [...(process.links?.values() ?? [])];
+      return [...(process.links?.values() ?? [])].map(({pid}) => pid);
     }
 
     it("links the caller and the process with the PID, with each option", () => {
@@ -18908,6 +18908,77 @@ describe("Erlang", () => {
       }
 
       assert.deepStrictEqual(linkedPids(caller), []);
+    });
+
+    it("priority puts the EXIT message of the caller's side ahead", () => {
+      const caller = Scheduler.current();
+      caller.trapExit = true;
+
+      const plain = Type.list();
+      const ahead = Type.list([priority]);
+
+      // Each has the options of the caller's links, in order.
+      for (const [optionLists, isAhead] of [
+        [[ahead], true],
+        [[plain], false],
+        [[plain, ahead], true],
+        [[ahead, plain], false],
+        [[ahead, null], false],
+      ]) {
+        const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+        Scheduler.run();
+        Scheduler.send(caller.pid, atomA);
+
+        for (const options of optionLists) {
+          if (options === null) {
+            Erlang["link/1"](process.pid);
+          } else {
+            link(process.pid, options);
+          }
+        }
+
+        Scheduler.exitSignal(caller.pid, process, atomB, "exit");
+
+        const message = Type.tuple([Type.atom("EXIT"), process.pid, atomB]);
+
+        assert.deepStrictEqual(
+          caller.mailbox,
+          isAhead ? [message, atomA] : [atomA, message],
+        );
+
+        Scheduler.takeMessage(caller, () => true);
+        Scheduler.takeMessage(caller, () => true);
+      }
+    });
+
+    it("priority puts an immediate EXIT message ahead", () => {
+      const caller = Scheduler.current();
+      caller.trapExit = true;
+
+      for (const [target, reason] of [
+        [deadPid(), "noproc"],
+        [closedPort, "noproc"],
+        [remotePid, "noconnection"],
+      ]) {
+        const message = Type.tuple([
+          Type.atom("EXIT"),
+          target,
+          Type.atom(reason),
+        ]);
+
+        for (const [options, expected] of [
+          [Type.list(), [atomA, message]],
+          [Type.list([priority]), [message, atomA]],
+        ]) {
+          Scheduler.send(caller.pid, atomA);
+          link(target, options);
+
+          assert.deepStrictEqual(caller.mailbox, expected);
+
+          Scheduler.takeMessage(caller, () => true);
+          Scheduler.takeMessage(caller, () => true);
+        }
+      }
     });
 
     it("raises ArgumentError if the first argument is not a pid or a port", () => {
@@ -31084,8 +31155,15 @@ describe("Erlang", () => {
       const process = Scheduler.lookup(pid);
 
       assert.strictEqual(process.status, "runnable");
-      assert.deepStrictEqual([...parent.links.values()], [pid]);
-      assert.deepStrictEqual([...process.links.values()], [parent.pid]);
+      assert.deepStrictEqual(
+        [...parent.links.values()],
+        [{pid, priority: false}],
+      );
+
+      assert.deepStrictEqual(
+        [...process.links.values()],
+        [{pid: parent.pid, priority: false}],
+      );
     });
 
     it("sends the caller an exit signal when the new process ends", () => {
@@ -31223,8 +31301,43 @@ describe("Erlang", () => {
       const process = Scheduler.lookup(pid);
 
       assert.strictEqual(process.status, "runnable");
-      assert.deepStrictEqual([...parent.links.values()], [pid]);
-      assert.deepStrictEqual([...process.links.values()], [parent.pid]);
+      assert.deepStrictEqual(
+        [...parent.links.values()],
+        [{pid, priority: false}],
+      );
+
+      assert.deepStrictEqual(
+        [...process.links.values()],
+        [{pid: parent.pid, priority: false}],
+      );
+    });
+
+    it("with priority inside link, the last link option with a list sets the priority of the caller's side", () => {
+      const parent = Scheduler.current();
+      const plain = option("link", Type.list());
+      const ahead = option("link", Type.list([Type.atom("priority")]));
+
+      for (const [options, priority] of [
+        [[plain], false],
+        [[ahead], true],
+        [[ahead, link], true],
+        [[link, ahead], true],
+        [[plain, ahead], true],
+        [[ahead, plain], false],
+        [[ahead, plain, link], false],
+      ]) {
+        const pid = spawnOpt(erlang, isAtom, args, Type.list(options));
+        const process = Scheduler.lookup(pid);
+
+        assert.deepStrictEqual([...parent.links.values()], [{pid, priority}]);
+
+        assert.deepStrictEqual(
+          [...process.links.values()],
+          [{pid: parent.pid, priority: false}],
+        );
+
+        Scheduler.unlink(parent, process);
+      }
     });
 
     it("with monitor returns the PID and the monitor's reference, and monitors the new process before it runs", () => {

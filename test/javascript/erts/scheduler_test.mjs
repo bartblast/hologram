@@ -1173,13 +1173,55 @@ describe("Scheduler", () => {
 
         assert.deepStrictEqual(
           [...process1.links],
-          [[Type.encodeMapKey(process2.pid), process2.pid]],
+          [
+            [
+              Type.encodeMapKey(process2.pid),
+              {pid: process2.pid, priority: false},
+            ],
+          ],
         );
 
         assert.deepStrictEqual(
           [...process2.links],
-          [[Type.encodeMapKey(process1.pid), process1.pid]],
+          [
+            [
+              Type.encodeMapKey(process1.pid),
+              {pid: process1.pid, priority: false},
+            ],
+          ],
         );
+      });
+
+      it("link() sets the priority option of the first process's side, anew on each call", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+
+        const assertPriorities = (priority1, priority2) => {
+          const [link1] = process1.links.values();
+          const [link2] = process2.links.values();
+
+          assert.deepStrictEqual(link1, {
+            pid: process2.pid,
+            priority: priority1,
+          });
+
+          assert.deepStrictEqual(link2, {
+            pid: process1.pid,
+            priority: priority2,
+          });
+        };
+
+        Scheduler.link(process1, process2, true);
+        assertPriorities(true, false);
+
+        Scheduler.link(process2, process1);
+        assertPriorities(true, false);
+
+        Scheduler.link(process2, process1, true);
+        assertPriorities(true, true);
+
+        Scheduler.link(process1, process2);
+        assertPriorities(false, true);
       });
 
       it("link() links processes once", () => {
@@ -1249,6 +1291,63 @@ describe("Scheduler", () => {
 
         assert.isNull(process1.links);
         assert.isNull(process2.links);
+      });
+    });
+
+    describe("through a link with the priority option", () => {
+      const ordinary = Type.atom("ordinary");
+
+      it("put the EXIT message ahead only for the side that has the option", () => {
+        const ending = spawnWaiter();
+        const withOption = spawnTrappingWaiter();
+        const withoutOption = spawnTrappingWaiter();
+
+        Scheduler.link(withOption, ending, true);
+        Scheduler.link(ending, withoutOption, true);
+
+        for (const process of [withOption, withoutOption]) {
+          Scheduler.send(process.pid, ordinary);
+        }
+
+        exit(ending, reason);
+
+        const message = exitMessage(ending, reason);
+
+        assert.deepStrictEqual(withOption.mailbox, [message, ordinary]);
+        assert.strictEqual(withOption.priorityCount, 1);
+        assert.deepStrictEqual(withoutOption.mailbox, [ordinary, message]);
+        assert.strictEqual(withoutOption.priorityCount, 0);
+      });
+
+      it("put the EXIT message ahead when an exit signal goes through a chain of links", () => {
+        const first = spawnWaiter();
+        const second = spawnWaiter();
+        const last = spawnTrappingWaiter();
+
+        Scheduler.link(first, second);
+        Scheduler.link(last, second, true);
+        Scheduler.send(last.pid, ordinary);
+
+        exit(first, reason);
+
+        assert.deepStrictEqual(last.mailbox, [
+          exitMessage(second, reason),
+          ordinary,
+        ]);
+      });
+
+      it("don't go ahead when they are sent with exitSignal() to a linked process", () => {
+        const process = spawnTrappingWaiter();
+        const current = Scheduler.current();
+
+        Scheduler.link(process, current, true);
+        Scheduler.send(process.pid, ordinary);
+        exit(process, reason);
+
+        assert.deepStrictEqual(process.mailbox, [
+          ordinary,
+          exitMessage(current, reason),
+        ]);
       });
     });
 

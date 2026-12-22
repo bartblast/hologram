@@ -10575,6 +10575,56 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "priority puts the EXIT message of the caller's side ahead" do
+      Process.flag(:trap_exit, true)
+
+      # Each has the options of the caller's links, in order.
+      for {option_lists, ahead?} <- [
+            {[[:priority]], true},
+            {[[]], false},
+            {[[], [:priority]], true},
+            {[[:priority], []], false},
+            {[[:priority], nil], false}
+          ] do
+        pid = spawn(fn -> Process.sleep(:infinity) end)
+        monitor = Process.monitor(pid)
+        send(self(), :ordinary)
+
+        for options <- option_lists do
+          if options, do: :erlang.link(pid, options), else: :erlang.link(pid)
+        end
+
+        # The DOWN comes after the EXIT.
+        Process.exit(pid, :b)
+        assert_receive {:DOWN, ^monitor, :process, ^pid, :b}
+
+        assert_priority_order({:EXIT, pid, :b}, :ordinary, ahead?)
+      end
+    end
+
+    test "priority puts an immediate EXIT message ahead" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      Process.flag(:trap_exit, true)
+
+      for {target, reason} <- [
+            {pid, :noproc},
+            {closed_port(), :noproc},
+            {remote_pid(), :noconnection}
+          ],
+          {options, ahead?} <- [{[], false}, {[:priority], true}] do
+        send(self(), :ordinary)
+        :erlang.link(target, options)
+
+        # The EXIT can take a moment, and the DOWN comes after it.
+        type = if is_port(target), do: :port, else: :process
+        monitor = :erlang.monitor(type, target)
+        assert_receive {:DOWN, ^monitor, ^type, _item, ^reason}
+
+        assert_priority_order({:EXIT, target, reason}, :ordinary, ahead?)
+      end
+    end
+
     test "raises ArgumentError if the first argument is not a pid or a port" do
       for options <- @valid_options do
         assert_error ArgumentError,
@@ -17571,6 +17621,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert {:links, [self_pid]} = Process.info(self(), :links)
       assert self_pid == pid
+    end
+
+    test "with priority inside link, the last link option with a list sets the priority of the caller's side" do
+      Process.flag(:trap_exit, true)
+
+      for {options, ahead?} <- [
+            {[link: []], false},
+            {[link: [:priority]], true},
+            {[{:link, [:priority]}, :link], true},
+            {[:link, {:link, [:priority]}], true},
+            {[link: [], link: [:priority]], true},
+            {[link: [:priority], link: []], false},
+            {[{:link, [:priority]}, {:link, []}, :link], false}
+          ] do
+        send(self(), :ordinary)
+        {pid, monitor} = :erlang.spawn_opt(:erlang, :exit, [:boom], [:monitor | options])
+
+        # The DOWN comes after the EXIT.
+        assert_receive {:DOWN, ^monitor, :process, ^pid, :boom}
+
+        assert_priority_order({:EXIT, pid, :boom}, :ordinary, ahead?)
+      end
     end
 
     test "with monitor returns the PID and the monitor's reference, and monitors the new process before it runs" do

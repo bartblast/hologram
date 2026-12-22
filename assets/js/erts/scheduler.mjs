@@ -131,6 +131,10 @@ import Type from "../type.mjs";
 // of the ordinary messages in the mailbox, behind the priority ones that are there already. So does
 // the 'EXIT' message of an exit signal sent to it with the option.
 //
+// A link has a priority option for each of its two sides. With it, the 'EXIT' message that side gets
+// through the link goes ahead in the same way. The process that calls link() sets the option of its
+// own side, anew on each call, and leaves the other side's as it is.
+//
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
 // are delivered. No compiled code catches it, so it reaches the loop, which ends the process.
@@ -383,10 +387,20 @@ function closeProcess(process, status, reason, signals) {
   if (process.links !== null) {
     const key = Type.encodeMapKey(process.pid);
 
-    for (const pid of process.links.values()) {
+    for (const {pid} of process.links.values()) {
       const linked = Scheduler.lookup(pid);
+
+      // The receiving side of the link says whether the signal has priority.
+      const isPriority = linked.links.get(key).priority;
       linked.links.delete(key);
-      signals.push({from: process.pid, process: linked, reason, kind: "link"});
+
+      signals.push({
+        from: process.pid,
+        process: linked,
+        reason,
+        kind: "link",
+        isPriority,
+      });
     }
 
     process.links = null;
@@ -411,10 +425,9 @@ function closeProcess(process, status, reason, signals) {
 
 // Delivers the exit signals in the list, along with the ones sent by the processes they end, which
 // are added to the list on the way. A signal is {from, process, reason, kind, isPriority}, like the
-// params of exitSignal(), with isPriority left out for a signal that comes through a link. The DOWN signal of a monitor is
-// of kind "down" and has the monitor's entry as entry instead. Returns the reason the running process
-// has to end with, or null when it goes on. It's the caller that has to end it, since its code is
-// still running.
+// params of exitSignal(). The DOWN signal of a monitor is of kind "down" and has the monitor's entry
+// as entry instead of isPriority. Returns the reason the running process has to end with, or null
+// when it goes on. It's the caller that has to end it, since its code is still running.
 function deliverExitSignals(signals) {
   // Null when the loop is between two processes.
   const runningProcess = running ? state.process : getRootProcess();
@@ -1235,9 +1248,11 @@ export default class Scheduler {
     return NodeTable.isLocal(pid.node, pid.segments[2]);
   }
 
-  // Links two live processes. Does nothing when they are linked already, or for a process and itself,
-  // as on the BEAM. Throws when one has ended, since nothing would ever take that link away.
-  static link(process1, process2) {
+  // Links process1, the one that makes the link, to process2, both live. isPriority is the priority
+  // option of process1's side of the link (see the header), which is all that changes when they are
+  // linked already. Does nothing for a process and itself, as on the BEAM. Throws when one has ended,
+  // since nothing would ever take that link away.
+  static link(process1, process2, isPriority = false) {
     if (process1.exitReason !== null || process2.exitReason !== null) {
       throw new HologramInterpreterError("can't link a process that has ended");
     }
@@ -1247,10 +1262,17 @@ export default class Scheduler {
     }
 
     process1.links ??= new Map();
-    process1.links.set(Type.encodeMapKey(process2.pid), process2.pid);
+    process1.links.set(Type.encodeMapKey(process2.pid), {
+      pid: process2.pid,
+      priority: isPriority,
+    });
 
     process2.links ??= new Map();
-    process2.links.set(Type.encodeMapKey(process1.pid), process1.pid);
+    const key = Type.encodeMapKey(process1.pid);
+
+    if (!process2.links.has(key)) {
+      process2.links.set(key, {pid: process1.pid, priority: false});
+    }
   }
 
   // The live process with the given PID, or null when the PID is of a process that ended, never

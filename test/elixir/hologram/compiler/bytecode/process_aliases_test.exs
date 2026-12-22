@@ -724,6 +724,165 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
     end
   end
 
+  describe "the EXIT of a priority link" do
+    # Each call has two ordinary messages in the mailbox first. The result has the messages in order,
+    # with the reason in place of the EXIT message. A process made by child() ends when it gets go,
+    # and links to the parent first when it gets {link, Opts}. A DOWN comes after an EXIT from the same
+    # process, so start() waits for one, and the EXIT is in the mailbox before the first receive that
+    # takes any message.
+    @priority_link_functions """
+    f(Arg) ->
+      process_flag(trap_exit, true),
+      self() ! a,
+      self() ! b,
+      Pid = start(Arg),
+      Result = [message(), message(), message(), next()],
+      process_flag(trap_exit, false),
+      [case M of {'EXIT', Pid, Reason} -> {exit, Reason}; _ -> M end || M <- Result].
+
+    child(Parent) ->
+      receive
+        {link, Opts} ->
+          link(Parent, Opts),
+          Parent ! {linked, self()},
+          child(Parent);
+        {exit, Reason} ->
+          exit(Parent, Reason),
+          Parent ! {exit_sent, self()},
+          child(Parent);
+        go ->
+          exit(boom)
+      end.
+
+    down(Ref) ->
+      receive {'DOWN', Ref, _, _, _} -> ok after 5000 -> none end.
+    """
+
+    @first [{:exit, :boom}, :a, :b, :none]
+    @last [:a, :b, {:exit, :boom}, :none]
+
+    test "goes ahead of the ordinary messages only when the receiving side has the option", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:aliases_test_priority_link, "f/1", """
+        #{@priority_link_functions}
+
+        start(Steps) ->
+          Parent = self(),
+          Pid = spawn(fun() -> child(Parent) end),
+          [step(Step, Pid) || Step <- Steps],
+          Ref = monitor(process, Pid),
+          Pid ! go,
+          down(Ref),
+          Pid.
+
+        step(link, Pid) ->
+          link(Pid);
+        step(unlink, Pid) ->
+          unlink(Pid);
+        step({link, Opts}, Pid) ->
+          link(Pid, Opts);
+        step({other_side, Opts}, Pid) ->
+          Pid ! {link, Opts},
+          receive {linked, Pid} -> ok after 5000 -> none end.
+        """)
+
+      calls_with_results = [
+        {[link: [:priority]], @first},
+        {[link: [], link: [:priority]], @first},
+        {[link: [:priority], other_side: []], @first},
+        {[other_side: [], link: [:priority]], @first},
+        {[:link], @last},
+        {[{:link, [:priority]}, :link], @last},
+        {[link: [:priority], link: []], @last},
+        {[{:link, [:priority]}, :unlink, :link], @last},
+        {[other_side: [:priority]], @last},
+        {[link: [], other_side: [:priority]], @last},
+        {[other_side: [:priority], link: []], @last}
+      ]
+
+      assert_priority_links(source, calls_with_results, tmp_dir)
+    end
+
+    test "goes ahead with the option inside link of spawn_opt/4", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_priority_link_spawn, "f/1, crash/0", """
+        #{@priority_link_functions}
+
+        crash() -> exit(boom).
+
+        start(Opts) ->
+          {Pid, Ref} = spawn_opt(aliases_test_priority_link_spawn, crash, [], [monitor | Opts]),
+          down(Ref),
+          Pid.
+        """)
+
+      calls_with_results = [
+        {[link: [:priority]], @first},
+        {[{:link, [:priority]}, :link], @first},
+        {[:link, {:link, [:priority]}], @first},
+        {[link: [], link: [:priority]], @first},
+        {[:link], @last},
+        {[link: []], @last},
+        {[link: [:priority], link: []], @last}
+      ]
+
+      assert_priority_links(source, calls_with_results, tmp_dir)
+    end
+
+    test "goes ahead for something that isn't alive, and exit/2 from a linked process doesn't", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:aliases_test_priority_link_immediate, "f/1", """
+        #{@priority_link_functions}
+
+        start({Kind, Opts}) ->
+          Target = target(Kind),
+          link(Target, Opts),
+          Type = case Kind of port -> port; _ -> process end,
+          down(monitor(Type, Target)),
+          Target;
+        start(exit) ->
+          Parent = self(),
+          Pid = spawn(fun() -> child(Parent) end),
+          link(Pid, [priority]),
+          Pid ! {exit, sent},
+          receive {exit_sent, Pid} -> ok after 5000 -> none end,
+          Pid.
+
+        target(dead_pid) ->
+          {Pid, Ref} = spawn_opt(erlang, is_atom, [a], [monitor]),
+          down(Ref),
+          Pid;
+        target(port) ->
+          closed_port();
+        target(remote_pid) ->
+          remote_pid().
+        """)
+
+      calls_with_results = [
+        {{:dead_pid, [:priority]}, [{:exit, :noproc}, :a, :b, :none]},
+        {{:port, [:priority]}, [{:exit, :noproc}, :a, :b, :none]},
+        {{:remote_pid, [:priority]}, [{:exit, :noconnection}, :a, :b, :none]},
+        {{:dead_pid, []}, [:a, :b, {:exit, :noproc}, :none]},
+        {{:port, []}, [:a, :b, {:exit, :noproc}, :none]},
+        {{:remote_pid, []}, [:a, :b, {:exit, :noconnection}, :none]},
+        {:exit, [:a, :b, {:exit, :sent}, :none]}
+      ]
+
+      assert_priority_links(source, calls_with_results, tmp_dir)
+    end
+
+    defp assert_priority_links(source, calls_with_results, tmp_dir) do
+      calls = Enum.map(calls_with_results, fn {arg, _result} -> {:f, [arg]} end)
+      results = Enum.map(calls_with_results, fn {_arg, result} -> {:ok, result} end)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+  end
+
   describe "GenServer.call/2,3 with a timeout" do
     test "to a hand-written server that replies, replies too late or ends", %{tmp_dir: tmp_dir} do
       source =

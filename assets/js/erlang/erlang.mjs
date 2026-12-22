@@ -834,7 +834,8 @@ const Erlang = {
 
   // Shared by link/1 and link/2, which gives the options, JS null for link/1. The client has no
   // distribution, so a link to a process of another node goes down at once, and it has no live ports.
-  // The priority option is checked, but it changes nothing yet.
+  // The priority option puts the 'EXIT' message the caller gets through the link ahead of the ordinary
+  // ones.
   // Start _link/2
   "_link/2": (pidOrPort, options) => {
     const scheduler = Interpreter.scheduler();
@@ -865,6 +866,10 @@ const Erlang = {
       raise("badarg", "badopt");
     }
 
+    // Every option is priority.
+    const isPriorityLink =
+      options !== null && Type.listToArray(options).length > 0;
+
     const isPid = Type.isPid(pidOrPort);
 
     const isLocalPort =
@@ -884,6 +889,7 @@ const Erlang = {
         current,
         Type.atom("noconnection"),
         "link",
+        isPriorityLink,
       );
 
       return Type.boolean(true);
@@ -892,9 +898,15 @@ const Erlang = {
     const process = isPid ? scheduler.lookup(pidOrPort) : null;
 
     if (process !== null) {
-      scheduler.link(current, process);
+      scheduler.link(current, process, isPriorityLink);
     } else if (current.trapExit) {
-      scheduler.exitSignal(pidOrPort, current, Type.atom("noproc"), "link");
+      scheduler.exitSignal(
+        pidOrPort,
+        current,
+        Type.atom("noproc"),
+        "link",
+        isPriorityLink,
+      );
     } else {
       raise("noproc");
     }
@@ -2140,6 +2152,7 @@ const Erlang = {
     };
 
     let isLink = options === null;
+    let isPriorityLink = false;
     let monitorOptions = null;
     let flags = null;
 
@@ -2163,12 +2176,15 @@ const Erlang = {
         let isValid;
 
         switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
-          case "link":
-            isValid = itemsOf(value).every((item) =>
-              isAtomIn(item, ["priority"]),
-            );
+          // The last link option with a list says whether the link has priority. A plain link leaves
+          // that as it is.
+          case "link": {
+            const items = itemsOf(value);
+            isValid = items.every((item) => isAtomIn(item, ["priority"]));
             isLink = true;
+            isPriorityLink = items.length > 0;
             break;
+          }
 
           // The last monitor option replaces an earlier one whole.
           case "monitor":
@@ -2245,7 +2261,7 @@ const Erlang = {
     process.flags = flags;
 
     if (isLink) {
-      scheduler.link(current, process);
+      scheduler.link(current, process, isPriorityLink);
     }
 
     if (monitorOptions === null) {

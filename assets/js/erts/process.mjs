@@ -25,8 +25,9 @@
 //   save_calls), as a map of their boxed values by the flag's name. Null while it has never had any,
 //   and once it has ended. A flag that isn't there has its default value. The monitor_nodes flag
 //   has a counter for each set of options, under a name of its own (see :erlang.process_flag/2).
-// - links: the processes it's linked to, as a map of their PIDs by the PID's map key. The other
-//   process has this one in its links too. Null until the first link, and once it has ended.
+// - links: the processes it's linked to, as a map of {pid, priority} entries by the PID's map key,
+//   with priority whether this process's side of the link has the priority option. The other process
+//   has this one in its links too. Null until the first link, and once it has ended.
 // - monitors: the monitors it made, as a map of the scheduler's monitor entries by the map key of
 //   their reference. Null until the first one, and once it has ended.
 // - monitoredBy: the set of the monitor entries that watch it, oldest first. Each is in its
