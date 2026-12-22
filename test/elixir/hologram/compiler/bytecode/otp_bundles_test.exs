@@ -308,16 +308,17 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       -export([by_name/0, by_pid/0, tell/2]).
       by_pid() ->
         Child = child(),
+        Ref = monitor(process, Child),
         {ok, {once, _}} = timer:kill_after(5, Child),
-        result(Child).
+        result(Child, Ref).
       by_name() ->
         Child = child(),
         true = register(otp_bundles_test_kill_after_child, Child),
-        {ok, {once, _}} = timer:kill_after(5, otp_bundles_test_kill_after_child),
-        result(Child).
-      child() -> spawn(fun() -> receive stop -> ok after 20000 -> ok end end).
-      result(Child) ->
         Ref = monitor(process, Child),
+        {ok, {once, _}} = timer:kill_after(5, otp_bundles_test_kill_after_child),
+        result(Child, Ref).
+      child() -> spawn(fun() -> receive stop -> ok after 20000 -> ok end end).
+      result(Child, Ref) ->
         receive {'DOWN', Ref, process, Child, Reason} -> {Reason, stopped(1)} end.
       """
 
