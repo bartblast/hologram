@@ -22,6 +22,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     [error_info: %{cause: cause, module: :erl_stdlib_errors}]
   end
 
+  defp format_io_error(function, args, cause) do
+    stacktrace = [
+      {:io, function, args, [error_info: %{cause: cause, module: :erl_stdlib_errors}]}
+    ]
+
+    :erl_stdlib_errors.format_error(:badarg, stacktrace)
+  end
+
   describe "format_error/2" do
     test "returns an empty map when the module has no formatter" do
       stacktrace = [{:some_module, :f, [1], @error_info}]
@@ -620,6 +628,32 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    test "ets give_away: the table's cause, the owner causes and a bad process" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      owned_message = "the process is already the owner of the table"
+      not_owned_message = "the current process is not the owner"
+
+      for {args, cause, expected} <- [
+            {[:my_table, self(), :a], :none, %{2 => "the pid refers to a terminated process"}},
+            {[:my_table, :a, :a], :none, %{2 => "not a pid"}},
+            {[:my_table, self(), :a], :id, %{1 => id_message}},
+            {[:my_table, :a, :a], :id, %{1 => id_message, 2 => "not a pid"}},
+            {[:my_table, self(), :a], :owner, %{2 => owned_message}},
+            {[:my_table, :a, :a], :owner, %{2 => owned_message}},
+            {[:my_table, self(), :a], :not_owner, %{2 => not_owned_message}},
+            {[:my_table, :a, :a], :not_owner, %{2 => not_owned_message}},
+            # Other arguments are formatted by the cause alone.
+            {3, :owner, %{}},
+            {3, :id, %{1 => id_message}},
+            {[:my_table, :a], :none, %{}},
+            {[:my_table, :a | :a], :none, %{}}
+          ] do
+        stacktrace = [{:ets, :give_away, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets insert: access cause" do
       stacktrace = [{:ets, :insert, [:my_table, {1}], ets_error_info(:access)}]
 
@@ -937,11 +971,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets safe_fixtable and slot: a bad second argument, or only the table for a table cause" do
+    test "ets info, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause" do
       args = [:my_table, -1]
       id_message = "the table identifier does not refer to an existing ETS table"
 
-      for {fun, message} <- [safe_fixtable: "not a boolean value", slot: "out of range"],
+      for {fun, message} <- [
+            info: "not a valid info item",
+            safe_fixtable: "not a boolean value",
+            setopts: "invalid options",
+            slot: "out of range"
+          ],
           {args_or_arity, error_info, expected} <- [
             {args, @error_info, %{2 => message}},
             {2, @error_info, %{2 => message}},
@@ -1063,6 +1102,67 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
         stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(cause)}]
 
         assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "io format: terminated device" do
+      assert format_io_error(:format, [:my_device, "a", []], {:io, :terminated}) == %{
+               1 => "the device has terminated"
+             }
+    end
+
+    test "io fwrite: current process as the device" do
+      assert format_io_error(:fwrite, [:my_device, "a", []], {:io, :calling_self}) == %{
+               1 => "the device is not allowed to be the current process"
+             }
+    end
+
+    test "io nl: terminated default device" do
+      assert format_io_error(:nl, [], {:io, :terminated}) == %{
+               general: "the device has terminated"
+             }
+    end
+
+    test "io nl: another error of the device" do
+      assert format_io_error(:nl, [:my_device], {:device, :abc}) == %{
+               general: "unknown error: abc"
+             }
+    end
+
+    test "io put_chars: unknown device" do
+      assert format_io_error(:put_chars, [:my_device, "a"], {:io, :arguments}) == %{
+               1 => "the device does not exist"
+             }
+    end
+
+    test "io put_chars: bad characters" do
+      assert format_io_error(:put_chars, [:my_device, [:x]], {:device, :put_chars}) == %{
+               2 => "not valid character data (an iodata term)"
+             }
+    end
+
+    test "io put_chars: invalid UTF-8" do
+      assert format_io_error(:put_chars, [:my_device, [<<255>>, 10]], {:device, :put_chars}) == %{
+               2 => "not valid character data (an iodata term)"
+             }
+    end
+
+    test "io write: unknown device" do
+      assert format_io_error(:write, [:my_device, 1], {:io, :arguments}) == %{
+               1 => "the device does not exist"
+             }
+    end
+
+    test "io other functions: terminated device" do
+      assert format_io_error(:get_line, [:my_device, "a"], {:io, :terminated}) == %{
+               general: "the device has terminated"
+             }
+    end
+
+    # OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+    test "io put_chars: bad characters for the user device" do
+      assert_raise ArgumentError, fn ->
+        format_io_error(:put_chars, [:my_device, [:x]], {:device, {:put_chars, :unicode, [:x]}})
       end
     end
 
@@ -2095,6 +2195,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                      :match,
                      2,
                      :none
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError for an unknown io cause" do
+      stacktrace = [
+        {:io, :nl, [], [error_info: %{cause: {:io, :abc}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_io_error/4", [
+                     :nl,
+                     [],
+                     {:io, :abc},
+                     false
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end

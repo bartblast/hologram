@@ -47,6 +47,7 @@ import HologramInterpreterError from "../../../assets/js/errors/interpreter_erro
 import Interpreter from "../../../assets/js/interpreter.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -12416,6 +12417,121 @@ describe("Erlang", () => {
     });
   });
 
+  describe("display/1", () => {
+    const display = Erlang["display/1"];
+
+    afterEach(() => {
+      StandardDevices.reset();
+    });
+
+    // The text is client-only: on the BEAM it goes to the OS process's stdout.
+    it("prints the term and returns true", () => {
+      const writes = [];
+
+      StandardDevices.terminal = {write: (...args) => writes.push(args)};
+
+      const result = display(
+        Type.tuple([
+          Type.atom("my atom"),
+          Type.bitstring("abc"),
+          Type.charlist("abc"),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        ]),
+      );
+
+      assertBoxedTrue(result);
+
+      assert.deepStrictEqual(writes, [
+        ['{\'my atom\',<<"abc">>,"abc",[1|2]}\n', "user"],
+      ]);
+    });
+  });
+
+  describe("display_string/2", () => {
+    const display_string = Erlang["display_string/2"];
+    const stderr = Type.atom("stderr");
+    const stdin = Type.atom("stdin");
+    const stdout = Type.atom("stdout");
+
+    let writes;
+
+    beforeEach(() => {
+      writes = [];
+      StandardDevices.terminal = {write: (...args) => writes.push(args)};
+    });
+
+    afterEach(() => {
+      StandardDevices.reset();
+    });
+
+    // The texts are client-only: on the BEAM they go to the OS process's stdout and stderr.
+    it("prints a charlist to stdout", () => {
+      assertBoxedTrue(display_string(stdout, Type.charlist("aż😀\n")));
+      assert.deepStrictEqual(writes, [["aż😀\n", "user"]]);
+    });
+
+    it("prints a binary to stderr", () => {
+      assertBoxedTrue(display_string(stderr, Type.bitstring("aż😀\n")));
+      assert.deepStrictEqual(writes, [["aż😀\n", "standard_error"]]);
+    });
+
+    it("prints a binary that isn't valid UTF-8", () => {
+      const binary = Bitstring.fromBytes([97, 255, 98]);
+
+      assertBoxedTrue(display_string(stdout, binary));
+      assert.deepStrictEqual(writes, [["a\uFFFDb", "user"]]);
+    });
+
+    it("returns true for an empty string", () => {
+      assertBoxedTrue(display_string(stdout, Type.list()));
+      assert.deepStrictEqual(writes, []);
+    });
+
+    it("raises ArgumentError if the string isn't a flat list of characters or a binary", () => {
+      const invalidStrings = [
+        Type.atom("a"),
+        Type.bitstring([1, 0, 1]),
+        Type.improperList([Type.integer(97), Type.integer(98)]),
+        Type.list([Type.integer(97), Type.atom("x")]),
+        Type.list([Type.charlist("a")]),
+        Type.list([Type.integer(-1)]),
+        Type.list([Type.integer(0xd800)]),
+        Type.list([Type.integer(0x110000)]),
+      ];
+
+      for (const string of invalidStrings) {
+        assertBoxedError(
+          () => display_string(stdout, string),
+          "ArgumentError",
+          buildArgumentErrorMsg(2, "not a list of characters"),
+        );
+      }
+
+      assert.deepStrictEqual(writes, []);
+    });
+
+    it("raises ArgumentError if the device isn't valid, also with an invalid string", () => {
+      for (const device of [Type.atom("user"), Type.bitstring("stdout")]) {
+        assertBoxedError(
+          () => display_string(device, Type.atom("a")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a valid device type"),
+        );
+      }
+    });
+
+    // Client-only: a BEAM started in a terminal prints to it.
+    it("raises ArgumentError for stdin, also with an invalid string", () => {
+      for (const string of [Type.charlist("a"), Type.atom("a")]) {
+        assertBoxedError(
+          () => display_string(stdin, string),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "no such device or address (enxio)"),
+        );
+      }
+    });
+  });
+
   describe("dist_ctrl_get_data/1", () => {
     const dist_ctrl_get_data = Erlang["dist_ctrl_get_data/1"];
 
@@ -16557,6 +16673,35 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(result, Type.list());
       assert.deepStrictEqual(getKeys(integer1), Type.list([atomA]));
+    });
+  });
+
+  describe("group_leader/0", () => {
+    const group_leader = Erlang["group_leader/0"];
+
+    afterEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("returns the PID of the group leader", () => {
+      assert.isTrue(Type.isPid(group_leader()));
+    });
+
+    // Client-only
+    it("returns the user device by default, with and without the scheduler", () => {
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
+
+      ERTS.scheduler = Scheduler;
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
+    });
+
+    // Client-only
+    it("returns the group leader that was set", () => {
+      StandardDevices.groupLeader = ERTS.INIT_PID;
+
+      assert.strictEqual(group_leader(), ERTS.INIT_PID);
     });
   });
 
@@ -28251,6 +28396,15 @@ describe("Erlang", () => {
       assert.strictEqual(whereis(name), pid);
     });
 
+    it("raises ArgumentError if a standard output device has the name", () => {
+      for (const deviceName of [
+        Type.atom("user"),
+        Type.atom("standard_error"),
+      ]) {
+        assertInvalid([deviceName, ERTS.INIT_PID], [[1, "name is in use"]]);
+      }
+    });
+
     it("blames the name if it's invalid and the process has ended", () => {
       assertInvalid(
         [Type.atom("undefined"), endedPid()],
@@ -28338,6 +28492,9 @@ describe("Erlang", () => {
     const name1 = Type.atom("my_registered_name_1");
     const name2 = Type.atom("my_registered_name_2");
 
+    // The standard output devices always have a name.
+    const deviceNames = [Type.atom("standard_error"), Type.atom("user")];
+
     beforeEach(() => {
       Scheduler.reset();
       ERTS.scheduler = Scheduler;
@@ -28356,20 +28513,28 @@ describe("Erlang", () => {
       const result = registered();
 
       assert.isTrue(Type.isProperList(result));
-      assert.sameDeepMembers(Type.listToArray(result), [name1, name2]);
+
+      assert.sameDeepMembers(Type.listToArray(result), [
+        ...deviceNames,
+        name1,
+        name2,
+      ]);
     });
 
     it("includes nil as a name", () => {
       Scheduler.register(Type.nil(), Scheduler.current());
 
-      assert.deepStrictEqual(registered(), Type.list([Type.nil()]));
+      assert.deepStrictEqual(
+        registered(),
+        Type.list([...deviceNames, Type.nil()]),
+      );
     });
 
     it("leaves out an unregistered name", () => {
       Scheduler.register(name1, Scheduler.current());
       Erlang["unregister/1"](name1);
 
-      assert.deepStrictEqual(registered(), Type.list());
+      assert.deepStrictEqual(registered(), Type.list(deviceNames));
     });
 
     it("leaves out the name of an ended process", () => {
@@ -28378,19 +28543,25 @@ describe("Erlang", () => {
       Scheduler.run();
 
       assert.strictEqual(process.status, "done");
-      assert.deepStrictEqual(registered(), Type.list());
+      assert.deepStrictEqual(registered(), Type.list(deviceNames));
     });
 
-    // Client-only: some processes always have a name on the BEAM.
-    it("returns an empty list when no process has a name", () => {
-      assert.deepStrictEqual(registered(), Type.list());
+    it("includes the standard output devices", () => {
+      const result = Type.listToArray(registered());
+
+      assert.includeDeepMembers(result, deviceNames);
+    });
+
+    // Client-only: more processes always have a name on the BEAM.
+    it("returns only the standard output devices when no process has a name", () => {
+      assert.deepStrictEqual(registered(), Type.list(deviceNames));
     });
 
     // Client-only
-    it("returns an empty list when the build doesn't ship the scheduler", () => {
+    it("returns only the standard output devices when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
-      assert.deepStrictEqual(registered(), Type.list());
+      assert.deepStrictEqual(registered(), Type.list(deviceNames));
     });
   });
 
@@ -30376,7 +30547,7 @@ describe("Erlang", () => {
         );
       }
 
-      assert.strictEqual(Scheduler.lookup(Scheduler.pidFor(1)), null);
+      assert.strictEqual(Scheduler.lookup(Scheduler.pidFor(3)), null);
     });
 
     // Client-only: the BEAM takes up to its number of schedulers.
@@ -33071,6 +33242,15 @@ describe("Erlang", () => {
       }
     });
 
+    it("finds the standard output devices", () => {
+      assert.strictEqual(whereis(Type.atom("user")), StandardDevices.userPid);
+
+      assert.strictEqual(
+        whereis(Type.atom("standard_error")),
+        StandardDevices.standardErrorPid,
+      );
+    });
+
     it("returns undefined if nobody has the name", () => {
       assert.deepStrictEqual(
         whereis(Type.atom("my_unused_name")),
@@ -33124,8 +33304,10 @@ describe("Erlang", () => {
     });
 
     // Client-only
-    it("returns undefined when the build doesn't ship the scheduler", () => {
+    it("finds only the standard output devices when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
+
+      assert.strictEqual(whereis(Type.atom("user")), StandardDevices.userPid);
 
       assert.deepStrictEqual(whereis(name), Type.atom("undefined"));
     });

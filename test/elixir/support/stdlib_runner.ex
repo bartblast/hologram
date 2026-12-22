@@ -7,6 +7,10 @@ defmodule Hologram.Test.StdlibRunner do
   # The page is loaded once and each case is a WebDriver call of its own, so a case that hangs is
   # told apart from the others. An endless loop blocks the whole browser, even for ending its
   # session, so the browser is killed and the next case gets a new one.
+  #
+  # An OTP suite and each of its groups are scopes, which are opened and closed, by calling their
+  # init and end callbacks, as the cases need them. A new browser has no open scopes, so the ones the
+  # next case sits in are opened there again.
 
   # Wallaby isn't a runtime dep of the library, see mix.exs.
   @compile {:no_warn_undefined, [Wallaby, Wallaby.Browser, Wallaby.HTTPClient]}
@@ -35,10 +39,15 @@ defmodule Hologram.Test.StdlibRunner do
   # The name of the test's exit callback that kills the current browser. A test has one per name.
   @kill_callback {__MODULE__, :kill_browser}
 
+  # The groups are the names of the ones the case sits in, outermost first. A callback of the suite or
+  # of a group has a result only when it failed, or was never called because of a new browser, with
+  # the callback's name, and the group itself comes last in its groups.
   @type result :: %{
           module: module,
           name: atom,
-          status: :passed | {:failed, String.t()} | {:skipped, term},
+          groups: [atom],
+          callback?: boolean,
+          status: :passed | :not_called | {:failed, String.t()} | {:skipped, term},
           time_ms: non_neg_integer
         }
 
@@ -48,20 +57,30 @@ defmodule Hologram.Test.StdlibRunner do
 
   A case that gives no answer in time is run once more in a new browser before it counts as failed,
   since Chrome itself hangs now and then on CI. When the second run gives an answer, the first one's
-  error is printed and added to `hangs.txt`, since the client runtime may be what hung.
+  error is printed and added to `hangs.txt`, since the client runtime may be what hung. The same goes
+  for the init callback of the suite or of a group.
+
+  When such an init callback skips, all the cases in the suite or group are skipped. When it fails,
+  they get no result.
+
+  A new browser doesn't call the end callbacks of the suite and the groups that were open in the old
+  one. The ones that aren't opened and closed again for a later case get a `:not_called` result for
+  their end callback, after all the other results.
 
   ## Options
 
-    * `:case_timeout` - how long a case may run, in ms, defaults to #{@default_case_timeout}. Has to
-      stay well below the 60 s after which Wallaby sends a request again
+    * `:case_timeout` - how long a case, or a callback of the suite or of a group, may run, in ms,
+      defaults to #{@default_case_timeout}. Has to stay well below the 60 s after which Wallaby
+      sends a request again
     * `:log_dir` - the dir of `hangs.txt`, defaults to the one of this run's ChromeDriver logs
-    * `:not_run` - the names of the cases to leave out, which get no result
+    * `:not_run` - the names of the cases to leave out, which get no result in any of
+      their groups
   """
   @spec run(StdlibSuite.t(), String.t(), Path.t(), keyword) :: [result]
   def run(suite, page, static_dir, opts \\ []) do
     case_timeout = Keyword.get(opts, :case_timeout, @default_case_timeout)
     not_run = Keyword.get(opts, :not_run, [])
-    cases = Enum.reject(suite.cases, fn {_module, name} -> name in not_run end)
+    cases = Enum.reject(suite.cases, &(&1.name in not_run))
 
     ensure_wallaby_started()
 
@@ -89,14 +108,46 @@ defmodule Hologram.Test.StdlibRunner do
       # Chrome takes a page on localhost as a secure context, which some JS APIs need.
       browser = start_browser("http://localhost:#{port}/#{page}", case_timeout)
 
-      {results, browser} = Enum.map_reduce(cases, browser, &run_case(&1, &2, suite.kind, log_dir))
-      end_browser(browser)
+      # The open scopes are innermost first, the results latest first. The blocked scopes are the
+      # ones that didn't open, by id, each with {:skipped, reason} or :failed. The lost scopes are the
+      # ones that were open in a browser that got replaced, and haven't been closed since.
+      state = %{
+        blocked: %{},
+        browser: browser,
+        kind: suite.kind,
+        log_dir: log_dir,
+        lost: [],
+        open: [],
+        results: []
+      }
 
-      results
+      final_state =
+        cases
+        |> Enum.reduce(state, &run_case/2)
+        |> close_scopes([])
+
+      end_browser(final_state.browser)
+
+      Enum.reverse(final_state.results) ++ not_called_results(final_state.lost, suite.callbacks)
     after
       Supervisor.stop(server)
     end
   end
+
+  @doc """
+  Returns the names of the groups the case sits in, outermost first, as in its result.
+  """
+  @spec group_names(StdlibSuite.suite_case()) :: [atom]
+  def group_names(suite_case), do: Enum.map(suite_case.groups, & &1.name)
+
+  @doc """
+  Returns the text that names a case or a callback in the given groups, like `:a in :outer > :inner`.
+  """
+  @spec label(atom, [atom]) :: String.t()
+  def label(name, []), do: inspect(name)
+
+  def label(name, groups),
+    do: "#{inspect(name)} in #{Enum.map_join(groups, " > ", &inspect/1)}"
 
   @impl Plug
   def init(static_dir), do: Plug.Static.init(at: "/", from: static_dir)
@@ -125,31 +176,214 @@ defmodule Hologram.Test.StdlibRunner do
     end
   end
 
-  defp run_case({module, name} = suite_case, browser, kind, log_dir, first_error \\ nil) do
-    started_at = System.monotonic_time(:millisecond)
-    answer = execute(browser, module, name)
-    time_ms = System.monotonic_time(:millisecond) - started_at
+  defp add_result(state, result), do: %{state | results: [result | state.results]}
+
+  defp callback_result(scope, name, status, time_ms) do
+    %{
+      module: scope.module,
+      name: name,
+      groups: scope.groups,
+      callback?: true,
+      status: status,
+      time_ms: time_ms
+    }
+  end
+
+  # Closes the open scopes that aren't on the path, innermost first.
+  defp close_scopes(%{open: [scope | outer]} = state, path) do
+    if scope in path do
+      state
+    else
+      state
+      |> close_scope(scope, outer)
+      |> close_scopes(path)
+    end
+  end
+
+  defp close_scopes(state, _path), do: state
+
+  # An end callback that gives no answer isn't tried again, since that would need the cases too.
+  defp close_scope(state, scope, outer) do
+    name = end_name(scope)
+    answer = timed_execute(state.browser, "closeScope", scope.module, scope.group)
+
+    # The callback was called, whatever came of it.
+    state = %{state | lost: List.delete(state.lost, scope), open: outer}
 
     case answer do
-      {:ok, json} ->
-        if first_error, do: report_recovery(suite_case, first_error, log_dir)
+      {{:ok, json}, time_ms} ->
+        case decode_answer(json) do
+          %{"end" => result} ->
+            add_result(state, callback_result(scope, name, {:failed, failure(result)}, time_ms))
 
-        status = status(kind, BytecodeRunner.decode_js_result(json))
-        {%{module: module, name: name, status: status, time_ms: time_ms}, browser}
+          %{} ->
+            state
+        end
 
-      {:error, message} when is_nil(first_error) ->
-        run_case(suite_case, restart_browser(browser), kind, log_dir, message)
-
-      {:error, message} ->
-        result = %{module: module, name: name, status: {:failed, message}, time_ms: time_ms}
-        {result, restart_browser(browser)}
+      {{:error, message}, time_ms} ->
+        state
+        |> restart_browser()
+        |> add_result(callback_result(scope, name, {:failed, message}, time_ms))
     end
+  end
+
+  # Opens the scopes on the path that aren't open, outermost first. When one of them didn't open, now
+  # or for an earlier case, returns why the cases in it can't run.
+  defp open_scopes(state, path) do
+    blocked = Enum.find_value(path, &state.blocked[&1.id])
+
+    case {blocked, path -- state.open} do
+      {nil, []} ->
+        {:ok, state}
+
+      {nil, [scope | _inner]} ->
+        state
+        |> open_scope(scope, Enum.take_while(path, &(&1 != scope)))
+        |> open_scopes(path)
+
+      {reason, _missing} ->
+        {:blocked, reason, state}
+    end
+  end
+
+  # Without an answer the scope is tried once more in a new browser, like a case, after the scopes
+  # around it are opened there.
+  defp open_scope(state, scope, outer_path, first_error \\ nil) do
+    name = init_name(scope)
+
+    case timed_execute(state.browser, "openScope", scope.module, scope.group) do
+      {{:ok, json}, time_ms} ->
+        if first_error, do: report_recovery(scope.module, name, scope.groups, first_error, state)
+
+        case decode_answer(json) do
+          %{"init" => result} -> block_scope(state, scope, result, time_ms)
+          %{} -> %{state | open: [scope | state.open]}
+        end
+
+      {{:error, message}, time_ms} when is_nil(first_error) ->
+        restarted_state = restart_browser(state)
+
+        case open_scopes(restarted_state, outer_path) do
+          {:ok, state} -> open_scope(state, scope, outer_path, message)
+          {:blocked, _reason, state} -> fail_scope(state, scope, message, time_ms)
+        end
+
+      {{:error, message}, time_ms} ->
+        state
+        |> restart_browser()
+        |> fail_scope(scope, message, time_ms)
+    end
+  end
+
+  # Remembers why the scope didn't open, so that it isn't tried for each of its cases.
+  defp block_scope(state, scope, result, time_ms) do
+    case skip_reason(result) do
+      {:ok, reason} -> put_in(state.blocked[scope.id], {:skipped, reason})
+      :error -> fail_scope(state, scope, failure(result), time_ms)
+    end
+  end
+
+  defp fail_scope(state, scope, message, time_ms) do
+    add_result(
+      put_in(state.blocked[scope.id], :failed),
+      callback_result(scope, init_name(scope), {:failed, message}, time_ms)
+    )
+  end
+
+  defp end_name(%{group: nil}), do: :end_per_suite
+  defp end_name(_scope), do: :end_per_group
+
+  defp init_name(%{group: nil}), do: :init_per_suite
+  defp init_name(_scope), do: :init_per_group
+
+  # The results of the end callbacks the suite has, for the scopes that were never closed.
+  defp not_called_results(lost, callbacks) do
+    for scope <- lost,
+        name = end_name(scope),
+        List.keymember?(callbacks, name, 0),
+        do: callback_result(scope, name, :not_called, 0)
+  end
+
+  defp run_case(suite_case, state) do
+    path = scope_path(suite_case, state.kind)
+
+    outcome =
+      state
+      |> close_scopes(path)
+      |> open_scopes(path)
+
+    case outcome do
+      {:ok, state} ->
+        run_open_case(suite_case, path, state)
+
+      {:blocked, {:skipped, _reason} = status, state} ->
+        add_result(state, case_result(suite_case, status, 0))
+
+      {:blocked, :failed, state} ->
+        state
+    end
+  end
+
+  # Runs a case whose scopes are open.
+  defp run_open_case(suite_case, path, state, first_error \\ nil) do
+    case timed_execute(state.browser, "runCase", suite_case.module, suite_case.name) do
+      {{:ok, json}, time_ms} ->
+        if first_error do
+          report_recovery(suite_case.module, suite_case.name, [], first_error, state)
+        end
+
+        status =
+          json
+          |> decode_answer()
+          |> status(state.kind)
+
+        add_result(state, case_result(suite_case, status, time_ms))
+
+      {{:error, message}, time_ms} when is_nil(first_error) ->
+        restarted_state = restart_browser(state)
+
+        case open_scopes(restarted_state, path) do
+          {:ok, state} ->
+            run_open_case(suite_case, path, state, message)
+
+          {:blocked, _reason, state} ->
+            add_result(state, case_result(suite_case, {:failed, message}, time_ms))
+        end
+
+      {{:error, message}, time_ms} ->
+        state
+        |> restart_browser()
+        |> add_result(case_result(suite_case, {:failed, message}, time_ms))
+    end
+  end
+
+  # The scopes the case sits in, outermost first: the suite, with the id 0, and the groups. The names
+  # in groups are the ones of the scope's path. ExUnit cases have no scopes.
+  defp scope_path(_suite_case, :elixir), do: []
+
+  defp scope_path(%{module: module} = suite_case, :otp) do
+    names = group_names(suite_case)
+
+    group_scopes =
+      for {group, depth} <- Enum.with_index(suite_case.groups, 1) do
+        %{id: group.id, module: module, group: group.name, groups: Enum.take(names, depth)}
+      end
+
+    [%{id: 0, module: module, group: nil, groups: []} | group_scopes]
+  end
+
+  # Returns the result of each step the answer has: "init", "case" and "end" (see stdlib_page.mjs).
+  defp decode_answer(json) do
+    json
+    |> Jason.decode!()
+    |> Map.new(fn {step, result} -> {step, BytecodeRunner.decode_js_result(result)} end)
   end
 
   # Reports like BrowserSession does, whose function for it is private and part of the library. CI
   # uploads the ChromeDriver logs when there's a hangs.txt.
-  defp report_recovery({module, name}, error, log_dir) do
-    message = "#{inspect(module)} #{inspect(name)} answered only in a second browser: #{error}"
+  defp report_recovery(module, name, groups, error, %{log_dir: log_dir}) do
+    message =
+      "#{inspect(module)} #{label(name, groups)} answered only in a second browser: #{error}"
 
     prefix =
       if System.get_env("GITHUB_ACTIONS") == "true",
@@ -176,11 +410,19 @@ defmodule Hologram.Test.StdlibRunner do
     ExUnit.Callbacks.on_exit(@kill_callback, fn -> :ok end)
   end
 
+  # Calls the page's function and returns its answer with the time it took in ms.
+  defp timed_execute(browser, function, module, name) do
+    started_at = System.monotonic_time(:millisecond)
+    answer = execute(browser, function, module, name)
+
+    {answer, System.monotonic_time(:millisecond) - started_at}
+  end
+
   # In a task, since a browser in an endless loop never answers, not even with a script timeout.
-  defp execute(%{case_timeout: case_timeout, session: session}, module, name) do
+  defp execute(%{case_timeout: case_timeout, session: session}, function, module, name) do
     params = %{
       args: [module, name],
-      script: "runCase(arguments[0], arguments[1]).then(arguments[2])"
+      script: "#{function}(arguments[0], arguments[1]).then(arguments[2])"
     }
 
     task =
@@ -218,9 +460,26 @@ defmodule Hologram.Test.StdlibRunner do
   defp kill_browser(os_pid),
     do: System.cmd("kill", ["-KILL", to_string(os_pid)], stderr_to_stdout: true)
 
-  defp restart_browser(browser) do
+  defp restart_browser(%{browser: browser, lost: lost, open: open} = state) do
     end_browser(browser)
-    start_browser(browser.url, browser.case_timeout)
+
+    %{
+      state
+      | browser: start_browser(browser.url, browser.case_timeout),
+        lost: lost ++ (open -- lost),
+        open: []
+    }
+  end
+
+  defp case_result(suite_case, status, time_ms) do
+    %{
+      module: suite_case.module,
+      name: suite_case.name,
+      groups: group_names(suite_case),
+      callback?: false,
+      status: status,
+      time_ms: time_ms
+    }
   end
 
   defp start_browser(url, case_timeout) do
@@ -253,23 +512,76 @@ defmodule Hologram.Test.StdlibRunner do
     %{case_timeout: case_timeout, os_pid: os_pid, session: session, url: url}
   end
 
+  # The status of a case that a case callback's result makes fail.
+  defp callback_failure(name, {:ok, _value} = result), do: {:failed, "#{name} #{failure(result)}"}
+  defp callback_failure(name, result), do: {:failed, "#{name} failed: #{failure(result)}"}
+
+  # Why the result of a callback counts as failed.
+  defp failure({:ok, value}), do: "returned #{inspect(value)}"
+
+  defp failure(result) do
+    {:failed, message} = plain_status(result)
+    message
+  end
+
+  # What Common Test makes of what init_per_testcase gave instead of a config, except that it skips
+  # the case for anything but {fail, _}, which would hide an error of the client.
+  defp init_status(result) do
+    case skip_reason(result) do
+      {:ok, reason} -> {:skipped, reason}
+      :error -> callback_failure("init_per_testcase", result)
+    end
+  end
+
+  defp plain_status({:ok, _value}), do: :passed
+
+  defp plain_status({:crash, message}), do: {:failed, message}
+
+  defp plain_status({:error, error_kind, value, stacktrace}),
+    do: {:failed, failure_message(error_kind, value, stacktrace)}
+
+  # The reason of a skip that is returned, thrown or exited with.
+  defp skip_reason({:ok, {:skip_and_save, reason, _config}}), do: {:ok, reason}
+
+  defp skip_reason({:ok, {tag, reason}}) when tag in [:skip, :skipped], do: {:ok, reason}
+
+  defp skip_reason({:error, error_kind, {tag, reason}, _stacktrace})
+       when error_kind in [:exit, :throw] and tag in [:skip, :skipped],
+       do: {:ok, reason}
+
+  defp skip_reason(_result), do: :error
+
+  # What Common Test makes of the results of a case's steps, except that it only warns when
+  # end_per_testcase raises. That fails a case that had passed or been skipped, while a case that
+  # failed keeps its own message. A returned {fail, _} takes the place of any status.
+  defp status(%{"init" => result}, _kind), do: init_status(result)
+
+  defp status(%{"case" => case_result, "end" => end_result}, kind) do
+    case_status = step_status(kind, case_result)
+
+    if match?({:failed, _message}, case_status) and not match?({:ok, _value}, end_result),
+      do: case_status,
+      else: callback_failure("end_per_testcase", end_result)
+  end
+
+  defp status(%{"case" => result}, kind), do: step_status(kind, result)
+
   # What Common Test makes of a case's result: it can skip or fail by what it returns, and skip by
   # what it throws or exits with. Any other return value passes.
-  defp status(:otp, {:ok, {tag, reason}}) when tag in [:skip, :skipped], do: {:skipped, reason}
+  defp step_status(:otp, result) do
+    case {skip_reason(result), result} do
+      {{:ok, reason}, _result} ->
+        {:skipped, reason}
 
-  defp status(:otp, {:ok, {tag, _reason} = value}) when tag in [:EXIT, :fail, :failed],
-    do: {:failed, "returned #{inspect(value)}"}
+      {:error, {:ok, {tag, _reason} = value}} when tag in [:EXIT, :fail, :failed] ->
+        {:failed, "returned #{inspect(value)}"}
 
-  defp status(:otp, {:error, error_kind, {tag, reason}, _stacktrace})
-       when error_kind in [:exit, :throw] and tag in [:skip, :skipped],
-       do: {:skipped, reason}
+      _other ->
+        plain_status(result)
+    end
+  end
 
-  defp status(_kind, {:ok, _value}), do: :passed
-
-  defp status(_kind, {:crash, message}), do: {:failed, message}
-
-  defp status(_kind, {:error, error_kind, value, stacktrace}),
-    do: {:failed, failure_message(error_kind, value, stacktrace)}
+  defp step_status(:elixir, result), do: plain_status(result)
 
   defp failure_message(kind, value, stacktrace) do
     case Exception.normalize(kind, value, stacktrace) do

@@ -28,7 +28,6 @@ const LIST_CELL_COST = 32;
 const FLAT_MAP_MAX_SIZE = 32;
 const FLAT_MAP_COST = 88;
 const FLAT_MAP_ENTRY_COST = 8;
-const HASH_MAP_ENTRY_COST = 56;
 
 const NATIVE_RECORD_COST = 48;
 const NATIVE_RECORD_FIELD_COST = 4;
@@ -49,6 +48,9 @@ const TUPLE_ITEM_COST = 4;
 // Measuring must not grow the terms, so nothing here may call a function that fills a term's caches,
 // like Bitstring.toBytes() or Bitstring.toText().
 export default class MemorySize {
+  // What a hash trie takes for each of its keys, without the key and the value themselves.
+  static HASH_MAP_ENTRY_COST = 56;
+
   // Returns the number of bytes the terms in the given JS array take together. An object used many
   // times is counted once. Anything that isn't a term counts as 0.
   static estimate(roots) {
@@ -190,7 +192,7 @@ export default class MemorySize {
 
         return entryCount <= FLAT_MAP_MAX_SIZE
           ? FLAT_MAP_COST + entryCount * FLAT_MAP_ENTRY_COST
-          : entryCount * HASH_MAP_ENTRY_COST;
+          : entryCount * $.HASH_MAP_ENTRY_COST;
       }
 
       case "native_record":

@@ -62,6 +62,36 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
       assert output == "123\n"
     end
 
+    for {name, label, expected} <- [
+          {"string", "abc", "abc: 1\n"},
+          {"charlist", ~c"żó", "żó: 1\n"},
+          {"atom", :abc, "abc: 1\n"},
+          {"false", false, "1\n"}
+        ] do
+      test "label: #{name}" do
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        output = capture_io(fn -> IO.inspect(:stdio, 1, label: unquote(label)) end)
+        assert output == unquote(expected)
+      end
+    end
+
+    test "label: invalid chardata" do
+      # The capturing device of ExUnit answers with another error than the real one.
+      assert_error ArgumentError, "argument error", fn ->
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        IO.inspect(:user, 1, label: [:x])
+      end
+    end
+
+    test "raises ArgumentError for a name no device has" do
+      expected_msg = build_argument_error_msg(1, "the device does not exist")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        IO.inspect(:my_device, 1, [])
+      end
+    end
+
     # The attempted function clauses come from the clause heads the runtime script
     # registers at bundle load, which unit tests don't run, so the JavaScript twin
     # asserts the message without them.
@@ -135,6 +165,16 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
         end)
 
       assert output =~ "hello world"
+    end
+
+    test "handles a message with code points over 255" do
+      assert capture_io(:stderr, fn -> IO.warn(~c"żó", []) end) =~ "żó"
+    end
+
+    test "raises ArgumentError for invalid UTF-8" do
+      expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
+
+      assert_error ArgumentError, expected_msg, fn -> IO.warn(<<255>>, []) end
     end
   end
 
