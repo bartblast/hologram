@@ -3356,6 +3356,102 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("io format: a tilde with a combining character starts no control sequence", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.list([
+            Type.integer(126),
+            Type.integer(769),
+            Type.integer(126),
+            Type.integer(112),
+          ]),
+          Type.list(),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("wrong number of arguments")],
+        ]),
+      );
+    });
+
+    it("io format: a tilde with more than one combining character starts no control sequence", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.list([
+            Type.integer(126),
+            Type.integer(769),
+            Type.integer(770),
+            Type.integer(126),
+            Type.integer(112),
+          ]),
+          Type.list(),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("wrong number of arguments")],
+        ]),
+      );
+    });
+
+    it("io format: a surrogate after a tilde with a combining character", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.list([
+            Type.integer(126),
+            Type.integer(769),
+            Type.integer(55296),
+            Type.integer(126),
+            Type.integer(112),
+          ]),
+          Type.list(),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("wrong number of arguments")],
+        ]),
+      );
+    });
+
+    it("io format: a character between a tilde with a combining character and an integer that is no character", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.list([
+            Type.integer(126),
+            Type.integer(769),
+            Type.integer(97),
+            Type.integer(1114112),
+            Type.integer(126),
+            Type.integer(112),
+          ]),
+          Type.list(),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("wrong number of arguments")],
+        ]),
+      );
+    });
+
     it("io format: truncated", () => {
       const result = formatIoError(
         "format",
@@ -3412,6 +3508,38 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
         "format",
         Type.list([
           Type.list([Type.integer(126), Type.integer(49), Type.integer(-1)]),
+          Type.list(),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: an integer that is no character after a tilde with a combining character", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.list([
+            Type.integer(126),
+            Type.integer(769),
+            Type.integer(1114112),
+          ]),
+          Type.list(),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    // OTP's formatter raises here. The client gives the bare "argument error" instead.
+    it("io format: a negative integer after a tilde with a combining character", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.list([Type.integer(126), Type.integer(769), Type.integer(-1)]),
           Type.list(),
         ]),
         Type.tuple([Type.atom("device"), Type.atom("format")]),

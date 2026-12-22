@@ -1317,6 +1317,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "io format: a tilde with a combining character starts no control sequence" do
+      assert format_io_error(:format, [[126, 769, 126, 112], []], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: a tilde with more than one combining character starts no control sequence" do
+      assert format_io_error(:format, [[126, 769, 770, 126, 112], []], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: a surrogate after a tilde with a combining character" do
+      assert format_io_error(:format, [[126, 769, 0xD800, 126, 112], []], {:device, :format}) ==
+               %{
+                 1 => "wrong number of arguments"
+               }
+    end
+
+    test "io format: a character between a tilde with a combining character and an integer that is no character" do
+      assert format_io_error(
+               :format,
+               [[126, 769, 97, 0x110000, 126, 112], []],
+               {:device, :format}
+             ) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
     test "io format: truncated" do
       assert format_io_error(:format, ["abc~5.2t", [1]], {:device, :format}) == %{
                1 => "format string invalid (truncated)"
@@ -1340,6 +1369,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     test "io format: a negative control character after a width" do
       assert_raise ArgumentError, fn ->
         format_io_error(:format, [[126, ?1, -1], []], {:device, :format})
+      end
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: an integer that is no character after a tilde with a combining character" do
+      assert_raise FunctionClauseError, fn ->
+        format_io_error(:format, [[126, 769, 0x110000], []], {:device, :format})
+      end
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: a negative integer after a tilde with a combining character" do
+      assert_raise FunctionClauseError, fn ->
+        format_io_error(:format, [[126, 769, -1], []], {:device, :format})
       end
     end
 

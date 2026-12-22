@@ -17,7 +17,8 @@ const Erlang_Erl_Stdlib_Errors = {
   // Mirrors erl_lint:check_format_string/2 when it's not strict. Returns {types}, the types of the
   // arguments the format string takes ("float", "fun", "int", "string" or "term"), or {error} with
   // the text that says what is wrong with it. The error is null for a control sequence that ends in
-  // an integer that is no character, for which OTP raises or gives a text that is no valid chardata.
+  // an integer that is no character, for which OTP raises or gives a text that is no valid chardata,
+  // and for such an integer after a "~" with combining characters, for which OTP raises.
   // Start _check_format_string/1
   "_check_format_string/1": (format) => {
     let chars;
@@ -47,6 +48,14 @@ const Erlang_Erl_Stdlib_Errors = {
     };
 
     const isDigit = (char) => char !== null && char >= "0" && char <= "9";
+
+    // No character below U+0300 combines with the one before it.
+    const isJoinedToTilde = (char) =>
+      char >= 0x300 &&
+      char <= 0x10ffff &&
+      Array.from(
+        ERTS.graphemeSegmenter.segment(`~${String.fromCodePoint(char)}`),
+      ).length === 1;
 
     const typesByControl = {
       "~": [],
@@ -80,6 +89,20 @@ const Erlang_Erl_Stdlib_Errors = {
 
     while (index < chars.length) {
       if (at(index++) !== "~") {
+        continue;
+      }
+
+      // OTP looks for "~" as a whole grapheme cluster, so one with combining characters after it starts
+      // no control sequence. It reads one integer past the cluster, and raises if that is no character.
+      if (isJoinedToTilde(chars[index])) {
+        while (isJoinedToTilde(chars[index])) {
+          ++index;
+        }
+
+        if (chars[index] < 0 || chars[index] > 0x10ffff) {
+          return {error: null};
+        }
+
         continue;
       }
 
