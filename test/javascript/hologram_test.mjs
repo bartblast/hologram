@@ -1935,6 +1935,43 @@ describe("Hologram", () => {
       sinon.assert.notCalled(renderStub);
     });
 
+    it("tells the next page's fetch when a later navigation takes over", () => {
+      const fetchPageStub = sinon.stub(Client, "fetchPage");
+
+      ComponentRegistry.putEntry(
+        cid1,
+        Type.map([
+          [Type.atom("module"), module7],
+          [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
+        ]),
+      );
+
+      // Only the action is stubbed: building the next page's path calls the page's module.
+      callNamedFunctionStub.callsFake((module, fun, args, context) =>
+        fun.value === "action"
+          ? Type.componentStruct({nextPage: module7})
+          : callNamedFunctionStub.wrappedMethod.call(
+              Interpreter,
+              module,
+              fun,
+              args,
+              context,
+            ),
+      );
+
+      try {
+        Hologram.executeAction(actionFor(cid1));
+
+        const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+        assert.isFalse(isTakenOver());
+
+        Hologram.beginNavigation();
+        assert.isTrue(isTakenOver());
+      } finally {
+        fetchPageStub.restore();
+      }
+    });
+
     it("waits for the store before leaving for a next page the server answers with no page", async () => {
       const fetchPageStub = sinon.stub(Client, "fetchPage");
       const navigating = sinon.stub(BrowserLocation, "assign");
@@ -2956,6 +2993,7 @@ describe("Hologram", () => {
           module7,
           sinon.match.func,
           sinon.match.func,
+          {isTakenOver: sinon.match.func},
         );
 
         sinon.assert.notCalled(loadNewPageStub);
@@ -3038,6 +3076,7 @@ describe("Hologram", () => {
         module7,
         sinon.match.func,
         sinon.match.func,
+        {isTakenOver: sinon.match.func},
       );
 
       sinon.assert.notCalled(loadNewPageStub);
@@ -3067,6 +3106,109 @@ describe("Hologram", () => {
 
       sinon.assert.notCalled(clientFetchPageStub);
       sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, payload);
+    });
+
+    // The page request of a click waits for the subscriptions of the page on screen to be bound.
+    describe("while the subscriptions of the page on screen are being bound", () => {
+      let answerBinding, binding, fetchStub, instanceId, loadAfreshStub;
+
+      const click = () =>
+        Hologram.executeLoadPrefetchedPageAction(
+          loadPrefetchedPageAction,
+          eventTargetNode,
+        );
+
+      const endBinding = async () => {
+        answerBinding({ok: true});
+        await binding;
+        await waitForEventLoop();
+      };
+
+      const pageRequestCount = () =>
+        fetchStub.args.filter(([url]) => url.startsWith("/hologram/page/"))
+          .length;
+
+      beforeEach(() => {
+        clientFetchPageStub.callsFake(clientFetchPageStub.wrappedMethod);
+        loadAfreshStub = sinon.stub(Hologram, "loadAfresh");
+
+        // A page request is never answered.
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(
+          (url) =>
+            new Promise((resolve) => {
+              if (url === "/hologram/subscriptions") {
+                answerBinding = resolve;
+              }
+            }),
+        );
+
+        eventTargetNode = {__hologramId__: "dummy_hologram_id"};
+        Hologram.prefetchedPages = new Map();
+        IdentityTracker.init("1.tag-1");
+
+        instanceId = App.instanceId;
+        App.instanceId = "test-instance-id";
+
+        binding = Client.bindSubscriptions(
+          Math.max(PageEpochs.domEpoch, PageEpochs.registryEpoch),
+        );
+      });
+
+      afterEach(() => {
+        fetchStub.restore();
+        loadAfreshStub.restore();
+        App.instanceId = instanceId;
+        Hologram.prefetchedPages = new Map();
+        App.subscriptionReceiptRegistry.releaseClaims();
+
+        IdentityTracker.documentPeriod = null;
+        IdentityTracker.period = null;
+        IdentityTracker.periods = new Set();
+        IdentityTracker.tag = null;
+      });
+
+      it("fetches the page once they are bound", async () => {
+        click();
+        await waitForEventLoop();
+
+        assert.equal(pageRequestCount(), 0);
+
+        await endBinding();
+
+        assert.equal(pageRequestCount(), 1);
+      });
+
+      it("drops the click when another navigation takes over", async () => {
+        click();
+        Hologram.beginNavigation();
+        await endBinding();
+
+        assert.equal(pageRequestCount(), 0);
+        assert.equal(Hologram.prefetchedPages.size, 0);
+        sinon.assert.notCalled(loadAfreshStub);
+      });
+
+      // The first click's fetch is dropped, and finds the second one's entry in its place.
+      it("fetches the page once when the link is clicked again after the entry timed out", async () => {
+        click();
+
+        const [firstEntry] = Hologram.prefetchedPages.values();
+        firstEntry.timestamp -= Config.fetchPageTimeoutMs + 1;
+
+        click();
+
+        const [secondEntry] = Hologram.prefetchedPages.values();
+        assert.notStrictEqual(secondEntry, firstEntry);
+
+        await endBinding();
+
+        assert.equal(pageRequestCount(), 1);
+        assert.deepStrictEqual(
+          [...Hologram.prefetchedPages.values()],
+          [secondEntry],
+        );
+        sinon.assert.notCalled(loadAfreshStub);
+      });
     });
   });
 
@@ -3162,6 +3304,7 @@ describe("Hologram", () => {
         module7,
         successCallbacks[0],
         sinon.match.func,
+        {isPrefetch: true},
       );
 
       assert.equal(successCallbacks.length, 1);
@@ -3213,6 +3356,7 @@ describe("Hologram", () => {
         module7,
         successCallbacks[0],
         sinon.match.func,
+        {isPrefetch: true},
       );
 
       assert.equal(successCallbacks.length, 1);
@@ -4926,6 +5070,16 @@ describe("Hologram", () => {
       sinon.assert.notCalled(fetchPageStub);
     });
 
+    it("tells a redirect hop's fetch when a later navigation takes over", async () => {
+      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
+
+      const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+      assert.isFalse(isTakenOver());
+
+      Hologram.beginNavigation();
+      assert.isTrue(isTakenOver());
+    });
+
     // The hop was asked for before the server stopped serving the tab, and answered after.
     it("waits for the store before handing over a redirect hop that names no page in a tab stopped meanwhile", async () => {
       let notPage, record;
@@ -6274,6 +6428,23 @@ describe("Hologram", () => {
 
         assert.equal(PageEpochs.domEpoch, 1);
         assert.equal(PageEpochs.registryEpoch, 0);
+      });
+
+      it("calls off the binding of the left page's subscriptions once the page is left", async () => {
+        let domEpochAtAbort = null;
+
+        const abortStub = sinon
+          .stub(Client, "abortBinding")
+          .callsFake(() => (domEpochAtAbort = PageEpochs.domEpoch));
+
+        try {
+          await Hologram.loadNewPage("/target", payloadFor("binding-left"));
+
+          sinon.assert.calledOnce(abortStub);
+          assert.equal(domEpochAtAbort, 1);
+        } finally {
+          abortStub.restore();
+        }
       });
 
       // The destination is on screen from the patch onward, but its mount waits on the bundle -
@@ -7747,7 +7918,9 @@ describe("Hologram", () => {
             ...payloadFor("pointed-1"),
             actorKey: "u1",
             identityPeriod: IdentityTracker.period,
+            syncLogSeq: "9007199254740995",
             syncPoint: "9007199254740993",
+            syncPolicyDigest: "p0",
             syncRebuildSeq: 3,
             syncRows: {},
             syncTokensDigest: "digest-1",
@@ -7768,7 +7941,9 @@ describe("Hologram", () => {
 
           sinon.assert.calledOnceWithMatch(dataLayer.ingestMountData, {
             pageDigest: "pointed-1",
+            syncLogSeq: "9007199254740995",
             syncPoint: "9007199254740993",
+            syncPolicyDigest: "p0",
             syncRebuildSeq: 3,
             syncTokensDigest: "digest-1",
           });
@@ -8527,6 +8702,89 @@ describe("Hologram", () => {
       // No page fetched before the mount is mounted after it.
       it("leave no claims behind", () => {
         assert.equal(App.subscriptionReceiptRegistry.claims.size, 0);
+      });
+
+      describe("binding them on the server", () => {
+        let bindStub, boundKeys, epochs;
+
+        const mountNextPage = (fields = {}) =>
+          mountPage(
+            receiptsPagePayload({
+              claimedSubReceipts: App.subscriptionReceiptRegistry.claim(),
+              subReceiptAdds: serialized(Type.list([lateReceipt])),
+              subReceiptDrops: serialized(
+                Type.list([
+                  Type.tuple([Type.atom("added"), Type.bitstring("layout")]),
+                ]),
+              ),
+              ...fields,
+            }),
+          );
+
+        beforeEach(() => {
+          boundKeys = null;
+          epochs = null;
+
+          bindStub = sinon.stub(Client, "bindSubscriptions").callsFake(() => {
+            boundKeys = [...App.subscriptionReceiptRegistry.entries.keys()];
+
+            epochs = {
+              dom: PageEpochs.domEpoch,
+              registry: PageEpochs.registryEpoch,
+            };
+          });
+        });
+
+        afterEach(() => bindStub.restore());
+
+        it("is done by the mount of a prefetched page, with the receipts it mounts with", async () => {
+          await mountNextPage({isPrefetched: true});
+
+          sinon.assert.calledOnce(bindStub);
+          sinon.assert.calledWithExactly(bindStub, epochs.registry);
+          assert.equal(epochs.dom, epochs.registry);
+
+          assert.sameMembers(boundKeys, [
+            key("granted"),
+            key("kept"),
+            key("late"),
+            key("refreshed"),
+          ]);
+        });
+
+        // Its request has bound them.
+        it("isn't done by the mount of a page a navigation fetched", async () => {
+          await mountNextPage();
+
+          assert.isTrue(
+            App.subscriptionReceiptRegistry.entries.has(key("late")),
+          );
+
+          sinon.assert.notCalled(bindStub);
+        });
+
+        it("isn't done by the mount of a restored page", async () => {
+          await mountNextPage({isPrefetched: true});
+          bindStub.resetHistory();
+
+          Hologram.restorePageState(
+            {
+              componentRegistryEntries: ComponentRegistry.entries,
+              instanceId: App.instanceId,
+              pageModule: receiptsPageModule,
+              pageParams: Type.map(),
+              requestedPage: null,
+              scrollPosition: null,
+              subscriptionReceipts: [],
+            },
+            null,
+          );
+
+          Hologram.mountWhenReady(true);
+
+          assert.isFalse(Hologram.isServedStateMounted);
+          sinon.assert.notCalled(bindStub);
+        });
       });
     });
 
@@ -9707,7 +9965,9 @@ describe("Hologram", () => {
         subReceiptDrops: serialized(Type.list()),
         syncCountTypes: {},
         syncCounts: {},
+        syncLogSeq: "9007199254740995",
         syncPoint: "9007199254740993",
+        syncPolicyDigest: "p0",
         syncRebuildSeq: 3,
         syncRows: {},
         syncTokensDigest: "digest-1",
@@ -9740,7 +10000,9 @@ describe("Hologram", () => {
 
         sinon.assert.calledOnceWithMatch(ingestMountData, {
           pageModule,
+          syncLogSeq: "9007199254740995",
           syncPoint: "9007199254740993",
+          syncPolicyDigest: "p0",
           syncRebuildSeq: 3,
           syncTokensDigest: "digest-1",
         });

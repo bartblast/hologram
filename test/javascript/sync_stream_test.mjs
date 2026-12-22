@@ -7,6 +7,7 @@ import {
   sinon,
 } from "./support/helpers.mjs";
 
+import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import Client from "../../assets/js/client.mjs";
 import Deltas from "../../assets/js/deltas.mjs";
@@ -854,9 +855,15 @@ describe("SyncStream", () => {
         applied_seq: 7,
         cursor: "Nzc4LjA",
         deltas: {put_entity: {}},
+        log_seq: 9,
       });
 
-      sinon.assert.calledOnceWithExactly(applying, {put_entity: {}});
+      sinon.assert.calledOnceWithExactly(
+        applying,
+        {put_entity: {}},
+        {logSeq: 9},
+      );
+
       sinon.assert.calledOnceWithExactly(landing, 7, written);
 
       assert.equal(SyncStream.syncCursor, "Nzc4LjA");
@@ -1480,6 +1487,26 @@ describe("SyncStream", () => {
       );
 
       assert.equal(persisting.firstCall.args[1], "Nzc4LjA");
+    });
+
+    // The frame makes the row's number final itself, which files it after the rows.
+    it("writes how far the log went when the frame's rows were read", () => {
+      const persisting = sinon.stub(Durability, "persistFrame");
+
+      LocalDatabase.raiseFinal(5);
+
+      eventSource.listeners.sync_deltas({
+        data: frame({
+          deltas: {put_entity: {[TASK]: [{id: "t1", server_updated_seq: 8}]}},
+          final_seq: 8,
+          log_seq: 9,
+        }),
+      });
+
+      const [record] = persisting.firstCall.args[0];
+
+      assert.equal(record.row.server_updated_seq, 8);
+      assert.equal(record.logSeq, 9);
     });
 
     // The marks the frame puts on this browser's own batches go down with its rows, onto the
@@ -2264,6 +2291,148 @@ describe("SyncStream", () => {
         assert.deepStrictEqual(LocalDatabase.takeStoredFactRemovals(), []);
         assert.equal(animationFrames.length, 1);
         sinon.assert.notCalled(persisting);
+      });
+
+      it("keeps how far the log went with the ones held, stored and told to the group", () => {
+        const telling = sinon.stub(Tabs, "post");
+
+        LocalDatabase.noteLogSeq(PROJECT, "p1", 5);
+
+        query({
+          ids: {[TASK]: ["t1", "t3"]},
+          links: {},
+          log_seq: 7,
+          scope: "held",
+        });
+
+        assert.equal(LocalDatabase.logSeq(TASK, "t1"), 7);
+        assert.isNull(LocalDatabase.logSeq(TASK, "t3"));
+
+        // A pair left its set.
+        assert.isNull(LocalDatabase.logSeq(PROJECT, "p1"));
+
+        assert.equal(persisting.firstCall.args[0][0].logSeq, 7);
+        assert.equal(telling.firstCall.args[0].records[0].logSeq, 7);
+      });
+
+      it("keeps it with a held row whose links it adds", () => {
+        query({
+          ids: {[PROJECT]: ["p1"], [TASK]: ["t1"]},
+          links: {[PROJECT]: {tasks: {p1: ["t1"]}}},
+          log_seq: 7,
+          scope: "held",
+        });
+
+        assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 7);
+      });
+
+      // A page rendered after the session read the row can have brought it back.
+      it("leaves a higher one with a held row whose links it tells again", () => {
+        LocalDatabase.replaceFacts(PROJECT, "tasks", "p1", ["t1"]);
+        LocalDatabase.noteLogSeq(PROJECT, "p1", 9);
+
+        query({
+          ids: {[PROJECT]: ["p1"], [TASK]: ["t1"]},
+          links: {[PROJECT]: {tasks: {p1: ["t1"]}}},
+          log_seq: 7,
+          scope: "held",
+        });
+
+        assert.equal(LocalDatabase.logSeq(PROJECT, "p1"), 9);
+      });
+
+      // The answer to the batch can come before what the session read ahead of the batch.
+      it("keeps none with a row an answer to this client's own batch changed", () => {
+        const batch = new Batch("cid");
+
+        batch.append({
+          entity_id: "t1",
+          entity_type: TASK,
+          new_data: {title: "mine"},
+          op: "update",
+          stamp: 1,
+        });
+
+        Overlay.push(batch);
+        Overlay.promote(batch, {});
+
+        query({
+          ids: {[TASK]: ["t1"]},
+          links: {},
+          log_seq: 7,
+          scope: "held",
+        });
+
+        assert.equal(LocalDatabase.baseRow(TASK, "t1").title, "mine");
+        assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+      });
+
+      it("keeps none with a row whose inverse such an answer changed", () => {
+        globalThis.Hologram.sync.model[TASK].inverses = {
+          projects: {
+            forward: "tasks",
+            reference: false,
+            sort: [],
+            toMany: true,
+            type: PROJECT,
+          },
+        };
+
+        Model.reset();
+
+        LocalDatabase.replaceFacts(TASK, "projects", "t1", []);
+
+        const batch = new Batch("cid");
+
+        batch.append({
+          entity_id: "p1",
+          entity_type: PROJECT,
+          op: "add_relationship",
+          relationship: "tasks",
+          target_id: "t1",
+        });
+
+        Overlay.push(batch);
+        Overlay.promote(batch, {});
+
+        query({
+          ids: {[TASK]: ["t1"]},
+          links: {[PROJECT]: {tasks: {p1: ["t1"]}}},
+          log_seq: 7,
+          scope: "held",
+        });
+
+        assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+      });
+
+      it("keeps none when the answer names none", () => {
+        LocalDatabase.noteLogSeq(TASK, "t1", 5);
+
+        query({ids: {[TASK]: ["t1"]}, links: {}, scope: "held"});
+
+        assert.isNull(LocalDatabase.logSeq(TASK, "t1"));
+      });
+
+      it("forgets it for the rows the group's links change, and takes the one of a record", () => {
+        LocalDatabase.noteLogSeq(PROJECT, "p1", 5);
+
+        SyncStream.receiveGroupHeld(
+          {[TASK]: ["t1"]},
+          {[PROJECT]: {tasks: {p1: ["t1"]}}},
+          [
+            {
+              facts: {},
+              id: "t1",
+              logSeq: 7,
+              row: {id: "t1"},
+              type: TASK,
+              waiting: null,
+            },
+          ],
+        );
+
+        assert.isNull(LocalDatabase.logSeq(PROJECT, "p1"));
+        assert.equal(LocalDatabase.logSeq(TASK, "t1"), 7);
       });
 
       it("tells the next page of rows can go out", () => {

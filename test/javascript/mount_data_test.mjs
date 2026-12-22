@@ -51,7 +51,9 @@ describe("MountData", () => {
     syncCountTypes: {count: "integer"},
     syncCounts: {count: 3},
     syncLazyKeys: {lazy: ["key"]},
+    syncLogSeq: "sync-log-seq",
     syncPoint: "sync-point",
+    syncPolicyDigest: "sync-policy-digest",
     syncRebuildSeq: 4,
     syncRows: {rows: []},
     syncTokensDigest: "sync-tokens-digest",
@@ -188,6 +190,7 @@ describe("MountData", () => {
           ...dataLayerFields,
           claimedSubReceipts,
           identityPeriod: "period-1",
+          isPrefetched: true,
           requestedPage: serializedRequestedPage,
         },
         pageModule,
@@ -198,6 +201,7 @@ describe("MountData", () => {
         ...dataLayerFields,
         claimedSubReceipts,
         identityPeriod: "period-1",
+        isPrefetched: true,
         requestedPage: {
           pageModule: requestedPageModule,
           pageParams: requestedPageParams,
@@ -213,6 +217,7 @@ describe("MountData", () => {
           ...absentDataLayerFields,
           claimedSubReceipts: null,
           identityPeriod: null,
+          isPrefetched: false,
           requestedPage: null,
         },
       );
