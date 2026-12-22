@@ -300,6 +300,12 @@ defmodule Hologram.Compiler.FixedOptions do
   def named_call_signs(_from, _named_call, _names), do: []
 
   @doc """
+  Returns the names of all rules.
+  """
+  @spec rules :: [rule]
+  def rules, do: Map.keys(@rules)
+
+  @doc """
   Returns the name and arity, as text, of the function in whose code the given one is written: the
   function itself, or the one the compiler made it out of.
   """

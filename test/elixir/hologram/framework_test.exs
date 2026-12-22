@@ -1092,6 +1092,19 @@ defmodule Hologram.FrameworkTest do
       assert Map.has_key?(availability, {:erlang, :apply, 2})
       refute Map.has_key?(availability, callback_call_vertex)
     end
+
+    test "option vertices are not keys", %{
+      stdlib_call_graph: graph,
+      erlang_funs_availability: availability
+    } do
+      option_vertices =
+        graph
+        |> Digraph.vertices()
+        |> Enum.filter(&CallGraph.option_vertex?/1)
+
+      assert CallGraph.option_vertex(:pretty_print) in option_vertices
+      refute Enum.any?(option_vertices, &Map.has_key?(availability, &1))
+    end
   end
 
   describe "erlang_funs_info/3" do

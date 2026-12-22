@@ -11,6 +11,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.DynamicCallSites
+  alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.IR
   alias Hologram.Component
   alias Hologram.Realtime
@@ -58,6 +59,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module48
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module49
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module5
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module50
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module6
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
@@ -149,6 +151,22 @@ defmodule Hologram.Compiler.CallGraphTest do
         body: %IR.Block{expressions: [expr]}
       }
     }
+  end
+
+  # A call of :io_lib.format/2 with the given format.
+  defp format_call_ir(format) do
+    %IR.RemoteFunctionCall{
+      module: %IR.AtomType{value: :io_lib},
+      function: :format,
+      args: [format, %IR.ListType{data: []}]
+    }
+  end
+
+  # The edges of the graph that lead from a function to an option vertex, sorted.
+  defp option_edges(call_graph) do
+    call_graph
+    |> sorted_edges()
+    |> Enum.filter(fn {_from_vertex, to_vertex} -> option_vertex?(to_vertex) end)
   end
 
   # The given MFAs that belong to the database driver.
@@ -695,6 +713,35 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute has_edge?(call_graph, {:lists, :reverse, 2}, callback_call_vertex())
     end
+
+    test "adds an edge from each rule's by-name vertex to its option vertex", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      assert option_edges(call_graph) == [
+               {option_by_name_vertex(:greek_casing), option_vertex(:greek_casing)},
+               {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
+               {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)}
+             ]
+    end
+
+    # The callers of a function without an edge to an option vertex have to be checked instead.
+    test "only edges from the functions of :io that take a format lead to guarded functions", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      from_vertices =
+        for {from_vertex, {module, function, arity}} <- sorted_edges(call_graph),
+            args = List.duplicate(:unknown, arity),
+            FixedOptions.call_signs(from_vertex, {:fixed, module}, {:fixed, function}, args) != [] do
+          from_vertex
+        end
+
+      assert from_vertices ==
+               for(name <- [:format, :fwrite], arity <- 1..3, do: {:io, name, arity})
+    end
   end
 
   test "add_vertex/2", %{empty_call_graph: call_graph} do
@@ -1166,6 +1213,148 @@ defmodule Hologram.Compiler.CallGraphTest do
       build(call_graph, ir, Module1)
 
       refute has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+    end
+
+    test "function definition IR, with a call that can need option code", %{
+      empty_call_graph: call_graph
+    } do
+      ir = fun_def_ir(format_call_ir(%IR.Variable{name: :x, version: 0}))
+
+      build(call_graph, ir, Module1)
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun, 1}, option_vertex(:pretty_print)},
+               {{Module1, :my_fun, 1}, {:io_lib, :format, 2}}
+             ]
+    end
+
+    test "function definition IR, with a call that needs no option code", %{
+      empty_call_graph: call_graph
+    } do
+      ir = fun_def_ir(format_call_ir(%IR.StringType{value: "~s"}))
+
+      build(call_graph, ir, Module1)
+
+      assert sorted_edges(call_graph) == [{{Module1, :my_fun, 1}, {:io_lib, :format, 2}}]
+    end
+
+    test "function definition IR, with a call that can need option code in a closure in an arg",
+         %{
+           empty_call_graph: call_graph
+         } do
+      closure = %IR.AnonymousFunctionType{
+        arity: 1,
+        captured_function: :format,
+        captured_module: :io_lib,
+        clauses: [
+          %IR.FunctionClause{
+            params: [%IR.Variable{name: :y, version: 1}],
+            guards: [],
+            body: %IR.Block{
+              expressions: [format_call_ir(%IR.Variable{name: :y, version: 1})]
+            }
+          }
+        ]
+      }
+
+      ir =
+        fun_def_ir(%IR.LocalFunctionCall{
+          function: :run,
+          args: [%IR.TupleType{data: [closure]}]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert option_edges(call_graph) == [{{Module1, :my_fun, 1}, option_vertex(:pretty_print)}]
+    end
+
+    test "function definition IR, with written-out apply/3 and spawn/3 calls of a guarded function",
+         %{empty_call_graph: call_graph} do
+      for {caller, name, format} <- [
+            {:apply_light, :apply, "~s"},
+            {:apply_heavy, :apply, "~p"},
+            {:spawn_light, :spawn, "~s"},
+            {:spawn_heavy, :spawn, "~p"}
+          ] do
+        ir =
+          fun_def_ir(caller, %IR.RemoteFunctionCall{
+            module: %IR.AtomType{value: :erlang},
+            function: name,
+            args: [
+              %IR.AtomType{value: :io_lib},
+              %IR.AtomType{value: :format},
+              %IR.ListType{data: [%IR.StringType{value: format}, %IR.ListType{data: []}]}
+            ]
+          })
+
+        build(call_graph, ir, Module1)
+      end
+
+      assert option_edges(call_graph) == [
+               {{Module1, :apply_heavy, 1}, option_vertex(:pretty_print)},
+               {{Module1, :spawn_heavy, 1}, option_vertex(:pretty_print)}
+             ]
+    end
+
+    test "function definition IR, with a call of a guarded function by its name", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.RemoteFunctionCall{
+          module: %IR.Variable{name: :x, version: 0},
+          function: :format,
+          args: [%IR.Variable{name: :x, version: 0}, %IR.ListType{data: []}]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert option_edges(call_graph) == [
+               {{Module1, :my_fun, 1}, option_by_name_vertex(:pretty_print)}
+             ]
+    end
+
+    # The call doesn't show the name, but the function's definition holds it.
+    test "function definition IR, with an apply/3 of a function name held by a variable", %{
+      empty_call_graph: call_graph
+    } do
+      ir =
+        fun_def_ir(%IR.Block{
+          expressions: [
+            %IR.MatchOperator{
+              left: %IR.Variable{name: :name, version: 1},
+              right: %IR.AtomType{value: :format}
+            },
+            %IR.RemoteFunctionCall{
+              module: %IR.AtomType{value: :erlang},
+              function: :apply,
+              args: [
+                %IR.Variable{name: :x, version: 0},
+                %IR.Variable{name: :name, version: 1},
+                %IR.ListType{
+                  data: [%IR.Variable{name: :x, version: 0}, %IR.ListType{data: []}]
+                }
+              ]
+            }
+          ]
+        })
+
+      build(call_graph, ir, Module1)
+
+      assert option_edges(call_graph) == [
+               {{Module1, :my_fun, 1}, option_by_name_vertex(:pretty_print)}
+             ]
+    end
+
+    test "function definition IR, with a rule's module as a value", %{
+      empty_call_graph: call_graph
+    } do
+      ir = fun_def_ir(%IR.MapType{data: [{%IR.AtomType{value: :a}, %IR.AtomType{value: :io}}]})
+
+      build(call_graph, ir, Module1)
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun, 1}, option_by_name_vertex(:pretty_print)}
+             ]
     end
 
     test "tuple type IR, which is an exported regex pattern", %{empty_call_graph: call_graph} do
@@ -2668,6 +2857,54 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert result == expected
     end
 
+    test "adds the edges to the option vertices", %{empty_call_graph: call_graph} do
+      info =
+        erlang_info(%{
+          {:fun_1, 0} => [{:option, :pretty_print}],
+          {:fun_2, 0} => [{:option_by_name, :unknown_feature}]
+        })
+
+      build_beam_module(call_graph, :my_module, info, nil)
+
+      assert sorted_edges(call_graph) == [
+               {{:my_module, :fun_1, 0}, option_vertex(:pretty_print)},
+               {{:my_module, :fun_2, 0}, option_by_name_vertex(:unknown_feature)}
+             ]
+    end
+
+    # write1/4 writes every kind of term, also for a format that needs no pretty printer.
+    test "adds no edge to an option vertex from the functions of io_lib every format reaches",
+         %{empty_call_graph: call_graph} do
+      build_beam_module(call_graph, :io_lib, CompiledErlang.info(:io_lib, @erlang_js_dir), nil)
+
+      from_vertices = for {from_vertex, _to_vertex} <- option_edges(call_graph), do: from_vertex
+
+      assert has_vertex?(call_graph, {:io_lib, :write1, 4})
+      refute {:io_lib, :write1, 4} in from_vertices
+      refute {:io_lib, :format, 2} in from_vertices
+      assert {:io_lib, :do_format_prompt, 2} in from_vertices
+    end
+
+    test "adds the same edges to the option vertices as the IR build", %{
+      empty_call_graph: ir_call_graph
+    } do
+      beam_call_graph =
+        start(erlang_info_plt: PLT.start(), beam_elixir_modules: MapSet.new([Module50]))
+
+      info = CompiledErlang.info(Module50, @erlang_js_dir)
+      build_beam_module(beam_call_graph, Module50, info, nil)
+      build(ir_call_graph, IR.for_module(Module50))
+
+      expected = [
+        {{Module50, :by_name, 2}, option_by_name_vertex(:pretty_print)},
+        {{Module50, :heavy_capitalize, 2}, option_vertex(:greek_casing)},
+        {{Module50, :heavy_format, 1}, option_vertex(:pretty_print)}
+      ]
+
+      assert option_edges(ir_call_graph) == expected
+      assert option_edges(beam_call_graph) == expected
+    end
+
     test "adds an edge to the module's records for each compiled function when it defines some",
          %{empty_call_graph: call_graph} do
       info =
@@ -2995,7 +3232,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       erlang_infos = %{
         my_module:
           erlang_info(%{
-            {:run, 0} => [:callback, {:other_module, :run, 0}, {:records, :rec_module}]
+            {:run, 0} => [
+              :callback,
+              {:option, :pretty_print},
+              {:option_by_name, :unknown_feature},
+              {:other_module, :run, 0},
+              {:records, :rec_module}
+            ]
           }),
         other_module: erlang_info(%{{:run, 0} => [{:my_module, :run, 0}]}),
         rec_module: erlang_info(%{}, records?: true)
@@ -3035,6 +3278,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute :known_module in built_modules
       refute :atom_module in built_modules
       refute :"$callback_call" in built_modules
+      refute :"$option" in built_modules
+      refute :"$option_by_name" in built_modules
 
       reached_vertices = reach_state(call_graph).reached_vertices
       assert {:other_module, :run, 0} in reached_vertices
@@ -3625,7 +3870,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {6, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {7, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -3641,7 +3886,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {6, %{modules: modules}} =
+      {7, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -3656,7 +3901,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> start()
       |> dump(dump_path)
 
-      {6, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
+      {7, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -3671,7 +3916,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {6, %{erlang_infos: erlang_infos}} =
+      {7, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -3691,7 +3936,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {6, _state} =
+      assert {7, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -6607,7 +6852,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "does not load a dump with no BEAM-built Elixir modules written", %{dump_path: dump_path} do
       state = %{erlang_infos: %{}, graph: Digraph.new(), modules: MapSet.new(), reach: nil}
-      File.write!(dump_path, SerializationUtils.serialize({6, state}))
+      File.write!(dump_path, SerializationUtils.serialize({7, state}))
 
       assert load(start(), dump_path) == :error
     end
@@ -6956,6 +7201,30 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  test "option_by_name_vertex/1" do
+    assert option_by_name_vertex(:pretty_print) == {:"$option_by_name", :pretty_print, 0}
+  end
+
+  test "option_vertex/1" do
+    assert option_vertex(:pretty_print) == {:"$option", :pretty_print, 0}
+  end
+
+  describe "option_vertex?/1" do
+    test "option vertex" do
+      assert option_vertex?(option_vertex(:pretty_print))
+    end
+
+    test "by-name vertex" do
+      assert option_vertex?(option_by_name_vertex(:pretty_print))
+    end
+
+    test "other vertices" do
+      refute option_vertex?({:my_module, :pretty_print, 0})
+      refute option_vertex?(MyModule)
+      refute option_vertex?({:dynamic_call, {MyModule, :f, 0}, :g, 1, {:param, 0}})
+    end
+  end
+
   describe "page_impl_seeds/2" do
     test "lists the struct types broadcast callers' code names" do
       modules =
@@ -7067,6 +7336,41 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       patch(call_graph, PLT.put(PLT.start(), Module1, module_ir.(callback_call)), diff)
       assert has_edge?(call_graph, {Module1, :my_fun, 1}, callback_call_vertex())
+    end
+
+    test "rebuilds the edge to an option vertex of an edited module", %{module_info_plt: plt} do
+      module_ir = fn format ->
+        %IR.ModuleDefinition{
+          module: %IR.AtomType{value: Module1},
+          body: %IR.Block{expressions: [fun_def_ir(format_call_ir(format))]}
+        }
+      end
+
+      full_build = fn format ->
+        [module_info_plt: plt]
+        |> start()
+        |> add_non_discoverable_edges()
+        |> build(module_ir.(format))
+      end
+
+      light = %IR.StringType{value: "~s"}
+      heavy = %IR.StringType{value: "~p"}
+
+      light_graph = get_graph(full_build.(light))
+      heavy_graph = get_graph(full_build.(heavy))
+
+      edge = {{Module1, :my_fun, 1}, option_vertex(:pretty_print)}
+      refute edge in Digraph.edges(light_graph)
+      assert edge in Digraph.edges(heavy_graph)
+
+      call_graph = full_build.(light)
+      diff = %{added_modules: [], removed_modules: [], edited_modules: [Module1]}
+
+      patch(call_graph, PLT.put(PLT.start(), Module1, module_ir.(heavy)), diff)
+      assert get_graph(call_graph) == heavy_graph
+
+      patch(call_graph, PLT.put(PLT.start(), Module1, module_ir.(light)), diff)
+      assert get_graph(call_graph) == light_graph
     end
 
     test "removes modules", %{empty_call_graph: call_graph} do
@@ -7594,6 +7898,28 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert PLT.get!(call_graph.erlang_info_plt, :module_1) == info
     end
 
+    test "replaces the edges to the option vertices", %{call_graph: call_graph} do
+      light = erlang_info(%{{:run, 0} => [{:io_lib, :format, 2}]})
+      heavy = erlang_info(%{{:run, 0} => [{:io_lib, :format, 2}, {:option, :pretty_print}]})
+
+      full_build = fn info ->
+        [erlang_info_plt: PLT.start()]
+        |> start()
+        |> add_non_discoverable_edges()
+        |> build_beam_module(:module_1, info, nil)
+      end
+
+      call_graph
+      |> add_non_discoverable_edges()
+      |> build_beam_module(:module_1, light, nil)
+
+      patch_erlang_modules(call_graph, PLT.start(), %{module_1: heavy})
+      assert get_graph(call_graph) == get_graph(full_build.(heavy))
+
+      patch_erlang_modules(call_graph, PLT.start(), %{module_1: light})
+      assert get_graph(call_graph) == get_graph(full_build.(light))
+    end
+
     test "replaces the edges between two changed modules", %{call_graph: call_graph} do
       call_graph
       |> build_beam_module(:module_1, erlang_info(%{{:run, 0} => [{:module_2, :old, 0}]}), nil)
@@ -7791,6 +8117,21 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "reachable_mfas/5" do
+    test "drops the option vertices" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge({Module5, :my_fun, 0}, option_by_name_vertex(:pretty_print))
+        |> Digraph.add_edge(option_by_name_vertex(:pretty_print), option_vertex(:pretty_print))
+
+      assert reachable_mfas(
+               graph,
+               [{Module5, :my_fun, 0}],
+               MapSet.new(),
+               module_info_plt_fixture()
+             ) ==
+               [{Module5, :my_fun, 0}]
+    end
+
     test "drops the callback call vertex" do
       graph = Digraph.add_edge(Digraph.new(), {Module5, :my_fun, 0}, callback_call_vertex())
 
@@ -8781,6 +9122,15 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "drops the callback call vertex" do
       graph = Digraph.add_edge(Digraph.new(), {Module5, :f5, 5}, callback_call_vertex())
+
+      assert unbounded_reachable_mfas(graph, [{Module5, :f5, 5}]) == [{Module5, :f5, 5}]
+    end
+
+    test "drops the option vertices" do
+      graph =
+        Digraph.new()
+        |> Digraph.add_edge({Module5, :f5, 5}, option_by_name_vertex(:pretty_print))
+        |> Digraph.add_edge(option_by_name_vertex(:pretty_print), option_vertex(:pretty_print))
 
       assert unbounded_reachable_mfas(graph, [{Module5, :f5, 5}]) == [{Module5, :f5, 5}]
     end

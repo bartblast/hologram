@@ -13,6 +13,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.DynamicCallGate
   alias Hologram.Compiler.DynamicCallSites
+  alias Hologram.Compiler.FixedOptions
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.SpawnFunctions
   alias Hologram.Reflection
@@ -138,7 +139,7 @@ defmodule Hologram.Compiler.CallGraph do
   # One bump per release is enough: if the value already differs from the one at the last release
   # tag, leave it (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`,
   # nothing printed meaning 0).
-  @dump_version 6
+  @dump_version 7
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -598,6 +599,10 @@ defmodule Hologram.Compiler.CallGraph do
   # See records_vertex/1.
   @records_function :"$records"
 
+  # The modules of the option vertices (see option_vertex/1 and option_by_name_vertex/1).
+  @option_module :"$option"
+  @option_by_name_module :"$option_by_name"
+
   # These functions are transpiled manually for at least one of the following reasons:
   # * the transpiled output is too large
   # * the transpiled output is deeply nested
@@ -941,9 +946,14 @@ defmodule Hologram.Compiler.CallGraph do
   edges needed by client-runtime mechanisms (e.g. error message derivation),
   edges from the functions of IO.ANSI that return escape codes to the port that
   shows them in the browser's console, edges from the functions of :io that take
-  a format to the port that explains their errors, and an edge from each ported
+  a format to the port that explains their errors, an edge from each ported
   Erlang function that calls callbacks to the callback call vertex (see
-  `callback_call_vertex/0`).
+  `callback_call_vertex/0`), and an edge from each rule's by-name vertex to its
+  option vertex (see `option_by_name_vertex/1`).
+
+  An edge to a function `Hologram.Compiler.FixedOptions` guards gives its caller no
+  edge to an option vertex. The only such edges are those from the functions of :io
+  that take a format, whose own callers are checked for it.
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
@@ -951,6 +961,9 @@ defmodule Hologram.Compiler.CallGraph do
       Enum.flat_map(@edges_used_by_client_runtime, fn {_mechanism, edges} -> edges end)
 
     callback_call_edges = Enum.map(@async_ported_erlang_mfas, &{&1, @callback_call_vertex})
+
+    option_edges =
+      Enum.map(FixedOptions.rules(), &{option_by_name_vertex(&1), option_vertex(&1)})
 
     update_graph(pid, fn graph ->
       graph
@@ -960,6 +973,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Digraph.add_edges(@erlang_mfa_edges)
       |> Digraph.add_edges(@io_format_edges)
       |> Digraph.add_edges(callback_call_edges)
+      |> Digraph.add_edges(option_edges)
     end)
 
     call_graph
@@ -1044,6 +1058,7 @@ defmodule Hologram.Compiler.CallGraph do
     |> add_vertex(fun_def_vertex)
     |> add_tracked_call_edges(fun_def_vertex, clause, protocol?)
     |> maybe_add_callback_call_edge(fun_def_vertex, clause, protocol?)
+    |> add_option_edges(fun_def_vertex, clause)
     |> build(clause, fun_def_vertex)
   end
 
@@ -1246,6 +1261,12 @@ defmodule Hologram.Compiler.CallGraph do
   one that calls nothing. A protocol's functions get no edge to the callback call vertex, as in the
   IR build. When its BEAM file is gone (the info's digest is `:missing`), the module is neither
   recorded nor given module vertex edges.
+
+  A function that can need the code only some option values need has an edge to the option vertex of
+  the rule, or to its by-name vertex (see `option_vertex/1` and `option_by_name_vertex/1`), as in the
+  IR build. Either build can add such an edge where the other finds none is needed, since the module
+  a spawn or `hibernate/3` call names is just an atom in the instructions, and one a capture names
+  can be gone from them. An extra edge only costs size.
 
   With the module's definition IR, an Elixir module gets the dynamic and the indirect calls of each
   of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
@@ -2207,6 +2228,34 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns the vertex a function has an edge to when it can need the code of the given rule in a way
+  that can also reach a guarded function only another bundle holds: it calls the function by a name
+  alone, or names one of the rule's modules as a value (see `Hologram.Compiler.FixedOptions`). Its
+  only edge leads to the rule's option vertex. It's shaped like an MFA, of a module that doesn't
+  exist.
+  """
+  @spec option_by_name_vertex(FixedOptions.rule()) :: mfa
+  def option_by_name_vertex(rule), do: {@option_by_name_module, rule, 0}
+
+  @doc """
+  Returns the vertex a function has an edge to when it can need the code of the given rule, the code
+  only some option values need (see `Hologram.Compiler.FixedOptions`). It's shaped like an MFA, of a
+  module that doesn't exist, and it has no edges of its own.
+  """
+  @spec option_vertex(FixedOptions.rule()) :: mfa
+  def option_vertex(rule), do: {@option_module, rule, 0}
+
+  @doc """
+  Returns true when the given vertex is an option vertex or a by-name one (see `option_vertex/1` and
+  `option_by_name_vertex/1`).
+  """
+  @spec option_vertex?(vertex) :: boolean
+  def option_vertex?({module, _rule, _arity}),
+    do: module in [@option_module, @option_by_name_module]
+
+  def option_vertex?(_vertex), do: false
+
+  @doc """
   Returns `page_impl_seeds/2` of the given call graph, read inside its agent so that the graph is
   not copied out.
   """
@@ -2733,7 +2782,7 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.filter(fn
       @callback_call_vertex -> false
       # Some protocol implementations are referenced but not actually implemented, e.g. Collectable.Atom
-      {module, _function, _arity} -> Reflection.module?(module)
+      {module, _function, _arity} = mfa -> not option_vertex?(mfa) and Reflection.module?(module)
       _module_vertex -> false
     end)
   end
@@ -2797,6 +2846,20 @@ defmodule Hologram.Compiler.CallGraph do
     |> add_edge(module, {module, :action, 3})
     |> add_edge(module, {module, :init, 2})
     |> add_edge(module, {module, :template, 0})
+  end
+
+  # An edge from the function to the option vertex or the by-name vertex of each rule whose code its
+  # clause can need.
+  defp add_option_edges(call_graph, fun_def_vertex, clause) do
+    names = FixedOptions.ir_names(clause)
+
+    edges =
+      clause
+      |> option_signs(fun_def_vertex, names)
+      |> Enum.uniq()
+      |> Enum.map(&{fun_def_vertex, option_sign_vertex(&1)})
+
+    add_edges(call_graph, edges)
   end
 
   # An edge from the function to each dynamic and indirect call its clause holds, so that the call is
@@ -2973,6 +3036,36 @@ defmodule Hologram.Compiler.CallGraph do
 
     call_graph
   end
+
+  # The parts of a call's IR that are values: its args and a module that isn't written out, without
+  # the module and the function an apply/3 or a spawn has written out.
+  defp call_values(%IR.LocalFunctionCall{args: args}), do: args
+
+  defp call_values(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: :erlang},
+         function: :apply,
+         args: [%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{data: args}]
+       }),
+       do: args
+
+  defp call_values(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: :erlang},
+         function: function,
+         args: args
+       })
+       when is_spawn(function, length(args)) do
+    case SpawnFunctions.split(function, args, &match?(%IR.AtomType{}, &1)) do
+      {%IR.AtomType{}, %IR.AtomType{}, %IR.ListType{data: spawned_args}, other_args} ->
+        [other_args, spawned_args]
+
+      _not_written_out ->
+        args
+    end
+  end
+
+  defp call_values(%IR.RemoteFunctionCall{module: %IR.AtomType{}, args: args}), do: args
+
+  defp call_values(%IR.RemoteFunctionCall{module: module, args: args}), do: [module | args]
 
   # Whether the IR calls an anonymous function, makes an apply/3 that names its module, function or
   # arguments only at runtime, or, when dynamic_remote_call? is true, a remote call on a module only
@@ -3153,6 +3246,10 @@ defmodule Hologram.Compiler.CallGraph do
   defp erlang_call_targets({:module, named_module}, _module, true), do: [named_module]
 
   defp erlang_call_targets({:module, _named_module}, _module, false), do: []
+
+  defp erlang_call_targets({kind, _rule} = sign, _module, _names_modules?)
+       when kind in [:option, :option_by_name],
+       do: [option_sign_vertex(sign)]
 
   defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module, _names_modules?),
     do: [mfa]
@@ -3419,7 +3516,8 @@ defmodule Hologram.Compiler.CallGraph do
     mfas =
       Enum.filter(
         vertices,
-        &(match?({_module, _function, _arity}, &1) and &1 != @callback_call_vertex)
+        &(match?({_module, _function, _arity}, &1) and &1 != @callback_call_vertex and
+            not option_vertex?(&1))
       )
 
     # Asked once per module: a page can reach thousands of functions of a few Erlang modules, and
@@ -3460,7 +3558,7 @@ defmodule Hologram.Compiler.CallGraph do
   # unbuilt module (see unbuilt_module?/4), or the vertex of such a module when building it would
   # give that vertex edges, which no Erlang module does: its name is often just an atom in some data.
   # A dynamic or an indirect call exists only once its function's module is built. The callback vertex
-  # names no real module.
+  # and the option vertices name no real module.
   defp frontier_vertex?(
          {:dynamic_call, _mfa, _name, _arity, _kind},
          _modules,
@@ -3480,12 +3578,13 @@ defmodule Hologram.Compiler.CallGraph do
   defp frontier_vertex?(@callback_call_vertex, _modules, _module_infos, _erlang_infos), do: false
 
   defp frontier_vertex?(
-         {module, _function, _arity},
+         {module, _function, _arity} = mfa,
          graph_modules,
          module_info_plt,
          erlang_info_plt
        ) do
-    unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
+    not option_vertex?(mfa) and
+      unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
   end
 
   defp frontier_vertex?(module, graph_modules, module_info_plt, erlang_info_plt) do
@@ -3890,6 +3989,49 @@ defmodule Hologram.Compiler.CallGraph do
   defp module_flag?(%CallGraph{module_info_plt: module_info_plt}, module, flag) do
     flag?(module_info_plt, module, flag)
   end
+
+  defp option_sign_vertex({:option, rule}), do: option_vertex(rule)
+
+  defp option_sign_vertex({:option_by_name, rule}), do: option_by_name_vertex(rule)
+
+  # The signs of the calls the IR holds and of the atoms it names as values, at any depth (see
+  # FixedOptions.ir_signs/3). The module and the function a call has written out are no values.
+  defp option_signs(%call_struct{} = call, from_vertex, names)
+       when call_struct in [IR.LocalFunctionCall, IR.RemoteFunctionCall] do
+    value_signs =
+      call
+      |> call_values()
+      |> option_signs(from_vertex, names)
+
+    FixedOptions.ir_signs(call, from_vertex, names) ++ value_signs
+  end
+
+  defp option_signs(%IR.AtomType{} = atom, from_vertex, names),
+    do: FixedOptions.ir_signs(atom, from_vertex, names)
+
+  defp option_signs(%_struct{} = ir, from_vertex, names) do
+    ir
+    |> Map.from_struct()
+    |> Map.values()
+    |> option_signs(from_vertex, names)
+  end
+
+  defp option_signs(list, from_vertex, names) when is_list(list),
+    do: Enum.flat_map(list, &option_signs(&1, from_vertex, names))
+
+  defp option_signs(map, from_vertex, names) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> option_signs(from_vertex, names)
+  end
+
+  defp option_signs(tuple, from_vertex, names) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> option_signs(from_vertex, names)
+  end
+
+  defp option_signs(_ir, _from_vertex, _names), do: []
 
   # The walk of a page's client code: from its entry MFAs, then through the client code of the
   # components its templatables' server callbacks reference. Returns the state and the

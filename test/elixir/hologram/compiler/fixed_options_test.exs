@@ -492,6 +492,10 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     end
   end
 
+  test "rules/0" do
+    assert Enum.sort(rules()) == [:greek_casing, :pretty_print, :unknown_feature]
+  end
+
   test "source_function/2" do
     assert source_function(:my_fun, 2) == "my_fun/2"
     assert source_function(:"-my_fun/2-fun-0-", 1) == "my_fun/2"
