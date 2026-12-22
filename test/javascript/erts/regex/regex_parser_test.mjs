@@ -717,6 +717,48 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses ^ after an \\E as negation", () => {
+        assert.deepEqual(RegexParser.parse("[\\E^a]"), {
+          type: "class",
+          negated: true,
+          items: [lit("a")],
+        });
+      });
+
+      it("parses ^ after an empty quote as negation", () => {
+        assert.deepEqual(RegexParser.parse("[\\Q\\E^]]"), {
+          type: "class",
+          negated: true,
+          items: [lit("]")],
+        });
+      });
+
+      it("parses ^ after a space in extended-more mode as negation", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[ ^a]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: true, items: [lit("a")]},
+          ),
+        );
+      });
+
+      it("parses second ^ as literal", () => {
+        assert.deepEqual(RegexParser.parse("[^\\E^]"), {
+          type: "class",
+          negated: true,
+          items: [lit("^")],
+        });
+      });
+
+      it("parses quoted ^ as literal", () => {
+        assert.deepEqual(RegexParser.parse("[\\Q^\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("^")],
+        });
+      });
+
       it("parses [ as literal", () => {
         assert.deepEqual(RegexParser.parse("[[]"), {
           type: "class",

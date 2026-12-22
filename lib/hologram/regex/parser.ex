@@ -337,14 +337,10 @@ defmodule Hologram.Regex.Parser do
   defp parse_char_escape([]), do: unsupported()
 
   # Parses a character class with the chars past the [.
-  defp parse_character_class([?^ | rest], state) do
-    {items, rest} = parse_class_items(rest, state, false, true, [])
-    {{:class, true, items}, rest, state}
-  end
-
   defp parse_character_class(chars, state) do
-    {items, rest} = parse_class_items(chars, state, false, true, [])
-    {{:class, false, items}, rest, state}
+    {negated?, after_start} = parse_class_start(chars, state, false)
+    {items, rest} = parse_class_items(after_start, state, false, true, [])
+    {{:class, negated?, items}, rest, state}
   end
 
   # Parses a class member char or a range starting with it.
@@ -489,6 +485,26 @@ defmodule Hologram.Regex.Parser do
   defp parse_class_single_code_point([code_point | rest], false), do: {code_point, rest}
 
   defp parse_class_single_code_point([], _in_quote?), do: unsupported()
+
+  # Consumes the chars before the first class member and returns whether the class is negated with
+  # the chars past them. The ^ can come after chars that are ignored, matching PCRE2 behavior. A
+  # second ^ is the first member, and so is the content of a non-empty quote.
+  defp parse_class_start([?\\, ?E | rest], state, negated?) do
+    parse_class_start(rest, state, negated?)
+  end
+
+  defp parse_class_start([?\\, ?Q, ?\\, ?E | rest], state, negated?) do
+    parse_class_start(rest, state, negated?)
+  end
+
+  defp parse_class_start([char | rest], %{extended_more: true} = state, negated?)
+       when char in [?\s, ?\t] do
+    parse_class_start(rest, state, negated?)
+  end
+
+  defp parse_class_start([?^ | rest], state, false), do: parse_class_start(rest, state, true)
+
+  defp parse_class_start(chars, _state, negated?), do: {negated?, chars}
 
   # Takes the items in reverse order. A quantifier after ignored chars applies to the item before
   # them, matching PCRE2 behavior.

@@ -806,13 +806,7 @@ export default class RegexParser {
 
     this.#raiseIfPosixClassOutsideClass();
 
-    let negated = false;
-
-    if (this.#peek() === "^") {
-      negated = true;
-      this.#position++;
-    }
-
+    const negated = this.#parseClassStart();
     const items = [];
     let isFirstItem = true;
 
@@ -1029,6 +1023,31 @@ export default class RegexParser {
     if (codePoint !== null) return codePoint;
 
     this.#raiseEscapeError();
+  }
+
+  // Consumes the chars before the first class member and returns whether the
+  // class is negated. The ^ can come after chars that are ignored, matching
+  // PCRE2 behavior. A second ^ is the first member, and so is the content of
+  // a non-empty quote.
+  #parseClassStart() {
+    let negated = false;
+
+    while (true) {
+      const char = this.#peek();
+
+      if (this.#source.startsWith("\\E", this.#position)) {
+        this.#position += 2;
+      } else if (this.#source.startsWith("\\Q\\E", this.#position)) {
+        this.#position += 4;
+      } else if (this.#extendedMore && (char === " " || char === "\t")) {
+        this.#position++;
+      } else if (char === "^" && !negated) {
+        negated = true;
+        this.#position++;
+      } else {
+        return negated;
+      }
+    }
   }
 
   #parseConcatenation() {

@@ -410,6 +410,27 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("[\\Q\\E]]", []) == {:ok, {:class, false, [lit(?])]}}
     end
 
+    test "^ after an \\E" do
+      assert parse("[\\E^a]", []) == {:ok, {:class, true, [lit(?a)]}}
+    end
+
+    test "^ after an empty quote" do
+      assert parse("[\\Q\\E^]]", []) == {:ok, {:class, true, [lit(?])]}}
+    end
+
+    test "^ after a space with extended_more" do
+      assert parse("(?xx)[ ^a]", []) ==
+               {:ok, concat([{:option_setting, false, "xx", ""}, {:class, true, [lit(?a)]}])}
+    end
+
+    test "a second ^" do
+      assert parse("[^\\E^]", []) == {:ok, {:class, true, [lit(?^)]}}
+    end
+
+    test "a quoted ^" do
+      assert parse("[\\Q^\\E]", []) == {:ok, {:class, false, [lit(?^)]}}
+    end
+
     test "an astral range with unicode" do
       assert parse("[😀-😎]", [:unicode]) == {:ok, {:class, false, [{:range, 0x1F600, 0x1F60E}]}}
     end
