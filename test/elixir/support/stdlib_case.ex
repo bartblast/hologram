@@ -14,6 +14,10 @@ defmodule Hologram.Test.StdlibCase do
   # groups it's in.
   @type case_list :: [{String.t(), [atom]}]
 
+  # Where a suite comes from: Elixir's own tests, the tests of OTP's emulator (ERTS) or the ones of
+  # its stdlib.
+  @type suite_kind :: :elixir | :erts | :otp
+
   using do
     quote do
       import Hologram.Test.StdlibCase, only: [assert_suite_passes: 3]
@@ -26,10 +30,11 @@ defmodule Hologram.Test.StdlibCase do
   end
 
   @doc """
-  Runs the suite, like `{:otp, "proplists_SUITE"}` or `{:elixir, "tuple_test"}`, in headless Chrome
-  and flunks with every problem `problems/3` finds. Prints how many cases passed, failed, were
-  skipped and weren't run, the reason of each skipped one, how many callbacks of the suite and its
-  groups failed, and which end callbacks were never called because of a new browser.
+  Runs the suite, like `{:otp, "proplists_SUITE"}`, `{:erts, "tuple_SUITE"}` or
+  `{:elixir, "tuple_test"}`, in headless Chrome and flunks with every problem `problems/3` finds.
+  Prints how many cases passed, failed, were skipped and weren't run, the reason of each skipped
+  one, how many callbacks of the suite and its groups failed, and which end callbacks were never
+  called because of a new browser.
 
   ## Options
 
@@ -39,7 +44,7 @@ defmodule Hologram.Test.StdlibCase do
       shrinks once they pass (default: none)
     * `:not_run` - the cases that never start, for the ones that run too long (default: none)
   """
-  @spec assert_suite_passes({StdlibSources.kind(), String.t()}, Path.t(), keyword) :: :ok
+  @spec assert_suite_passes({suite_kind, String.t()}, Path.t(), keyword) :: :ok
   def assert_suite_passes({kind, name}, tmp_dir, opts) do
     opts = Keyword.validate!(opts, [:case_timeout, failing: [], not_run: []])
 
@@ -154,6 +159,13 @@ defmodule Hologram.Test.StdlibCase do
     |> StdlibSources.fetch!()
     |> Path.join("lib/elixir/test/elixir/#{name}.exs")
     |> StdlibSuite.compile_elixir!(beam_dir)
+  end
+
+  defp compile!(:erts, name, beam_dir) do
+    :otp
+    |> StdlibSources.fetch!()
+    |> Path.join("erts/emulator/test/#{name}.erl")
+    |> StdlibSuite.compile_otp!(beam_dir)
   end
 
   defp compile!(:otp, name, beam_dir) do
