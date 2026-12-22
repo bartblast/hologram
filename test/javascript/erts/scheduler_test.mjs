@@ -1560,6 +1560,28 @@ describe("Scheduler", () => {
         assertReturned(process);
       });
 
+      it("don't end it with normal through an alias", () => {
+        const process = runInProcess((self) =>
+          Scheduler.exitSignal(self.pid, self, normal, "signal"),
+        );
+
+        assertReturned(process);
+      });
+
+      it("end it through an alias with the reason, and with killed for kill", () => {
+        const process1 = runInProcess((self) =>
+          Scheduler.exitSignal(self.pid, self, reason, "signal"),
+        );
+
+        const process2 = runInProcess((self) => {
+          self.trapExit = true;
+          Scheduler.exitSignal(self.pid, self, kill, "signal");
+        });
+
+        assertExited(process1, reason);
+        assertExited(process2, killed);
+      });
+
       it("end it with killed when it sent kill to itself, trapping exits or not", () => {
         const process1 = runInProcess((self) => exit(self, kill));
 

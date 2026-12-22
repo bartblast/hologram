@@ -13818,6 +13818,117 @@ describe("Erlang", () => {
       ]);
     });
 
+    describe("to an alias", () => {
+      function aliasOf(process, mode = "explicit_unalias") {
+        const ref = ERTS.uniqueReference();
+        Scheduler.alias(process, ref, mode, false);
+
+        return ref;
+      }
+
+      it("ends a process that doesn't trap exits with the reason, and with killed for kill", () => {
+        const process1 = spawnWaiting();
+        const process2 = spawnWaiting();
+
+        assertBoxedTrue(exit(aliasOf(process1), reason));
+        assertBoxedTrue(exit(aliasOf(process2), kill));
+
+        assertExited(process1, reason);
+        assertExited(process2, killed);
+      });
+
+      it("does nothing to a process that doesn't trap exits for normal", () => {
+        const process = spawnWaiting();
+
+        assertBoxedTrue(exit(aliasOf(process), normal));
+
+        assert.strictEqual(process.status, "waiting");
+        assert.deepStrictEqual(process.mailbox, []);
+      });
+
+      it("gives a process that traps exits an EXIT message from the caller, but for kill", () => {
+        const process = spawnWaiting(true);
+        const ref = aliasOf(process);
+
+        assertBoxedTrue(exit(ref, reason));
+        assertBoxedTrue(exit(ref, normal));
+
+        assert.deepStrictEqual(process.mailbox, [
+          exitMessage(ERTS.INIT_PID, reason),
+          exitMessage(ERTS.INIT_PID, normal),
+        ]);
+
+        assertBoxedTrue(exit(ref, kill));
+        assertExited(process, killed);
+      });
+
+      it("ends the caller that sends its own alias a reason or kill", () => {
+        for (const [sent, expected] of [
+          [reason, reason],
+          [kill, killed],
+        ]) {
+          const {process, reached} = runInProcess(() =>
+            exit(aliasOf(Scheduler.current()), sent),
+          );
+
+          assert.isFalse(reached);
+          assertExited(process, expected);
+        }
+      });
+
+      it("does nothing to the caller that sends its own alias normal when it doesn't trap exits", () => {
+        const {process, reached} = runInProcess(() =>
+          assertBoxedTrue(exit(aliasOf(Scheduler.current()), normal)),
+        );
+
+        assert.isTrue(reached);
+        assert.strictEqual(process.status, "done");
+      });
+
+      it("gives the caller that traps exits an EXIT message for what it sends its own alias", () => {
+        let mailbox = null;
+
+        const {process, reached} = runInProcess(() => {
+          const current = Scheduler.current();
+          current.trapExit = true;
+          const ref = aliasOf(current);
+          assertBoxedTrue(exit(ref, normal));
+          assertBoxedTrue(exit(ref, reason));
+          mailbox = [...current.mailbox];
+        });
+
+        assert.isTrue(reached);
+
+        assert.deepStrictEqual(mailbox, [
+          exitMessage(process.pid, normal),
+          exitMessage(process.pid, reason),
+        ]);
+      });
+
+      it("leaves a reply alias, which still takes one message", () => {
+        const process = spawnWaiting(true);
+        const ref = aliasOf(process, "reply");
+
+        assertBoxedTrue(exit(ref, reason));
+        Scheduler.sendToAlias(ref, atomA);
+        Scheduler.sendToAlias(ref, atomB);
+
+        assert.deepStrictEqual(process.mailbox, [
+          exitMessage(ERTS.INIT_PID, reason),
+          atomA,
+        ]);
+      });
+
+      it("does nothing for an alias that was taken away", () => {
+        const process = spawnWaiting();
+        const ref = aliasOf(process);
+        Scheduler.unalias(process, ref);
+
+        assertBoxedTrue(exit(ref, kill));
+        assert.strictEqual(process.status, "waiting");
+      });
+    });
+
     // Client-only: the root process can't end, so the call stops with the exit.
     it("throws a ProcessExit outside the loop when the caller sends itself a reason that ends it", () => {
       for (const [sent, expected] of [
@@ -13832,7 +13943,7 @@ describe("Erlang", () => {
       }
     });
 
-    it("does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference", () => {
+    it("does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference that is no alias", () => {
       for (const dest of [
         deadPid(),
         Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]),

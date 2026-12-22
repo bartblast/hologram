@@ -7380,7 +7380,119 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert is_pid(pid)
     end
 
-    test "does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference" do
+    # Spawns a process that sets trap_exit, makes an alias with the options, and then sends the
+    # caller each message it gets. Gives the process, a monitor on it and the alias.
+    defp spawn_with_alias(trap_exit, opts \\ []) do
+      test_pid = self()
+
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          Process.flag(:trap_exit, trap_exit)
+          send(test_pid, {:alias, :erlang.alias(opts)})
+          forward_messages(test_pid)
+        end)
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert_receive {:alias, ref}
+      {pid, monitor, ref}
+    end
+
+    test "to an alias, ends a process that doesn't trap exits with the reason, and with killed for kill" do
+      {pid1, monitor1, ref1} = spawn_with_alias(false)
+      {pid2, monitor2, ref2} = spawn_with_alias(false)
+
+      assert :erlang.exit(ref1, :my_reason) === true
+      assert :erlang.exit(ref2, :kill) === true
+
+      assert_receive {:DOWN, ^monitor1, :process, ^pid1, :my_reason}
+      assert_receive {:DOWN, ^monitor2, :process, ^pid2, :killed}
+    end
+
+    test "to an alias, does nothing to a process that doesn't trap exits for normal" do
+      {pid, _monitor, ref} = spawn_with_alias(false)
+
+      assert :erlang.exit(ref, :normal) === true
+      send(pid, :alive)
+      assert_receive {:forwarded, :alive}
+    end
+
+    test "to an alias, gives a process that traps exits an EXIT message from the caller, but for kill" do
+      {pid, monitor, ref} = spawn_with_alias(true)
+      test_pid = self()
+
+      assert :erlang.exit(ref, :my_reason) === true
+      assert :erlang.exit(ref, :normal) === true
+
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :my_reason}}
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :normal}}
+
+      assert :erlang.exit(ref, :kill) === true
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    end
+
+    test "to an alias, ends the caller that sends its own alias a reason or kill" do
+      for {sent, expected} <- [my_reason: :my_reason, kill: :killed] do
+        {reason, _reached} =
+          run_in_process(fn _self ->
+            ref = :erlang.alias([])
+            :erlang.exit(ref, sent)
+          end)
+
+        assert reason == expected
+      end
+    end
+
+    test "to an alias, does nothing to the caller that sends its own alias normal when it doesn't trap exits" do
+      result =
+        run_in_process(fn _self ->
+          ref = :erlang.alias([])
+          assert :erlang.exit(ref, :normal) === true
+        end)
+
+      assert result == {:normal, true}
+    end
+
+    test "to an alias, gives the caller that traps exits an EXIT message for what it sends its own alias" do
+      test_pid = self()
+
+      {_reason, reached} =
+        run_in_process(fn self ->
+          Process.flag(:trap_exit, true)
+          ref = :erlang.alias([])
+          :erlang.exit(ref, :normal)
+          :erlang.exit(ref, :my_reason)
+
+          assert_receive {:EXIT, ^self, :normal}
+          assert_receive {:EXIT, ^self, :my_reason}
+          send(test_pid, :received)
+        end)
+
+      assert reached
+      assert_receive :received
+    end
+
+    test "to an alias, leaves a reply alias, which still takes one message" do
+      {_pid, _monitor, ref} = spawn_with_alias(true, [:reply])
+      test_pid = self()
+
+      assert :erlang.exit(ref, :my_reason) === true
+      send(ref, :a)
+      send(ref, :b)
+
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :my_reason}}
+      assert_receive {:forwarded, :a}
+      refute_receive {:forwarded, :b}
+    end
+
+    test "to an alias, does nothing for an alias that was taken away" do
+      ref = :erlang.alias([])
+      :erlang.unalias(ref)
+
+      assert :erlang.exit(ref, :kill) === true
+    end
+
+    test "does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference that is no alias" do
       {pid, monitor} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
 

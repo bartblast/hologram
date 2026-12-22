@@ -102,7 +102,8 @@ import Type from "../type.mjs";
 // 1. A kill sent with exitSignal() ends the process with the reason killed, trapping or not. Through
 //    a link, kill is a reason like any other.
 // 2. A process that traps exits gets the message {'EXIT', From, Reason}.
-// 3. A normal reason does nothing, unless the process sent the signal to itself with exitSignal().
+// 3. A normal reason does nothing, unless the process sent the signal to itself with exitSignal(),
+//    by its PID and not through an alias.
 // 4. Any other signal ends the process with the signal's reason.
 // Signals are delivered at once. A process that a signal ends sends signals of its own, so they are
 // handled from a list (see deliverExitSignals()), and a long chain of links doesn't grow the JS
@@ -118,7 +119,8 @@ import Type from "../type.mjs";
 // alias() makes an alias of a process: a reference that messages can be sent to with sendToAlias().
 // Its mode is "explicit_unalias", which keeps it until unalias(), or "reply", which also takes it
 // away when one message has been sent through it. The end of the process takes its aliases away. A
-// message sent to an alias that is gone is dropped.
+// message sent to an alias that is gone is dropped. An exit signal can be sent to the process of an
+// alias too, with exitSignal(), which leaves the alias as it is.
 //
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
@@ -807,9 +809,7 @@ function runBlocks(process, block, base) {
 
 // The reason the exit signal ends its process with, or null when it doesn't end it.
 function signalEndReason({from, process, reason, kind}) {
-  const isSentDirectly = kind === "exit";
-
-  if (isSentDirectly && isAtomNamed(reason, "kill")) {
+  if (kind !== "link" && isAtomNamed(reason, "kill")) {
     return Type.atom("killed");
   }
 
@@ -819,7 +819,7 @@ function signalEndReason({from, process, reason, kind}) {
 
   if (isAtomNamed(reason, "normal")) {
     const isSentToItself =
-      isSentDirectly &&
+      kind === "exit" &&
       Type.encodeMapKey(from) === Type.encodeMapKey(process.pid);
 
     return isSentToItself ? reason : null;
@@ -1120,9 +1120,9 @@ export default class Scheduler {
   }
 
   // Sends an exit signal to a live process from the process with the PID from. kind is "exit" for a
-  // signal sent with erlang:exit/2 and "link" for one that comes through a link. See the header for
-  // what a signal does. Throws a ProcessExit when it ends the running process, directly or through
-  // links.
+  // signal sent to a PID with erlang:exit/2, "signal" for one sent to an alias, and "link" for one
+  // that comes through a link. See the header for what a signal does. Throws a ProcessExit when it
+  // ends the running process, directly or through links.
   static exitSignal(from, process, reason, kind) {
     const ownReason = deliverExitSignals([{from, process, reason, kind}]);
 

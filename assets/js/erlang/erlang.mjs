@@ -4415,8 +4415,7 @@ const Erlang = {
   // Deps: []
 
   // The client has no distribution and no live ports, so a signal to a PID of another node or to a
-  // port goes nowhere, as one to a process that has ended. A reference names a process alias, which
-  // the client doesn't send signals to yet (#2672), so it goes nowhere too.
+  // port goes nowhere, as one to a process that has ended or to a reference that is no alias.
   // Start exit/2
   "exit/2": (dest, reason) => {
     const scheduler = Interpreter.scheduler();
@@ -4427,10 +4426,18 @@ const Erlang = {
       if (process !== null) {
         scheduler.exitSignal(scheduler.current().pid, process, reason, "exit");
       }
-    } else if (
-      !Type.isReference(dest) &&
-      (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE)
-    ) {
+    } else if (Type.isReference(dest)) {
+      const alias = scheduler.lookupAlias(dest);
+
+      if (alias !== null) {
+        scheduler.exitSignal(
+          scheduler.current().pid,
+          alias.process,
+          reason,
+          "signal",
+        );
+      }
+    } else if (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE) {
       Interpreter.raiseBifError("badarg", "erlang", "exit", [dest, reason]);
     }
 

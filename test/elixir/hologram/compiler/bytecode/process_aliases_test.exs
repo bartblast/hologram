@@ -168,4 +168,91 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
                [{:ok, {{:zero, :one, :two, :none}, true, true, false}}]
     end
   end
+
+  describe "exit/2 to an alias" do
+    # The process makes an alias, sets trap_exit and gets the signal from itself or from its parent.
+    # When it lives on, it ends with the message it got as the reason.
+    test "each reason, to an own alias and to another process's, trapping exits and not", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:aliases_test_exit, "f/3", """
+        f(Sender, Trap, Reason) ->
+          Parent = self(),
+          {Pid, Ref} = spawn_monitor(fun() ->
+            process_flag(trap_exit, Trap),
+            Alias = alias([]),
+            Result = case Sender of
+              own -> exit(Alias, Reason);
+              parent -> Parent ! {alias, Alias}, true
+            end,
+            exit({lived, Result, sender(next(), Parent)})
+          end),
+          Sent = case Sender of
+            own -> true;
+            parent -> receive {alias, A} -> exit(A, Reason) end
+          end,
+          receive {'DOWN', Ref, process, Pid, Down} -> {Sent, Down} end.
+
+        sender({'EXIT', Parent, Reason}, Parent) -> {'EXIT', parent, Reason};
+        sender({'EXIT', Pid, Reason}, _Parent) when Pid =:= self() -> {'EXIT', own, Reason};
+        sender(Message, _Parent) -> Message.
+        """)
+
+      calls_with_results =
+        for sender <- [:own, :parent],
+            {trap, reason, down} <- [
+              {false, :normal, {:lived, true, :none}},
+              {false, :boom, :boom},
+              {false, :kill, :killed},
+              {true, :normal, {:lived, true, {:EXIT, sender, :normal}}},
+              {true, :boom, {:lived, true, {:EXIT, sender, :boom}}},
+              {true, :kill, :killed}
+            ] do
+          {{:f, [sender, trap, reason]}, {:ok, {true, down}}}
+        end
+
+      {calls, results} = Enum.unzip(calls_with_results)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir, [:erlang]) == results
+    end
+
+    test "a reply alias still takes one message afterwards", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_exit_reply, "f/0", """
+        f() ->
+          Self = self(),
+          process_flag(trap_exit, true),
+          Alias = alias([reply]),
+          exit(Alias, boom),
+          {'EXIT', Self, Reason} = next(),
+          Alias ! one,
+          Alias ! two,
+          {Reason, next(), next()}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) ==
+               [{:ok, {:boom, :one, :none}}]
+    end
+
+    test "an alias that is gone", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_exit_gone, "f/1", """
+        f(unaliased) ->
+          Alias = alias([]),
+          unalias(Alias),
+          {exit(Alias, kill), next()};
+        f(ended) ->
+          Parent = self(),
+          {Pid, Ref} = spawn_monitor(fun() -> Parent ! {alias, alias([])} end),
+          Alias = receive {alias, A} -> A end,
+          receive {'DOWN', Ref, process, Pid, normal} -> ok end,
+          {exit(Alias, kill), next()}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, [:unaliased]}, {:f, [:ended]}], tmp_dir, [
+               :erlang
+             ]) == [{:ok, {true, :none}}, {:ok, {true, :none}}]
+    end
+  end
 end
