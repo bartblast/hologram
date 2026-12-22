@@ -44,6 +44,14 @@ defmodule Hologram.Template.Renderer do
   # https://html.spec.whatwg.org/multipage/syntax.html#void-elements
   @void_elems ~w(area base br col embed hr img input link meta param source track wbr)
 
+  # The HTML elements whose content loses a line feed right after the start tag when parsed.
+  # See leading_line_feed/3.
+  #
+  # https://html.spec.whatwg.org/multipage/parsing.html#parsing-main-inbody
+  #
+  # WARNING: must match LEADING_LINE_FEED_ELEMENTS in the client renderer (renderer.mjs).
+  @leading_line_feed_elems ~w(listing pre textarea)
+
   # The elements the HTML parser reads as raw text: their content reaches the language they hold -
   # JavaScript, CSS - without entity decoding, so entity-encoding it on the way out would put a
   # different program in the document than the tree holds. That goes for the HTML elements only: inside
@@ -2140,6 +2148,19 @@ defmodule Hologram.Template.Renderer do
 
   defp key_scope_parts(%{level: level, outer: outer}), do: (level || "") <> outer
 
+  # The HTML parser drops one line feed right after the start tag of a pre, a textarea or a listing,
+  # so content that starts with a line break is printed with a line feed in front of it, which the
+  # parser drops instead. A carriage return counts too, since the parser turns it, alone or with the
+  # line feed after it, into a line feed first. Takes the context the element sits in.
+  #
+  # WARNING: must match the client renderer's #printNoscriptNode (renderer.mjs).
+  defp leading_line_feed(tag_name, <<first_char, _rest::binary>>, context)
+       when tag_name in @leading_line_feed_elems and first_char in [?\n, ?\r] do
+    if HTMLNormalizer.element_namespace(tag_name, context) == :html, do: "\n", else: ""
+  end
+
+  defp leading_line_feed(_tag_name, _children_html, _context), do: ""
+
   # An initial page puts the nonce in the context when it is given one, and nothing otherwise.
   defp maybe_put_csp_nonce_context(page_component_struct, opts, true) do
     case opts[:csp_nonce] do
@@ -2330,7 +2351,9 @@ defmodule Hologram.Template.Renderer do
 
       children_html = print_node(children, tag_name, children_print_opts)
 
-      "<#{tag_name}#{attributes_html}>#{children_html}</#{tag_name}>"
+      leading_line_feed = leading_line_feed(tag_name, children_html, print_opts.context)
+
+      "<#{tag_name}#{attributes_html}>#{leading_line_feed}#{children_html}</#{tag_name}>"
     end
   end
 

@@ -6579,6 +6579,109 @@ defmodule Hologram.Template.RendererTest do
       end
     end
 
+    # The HTML parser drops one line feed right after the start tag of these elements.
+    for tag_name <- ["listing", "pre", "textarea"] do
+      test "text node starting with a line feed, inside #{tag_name} element" do
+        # <pre>{"\nx"}</pre>
+        dom = {:element, unquote(tag_name), [], [{:text, "\nx"}]}
+
+        assert print_dom(dom) == "<#{unquote(tag_name)}>\n\nx</#{unquote(tag_name)}>"
+      end
+
+      test "text node starting with a carriage return and a line feed, inside #{tag_name} element" do
+        # <pre>{"\r\nx"}</pre>
+        dom = {:element, unquote(tag_name), [], [{:text, "\r\nx"}]}
+
+        assert print_dom(dom) == "<#{unquote(tag_name)}>\n\r\nx</#{unquote(tag_name)}>"
+      end
+
+      test "text node starting with a carriage return, inside #{tag_name} element" do
+        # <pre>{"\rx"}</pre>
+        dom = {:element, unquote(tag_name), [], [{:text, "\rx"}]}
+
+        assert print_dom(dom) == "<#{unquote(tag_name)}>\n\rx</#{unquote(tag_name)}>"
+      end
+    end
+
+    test "text node starting with two line feeds, inside pre element" do
+      # <pre>{"\n\nx"}</pre>
+      dom = {:element, "pre", [], [{:text, "\n\nx"}]}
+
+      assert print_dom(dom) == "<pre>\n\n\nx</pre>"
+    end
+
+    test "text node with a line feed that isn't its first character, inside pre element" do
+      # <pre>{" \nx\n"}</pre>
+      dom = {:element, "pre", [], [{:text, " \nx\n"}]}
+
+      assert print_dom(dom) == "<pre> \nx\n</pre>"
+    end
+
+    test "text node starting with a line feed, after an empty text node, inside pre element" do
+      # <pre>{""}{"\nx"}</pre>
+      dom = {:element, "pre", [], [{:text, ""}, {:text, "\nx"}]}
+
+      assert print_dom(dom) == "<pre>\n\nx</pre>"
+    end
+
+    test "text node starting with a line feed, after a node that prints nothing, inside pre element" do
+      # <pre><window />{"\nx"}</pre>
+      dom = {:element, "pre", [], [nil, {:text, "\nx"}]}
+
+      assert print_dom(dom) == "<pre>\n\nx</pre>"
+    end
+
+    test "text node starting with a line feed, after a comment, inside pre element" do
+      # <pre><!--a-->{"\nx"}</pre>
+      dom = {:element, "pre", [], [{:public_comment, [{:text, "a"}]}, {:text, "\nx"}]}
+
+      assert print_dom(dom) == "<pre><!--a-->\nx</pre>"
+    end
+
+    test "text node starting with a line feed, inside an element in pre element" do
+      # <pre><b>{"\nx"}</b></pre>
+      dom = {:element, "pre", [], [{:element, "b", [], [{:text, "\nx"}]}]}
+
+      assert print_dom(dom) == "<pre><b>\nx</b></pre>"
+    end
+
+    test "trusted HTML node starting with a line feed, inside pre element" do
+      # <pre>{trust_html("\nx")}</pre>
+      dom = {:element, "pre", [], [{:trusted_html, "\nx"}]}
+
+      assert print_dom(dom) == "<pre><!--hologram-html-->\nx<!--/hologram-html--></pre>"
+    end
+
+    for tag_name <- ["math", "svg"] do
+      test "text node starting with a line feed, inside textarea element in #{tag_name}" do
+        # <svg><textarea>{"\nx"}</textarea></svg>
+        dom =
+          {:element, unquote(tag_name), [], [{:element, "textarea", [], [{:text, "\nx"}]}]}
+
+        assert print_dom(dom) ==
+                 "<#{unquote(tag_name)}><textarea>\nx</textarea></#{unquote(tag_name)}>"
+      end
+    end
+
+    test "text node starting with a line feed, inside textarea element in foreignObject" do
+      # <svg><foreignObject><textarea>{"\nx"}</textarea></foreignObject></svg>
+      dom =
+        {:element, "svg", [],
+         [
+           {:element, "foreignObject", [], [{:element, "textarea", [], [{:text, "\nx"}]}]}
+         ]}
+
+      assert print_dom(dom) ==
+               "<svg><foreignObject><textarea>\n\nx</textarea></foreignObject></svg>"
+    end
+
+    test "text node starting with a line feed, inside div element" do
+      # <div>{"\nx"}</div>
+      dom = {:element, "div", [], [{:text, "\nx"}]}
+
+      assert print_dom(dom) == "<div>\nx</div>"
+    end
+
     test "doctype node" do
       dom = {:doctype, "html"}
 

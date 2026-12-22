@@ -16244,6 +16244,39 @@ describe("Renderer", () => {
       );
     });
 
+    it("prints a line feed before content starting with a line break in pre, textarea and listing elements", () => {
+      // <noscript><pre>{"\nx"}</pre></noscript>
+      for (const tagName of ["listing", "pre", "textarea"]) {
+        for (const text of ["\nx", "\r\nx", "\rx"]) {
+          const result = render(
+            noscript([
+              elementWith(tagName, [], [expressionNode(Type.bitstring(text))]),
+            ]),
+          );
+
+          assert.deepStrictEqual(
+            result,
+            noscriptVnode([`<${tagName}>\n${text}</${tagName}>`]),
+          );
+        }
+      }
+    });
+
+    it("prints no line feed before content not starting with a line break in a pre element, or starting with one in another element", () => {
+      // <noscript><pre>{"x\n"}</pre><div>{"\nx"}</div></noscript>
+      const result = render(
+        noscript([
+          elementWith("pre", [], [expressionNode(Type.bitstring("x\n"))]),
+          elementWith("div", [], [expressionNode(Type.bitstring("\nx"))]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        noscriptVnode(["<pre>x\n</pre><div>\nx</div>"]),
+      );
+    });
+
     it("prints a controlled value and a checked checkbox", () => {
       // <noscript><input value={"a&b"} /><input type="checkbox" checked={true} /><input value="" /></noscript>
       const result = render(
