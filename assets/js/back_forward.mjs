@@ -9,6 +9,7 @@ import ComponentRegistry from "./component_registry.mjs";
 import Deserializer from "./deserializer.mjs";
 import Hologram from "./hologram.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
+import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
@@ -790,7 +791,7 @@ export default class BackForward {
   // script that failed during them.
   static async restoreStartSnapshot(pageSnapshot) {
     const hasStartFailed = () =>
-      ScriptRegistry.hasFailed(Hologram.initialScriptDigests());
+      ScriptRegistry.hasFailed(InitialScripts.digests());
 
     const isRefused = (url) =>
       $.#refusalOf(pageSnapshot, {
@@ -807,7 +808,7 @@ export default class BackForward {
       return;
     }
 
-    await $.#waitForScripts(Hologram.initialScriptDigests());
+    await $.#waitForScripts(InitialScripts.digests());
 
     if (!hasStartFailed() && !isRefused(pageSnapshot.url)) {
       $.restoreDocumentSnapshot(pageSnapshot);
