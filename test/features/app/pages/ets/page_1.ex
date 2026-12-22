@@ -98,10 +98,17 @@ defmodule HologramFeatureTests.Ets.Page1 do
 
   # Public, so that the tests can run it on the server, too.
   def test_match_spec_errors do
+    # Well past the nesting limit of any server. The levels are a list, because reducing a range
+    # this long overflows the stack in the browser.
+    levels = :lists.seq(1, 100_000)
+    deep_body = Enum.reduce(levels, :a, fn _level, acc -> {{acc}} end)
+
     [
       :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{1, {~c"abc", %{b: 2}}}]}]),
       :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:const, :b, :c}]}]),
-      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [[{1}, {:const}]]}])
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [[{1}, {:const}]]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{1, {1.5, "abc", &Enum.map/2}}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [deep_body]}])
     ]
   end
 
