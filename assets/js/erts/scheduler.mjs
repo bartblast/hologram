@@ -144,8 +144,9 @@ import Type from "../type.mjs";
 //
 // OTP's kernel_sup starts when something first asks for its name: lookupName() spawns it, once its
 // code (lib/hologram/kernel_supervisor.ex) is on the page. Every use of a name but
-// registeredNames() goes through lookupName(), so each of them starts it. When it ends, the next ask
-// starts a new one, because the BEAM stops the whole node then, which a page can't do.
+// registeredNames() and unregister() goes through lookupName(), so each of them starts it. When it
+// ends, the next ask starts a new one, because the BEAM stops the whole node then, which a page can't
+// do. While it lives without its name, nothing starts another.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -203,6 +204,9 @@ let nextProcessNumber = 1;
 // Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
 // Null until then and after reset().
 let rootProcess = null;
+
+// The last kernel_sup started, or null before the first.
+let kernelSupervisor = null;
 
 // The active message timers by the map key of their reference. An entry is {timer, process, key}:
 // the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
@@ -799,8 +803,13 @@ function signalEndReason({from, process, reason, kind}) {
 
 // Starts OTP's kernel_sup, registered from the start, so what's sent to it before it runs waits in
 // its mailbox. Returns its process, or null when the page doesn't have its code. The key has to be the
-// module's own, since a module gives a stub for a function it doesn't have.
+// module's own, since a module gives a stub for a function it doesn't have. Returns null too when the
+// last one still lives, so when unregister() took its name.
 function startKernelSupervisor() {
+  if (kernelSupervisor !== null && kernelSupervisor.exitReason === null) {
+    return null;
+  }
+
   const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
 
   if (module === undefined || !Object.hasOwn(module, "start/1")) {
@@ -809,6 +818,7 @@ function startKernelSupervisor() {
 
   const process = Scheduler.spawn(module["start/1"].entry, [ERTS.INIT_PID]);
   Scheduler.register(Type.atom("kernel_sup"), process);
+  kernelSupervisor = process;
 
   return process;
 }
@@ -1294,6 +1304,7 @@ export default class Scheduler {
     processNames.clear();
     nextProcessNumber = 1;
     rootProcess = null;
+    kernelSupervisor = null;
     queue.length = 0;
     queueHead = 0;
     running = false;
@@ -1563,9 +1574,9 @@ export default class Scheduler {
 
   // Frees the name (an atom). Returns whether a process had it.
   static unregister(name) {
-    const process = Scheduler.lookupName(name);
+    const process = processNames.get(Type.atomToString(name));
 
-    if (process === null) {
+    if (process === undefined) {
       return false;
     }
 

@@ -2386,6 +2386,31 @@ describe("Scheduler", () => {
       assert.deepStrictEqual(Scheduler.registeredNames(), []);
     });
 
+    it("doesn't start when its name is unregistered", () => {
+      defineKernel();
+
+      assert.isFalse(Scheduler.unregister(kernelSup));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(startArgs, []);
+    });
+
+    it("doesn't start again while it lives without its name", () => {
+      defineKernel();
+      const process = Scheduler.lookupName(kernelSup);
+      Scheduler.run();
+
+      assert.isTrue(Scheduler.unregister(kernelSup));
+      assert.isNull(Scheduler.lookupName(kernelSup));
+      assert.strictEqual(process.status, "waiting");
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+      assert.isNotNull(Scheduler.lookupName(kernelSup));
+    });
+
     it("starts again after it ended", () => {
       defineKernel();
       const process = Scheduler.lookupName(kernelSup);
