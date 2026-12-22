@@ -14,6 +14,7 @@ defmodule Hologram.Test.Differential do
   alias Hologram.Compiler.IR
   alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.MadeFun
+  alias Hologram.Test.MissingModuleHandler
   alias Hologram.Test.TermGenerator
 
   @default_calls 50
@@ -600,6 +601,7 @@ defmodule Hologram.Test.Differential do
       missing: removed_exports ++ ir_calls ++ other_removed_exports,
       opts: opts,
       other_beam_files: other_beam_files,
+      other_modules_js: nil,
       ran_functions: for({function, {:ok, _calls}} <- generated, do: function),
       skipped_functions: skipped_functions
     }
@@ -740,9 +742,10 @@ defmodule Hologram.Test.Differential do
   def elixir_modules(module), do: List.delete(@elixir_modules, module)
 
   @doc """
-  Runs the Elixir module with `assert_module_runs_like_beam/3` twice, compiled from its bytecode and
-  then from its IR, with the same options. Takes the options of `run_module/3`, except `:compiler`,
-  and:
+  Does what `assert_module_runs_like_beam/3` does twice, with the Elixir module compiled from its
+  bytecode and then from its IR, with the same options. The BEAM runs each call only once, and the
+  other modules are compiled only once. Takes the options of `run_module/3`, except `:compiler`,
+  `:pausable` and `:stacktraces?`, and:
 
     * `:ir` - options for the run from IR alone: `:known` and `:skipped` are added to the ones of
       both runs, and `:except` lists the `name: arity` functions it leaves out (default: none)
@@ -778,11 +781,59 @@ defmodule Hologram.Test.Differential do
 
     {run, _output} =
       with_io(:stderr, fn ->
-        assert_module_runs_like_beam(module, tmp_dir, bytecode_run_opts)
-        assert_module_runs_like_beam(module, tmp_dir, ir_run_opts)
+        prepared = prepare_run(module, bytecode_run_opts)
+
+        other_modules_js =
+          BytecodeRunner.other_modules_js(prepared.other_beam_files, prepared.opts[:families])
+
+        shared = %{prepared | other_modules_js: other_modules_js}
+
+        shared
+        |> run_mode(tmp_dir, [])
+        |> check_run([], bytecode_run_opts)
+
+        shared
+        |> as_ir_run(ir_run_opts)
+        |> run_mode(tmp_dir, [])
+        |> check_run([], ir_run_opts)
       end)
 
     run
+  end
+
+  # The run prepared for the module's bytecode, as prepare_run/2 prepares it for the module's IR with
+  # the given options, whose :only holds some of the prepared functions.
+  defp as_ir_run(prepared, opts) do
+    module = prepared.beam_file.module
+    binary = object_code!(module)
+    only = only_filter(opts[:only])
+
+    validate_has_ir!(:ir, BeamFile.read(binary))
+    {main_js, ir_calls} = ir_run(:ir, module, binary)
+
+    {beam_calls, beam_results} =
+      prepared.beam_calls
+      |> Enum.zip(prepared.beam_results)
+      |> Enum.filter(fn {call, _beam_result} ->
+        call
+        |> function_of()
+        |> only.()
+      end)
+      |> Enum.unzip()
+
+    %{
+      prepared
+      | beam_calls: beam_calls,
+        beam_results: beam_results,
+        limited_calls: Enum.filter(prepared.limited_calls, &only.(function_of(&1))),
+        main_js: main_js,
+        missing: prepared.missing ++ ir_calls,
+        opts:
+          Keyword.merge(prepared.opts, Keyword.take(opts, [:compiler, :known, :only, :skipped])),
+        ran_functions: Enum.filter(prepared.ran_functions, only),
+        skipped_functions:
+          Map.filter(prepared.skipped_functions, fn {function, _reason} -> only.(function) end)
+    }
   end
 
   defp check_skipped(run, header, skipped_opt, only) do
@@ -893,7 +944,8 @@ defmodule Hologram.Test.Differential do
         js_args: false,
         main_js: prepared.main_js,
         missing: prepared.missing,
-        other_modules: prepared.other_beam_files
+        other_modules: prepared.other_beam_files,
+        other_modules_js: prepared.other_modules_js
       ] ++ mode ++ Keyword.take(prepared.opts, [:families, :setup_js])
     )
   end
@@ -1099,11 +1151,15 @@ defmodule Hologram.Test.Differential do
   # Runs each call in its own process, killed past the time or heap limit. Returns the calls that
   # finished, their results and the dropped calls.
   defp run_beam_limited(module, calls) do
-    limits = [timeout: @beam_timeout, max_heap_words: @beam_max_heap_words]
+    call_opts = [
+      timeout: @beam_timeout,
+      max_heap_words: @beam_max_heap_words,
+      missing_modules: MissingModuleHandler.new_table()
+    ]
 
     {finished, limited} =
       Enum.reduce(calls, {[], []}, fn call, {finished, limited} ->
-        case BytecodeRunner.run_beam_call(module, call, limits) do
+        case BytecodeRunner.run_beam_call(module, call, call_opts) do
           {:ok, result} -> {[{call, result} | finished], limited}
           :beam_limit -> {finished, [call | limited]}
         end

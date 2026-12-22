@@ -40,7 +40,10 @@ defmodule Hologram.Compiler.CallGraph.BytecodeParityTest do
     {:elixir_erl_pass, :no_parens_remote, 2},
     # String.split_empty/3 builds a grapheme's binary from a list with it, in the code of
     # String.grapheme_to_binary/1 erlc inlined.
-    {:erlang, :list_to_bitstring, 1}
+    {:erlang, :list_to_bitstring, 1},
+    # On Elixir 1.19, Map.update!/3 and Map.get_and_update!/3 get the value with it, in the code of
+    # Map.fetch!/2 erlc inlined.
+    {:erlang, :map_get, 2}
   ]
 
   setup_all do

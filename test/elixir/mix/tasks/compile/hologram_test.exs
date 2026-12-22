@@ -6773,7 +6773,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert map_size(mfas_by_page) == @num_pages
 
       # A private function, so it's there only as compiled code, never as a hand port.
-      assert {:lists, :foldl_1, 3} in runtime.mfas
+      assert {:maps, :fold_1, 4} in runtime.mfas
 
       server_modules = [:gen, :gen_server, :hologram_kernel, :logger, :supervisor]
 
@@ -8977,7 +8977,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       runtime_js = File.read!(state.runtime.bundle_info.static_bundle_path)
 
-      assert runtime_js =~ ~r/defineErlangFunction\("Elixir\.[A-Z]/
+      assert defined_in_minified?(runtime_js, "defineErlangFunction", Enum, "reduce", 3)
       refute runtime_js =~ ~r/defineElixirFunction\("(Enum|Kernel|Map|String)",/
     end
 
