@@ -222,7 +222,7 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
         {ok, {once, _}} = timer:apply_after(5, otp_bundles_test_apply_after, tell, [Self, c]),
         {First, Second, next(), stopped(1)}.
       cancelled() ->
-        {ok, TRef} = timer:apply_after(50, otp_bundles_test_apply_after, tell, [self(), a]),
+        {ok, TRef} = timer:apply_after(60000, otp_bundles_test_apply_after, tell, [self(), a]),
         {timer:cancel(TRef), stopped(1), timer:cancel(TRef)}.
       at_once() ->
         {ok, {instant, _}} = timer:apply_after(0, otp_bundles_test_apply_after, tell, [self(), a]),
