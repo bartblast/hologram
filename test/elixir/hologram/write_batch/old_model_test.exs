@@ -12,6 +12,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.DB.Codec
   alias Hologram.DB.Connection
   alias Hologram.DB.EntityOperations
+  alias Hologram.DB.ModelHistory
   alias Hologram.DB.Oplog
   alias Hologram.Entity
   alias Hologram.Entity.Model
@@ -78,7 +79,8 @@ defmodule Hologram.WriteBatch.OldModelTest do
   # `stand_deletes/0`).
   defp stand_history(
          recorded \\ %{@old_version => @old_digest, @current_version => Model.digest()},
-         deletes \\ {[], []}
+         deletes \\ {[], []},
+         applied \\ %{}
        ) do
     {added, deleted} = deletes
 
@@ -136,7 +138,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
     ]
 
     # Folding to the running model, as a consistent release's files do.
-    history = %{History.build(recorded, migrations) | data_model_digest: Model.digest()}
+    history = %{History.build(recorded, migrations, applied) | data_model_digest: Model.digest()}
 
     :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
   end
@@ -6126,7 +6128,14 @@ defmodule Hologram.WriteBatch.OldModelTest do
   defp stand_visits(added, ops) do
     Lens.reset_cache()
 
-    base = [
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {visit_base() ++ added, ops}
+    )
+  end
+
+  defp visit_base do
+    [
       %{op: :create_entity_type, entity_type: Module14},
       visit_member(Module14, :email, :string, []),
       %{op: :create_entity_type, entity_type: Stop},
@@ -6139,11 +6148,6 @@ defmodule Hologram.WriteBatch.OldModelTest do
       visit_member(Visit, :title, :string, optional: true),
       visit_member(Visit, :keeper, Module14, optional: true)
     ]
-
-    stand_history(
-      %{@old_version => @old_digest, @current_version => Model.digest()},
-      {base ++ added, ops}
-    )
   end
 
   defp visit_member(entity_type, name, type, opts) do
@@ -7335,6 +7339,540 @@ defmodule Hologram.WriteBatch.OldModelTest do
 
     assert run(batch, server()) == confirmed(%{})
     assert stored_stop(stop).city == "Voss"
+  end
+
+  # The oplog starts three hours ago, the batch's point is right after, and the file after it ran ten minutes
+  # ago.
+  defp stand_logged(added, ops) do
+    Lens.reset_cache()
+
+    stand_history(
+      %{@old_version => @old_digest, @current_version => Model.digest()},
+      {added, ops},
+      %{@old_version => minutes_ago(170), @current_version => minutes_ago(10)}
+    )
+
+    ModelHistory.record_model(@old_digest, Model.empty(), "0.5.0")
+    insert_oplog_row(%{server_written_at: minutes_ago(180)})
+  end
+
+  # A visit's `city`, which the file after the batch's point makes the title from.
+  defp stand_logged_title(term, city_opts \\ [optional: true]) do
+    base =
+      for op <- visit_base(), op[:name] not in [:keeper, :title] do
+        if op[:name] == :city, do: %{op | opts: city_opts}, else: op
+      end
+
+    stand_logged(
+      Enum.concat(base, [visit_member(Visit, :stop, Stop, optional: true)]),
+      [
+        visit_member(Visit, :title, :string, backfill: %Value{term: term}, optional: true),
+        %{op: :delete_attribute, entity_type: Visit, name: :city}
+      ]
+    )
+  end
+
+  defp minutes_ago(minutes), do: DateTime.add(DateTime.utc_now(), -minutes, :minute)
+
+  defp stamp_ago(minutes) do
+    minutes
+    |> minutes_ago()
+    |> DateTime.to_unix(:microsecond)
+  end
+
+  # `Oplog.append/1` writes under the running model alone.
+  defp log_old_edit(entity_type, id, minutes, new_data) do
+    insert_oplog_row(%{
+      authority: "rules",
+      data_model_id: ModelHistory.model_id(@old_digest),
+      entity_id: id,
+      entity_type: entity_type,
+      new_data: new_data,
+      op: "update",
+      server_written_at: minutes_ago(minutes),
+      written_at: minutes_ago(minutes)
+    })
+  end
+
+  # What the file after the batch's point removed of the row.
+  defp log_removal(entity_type, id, old_data) do
+    effect = %{
+      entity_id: id,
+      entity_type: entity_type,
+      new_data: %{},
+      old_data: old_data,
+      op: :update,
+      server_written_at: minutes_ago(10),
+      written_at: minutes_ago(10)
+    }
+
+    Oplog.append_encoded([effect], @old_digest)
+  end
+
+  # Last edited an hour ago, by the revisions the migration left it with.
+  defp create_migrated_visit(values) do
+    visit = create_visit(values)
+    set_revisions(Visit, visit.id, %{"stop_id" => stamp_ago(60), "title" => stamp_ago(60)})
+
+    visit
+  end
+
+  test "leaves out an old update's value of a deleted field a newer edit had replaced, a resend too" do
+    for term <- [
+          {:name, [:city]},
+          {:concat, [name: [:city], value: "!"]},
+          {:concat, [name: [:city], name: [:stop, :label]]}
+        ] do
+      stand_logged_title(term)
+
+      stop = create_stop(%{label: "North"})
+      visit = create_migrated_visit(%{title: "Oslo"})
+      log_old_edit(Visit, visit.id, 20, %{"city" => "Oslo"})
+
+      for other <- [%{}, %{"stop_id" => stop.id}] do
+        write = visit_update(visit, Map.put(other, "city", "Moss"), stamp: stamp_ago(30))
+        batch = envelope([write])
+        answer = confirmed(%{"0" => %{"city" => "Moss"}})
+
+        log =
+          capture_log(fn ->
+            assert run(batch, server()) == answer
+            assert run(batch, server()) == answer
+
+            record_under_earlier_model(batch["replica_id"])
+            assert run(batch, server()) == answer
+          end)
+
+        assert log == ""
+      end
+
+      assert %Visit{title: "Oslo"} = stored = stored_visit(visit)
+      assert stored.stop_id == stop.id
+    end
+  end
+
+  test "lands an old update's value of a deleted field unless the oplog has a newer edit of it" do
+    stand_logged_title({:name, [:city]})
+
+    # With no edit in the log, and with an older one, a newer one of another field and one of another row.
+    unlogged = create_migrated_visit(%{title: "Oslo"})
+    older = create_migrated_visit(%{title: "Oslo"})
+
+    log_old_edit(Visit, older.id, 40, %{"city" => "Oslo"})
+    log_old_edit(Visit, older.id, 20, %{"open" => true})
+    log_old_edit(Visit, unlogged.id, 40, %{"open" => true})
+
+    for visit <- [unlogged, older] do
+      write = visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(30))
+
+      assert run(envelope([write]), server()) == confirmed(%{})
+      assert stored_visit(visit).title == "Moss"
+    end
+  end
+
+  test "keeps an old update's value of a deleted field in a row its batch makes" do
+    stand_logged_title({:name, [:city]})
+
+    id = Entity.generate_id()
+    log_old_edit(Visit, id, 20, %{"city" => "Oslo"})
+
+    writes = [
+      typed_write("create", Visit, id, %{}, stamp: stamp_ago(31)),
+      typed_write("update", Visit, id, %{"city" => "Moss"}, stamp: stamp_ago(30))
+    ]
+
+    assert run(envelope(writes), server()) == confirmed(%{})
+    assert EntityOperations.get(Visit, id).title == "Moss"
+  end
+
+  # Whether the value lands would tell when the field last changed.
+  test "lands an old update's value of a deleted field its sender may not read whatever the oplog has" do
+    for {city_opts, open?} <- [{[optional: true], false}, {[server_only: true], true}] do
+      stand_logged_title({:name, [:city]}, city_opts)
+
+      visit = create_migrated_visit(%{open: open?, title: "Oslo"})
+      log_old_edit(Visit, visit.id, 20, %{"city" => "Oslo"})
+      write = visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(30))
+
+      assert run(envelope([write]), server()) == confirmed(%{})
+      assert stored_visit(visit).title == "Moss"
+    end
+  end
+
+  test "fills an old create from another row's value of a deleted field a newer edit had replaced" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Visit, :title, :string,
+          backfill: %Value{term: {:name, [:stop, :code]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :code}
+      ]
+    )
+
+    stop = create_stop(%{label: "North"})
+    log_old_edit(Stop, stop.id, 20, %{"code" => "new"})
+    id = Entity.generate_id()
+
+    writes = [
+      typed_write("update", Stop, stop.id, %{"code" => "old"}, stamp: stamp_ago(30)),
+      typed_write("create", Visit, id, %{"stop_id" => stop.id}, stamp: stamp_ago(29))
+    ]
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    assert EntityOperations.get(Visit, id).title == "old"
+  end
+
+  # The stop's area is made from its code, and the title, which is required, from the area.
+  test "fills an old create from a field made from a value a newer edit had replaced" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Stop, :area, :string,
+          backfill: %Value{term: {:name, [:code]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        visit_member(Visit, :title, :string, backfill: %Value{term: {:name, [:stop, :area]}}),
+        %{op: :delete_attribute, entity_type: Stop, name: :area}
+      ]
+    )
+
+    stop = create_stop(%{label: "North"})
+    log_old_edit(Stop, stop.id, 20, %{"code" => "new"})
+    id = Entity.generate_id()
+
+    writes = [
+      typed_write("update", Stop, stop.id, %{"code" => "old"}, stamp: stamp_ago(30)),
+      typed_write("create", Visit, id, %{"stop_id" => stop.id}, stamp: stamp_ago(29))
+    ]
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    end)
+
+    assert EntityOperations.get(Visit, id).title == "old"
+  end
+
+  # A label made required, its nils filled from the given field, between the given ops of the same file,
+  # and the field deleted.
+  defp stand_logged_label(source, ops \\ [], later \\ []) do
+    first = %{op: :add_attribute, entity_type: Module21, name: :first, opts: [], type: :string}
+
+    fill = %{
+      op: :update_attribute,
+      entity_type: Module21,
+      line: 1,
+      name: :label,
+      changes: [optional: false, backfill: %Value{term: {:name, [source]}}]
+    }
+
+    stand_logged(
+      [
+        %{op: :create_entity_type, entity_type: Module21},
+        %{first | name: :label, opts: [optional: true]},
+        first,
+        %{first | name: :last}
+      ],
+      Enum.concat([
+        ops,
+        [
+          fill,
+          %{op: :delete_attribute, entity_type: Module21, name: source},
+          %{op: :delete_attribute, entity_type: Module21, name: :last}
+        ],
+        later
+      ])
+    )
+  end
+
+  # A row with a label older than the update, and a newer edit of its `first` in the log.
+  defp create_labelled do
+    row =
+      %{balance: 1, label: "stored"}
+      |> Module21.new()
+      |> DB.create!()
+
+    set_revisions(Module21, row.id, %{"label" => stamp_ago(60)})
+    log_old_edit(Module21, row.id, 20, %{"first" => "Oslo"})
+
+    row
+  end
+
+  defp stored_label(%{id: id}), do: EntityOperations.get(Module21, id).label
+
+  test "fills an old update's nil from what the field held when deleted once its value is left out" do
+    stand_logged_label(:first)
+
+    # The value at the delete is known only of a row that was there, which nothing says of the second one.
+    [known, unknown] = [create_labelled(), create_labelled()]
+    log_removal(Module21, known.id, %{"first" => "Oslo"})
+
+    new_data = %{"first" => "Moss", "label" => nil}
+
+    for {row, overridden, label} <- [
+          {known, %{"first" => "Moss"}, "Oslo"},
+          {unknown, new_data, "stored"}
+        ] do
+      batch =
+        envelope([typed_write("update", Module21, row.id, new_data, stamp: stamp_ago(30))])
+
+      assert run(batch, server()) == confirmed(%{"0" => overridden})
+      assert run(batch, server()) == confirmed(%{"0" => overridden})
+      assert stored_label(row) == label
+    end
+  end
+
+  test "fills an old update's nil so when an earlier update of its batch sent the value left out" do
+    stand_logged_label(:first)
+
+    row = create_labelled()
+    log_removal(Module21, row.id, %{"first" => "Oslo"})
+
+    writes = [
+      typed_write("update", Module21, row.id, %{"first" => "Moss"}, stamp: stamp_ago(31)),
+      typed_write("update", Module21, row.id, %{"label" => nil}, stamp: stamp_ago(30))
+    ]
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope(writes), server())
+
+      assert overridden_values == %{"0" => %{"first" => "Moss"}}
+    end)
+
+    assert stored_label(row) == "Oslo"
+  end
+
+  # `middle` is made from `first`, and the label from it.
+  test "leaves out an old update's nil filled from a field made from a value left out" do
+    text = %{op: :add_attribute, entity_type: Module21, line: 1, type: :string}
+
+    middle =
+      Map.merge(text, %{
+        name: :middle,
+        opts: [optional: true, backfill: %Value{term: {:name, [:first]}}]
+      })
+
+    stand_logged_label(:middle, [
+      middle,
+      %{op: :delete_attribute, entity_type: Module21, name: :first}
+    ])
+
+    row = create_labelled()
+    new_data = %{"first" => "Moss", "label" => nil}
+    write = typed_write("update", Module21, row.id, new_data, stamp: stamp_ago(30))
+
+    assert run(envelope([write]), server()) == confirmed(%{"0" => new_data})
+    assert stored_label(row) == "stored"
+  end
+
+  # `middle` is made from `first`, which a newer edit replaced, and `last`, which none did. So whether it
+  # would have been made is unknown, and the label is required.
+  test "fills an old update's nil as sent when a field it's filled from can't be made without a value left out" do
+    middle = %{
+      op: :add_attribute,
+      entity_type: Module21,
+      line: 1,
+      name: :middle,
+      opts: [
+        optional: true,
+        backfill: %Value{term: {:concat, [name: [:first], name: [:last]]}}
+      ],
+      type: :string
+    }
+
+    stand_logged_label(:middle, [
+      middle,
+      %{op: :delete_attribute, entity_type: Module21, name: :first}
+    ])
+
+    row = create_labelled()
+    new_data = %{"first" => "Moss", "label" => nil, "last" => "y"}
+    write = typed_write("update", Module21, row.id, new_data, stamp: stamp_ago(30))
+
+    assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+    assert stored_label(row) == "Mossy"
+  end
+
+  test "leaves out an old update's nil whose value was left out when the field is optional again" do
+    optional = %{
+      op: :update_attribute,
+      entity_type: Module21,
+      name: :label,
+      changes: [optional: true]
+    }
+
+    stand_logged_label(:first, [], [optional])
+
+    row = create_labelled()
+    new_data = %{"first" => "Moss", "label" => nil}
+    write = typed_write("update", Module21, row.id, new_data, stamp: stamp_ago(30))
+
+    assert run(envelope([write]), server()) == confirmed(%{"0" => new_data})
+    assert stored_label(row) == "stored"
+  end
+
+  # The title is made required from the city and the code, which the update doesn't send.
+  test "keeps an old update's nil of a field optional again that its value left out couldn't fill either" do
+    title = %{op: :update_attribute, entity_type: Visit, name: :title}
+    term = {:concat, [name: [:city], name: [:code]]}
+
+    stand_logged(
+      Enum.concat(visit_base(), [visit_member(Visit, :code, :string, optional: true)]),
+      [
+        Map.merge(title, %{line: 1, changes: [optional: false, backfill: %Value{term: term}]}),
+        %{op: :delete_attribute, entity_type: Visit, name: :city},
+        %{op: :delete_attribute, entity_type: Visit, name: :code},
+        Map.put(title, :changes, optional: true)
+      ]
+    )
+
+    visit = create_migrated_visit(%{title: "stored"})
+    log_old_edit(Visit, visit.id, 20, %{"city" => "Oslo"})
+    write = visit_update(visit, %{"city" => "Moss", "title" => nil}, stamp: stamp_ago(30))
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([write]), server())
+    end)
+
+    assert stored_visit(visit).title == nil
+  end
+
+  # The area is made required from the code, and the title is made from the area.
+  test "fills an old create from an old update's nil of a field gone since whose value a newer edit replaced" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper, :title]))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :area, :string, optional: true),
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        %{
+          op: :update_attribute,
+          entity_type: Stop,
+          line: 1,
+          name: :area,
+          changes: [optional: false, backfill: %Value{term: {:name, [:code]}}]
+        },
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        visit_member(Visit, :title, :string,
+          backfill: %Value{term: {:name, [:stop, :area]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :area}
+      ]
+    )
+
+    stop = create_stop(%{label: "North"})
+    log_old_edit(Stop, stop.id, 20, %{"code" => "new"})
+    id = Entity.generate_id()
+    new_data = %{"area" => nil, "code" => "old"}
+
+    writes = [
+      typed_write("update", Stop, stop.id, new_data, stamp: stamp_ago(30)),
+      typed_write("create", Visit, id, %{"stop_id" => stop.id}, stamp: stamp_ago(29))
+    ]
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+    end)
+
+    assert EntityOperations.get(Visit, id).title == "old"
+  end
+
+  # The visit's title is made from the city too, which goes to the stop.
+  test "leaves an old update's moved value to its merge, and out of a fill once a newer edit replaced it" do
+    title =
+      visit_member(Visit, :title, :string,
+        backfill: %Value{term: {:name, [:city]}},
+        optional: true
+      )
+
+    stand_logged(
+      Enum.reject(visit_base(), &(&1.op == :add_attribute and &1.name == :title)),
+      Enum.concat([[title], add_stop_with_fields(), delete_visit_fields()])
+    )
+
+    for {stop_revision, city, overridden} <- [
+          {60, "Moss", %{}},
+          {20, "Oslo", %{"0" => %{"city" => "Moss"}}}
+        ] do
+      stop = create_stop(%{city: "Oslo"})
+      visit = create_visit(%{stop_id: stop.id, title: "Oslo"})
+
+      set_revisions(Stop, stop.id, %{"city" => stamp_ago(stop_revision)})
+      set_revisions(Visit, visit.id, %{"stop_id" => stamp_ago(60), "title" => stamp_ago(60)})
+      log_old_edit(Visit, visit.id, 20, %{"city" => "Oslo"})
+
+      batch = envelope([visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(30))])
+
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => ^overridden}} =
+               answer = run(batch, server())
+
+      assert run(batch, server()) == answer
+      assert stored_stop(stop).city == city
+      assert stored_visit(visit).title == "Oslo"
+    end
+  end
+
+  test "makes the row of an old update's moved values without one a newer edit had replaced" do
+    stand_logged(visit_base(), add_stop_with_fields() ++ delete_visit_fields())
+
+    user = create_user("keeper@example.com")
+    visit = create_visit(%{title: "Old"})
+    set_revisions(Visit, visit.id, %{"stop_id" => stamp_ago(60), "title" => stamp_ago(60)})
+    log_old_edit(Visit, visit.id, 20, %{"city" => nil})
+
+    alone = visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(31))
+
+    assert run(envelope([alone]), server()) == confirmed(%{"0" => %{"city" => "Moss"}})
+    assert stored_visit(visit).stop_id == nil
+
+    new_data = %{"city" => "Moss", "keeper_id" => user.id}
+    write = visit_update(visit, new_data, stamp: stamp_ago(30))
+
+    assert run(envelope([write]), server()) == confirmed(%{"0" => %{"city" => "Moss"}})
+
+    assert %Visit{stop_id: stop_id} = stored_visit(visit)
+    assert %Stop{city: nil, keeper_id: keeper_id} = EntityOperations.get(Stop, stop_id)
+    assert keeper_id == user.id
+  end
+
+  test "makes the row of an old update's moved values without a later update's a newer edit had replaced" do
+    stand_logged(visit_base(), add_stop_with_fields() ++ delete_visit_fields())
+
+    user = create_user("keeper@example.com")
+    visit = create_visit(%{title: "Old"})
+    set_revisions(Visit, visit.id, %{"stop_id" => stamp_ago(60), "title" => stamp_ago(60)})
+    log_old_edit(Visit, visit.id, 20, %{"city" => nil})
+
+    writes = [
+      visit_update(visit, %{"keeper_id" => user.id}, stamp: stamp_ago(31)),
+      visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(30))
+    ]
+
+    capture_log(fn ->
+      assert {:ok, %{"status" => "confirmed", "overridden_values" => overridden_values}} =
+               run(envelope(writes), server())
+
+      assert overridden_values == %{"1" => %{"city" => "Moss"}}
+    end)
+
+    assert %Stop{city: nil} = EntityOperations.get(Stop, stored_visit(visit).stop_id)
   end
 
   defp record_under_earlier_model(replica_id, replacement_values \\ nil) do

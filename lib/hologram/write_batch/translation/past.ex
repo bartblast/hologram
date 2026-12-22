@@ -72,6 +72,20 @@ defmodule Hologram.WriteBatch.Translation.Past do
   end
 
   @doc """
+  Returns whether one of the given steps deletes the given field, or its type. The type and the field are
+  named as the model before the first step names them.
+  """
+  @spec deleted?(list(History.step()), module, String.t()) :: boolean
+  def deleted?(steps, entity_type, field) do
+    log = %{steps: steps}
+
+    case member(%{entity_type: entity_type, log: log, step: 0}, field) do
+      nil -> false
+      member -> deleted_at(track(member, 0, log), 0) != :error
+    end
+  end
+
+  @doc """
   Returns the log's entries of the row with the given id, for the questions below. The entity type,
   and every field asked about, is named as the model after the given number of steps names it.
   """

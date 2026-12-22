@@ -136,6 +136,27 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
     digest
   end
 
+  describe "deleted?/3" do
+    test "returns whether a step deletes the field, followed through its renames" do
+      create = [
+        %{op: :create_entity_type, entity_type: OldVisit},
+        %{op: :add_attribute, entity_type: OldVisit, name: :town, type: :string, opts: []},
+        %{op: :add_attribute, entity_type: OldVisit, name: :label, type: :string, opts: []}
+      ]
+
+      renames = [
+        %{op: :rename_attribute, entity_type: OldVisit, from: :town, to: :city},
+        %{op: :rename_entity_type, from: OldVisit, to: Visit}
+      ]
+
+      %{steps: steps} = stand([create, renames, [@delete_city]])
+
+      assert deleted?(steps, OldVisit, "town")
+      refute deleted?(steps, OldVisit, "label")
+      refute deleted?(steps, OldVisit, "city")
+    end
+  end
+
   describe "newest_edit/3" do
     test "returns nothing for a field no entry of the row wrote", %{id: id} do
       stood = stand([@create, [@delete_city]])

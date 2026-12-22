@@ -894,12 +894,13 @@ defmodule Hologram.WriteBatch do
   # place it had in the batch as sent, merged when one write became several. A dropped value takes
   # the field name and value the write gave it, and one a fill gave that the write didn't send is
   # answered by what it was made from (see `old_overridden_values/4`). What no current write could
-  # carry is dropped too, and so is what wrote nothing or was sent back unchanged, as the browser
-  # files as saved whatever isn't. A kept row goes through the lens the batch's model is served by,
-  # the way a frame would reach its tab - left out when there is none, or when the rewritten writes
-  # to say what type each row is are gone, as on a replay after a deploy since: answered with
-  # nothing in its place, the browser keeps what it holds. A withheld row names no field, so it is
-  # answered withheld either way, which keeps the browser off the write's row.
+  # carry is dropped too, and so is what wrote nothing, was sent back unchanged or was replaced by a
+  # newer edit before its field was deleted, as the browser files as saved whatever isn't. A kept row
+  # goes through the lens the batch's model is served by, the way a frame would reach its tab - left
+  # out when there is none, or when the rewritten writes to say what type each row is are gone, as on a
+  # replay after a deploy since: answered with nothing in its place, the browser keeps what it holds. A
+  # withheld row names no field, so it is answered withheld either way, which keeps the browser off the
+  # write's row.
   defp old_answer(answer, nil), do: answer
 
   defp old_answer(%{"status" => "confirmed"} = answer, translation) do
@@ -928,7 +929,12 @@ defmodule Hologram.WriteBatch do
 
     overridden_values =
       Enum.reduce(
-        [untranslated_values, translation.info.unwritten, unchanged_values(translation)],
+        [
+          untranslated_values,
+          translation.info.unwritten,
+          sent_values(translation, translation.info.superseded || %{}),
+          sent_values(translation, translation.info.unchanged)
+        ],
         lost,
         fn unsaved, acc ->
           Map.merge(acc, unsaved, fn _position, named, more -> merge_answered(named, more) end)
@@ -962,9 +968,10 @@ defmodule Hologram.WriteBatch do
     end)
   end
 
-  # What the writes sent back unchanged. The browser keeps the value it held, with its revision.
-  defp unchanged_values(%{info: info, sent: sent}) do
-    for {position, names} <- info.unchanged,
+  # What the writes sent of the given fields, which nothing was written of. The browser keeps the value it
+  # held, with its revision.
+  defp sent_values(%{sent: sent}, fields) do
+    for {position, names} <- fields,
         %{"new_data" => %{} = new_data} <- [sent_write(sent, position)],
         into: %{},
         do: {position, Map.take(new_data, names)}
@@ -1485,6 +1492,7 @@ defmodule Hologram.WriteBatch do
       "moved" => info.moved,
       "names" => info.names,
       "positions" => info.positions,
+      "superseded" => info.superseded,
       "unchanged" => info.unchanged,
       "unwritten" => info.unwritten
     }
@@ -1634,6 +1642,7 @@ defmodule Hologram.WriteBatch do
       moved: recorded["moved"],
       names: recorded["names"],
       positions: recorded["positions"],
+      superseded: recorded["superseded"],
       unchanged: recorded["unchanged"],
       untranslated_values: %{},
       unwritten: recorded["unwritten"]
@@ -1694,7 +1703,7 @@ defmodule Hologram.WriteBatch do
   defp native_answer(%{"status" => "confirmed"} = answer, raw, actor_id) do
     rejudged = current_answer(answer, [], actor_id)
 
-    case retranslate_taking(raw, %{}, actor_id) do
+    case retranslate_taking(raw, %{}, actor_id, fn -> :unknown end) do
       {translated, writes, positions} ->
         info = %{
           filled: %{},
@@ -1705,6 +1714,7 @@ defmodule Hologram.WriteBatch do
           moved: %{},
           names: %{},
           positions: positions,
+          superseded: %{},
           unchanged: %{},
           untranslated_values: %{},
           unwritten: %{}
@@ -1734,18 +1744,21 @@ defmodule Hologram.WriteBatch do
 
   # What an acting user may read decides what a rewriting fills, so a resend can rewrite otherwise
   # once that changed. The recorded verdict stands all the same. What the resend leaves unchanged is
-  # what the recorded rewriting found so, as the rows may have changed since.
-  defp retranslate(raw, %{positions: positions, unchanged: unchanged}, actor_id) do
-    case retranslate_taking(raw, unchanged, actor_id) do
+  # what the recorded rewriting found so, as the rows may have changed since. A record with nothing on what
+  # was superseded is of a rewriting that didn't ask the oplog, so the resend doesn't either.
+  defp retranslate(raw, %{positions: positions, unchanged: unchanged} = info, actor_id) do
+    points = if info.superseded, do: points(raw), else: fn -> :unknown end
+
+    case retranslate_taking(raw, unchanged, actor_id, points) do
       {translated, writes, ^positions} -> {translated, writes}
       _rewritten_otherwise -> nil
     end
   end
 
-  defp retranslate_taking(raw, unchanged, actor_id) do
+  defp retranslate_taking(raw, unchanged, actor_id, points) do
     with {:ok, steps} <- History.steps_since(raw["data_model_digest"]),
          {:ok, translated, %{positions: positions}} <-
-           Translation.translate(raw, steps, actor_id, unchanged, earlier_steps(raw)),
+           Translation.translate(raw, steps, actor_id, unchanged, earlier_steps(raw), points),
          {:ok, envelope} <- Envelope.parse(translated) do
       {translated, envelope.writes, positions}
     else
@@ -2070,7 +2083,14 @@ defmodule Hologram.WriteBatch do
       {:ok, steps} ->
         actor_id = Auth.canonical_id(server_struct.user_id)
 
-        case Translation.translate(raw, steps, actor_id, unchanged, earlier_steps(raw)) do
+        case Translation.translate(
+               raw,
+               steps,
+               actor_id,
+               unchanged,
+               earlier_steps(raw),
+               points(raw)
+             ) do
           {:ok, translated, info} ->
             translation = new_translation(raw, info, translated)
 
@@ -2087,6 +2107,9 @@ defmodule Hologram.WriteBatch do
 
   defp earlier_steps(%{"data_model_digest" => data_model_digest}),
     do: fn -> History.steps_before(data_model_digest) end
+
+  defp points(%{"data_model_digest" => data_model_digest}),
+    do: fn -> History.points_since(data_model_digest) end
 
   # A write of something deleted since is refused before its writes are parsed, and they're kept as
   # they arrived like any refusal's. A batch whose own fields are wrong was wrong as it arrived, and is

@@ -25,6 +25,13 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # Both are the hidden fields of a write. A value kept with the unchanged ones is hidden apart from its
   # field, which no write of the batch sets, so it's still read at rest.
   #
+  # A field deleted since has no revision at rest, so the oplog says when it was last edited (see
+  # `Hologram.WriteBatch.Translation.Past`), and a value of it older than that loses its merge, one of the
+  # write being filled included. The value wins where the log can't tell, and in a row the acting user may
+  # not read or a field that was server-only when it was deleted, as whether it loses tells when the field
+  # last changed. So does a value of another row that a create or a nil is filled from, which could be
+  # refused without it.
+  #
   # What is read at rest is read under the names it has now, and cast back to the types the model at
   # the op gives it, an enum value to the label it had there. A to-one a write of the batch sets is
   # followed by the reference it sets, into the type the to-one points at in that model, whatever
@@ -47,6 +54,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   alias Hologram.Reflection
   alias Hologram.WriteBatch.Translation.BatchRows
   alias Hologram.WriteBatch.Translation.Cast
+  alias Hologram.WriteBatch.Translation.Past
 
   @edge_ops ["add_relationship", "delete_relationship"]
 
@@ -85,7 +93,10 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # the steps after it and the running model. The hidden fields are, by the key of the write holding
   # them, those no other row's fill may read, as the batch right before the op spells
   # them. The unreadable fields are those of the write whose values can't be known: one a fill couldn't
-  # give it, and one holding a value no cast took.
+  # give it, and one holding a value no cast took. The superseded fields are those no fill gave the
+  # write's row, as a newer edit had replaced what they'd be made from. The log is nil when the batch sets
+  # no field deleted since, or its point can't be read in the oplog, and the step is how many steps lead to
+  # the model.
   @type context :: %{
           actor_id: Entity.id() | nil,
           batch: BatchRows.t(),
@@ -94,7 +105,10 @@ defmodule Hologram.WriteBatch.Translation.Fill do
           hidden: %{BatchRows.key() => MapSet.t(field)},
           index: BatchRows.key() | nil,
           later: list(History.step()),
+          log: Past.log() | nil,
           model: %{atom => any},
+          step: non_neg_integer,
+          superseded: MapSet.t(field),
           unreadable: MapSet.t(field)
         }
 
@@ -103,10 +117,11 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
   # A row a fill reads: what the batch does to it, and the row at rest under that, with the revisions
   # it holds when the batch writes it. The row at rest is `:unread` as long as only the batch is read,
-  # and of a row the batch makes.
+  # and of a row the batch makes. Its past is read when the batch changes its fields and there is a log.
   @typep source :: %{
            id: String.t(),
            life: BatchRows.life(),
+           past: Past.t() | nil,
            revisions: %{atom => pos_integer},
            stored: Evaluator.row() | :missing | :unread
          }
@@ -370,6 +385,16 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   def read_fields(_fill, _context), do: []
 
   @doc """
+  Returns whether the given fill reads a superseded field of the context.
+  """
+  @spec reads_superseded?(t, context) :: boolean
+  def reads_superseded?(fill, context) do
+    fill
+    |> read_fields(context)
+    |> Enum.any?(&(&1 in context.superseded))
+  end
+
+  @doc """
   Returns whether the given update carries a field the given fill reads that no current write
   can carry, or would but for a fill that couldn't give it: the input of a split or a merge, which
   the rows at rest were filled from before it went, or a field no write may set any more (see
@@ -401,27 +426,79 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   one, a field of a write of the batch whose value can't be known, or a value at rest no cast takes
   back to the type the field had, as an enum value that had no label at the op. A fill that raises is
   skipped too. Returns `:unfillable` instead for a create of a member required right after the op and
-  in the running model.
+  in the running model, and `:superseded` for an update when each value it carries that calls for the fill
+  is one a newer edit had replaced. A fill of nils alone reads what such a field held when it was deleted
+  instead, and returns `:unsourced` when that isn't known, or is nil and the running model has no optional
+  field for it.
+
+  The answer comes with the fields of the row the fill would have read whose values a newer edit had
+  replaced, each with the key of the write setting it.
   """
-  @spec value(t, map, context) :: {:ok, any, list(String.t()), boolean} | :skip | :unfillable
+  @spec value(t, map, context) ::
+          {{:ok, any, list(String.t()), boolean} | :skip | :superseded | :unfillable | :unsourced,
+           list({String.t(), BatchRows.key()})}
   def value(%{backfill: {:constant, value}} = fill, _entry, context) do
-    {:ok, Codec.encode_wire(value, fill.type), [], server_only_fill?(fill, context)}
+    {{:ok, Codec.encode_wire(value, fill.type), [], server_only_fill?(fill, context)}, []}
   end
 
   def value(%{backfill: {:computed, term}} = fill, entry, context) do
     own = own_fields(context.model, context.entity)
 
     with :ok <- check_lands(context),
-         {:ok, carried} <- carried_values(entry, own, context),
-         {:ok, row, made_from_hidden?} <- read_row(term, entry, context),
-         {:ok, value} <- evaluate(term, row, fill.type) do
-      read =
+         {:ok, carried} <- carried_values(entry, own, context) do
+      sources =
         term
         |> own_reads(context.model, context.entity)
-        |> Enum.filter(fn {_field, name} -> Map.has_key?(carried, name) end)
-        |> Enum.map(&elem(&1, 0))
+        |> Enum.filter(fn {_field, name} -> is_map_key(carried, name) end)
 
-      {:ok, value, read, made_from_hidden? or server_only_fill?(fill, context)}
+      {read, replaced} = read_row(fill, entry, context)
+      superseded = for {field, index} <- replaced, index == context.index, do: field
+      left = Enum.reject(sources, fn {field, _name} -> field in superseded end)
+      value = made_value(read, fill, entry, Enum.map(left, &elem(&1, 0)), context)
+
+      result =
+        cond do
+          fill.nulls_only and unsourced?(value, {fill, entry}, replaced, context) -> :unsourced
+          fill.nulls_only or superseded == [] or calls_for_fill?(left, context) -> value
+          true -> :superseded
+        end
+
+      {result, replaced}
+    else
+      :skip -> {:skip, []}
+    end
+  end
+
+  # Whether a nil stays one because a value it was to be filled from was replaced by a newer edit. One the
+  # running model takes is a value to save when it would stay without the log too.
+  defp unsourced?({:ok, value, _read, _hidden?}, _write, _replaced, _context) when value != nil,
+    do: false
+
+  defp unsourced?(value, {fill, entry}, replaced, context) do
+    cond do
+      replaced == [] and not reads_superseded?(fill, context) -> false
+      not optional?(fill, context) -> true
+      true -> not is_tuple(value) and filled_without_log?(fill, entry, context)
+    end
+  end
+
+  defp filled_without_log?(fill, entry, context) do
+    {result, _replaced} = value(fill, entry, %{context | log: nil, superseded: MapSet.new()})
+
+    is_tuple(result)
+  end
+
+  defp optional?(fill, context),
+    do: forward(fill, context) != :error and not required?(fill, context)
+
+  # Whether one of the given fields of the write is gone since, as the ones an update is filled for are.
+  defp calls_for_fill?(fields, context),
+    do: Enum.any?(fields, fn {_field, name} -> not carriable?(context, name) end)
+
+  defp made_value(read, %{backfill: {:computed, term}} = fill, entry, fields, context) do
+    with {:ok, row, made_from_hidden?} <- read,
+         {:ok, value} <- evaluate(term, row, fill.type) do
+      {:ok, value, fields, made_from_hidden? or server_only_fill?(fill, context)}
     else
       :unreadable ->
         if entry["op"] == "create" and fill.required and required?(fill, context),
@@ -453,8 +530,9 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
   # Read from the batch alone, and when anything at rest has to be read too, all over, from one
   # snapshot. With the row comes whether the fill made its value from a hidden field, or from a
-  # server-only one not as the sender set it.
-  defp read_row(term, entry, context) do
+  # server-only one not as the sender set it, and beside it the fields of the row the fill reads whose
+  # values a newer edit had replaced, each with the key of the write setting it, which only the oplog tells.
+  defp read_row(%{backfill: {:computed, term}} = fill, entry, context) do
     label = Codec.encode_enum_value(context.entity)
     life = BatchRows.of_write(context.batch, label, entry["entity_id"], context.index)
     row = {entry["entity_id"], life}
@@ -467,18 +545,80 @@ defmodule Hologram.WriteBatch.Translation.Fill do
         at_rest?: false,
         hide_own?: false,
         keep_gone?: life.gone,
-        own: {context.entity, entry["entity_id"], life.base}
+        keep_sent?: fill.nulls_only or entry["op"] == "create",
+        nulls_only?: fill.nulls_only,
+        own: {context.entity, entry["entity_id"], life.base},
+        stamp: entry["stamp"]
       })
 
     case read_marked(row, paths, context) do
       :at_rest ->
         {:ok, read} =
-          Connection.snapshot(fn -> read_marked(row, paths, %{context | at_rest?: true}) end)
+          Connection.snapshot(fn ->
+            context = %{context | at_rest?: true}
+
+            replaced =
+              replaced_values(row, own_reads(term, context.model, context.entity), context)
+
+            fields = MapSet.new(replaced, &elem(&1, 0))
+            context = Map.update!(context, :superseded, &MapSet.union(&1, fields))
+
+            {read_marked(row, paths, context), replaced}
+          end)
 
         read
 
       read ->
-        read
+        {read, []}
+    end
+  end
+
+  # The values the batch sets the given fields of the row to that a newer edit had replaced.
+  defp replaced_values({id, life}, reads, context) do
+    judged = Enum.filter(reads, fn {_field, name} -> judged?(context, context.entity, name) end)
+
+    with [_first | _rest] <- judged,
+         {:ok, %{^id => source}} <- load_sources([{id, life}], context.entity, context) do
+      for {key, name} <- judged,
+          field = %{entity: context.entity, key: key, name: name},
+          {entry, index, unreadable} <- life.changes,
+          is_map_key(part(entry, "new_data"), key) and key not in unreadable,
+          replaced?(entry, source, field, context),
+          do: {key, index}
+    else
+      _none_or_not_loaded -> []
+    end
+  end
+
+  # Whether the oplog has an edit of the field at least as new as the given write of it.
+  defp replaced?(entry, source, field, context) do
+    judged?(context, field.entity, field.name) and
+      wins?(entry, nil, source, field, context) == {:ok, false}
+  end
+
+  # Whether the oplog is asked if a value of the field wins: the field is deleted since, and wasn't
+  # server-only then.
+  defp judged?(%{log: nil}, _entity_type, _name), do: false
+
+  defp judged?(context, entity_type, name) do
+    kind =
+      if relationship_of(context.model, entity_type, :field, name),
+        do: :reference,
+        else: :attribute
+
+    deleted =
+      Enum.reduce_while(context.later, {entity_type, name}, fn {op, pre_model, _post, _chunk},
+                                                               {type, member} ->
+        case forward_op(op, type, kind, member) do
+          :gone -> {:halt, {:deleted, member(pre_model, type, :attribute, member)}}
+          moved -> {:cont, moved}
+        end
+      end)
+
+    case deleted do
+      {:deleted, {_name, _type, opts}} -> opts[:server_only] != true
+      {:deleted, nil} -> true
+      _stands -> false
     end
   end
 
@@ -1020,11 +1160,22 @@ defmodule Hologram.WriteBatch.Translation.Fill do
       own? or Auth.can?(context.actor_id, :read, stored) ->
         revisions = if merges?, do: stored.__meta__.revisions, else: %{}
 
-        [%{source(row.id, life) | revisions: revisions, stored: row}]
+        past = read_past({stored, life}, entity_type, context)
+
+        [%{source(row.id, life) | past: past, revisions: revisions, stored: row}]
 
       true ->
         []
     end
+  end
+
+  # Read of a row the batch changes the fields of alone, and only when the acting user may read it.
+  defp read_past(_row, _entity_type, %{log: nil}), do: nil
+
+  defp read_past({stored, life}, entity_type, context) do
+    if Enum.any?(life.changes, &changes_fields?/1) and
+         Auth.can?(context.actor_id, :read, stored),
+       do: Past.read(context.log, entity_type, context.step, stored.id)
   end
 
   defp readable_type(entity_type, context) do
@@ -1034,7 +1185,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   defp changes_fields?({entry, _index, _unreadable}),
     do: part(entry, "attribute_ops") != %{} or part(entry, "new_data") != %{}
 
-  defp source(id, life), do: %{id: id, life: life, revisions: %{}, stored: :unread}
+  defp source(id, life), do: %{id: id, life: life, past: nil, revisions: %{}, stored: :unread}
 
   # The value the batch leaves the field with: what it was before the batch, then what each write
   # sets it to where that wins its merge, and the amounts they move it by. No write sets a system
@@ -1060,10 +1211,12 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     |> Map.new()
   end
 
-  # What the row at rest can't say of a field any more, a write sending it back unchanged does.
+  # What the row at rest can't say of a field any more, a write sending it back unchanged does, and the log
+  # says what a nil is filled from in place of a value a newer edit had replaced.
   defp settled_value(:base, source, field, context) do
     with :unreadable <- base_value(source, field, context),
-         do: unchanged_value(source, field, context)
+         :unreadable <- unchanged_value(source, field, context),
+         do: value_at_delete(source, field, context)
   end
 
   defp settled_value(:unreadable, _source, _field, _context), do: :unreadable
@@ -1105,6 +1258,17 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     end)
   end
 
+  defp value_at_delete(%{past: past} = source, field, context) do
+    with true <- context.nulls_only? and past != nil and field.key in context.superseded,
+         true <- judged?(context, field.entity, field.name),
+         true <- own?({source.id, source.life}, field.entity, context),
+         {:ok, value} <- Past.value_at_delete(past, field.key, context.stamp) do
+      {:ok, value}
+    else
+      _unknown -> :unreadable
+    end
+  end
+
   # What the field holds after one more write of the batch, with the revision it has then, nil as
   # long as it's the one at rest.
   defp apply_change({entry, index, unreadable}, {value, revision} = acc, source, field, context) do
@@ -1131,27 +1295,44 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     end
   end
 
-  # The values of the write being filled count whether they win or not. So does any of a field that is
-  # server-only in the running model: no merge decides on one, as none can land, and whether it would
-  # win tells when the field last changed, which no client is told.
+  # The values of the write being filled count whether they win or not, but for one of a field deleted since
+  # that the oplog says a newer edit had replaced. So does any of a field that is server-only in the running
+  # model: no merge decides on one, as none can land, and whether it would win tells when the field last
+  # changed, which no client is told.
   defp apply_value({entry, index}, {_value, revision} = acc, source, field, context) do
     with {:ok, decoded} <- decode_set(entry["new_data"][field.key], field.type) do
       set = {{:set, decoded}, revision}
+      own? = index == context.index
 
       case wins?(entry, revision, source, field, context) do
         {:ok, true} ->
           {:ok, {{:set, decoded}, next_revision(entry, revision, source, field, context)}}
 
-        _lost_or_unknown when index == context.index ->
-          {:ok, set}
+        lost_or_unknown when own? ->
+          own_value({lost_or_unknown, entry}, {set, acc}, source, field, context)
 
         {:ok, false} ->
-          {:ok, if(server_only?(context, field.entity, field.name), do: set, else: acc)}
+          {:ok, if(stands_lost?(source, field, context), do: set, else: acc)}
 
         failed ->
           failed
       end
     end
+  end
+
+  defp own_value({verdict, entry}, {set, acc}, source, field, context) do
+    cond do
+      verdict == :at_rest and judged?(context, field.entity, field.name) -> :at_rest
+      replaced?(entry, source, field, context) -> {:ok, acc}
+      true -> {:ok, set}
+    end
+  end
+
+  # Whether a value of another write is read though it loses its merge.
+  defp stands_lost?(source, field, context) do
+    server_only?(context, field.entity, field.name) or
+      (context.keep_sent? and not own?({source.id, source.life}, field.entity, context) and
+         judged?(context, field.entity, field.name))
   end
 
   defp decode_set(value, type) do
@@ -1190,7 +1371,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
   defp wins?(%{"stamp" => stamp} = entry, revision, source, field, context)
        when is_integer(stamp) do
-    with {:ok, held} <- held_revision(revision, source, field, context) do
+    with {:ok, held} <- held_revision(revision, stamp, source, field, context) do
       seen =
         entry
         |> part("base_revisions")
@@ -1208,26 +1389,36 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # The revision a write that lands leaves the field with, as the update it makes does.
   defp next_revision(entry, revision, source, field, context) do
     with stamp when is_integer(stamp) <- entry["stamp"],
-         {:ok, held} <- held_revision(revision, source, field, context) do
+         {:ok, held} <- held_revision(revision, stamp, source, field, context) do
       max(stamp, held + 1)
     else
       _unknown -> revision
     end
   end
 
-  # A field gone since holds no revision.
-  defp held_revision(nil, %{stored: :unread}, _field, _context), do: :at_rest
+  # A field deleted since holds no revision, so its newest edit in the log stands in for it. One the log
+  # can't tell for a write of the given stamp is none, which any value beats.
+  defp held_revision(nil, _stamp, %{stored: :unread}, _field, _context), do: :at_rest
 
-  defp held_revision(nil, %{stored: :missing}, _field, _context), do: :skip
+  defp held_revision(nil, _stamp, %{stored: :missing}, _field, _context), do: :skip
 
-  defp held_revision(nil, source, field, context) do
+  defp held_revision(nil, stamp, source, field, context) do
     case forward(context, field.entity, :field, field.name) do
       {:ok, {_current_type, current}} -> {:ok, Map.get(source.revisions, current, 0)}
-      :error -> {:ok, 0}
+      :error -> {:ok, newest_edit(source, field, stamp, context)}
     end
   end
 
-  defp held_revision(revision, _source, _field, _context), do: {:ok, revision}
+  defp held_revision(revision, _stamp, _source, _field, _context), do: {:ok, revision}
+
+  defp newest_edit(%{past: past}, field, stamp, context) do
+    with true <- past != nil and judged?(context, field.entity, field.name),
+         {:ok, edited} when edited != nil <- Past.newest_edit(past, field.key, stamp) do
+      edited
+    else
+      _none_or_unknown -> 0
+    end
+  end
 
   defp part(entry, key) do
     case Map.get(entry, key) do
