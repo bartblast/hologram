@@ -1883,6 +1883,71 @@ const Erlang = {
   // End _select_nodes/1
   // Deps: []
 
+  // Sends the message for send/2 and send/3, which gives the options, JS null for send/2. Returns a JS
+  // string: ok or noconnect, or badopt for bad options and badarg for a bad destination. The callers
+  // raise the errors, so that the stacktrace has no frame of this port. The client isn't connected
+  // to other nodes, so a message to one of them is dropped, and noconnect is returned when that
+  // option is given. A send never suspends the process here, so nosuspend changes nothing.
+  // Start _send/3
+  "_send/3": (dest, message, options) => {
+    const scheduler = Interpreter.scheduler();
+    let isNoconnect = false;
+
+    if (options !== null) {
+      if (!Type.isProperList(options)) {
+        return "badopt";
+      }
+
+      for (const option of Type.listItems(options)) {
+        switch (Type.isAtom(option) ? Type.atomToString(option) : null) {
+          case "noconnect":
+            isNoconnect = true;
+            break;
+
+          case "nosuspend":
+          case "priority":
+            break;
+
+          default:
+            return "badopt";
+        }
+      }
+    }
+
+    const clientNode = ERTS.nodeTable.CLIENT_NODE;
+    let node = clientNode;
+
+    if (Type.isPid(dest)) {
+      node = dest.node;
+      scheduler.send(dest, message);
+    } else if (Type.isReference(dest)) {
+      node = dest.node;
+      scheduler.sendToAlias(dest, message);
+    } else if (Type.isAtom(dest)) {
+      if (!scheduler.sendToName(dest, message)) {
+        return "badarg";
+      }
+    } else if (
+      Type.isTuple(dest) &&
+      Type.tupleSize(dest) === 2 &&
+      Type.tupleToArray(dest).every(Type.isAtom)
+    ) {
+      node = Type.atomToString(Type.tupleGet(dest, 1));
+
+      // The BEAM drops a message to a name nobody has here.
+      if (node === clientNode) {
+        scheduler.sendToName(Type.tupleGet(dest, 0), message);
+      }
+    } else if (!Type.isPort(dest) || dest.node !== clientNode) {
+      // The client has no live ports, and the BEAM drops a message sent to a dead one of its node.
+      return "badarg";
+    }
+
+    return isNoconnect && node !== clientNode ? "noconnect" : "ok";
+  },
+  // End _send/3
+  // Deps: []
+
   // Spawns a process that applies module:fun to args, for the public function with the given name
   // (a JS string), and returns its PID, or {Pid, Ref} with the monitor option. options is a boxed
   // list of spawn_opt options, or JS null for spawn_link, which links and takes none. The link and
@@ -7427,47 +7492,34 @@ const Erlang = {
 
   // Start send/2
   "send/2": (dest, message) => {
-    const scheduler = Interpreter.scheduler();
-
-    if (Type.isPid(dest)) {
-      scheduler.send(dest, message);
-      return message;
+    if (Erlang["_send/3"](dest, message, null) === "badarg") {
+      Interpreter.raiseBifError("badarg", "erlang", "send", [dest, message]);
     }
 
-    if (Type.isAtom(dest) && scheduler.sendToName(dest, message)) {
-      return message;
-    }
-
-    if (
-      Type.isTuple(dest) &&
-      Type.tupleSize(dest) === 2 &&
-      Type.tupleToArray(dest).every(Type.isAtom)
-    ) {
-      const [name, node] = Type.tupleToArray(dest);
-
-      // The BEAM drops a message to a name nobody has here. The client isn't connected to other
-      // nodes, so a message to a name on one of them is dropped too.
-      if (Type.atomToString(node) === ERTS.nodeTable.CLIENT_NODE) {
-        scheduler.sendToName(name, message);
-      }
-
-      return message;
-    }
-
-    if (Type.isReference(dest)) {
-      scheduler.sendToAlias(dest, message);
-      return message;
-    }
-
-    // The client has no live ports, and the BEAM drops a message sent to a dead one.
-    if (Type.isPort(dest)) {
-      return message;
-    }
-
-    Interpreter.raiseBifError("badarg", "erlang", "send", [dest, message]);
+    return message;
   },
   // End send/2
-  // Deps: []
+  // Deps: [:erlang._send/3]
+
+  // Start send/3
+  "send/3": (dest, message, options) => {
+    const result = Erlang["_send/3"](dest, message, options);
+
+    if (result === "badarg" || result === "badopt") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "send",
+        [dest, message, options],
+        undefined,
+        result === "badopt" ? result : undefined,
+      );
+    }
+
+    return Type.atom(result);
+  },
+  // End send/3
+  // Deps: [:erlang._send/3]
 
   // Start send_after/3
   "send_after/3": (time, dest, message) => {

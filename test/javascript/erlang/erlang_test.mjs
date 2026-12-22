@@ -28971,6 +28971,10 @@ describe("Erlang", () => {
       assertInvalidDestination(integer1);
     });
 
+    it("raises ArgumentError if the destination is a port of another node", () => {
+      assertInvalidDestination(remotePort);
+    });
+
     it("raises ArgumentError if the name in a tuple is not an atom", () => {
       assertInvalidDestination(Type.tuple([integer1, Erlang["node/0"]()]));
     });
@@ -28997,6 +29001,26 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only: the trace is the BEAM's own on the server.
+    it("an error has no frame of the private port", () => {
+      const privatePort = Erlang["_send/3"];
+      Erlang["_send/3"] = wrapPort("_send", 3);
+
+      try {
+        const error = raiseWithFrames(() => {
+          CallStack.push(buildFrame("my_module", "my_fun"));
+          wrapPort("send", 2)(integer1, message);
+        });
+
+        assert.deepStrictEqual(
+          error.stacktrace.map((frame) => frame.function),
+          ["send", "my_fun"],
+        );
+      } finally {
+        Erlang["_send/3"] = privatePort;
+      }
+    });
+
     // Client-only
     it("throws when the build doesn't ship the scheduler, also for an invalid destination", () => {
       const expectedMessage =
@@ -29014,6 +29038,215 @@ describe("Erlang", () => {
         () => send(integer1, message),
         HologramInterpreterError,
         expectedMessage,
+      );
+    });
+  });
+
+  describe("send/3", () => {
+    const send = Erlang["send/3"];
+
+    const message = Type.tuple([Type.atom("my_message"), integer1]);
+    const name = Type.atom("my_name_to_send_to");
+    const noconnect = Type.atom("noconnect");
+    const nosuspend = Type.atom("nosuspend");
+    const ok = Type.atom("ok");
+    const priority = Type.atom("priority");
+
+    const clientNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+    const otherNode = Type.atom("a@host");
+
+    const validOptions = [
+      Type.list(),
+      Type.list([noconnect]),
+      Type.list([nosuspend]),
+      Type.list([priority]),
+      Type.list([noconnect, nosuspend, priority, noconnect]),
+    ];
+
+    const mailbox = () => Scheduler.current().mailbox;
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sends to each kind of local destination, with each option", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      for (const options of validOptions) {
+        for (const dest of [
+          ERTS.INIT_PID,
+          name,
+          Type.tuple([name, clientNode]),
+          Erlang["alias/1"](Type.list()),
+        ]) {
+          assert.deepStrictEqual(send(dest, message, options), ok);
+          assert.deepStrictEqual(mailbox(), [message]);
+
+          Scheduler.takeMessage(Scheduler.current(), () => true);
+        }
+      }
+    });
+
+    it("sends to another process", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      assert.deepStrictEqual(send(process.pid, message, Type.list()), ok);
+      assert.deepStrictEqual(process.mailbox, [message]);
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("a reply alias takes one message", () => {
+      const ref = Erlang["alias/1"](Type.list([Type.atom("reply")]));
+
+      assert.deepStrictEqual(send(ref, message, Type.list()), ok);
+      assert.deepStrictEqual(send(ref, message, Type.list()), ok);
+      assert.deepStrictEqual(mailbox(), [message]);
+    });
+
+    it("drops a message to a destination of the client's node that is gone, with each option", () => {
+      const ended = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      for (const options of validOptions) {
+        for (const dest of [
+          ended.pid,
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [0, 0, 7]),
+          Erlang["make_ref/0"](),
+          Type.reference(ERTS.nodeTable.CLIENT_NODE, 7, [1, 2, 3]),
+          closedPort,
+          otherCreationPort,
+          Type.tuple([Type.atom("my_unregistered_name"), clientNode]),
+          Type.tuple([Type.atom("undefined"), clientNode]),
+        ]) {
+          assert.deepStrictEqual(send(dest, message, options), ok);
+        }
+      }
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("drops a message to another node, and returns noconnect with that option", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      for (const dest of [
+        // The same segments as the root process's PID, so only the node tells them apart.
+        Type.pid("a@host", ERTS.INIT_PID.segments),
+        Type.reference("a@host", 7, [1, 2, 3]),
+        Type.tuple([name, otherNode]),
+      ]) {
+        assert.deepStrictEqual(
+          validOptions.map((options) => send(dest, message, options)),
+          [ok, noconnect, ok, ok, noconnect],
+        );
+      }
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("raises ArgumentError if the destination is invalid", () => {
+      for (const dest of [
+        integer1,
+        Type.atom("my_unregistered_name"),
+        Type.atom("undefined"),
+        remotePort,
+        Type.tuple([integer1, clientNode]),
+        Type.tuple([atomA, integer1]),
+        Type.tuple([atomA, atomB, atomC]),
+      ]) {
+        for (const options of validOptions) {
+          assertBoxedError(
+            () => send(dest, message, options),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, "invalid destination"),
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if an option is invalid", () => {
+      for (const option of [
+        atomA,
+        integer1,
+        Type.tuple([priority, Type.boolean(true)]),
+      ]) {
+        assertBoxedError(
+          () => send(ERTS.INIT_PID, message, Type.list([noconnect, option])),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, "invalid option in list"),
+        );
+      }
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("raises ArgumentError if the options are not a proper list", () => {
+      for (const [options, text] of [
+        [atomA, "not a list"],
+        [Type.improperList([noconnect, nosuspend]), "not a proper list"],
+      ]) {
+        assertBoxedError(
+          () => send(ERTS.INIT_PID, message, options),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, text),
+        );
+      }
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("checks the options before the destination", () => {
+      const args = [integer1, message, Type.list([atomA])];
+
+      assert.deepStrictEqual(catchError(() => send(...args)).stacktrace, [
+        ertsErrorFrame("send", Type.list(args), "badopt"),
+      ]);
+    });
+
+    it("error frame carries the options for an invalid destination", () => {
+      const args = [integer1, message, Type.list()];
+
+      assert.deepStrictEqual(catchError(() => send(...args)).stacktrace, [
+        ertsErrorFrame("send", Type.list(args)),
+      ]);
+    });
+
+    // Client-only: the trace is the BEAM's own on the server.
+    it("an error has no frame of the private port", () => {
+      const privatePort = Erlang["_send/3"];
+      Erlang["_send/3"] = wrapPort("_send", 3);
+
+      try {
+        for (const options of [Type.list(), Type.list([atomA])]) {
+          const error = raiseWithFrames(() => {
+            CallStack.push(buildFrame("my_module", "my_fun"));
+            wrapPort("send", 3)(integer1, message, options);
+          });
+
+          assert.deepStrictEqual(
+            error.stacktrace.map((frame) => frame.function),
+            ["send", "my_fun"],
+          );
+        }
+      } finally {
+        Erlang["_send/3"] = privatePort;
+      }
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => send(ERTS.INIT_PID, message, Type.list()),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
       );
     });
   });

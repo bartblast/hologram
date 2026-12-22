@@ -359,6 +359,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :process_flag, 2}, {:erlang, :_process_flag_value, 2}},
     {{:erlang, :read_timer, 1}, {:erlang, :_stop_or_read_timer, 3}},
     {{:erlang, :read_timer, 2}, {:erlang, :_stop_or_read_timer, 3}},
+    {{:erlang, :send, 2}, {:erlang, :_send, 3}},
+    {{:erlang, :send, 3}, {:erlang, :_send, 3}},
     {{:erlang, :send_after, 3}, {:erlang, :_start_timer, 5}},
     {{:erlang, :send_after, 4}, {:erlang, :_start_timer, 5}},
     {{:erlang, :set_cookie, 2}, {:erlang, :error, 1}},

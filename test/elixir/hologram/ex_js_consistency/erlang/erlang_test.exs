@@ -16101,7 +16101,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "send/2" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
+    # The client-only tests have no counterpart here:
+    # "an error has no frame of the private port"
     # "throws when the build doesn't ship the scheduler, also for an invalid destination"
 
     test "sends to the process itself" do
@@ -16262,6 +16263,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :send, [1, @message]}
     end
 
+    test "raises ArgumentError if the destination is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [remote_port(), @message]}
+    end
+
     test "raises ArgumentError if the name in a tuple is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid destination"),
@@ -16291,6 +16298,149 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :send, [1, :a], @erts_info}
+    end
+  end
+
+  describe "send/3" do
+    @message {:my_message, 1}
+
+    @valid_options [
+      [],
+      [:noconnect],
+      [:nosuspend],
+      [:priority],
+      [:noconnect, :nosuspend, :priority, :noconnect]
+    ]
+
+    # The client-only tests have no counterpart here:
+    # "an error has no frame of the private port"
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends to each kind of local destination, with each option" do
+      :erlang.register(:my_name_to_send_3_to_1, self())
+
+      for options <- @valid_options,
+          dest <- [
+            self(),
+            :my_name_to_send_3_to_1,
+            {:my_name_to_send_3_to_1, node()},
+            :erlang.alias([])
+          ] do
+        assert :erlang.send(dest, @message, options) == :ok
+        assert_receive @message
+        refute_received @message
+      end
+    end
+
+    test "sends to another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.send(pid, @message, []) == :ok
+      assert Process.info(pid, :messages) == {:messages, [@message]}
+      refute_received @message
+    end
+
+    test "a reply alias takes one message" do
+      ref = :erlang.alias([:reply])
+
+      assert :erlang.send(ref, @message, []) == :ok
+      assert :erlang.send(ref, @message, []) == :ok
+
+      assert_receive @message
+      refute_receive @message, 10
+    end
+
+    # The BEAM logs an error for each message to a PID, reference or port of another creation.
+    @tag :capture_log
+    test "drops a message to a destination of the client's node that is gone, with each option" do
+      {ended_pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^ended_pid, :normal}
+
+      for options <- @valid_options,
+          dest <- [
+            ended_pid,
+            remote_pid(node(), 7),
+            make_ref(),
+            remote_ref(node(), 7),
+            closed_port(),
+            other_creation_port(),
+            {:my_unregistered_name, node()},
+            {:undefined, node()}
+          ] do
+        assert :erlang.send(dest, @message, options) == :ok
+      end
+
+      refute_received @message
+    end
+
+    test "drops a message to another node, and returns noconnect with that option" do
+      :erlang.register(:my_name_to_send_3_to_2, self())
+
+      for dest <- [remote_pid(), remote_ref(), {:my_name_to_send_3_to_2, :a@host}] do
+        assert Enum.map(@valid_options, &:erlang.send(dest, @message, &1)) ==
+                 [:ok, :noconnect, :ok, :ok, :noconnect]
+      end
+
+      refute_received @message
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      for dest <- [
+            1,
+            :my_unregistered_name,
+            :undefined,
+            remote_port(),
+            {1, node()},
+            {:a, 1},
+            {:a, :b, :c}
+          ],
+          options <- @valid_options do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid destination"),
+                     {:erlang, :send, [dest, @message, options]}
+      end
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      for option <- [:a, 1, {:priority, true}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "invalid option in list"),
+                     {:erlang, :send, [self(), @message, [:noconnect, option]]}
+      end
+
+      refute_received @message
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      for {options, text} <- [
+            {:a, "not a list"},
+            {[:noconnect | :nosuspend], "not a proper list"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, text),
+                     {:erlang, :send, [self(), @message, options]}
+      end
+
+      refute_received @message
+    end
+
+    test "checks the options before the destination" do
+      args = [1, @message, [:a]]
+
+      assert send_error_frame(args) ==
+               {:erlang, :send, args, [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries the options for an invalid destination" do
+      args = [1, @message, []]
+
+      assert send_error_frame(args) == {:erlang, :send, args, @erts_info}
+    end
+
+    defp send_error_frame(args) do
+      apply(:erlang, :send, args)
+    rescue
+      _error -> hd(wrap_term(__STACKTRACE__))
     end
   end
 

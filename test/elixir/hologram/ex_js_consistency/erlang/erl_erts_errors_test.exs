@@ -1977,6 +1977,45 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
     end
 
+    test "erlang send: arity instead of args" do
+      stacktrace = [{:erlang, :send, 3, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang send/3: invalid destination" do
+      stacktrace = [{:erlang, :send, [1, :a, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
+    end
+
+    test "erlang send/3: bad option next to an invalid destination" do
+      stacktrace = [
+        {:erlang, :send, [1, :a, [:a]], [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang send/3: options not a list" do
+      stacktrace = [
+        {:erlang, :send, [1, :a, :a], [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang send/3: options not a proper list" do
+      stacktrace = [
+        {:erlang, :send, [1, :a, [:a | :a]],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
     test "erlang send_after: arity instead of args" do
       stacktrace = [
         {:erlang, :send_after, 3, [error_info: %{cause: :time, module: :erl_erts_errors}]}

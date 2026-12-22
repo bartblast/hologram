@@ -506,4 +506,73 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
       assert assert_waits_like_beam(source, calls, tmp_dir) == results
     end
   end
+
+  describe "send/3" do
+    # The result has what send/3 returns and the message that came.
+    test "each option and kind of destination", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_send, "f/2, process_send/1", """
+        f(Kind, Opts) ->
+          {erlang:send(dest(Kind), one, Opts), next()}.
+
+        process_send(Opts) ->
+          Alias = alias([reply]),
+          {
+            'Elixir.Process':send(Alias, one, Opts),
+            'Elixir.Process':send(Alias, two, Opts),
+            'Elixir.Process':send(remote_pid(), three, Opts),
+            next(),
+            next()
+          }.
+
+        dest(self) -> self();
+        dest(alias) -> alias([]);
+        dest(ref) -> make_ref();
+        dest(port) -> closed_port();
+        dest(unregistered) -> {my_nosuch_name, node()};
+        dest(remote_pid) -> remote_pid();
+        dest(remote_name) -> {my_nosuch_name, 'a@host'};
+        dest(Dest) -> Dest.
+        """)
+
+      options = [[], [:noconnect], [:nosuspend], [:priority], [:nosuspend, :noconnect]]
+
+      calls_with_results =
+        for opts <- options,
+            {kind, local?, message} <- [
+              {:self, true, :one},
+              {:alias, true, :one},
+              {:ref, true, :none},
+              {:port, true, :none},
+              {:unregistered, true, :none},
+              {:remote_pid, false, :none},
+              {:remote_name, false, :none}
+            ] do
+          result = if local? or :noconnect not in opts, do: :ok, else: :noconnect
+          {{:f, [kind, opts]}, {:ok, {result, message}}}
+        end
+
+      process_calls_with_results = [
+        {{:process_send, [[]]}, {:ok, {:ok, :ok, :ok, :one, :none}}},
+        {{:process_send, [[:noconnect]]}, {:ok, {:ok, :ok, :noconnect, :one, :none}}}
+      ]
+
+      bad_calls_with_results =
+        for args <- [
+              [:my_nosuch_name, []],
+              [1, []],
+              [:self, :a],
+              [:self, [:a]],
+              [:self, [:noconnect | :a]],
+              [1, [:a]]
+            ] do
+          {{:f, args}, {:error, :error, :badarg}}
+        end
+
+      {calls, results} =
+        Enum.unzip(calls_with_results ++ process_calls_with_results ++ bad_calls_with_results)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir, [Process]) == results
+    end
+  end
 end

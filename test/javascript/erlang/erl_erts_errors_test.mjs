@@ -4395,6 +4395,81 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang send: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("send", Type.integer(3));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang send/3: invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "send",
+        Type.list([Type.integer(1), Type.atom("a"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid destination")]]),
+      );
+    });
+
+    it("erlang send/3: bad option next to an invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "send",
+        Type.list([
+          Type.integer(1),
+          Type.atom("a"),
+          Type.list([Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang send/3: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "send",
+        Type.list([Type.integer(1), Type.atom("a"), Type.atom("a")]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang send/3: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "send",
+        Type.list([
+          Type.integer(1),
+          Type.atom("a"),
+          Type.improperList([Type.atom("a"), Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
     it("erlang send_after: arity instead of args", () => {
       const stacktrace = erlangStacktrace(
         "send_after",

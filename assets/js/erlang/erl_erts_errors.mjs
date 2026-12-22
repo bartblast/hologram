@@ -1008,7 +1008,13 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "send":
-        return args?.length === 2 ? ["bad_destination"] : [];
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        return args.length === 3 && isCause("badopt")
+          ? ["", "", mustBeOptionList(args[2])]
+          : ["bad_destination"];
 
       case "send_after":
       case "start_timer": {
