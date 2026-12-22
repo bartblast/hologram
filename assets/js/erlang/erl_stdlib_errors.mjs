@@ -14,8 +14,59 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Erl_Stdlib_Errors = {
+  // Mirrors OTP's private check_io_format/2 and the part of format_io_error_cause/4 that calls it.
+  // Takes the arguments or the arity from the frame, the reason the device gave, and whether the
+  // arguments start with the device. It ships only in apps that reach a function of :io that takes a
+  // format, so its texts are here and not in _expand_error/1, which ships in every app.
+  // TODO: in #2738, explain an invalid format string and arguments that don't fit it.
+  // Start _check_io_format/3
+  "_check_io_format/3": (argsOrArity, reason, hasDevice) => {
+    const isFormat = (term) =>
+      Type.isAtom(term) ||
+      Type.isBinary(term) ||
+      (Type.isProperList(term) &&
+        Type.listToArray(term).every((item) => Type.isInteger(item)));
+
+    const frameArgs = Type.isProperList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : [];
+
+    const formatArgs = hasDevice ? frameArgs.slice(1) : frameArgs;
+
+    if (formatArgs.length !== 1 && formatArgs.length !== 2) {
+      Interpreter.raiseFunctionClauseError(
+        "erl_stdlib_errors",
+        "check_io_format",
+        2,
+        [argsOrArity, reason],
+      );
+    }
+
+    const [format, args = Type.list()] = formatArgs;
+    const deviceFragments = hasDevice ? [""] : [];
+    const listError = Erlang_Erl_Stdlib_Errors["_must_be_list/1"](args);
+
+    if (!isFormat(format)) {
+      const fragments = [
+        ...deviceFragments,
+        "not a valid format string",
+        listError,
+      ];
+
+      // With a PID first, the call looks like io:format(Device, "text").
+      return Type.isPid(format) && isFormat(args)
+        ? [...fragments, {general: "possibly missing argument list"}]
+        : fragments;
+    }
+
+    return listError === "not_list" ? [...deviceFragments, "", listError] : [];
+  },
+  // End _check_io_format/3
+  // Deps: [:erl_stdlib_errors._must_be_list/1]
+
   // Mirrors OTP's private expand_error/1, returning boxed chardata. Every
-  // fragment text is colocated here. The formatter clauses and must_be_*
+  // fragment text is colocated here, except the ones of _check_io_format/3,
+  // which doesn't ship in every app. The formatter clauses and must_be_*
   // helpers return tags, and fragments without an entry (e.g. "not present in
   // map") are literal texts that pass through unchanged, like OTP's
   // expand_error(Other) -> Other fallback. So do boxed binaries, which carry
@@ -828,6 +879,19 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     switch (funName) {
+      // The checker ships only with the functions of :io that take a format, so it's no dependency
+      // here, which would put it in every app. A missing function reads as one that raises, hence
+      // the check for an own property.
+      case "format":
+      case "fwrite":
+        return Object.hasOwn(Erlang_Erl_Stdlib_Errors, "_check_io_format/3")
+          ? Erlang_Erl_Stdlib_Errors["_check_io_format/3"](
+              argsOrArity,
+              reason,
+              hasDevice,
+            )
+          : [];
+
       case "nl":
       case "write":
         return [{general: `unknown error: ${reasonName}`}];
@@ -850,7 +914,6 @@ const Erlang_Erl_Stdlib_Errors = {
         return hasDevice ? ["", fragment] : [fragment];
       }
 
-      // TODO: in #2738, explain a wrong format string or wrong arguments of format and fwrite.
       default:
         return [];
     }

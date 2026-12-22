@@ -1086,6 +1086,96 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "io format: arguments not a list" do
+      assert format_io_error(:format, ["~p", :x], {:device, :format}) == %{2 => "not a list"}
+    end
+
+    test "io format: arguments not a list for a device" do
+      assert format_io_error(:format, [:my_device, "~p", :x], {:device, :format}) == %{
+               3 => "not a list"
+             }
+    end
+
+    test "io format: bad format and arguments" do
+      assert format_io_error(:format, [1, 2], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a list"
+             }
+    end
+
+    test "io format: bad format and arguments for a device" do
+      assert format_io_error(:format, [:my_device, 1, 2], {:device, :format}) == %{
+               2 => "not a valid format string",
+               3 => "not a list"
+             }
+    end
+
+    test "io format: bad format and improper arguments" do
+      assert format_io_error(:format, [1, [1 | 2]], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a proper list"
+             }
+    end
+
+    test "io format: bad format and no argument list" do
+      assert format_io_error(:format, [1], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: a bitstring as the format" do
+      assert format_io_error(:format, [<<1::1>>, []], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: an improper list as the format" do
+      assert format_io_error(:format, [[97 | 98], []], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: a list with a binary as the format" do
+      assert format_io_error(:format, [["a"], []], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: a PID and a format string" do
+      assert format_io_error(:format, [self(), "abc"], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a list",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: a PID and a format string for a device" do
+      assert format_io_error(:format, [:my_device, self(), "abc"], {:device, :format}) == %{
+               2 => "not a valid format string",
+               3 => "not a list",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: a PID and no format string" do
+      assert format_io_error(:format, [self(), [:x]], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io fwrite: arguments not a list for a device" do
+      assert format_io_error(:fwrite, [:my_device, "~p", :x], {:device, :format}) == %{
+               3 => "not a list"
+             }
+    end
+
+    test "io fwrite: bad format and arguments" do
+      assert format_io_error(:fwrite, [1, 2], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a list"
+             }
+    end
+
     test "io nl: terminated default device" do
       assert format_io_error(:nl, [], {:io, :terminated}) == %{
                general: "the device has terminated"
@@ -2179,6 +2269,46 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                      [],
                      {:io, :abc},
                      false
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format has no arguments" do
+      stacktrace = [
+        {:io, :format, [], [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_format/2", [
+                     [],
+                     :format
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format frame carries an arity" do
+      stacktrace = [
+        {:io, :format, 2, [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_format/2", [
+                     2,
+                     :format
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format frame carries improper arguments" do
+      stacktrace = [
+        {:io, :format, ["a" | "b"],
+         [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_format/2", [
+                     ["a" | "b"],
+                     :format
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end

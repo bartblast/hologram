@@ -2657,6 +2657,263 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("io format: arguments not a list", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([Type.bitstring("~p"), Type.atom("x")]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("io format: arguments not a list for a device", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.atom("my_device"),
+          Type.bitstring("~p"),
+          Type.atom("x"),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("io format: bad format and arguments", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([Type.integer(1), Type.integer(2)]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid format string")],
+          [Type.integer(2), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("io format: bad format and arguments for a device", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([Type.atom("my_device"), Type.integer(1), Type.integer(2)]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a valid format string")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("io format: bad format and improper arguments", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.integer(1),
+          Type.improperList([Type.integer(1), Type.integer(2)]),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid format string")],
+          [Type.integer(2), Type.bitstring("not a proper list")],
+        ]),
+      );
+    });
+
+    it("io format: bad format and no argument list", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([Type.integer(1)]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid format string")],
+        ]),
+      );
+    });
+
+    it("io format: a bitstring as the format", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([Type.bitstring([1]), Type.list()]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid format string")],
+        ]),
+      );
+    });
+
+    it("io format: an improper list as the format", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.improperList([Type.integer(97), Type.integer(98)]),
+          Type.list(),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid format string")],
+        ]),
+      );
+    });
+
+    it("io format: a list with a binary as the format", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([Type.list([Type.bitstring("a")]), Type.list()]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid format string")],
+        ]),
+      );
+    });
+
+    it("io format: a PID and a format string", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([Type.pid("my_node", [0, 11, 222]), Type.bitstring("abc")]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid format string")],
+          [Type.integer(2), Type.bitstring("not a list")],
+          [
+            Type.atom("general"),
+            Type.bitstring("possibly missing argument list"),
+          ],
+        ]),
+      );
+    });
+
+    it("io format: a PID and a format string for a device", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.atom("my_device"),
+          Type.pid("my_node", [0, 11, 222]),
+          Type.bitstring("abc"),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a valid format string")],
+          [Type.integer(3), Type.bitstring("not a list")],
+          [
+            Type.atom("general"),
+            Type.bitstring("possibly missing argument list"),
+          ],
+        ]),
+      );
+    });
+
+    it("io format: a PID and no format string", () => {
+      const result = formatIoError(
+        "format",
+        Type.list([
+          Type.pid("my_node", [0, 11, 222]),
+          Type.list([Type.atom("x")]),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid format string")],
+        ]),
+      );
+    });
+
+    it("io fwrite: arguments not a list for a device", () => {
+      const result = formatIoError(
+        "fwrite",
+        Type.list([
+          Type.atom("my_device"),
+          Type.bitstring("~p"),
+          Type.atom("x"),
+        ]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("io fwrite: bad format and arguments", () => {
+      const result = formatIoError(
+        "fwrite",
+        Type.list([Type.integer(1), Type.integer(2)]),
+        Type.tuple([Type.atom("device"), Type.atom("format")]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a valid format string")],
+          [Type.integer(2), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    // Client-only: a bundle has the checker only when its code reaches a function that takes a format.
+    it("io format: no fragments when the checker isn't loaded", () => {
+      const checker = Erlang_Erl_Stdlib_Errors["_check_io_format/3"];
+      delete Erlang_Erl_Stdlib_Errors["_check_io_format/3"];
+
+      try {
+        const result = formatIoError(
+          "format",
+          Type.list([Type.integer(1), Type.integer(2)]),
+          Type.tuple([Type.atom("device"), Type.atom("format")]),
+        );
+
+        assert.deepStrictEqual(result, Type.map());
+      } finally {
+        Erlang_Erl_Stdlib_Errors["_check_io_format/3"] = checker;
+      }
+    });
+
     it("io nl: terminated default device", () => {
       const result = formatIoError(
         "nl",
@@ -5205,6 +5462,54 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           Type.list(),
           cause,
           Type.boolean(false),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError when an io format has no arguments", () => {
+      const args = Type.list();
+      const reason = Type.atom("format");
+      const cause = Type.tuple([Type.atom("device"), reason]);
+
+      assertBoxedError(
+        () => formatIoError("format", args, cause),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.check_io_format/2", [
+          args,
+          reason,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError when an io format frame carries an arity", () => {
+      const args = Type.integer(2);
+      const reason = Type.atom("format");
+      const cause = Type.tuple([Type.atom("device"), reason]);
+
+      assertBoxedError(
+        () => formatIoError("format", args, cause),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.check_io_format/2", [
+          args,
+          reason,
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError when an io format frame carries improper arguments", () => {
+      const args = Type.improperList([
+        Type.bitstring("a"),
+        Type.bitstring("b"),
+      ]);
+      const reason = Type.atom("format");
+      const cause = Type.tuple([Type.atom("device"), reason]);
+
+      assertBoxedError(
+        () => formatIoError("format", args, cause),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.check_io_format/2", [
+          args,
+          reason,
         ]),
       );
     });
