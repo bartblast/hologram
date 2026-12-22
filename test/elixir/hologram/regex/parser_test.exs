@@ -56,9 +56,14 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("a*", []) == {:ok, quantifier(0, nil, "greedy", lit(?a))}
     end
 
-    # The client's parser doesn't skip the \E, so the ? quantifies a quantifier
-    test "a quantifier after \\E after a quantifier" do
-      assert parse("a*\\E?", []) == :error
+    test "ignored chars before the lazy ?" do
+      assert parse("a* \\E\\Q\\E(?#c) #d\n?", [:extended]) ==
+               {:ok, quantifier(0, nil, "lazy", lit(?a))}
+    end
+
+    test "a quoted ? after a quantifier" do
+      assert parse("a*\\Q?\\E", []) ==
+               {:ok, concat([quantifier(0, nil, "greedy", lit(?a)), lit(??)])}
     end
 
     test "lazy" do
@@ -786,6 +791,11 @@ defmodule Hologram.Regex.ParserTest do
     test "(*COMMIT)" do
       assert parse("a(*COMMIT)b", []) ==
                {:ok, concat([lit(?a), {:verb, "commit", nil}, lit(?b)])}
+    end
+
+    test "a quantified (*ACCEPT)" do
+      assert parse("(*ACCEPT)?", []) ==
+               {:ok, quantifier(0, 1, "greedy", {:non_capturing_group, {:verb, "accept", nil}})}
     end
   end
 

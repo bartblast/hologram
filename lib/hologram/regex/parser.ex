@@ -437,23 +437,15 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_class_single_code_point([], _in_quote?), do: unsupported()
 
-  # Takes the items in reverse order.
+  # Takes the items in reverse order. A quantifier after ignored chars applies to the item before
+  # them, matching PCRE2 behavior.
   defp parse_concatenation(chars, state, items) do
-    chars = if state.extended, do: skip_extended_whitespace(chars), else: chars
-
-    case chars do
-      [char | _rest] when char in [?|, ?)] ->
+    case skip_ignored(chars, state) do
+      [char | _rest] = chars when char in [?|, ?)] ->
         {concatenation(items), chars, state}
 
       [] ->
-        {concatenation(items), chars, state}
-
-      # Comments are invisible: a quantifier after one applies to the item before it, matching
-      # PCRE2 behavior
-      [?(, ??, ?# | rest] ->
-        rest
-        |> skip_comment()
-        |> parse_concatenation(state, items)
+        {concatenation(items), [], state}
 
       # \Q...\E quoting: quoted chars are literal atoms, so a quantifier after \E applies to the
       # last quoted char, matching PCRE2 behavior
@@ -461,11 +453,7 @@ defmodule Hologram.Regex.Parser do
         {items, rest} = parse_quoted(rest, items)
         parse_concatenation(rest, state, items)
 
-      # \E without a preceding \Q is ignored
-      [?\\, ?E | rest] ->
-        parse_concatenation(rest, state, items)
-
-      _other ->
+      chars ->
         parse_concatenation_item(chars, state, items)
     end
   end
@@ -478,6 +466,11 @@ defmodule Hologram.Regex.Parser do
 
       {{_min, _max, _mode, _rest}, []} ->
         unsupported()
+
+      # PCRE2 wraps a quantified (*ACCEPT) in a non-capturing group
+      {{min, max, mode, rest}, [{:verb, "accept", _name} = verb | items]} ->
+        item = {:non_capturing_group, verb}
+        parse_concatenation(rest, state, [{:quantifier, min, max, mode, item} | items])
 
       # The server checked that the item is repeatable, so one that isn't means the pattern was
       # misread
@@ -1059,6 +1052,26 @@ defmodule Hologram.Regex.Parser do
 
   defp skip_extended_whitespace(chars), do: chars
 
+  # Skips everything PCRE2 ignores between items: \E without a preceding \Q, empty \Q\E quotes,
+  # (?#...) comments, and whitespace and # comments in extended mode.
+  defp skip_ignored(chars, state) do
+    case if(state.extended, do: skip_extended_whitespace(chars), else: chars) do
+      [?\\, ?E | rest] ->
+        skip_ignored(rest, state)
+
+      [?\\, ?Q, ?\\, ?E | rest] ->
+        skip_ignored(rest, state)
+
+      [?(, ??, ?# | rest] ->
+        rest
+        |> skip_comment()
+        |> skip_ignored(state)
+
+      chars ->
+        chars
+    end
+  end
+
   # Scans a {n}, {n,}, {n,m} or {,m} bounds spec, with the chars past the {. Spaces and tabs
   # around the numbers are allowed, matching PCRE2 behavior. Returns nil when the braces don't
   # form a valid spec, in which case { is a literal, matching PCRE2 behavior.
@@ -1136,9 +1149,8 @@ defmodule Hologram.Regex.Parser do
         nil
 
       {min, max, rest} ->
-        rest = if state.extended, do: skip_extended_whitespace(rest), else: rest
-
-        case rest do
+        # Ignored chars can stand between the bounds and the ? or + that sets the mode
+        case skip_ignored(rest, state) do
           [?? | rest] -> {min, max, "lazy", rest}
           [?+ | rest] -> {min, max, "possessive", rest}
           rest -> {min, max, "greedy", rest}

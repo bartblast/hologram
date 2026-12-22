@@ -2632,6 +2632,20 @@ describe("RegexParser", () => {
         );
       });
 
+      it("skips ignored chars before the mode suffix", () => {
+        assert.deepEqual(
+          RegexParser.parse("a* \\E\\Q\\E(?#c) #d\n?", {extended: true}),
+          quant(0, null, "lazy", lit("a")),
+        );
+      });
+
+      it("doesn't read a quoted ? as the mode suffix", () => {
+        assert.deepEqual(
+          RegexParser.parse("a*\\Q?\\E"),
+          concat(quant(0, null, "greedy", lit("a")), lit("?")),
+        );
+      });
+
       it("binds to the last atom only", () => {
         assert.deepEqual(
           RegexParser.parse("ab*"),
@@ -2681,6 +2695,22 @@ describe("RegexParser", () => {
           "a**",
           "quantifier does not follow a repeatable item",
           3,
+        );
+      });
+
+      it("raises before the mode suffix", () => {
+        assertRegexParseError(
+          "^*?a",
+          "quantifier does not follow a repeatable item",
+          2,
+        );
+      });
+
+      it("raises when quantifier follows option setting", () => {
+        assertRegexParseError(
+          "a(?i)*",
+          "quantifier does not follow a repeatable item",
+          6,
         );
       });
 
@@ -3197,6 +3227,16 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("a(*SKIP:x)"),
           concat(lit("a"), {type: "verb", verb: "skip", name: "x"}),
+        );
+      });
+
+      it("wraps quantified (*ACCEPT) in a non-capturing group", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*ACCEPT)?"),
+          quant(0, 1, "greedy", {
+            type: "nonCapturingGroup",
+            content: {type: "verb", verb: "accept", name: null},
+          }),
         );
       });
 
