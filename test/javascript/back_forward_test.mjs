@@ -30,6 +30,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
 import LiveReload from "../../assets/js/live_reload.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
@@ -1904,13 +1905,13 @@ describe("BackForward", () => {
         Hologram.isPageOnItsWay = false;
 
         sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         try {
           await BackForward.handlePopstateEvent({state: "history-other-entry"});
         } finally {
-          Hologram.pageModule.restore();
+          MountedPage.module.restore();
         }
 
         const snapshotKeys = Object.keys(sessionStorage).filter((key) =>
@@ -2529,7 +2530,7 @@ describe("BackForward", () => {
         replaceStateStub = sinon.stub(history, "replaceState");
 
         // A page is on screen and no navigation's page is on its way, so leaving it saves it.
-        pageModuleStub = sinon.stub(Hologram, "pageModule").returns(pageModule);
+        pageModuleStub = sinon.stub(MountedPage, "module").returns(pageModule);
 
         Hologram.isPageOnItsWay = false;
 
@@ -2798,7 +2799,7 @@ describe("BackForward", () => {
 
         // A page is on screen and no navigation's page is on its way, so leaving it saves it.
         pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(leftPageModule);
 
         Hologram.isPageOnItsWay = false;
@@ -3524,7 +3525,7 @@ describe("BackForward", () => {
 
         // A page is on screen, so leaving it saves it.
         pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         // The tab does not hold the page's code, so the server is asked which bundle serves it.
@@ -3650,6 +3651,10 @@ describe("BackForward", () => {
             await BackForward.handlePopstateEvent({state: "history-move-14"});
             await waitForEventLoop();
             sinon.assert.notCalled(moveSpy);
+            sinon.assert.calledOnce(fetchStub);
+
+            // The mounts below read the module of the page they mount.
+            pageModuleStub.callThrough();
 
             globalThis.Hologram.pendingScripts = [
               {define: () => null, digest: "restored-1"},
@@ -3667,6 +3672,7 @@ describe("BackForward", () => {
 
             sinon.assert.calledTwice(renderStub);
             sinon.assert.calledOnce(moveSpy);
+            sinon.assert.calledOnce(fetchStub);
           } finally {
             delete window.requestAnimationFrame;
             delete globalThis.Hologram.assetManifest;
@@ -3860,7 +3866,7 @@ describe("BackForward", () => {
 
         await goTo(resetHistoryId);
 
-        const requestedPageAfterReset = Hologram.requestedPageModule();
+        const requestedPageAfterReset = MountedPage.requestedPageModule();
 
         mountWhenReadyStub.restore();
         fetchPageDigestStub.restore();
@@ -3943,10 +3949,10 @@ describe("BackForward", () => {
         await goTo("history-error-page-2");
 
         assert.strictEqual(App.instanceId, "restored-instance");
-        assert.deepStrictEqual(Hologram.pageModule(), errorPageModule);
+        assert.deepStrictEqual(MountedPage.module(), errorPageModule);
 
         assert.deepStrictEqual(
-          Hologram.requestedPageModule(),
+          MountedPage.requestedPageModule(),
           requestedPageModule,
         );
 
@@ -3992,7 +3998,7 @@ describe("BackForward", () => {
         await goTo("history-error-page-5");
         await goTo("history-error-page-6");
 
-        assert.isNull(Hologram.requestedPageModule());
+        assert.isNull(MountedPage.requestedPageModule());
       });
 
       it("leaves no requested page behind when a snapshot taken before snapshots saved it is restored after it", async () => {
@@ -4008,7 +4014,7 @@ describe("BackForward", () => {
         await goTo("history-error-page-7");
         await goTo("history-error-page-8");
 
-        assert.isNull(Hologram.requestedPageModule());
+        assert.isNull(MountedPage.requestedPageModule());
       });
     });
 

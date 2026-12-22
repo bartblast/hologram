@@ -16,6 +16,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Replica from "../../assets/js/replica.mjs";
@@ -1352,7 +1353,7 @@ describe("SyncStream", () => {
       sinon
         .stub(window, "requestAnimationFrame")
         .callsFake((callback) => callback());
-      sinon.stub(Hologram, "pageModule").returns(null);
+      sinon.stub(MountedPage, "module").returns(null);
 
       const rendering = sinon.stub(Hologram, "render");
 
@@ -1369,7 +1370,7 @@ describe("SyncStream", () => {
         .stub(window, "requestAnimationFrame")
         .callsFake((callback) => callback());
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       const rendering = sinon.stub(Hologram, "render");
@@ -1390,7 +1391,7 @@ describe("SyncStream", () => {
         .stub(window, "requestAnimationFrame")
         .callsFake((callback) => callback());
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       const rendering = sinon.stub(Hologram, "render");
@@ -1684,7 +1685,7 @@ describe("SyncStream", () => {
 
       // A page is mounted: before the first mount there is nothing to repaint.
       sinon
-        .stub(Hologram, "pageModule")
+        .stub(MountedPage, "module")
         .returns(Type.atom("Elixir.MyApp.BoardPage"));
 
       eventSource.listeners.sync_deltas({data: frame()});

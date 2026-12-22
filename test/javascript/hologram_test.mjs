@@ -50,6 +50,7 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import MountData from "../../assets/js/mount_data.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
+import MountedPage from "../../assets/js/mounted_page.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
@@ -5364,7 +5365,7 @@ describe("Hologram", () => {
 
         // A page is on screen, under an entry of its own, so leaving it saves it.
         pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         originalHistoryId = BackForward.historyId;
@@ -5579,7 +5580,7 @@ describe("Hologram", () => {
 
         // A page is on screen, under an entry of its own, so leaving it saves it.
         pageModuleStub = sinon
-          .stub(Hologram, "pageModule")
+          .stub(MountedPage, "module")
           .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
 
         BackForward.historyId = "history-left-page";
@@ -8492,7 +8493,7 @@ describe("Hologram", () => {
         await mountPage(errorPagePayload({requestedPage: requestedPageFields}));
 
         assert.deepStrictEqual(
-          Hologram.requestedPageModule(),
+          MountedPage.requestedPageModule(),
           requestedPage.pageModule,
         );
       });
@@ -8501,7 +8502,7 @@ describe("Hologram", () => {
         await mountPage(errorPagePayload({requestedPage: requestedPageFields}));
         await mountPage(errorPagePayload());
 
-        assert.isNull(Hologram.requestedPageModule());
+        assert.isNull(MountedPage.requestedPageModule());
       });
 
       it("is in the snapshot of the error page when it is left", async () => {
@@ -11016,7 +11017,7 @@ describe("Hologram", () => {
           .returns(elementsByRef);
 
         const pageModule = Type.alias("MyPage");
-        sinon.stub(Hologram, "pageModule").returns(pageModule);
+        sinon.stub(MountedPage, "module").returns(pageModule);
 
         Hologram.virtualDocument = {sel: "html", data: {}, children: []};
 

@@ -10,6 +10,7 @@ import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import Model from "./model.mjs";
+import MountedPage from "./mounted_page.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
@@ -887,7 +888,7 @@ export default class SyncStream {
       // that early. Run first, a render would be the page's first and leave the mount's to be
       // treated as a page arriving. The mount renders what was taken up.
       if (
-        Hologram.pageModule() === null ||
+        MountedPage.module() === null ||
         Hologram.isMounting ||
         !PageEpochs.isSettled()
       ) {

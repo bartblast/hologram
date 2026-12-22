@@ -30,6 +30,7 @@ import JsInterop from "./js_interop.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
+import MountedPage from "./mounted_page.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
@@ -157,9 +158,6 @@ export default class Hologram {
   // restored since, or null.
   static loadingPageModule = null;
 
-  static #pageModule = null;
-  static #pageParams = null;
-
   // The action lock takes the running action's batch out of the slot and puts it back through the
   // data layer, and runs the queue once an action stops at Task.await/1.
   static {
@@ -171,10 +169,6 @@ export default class Hologram {
   }
   // Made public to make tests easier
   static pendingJsInteropActions = [];
-
-  // The page that was asked for when the page this tab shows is an error page rendered in its
-  // place, with its params. Null on any other page.
-  static #requestedPage = null;
 
   // Public API for dispatching actions from JavaScript.
   // Converts plain JS values to Hologram types and schedules the action for execution.
@@ -895,21 +889,6 @@ export default class Hologram {
     });
   }
 
-  // The module of the page this tab shows, as the last mount or restore set it.
-  static pageModule() {
-    return Hologram.#pageModule;
-  }
-
-  // What the page's snapshot saves of the state kept here (see BackForward.savePageSnapshot).
-  static pageState() {
-    return {
-      pageModule: Hologram.pageModule(),
-      pageParams: Hologram.#pageParams,
-      requestedPage: Hologram.#requestedPage,
-      scrollPosition: MountData.scrollPosition,
-    };
-  }
-
   // Made public to make tests easier
   // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
   static queueActionsFromServerInits() {
@@ -986,8 +965,8 @@ export default class Hologram {
           : null;
 
       const newVirtualDocument = Renderer.renderPage(
-        Hologram.#pageModule,
-        Hologram.#pageParams,
+        MountedPage.module(),
+        MountedPage.params(),
       );
 
       // A page appears either with a navigation's interim patch, which settles focus itself (see
@@ -1040,7 +1019,7 @@ export default class Hologram {
       // patched.
       ElementRefRegistry.replace(
         Renderer.resolveRefBindings(),
-        Hologram.pageModule(),
+        MountedPage.module(),
       );
 
       // Reach listeners persist across renders, so reconcile alone does not re-run them. Recheck them
@@ -1082,11 +1061,6 @@ export default class Hologram {
     // document describing different pages, and running the queue against that repairs nothing -
     // it waits for the next render that finishes.
     Hologram.#runActions();
-  }
-
-  // The module of the page asked for when this tab shows an error page in its place, else null.
-  static requestedPageModule() {
-    return Hologram.#requestedPage?.pageModule ?? null;
   }
 
   static run() {
@@ -1750,11 +1724,9 @@ export default class Hologram {
   static #loadMountData(isPageModuleRegistered) {
     const mountData = MountData.take(BootData.data);
 
-    Hologram.#pageModule = mountData.pageModule;
+    MountedPage.set(mountData);
     Hologram.loadingPageModule = null;
     Hologram.isPageOnItsWay = false;
-    Hologram.#pageParams = mountData.pageParams;
-    Hologram.#requestedPage = mountData.requestedPage;
 
     PageUser.takePeriod(mountData.identityPeriod ?? null);
 
@@ -1820,7 +1792,7 @@ export default class Hologram {
     PageUser.noteMount(epoch, changesBefore);
 
     if (!isPageModuleRegistered) {
-      PageCode.registerPageModule($.#pageModule);
+      PageCode.registerPageModule(MountedPage.module());
     }
 
     Hologram.#maybeInitAssetPathRegistry();
@@ -1904,7 +1876,10 @@ export default class Hologram {
 
       MountData.restoreScroll();
 
-      GlobalRegistry.set("mountedPage", Interpreter.inspect($.#pageModule));
+      GlobalRegistry.set(
+        "mountedPage",
+        Interpreter.inspect(MountedPage.module()),
+      );
 
       Hologram.#runActions();
     });
@@ -1986,11 +1961,11 @@ export default class Hologram {
         BackForward.loadHistoryEntryPage(
           BackForward.historyId,
           {
-            pageModule: MountData.held?.pageModule ?? $.#pageModule,
-            pageParams: MountData.held?.pageParams ?? $.#pageParams,
+            pageModule: MountData.held?.pageModule ?? MountedPage.module(),
+            pageParams: MountData.held?.pageParams ?? MountedPage.params(),
             requestedPage: MountData.held
               ? MountData.held.requestedPage
-              : $.#requestedPage,
+              : MountedPage.requestedPage(),
           },
           PageEpochs.latest(),
           navigation,
@@ -2470,13 +2445,15 @@ export default class Hologram {
     App.instanceId = instanceId;
     App.subscriptionReceiptRegistry.populate(subscriptionReceipts);
 
-    Hologram.#pageModule = pageModule;
+    MountedPage.set({
+      pageModule,
+      pageParams,
+      // A snapshot taken before snapshots saved the requested page has none.
+      requestedPage: requestedPage ?? null,
+    });
+
     Hologram.loadingPageModule = null;
     Hologram.isPageOnItsWay = false;
-    Hologram.#pageParams = pageParams;
-
-    // A snapshot taken before snapshots saved the requested page has none.
-    Hologram.#requestedPage = requestedPage ?? null;
 
     PageUser.takePeriod(identityPeriod);
 
