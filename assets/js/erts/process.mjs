@@ -40,6 +40,8 @@
 // - timers: the set of the scheduler's entries for the active message timers that send to it. Null
 //   until the first one is set, and once it has ended.
 // - registeredName: the atom it's registered under. Null when it has no name, and once it has ended.
+// - groupLeader: the PID its output goes to, inherited from the process that spawned it. The PID can be
+//   of a process that has ended.
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs, once
 //   it has ended, and always for the root process, whose frames are the call stack installed
 //   outside the scheduler loop.
@@ -72,6 +74,7 @@ export default class Process {
     this.timeoutNext = null;
     this.timers = null;
     this.registeredName = null;
+    this.groupLeader = null;
     this.frames = [];
     this.dictionary = null;
     this.handler = null;

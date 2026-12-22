@@ -49,7 +49,9 @@ export default class StandardDevices {
 
   static #terminal = null;
 
-  // The group leader of the root process in a build without pausable execution.
+  // The group leader of the root process in a build without pausable execution. With the scheduler, each
+  // process has its own, and the root process only starts with this one. ERTS.groupLeader picks between
+  // the two. This one never asks the scheduler, which reads it to make the root process.
   static get groupLeader() {
     return $.#groupLeader ?? $.userPid;
   }

@@ -147,6 +147,10 @@ import Type from "../type.mjs";
 // does the end of the process. The rules about which names and processes are valid are up to the
 // callers.
 //
+// Each process has a group leader, the PID its output goes to. A spawned process takes the one its
+// parent has at that time. The root process starts with the one in StandardDevices.groupLeader, which
+// is the user device unless it was set, and doesn't look there again. The devices have user.
+//
 // The standard output devices (erts/standard_devices.mjs) are in the process table under their names,
 // user and standard_error, from the first time something could look for them (see installDevices()).
 // They are native processes: no Erlang code runs in them, and a message sent to one goes to its
@@ -156,8 +160,8 @@ import Type from "../type.mjs";
 // the BEAM a supervisor would start them again.
 //
 // A function that a request names runs in the process that sends it, not in the device as on the
-// BEAM. So self() and the process dictionary are the sender's, and it can't wait for a message.
-// The sender of a message timer's message is the root process here.
+// BEAM. So self(), the group leader and the process dictionary are the sender's, and it can't wait for
+// a message. The sender of a message timer's message is the root process here.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -469,6 +473,9 @@ function getRootProcess() {
     rootProcess.x = null;
     rootProcess.status = "running";
     rootProcess.frames = null;
+
+    // Not ERTS.groupLeader, which would ask for the root process again.
+    rootProcess.groupLeader = ERTS.standardDevices.groupLeader;
   }
 
   return rootProcess;
@@ -514,6 +521,7 @@ function installDevices() {
     process.x = null;
     process.status = "waiting";
     process.frames = null;
+    process.groupLeader = ERTS.standardDevices.userPid;
     process.handler = (message) => handleDeviceMessage(pid, message);
 
     processTable.set(process.id, process);
@@ -1564,10 +1572,12 @@ export default class Scheduler {
     return true;
   }
 
-  // Starts a process that runs entry with args in x[0..], and returns it.
+  // Starts a process that runs entry with args in x[0..], and returns it. Its parent is the current
+  // process.
   static spawn(entry, args) {
     const number = nextProcessNumber++;
     const process = new Process(Scheduler.pidFor(number), number, entry, args);
+    process.groupLeader = Scheduler.current().groupLeader;
     processTable.set(number, process);
     process.stack.push(exitBlock);
     enqueue(process);

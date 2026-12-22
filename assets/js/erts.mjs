@@ -125,6 +125,21 @@ export default class ERTS {
     granularity: "grapheme",
   });
 
+  // The PID of the current process's group leader. Without the scheduler there is only the root process,
+  // and the standard output devices keep its group leader.
+  static get groupLeader() {
+    return $.scheduler === null
+      ? $.standardDevices.groupLeader
+      : $.scheduler.current().groupLeader;
+  }
+
+  static set groupLeader(pid) {
+    const owner =
+      $.scheduler === null ? $.standardDevices : $.scheduler.current();
+
+    owner.groupLeader = pid;
+  }
+
   // Ties what term_to_binary/2 writes with the local option to this page load, see
   // :erlang._local_term_hash/1.
   static localTermHashSeed = Utils.randomUint32();

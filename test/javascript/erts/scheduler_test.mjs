@@ -2391,6 +2391,109 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("group leaders", () => {
+    const pid1 = clientPid(100);
+    const pid2 = clientPid(101);
+
+    afterEach(() => {
+      StandardDevices.reset();
+    });
+
+    it("the root process has the user device by default", () => {
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
+    });
+
+    it("the root process starts with the one of the standard output devices", () => {
+      StandardDevices.groupLeader = pid1;
+      assert.strictEqual(Scheduler.current().groupLeader, pid1);
+
+      StandardDevices.groupLeader = pid2;
+      assert.strictEqual(Scheduler.current().groupLeader, pid1);
+    });
+
+    it("the standard output devices have the user device", () => {
+      StandardDevices.groupLeader = pid1;
+
+      for (const pid of [
+        StandardDevices.userPid,
+        StandardDevices.standardErrorPid,
+      ]) {
+        assert.strictEqual(
+          Scheduler.lookup(pid).groupLeader,
+          StandardDevices.userPid,
+        );
+      }
+    });
+
+    it("a process spawned outside the loop has the one of the root process", () => {
+      Scheduler.current().groupLeader = pid1;
+
+      assert.strictEqual(Scheduler.spawn(identity, []).groupLeader, pid1);
+    });
+
+    it("a process spawned by another has the one of its parent", () => {
+      let child = null;
+
+      const parent = Scheduler.spawn((stack) => {
+        child = Scheduler.spawn(identity, []);
+        return stack.pop();
+      }, []);
+
+      parent.groupLeader = pid1;
+      Scheduler.run();
+
+      assert.strictEqual(child.groupLeader, pid1);
+
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
+    });
+
+    it("a process spawned in a call from JS has the one of the process that makes the call", () => {
+      let child = null;
+
+      const parent = Scheduler.spawn((stack) => {
+        Scheduler.callEntry((innerStack) => {
+          child = Scheduler.spawn(identity, []);
+          return innerStack.pop();
+        }, []);
+
+        return stack.pop();
+      }, []);
+
+      parent.groupLeader = pid1;
+      Scheduler.run();
+
+      assert.strictEqual(child.groupLeader, pid1);
+    });
+
+    it("a later change of the parent's doesn't reach the child, nor the other way", () => {
+      const root = Scheduler.current();
+      const child = Scheduler.spawn(identity, []);
+
+      root.groupLeader = pid1;
+      assert.strictEqual(child.groupLeader, StandardDevices.userPid);
+
+      child.groupLeader = pid2;
+      assert.strictEqual(root.groupLeader, pid1);
+    });
+
+    it("reset() gives the root process the user device again", () => {
+      Scheduler.current().groupLeader = pid1;
+
+      Scheduler.reset();
+
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
+    });
+  });
+
   describe("standard output devices", () => {
     const userName = Type.atom("user");
     const standardErrorName = Type.atom("standard_error");

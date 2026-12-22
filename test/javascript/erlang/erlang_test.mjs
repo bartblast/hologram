@@ -16526,10 +16526,43 @@ describe("Erlang", () => {
     });
 
     // Client-only
-    it("returns the group leader that was set", () => {
-      StandardDevices.groupLeader = ERTS.INIT_PID;
-
+    it("returns the group leader that was set, with and without the scheduler", () => {
+      ERTS.groupLeader = ERTS.INIT_PID;
       assert.strictEqual(group_leader(), ERTS.INIT_PID);
+
+      StandardDevices.reset();
+      ERTS.scheduler = Scheduler;
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
+
+      ERTS.groupLeader = ERTS.INIT_PID;
+      assert.strictEqual(group_leader(), ERTS.INIT_PID);
+    });
+
+    // Client-only
+    it("returns the group leader of the spawned process that calls it", () => {
+      ERTS.scheduler = Scheduler;
+
+      const results = [];
+
+      const pid = Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          results.push(group_leader());
+          ERTS.groupLeader = StandardDevices.standardErrorPid;
+          results.push(group_leader());
+
+          return Type.atom("ok");
+        }),
+      );
+
+      Scheduler.lookup(pid).groupLeader = ERTS.INIT_PID;
+      Scheduler.run();
+
+      assert.deepStrictEqual(results, [
+        ERTS.INIT_PID,
+        StandardDevices.standardErrorPid,
+      ]);
+
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
     });
   });
 

@@ -184,6 +184,50 @@ describe("Elixir_IO", () => {
       }
     });
 
+    // Client-only: on the BEAM the group leader of a test isn't one of the devices.
+    it("outputs to the group leader of the current process", () => {
+      const consoleErrorStub = sinon.stub(console, "error");
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        ERTS.groupLeader = StandardDevices.standardErrorPid;
+        inspect(Type.atom("stdio"), Type.integer(1), Type.keywordList());
+
+        sinon.assert.calledOnceWithExactly(consoleErrorStub, "1");
+        sinon.assert.notCalled(consoleLogStub);
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    });
+
+    // Client-only: the compiled :io.put_chars/2 is replaced, since unit tests don't load it.
+    it("passes :standard_io to :io.put_chars/2 when the group leader isn't the browser's own device", () => {
+      const putChars = sinon.stub();
+
+      ERTS.groupLeader = ERTS.INIT_PID;
+      globalThis.Erlang_Io["put_chars/2"] = putChars;
+
+      try {
+        inspect(Type.atom("stdio"), Type.integer(1), Type.keywordList());
+      } finally {
+        delete globalThis.Erlang_Io["put_chars/2"];
+        StandardDevices.reset();
+      }
+
+      const line = Type.list([Type.list(), Type.bitstring("1")]);
+
+      sinon.assert.calledOnceWithExactly(
+        putChars,
+        Type.atom("standard_io"),
+        Type.list([line, Type.integer(10)]),
+      );
+
+      sinon.assert.notCalled(consoleLogStub);
+    });
+
     it("outputs to a device given by its name or PID", () => {
       inspect(Type.atom("user"), Type.integer(1), Type.keywordList());
       inspect(StandardDevices.userPid, Type.integer(2), Type.keywordList());

@@ -4874,11 +4874,9 @@ const Erlang = {
   // End get_keys/1
   // Deps: []
 
-  // All processes have the same group leader.
-  // TODO: in #2733, give each process its own.
   // Start group_leader/0
   "group_leader/0": () => {
-    return ERTS.standardDevices.groupLeader;
+    return ERTS.groupLeader;
   },
   // End group_leader/0
   // Deps: []

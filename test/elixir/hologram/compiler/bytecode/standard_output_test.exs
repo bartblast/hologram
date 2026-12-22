@@ -174,6 +174,31 @@ defmodule Hologram.Compiler.Bytecode.StandardOutputTest do
     assert Enum.take(results, 2) == [{:ok, :ok}, {:ok, ~s'a\nbc<<100>>'}]
   end
 
+  # The caller waits for the messages, which only pausable code can do.
+  test "group_leader/0 in spawned processes", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(standard_output_test_group_leader).
+    -export([spawned/0]).
+    spawned() ->
+      Caller = self(),
+      Leader = group_leader(),
+      spawn(fun() ->
+        Caller ! {child, group_leader()},
+        spawn(fun() -> Caller ! {grandchild, group_leader()} end)
+      end),
+      Child = receive {child, Pid1} -> Pid1 end,
+      Grandchild = receive {grandchild, Pid2} -> Pid2 end,
+      {is_pid(Leader), Child =:= Leader, Grandchild =:= Leader}.
+    """
+
+    binary = compile_erlang(source)
+    calls = [{:spawned, []}]
+    expected = [{:ok, {true, true, true}}]
+
+    assert run_beam(binary, calls) == expected
+    assert run_js(binary, calls, tmp_dir, pausable: :all) == expected
+  end
+
   # On the BEAM the text goes to the OS process's stderr, which a test can't capture.
   test "erlang:display_string/1", %{tmp_dir: tmp_dir} do
     source = """

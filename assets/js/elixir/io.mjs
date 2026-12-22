@@ -66,16 +66,18 @@ const Elixir_IO = {
 
 // The PID of the browser's own device that the device stands for, or null when it's another one.
 function browserDevicePid(device) {
-  const devices = ERTS.standardDevices;
+  let pid;
 
-  if (Type.isAtom(device) && Type.atomToString(device) === "standard_io") {
-    return devices.groupLeader;
+  if (Type.isPid(device)) {
+    pid = device;
+  } else if (Type.atomToString(device) === "standard_io") {
+    pid = ERTS.groupLeader;
+  } else {
+    // Another process can have a device's name, once the device lost it.
+    pid = ERTS.lookupName(device);
   }
 
-  // Another process can have a device's name, once the device lost it.
-  const pid = Type.isPid(device) ? device : ERTS.lookupName(device);
-
-  return pid !== null && devices.isDevice(pid) ? pid : null;
+  return pid !== null && ERTS.standardDevices.isDevice(pid) ? pid : null;
 }
 
 function inspect(device, term, opts) {

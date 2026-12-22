@@ -8875,7 +8875,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "group_leader/0" do
     # The client-only tests have no counterpart here:
     # "returns the user device by default, with and without the scheduler"
-    # "returns the group leader that was set"
+    # "returns the group leader that was set, with and without the scheduler"
+    # "returns the group leader of the spawned process that calls it"
 
     test "returns the PID of the group leader" do
       assert is_pid(:erlang.group_leader())
