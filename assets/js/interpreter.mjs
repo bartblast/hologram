@@ -5294,10 +5294,11 @@ export default class Interpreter {
 
   // Raises the error with the raising frame in place of the running function's own, which is the
   // top one of the trace the error captured. A non-null caller is the {function, arityOrArgs} of the
-  // function of the same module that calls the raising one on the server, where its frame is in the
-  // trace too: the running function itself, or one that it tail-calls, which takes its place. The
-  // own frame then stays under the raising one, with these fields. With frame tracking disabled
-  // there is no own frame, so the raising frame stands alone.
+  // function that calls the raising one on the server, where its frame is in the trace too: the
+  // running function itself, or one that it tail-calls, which takes its place. It has a module too
+  // when that isn't the running function's. The own frame then stays under the raising one, with
+  // these fields. With frame tracking disabled there is no own frame, so the raising frame stands
+  // alone.
   static #raiseInPlaceOfOwnFrame(error, raisingFrame, caller = null) {
     const [ownFrame, ...outerFrames] = error.stacktrace;
 

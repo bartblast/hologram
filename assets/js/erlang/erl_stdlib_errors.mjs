@@ -44,6 +44,7 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_encoding: "not a valid encoding",
       bad_endianness: "must be 'big' or 'little'",
       bad_hex_case: "not 'uppercase' or 'lowercase'",
+      bad_info_item: "not a valid info item",
       bad_iterator: "not a valid iterator",
       bad_key: "not a key that exists in the table",
       bad_options: "invalid options",
@@ -588,6 +589,12 @@ const Erlang_Erl_Stdlib_Errors = {
       requireSecondArg("format_object");
 
       return [formatCause(), formatTuple(args[1])];
+    }
+
+    if (funName === "info") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_info_item"] : [tableError];
     }
 
     if (funName === "insert" || funName === "insert_new") {

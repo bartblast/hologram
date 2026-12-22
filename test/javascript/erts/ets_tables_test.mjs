@@ -450,6 +450,7 @@ describe("EtsTables", () => {
 
       const {result} = runInProcess(() =>
         [publicTable, protectedTable, privateTable].map((table) => [
+          EtsTables.find(table.id, "info"),
           EtsTables.find(table.id, "read"),
           EtsTables.find(table.id, "write"),
         ]),
@@ -457,10 +458,13 @@ describe("EtsTables", () => {
 
       assert.strictEqual(result[0][0], publicTable);
       assert.strictEqual(result[0][1], publicTable);
+      assert.strictEqual(result[0][2], publicTable);
       assert.strictEqual(result[1][0], protectedTable);
-      assert.strictEqual(result[1][1], "access");
-      assert.strictEqual(result[2][0], "access");
+      assert.strictEqual(result[1][1], protectedTable);
+      assert.strictEqual(result[1][2], "access");
+      assert.strictEqual(result[2][0], privateTable);
       assert.strictEqual(result[2][1], "access");
+      assert.strictEqual(result[2][2], "access");
     });
 
     it("the root process has no access to a private table of a spawned one", () => {

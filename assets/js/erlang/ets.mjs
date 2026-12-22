@@ -13,6 +13,144 @@ import Type from "../type.mjs";
 // The tables live in ERTS.etsTables. The ports check the arguments and raise the errors.
 
 const Erlang_Ets = {
+  // Start _info_item/2
+  "_info_item/2": (table, itemName) => {
+    // Takes an EtsTable and the text of an info item, and returns the item's value, or null when
+    // there's no such item.
+
+    // {Time, [{Pid, Count}]} with one of the times of the first fixation, or false. The BEAM gives
+    // the processes in no defined order, here they're in the order they fixed the table.
+    const fixationInfo = (timeName) => {
+      if (table.fixedAt === null) {
+        return Type.boolean(false);
+      }
+
+      const processes = Array.from(table.fixations, ([pid, count]) =>
+        Type.tuple([pid, Type.integer(count)]),
+      );
+
+      return Type.tuple([table.fixedAt[timeName], Type.list(processes)]);
+    };
+
+    const statsInfo = () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      if (table.type === "ordered_set") {
+        // The BEAM keeps one with write concurrency in a tree of trees, and gives the numbers of its
+        // route nodes and base nodes and its depth. These are the ones of a new table.
+        return table.writeConcurrency === false
+          ? Type.boolean(false)
+          : Type.tuple([Type.integer(0), Type.integer(1), Type.integer(0)]);
+      }
+
+      const stats = table.stats();
+
+      return Type.tuple([
+        Type.integer(table.slotCount()),
+        Type.float(stats.average),
+        Type.float(stats.standardDeviation),
+        Type.float(stats.expectedStandardDeviation),
+        Type.integer(stats.min),
+        Type.integer(stats.max),
+        Type.integer(stats.keptCount),
+        Type.integer(stats.lockCount),
+      ]);
+    };
+
+    const writeConcurrencyInfo = () => {
+      const {writeConcurrency} = table;
+
+      switch (typeof writeConcurrency) {
+        case "boolean":
+          return Type.boolean(writeConcurrency);
+
+        case "number":
+          return Type.tuple([
+            Type.atom("debug_hash_fixed_number_of_locks"),
+            Type.integer(writeConcurrency),
+          ]);
+
+        default:
+          return Type.atom(writeConcurrency);
+      }
+    };
+
+    switch (itemName) {
+      // The BEAM's reference counted binaries that the objects hold, which the client doesn't have.
+      case "binary":
+        return Type.list();
+
+      case "compressed":
+        return Type.boolean(table.isCompressed);
+
+      // An undocumented debug item, which prints the table straight to the VM's stdout.
+      case "data":
+        throw new HologramInterpreterError(
+          "the :data ETS info item is not yet implemented in Hologram",
+        );
+
+      case "decentralized_counters":
+        return Type.boolean(table.hasDecentralizedCounters);
+
+      case "fixed":
+        return Type.boolean(table.fixations.size > 0);
+
+      case "heir":
+        return table.heir?.pid ?? Type.atom("none");
+
+      case "id":
+        return table.reference;
+
+      case "keypos":
+        return Type.integer(table.keypos);
+
+      // In words of 8 bytes, the word size :erlang.system_info/1 gives. It's a rough estimate.
+      case "memory":
+        return Type.integer(Math.ceil(table.memorySize() / 8));
+
+      case "name":
+        return table.name;
+
+      case "named_table":
+        return Type.boolean(table.isNamed);
+
+      case "node":
+        return Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+      case "owner":
+        return table.owner;
+
+      case "protection":
+        return Type.atom(table.protection);
+
+      case "read_concurrency":
+        return Type.boolean(table.hasReadConcurrency);
+
+      case "safe_fixed":
+        return fixationInfo("timestamp");
+
+      case "safe_fixed_monotonic_time":
+        return fixationInfo("monotonic");
+
+      case "size":
+        return Type.integer(table.size);
+
+      case "stats":
+        return statsInfo();
+
+      case "type":
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        return Type.atom(table.type);
+
+      case "write_concurrency":
+        return writeConcurrencyInfo();
+
+      default:
+        return null;
+    }
+  },
+  // End _info_item/2
+  // Deps: []
+
   // Start _lookup_element/1
   "_lookup_element/1": (args) => {
     // Takes the args of lookup_element/3 or lookup_element/4.
@@ -1382,6 +1520,100 @@ const Erlang_Ets = {
   },
   // End first_lookup/1
   // Deps: []
+
+  // Start info/1
+  "info/1": (tableId) => {
+    // In the BEAM's order
+    const ITEM_NAMES = [
+      "id",
+      "decentralized_counters",
+      "read_concurrency",
+      "write_concurrency",
+      "compressed",
+      "memory",
+      "owner",
+      "heir",
+      "name",
+      "size",
+      "node",
+      "named_table",
+      "type",
+      "keypos",
+      "protection",
+    ];
+
+    const table = ERTS.etsTables.find(tableId, "info");
+
+    if (table === "id") {
+      return Type.atom("undefined");
+    }
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "info",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    return Type.keywordList(
+      ITEM_NAMES.map((itemName) => [
+        Type.atom(itemName),
+        Erlang_Ets["_info_item/2"](table, itemName),
+      ]),
+    );
+  },
+  // End info/1
+  // Deps: [:ets._info_item/2]
+
+  // Start info/2
+  "info/2": (tableId, item) => {
+    const table = ERTS.etsTables.find(tableId, "info");
+    const itemName = Type.isAtom(item) ? Type.atomToString(item) : null;
+
+    if (typeof table === "string") {
+      // On the BEAM erts_internal:ets_info_binary/1 takes over for this item, and fixing the table is
+      // what fails there.
+      if (itemName === "binary") {
+        Interpreter.raiseBifError(
+          "badarg",
+          "ets",
+          "safe_fixtable",
+          [tableId, Type.boolean(false)],
+          undefined,
+          table,
+          {
+            module: "erts_internal",
+            function: "ets_info_binary",
+            arityOrArgs: 1,
+          },
+        );
+      }
+
+      if (table === "id") {
+        return Type.atom("undefined");
+      }
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "info",
+        [tableId, item],
+        undefined,
+        table,
+      );
+    }
+
+    return (
+      Erlang_Ets["_info_item/2"](table, itemName) ??
+      Interpreter.raiseBifError("badarg", "ets", "info", [tableId, item])
+    );
+  },
+  // End info/2
+  // Deps: [:ets._info_item/2]
 
   // Start insert/2
   "insert/2": (tableId, objectOrObjects) => {

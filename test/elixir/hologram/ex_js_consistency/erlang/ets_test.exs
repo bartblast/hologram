@@ -40,6 +40,14 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
     |> Enum.take_while(&(&1 != :"$end_of_table"))
   end
 
+  # Ends a process of run_in_process/1.
+  defp end_process(pid) do
+    Process.unlink(pid)
+    ref = Process.monitor(pid)
+    Process.exit(pid, :kill)
+    assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+  end
+
   # The write_concurrency option with a fixed number of locks.
   defp fixed_locks(count) do
     {:write_concurrency, {:debug_hash_fixed_number_of_locks, count}}
@@ -670,6 +678,393 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
         assert_error ArgumentError,
                      build_argument_error_msg(1, message),
                      {:ets, :first_lookup, [table]}
+      end
+    end
+  end
+
+  describe "info/1" do
+    @tag skip: @skip_write_concurrency
+    test "has the items in the BEAM's order" do
+      {pid, _result} = run_in_process(fn -> nil end)
+
+      table =
+        new_table([
+          :bag,
+          :public,
+          :compressed,
+          {:keypos, 2},
+          {:heir, pid, 1},
+          {:read_concurrency, true},
+          {:write_concurrency, :auto}
+        ])
+
+      :ets.insert(table, {:a, :b})
+
+      assert :ets.info(table) == [
+               id: table,
+               decentralized_counters: true,
+               read_concurrency: true,
+               write_concurrency: :auto,
+               compressed: true,
+               memory: :ets.info(table, :memory),
+               owner: self(),
+               heir: pid,
+               name: @table_name,
+               size: 1,
+               node: node(),
+               named_table: false,
+               type: :bag,
+               keypos: 2,
+               protection: :public
+             ]
+    end
+
+    test "has the values info/2 gives, for each table type" do
+      for type <- @table_types do
+        table = new_table([type])
+        :ets.insert(table, [{:a}, {:b}])
+
+        items = :ets.info(table)
+        assert length(items) == 15
+
+        for {item, value} <- items do
+          assert value == :ets.info(table, item)
+        end
+      end
+    end
+
+    test "a named table, by its name and by its reference" do
+      new_table([:named_table])
+      reference = :ets.whereis(@table_name)
+      result = :ets.info(@table_name)
+
+      assert :ets.info(reference) == result
+      assert hd(result) == {:id, reference}
+    end
+
+    test "a private table of another process" do
+      {pid, table} = run_in_process(fn -> new_table([:private]) end)
+      items = :ets.info(table)
+
+      assert Enum.at(items, 6) == {:owner, pid}
+      assert Enum.at(items, 14) == {:protection, :private}
+    end
+
+    test "returns :undefined if there's no such table" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for table <- [@table_name, deleted_table] do
+        assert :ets.info(table) == :undefined
+      end
+    end
+
+    test "raises ArgumentError if the argument can't be a table" do
+      for {table, message} <- [
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :info, [table]}
+      end
+    end
+  end
+
+  describe "info/2" do
+    test "id, name and named_table" do
+      table = new_table()
+
+      assert :ets.info(table, :id) == table
+      assert :ets.info(table, :name) == @table_name
+      assert :ets.info(table, :named_table) == false
+
+      new_table([:named_table])
+
+      assert :ets.info(@table_name, :id) == :ets.whereis(@table_name)
+      assert :ets.info(@table_name, :name) == @table_name
+      assert :ets.info(@table_name, :named_table) == true
+    end
+
+    test "name of a renamed table" do
+      table = new_table()
+      :ets.rename(table, @new_name)
+
+      assert :ets.info(table, :name) == @new_name
+    end
+
+    test "type, keypos and protection" do
+      for type <- @table_types do
+        assert setting([type], :type) == type
+      end
+
+      assert setting([keypos: 3], :keypos) == 3
+
+      for protection <- [:private, :protected, :public] do
+        assert setting([protection], :protection) == protection
+      end
+    end
+
+    test "owner and node" do
+      table = new_table()
+
+      assert :ets.info(table, :owner) == self()
+      assert :ets.info(table, :node) == node()
+    end
+
+    test "heir" do
+      {pid, _result} = run_in_process(fn -> nil end)
+
+      table_1 = new_table()
+      table_2 = new_table([{:heir, pid}])
+      table_3 = new_table([{:heir, pid, 1}])
+
+      assert :ets.info(table_1, :heir) == :none
+      assert :ets.info(table_2, :heir) == pid
+      assert :ets.info(table_3, :heir) == pid
+
+      # It stays after the process ends.
+      end_process(pid)
+      assert :ets.info(table_2, :heir) == pid
+    end
+
+    test "size" do
+      for {type, expected} <- [bag: 3, duplicate_bag: 4, ordered_set: 2, set: 2] do
+        table = new_table([type])
+        assert :ets.info(table, :size) == 0
+
+        :ets.insert(table, [{:a}, {:a}, {:a, :b}, {:b}])
+        assert :ets.info(table, :size) == expected
+      end
+    end
+
+    test "memory" do
+      for type <- @table_types do
+        table = new_table([type])
+        empty_memory = :ets.info(table, :memory)
+
+        :ets.insert(table, {:a, String.duplicate("x", 1_000)})
+        memory = :ets.info(table, :memory)
+
+        assert is_integer(memory)
+        assert memory > empty_memory
+      end
+    end
+
+    @tag skip: @skip_write_concurrency
+    test "tuning settings" do
+      auto = {:write_concurrency, :auto}
+      locks = fixed_locks(200)
+      on = {:write_concurrency, true}
+      read_on = {:read_concurrency, true}
+
+      locks_info = {:debug_hash_fixed_number_of_locks, 128}
+
+      # The rules for more combinations are tested in new/2.
+      for {options, expected} <- [
+            {[], [false, false, false, false]},
+            {[:compressed], [true, false, false, false]},
+            {[read_on], [false, true, false, false]},
+            {[on], [false, false, true, false]},
+            {[auto], [false, false, :auto, true]},
+            {[locks], [false, false, locks_info, true]},
+            {[:ordered_set, on], [false, false, true, true]},
+            {[:private, read_on, on], [false, false, false, false]}
+          ] do
+        table = new_table(options)
+
+        result =
+          Enum.map(
+            [:compressed, :read_concurrency, :write_concurrency, :decentralized_counters],
+            &:ets.info(table, &1)
+          )
+
+        assert result == expected
+      end
+    end
+
+    test "fixed, safe_fixed and safe_fixed_monotonic_time" do
+      fixation_items = [:fixed, :safe_fixed, :safe_fixed_monotonic_time]
+
+      for type <- @table_types do
+        table = new_table([type])
+
+        for item <- fixation_items do
+          assert :ets.info(table, item) == false
+        end
+
+        :ets.safe_fixtable(table, true)
+        :ets.safe_fixtable(table, true)
+
+        {pid, _result} = run_in_process(fn -> :ets.safe_fixtable(table, true) end)
+
+        assert :ets.info(table, :fixed) == true
+
+        {timestamp, processes_1} = :ets.info(table, :safe_fixed)
+        {monotonic_time, processes_2} = :ets.info(table, :safe_fixed_monotonic_time)
+
+        assert {mega_secs, secs, micro_secs} = timestamp
+        assert Enum.all?([mega_secs, secs, micro_secs], &is_integer/1)
+        assert is_integer(monotonic_time)
+
+        expected = Enum.sort([{self(), 2}, {pid, 1}])
+
+        assert Enum.sort(processes_1) == expected
+        assert Enum.sort(processes_2) == expected
+
+        end_process(pid)
+        :ets.safe_fixtable(table, false)
+        :ets.safe_fixtable(table, false)
+
+        for item <- fixation_items do
+          assert :ets.info(table, item) == false
+        end
+      end
+    end
+
+    @tag skip: @skip_write_concurrency
+    test "stats of an empty table" do
+      on = {:write_concurrency, true}
+
+      for {options, expected} <- [
+            {[], {256, 0.0, 0.0, 0.0, 0, 0, 0, 1}},
+            {[:bag], {256, 0.0, 0.0, 0.0, 0, 0, 0, 1}},
+            {[:duplicate_bag], {256, 0.0, 0.0, 0.0, 0, 0, 0, 1}},
+            {[on], {256, 0.0, 0.0, 0.0, 0, 0, 0, 64}},
+            {[{:write_concurrency, :auto}], {256, 0.0, 0.0, 0.0, 0, 0, 0, 64}},
+            {[fixed_locks(128)], {256, 0.0, 0.0, 0.0, 0, 0, 0, 128}},
+            {[:ordered_set], false},
+            {[:ordered_set, on], {0, 1, 0}}
+          ] do
+        assert setting(options, :stats) == expected
+      end
+    end
+
+    test "stats of a table with one key" do
+      set = new_table()
+      :ets.insert(set, {:a})
+
+      assert :ets.info(set, :stats) ==
+               {256, 0.00390625, 0.06237781047821045, 0.06237781047821045, 0, 1, 0, 1}
+
+      bag = new_table([:bag])
+      :ets.insert(bag, [{:a, 1}, {:a, 2}, {:a, 3}])
+
+      assert :ets.info(bag, :stats) ==
+               {256, 0.01171875, 0.18713343143463135, 0.10804153978824615, 0, 3, 0, 1}
+    end
+
+    # The BEAM adds slots as the table grows, so only the shape is the same on the client.
+    test "stats of a table with many keys" do
+      table = new_table()
+      :ets.insert(table, Enum.map(0..999, &{&1}))
+
+      assert {slot_count, average, deviation, expected_deviation, min, max, 0, 1} =
+               :ets.info(table, :stats)
+
+      assert is_integer(slot_count)
+      assert average == 1_000 / slot_count
+      assert is_float(deviation)
+      assert is_float(expected_deviation)
+      assert min <= average
+      assert max >= average
+    end
+
+    # The BEAM counts the deleted objects in the slots too, unlike the client.
+    test "stats of a fixed table with a deleted key" do
+      table = new_filled_table(:set)
+      :ets.safe_fixtable(table, true)
+      :ets.delete(table, :a)
+
+      stats = :ets.info(table, :stats)
+      assert tuple_size(stats) == 8
+      assert elem(stats, 6) == 1
+
+      :ets.safe_fixtable(table, false)
+
+      assert table
+             |> :ets.info(:stats)
+             |> elem(6) == 0
+    end
+
+    # The BEAM starts such a table with more slots, unlike the client.
+    @tag skip: @skip_write_concurrency
+    test "stats of a table with more than 256 locks" do
+      stats = setting([fixed_locks(512)], :stats)
+
+      assert tuple_size(stats) == 8
+      assert elem(stats, 7) == 512
+    end
+
+    test "binary" do
+      {_pid, private_table} = run_in_process(fn -> new_table([:private]) end)
+
+      for table <- [new_table(), private_table] do
+        assert :ets.info(table, :binary) == []
+      end
+    end
+
+    test "a private table of another process" do
+      {pid, table} = run_in_process(fn -> new_table([:private]) end)
+
+      assert :ets.info(table, :owner) == pid
+      assert :ets.info(table, :size) == 0
+    end
+
+    # The item isn't looked at.
+    test "returns :undefined if there's no such table" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for table <- [@table_name, deleted_table], item <- [:size, :abc, 1] do
+        assert :ets.info(table, item) == :undefined
+      end
+    end
+
+    test "raises ArgumentError if the item isn't valid" do
+      for item <- [:abc, nil, 1, "size", [:size]] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a valid info item"),
+                     {:ets, :info, [new_table(), item]}
+      end
+    end
+
+    # Only the first argument is reported, also when the item is wrong too.
+    test "raises ArgumentError if the first argument can't be a table" do
+      for {table, message} <- [
+            {make_ref(), "not a valid table identifier"},
+            {1, "not an atom or a table identifier"}
+          ],
+          item <- [:size, :abc, :binary] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, message),
+                     {:ets, :info, [table, item]}
+      end
+    end
+
+    test "the binary item's error comes from safe_fixtable/2" do
+      [frame_1, frame_2 | _rest] =
+        try do
+          :ets.info(@table_name, :binary)
+        rescue
+          _error -> wrap_term(__STACKTRACE__)
+        end
+
+      assert {:ets, :safe_fixtable, [@table_name, false], _location} = frame_1
+      assert {:erts_internal, :ets_info_binary, 1, _location} = frame_2
+    end
+
+    test "raises ArgumentError if the item is binary and there's no such table" do
+      deleted_table = new_table()
+      :ets.delete(deleted_table)
+
+      for table <- [@table_name, deleted_table] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(
+                       1,
+                       "the table identifier does not refer to an existing ETS table"
+                     ),
+                     {:ets, :info, [table, :binary]}
       end
     end
   end
@@ -2195,10 +2590,7 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       :ets.delete(table, :a)
       assert :ets.next(table, :a) == :"$end_of_table"
 
-      Process.unlink(pid)
-      ref = Process.monitor(pid)
-      Process.exit(pid, :kill)
-      assert_receive {:DOWN, ^ref, :process, ^pid, :killed}
+      end_process(pid)
 
       assert_no_place(table)
     end

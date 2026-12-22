@@ -54,6 +54,7 @@ function currentPid() {
 
 function isAccessible(table, operation) {
   return (
+    operation === "info" ||
     table.protection === "public" ||
     (table.protection === "protected" && operation === "read") ||
     // An owner is always a live process's own PID object.
@@ -158,8 +159,9 @@ export default class EtsTables {
     }
   }
 
-  // Returns the table with the given id when the current process may do the operation ("read" or
-  // "write") on it. Otherwise returns the cause of the error, as erl_stdlib_errors names it:
+  // Returns the table with the given id when the current process may do the operation ("info", "read"
+  // or "write") on it. Every process may do "info", which is reading the table's settings and sizes,
+  // on every table. Otherwise returns the cause of the error, as erl_stdlib_errors names it:
   // - "type": the id isn't an atom or a table's reference
   // - "id": there's no such table, or it was deleted
   // - "access": the current process has no right to do it

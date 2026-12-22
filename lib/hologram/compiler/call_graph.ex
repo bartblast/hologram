@@ -378,6 +378,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:ets, :_ms_compile, 1}, {:ets, :_ms_print_term, 3}},
+    {{:ets, :info, 1}, {:ets, :_info_item, 2}},
+    {{:ets, :info, 2}, {:ets, :_info_item, 2}},
     {{:ets, :lookup_element, 3}, {:ets, :_lookup_element, 1}},
     {{:ets, :lookup_element, 4}, {:ets, :_lookup_element, 1}},
     {{:ets, :safe_fixtable, 2}, {:erlang, :monotonic_time, 0}},
