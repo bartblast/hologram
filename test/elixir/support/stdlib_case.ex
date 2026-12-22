@@ -16,7 +16,7 @@ defmodule Hologram.Test.StdlibCase do
 
   using do
     quote do
-      import Hologram.Test.StdlibCase, only: [assert_suite_passes: 3]
+      import Hologram.Test.StdlibCase, only: [assert_suite_passes: 3, from_otp: 2]
 
       @moduletag :stdlib
       # Covers the download, Chrome's slow first start on a fresh machine and the cases.
@@ -33,17 +33,21 @@ defmodule Hologram.Test.StdlibCase do
 
   ## Options
 
+    * `:called` - the modules the suite calls by a name known only at run time, whose exported
+      functions all go on the page (default: none)
     * `:case_timeout` - how long a case, or a callback of the suite or of a group, may run, in ms
       (default: the one of `StdlibRunner.run/4`, whose limits apply)
     * `:failing` - the cases that fail on the client. They run all the same, so that the list
       shrinks once they pass (default: none)
-    * `:not_run` - the cases that never start, for the ones that run too long (default: none)
+    * `:not_run` - the cases that never start, for the ones that run too long, and the ones of a
+      group whose init callback can't run on the client (default: none)
   """
   @spec assert_suite_passes({StdlibSources.kind(), String.t()}, Path.t(), keyword) :: :ok
   def assert_suite_passes({kind, name}, tmp_dir, opts) do
-    opts = Keyword.validate!(opts, [:case_timeout, failing: [], not_run: []])
+    opts = Keyword.validate!(opts, [:case_timeout, called: [], failing: [], not_run: []])
 
-    suite = compile!(kind, name, Path.join(tmp_dir, "beams"))
+    compiled = compile!(kind, name, Path.join(tmp_dir, "beams"))
+    suite = %{compiled | called: opts[:called]}
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
@@ -59,6 +63,15 @@ defmodule Hologram.Test.StdlibCase do
       [] -> :ok
       problems -> flunk("#{name}:\n\n#{Enum.join(problems, "\n\n")}")
     end
+  end
+
+  @doc """
+  Returns the case list when the running OTP is the given release or a later one, and an empty list
+  otherwise, for the cases an earlier release doesn't have.
+  """
+  @spec from_otp(pos_integer, case_list) :: case_list
+  def from_otp(release, case_list) do
+    if String.to_integer(System.otp_release()) >= release, do: case_list, else: []
   end
 
   @doc """
