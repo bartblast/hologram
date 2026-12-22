@@ -37,6 +37,13 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> assert_text(css("#result"), inspect(%{"number" => "42"}))
   end
 
+  feature "option scope and quantifier mode", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='option scope and quantifier mode']"))
+    |> assert_text(css("#result"), inspect([["a b"], ["a b"], ["a"], ["a"]]))
+  end
+
   feature "pcre2 version", %{session: session} do
     session
     |> visit(RegularExpressionsPage)

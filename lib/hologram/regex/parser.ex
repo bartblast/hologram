@@ -18,6 +18,7 @@ defmodule Hologram.Regex.Parser do
     defstruct extended: false,
               extended_more: false,
               group_count: 0,
+              newline: :lf,
               no_auto_capture: false,
               total_groups: nil,
               unicode: false
@@ -26,6 +27,7 @@ defmodule Hologram.Regex.Parser do
             extended: boolean,
             extended_more: boolean,
             group_count: non_neg_integer,
+            newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
             total_groups: non_neg_integer | nil,
             unicode: boolean
@@ -71,8 +73,44 @@ defmodule Hologram.Regex.Parser do
   # Escape letters of shorthand classes, both in and outside character classes.
   @shorthand_letters ~c"DHSVWdhsvw"
 
-  # Whitespace chars ignored in extended mode outside character classes.
-  @extended_whitespace [?\s, ?\t, ?\n, ?\v, ?\f, ?\r]
+  # Whitespace chars ignored in extended mode outside character classes, which are the ones with
+  # the Unicode Pattern_White_Space property.
+  @extended_whitespace [
+    ?\s,
+    ?\t,
+    ?\n,
+    ?\v,
+    ?\f,
+    ?\r,
+    0x85,
+    0x200E,
+    0x200F,
+    0x2028,
+    0x2029
+  ]
+
+  # Newline conventions with a two-char CR LF sequence.
+  @newline_pair_conventions [:any, :anycrlf, :crlf]
+
+  # Single chars that alone form a complete newline, per convention.
+  @newline_singles %{
+    any: [?\n, ?\v, ?\f, ?\r, 0x85, 0x2028, 0x2029],
+    anycrlf: [?\n, ?\r],
+    cr: [?\r],
+    crlf: [],
+    lf: [?\n],
+    nul: [0]
+  }
+
+  # Start-of-pattern verbs that select a newline convention.
+  @newline_verbs %{
+    "ANY" => :any,
+    "ANYCRLF" => :anycrlf,
+    "CR" => :cr,
+    "CRLF" => :crlf,
+    "LF" => :lf,
+    "NUL" => :nul
+  }
 
   # Option verbs recognized at the start of a pattern. The LIMIT_ verbs take an =number value.
   @start_option_verbs [
@@ -114,8 +152,9 @@ defmodule Hologram.Regex.Parser do
   @doc """
   Parses the given pattern with the given `:re.compile/2` options.
 
-  Reads the `:unicode`, `:never_utf`, `:extended` and `:no_auto_capture` options and ignores
-  the others. Returns `:error` when the pattern uses a construct the parser doesn't handle.
+  Reads the `:unicode`, `:never_utf`, `:extended`, `:no_auto_capture` and `{:newline, type}`
+  options and ignores the others. Returns `:error` when the pattern uses a construct the parser
+  doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -123,6 +162,7 @@ defmodule Hologram.Regex.Parser do
          {:ok, chars} <- chars(source, unicode?) do
       state = %State{
         extended: :extended in opts,
+        newline: newline_option(opts),
         no_auto_capture: :no_auto_capture in opts,
         unicode: unicode?
       }
@@ -167,6 +207,21 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp chars(source, false), do: {:ok, :binary.bin_to_list(source)}
+
+  # The last newline option wins, matching :re behavior.
+  defp newline_option(opts) do
+    Enum.reduce(opts, :lf, fn
+      {:newline, type}, _newline -> type
+      _opt, newline -> newline
+    end)
+  end
+
+  # The last newline verb wins, also over the compile option.
+  defp newline_start_option(start_options, newline) do
+    Enum.reduce(start_options, newline, fn {:start_option, name, _value}, newline ->
+      Map.get(@newline_verbs, name, newline)
+    end)
+  end
 
   # Parses the content of a (*name:...) alpha assertion, with the chars past the colon.
   defp parse_alpha_assertion(word, chars, state) do
@@ -316,10 +371,8 @@ defmodule Hologram.Regex.Parser do
   end
 
   # Parses the condition of a conditional group, with the chars past the condition's (.
-  # An assertion condition is parsed without the option restore of parse_group/2, like the
-  # client's parser.
   defp parse_condition([?? | rest], state) do
-    case parse_group_extension(rest, state) do
+    case parse_in_option_scope(state, &parse_group_extension(rest, &1)) do
       {{:lookaround, _direction, _negated?, _atomic?, _content} = assertion, rest, state} ->
         {{:assertion_condition, assertion}, rest, state}
 
@@ -437,23 +490,15 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_class_single_code_point([], _in_quote?), do: unsupported()
 
-  # Takes the items in reverse order.
+  # Takes the items in reverse order. A quantifier after ignored chars applies to the item before
+  # them, matching PCRE2 behavior.
   defp parse_concatenation(chars, state, items) do
-    chars = if state.extended, do: skip_extended_whitespace(chars), else: chars
-
-    case chars do
-      [char | _rest] when char in [?|, ?)] ->
+    case skip_ignored(chars, state) do
+      [char | _rest] = chars when char in [?|, ?)] ->
         {concatenation(items), chars, state}
 
       [] ->
-        {concatenation(items), chars, state}
-
-      # Comments are invisible: a quantifier after one applies to the item before it, matching
-      # PCRE2 behavior
-      [?(, ??, ?# | rest] ->
-        rest
-        |> skip_comment()
-        |> parse_concatenation(state, items)
+        {concatenation(items), [], state}
 
       # \Q...\E quoting: quoted chars are literal atoms, so a quantifier after \E applies to the
       # last quoted char, matching PCRE2 behavior
@@ -461,11 +506,7 @@ defmodule Hologram.Regex.Parser do
         {items, rest} = parse_quoted(rest, items)
         parse_concatenation(rest, state, items)
 
-      # \E without a preceding \Q is ignored
-      [?\\, ?E | rest] ->
-        parse_concatenation(rest, state, items)
-
-      _other ->
+      chars ->
         parse_concatenation_item(chars, state, items)
     end
   end
@@ -478,6 +519,11 @@ defmodule Hologram.Regex.Parser do
 
       {{_min, _max, _mode, _rest}, []} ->
         unsupported()
+
+      # PCRE2 wraps a quantified (*ACCEPT) in a non-capturing group
+      {{min, max, mode, rest}, [{:verb, "accept", _name} = verb | items]} ->
+        item = {:non_capturing_group, verb}
+        parse_concatenation(rest, state, [{:quantifier, min, max, mode, item} | items])
 
       # The server checked that the item is repeatable, so one that isn't means the pattern was
       # misread
@@ -556,38 +602,23 @@ defmodule Hologram.Regex.Parser do
     {{:literal, code_point}, rest, state}
   end
 
-  defp parse_group([?* | rest], state), do: parse_verb(rest, state)
-
   defp parse_group(chars, state) do
-    {node, rest, inner_state} =
+    parse_in_option_scope(state, fn state ->
       case chars do
+        [?* | rest] ->
+          parse_verb(rest, state)
+
         [?? | rest] ->
           parse_group_extension(rest, state)
 
         _no_extension when state.no_auto_capture ->
-          {content, rest, inner_state} = parse_delimited_content(chars, state)
-          {{:non_capturing_group, content}, rest, inner_state}
+          {content, rest, state} = parse_delimited_content(chars, state)
+          {{:non_capturing_group, content}, rest, state}
 
         _no_extension ->
           parse_capturing_group(chars, state, nil)
       end
-
-    # Inline option settings persist to the end of the enclosing group
-    restored_state =
-      case node do
-        {:option_setting, _reset, _set, _unset} ->
-          inner_state
-
-        _other ->
-          %{
-            inner_state
-            | extended: state.extended,
-              extended_more: state.extended_more,
-              no_auto_capture: state.no_auto_capture
-          }
-      end
-
-    {node, rest, restored_state}
+    end)
   end
 
   # Parses a \g reference (\gn, \g{n}, \g{-n}, \g{+n}, \g{name}, or a \g<...> or \g'...'
@@ -698,7 +729,8 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension([?( | rest], state), do: parse_conditional(rest, state)
 
-  defp parse_group_extension([char | _rest] = chars, state) when char in ~c"iJmnsUxa^-" do
+  # (?) is an option setting without letters
+  defp parse_group_extension([char | _rest] = chars, state) when char in ~c"iJmnsUxa^-)" do
     parse_option_setting(chars, state)
   end
 
@@ -712,6 +744,26 @@ defmodule Hologram.Regex.Parser do
     case take_digits(chars, &hex_digit?/1, 2) do
       {[], _rest} -> unsupported()
       {digits, rest} -> {List.to_integer(digits, 16), rest}
+    end
+  end
+
+  # Runs the given parse function on the state and restores the parse options the parsed item's
+  # content changed, matching PCRE2 behavior.
+  defp parse_in_option_scope(state, parse_item) do
+    case parse_item.(state) do
+      # Inline option settings persist to the end of the enclosing group
+      {{:option_setting, _reset, _set, _unset}, _rest, _inner_state} = result ->
+        result
+
+      {node, rest, inner_state} ->
+        restored_state = %{
+          inner_state
+          | extended: state.extended,
+            extended_more: state.extended_more,
+            no_auto_capture: state.no_auto_capture
+        }
+
+        {node, rest, restored_state}
     end
   end
 
@@ -788,7 +840,8 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_pattern(chars, state) do
     {start_options, chars} = scan_start_options(chars, [])
-    {node, rest, state} = parse_alternation(chars, state)
+    newline = newline_start_option(start_options, state.newline)
+    {node, rest, state} = parse_alternation(chars, %{state | newline: newline})
 
     # Only an unmatched ) can stop the top-level alternation before the end
     if rest != [], do: unsupported()
@@ -1047,17 +1100,51 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
-  defp skip_extended_whitespace([char | rest]) when char in @extended_whitespace do
-    skip_extended_whitespace(rest)
+  # Skips whitespace and # comments in extended mode, outside character classes. A comment ends
+  # after the pattern's newline.
+  defp skip_extended_whitespace([char | rest], newline) when char in @extended_whitespace do
+    skip_extended_whitespace(rest, newline)
   end
 
-  defp skip_extended_whitespace([?# | rest]) do
+  defp skip_extended_whitespace([?# | rest], newline) do
     rest
-    |> Enum.drop_while(&(&1 != ?\n))
-    |> skip_extended_whitespace()
+    |> skip_line_comment(newline)
+    |> skip_extended_whitespace(newline)
   end
 
-  defp skip_extended_whitespace(chars), do: chars
+  defp skip_extended_whitespace(chars, _newline), do: chars
+
+  # Skips everything PCRE2 ignores between items: \E without a preceding \Q, empty \Q\E quotes,
+  # (?#...) comments, and whitespace and # comments in extended mode.
+  defp skip_ignored(chars, state) do
+    case if(state.extended, do: skip_extended_whitespace(chars, state.newline), else: chars) do
+      [?\\, ?E | rest] ->
+        skip_ignored(rest, state)
+
+      [?\\, ?Q, ?\\, ?E | rest] ->
+        skip_ignored(rest, state)
+
+      [?(, ??, ?# | rest] ->
+        rest
+        |> skip_comment()
+        |> skip_ignored(state)
+
+      chars ->
+        chars
+    end
+  end
+
+  # Skips a # comment with the newline that ends it, with the chars past the #. Without a newline
+  # the comment runs to the end of the pattern.
+  defp skip_line_comment([?\r, ?\n | rest], newline) when newline in @newline_pair_conventions do
+    rest
+  end
+
+  defp skip_line_comment([char | rest], newline) do
+    if char in @newline_singles[newline], do: rest, else: skip_line_comment(rest, newline)
+  end
+
+  defp skip_line_comment([], _newline), do: []
 
   # Scans a {n}, {n,}, {n,m} or {,m} bounds spec, with the chars past the {. Spaces and tabs
   # around the numbers are allowed, matching PCRE2 behavior. Returns nil when the braces don't
@@ -1136,9 +1223,8 @@ defmodule Hologram.Regex.Parser do
         nil
 
       {min, max, rest} ->
-        rest = if state.extended, do: skip_extended_whitespace(rest), else: rest
-
-        case rest do
+        # Ignored chars can stand between the bounds and the ? or + that sets the mode
+        case skip_ignored(rest, state) do
           [?? | rest] -> {min, max, "lazy", rest}
           [?+ | rest] -> {min, max, "possessive", rest}
           rest -> {min, max, "greedy", rest}
