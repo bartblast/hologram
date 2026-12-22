@@ -628,6 +628,32 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
+    test "ets give_away: the table's cause, the owner causes and a bad process" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      owned_message = "the process is already the owner of the table"
+      not_owned_message = "the current process is not the owner"
+
+      for {args, cause, expected} <- [
+            {[:my_table, self(), :a], :none, %{2 => "the pid refers to a terminated process"}},
+            {[:my_table, :a, :a], :none, %{2 => "not a pid"}},
+            {[:my_table, self(), :a], :id, %{1 => id_message}},
+            {[:my_table, :a, :a], :id, %{1 => id_message, 2 => "not a pid"}},
+            {[:my_table, self(), :a], :owner, %{2 => owned_message}},
+            {[:my_table, :a, :a], :owner, %{2 => owned_message}},
+            {[:my_table, self(), :a], :not_owner, %{2 => not_owned_message}},
+            {[:my_table, :a, :a], :not_owner, %{2 => not_owned_message}},
+            # Other arguments are formatted by the cause alone.
+            {3, :owner, %{}},
+            {3, :id, %{1 => id_message}},
+            {[:my_table, :a], :none, %{}},
+            {[:my_table, :a | :a], :none, %{}}
+          ] do
+        stacktrace = [{:ets, :give_away, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets insert: access cause" do
       stacktrace = [{:ets, :insert, [:my_table, {1}], ets_error_info(:access)}]
 
@@ -945,11 +971,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       end
     end
 
-    test "ets safe_fixtable and slot: a bad second argument, or only the table for a table cause" do
+    test "ets info, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause" do
       args = [:my_table, -1]
       id_message = "the table identifier does not refer to an existing ETS table"
 
-      for {fun, message} <- [safe_fixtable: "not a boolean value", slot: "out of range"],
+      for {fun, message} <- [
+            info: "not a valid info item",
+            safe_fixtable: "not a boolean value",
+            setopts: "invalid options",
+            slot: "out of range"
+          ],
           {args_or_arity, error_info, expected} <- [
             {args, @error_info, %{2 => message}},
             {2, @error_info, %{2 => message}},

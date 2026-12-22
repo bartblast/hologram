@@ -147,7 +147,9 @@ defmodule Hologram.FrameworkTest do
 
       assert status.erlang_funs_info[{:elixir_aliases, :concat, 1}].method == :auto
       assert status.erlang_funs_info[{:lists, :keyfind, 3}].method == :manual
-      assert %{method: :manual, status: :todo} = status.erlang_funs_info[{:ets, :info, 2}]
+
+      assert %{method: :manual, status: :todo} =
+               status.erlang_funs_info[{:erlang, :fun_info_mfa, 1}]
     end
 
     test "returns the warnings about the labels", %{client_runtime_status: {_status, warnings}} do
@@ -1290,7 +1292,7 @@ defmodule Hologram.FrameworkTest do
     test "returns :manual for a function neither ported by hand nor compiled", %{
       erlang_funs_availability: availability
     } do
-      mfa = {:ets, :info, 2}
+      mfa = {:erlang, :fun_info_mfa, 1}
 
       assert availability[mfa] == :missing
       assert erlang_funs_methods([mfa], @erlang_js_dir) == %{mfa => :manual}

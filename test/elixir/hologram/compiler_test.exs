@@ -5046,14 +5046,14 @@ defmodule Hologram.CompilerTest do
         # implemented in C
         {:erlang, :process_info, 2},
         # implemented in C, in a module with no port file
-        {:ets, :info, 1},
+        {:atomics, :get, 2},
         # uses an instruction that can't be compiled yet
         {module, :wait, 0},
         # not defined by its module
         {module, :undefined, 0}
       ]
 
-      result = render.(mfas, [:erlang, :ets, module], ir_plt)
+      result = render.(mfas, [:atomics, :erlang, module], ir_plt)
 
       for {stub_module, function, arity} <- mfas do
         assert result =~

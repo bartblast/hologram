@@ -36,6 +36,7 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     const texts = {
+      already_owner: "the process is already the owner of the table",
       bad_binary_list: "not a flat list of binaries",
       bad_binary_pattern: "not a valid pattern",
       bad_boolean: "not a boolean value",
@@ -44,6 +45,7 @@ const Erlang_Erl_Stdlib_Errors = {
       bad_encoding: "not a valid encoding",
       bad_endianness: "must be 'big' or 'little'",
       bad_hex_case: "not 'uppercase' or 'lowercase'",
+      bad_info_item: "not a valid info item",
       bad_iterator: "not a valid iterator",
       bad_key: "not a key that exists in the table",
       bad_options: "invalid options",
@@ -54,6 +56,7 @@ const Erlang_Erl_Stdlib_Errors = {
       calling_self: "the device is not allowed to be the current process",
       counter_not_integer:
         "the value in the given position, in the object, is not an integer",
+      dead_process: "the pid refers to a terminated process",
       device_arguments: "the device does not exist",
       device_terminated: "the device has terminated",
       domain_error: "is outside the domain for this function",
@@ -74,6 +77,8 @@ const Erlang_Erl_Stdlib_Errors = {
         "not 'undefined', 'ordered', 'reversed', or a fun that takes two arguments",
       not_map_or_iterator: "not a map or an iterator",
       not_number: "not a number",
+      not_owner: "the current process is not the owner",
+      not_pid: "not a pid",
       not_proper_list: "not a proper list",
       not_regexp: "neither an iodata term nor a compiled regular expression",
       not_tuple: "not a tuple",
@@ -593,6 +598,34 @@ const Erlang_Erl_Stdlib_Errors = {
       return [formatCause(), formatTuple(args[1])];
     }
 
+    if (
+      funName === "give_away" &&
+      args?.length === 3 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      if (causeName === "owner") {
+        return [tableError, "already_owner"];
+      }
+
+      if (causeName === "not_owner") {
+        return [tableError, "not_owner"];
+      }
+
+      if (!Type.isPid(args[1])) {
+        return [tableError, "not_pid"];
+      }
+
+      return [tableError, tableError === "" ? "dead_process" : ""];
+    }
+
+    if (funName === "info") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_info_item"] : [tableError];
+    }
+
     if (funName === "insert" || funName === "insert_new") {
       requireSecondArg("format_objects");
 
@@ -657,6 +690,12 @@ const Erlang_Erl_Stdlib_Errors = {
       const tableError = formatCause();
 
       return tableError === "" ? ["", "bad_boolean"] : [tableError];
+    }
+
+    if (funName === "setopts") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_options"] : [tableError];
     }
 
     if (funName === "slot") {

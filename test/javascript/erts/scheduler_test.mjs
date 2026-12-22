@@ -5199,12 +5199,16 @@ describe("Scheduler", () => {
 
     function createTable(options = {}) {
       return EtsTables.create({
+        hasDecentralizedCounters: false,
+        hasReadConcurrency: false,
         heir: null,
+        isCompressed: false,
         isNamed: false,
         keypos: 1,
         name: tableName,
         protection: "protected",
         type: "set",
+        writeConcurrency: false,
         ...options,
       });
     }
@@ -5449,16 +5453,25 @@ describe("Scheduler", () => {
       const rootTable = createTable();
       let ownTable;
 
+      const time = {
+        monotonic: Type.integer(1),
+        timestamp: Type.tuple([
+          Type.integer(0),
+          Type.integer(0),
+          Type.integer(1),
+        ]),
+      };
+
       Scheduler.spawn(() => {
         ownTable = createTable({heir: {pid: ERTS.INIT_PID, data: null}});
-        EtsTables.fix(rootTable);
-        EtsTables.fix(ownTable);
-        EtsTables.fix(createTable());
+        EtsTables.fix(rootTable, time);
+        EtsTables.fix(ownTable, time);
+        EtsTables.fix(createTable(), time);
 
         return identity;
       }, []);
 
-      EtsTables.fix(rootTable);
+      EtsTables.fix(rootTable, time);
       Scheduler.run();
 
       assert.strictEqual(ownTable.owner, ERTS.INIT_PID);
@@ -6608,12 +6621,16 @@ describe("Scheduler", () => {
       const name = Type.atom("my_table");
 
       EtsTables.create({
+        hasDecentralizedCounters: false,
+        hasReadConcurrency: false,
         heir: null,
+        isCompressed: false,
         isNamed: true,
         keypos: 1,
         name,
         protection: "protected",
         type: "set",
+        writeConcurrency: false,
       });
 
       Scheduler.reset();

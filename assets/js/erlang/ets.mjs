@@ -2,6 +2,7 @@
 
 import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
+import Erlang from "./erlang.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -13,6 +14,144 @@ import Type from "../type.mjs";
 // The tables live in ERTS.etsTables. The ports check the arguments and raise the errors.
 
 const Erlang_Ets = {
+  // Start _info_item/2
+  "_info_item/2": (table, itemName) => {
+    // Takes an EtsTable and the text of an info item, and returns the item's value, or null when
+    // there's no such item.
+
+    // {Time, [{Pid, Count}]} with one of the times of the first fixation, or false. The BEAM gives
+    // the processes in no defined order, here they're in the order they fixed the table.
+    const fixationInfo = (timeName) => {
+      if (table.fixedAt === null) {
+        return Type.boolean(false);
+      }
+
+      const processes = Array.from(table.fixations, ([pid, count]) =>
+        Type.tuple([pid, Type.integer(count)]),
+      );
+
+      return Type.tuple([table.fixedAt[timeName], Type.list(processes)]);
+    };
+
+    const statsInfo = () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      if (table.type === "ordered_set") {
+        // The BEAM keeps one with write concurrency in a tree of trees, and gives the numbers of its
+        // route nodes and base nodes and its depth. These are the ones of a new table.
+        return table.writeConcurrency === false
+          ? Type.boolean(false)
+          : Type.tuple([Type.integer(0), Type.integer(1), Type.integer(0)]);
+      }
+
+      const stats = table.stats();
+
+      return Type.tuple([
+        Type.integer(table.slotCount()),
+        Type.float(stats.average),
+        Type.float(stats.standardDeviation),
+        Type.float(stats.expectedStandardDeviation),
+        Type.integer(stats.min),
+        Type.integer(stats.max),
+        Type.integer(stats.keptCount),
+        Type.integer(stats.lockCount),
+      ]);
+    };
+
+    const writeConcurrencyInfo = () => {
+      const {writeConcurrency} = table;
+
+      switch (typeof writeConcurrency) {
+        case "boolean":
+          return Type.boolean(writeConcurrency);
+
+        case "number":
+          return Type.tuple([
+            Type.atom("debug_hash_fixed_number_of_locks"),
+            Type.integer(writeConcurrency),
+          ]);
+
+        default:
+          return Type.atom(writeConcurrency);
+      }
+    };
+
+    switch (itemName) {
+      // The BEAM's reference counted binaries that the objects hold, which the client doesn't have.
+      case "binary":
+        return Type.list();
+
+      case "compressed":
+        return Type.boolean(table.isCompressed);
+
+      // An undocumented debug item, which prints the table straight to the VM's stdout.
+      case "data":
+        throw new HologramInterpreterError(
+          "the :data ETS info item is not yet implemented in Hologram",
+        );
+
+      case "decentralized_counters":
+        return Type.boolean(table.hasDecentralizedCounters);
+
+      case "fixed":
+        return Type.boolean(table.fixations.size > 0);
+
+      case "heir":
+        return table.heir?.pid ?? Type.atom("none");
+
+      case "id":
+        return table.reference;
+
+      case "keypos":
+        return Type.integer(table.keypos);
+
+      // In words of 8 bytes, the word size :erlang.system_info/1 gives. It's a rough estimate.
+      case "memory":
+        return Type.integer(Math.ceil(table.memorySize() / 8));
+
+      case "name":
+        return table.name;
+
+      case "named_table":
+        return Type.boolean(table.isNamed);
+
+      case "node":
+        return Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+      case "owner":
+        return table.owner;
+
+      case "protection":
+        return Type.atom(table.protection);
+
+      case "read_concurrency":
+        return Type.boolean(table.hasReadConcurrency);
+
+      case "safe_fixed":
+        return fixationInfo("timestamp");
+
+      case "safe_fixed_monotonic_time":
+        return fixationInfo("monotonic");
+
+      case "size":
+        return Type.integer(table.size);
+
+      case "stats":
+        return statsInfo();
+
+      case "type":
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        return Type.atom(table.type);
+
+      case "write_concurrency":
+        return writeConcurrencyInfo();
+
+      default:
+        return null;
+    }
+  },
+  // End _info_item/2
+  // Deps: []
+
   // Start _lookup_element/1
   "_lookup_element/1": (args) => {
     // Takes the args of lookup_element/3 or lookup_element/4.
@@ -1586,6 +1725,140 @@ const Erlang_Ets = {
   // End first_lookup/1
   // Deps: []
 
+  // Start give_away/3
+  "give_away/3": (tableId, pid, giftData) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "give_away",
+        [tableId, pid, giftData],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    const newOwner = ERTS.etsTables.livePid(pid);
+
+    if (newOwner === null) {
+      raiseBadarg();
+    }
+
+    // Another process gets here with a public table.
+    if (!ERTS.etsTables.isOwned(table)) {
+      raiseBadarg("not_owner");
+    }
+
+    if (newOwner === table.owner) {
+      raiseBadarg("owner");
+    }
+
+    ERTS.etsTables.giveAway(table, newOwner, giftData);
+
+    return Type.boolean(true);
+  },
+  // End give_away/3
+  // Deps: []
+
+  // Start info/1
+  "info/1": (tableId) => {
+    // In the BEAM's order
+    const ITEM_NAMES = [
+      "id",
+      "decentralized_counters",
+      "read_concurrency",
+      "write_concurrency",
+      "compressed",
+      "memory",
+      "owner",
+      "heir",
+      "name",
+      "size",
+      "node",
+      "named_table",
+      "type",
+      "keypos",
+      "protection",
+    ];
+
+    const table = ERTS.etsTables.find(tableId, "info");
+
+    if (table === "id") {
+      return Type.atom("undefined");
+    }
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "info",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    return Type.keywordList(
+      ITEM_NAMES.map((itemName) => [
+        Type.atom(itemName),
+        Erlang_Ets["_info_item/2"](table, itemName),
+      ]),
+    );
+  },
+  // End info/1
+  // Deps: [:ets._info_item/2]
+
+  // Start info/2
+  "info/2": (tableId, item) => {
+    const table = ERTS.etsTables.find(tableId, "info");
+    const itemName = Type.isAtom(item) ? Type.atomToString(item) : null;
+
+    if (typeof table === "string") {
+      // On the BEAM erts_internal:ets_info_binary/1 takes over for this item, and fixing the table is
+      // what fails there.
+      if (itemName === "binary") {
+        Interpreter.raiseBifError(
+          "badarg",
+          "ets",
+          "safe_fixtable",
+          [tableId, Type.boolean(false)],
+          undefined,
+          table,
+          {
+            module: "erts_internal",
+            function: "ets_info_binary",
+            arityOrArgs: 1,
+          },
+        );
+      }
+
+      if (table === "id") {
+        return Type.atom("undefined");
+      }
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "info",
+        [tableId, item],
+        undefined,
+        table,
+      );
+    }
+
+    return (
+      Erlang_Ets["_info_item/2"](table, itemName) ??
+      Interpreter.raiseBifError("badarg", "ets", "info", [tableId, item])
+    );
+  },
+  // End info/2
+  // Deps: [:ets._info_item/2]
+
   // Start insert/2
   "insert/2": (tableId, objectOrObjects) => {
     const raiseBadarg = (cause) =>
@@ -1781,6 +2054,7 @@ const Erlang_Ets = {
     // The highest keypos the BEAM takes, 2^59 - 1
     const MAX_KEYPOS = 576460752303423487n;
 
+    const MIN_LOCK_COUNT = 64;
     const MAX_LOCK_COUNT = 32768;
 
     const raiseBadarg = (cause) =>
@@ -1801,33 +2075,43 @@ const Erlang_Ets = {
     }
 
     const settings = {
+      hasDecentralizedCounters: false,
+      hasReadConcurrency: false,
       heir: null,
+      isCompressed: false,
       isNamed: false,
       keypos: 1,
       name,
       protection: "protected",
       type: "set",
+      writeConcurrency: false,
     };
 
-    // Whether the last write_concurrency option gives a number of locks
-    let hasFixedLocks = false;
+    // The value of the last decentralized_counters option, null when there's none
+    let decentralizedCountersOption = null;
 
     const isAtomNamed = (term, text) =>
       Type.isAtom(term) && Type.atomToString(term) === text;
 
-    // An undocumented debug option
-    const isFixedLocks = (term) => {
+    // Returns the number of locks the BEAM would use for an undocumented debug option, or null when
+    // the term isn't that option.
+    const fixedLockCount = (term) => {
       if (
         !Type.isTuple(term) ||
         Type.tupleSize(term) !== 2 ||
         !isAtomNamed(Type.tupleGet(term, 0), "debug_hash_fixed_number_of_locks")
       ) {
-        return false;
+        return null;
       }
 
       const count = Type.tupleGet(term, 1);
 
-      return Type.isInteger(count) && count >= 1 && count <= MAX_LOCK_COUNT;
+      if (!Type.isInteger(count) || count < 1 || count > MAX_LOCK_COUNT) {
+        return null;
+      }
+
+      // Rounded down to a power of two
+      return Math.max(1 << (31 - Math.clz32(Number(count))), MIN_LOCK_COUNT);
     };
 
     // These return false for an option that isn't valid.
@@ -1841,6 +2125,12 @@ const Erlang_Ets = {
         case "ordered_set":
           // eslint-disable-next-line hologram/no-term-field-access -- not a term
           settings.type = optionName;
+
+          // On the BEAM an ordered set turns them on, and a later type leaves them so.
+          if (optionName === "ordered_set") {
+            settings.hasDecentralizedCounters = true;
+          }
+
           return true;
 
         case "private":
@@ -1857,13 +2147,37 @@ const Erlang_Ets = {
         case "set":
           return true;
 
-        // Only saves memory on the BEAM
         case "compressed":
+          settings.isCompressed = true;
           return true;
 
         default:
           return false;
       }
+    };
+
+    const applyWriteConcurrency = (value) => {
+      if (Type.isBoolean(value)) {
+        settings.writeConcurrency = Type.isTrue(value);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        if (settings.writeConcurrency && settings.type !== "ordered_set") {
+          settings.hasDecentralizedCounters = false;
+        }
+
+        return true;
+      }
+
+      const mode = isAtomNamed(value, "auto") ? "auto" : fixedLockCount(value);
+
+      if (mode === null) {
+        return false;
+      }
+
+      settings.writeConcurrency = mode;
+      settings.hasDecentralizedCounters = true;
+
+      return true;
     };
 
     const applyPair = (key, value) => {
@@ -1888,18 +2202,16 @@ const Erlang_Ets = {
           );
           return true;
 
-        // These only tune the speed on the BEAM
-
         case "decentralized_counters":
+          decentralizedCountersOption = Type.isTrue(value);
+          return Type.isBoolean(value);
+
         case "read_concurrency":
+          settings.hasReadConcurrency = Type.isTrue(value);
           return Type.isBoolean(value);
 
         case "write_concurrency":
-          hasFixedLocks = isFixedLocks(value);
-
-          return (
-            hasFixedLocks || Type.isBoolean(value) || isAtomNamed(value, "auto")
-          );
+          return applyWriteConcurrency(value);
 
         default:
           return false;
@@ -1946,10 +2258,23 @@ const Erlang_Ets = {
     }
 
     // An ordered set has no hash table to lock.
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    if (hasFixedLocks && settings.type === "ordered_set") {
+    if (
+      typeof settings.writeConcurrency === "number" &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      settings.type === "ordered_set"
+    ) {
       raiseBadarg();
     }
+
+    // Only the owner uses a private table, so the BEAM ignores these settings for it.
+    if (settings.protection === "private") {
+      settings.hasReadConcurrency = false;
+      settings.writeConcurrency = false;
+    }
+
+    settings.hasDecentralizedCounters =
+      settings.writeConcurrency !== false &&
+      (decentralizedCountersOption ?? settings.hasDecentralizedCounters);
 
     const table = ERTS.etsTables.create(settings);
 
@@ -2128,7 +2453,10 @@ const Erlang_Ets = {
     }
 
     if (Type.isTrue(isFixed)) {
-      ERTS.etsTables.fix(table);
+      ERTS.etsTables.fix(table, {
+        monotonic: Erlang["monotonic_time/0"](),
+        timestamp: Erlang["timestamp/0"](),
+      });
     } else {
       ERTS.etsTables.unfix(table);
     }
@@ -2136,6 +2464,117 @@ const Erlang_Ets = {
     return Type.boolean(true);
   },
   // End safe_fixtable/2
+  // Deps: [:erlang.monotonic_time/0, :erlang.timestamp/0]
+
+  // Start setopts/2
+  "setopts/2": (tableId, optionOrOptions) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "setopts",
+        [tableId, optionOrOptions],
+        undefined,
+        cause,
+      );
+
+    const isAtomNamed = (term, text) =>
+      Type.isAtom(term) && Type.atomToString(term) === text;
+
+    const isLocalPid = (term) =>
+      Type.isPid(term) && ERTS.nodeTable.isLocal(term.node, term.segments[2]);
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    const options = Type.isTuple(optionOrOptions)
+      ? Type.list([optionOrOptions])
+      : optionOrOptions;
+
+    if (!Type.isProperList(options)) {
+      raiseBadarg();
+    }
+
+    // The new settings, undefined when there's no option for them. A null heir is none.
+    let heir;
+    let protection;
+
+    // These return false for an option that isn't valid.
+
+    const applyHeir = (option) => {
+      const pid = Type.tupleGet(option, 1);
+      const size = Type.tupleSize(option);
+
+      if (heir !== undefined || size > 3) {
+        return false;
+      }
+
+      if (isLocalPid(pid)) {
+        heir = {pid, data: size === 3 ? Type.tupleGet(option, 2) : null};
+        return true;
+      }
+
+      heir = null;
+      return size === 2 && isAtomNamed(pid, "none");
+    };
+
+    const applyProtection = (option) => {
+      const mode = Type.tupleGet(option, 1);
+
+      if (
+        protection !== undefined ||
+        Type.tupleSize(option) !== 2 ||
+        !["private", "protected", "public"].some((name) =>
+          isAtomNamed(mode, name),
+        )
+      ) {
+        return false;
+      }
+
+      protection = Type.atomToString(mode);
+      return true;
+    };
+
+    const applyOption = (option) => {
+      if (!Type.isTuple(option) || Type.tupleSize(option) < 2) {
+        return false;
+      }
+
+      const key = Type.tupleGet(option, 0);
+
+      if (isAtomNamed(key, "heir")) {
+        return applyHeir(option);
+      }
+
+      return isAtomNamed(key, "protection") && applyProtection(option);
+    };
+
+    // All are checked before the table changes, because either all of them are set or none.
+    for (const option of Type.listItems(options)) {
+      if (!applyOption(option)) {
+        raiseBadarg();
+      }
+    }
+
+    // Another process gets here with a public table.
+    if (!ERTS.etsTables.isOwned(table)) {
+      raiseBadarg();
+    }
+
+    if (heir !== undefined) {
+      ERTS.etsTables.setHeir(table, heir);
+    }
+
+    if (protection !== undefined) {
+      table.protection = protection;
+    }
+
+    return Type.boolean(true);
+  },
+  // End setopts/2
   // Deps: []
 
   // Start slot/2

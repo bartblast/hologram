@@ -458,6 +458,40 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
              ]
     end
 
+    test "to a process that was given an ETS table deletes it", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_ets_receiver, "f/0", """
+        f() ->
+          process_flag(trap_exit, true),
+          Self = self(),
+          Pid = spawn(fun() ->
+            receive
+              {'ETS-TRANSFER', T, From, Gift} ->
+                IsOwner = ets:info(T, owner) =:= self(),
+                Inserted = ets:insert(T, {new, 2}),
+                Self ! {given, From =:= Self, Gift, IsOwner, Inserted}
+            end,
+            receive after 60000 -> timeout end
+          end),
+          link(Pid),
+          Tid = ets:new(links_test_given, []),
+          ets:insert(Tid, {old, 1}),
+          Result = ets:give_away(Tid, Pid, gift),
+          Given = receive {given, _, _, _, _} = M -> M end,
+          Info = {ets:info(Tid, owner) =:= Pid, ets:lookup(Tid, old), ets:lookup(Tid, new)},
+          Refused = try ets:insert(Tid, {a}) catch error:badarg -> refused end,
+          exit(Pid, boom),
+          receive {'EXIT', Pid, boom} -> ok end,
+          {Result, Given, Info, Refused, ets:info(Tid, owner)}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) == [
+               {:ok,
+                {true, {:given, true, :gift, true, true}, {true, [old: 1], [new: 2]}, :refused,
+                 :undefined}}
+             ]
+    end
+
     test "to a process it's linked to ends the caller", %{tmp_dir: tmp_dir} do
       source =
         source(:links_test_exit_linked, "f/1", """
