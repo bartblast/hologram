@@ -291,6 +291,9 @@ const Erlang_Logger = {
       );
     };
 
+    // The metadata with what the fun of the message gave, once it's known.
+    let resolvedMetadata = null;
+
     // Returns null for a message that isn't printed.
     const formatText = () => {
       let resolvedMessage = message;
@@ -316,7 +319,7 @@ const Erlang_Logger = {
         }
       }
 
-      const resolvedMetadata = Type.mapMerge(callMetadata(), funMetadata);
+      resolvedMetadata = Type.mapMerge(callMetadata(), funMetadata);
 
       return isSaslReport(resolvedMetadata)
         ? null
@@ -335,7 +338,7 @@ const Erlang_Logger = {
           throw error;
         }
 
-        text = isSaslReport(callMetadata())
+        text = isSaslReport(resolvedMetadata ?? callMetadata())
           ? null
           : Interpreter.inspect(message);
       }

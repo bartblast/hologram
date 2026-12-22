@@ -370,6 +370,35 @@ describe("Erlang_Logger", () => {
         );
       });
 
+      it("report with a callback that raises, by the domain the fun returns", () => {
+        const buildMessage = (domainMetadata) => {
+          const callback = buildFun(1, (_report) =>
+            Interpreter.raiseArgumentError("my error"),
+          );
+
+          const metadata = Type.mapMerge(
+            domainMetadata,
+            keyedMap({report_cb: callback}),
+          );
+
+          const fun = buildFun(1, (_arg) =>
+            tuple([keyedMap({a: int(1)}), metadata]),
+          );
+
+          return tuple([fun, int(1)]);
+        };
+
+        const saslMetadata = domainMeta("otp", "sasl");
+        const elixirMessage = buildMessage(domainMeta("elixir"));
+
+        assert.isNull(logError(buildMessage(saslMetadata)));
+
+        assert.equal(
+          logError(elixirMessage, saslMetadata),
+          Interpreter.inspect(elixirMessage),
+        );
+      });
+
       it("supervisor reports of error_logger", () => {
         assert.isNull(logError(bin("x"), domainMeta("supervisor_report")));
       });
