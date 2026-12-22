@@ -6543,19 +6543,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
       run(opts)
 
-      %{pages_plt: pages_plt, runtime: runtime} = cache_state()
-      pages = PLT.get_all(pages_plt)
-      assert map_size(pages) == @num_pages
+      %{page_mfas_plt: page_mfas_plt, runtime: runtime} = cache_state()
+      mfas_by_page = PLT.get_all(page_mfas_plt)
+      assert map_size(mfas_by_page) == @num_pages
 
-      defines? = fn js, modules ->
-        js =~ ~r/(defineErlangFunction|definePausableFunction)\(\s*"(#{modules})"/
-      end
+      # A private function, so it's there only as compiled code, never as a hand port.
+      assert {:lists, :foldl_1, 3} in runtime.mfas
 
-      runtime_js = File.read!(runtime.bundle_info.static_bundle_path)
-      assert defines?.(runtime_js, "erlang|lists|maps|unicode")
+      server_modules = [:gen, :gen_server, :hologram_kernel, :logger, :supervisor]
 
-      for js <- [runtime_js | Enum.map(pages, fn {page, _state} -> page_bundle_js(page) end)] do
-        refute defines?.(js, "gen_server|hologram_kernel|logger|supervisor")
+      for {bundle, mfas} <- [{:runtime, runtime.mfas} | Map.to_list(mfas_by_page)] do
+        server_mfas =
+          Enum.filter(mfas, fn {module, _function, _arity} -> module in server_modules end)
+
+        assert {bundle, server_mfas} == {bundle, []}
       end
     end
 

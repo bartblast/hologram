@@ -24,7 +24,8 @@ defmodule Hologram.Compiler.CallGraph do
   # PLT the walk asks for no Erlang module. The Elixir modules in beam_elixir_modules are built
   # from their BEAM files like Erlang modules, with entries in the Erlang info PLT, rather than from
   # their IR. pausable_execution? is the setting (see Hologram.pausable_execution?/0) the graph is
-  # built with, since only then code that names kernel_sup gets an edge.
+  # built with, since only then code that names kernel_sup and the dynamic calls of OTP's servers get
+  # edges.
   defstruct pid: nil,
             module_info_plt: nil,
             erlang_info_plt: nil,
@@ -138,11 +139,6 @@ defmodule Hologram.Compiler.CallGraph do
   # (e.g. the exception module elixir_errors:raise/3 is given), so static IR
   # analysis can't see the target. Each edge points at the known
   # implementation.
-  # The callbacks of OTP's servers are listed on the functions that start one,
-  # and the ones sys calls on gen_server are listed on the function that hands it
-  # the message. Some of them are called only if they exist, so a missing edge can
-  # go without an error. The gen_server functions for code upgrades and for
-  # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
   @dynamic_dispatch_edges [
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
@@ -164,8 +160,6 @@ defmodule Hologram.Compiler.CallGraph do
      {Calendar.ISO, :naive_datetime_from_iso_days, 1}},
     {{DateTime, :to_iso_days, 1}, {Calendar.ISO, :naive_datetime_to_iso_days, 7}},
     {{DateTime, :to_string, 1}, {Calendar.ISO, :datetime_to_string, 11}},
-    {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
-    {{GenServer, :start_link, 3}, {:gen_server, :init_it, 6}},
     {{Inspect.Date, :inspect, 2}, {Calendar.ISO, :date_to_string, 3}},
     {{Inspect.DateTime, :inspect, 2}, {Calendar.ISO, :datetime_to_string, 11}},
     {{Inspect.NaiveDateTime, :inspect, 2}, {Calendar.ISO, :naive_datetime_to_string, 7}},
@@ -189,15 +183,27 @@ defmodule Hologram.Compiler.CallGraph do
     {{Time, :shift, 2}, {Calendar.ISO, :shift_time, 5}},
     {{Time, :to_day_fraction, 1}, {Calendar.ISO, :time_to_day_fraction, 4}},
     {{Time, :to_string, 1}, {Calendar.ISO, :time_to_string, 4}},
+    {{:elixir_errors, :compile_error, 3}, {CompileError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
+    {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}}
+  ]
+
+  # Edges for the dynamic calls of OTP's servers. They are added only with pausable
+  # execution on, since no server can run without it.
+  # The callbacks of a server are listed on the functions that start one, and the
+  # ones sys calls on gen_server are listed on the function that hands it the
+  # message. Some of them are called only if they exist, so a missing edge can go
+  # without an error. The gen_server functions for code upgrades and for
+  # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
+  @otp_server_edges [
+    {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
+    {{GenServer, :start_link, 3}, {:gen_server, :init_it, 6}},
     {{:auth, :start_link, 0}, {:auth, :handle_call, 3}},
     {{:auth, :start_link, 0}, {:auth, :handle_cast, 2}},
     {{:auth, :start_link, 0}, {:auth, :handle_info, 2}},
     {{:auth, :start_link, 0}, {:auth, :init, 1}},
     {{:auth, :start_link, 0}, {:auth, :terminate, 2}},
-    {{:elixir_errors, :compile_error, 3}, {CompileError, :exception, 1}},
-    {{:elixir_errors, :parse_error, 5}, {MismatchedDelimiterError, :exception, 1}},
-    {{:elixir_errors, :parse_error, 5}, {SyntaxError, :exception, 1}},
-    {{:elixir_errors, :parse_error, 5}, {TokenMissingError, :exception, 1}},
     {{:erl_distribution, :init, 1}, {:auth, :start_link, 0}},
     {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
     {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
@@ -863,7 +869,8 @@ defmodule Hologram.Compiler.CallGraph do
   where the callee module is read from data (e.g. a struct's calendar field),
   edges needed by client-runtime mechanisms (e.g. error message derivation),
   and an edge from each ported Erlang function that calls callbacks to the
-  callback call vertex (see `callback_call_vertex/0`).
+  callback call vertex (see `callback_call_vertex/0`). With pausable execution
+  on, also the dynamic calls of OTP's servers, which can't run without it.
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
@@ -871,6 +878,7 @@ defmodule Hologram.Compiler.CallGraph do
       Enum.flat_map(@edges_used_by_client_runtime, fn {_mechanism, edges} -> edges end)
 
     callback_call_edges = Enum.map(@async_ported_erlang_mfas, &{&1, @callback_call_vertex})
+    otp_server_edges = if call_graph.pausable_execution?, do: @otp_server_edges, else: []
 
     update_graph(pid, fn graph ->
       graph
@@ -878,6 +886,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Digraph.add_edges(@dynamic_dispatch_edges)
       |> Digraph.add_edges(@erlang_mfa_edges)
       |> Digraph.add_edges(callback_call_edges)
+      |> Digraph.add_edges(otp_server_edges)
     end)
 
     call_graph

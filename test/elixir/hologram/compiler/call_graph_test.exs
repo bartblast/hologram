@@ -582,7 +582,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "adds the edges of the calls OTP servers make dynamically", %{
       empty_call_graph: call_graph
     } do
-      add_non_discoverable_edges(call_graph)
+      add_non_discoverable_edges(%{call_graph | pausable_execution?: true})
 
       callbacks = [handle_call: 3, handle_cast: 2, handle_info: 2, init: 1, terminate: 2]
 
@@ -650,6 +650,36 @@ defmodule Hologram.Compiler.CallGraphTest do
       # with no server.
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 6})
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 7})
+    end
+
+    test "adds no edges of OTP servers when pausable execution is off", %{
+      empty_call_graph: call_graph
+    } do
+      pausable_call_graph = %{start() | pausable_execution?: true}
+
+      add_non_discoverable_edges(call_graph)
+      add_non_discoverable_edges(pausable_call_graph)
+
+      from_modules =
+        (edges(pausable_call_graph) -- edges(call_graph))
+        |> Enum.map(fn {{module, _function, _arity}, _to} -> module end)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      assert from_modules == [
+               GenServer,
+               :auth,
+               :erl_distribution,
+               :gen,
+               :gen_server,
+               :hologram_kernel,
+               :net_kernel,
+               :supervisor,
+               :timer
+             ]
+
+      refute has_edge?(call_graph, {:supervisor, :start_link, 2}, {:supervisor, :init, 1})
+      assert has_edge?(call_graph, {Date, :new, 4}, {Calendar.ISO, :valid_date?, 3})
     end
 
     test "adds an edge from each async ported Erlang function to the callback call vertex", %{
