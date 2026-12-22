@@ -1925,8 +1925,9 @@ defmodule Hologram.Controller do
 
   # The fields describing a page that the first page's boot data and a navigation's payload share.
   # The acting user, the rows the render read, the point it read them at, the digest of the sync
-  # tokens the point was worked out under and the node's rebuild seq are plain JSON, which the data
-  # layer reads as it is, so they are nested as they are rather than serialized as terms.
+  # tokens the point was worked out under, how far the log went when they were read, the digest of the
+  # rules they were judged by and the node's rebuild seq are plain JSON, which the data layer reads as
+  # it is, so they are nested as they are rather than serialized as terms.
   #
   # The acting user goes twice. As exact text (see Auth.actor_key/1), it names whose rows and queued
   # writes the browser holds, and two users of the same browser must stay apart there whatever their
@@ -1960,7 +1961,9 @@ defmodule Hologram.Controller do
       syncCountTypes: mount_data.sync_count_types,
       syncCounts: mount_data.sync_counts,
       syncLazyKeys: mount_data.sync_lazy_keys,
+      syncLogSeq: mount_data.sync_log_seq,
       syncPoint: mount_data.sync_point,
+      syncPolicyDigest: mount_data.sync_policy_digest,
       syncRebuildSeq: mount_data.sync_rebuild_seq,
       syncRows: mount_data.sync_rows,
       syncTokensDigest: mount_data.sync_tokens_digest
