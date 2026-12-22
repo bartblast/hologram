@@ -9971,6 +9971,10 @@ schema.__changeset__()
 
 So a type's reflection functions ship with a page when two things hold. The type can reach the page: the page's client code names it, or `init/3`, a command or code that broadcasts an action creates it. And the page's client code, or the runtime every page loads, calls the function on a module it does not name, like `schema.__changeset__()` above or `apply(schema, :__schema__, [:fields])`. A call on a function's parameter counts only when some caller can pass that parameter something other than a module written in the code. A caller that holds the function's module in a variable, like `helper.build(schema)`, counts too. A caller that knows the function's name only at runtime, like `apply(helper, name, [schema])`, does not.
 
+A call in a struct type's protocol implementation counts too, on a page that can hold the struct, when the page's client code or the runtime calls the protocol. For example, a page whose `init/3` creates a struct can print it, so a `schema.__changeset__()` in the struct's `String.Chars` implementation counts there. When an Ecto schema's own client code makes such a call, the function it calls ships with the schema's code.
+
+A call in an exception's `message/1` counts on a page that can hold the exception and whose own client code calls `Exception.message/1`, directly or through a function like `Exception.format_banner/3`. It does not count when the page only re-raises the exception, or when only a struct's protocol implementation calls `Exception.message/1`. If nothing else ships the reflection function, `Exception.message/1` then returns a fallback text that starts with "got UndefinedFunctionError" instead of the message.
+
 A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client, whose message says why. Name the function in the call, or reference it anywhere in client-reachable code.
 
 #### Dynamic Components
