@@ -8611,6 +8611,37 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert {@reflection_schema, :__changeset__, 0} in mfas
     end
 
+    test "every standard library module a page or the runtime reaches is compiled from its BEAM file",
+         %{
+           opts: opts
+         } do
+      start_cold(opts)
+      run(opts)
+
+      state = cache_state()
+      std_lib_modules = MapSet.new(Reflection.list_std_lib_elixir_modules())
+
+      page_modules =
+        for {_page_module, page_state} <- PLT.get_all(state.pages_plt),
+            module <- page_state.modules,
+            do: module
+
+      reached_modules =
+        state.runtime.mfas
+        |> Enum.map(fn {module, _function, _arity} -> module end)
+        |> Enum.concat(page_modules)
+        |> Enum.uniq()
+        |> Enum.filter(&MapSet.member?(std_lib_modules, &1))
+
+      assert Enum in reached_modules
+      assert Enum.reject(reached_modules, &PLT.member?(state.erlang_info_plt, &1)) == []
+
+      runtime_js = File.read!(state.runtime.bundle_info.static_bundle_path)
+
+      assert runtime_js =~ ~r/defineErlangFunction\("Elixir\.[A-Z]/
+      refute runtime_js =~ ~r/defineElixirFunction\("(Enum|Kernel|Map|String)",/
+    end
+
     # Only the function erlc inlined into the one the page's action calls spells the atom.
     test "a page's data layer reads what erlc inlined in a module compiled from its BEAM file", %{
       opts: opts

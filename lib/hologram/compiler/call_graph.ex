@@ -2286,9 +2286,7 @@ defmodule Hologram.Compiler.CallGraph do
   protocol_dispatch_dependency_vertices/2.
   Unimplemented protocol implementations are excluded.
   These are the semantics for computing what ships to the client for a concrete
-  app, whose code bounds the types that can occur at protocol dispatch. For
-  app-agnostic analyses, where any implementation could be exercised, see
-  unbounded_reachable_mfas/2.
+  app, whose code bounds the types that can occur at protocol dispatch.
 
   ## Options
 
@@ -2581,29 +2579,6 @@ defmodule Hologram.Compiler.CallGraph do
   @spec stop(t) :: :ok
   def stop(%{pid: pid}) do
     Agent.stop(pid)
-  end
-
-  @doc """
-  Lists MFAs that are reachable from the given call graph vertices.
-  The traversal follows every edge, including consolidated protocol dispatch edges,
-  so all loaded implementations of a reached protocol are included, regardless of
-  whether their target types can occur.
-  Unimplemented protocol implementations are excluded.
-  These are the semantics for app-agnostic analyses, where no concrete app context
-  bounds the types that can occur at protocol dispatch, so any implementation could
-  be exercised. For computing what ships to the client for a concrete app, see
-  reachable_mfas/3.
-  """
-  @spec unbounded_reachable_mfas(Digraph.t(), [vertex]) :: [mfa]
-  def unbounded_reachable_mfas(graph, vertices) do
-    graph
-    |> Digraph.reachable(vertices)
-    |> Enum.filter(fn
-      @callback_call_vertex -> false
-      # Some protocol implementations are referenced but not actually implemented, e.g. Collectable.Atom
-      {module, _function, _arity} -> Reflection.module?(module)
-      _module_vertex -> false
-    end)
   end
 
   @doc """

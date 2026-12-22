@@ -1493,10 +1493,13 @@ defmodule Hologram.CompilerTest do
     test "names the Elixir modules compiled from their BEAM files, sorted, each once", %{
       opts: opts
     } do
-      assert build_bundle_inputs(opts).bytecode_elixir_modules == []
+      std_lib_modules = Reflection.list_std_lib_elixir_modules()
+      assert build_bundle_inputs(opts).bytecode_elixir_modules == Enum.sort(std_lib_modules)
 
-      Application.put_env(:hologram, :bytecode_elixir_modules, [Map, Enum, Map])
-      assert build_bundle_inputs(opts).bytecode_elixir_modules == [Enum, Map]
+      Application.put_env(:hologram, :bytecode_elixir_modules, [Module2, Enum, Module1, Module2])
+
+      assert build_bundle_inputs(opts).bytecode_elixir_modules ==
+               Enum.sort([Module1, Module2 | std_lib_modules])
     end
 
     test "names the client stack traces setting", %{opts: opts} do
