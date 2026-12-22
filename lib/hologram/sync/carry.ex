@@ -16,8 +16,9 @@ defmodule Hologram.Sync.Carry do
   # back a value nothing would correct. That holds for a row filed after the client read its store.
   # One filed before is settled by the store read: the page's copy stays when the tab leads from the
   # stored place and that place isn't past the point the render read at, nor of a later rebuild than
-  # the render's node knew, unless a queued batch of the browser moves a counter of the row. Otherwise
-  # the stored copy goes over it, less the values the page is known to have newer (see
+  # the render's node knew, unless a queued batch of the browser moves a counter of the row. So it
+  # does in any tab when the stored copy is known to have been read no later than the page's.
+  # Otherwise the stored copy goes over it, less the values the page is known to have newer (see
   # `LocalDatabase.restore` in local_database.mjs).
   #
   # Gathered in the process dictionary rather than threaded through the render: what a render

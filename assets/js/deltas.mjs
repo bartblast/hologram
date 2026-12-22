@@ -47,12 +47,13 @@ export default class Deltas {
   // order. That holds for a row filed after the store was read. One filed before it is settled by
   // the store read: the page's copy stays when the tab leads from the store and the store, under the
   // same digest of the sync tokens, isn't past the page's render, unless a queued batch moves a
-  // counter of the row. Otherwise the stored copy goes over it, less the values the page is known to
-  // have newer (see LocalDatabase.restore).
+  // counter of the row. So it does in any tab when the stored copy is known to have been read no
+  // later than the page's. Otherwise the stored copy goes over it, less the values the page is known
+  // to have newer (see LocalDatabase.restore).
   //
   // `logSeq` is how far the log went when the frame's rows were read, null or undefined for a frame
-  // that doesn't say and for rows a page carried. It's kept with the rows the frame leaves as it told
-  // them (see #noteLogSeq).
+  // that doesn't say, for one of a server of another model and for rows a page carried. It's kept
+  // with the rows the frame leaves as it told them (see #noteLogSeq).
   //
   // Answers the rows this frame WROTE, each keyed "<type> <id>" - what a pending write of this
   // client's is matched against to learn that the base now holds its effect.

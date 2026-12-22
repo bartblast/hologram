@@ -152,7 +152,9 @@ export default class LocalDatabase {
   // type -> id -> how far the log went when what the row holds was read, as the wire spelled it: every
   // logged change in the row, its sets and its verdicts is at or below it. Every write to a row
   // forgets its seq, and whoever wrote it notes one again when it knows one covering all the row
-  // holds. Taken under the digest of the sync tokens held, as the numbers are.
+  // holds. Taken under the digest of the sync tokens held, as the numbers are. Only from a server
+  // that runs this bundle's model: a migration changes rows with nothing in the log, so a row one
+  // of a newer model sent can hold more than its seq says (see SyncStream.servedAcrossModels).
   static #logSeqs = {};
 
   // The rows an answer to one of this client's own batches can have changed since a seq covering all
@@ -1557,8 +1559,14 @@ export default class LocalDatabase {
   // verdicts go over the page's, and one the record has none of stays as the page filed it.
   //
   // The record can be older than the page's row too, when the render saw saves the store doesn't
-  // hold yet. So the values the page has newer stay over the stored ones, told by the revision of
-  // each (see #mergeStored). A page's row made again since the stored one, by a restore or under the
+  // hold yet. When its `logSeq` is known and not above the lowest noted point, the page's row has
+  // every change the record has, so it stays the way one the store isn't past does, in any tab, with
+  // its values, sets and verdicts. What it lacks is numbered above the point, and so above the
+  // `logSeq`. A tab that had heard such a change would have stored a higher one or none, so the
+  // change is still to come.
+  //
+  // Otherwise the values the page has newer stay over the stored ones, told by the revision of each
+  // (see #mergeStored). A page's row made again since the stored one, by a restore or under the
   // same id, stays the way one the store isn't past does, and in any tab takes neither a stored set
   // nor the stored own flag, which are the earlier row's (see #isMadeAgain). Nothing the
   // server sends has to correct such a set.
@@ -1623,6 +1631,7 @@ export default class LocalDatabase {
       !leadsFromStore || !comparable || LocalDatabase.#isStoreAhead(cursor);
     const moved = LocalDatabase.#movedRowKeys(queued);
     const rebuiltSince = LocalDatabase.#isRebuiltSincePages(cursor);
+    const point = LocalDatabase.#carriedPoint;
 
     LocalDatabase.#carriedPoint = null;
     LocalDatabase.#carriedRebuildSeq = null;
@@ -1637,7 +1646,7 @@ export default class LocalDatabase {
         continue;
       }
 
-      const {facts, id, row, type} = record;
+      const {facts, id, logSeq = null, row, type} = record;
 
       const held = LocalDatabase.baseRow(type, id) !== null;
 
@@ -1647,10 +1656,14 @@ export default class LocalDatabase {
       const madeAgain =
         held && merges && LocalDatabase.#isMadeAgain(type, row, record.waiting);
 
+      // Whether the page's render read everything the record holds. The point is a BigInt when the
+      // copies compare.
+      const isReadBefore = merges && logSeq !== null && BigInt(logSeq) <= point;
+
       // Whether the row ends up as the record has it, with nothing of another copy.
       let isWhole = !held;
 
-      if (held && (ahead || isMoved) && !madeAgain) {
+      if (held && (ahead || isMoved) && !madeAgain && !isReadBefore) {
         if (merges) {
           isWhole = LocalDatabase.#mergeStored(type, row, record.waiting);
         } else {
@@ -1665,7 +1678,7 @@ export default class LocalDatabase {
         }
 
         if (isWhole) {
-          LocalDatabase.noteFiledLogSeq(type, id, record.logSeq, facts);
+          LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
         }
 
         continue;
@@ -1693,7 +1706,7 @@ export default class LocalDatabase {
       }
 
       if (isWhole) {
-        LocalDatabase.noteFiledLogSeq(type, id, record.logSeq, facts);
+        LocalDatabase.noteFiledLogSeq(type, id, logSeq, facts);
       }
     }
 
