@@ -374,6 +374,15 @@ defmodule Hologram.CompilerTest do
     PLT.start(items: items)
   end
 
+  # The MFA sets the waiting graph of put_waiting_pages/2 goes with.
+  defp waiting_mfa_sets(page_modules) do
+    %{
+      @mfa_sets
+      | async_mfas: MapSet.new(page_modules, &{&1, :action, 3}),
+        copy_mfas: MapSet.new(page_modules, &{&1, :helper, 1})
+    }
+  end
+
   # A copy of the given module info PLT in which the given entity type is the user entity type and
   # no other is.
   defp with_user_entity(module_info_plt, user_entity) do
@@ -541,6 +550,50 @@ defmodule Hologram.CompilerTest do
     Application.put_env(:hologram, :bytecode_elixir_modules, modules)
   end
 
+  # Records an action that waits and the given reached copies in the kept state of each page, and
+  # returns a waiting graph where each action reaches a helper of its page.
+  defp put_waiting_pages(pages_plt, reached_copies_by_page) do
+    Enum.each(reached_copies_by_page, fn {page_module, reached_copies} ->
+      page_state = PLT.get!(pages_plt, page_module)
+
+      PLT.put(pages_plt, page_module, %{
+        page_state
+        | reached_copies: reached_copies,
+          waiting_mfas: [{page_module, :action, 3}]
+      })
+    end)
+
+    edges =
+      Enum.map(reached_copies_by_page, fn {page_module, _reached_copies} ->
+        {{page_module, :action, 3}, {page_module, :helper, 1}}
+      end)
+
+    Digraph.add_edges(Digraph.new(), edges)
+  end
+
+  # Bundles the given regex script and returns the names of the regex files in the bundle, sorted.
+  # The script's entry file has to be the only other one: the runtime's classes come from the runtime.
+  defp regex_bundle_sources(js, opts) do
+    entry_file_path = Path.join(opts[:tmp_dir], "chunk-00000001.entry.js")
+    File.write!(entry_file_path, js)
+
+    [%{static_source_map_path: source_map_path}] =
+      bundle_chunks([{"00000001", entry_file_path}], opts)
+
+    {regex_sources, other_sources} =
+      source_map_path
+      |> File.read!()
+      |> Jason.decode!()
+      |> Map.fetch!("sources")
+      |> Enum.split_with(&String.contains?(&1, "/erts/regex/"))
+
+    assert Enum.map(other_sources, &Path.basename/1) == [Path.basename(entry_file_path)]
+
+    regex_sources
+    |> Enum.map(&Path.basename/1)
+    |> Enum.sort()
+  end
+
   # The runtime's MFAs without the ones of modules that declare JS imports: the test build's runtime
   # carries a component that does (see Mix.Tasks.Compile.HologramTest), which a test that sets out
   # the imports itself leaves out.
@@ -565,6 +618,25 @@ defmodule Hologram.CompilerTest do
     [opts: [js_dir: js_dir]]
   end
 
+  # A graph of two actions that wait and the helpers they reach, with the MFA sets it goes with.
+  defp setup_waiting_graph(_context) do
+    waiting_graph =
+      Digraph.add_edges(Digraph.new(), [
+        {{Module1, :action, 3}, {Module2, :helper, 1}},
+        {{Module2, :helper, 1}, {Module3, :mapper, 2}},
+        {{Module4, :action, 3}, {Module5, :helper, 1}}
+      ])
+
+    mfa_sets = %{
+      @mfa_sets
+      | async_mfas: MapSet.new([{Module1, :action, 3}, {Module4, :action, 3}]),
+        copy_mfas:
+          MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}])
+    }
+
+    [mfa_sets: mfa_sets, waiting_graph: waiting_graph]
+  end
+
   # A module info PLT holding Module1, Module2, Module3 and Hologram.JS, the module of the manually
   # ported MFAs, so that the modules outside it are the ones a lister leaves out.
   defp small_module_info_plt do
@@ -584,6 +656,15 @@ defmodule Hologram.CompilerTest do
     |> List.flatten()
   end
 
+  # The compiled code of the given module in the script, from its module name constant to the end of
+  # its IIFE, or an empty string when the script doesn't hold the module.
+  defp compiled_module_js(js, module) do
+    ~r/^const m = "#{Regex.escape("#{module}")}";$.*?^\}\)\(\);$/ms
+    |> Regex.run(js)
+    |> List.wrap()
+    |> Enum.join()
+  end
+
   # The plain functions of the given Erlang module that the script defines, sorted.
   defp defined_erlang_functions(js, module),
     do: functions_defined_with(js, "defineErlangFunction", module)
@@ -593,8 +674,8 @@ defmodule Hologram.CompilerTest do
     do: functions_defined_with(js, "definePausableFunction", module)
 
   defp functions_defined_with(js, define, module) do
-    ~r/Interpreter\.#{define}\("#{module}", "([^"]+)", (\d+),/
-    |> Regex.scan(js, capture: :all_but_first)
+    ~r/\$Interpreter_#{define}\(m, "([^"]+)", (\d+),/
+    |> Regex.scan(compiled_module_js(js, module), capture: :all_but_first)
     |> Enum.map(&Enum.join(&1, "/"))
     |> Enum.sort()
   end
@@ -3518,6 +3599,16 @@ defmodule Hologram.CompilerTest do
       allow :read
     end
 
+    defmodule BakedFormats do
+      use Hologram.Entity
+
+      attribute :callout, :string, format: ~r/a(?C1)b/
+      attribute :exported, :string, format: ~r/x/E
+      attribute :unicode, :string, format: ~r/é\d+/u
+
+      allow :read
+    end
+
     defmodule BakedDefaultMinLength do
       use Hologram.Entity
 
@@ -3807,15 +3898,15 @@ defmodule Hologram.CompilerTest do
     end
 
     # A compiled pattern exists only inside the runtime that compiled it, so what travels is what
-    # compiles into one - the source and the options it was written with.
-    test "injects a declared format as its source and its options" do
+    # compiles into one - the source, the options it was written with and the parsed pattern.
+    test "injects a declared format as its source, its options and its parsed form" do
       sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([Entity10])}
 
       js = build_sync_constants_js(sync_constants)
 
       assert String.contains?(
                js,
-               ~s/"handle":{"format":{"opts":Type.list([]),"source":"^[a-z_]+$"},"min_length":3,"optional":true},/
+               ~s/"handle":{"format":{"opts":Type.list([]),"parsed":[0,[[8,0],[2,1,null,0,[3,0,[[4,97,122],"_"]]],[8,1]]],"source":"^[a-z_]+$"},"min_length":3,"optional":true},/
              )
     end
 
@@ -3829,8 +3920,31 @@ defmodule Hologram.CompilerTest do
       assert String.contains?(
                js,
                ~s/"email":{"format":{"opts":Type.list([Type.atom("dotall"), / <>
-                 ~s/Type.tuple([Type.atom("newline"), Type.atom("anycrlf")])]),"source":"@"},/ <>
+                 ~s/Type.tuple([Type.atom("newline"), Type.atom("anycrlf")])]),"parsed":"@","source":"@"},/ <>
                  ~s/"min_length":1,"optional":true},/
+             )
+    end
+
+    test "injects the parsed form of a declared format with the E modifier" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BakedFormats])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"exported":{"format":{"opts":Type.list([Type.atom("export")]),"parsed":"x","source":"x"},/
+             )
+    end
+
+    # The build goes on, since the server still checks the attribute.
+    test "leaves out the parsed form of a declared format the parser doesn't handle" do
+      sync_constants = %{@empty_sync_constants | entity_types: MapSet.new([BakedFormats])}
+
+      js = build_sync_constants_js(sync_constants)
+
+      assert String.contains?(
+               js,
+               ~s/"callout":{"format":{"opts":Type.list([]),"source":"a(?C1)b"},/
              )
     end
 
@@ -4891,12 +5005,15 @@ defmodule Hologram.CompilerTest do
       assert [module_js, queue_js] = erlang_iifes(result)
 
       for function <- ["run", "other", "helper"] do
-        assert module_js =~
-                 ~s/Interpreter.defineErlangFunction("compiler_test_erlang_render", "#{function}", 1,/
+        assert compiled_module_js(module_js, module) =~
+                 ~s/$Interpreter_defineErlangFunction(m, "#{function}", 1,/
       end
 
       refute module_js =~ ~s/"unused"/
-      assert queue_js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+
+      assert compiled_module_js(queue_js, :queue) =~
+               ~s/$Interpreter_defineErlangFunction(m, "peek", 1,/
+
       refute result =~ "defineNotImplementedErlangFunction"
     end
 
@@ -4957,9 +5074,12 @@ defmodule Hologram.CompilerTest do
       result = render.([{:lists, :umerge, 2}, {:lists, :reverse, 2}], [:lists], ir_plt)
 
       assert [module_js] = erlang_iifes(result)
-      assert module_js =~ ~s/Interpreter.defineErlangFunction("lists", "umerge", 2,/
+
+      assert compiled_module_js(module_js, :lists) =~
+               ~s/$Interpreter_defineErlangFunction(m, "umerge", 2,/
+
       assert module_js =~ ~s/Erlang_Lists["reverse\/2"](/
-      refute module_js =~ ~s/defineErlangFunction("lists", "reverse"/
+      refute compiled_module_js(module_js, :lists) =~ ~s/defineErlangFunction(m, "reverse"/
     end
 
     test "renders the compiled functions after the ports and the not implemented functions", %{
@@ -4973,7 +5093,52 @@ defmodule Hologram.CompilerTest do
       stub_js = Encoder.encode_erlang_function(:erlang, :process_info, 2, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
-      assert result =~ Enum.join([port_js, stub_js, compiled_js], "\n\n")
+      # One line per runtime class and module, after the ports.
+      [declarations_js] = Regex.run(~r/^const \{.*(?:\nconst .*)*/m, result)
+
+      assert declarations_js =~ ~s/defineErlangFunction: $Interpreter_defineErlangFunction/
+
+      assert result =~ Enum.join([port_js, stub_js, declarations_js, compiled_js], "\n\n")
+    end
+
+    test "declares the names the compiled modules share once", %{ir_plt: ir_plt, render: render} do
+      result = render.([{:queue, :peek, 1}, {:lists, :umerge, 2}], [:lists, :queue], ir_plt)
+
+      modules_js = erlang_iifes(result)
+      assert [_lists_js, _queue_js] = modules_js
+
+      for module_js <- modules_js do
+        assert module_js =~ "$Interpreter_defineErlangFunction("
+        refute module_js =~ ~r/\b(?:Interpreter|Type|Bitstring)\./
+      end
+
+      assert [[declarations_js]] =
+               Regex.scan(~r/^const \{[^}]*\} = Interpreter;$/m, result)
+
+      assert [_before, _after] = String.split(declarations_js, "defineErlangFunction:")
+
+      # Each used name is declared, and nothing else is.
+      used_names =
+        ~r/\$(?:Interpreter|Type|Bitstring|Number|module)_[\w$]+/
+        |> Regex.scan(Enum.join(modules_js))
+        |> List.flatten()
+        |> Enum.uniq()
+
+      declared_names =
+        ~r/(?::|^const) (\$\w+_[\w$]+)/m
+        |> Regex.scan(result, capture: :all_but_first)
+        |> List.flatten()
+
+      assert Enum.sort(declared_names) == Enum.sort(used_names)
+    end
+
+    test "declares no names without compiled modules", %{ir_plt: ir_plt, render: render} do
+      result = render.([{:lists, :reverse, 2}], [:lists], ir_plt)
+
+      assert result =~ ~s/Interpreter.defineErlangFunction("lists", "reverse", 2/
+      assert erlang_iifes(result) == []
+      refute result =~ "$Interpreter_"
+      refute result =~ "} = Interpreter;"
     end
 
     @tag :tmp_dir
@@ -4999,7 +5164,7 @@ defmodule Hologram.CompilerTest do
 
       assert [module_js] = erlang_iifes(result)
       assert module_js =~ ~s/Erlang_Compiler_Test_Erlang_Render_Proxy["wait\/0"]()/
-      refute module_js =~ ~s/defineErlangFunction("#{module}", "wait"/
+      refute compiled_module_js(module_js, module) =~ ~s/defineErlangFunction(m, "wait"/
 
       assert result =~
                ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
@@ -5028,7 +5193,10 @@ defmodule Hologram.CompilerTest do
         result = render.([CallGraph.records_vertex(module)], [module], ir_plt)
 
         assert [module_js] = erlang_iifes(result)
-        assert module_js =~ ~s/Interpreter.defineNativeRecord("#{module}", "point"/
+
+        assert compiled_module_js(module_js, module) =~
+                 ~s/$Interpreter_defineNativeRecord(m, "point"/
+
         refute result =~ "defineErlangFunction"
         refute result =~ "defineNotImplementedErlangFunction"
       end
@@ -5055,7 +5223,9 @@ defmodule Hologram.CompilerTest do
       expected = render.(erlang_info_plt: erlang_info_plt)
       opts = [compiled_erlang_plt: compiled_erlang_plt, erlang_info_plt: erlang_info_plt]
 
-      assert expected =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+      assert compiled_module_js(expected, :queue) =~
+               ~s/$Interpreter_defineErlangFunction(m, "peek", 1,/
+
       assert render.(opts) == expected
 
       # With no BEAM to read any more, from the disk or the PLT, the compiled code can only come from
@@ -5096,7 +5266,10 @@ defmodule Hologram.CompilerTest do
           )
 
         assert [module_js] = erlang_iifes(js)
-        assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
+
+        assert compiled_module_js(module_js, module) =~
+                 ~s/$Interpreter_defineErlangFunction(m, "run", 1,/
+
         module_js
       end
 
@@ -5107,8 +5280,8 @@ defmodule Hologram.CompilerTest do
     test "on writes the source locations", %{render: render} do
       js = render.(true)
 
-      assert js =~ "Interpreter.setFrameLocation("
-      assert js =~ "Interpreter.markTailCall("
+      assert js =~ "$Interpreter_setFrameLocation("
+      assert js =~ "$Interpreter_markTailCall("
       assert js =~ "compiler_test_erlang_locations.erl"
     end
 
@@ -5151,8 +5324,13 @@ defmodule Hologram.CompilerTest do
     # instruction that can't be compiled yet.
     defp assert_unprefixed_module_rendered(js, module) do
       assert [module_js] = erlang_iifes(js)
-      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
-      assert module_js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1,/
+
+      assert compiled_module_js(module_js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "run", 1,/
+
+      assert compiled_module_js(module_js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "helper", 1,/
+
       refute module_js =~ ~s/"wait"/
 
       assert js =~ ~s/Interpreter.defineNotImplementedErlangFunction("#{module}", "wait", 0);/
@@ -5187,8 +5365,11 @@ defmodule Hologram.CompilerTest do
     # Asserts that the script holds run/1, which is in the async set, as an async function, and
     # helper/1, which isn't, as a plain one.
     defp assert_unprefixed_module_async(js, module) do
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1, async (x0) => {/
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1, (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "run", 1, async (x0) => {/
+
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "helper", 1, (x0) => {/
     end
 
     @tag :tmp_dir
@@ -5230,8 +5411,11 @@ defmodule Hologram.CompilerTest do
 
       js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
 
-      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
-      refute js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1,/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
+
+      refute compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "helper", 1,/
     end
 
     # The page's copy set leaves helper/1 out, as it does when another bundle owns helper/1, but the
@@ -5255,10 +5439,11 @@ defmodule Hologram.CompilerTest do
 
       js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
 
-      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
 
-      assert js =~
-               ~s/Interpreter.defineErlangFunctionCopy("#{module}", "helper", 1, async (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "helper", 1, async (x0) => {/
     end
 
     @tag :tmp_dir
@@ -5272,15 +5457,21 @@ defmodule Hologram.CompilerTest do
 
       js = build_runtime_js(mfas, ir_plt, PLT.start(), mfa_sets, [], opts)
 
-      assert js =~ ~s/Interpreter.defineErlangFunctionCopy("#{module}", "run", 1, async (x0) => {/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
     end
 
     # Asserts that the script holds run/1, which is in the pausable set, as a pausable function, and
     # helper/1, which isn't, as a plain one.
     defp assert_unprefixed_module_pausable(js, module) do
-      assert js =~ ~s/Interpreter.definePausableFunction("#{module}", "run", 1,/
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "helper", 1, (x0) => {/
-      refute js =~ ~s/Interpreter.definePausableFunction("#{module}", "helper", 1,/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_definePausableFunction(m, "run", 1,/
+
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "helper", 1, (x0) => {/
+
+      refute compiled_module_js(js, module) =~
+               ~s/$Interpreter_definePausableFunction(m, "helper", 1,/
     end
 
     @tag :tmp_dir
@@ -5330,7 +5521,7 @@ defmodule Hologram.CompilerTest do
       assert_unprefixed_module_pausable(js, module)
 
       # The compiled module reads the scheduler when it's defined.
-      assert [before_definitions, _definitions] = String.split(js, "Interpreter.scheduler()")
+      assert [before_definitions, _definitions] = String.split(js, "$Interpreter_scheduler()")
       assert before_definitions =~ "ERTS.scheduler = Scheduler;"
     end
 
@@ -5370,8 +5561,8 @@ defmodule Hologram.CompilerTest do
           js_dir: @js_dir
         )
 
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "run", 1,/
-      assert js =~ ~s/Interpreter.defineErlangFunction("queue", "peek", 1,/
+      assert compiled_module_js(js, module) =~ ~s/$Interpreter_defineErlangFunction(m, "run", 1,/
+      assert compiled_module_js(js, :queue) =~ ~s/$Interpreter_defineErlangFunction(m, "peek", 1,/
     end
 
     # Writes a module that builds a struct of an entity type with a server-only default, and returns
@@ -5394,7 +5585,9 @@ defmodule Hologram.CompilerTest do
 
     # Asserts that the script holds the module's code with the placeholder in place of the default.
     defp assert_entity_default_hidden(js, module) do
-      assert js =~ ~s/Interpreter.defineErlangFunction("#{module}", "build", 1,/
+      assert compiled_module_js(js, module) =~
+               ~s/$Interpreter_defineErlangFunction(m, "build", 1,/
+
       assert js =~ ~s/"Elixir.Hologram.Entity.ServerOnly"/
       refute js =~ "token-default"
     end
@@ -5535,12 +5728,14 @@ defmodule Hologram.CompilerTest do
     end
 
     # The definitions a page script leaves for the runtime, to run in a script that has the runtime's
-    # classes in its scope. The script's wrapper has CRLF line endings on a Windows checkout.
+    # classes in its scope. They are in braces, as a page script has them in a function, so that the
+    # definitions of two scripts can declare the same names. The script's wrapper has CRLF line
+    # endings on a Windows checkout.
     defp page_defs_js(page_js) do
       [_before, rest] = String.split(page_js, "} = deps;", parts: 2)
       [defs_js, _after] = String.split(rest, ~r/\r?\n  \}\),\r?\n\}\);/, parts: 2)
 
-      defs_js
+      "{\n#{defs_js}\n}\n"
     end
 
     @tag :tmp_dir
@@ -5821,17 +6016,21 @@ defmodule Hologram.CompilerTest do
         MapSet.new([Time]) => %{bundle_name: "chunk", digest: "CCCCCCCC", entry_name: "a6274391"}
       }
 
+      compiler_bundle_info = %{bundle_name: "chunk", digest: "DDDDDDDD", entry_name: "d0d0d0d0"}
       engine_bundle_info = %{bundle_name: "chunk", digest: "EEEEEEEE", entry_name: "e0e0e0e0"}
 
-      bundle_infos_with_engine =
-        Map.put(bundle_infos_by_signature, MapSet.new([:regex_engine]), engine_bundle_info)
+      bundle_infos_with_regex =
+        Map.merge(bundle_infos_by_signature, %{
+          MapSet.new([:regex_compiler]) => compiler_bundle_info,
+          MapSet.new([:regex_engine]) => engine_bundle_info
+        })
 
       build_dir = Path.join("/", "my_build_dir")
 
       [
         build_dir: build_dir,
         bundle_infos_by_signature: bundle_infos_by_signature,
-        bundle_infos_with_engine: bundle_infos_with_engine,
+        bundle_infos_with_regex: bundle_infos_with_regex,
         opts: [build_dir: build_dir]
       ]
     end
@@ -5890,27 +6089,39 @@ defmodule Hologram.CompilerTest do
     end
 
     test "gives a page the regex engine's chunk when its code makes a regex pattern", %{
-      bundle_infos_with_engine: bundle_infos_with_engine,
+      bundle_infos_with_regex: bundle_infos_with_regex,
       opts: opts
     } do
       chunk_types_by_page = %{MyPage1 => [:regex_engine, Time], MyPage2 => [Time]}
 
       {plt, _dump_path} =
-        build_chunk_registry_plt(bundle_infos_with_engine, chunk_types_by_page, [], opts)
+        build_chunk_registry_plt(bundle_infos_with_regex, chunk_types_by_page, [], opts)
 
       assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "EEEEEEEE"]}
       assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["CCCCCCCC"]}
     end
 
+    test "gives a page the regex compiler's chunk when its code compiles a string", %{
+      bundle_infos_with_regex: bundle_infos_with_regex,
+      opts: opts
+    } do
+      chunk_types_by_page = %{MyPage1 => [:regex_compiler, :regex_engine, Time]}
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_regex, chunk_types_by_page, [], opts)
+
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE"]}
+    end
+
     test "gives every page the regex engine's chunk when it is a shared type", %{
-      bundle_infos_with_engine: bundle_infos_with_engine,
+      bundle_infos_with_regex: bundle_infos_with_regex,
       opts: opts
     } do
       chunk_types_by_page = %{MyPage1 => [], MyPage2 => [Time]}
 
       {plt, _dump_path} =
         build_chunk_registry_plt(
-          bundle_infos_with_engine,
+          bundle_infos_with_regex,
           chunk_types_by_page,
           [:regex_engine],
           opts
@@ -5921,22 +6132,22 @@ defmodule Hologram.CompilerTest do
     end
 
     test "gives Regex the regex engine's chunk, but not a page that names Regex", %{
-      bundle_infos_with_engine: bundle_infos_with_engine,
+      bundle_infos_with_regex: bundle_infos_with_regex,
       opts: opts
     } do
       {plt, _dump_path} =
-        build_chunk_registry_plt(bundle_infos_with_engine, %{MyPage1 => [Regex]}, [Regex], opts)
+        build_chunk_registry_plt(bundle_infos_with_regex, %{MyPage1 => [Regex]}, [Regex], opts)
 
       assert PLT.get(plt, {:type, Regex}) == {:ok, ["EEEEEEEE"]}
       assert PLT.get(plt, {:page, MyPage1}) == {:ok, []}
     end
 
     test "gives Regex the regex engine's chunk next to a chunk of its own", %{
-      bundle_infos_with_engine: bundle_infos_with_engine,
+      bundle_infos_with_regex: bundle_infos_with_regex,
       opts: opts
     } do
       bundle_infos =
-        Map.put(bundle_infos_with_engine, MapSet.new([Regex]), %{
+        Map.put(bundle_infos_with_regex, MapSet.new([Regex]), %{
           bundle_name: "chunk",
           digest: "FFFFFFFF",
           entry_name: "0f0f0f0f"
@@ -5951,14 +6162,14 @@ defmodule Hologram.CompilerTest do
 
     test "gives a type whose chunk makes regex patterns, and a page naming it, the regex engine's chunk",
          %{
-           bundle_infos_with_engine: bundle_infos_with_engine,
+           bundle_infos_with_regex: bundle_infos_with_regex,
            opts: opts
          } do
-      opts = Keyword.put(opts, :pattern_making_types, [Time])
+      opts = Keyword.put(opts, :pattern_making_types, %{Time => [:regex_engine]})
       chunk_types_by_page = %{MyPage1 => [Time], MyPage2 => [DateTime]}
 
       {plt, _dump_path} =
-        build_chunk_registry_plt(bundle_infos_with_engine, chunk_types_by_page, [], opts)
+        build_chunk_registry_plt(bundle_infos_with_regex, chunk_types_by_page, [], opts)
 
       assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "EEEEEEEE"]}
       assert PLT.get(plt, {:type, DateTime}) == {:ok, ["BBBBBBBB"]}
@@ -5966,16 +6177,35 @@ defmodule Hologram.CompilerTest do
       assert PLT.get(plt, {:page, MyPage2}) == {:ok, ["BBBBBBBB"]}
     end
 
-    test "adds no item while the regex engine's chunk is not built", %{
+    test "gives a type whose chunk compiles a string, and a page naming it, both regex chunks", %{
+      bundle_infos_with_regex: bundle_infos_with_regex,
+      opts: opts
+    } do
+      opts =
+        Keyword.put(opts, :pattern_making_types, %{
+          DateTime => [:regex_engine],
+          Time => [:regex_compiler, :regex_engine]
+        })
+
+      {plt, _dump_path} =
+        build_chunk_registry_plt(bundle_infos_with_regex, %{MyPage1 => [Time]}, [], opts)
+
+      assert PLT.get(plt, {:type, DateTime}) == {:ok, ["BBBBBBBB", "EEEEEEEE"]}
+      assert PLT.get(plt, {:type, Time}) == {:ok, ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE"]}
+      assert PLT.get(plt, {:page, MyPage1}) == {:ok, ["CCCCCCCC", "DDDDDDDD", "EEEEEEEE"]}
+    end
+
+    test "adds no item while the regex chunks are not built", %{
       bundle_infos_by_signature: bundle_infos_by_signature,
       opts: opts
     } do
-      opts = Keyword.put(opts, :pattern_making_types, [Time, Version])
+      scripts = [:regex_compiler, :regex_engine]
+      opts = Keyword.put(opts, :pattern_making_types, %{Time => scripts, Version => scripts})
 
       {plt, _dump_path} =
         build_chunk_registry_plt(
           bundle_infos_by_signature,
-          %{MyPage1 => [:regex_engine, Time]},
+          %{MyPage1 => [:regex_compiler, :regex_engine, Time]},
           [],
           opts
         )
@@ -7051,8 +7281,65 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "build_regex_compiler_js/1" do
+    test "hands the compiler the runtime's classes, and the runtime the compiler" do
+      result =
+        @js_dir
+        |> build_regex_compiler_js()
+        |> normalize_newlines()
+
+      assert String.contains?(
+               result,
+               ~s'import RegexCompiler from "#{@js_dir}/erts/regex/regex_compiler.mjs";'
+             )
+
+      assert String.contains?(
+               result,
+               "RegexCompiler.provideDeps({Bitstring, ERTS, Type});\nERTS.regexCompiler = RegexCompiler;"
+             )
+
+      refute String.contains?(result, "RegexEngine")
+    end
+
+    test "leaves its code for the runtime to define, under its own digest" do
+      result = build_regex_compiler_js(@js_dir)
+
+      assert String.contains?(result, "globalThis.Hologram.pendingScripts.push({")
+      assert String.contains?(result, "define: ((deps) => {")
+
+      assert String.ends_with?(
+               result,
+               ~s/document.dispatchEvent(new CustomEvent("hologram:scriptLoaded"));/
+             )
+    end
+
+    test "its bundle holds the compiler's files only, and none but the deps' that the engine's holds" do
+      opts = bundling_opts("build_regex_compiler_js_1_bundle")
+
+      compiler_sources =
+        @js_dir
+        |> build_regex_compiler_js()
+        |> regex_bundle_sources(opts)
+
+      engine_sources =
+        @js_dir
+        |> build_regex_engine_js()
+        |> regex_bundle_sources(opts)
+
+      assert compiler_sources == [
+               "regex_ast_encoder.mjs",
+               "regex_compiler.mjs",
+               "regex_deps.mjs",
+               "regex_parse_error.mjs",
+               "regex_parser.mjs"
+             ]
+
+      assert Enum.filter(compiler_sources, &(&1 in engine_sources)) == ["regex_deps.mjs"]
+    end
+  end
+
   describe "build_regex_engine_js/1" do
-    test "hands the engine the runtime's classes and the runtime the engine" do
+    test "hands the engine the runtime's classes, and the runtime the engine" do
       result =
         @js_dir
         |> build_regex_engine_js()
@@ -7067,6 +7354,8 @@ defmodule Hologram.CompilerTest do
                result,
                "RegexEngine.provideDeps({Bitstring, ERTS, Type});\nERTS.regex = RegexEngine;"
              )
+
+      refute String.contains?(result, "RegexCompiler")
     end
 
     test "leaves its code for the runtime to define, under its own digest" do
@@ -7083,25 +7372,14 @@ defmodule Hologram.CompilerTest do
 
     test "its bundle holds the engine's files only, with no second copy of the runtime's classes" do
       opts = bundling_opts("build_regex_engine_js_1_bundle")
-      entry_file_path = Path.join(opts[:tmp_dir], "chunk-00000001.entry.js")
-      File.write!(entry_file_path, build_regex_engine_js(@js_dir))
-
-      [%{static_source_map_path: source_map_path}] =
-        bundle_chunks([{"00000001", entry_file_path}], opts)
 
       sources =
-        source_map_path
-        |> File.read!()
-        |> Jason.decode!()
-        |> Map.fetch!("sources")
+        @js_dir
+        |> build_regex_engine_js()
+        |> regex_bundle_sources(opts)
 
-      engine_sources = Enum.filter(sources, &String.contains?(&1, "/erts/regex/"))
-
-      assert Enum.any?(engine_sources, &String.ends_with?(&1, "/regex_engine.mjs"))
-
-      assert Enum.map(sources -- engine_sources, &Path.basename/1) == [
-               Path.basename(entry_file_path)
-             ]
+      assert "regex_engine.mjs" in sources
+      refute "regex_parser.mjs" in sources
     end
   end
 
@@ -8056,11 +8334,13 @@ defmodule Hologram.CompilerTest do
       assert Enum.filter(js_files, &(&1 in @data_layer_js_files)) == []
     end
 
-    # The engine is a script of its own (see build_regex_engine_js/1).
-    test "bundles none of the regex engine's files into a runtime entry", %{
-      ir_plt: ir_plt,
-      runtime_mfas: runtime_mfas
-    } do
+    # The engine and the compiler are scripts of their own (see build_regex_engine_js/1 and
+    # build_regex_compiler_js/1).
+    test "bundles none of the regex engine's and the regex compiler's files into a runtime entry",
+         %{
+           ir_plt: ir_plt,
+           runtime_mfas: runtime_mfas
+         } do
       opts = bundling_opts("bundle_2_runtime_without_regex_engine")
 
       entry_file_path =
@@ -9265,7 +9545,7 @@ defmodule Hologram.CompilerTest do
 
         assert [module_js] = erlang_iifes(js)
         assert defined_erlang_functions(module_js, module) == defined_functions
-        assert PLT.get!(plt, {:js, module, functions, []}) == module_js
+        assert {^module_js, _names} = PLT.get!(plt, {:js, module, functions, []})
       end
     end
 
@@ -9334,23 +9614,25 @@ defmodule Hologram.CompilerTest do
              )
     end
 
-    test "renders the regex engine's chunk", %{ir_plt: ir_plt, opts: opts} do
-      tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_chunk_entry_files_5_engine"])
+    test "renders the regex chunks", %{ir_plt: ir_plt, opts: opts} do
+      tmp_dir = Path.join([@tmp_dir, "tests", "compiler", "create_chunk_entry_files_5_regex"])
       clean_dir(tmp_dir)
 
-      signature = MapSet.new([:regex_engine])
+      compiler_signature = MapSet.new([:regex_compiler])
+      engine_signature = MapSet.new([:regex_engine])
       chunk_opts = Keyword.put(opts, :tmp_dir, tmp_dir)
 
-      assert [{^signature, _signature_digest, entry_file_path}] =
-               create_chunk_entry_files(
-                 %{signature => []},
-                 ir_plt,
-                 PLT.start(),
-                 @mfa_sets,
-                 chunk_opts
-               )
+      js_by_signature =
+        %{compiler_signature => [], engine_signature => []}
+        |> create_chunk_entry_files(ir_plt, PLT.start(), @mfa_sets, chunk_opts)
+        |> Map.new(fn {signature, _signature_digest, entry_file_path} ->
+          {signature, File.read!(entry_file_path)}
+        end)
 
-      assert File.read!(entry_file_path) == build_regex_engine_js(@js_dir)
+      assert js_by_signature == %{
+               compiler_signature => build_regex_compiler_js(@js_dir),
+               engine_signature => build_regex_engine_js(@js_dir)
+             }
     end
 
     test "skips the JS imports of the modules the runtime script registers", %{
@@ -10272,7 +10554,7 @@ defmodule Hologram.CompilerTest do
           ir_plt,
           PLT.start(),
           @mfa_sets,
-          Keyword.put(opts, :pattern_makers, MapSet.new([{Module22, :my_fun, 0}]))
+          Keyword.put(opts, :pattern_makers, %{regex_engine: MapSet.new([{Module22, :my_fun, 0}])})
         )
 
       assert result.chunks == mfas_by_signature
@@ -10449,7 +10731,7 @@ defmodule Hologram.CompilerTest do
       }
 
       size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
-      pattern_makers = MapSet.new([{Module22, :my_fun, 0}])
+      pattern_makers = %{regex_engine: MapSet.new([{Module22, :my_fun, 0}])}
 
       assert fold_small_chunks(
                mfas_by_signature,
@@ -10466,7 +10748,7 @@ defmodule Hologram.CompilerTest do
       }
 
       size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
-      pattern_makers = MapSet.new([{Module22, :my_fun, 0}])
+      pattern_makers = %{regex_engine: MapSet.new([{Module22, :my_fun, 0}])}
 
       assert fold_small_chunks(
                mfas_by_signature,
@@ -10494,7 +10776,9 @@ defmodule Hologram.CompilerTest do
         MapSet.new([Date, DateTime, Time]) => 4_000
       }
 
-      pattern_makers = MapSet.new([{Module18, :my_fun, 0}, {Module22, :my_fun, 0}])
+      pattern_makers = %{
+        regex_engine: MapSet.new([{Module18, :my_fun, 0}, {Module22, :my_fun, 0}])
+      }
 
       assert fold_small_chunks(
                mfas_by_signature,
@@ -10507,6 +10791,50 @@ defmodule Hologram.CompilerTest do
                  {Module18, :my_fun, 0},
                  {Module22, :my_fun, 0}
                ]
+             }
+    end
+
+    test "folds no chunk that compiles a string into one that only needs the engine" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module22, :my_fun, 0}],
+        MapSet.new([Date, Time]) => [{Module18, :my_fun, 0}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      pattern_makers = %{
+        regex_compiler: MapSet.new([{Module22, :my_fun, 0}]),
+        regex_engine: MapSet.new([{Module18, :my_fun, 0}, {Module22, :my_fun, 0}])
+      }
+
+      assert fold_small_chunks(
+               mfas_by_signature,
+               size_by_signature,
+               MapSet.new(),
+               pattern_makers
+             ) == mfas_by_signature
+    end
+
+    test "folds a chunk that only needs the engine into one that compiles a string" do
+      mfas_by_signature = %{
+        MapSet.new([Date]) => [{Module18, :my_fun, 0}],
+        MapSet.new([Date, Time]) => [{Module22, :my_fun, 0}]
+      }
+
+      size_by_signature = %{MapSet.new([Date]) => 300, MapSet.new([Date, Time]) => 4_000}
+
+      pattern_makers = %{
+        regex_compiler: MapSet.new([{Module22, :my_fun, 0}]),
+        regex_engine: MapSet.new([{Module18, :my_fun, 0}, {Module22, :my_fun, 0}])
+      }
+
+      assert fold_small_chunks(
+               mfas_by_signature,
+               size_by_signature,
+               MapSet.new(),
+               pattern_makers
+             ) == %{
+               MapSet.new([Date, Time]) => [{Module18, :my_fun, 0}, {Module22, :my_fun, 0}]
              }
     end
   end
@@ -10557,23 +10885,6 @@ defmodule Hologram.CompilerTest do
 
     test "holds nothing for no entity types" do
       assert list_row_types([]) == MapSet.new()
-    end
-  end
-
-  describe "makes_patterns?/2" do
-    setup do
-      [pattern_makers: MapSet.new([{Module22, :my_fun, 0}])]
-    end
-
-    test "true when one of the MFAs is a pattern maker", %{pattern_makers: pattern_makers} do
-      mfas = [{Module18, :my_fun, 0}, {Module22, :my_fun, 0}]
-
-      assert makes_patterns?(mfas, pattern_makers)
-    end
-
-    test "false when none of the MFAs is a pattern maker", %{pattern_makers: pattern_makers} do
-      refute makes_patterns?([{Module18, :my_fun, 0}], pattern_makers)
-      refute makes_patterns?([], pattern_makers)
     end
   end
 
@@ -12025,6 +12336,114 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "list_regex_scripts/2" do
+    setup do
+      [
+        pattern_makers: %{
+          regex_compiler: MapSet.new([{Module22, :my_fun, 0}]),
+          regex_engine: MapSet.new([{Module1, :my_fun, 0}, {Module22, :my_fun, 0}])
+        }
+      ]
+    end
+
+    test "lists the engine when one of the MFAs makes a pattern", %{
+      pattern_makers: pattern_makers
+    } do
+      mfas = [{Module1, :my_fun, 0}, {Module18, :my_fun, 0}]
+
+      assert list_regex_scripts(mfas, pattern_makers) == [:regex_engine]
+    end
+
+    test "lists the compiler and the engine when one of the MFAs compiles a string", %{
+      pattern_makers: pattern_makers
+    } do
+      mfas = [{Module18, :my_fun, 0}, {Module22, :my_fun, 0}]
+
+      assert list_regex_scripts(mfas, pattern_makers) == [:regex_compiler, :regex_engine]
+    end
+
+    test "lists none when none of the MFAs makes a pattern", %{pattern_makers: pattern_makers} do
+      assert list_regex_scripts([{Module18, :my_fun, 0}], pattern_makers) == []
+      assert list_regex_scripts([], pattern_makers) == []
+    end
+  end
+
+  describe "list_shared_regex_scripts/3" do
+    defmodule ServerOnlyFormatEntity do
+      use Hologram.Entity
+
+      attribute :token, :string, format: ~r/^[a-z]+$/, server_only: true
+
+      allow :read
+    end
+
+    setup do
+      [
+        pattern_makers: %{
+          regex_compiler: MapSet.new([{Module22, :my_fun, 0}]),
+          regex_engine: MapSet.new([{Module1, :my_fun, 0}, {Module22, :my_fun, 0}])
+        }
+      ]
+    end
+
+    test "lists what the runtime's code needs", %{pattern_makers: pattern_makers} do
+      assert list_shared_regex_scripts([{Module1, :my_fun, 0}], pattern_makers, []) == [
+               :regex_engine
+             ]
+
+      assert list_shared_regex_scripts([{Module22, :my_fun, 0}], pattern_makers, []) == [
+               :regex_compiler,
+               :regex_engine
+             ]
+    end
+
+    test "lists the engine once when the runtime's code and a format need it", %{
+      pattern_makers: pattern_makers
+    } do
+      assert list_shared_regex_scripts([{Module22, :my_fun, 0}], pattern_makers, [Entity47]) == [
+               :regex_compiler,
+               :regex_engine
+             ]
+    end
+
+    test "lists only the engine when the client's data model holds a format", %{
+      pattern_makers: pattern_makers
+    } do
+      assert list_shared_regex_scripts([{Module18, :my_fun, 0}], pattern_makers, [
+               Entity1,
+               Entity47
+             ]) == [:regex_engine]
+    end
+
+    test "lists none when only a server-only attribute has a format", %{
+      pattern_makers: pattern_makers
+    } do
+      assert list_shared_regex_scripts([], pattern_makers, [ServerOnlyFormatEntity]) == []
+    end
+
+    test "lists none with neither", %{pattern_makers: pattern_makers} do
+      assert list_shared_regex_scripts([{Module18, :my_fun, 0}], pattern_makers, [Entity1]) == []
+    end
+
+    # The client never asks for the engine when new rules bring it a format (see render_rules/1), and
+    # its format check raises without one, so every page must load the engine whenever the rendered
+    # entries hold a format.
+    test "lists the engine when the rendered rules hold a format, and none when they leave it out",
+         %{
+           pattern_makers: pattern_makers
+         } do
+      client_entry = decoded_rules([Entity47])[inspect(Entity47)]
+      server_only_entry = decoded_rules([ServerOnlyFormatEntity])[inspect(ServerOnlyFormatEntity)]
+
+      assert %{"format" => %{"source" => _source}} = client_entry["constraints"]["email"]
+      assert list_shared_regex_scripts([], pattern_makers, [Entity47]) == [:regex_engine]
+
+      assert server_only_entry["policy"]
+      refute inspect(server_only_entry) =~ "format"
+      assert list_shared_regex_scripts([], pattern_makers, [ServerOnlyFormatEntity]) == []
+    end
+  end
+
   describe "list_template_refs/1" do
     test "a ref in text form, in braces, as a tuple in its own braces and on a dynamic tag, and none for a ref an expression names" do
       refs =
@@ -12329,7 +12748,7 @@ defmodule Hologram.CompilerTest do
         gate: %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         }
       ]
 
@@ -12462,7 +12881,7 @@ defmodule Hologram.CompilerTest do
         gate: %{
           beam_elixir_modules: MapSet.new(),
           ir_plt: PLT.start(),
-          runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+          runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
         }
       ]
 
@@ -12503,26 +12922,37 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_pattern_making_types/2" do
-    test "lists every type of each signature whose chunk holds a pattern maker" do
+    setup do
+      [
+        pattern_makers: %{
+          regex_compiler: MapSet.new([{Module22, :my_fun, 0}]),
+          regex_engine: MapSet.new([{Module1, :my_fun, 0}, {Module22, :my_fun, 0}])
+        }
+      ]
+    end
+
+    test "gives every type of each signature the scripts its chunks need", %{
+      pattern_makers: pattern_makers
+    } do
       mfas_by_signature = %{
         MapSet.new([Date]) => [{Module18, :my_fun, 0}],
-        MapSet.new([Date, Version]) => [{Module1, :my_fun, 0}, {Module22, :my_fun, 0}],
-        MapSet.new([Time]) => [{Module22, :my_fun, 0}],
+        MapSet.new([Date, Version]) => [{Module1, :my_fun, 0}, {Module18, :my_fun, 0}],
+        MapSet.new([Time, Version]) => [{Module22, :my_fun, 0}],
+        MapSet.new([:regex_compiler]) => [],
         MapSet.new([:regex_engine]) => []
       }
 
-      pattern_makers = MapSet.new([{Module22, :my_fun, 0}])
-
-      assert list_pattern_making_types(mfas_by_signature, pattern_makers) == [Date, Time, Version]
+      assert list_pattern_making_types(mfas_by_signature, pattern_makers) == %{
+               Date => [:regex_engine],
+               Time => [:regex_compiler, :regex_engine],
+               Version => [:regex_compiler, :regex_engine]
+             }
     end
 
-    test "lists none when no chunk holds a pattern maker" do
+    test "gives none when no chunk holds a pattern maker", %{pattern_makers: pattern_makers} do
       mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
 
-      assert list_pattern_making_types(
-               mfas_by_signature,
-               MapSet.new([{Module22, :my_fun, 0}])
-             ) == []
+      assert list_pattern_making_types(mfas_by_signature, pattern_makers) == %{}
     end
   end
 
@@ -12591,23 +13021,7 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "list_page_copy_mfas/3" do
-    setup do
-      waiting_graph =
-        Digraph.add_edges(Digraph.new(), [
-          {{Module1, :action, 3}, {Module2, :helper, 1}},
-          {{Module2, :helper, 1}, {Module3, :mapper, 2}},
-          {{Module4, :action, 3}, {Module5, :helper, 1}}
-        ])
-
-      mfa_sets = %{
-        @mfa_sets
-        | async_mfas: MapSet.new([{Module1, :action, 3}, {Module4, :action, 3}]),
-          copy_mfas:
-            MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}, {Module5, :helper, 1}])
-      }
-
-      [mfa_sets: mfa_sets, waiting_graph: waiting_graph]
-    end
+    setup :setup_waiting_graph
 
     test "a page with no waiting function holds no copy", %{
       mfa_sets: mfa_sets,
@@ -12691,6 +13105,39 @@ defmodule Hologram.CompilerTest do
                Module1 => MapSet.new([Module2]),
                Module2 => MapSet.new()
              }
+    end
+  end
+
+  describe "list_reached_copy_mfas/4" do
+    setup :setup_waiting_graph
+
+    test "lists the copies of the modules' functions the waiting functions reach only", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      modules = MapSet.new([Module1, Module2, Module3, Module5])
+
+      assert list_reached_copy_mfas([{Module1, :action, 3}], modules, mfa_sets, waiting_graph) ==
+               MapSet.new([{Module2, :helper, 1}, {Module3, :mapper, 2}])
+    end
+
+    test "leaves out the copies of other modules' functions, but walks through them", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      modules = MapSet.new([Module1, Module3])
+
+      assert list_reached_copy_mfas([{Module1, :action, 3}], modules, mfa_sets, waiting_graph) ==
+               MapSet.new([{Module3, :mapper, 2}])
+    end
+
+    test "lists nothing without waiting functions", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      modules = MapSet.new([Module1, Module2, Module3])
+
+      assert list_reached_copy_mfas([], modules, mfa_sets, waiting_graph) == MapSet.new()
     end
   end
 
@@ -13141,7 +13588,9 @@ defmodule Hologram.CompilerTest do
             static_bundle_path: bundle_path,
             static_source_map_path: bundle_path <> ".map"
           },
-          modules: MapSet.new(mfas, &elem(&1, 0))
+          modules: MapSet.new(mfas, &elem(&1, 0)),
+          reached_copies: MapSet.new(),
+          waiting_mfas: []
         })
 
         PLT.put(page_mfas_plt, page_module, mfas)
@@ -13278,7 +13727,7 @@ defmodule Hologram.CompilerTest do
       gate = %{
         beam_elixir_modules: MapSet.new(),
         ir_plt: PLT.start(),
-        runtime: %{exposed: %{}, open: MapSet.new(), page_callers: %{}}
+        runtime: %{exposed: %{}, indirect_calls: [], open: MapSet.new(), page_callers: %{}}
       }
 
       # The kept lists are the ones the pages are built from with this gate.
@@ -13379,6 +13828,52 @@ defmodule Hologram.CompilerTest do
                )
 
       assert Enum.sort(rebuilt) == Enum.sort(page_modules)
+    end
+
+    test "rebuilds a page whose waiting code reaches other copies than recorded only", %{
+      page_modules: page_modules,
+      pages_plt: pages_plt,
+      static_dir: static_dir
+    } do
+      [changed_page, unchanged_page | _rest] = page_modules
+
+      waiting_graph =
+        put_waiting_pages(pages_plt, %{
+          changed_page => MapSet.new(),
+          unchanged_page => MapSet.new([{unchanged_page, :helper, 1}])
+        })
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(page_modules, nil,
+          mfa_sets: waiting_mfa_sets([changed_page, unchanged_page]),
+          pages_plt: pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: static_dir,
+          waiting_graph: waiting_graph
+        )
+
+      assert rebuilt == [changed_page]
+      assert length(kept) == length(page_modules) - 1
+      refute changed_page in Enum.map(kept, &elem(&1, 0))
+    end
+
+    test "checks no copies without a waiting graph", %{
+      page_modules: page_modules,
+      pages_plt: pages_plt,
+      static_dir: static_dir
+    } do
+      [changed_page | _rest] = page_modules
+      put_waiting_pages(pages_plt, %{changed_page => MapSet.new()})
+
+      assert {[], kept} =
+               partition_pages_to_rebuild(page_modules, nil,
+                 mfa_sets: waiting_mfa_sets([changed_page]),
+                 pages_plt: pages_plt,
+                 reaching_modules: MapSet.new(),
+                 static_dir: static_dir
+               )
+
+      assert length(kept) == length(page_modules)
     end
   end
 
@@ -13864,67 +14359,21 @@ defmodule Hologram.CompilerTest do
     end
   end
 
-  describe "put_regex_engine_chunk/1" do
-    test "puts the chunk with no MFAs among the others" do
+  describe "put_regex_chunks/1" do
+    test "puts the chunks with no MFAs among the others" do
       mfas_by_signature = %{MapSet.new([Date]) => [{Module18, :my_fun, 0}]}
 
-      assert put_regex_engine_chunk(mfas_by_signature) ==
-               Map.put(mfas_by_signature, MapSet.new([:regex_engine]), [])
+      assert put_regex_chunks(mfas_by_signature) == %{
+               MapSet.new([Date]) => [{Module18, :my_fun, 0}],
+               MapSet.new([:regex_compiler]) => [],
+               MapSet.new([:regex_engine]) => []
+             }
     end
 
-    test "leaves chunks that hold it already as they are" do
-      mfas_by_signature = put_regex_engine_chunk(%{MapSet.new([Date]) => []})
+    test "leaves chunks that hold them already as they are" do
+      mfas_by_signature = put_regex_chunks(%{MapSet.new([Date]) => []})
 
-      assert put_regex_engine_chunk(mfas_by_signature) == mfas_by_signature
-    end
-  end
-
-  describe "regex_engine_shared?/3" do
-    defmodule ServerOnlyFormatEntity do
-      use Hologram.Entity
-
-      attribute :token, :string, format: ~r/^[a-z]+$/, server_only: true
-
-      allow :read
-    end
-
-    setup do
-      [pattern_makers: MapSet.new([{Module22, :my_fun, 0}])]
-    end
-
-    test "true when the runtime's code makes a regex pattern", %{pattern_makers: pattern_makers} do
-      assert regex_engine_shared?([{Module22, :my_fun, 0}], pattern_makers, [])
-    end
-
-    test "true when the client's data model holds a format", %{pattern_makers: pattern_makers} do
-      assert regex_engine_shared?([{Module18, :my_fun, 0}], pattern_makers, [Entity1, Entity47])
-    end
-
-    test "false when only a server-only attribute has a format", %{
-      pattern_makers: pattern_makers
-    } do
-      refute regex_engine_shared?([], pattern_makers, [ServerOnlyFormatEntity])
-    end
-
-    test "false with neither", %{pattern_makers: pattern_makers} do
-      refute regex_engine_shared?([{Module18, :my_fun, 0}], pattern_makers, [Entity1])
-    end
-
-    # The client never asks for the engine when new rules bring it a format (see render_rules/1), and
-    # its format check raises without one, so every page must load the engine whenever the rendered
-    # entries hold a format.
-    test "true when the rendered rules hold a format, and false when they leave it out", %{
-      pattern_makers: pattern_makers
-    } do
-      client_entry = decoded_rules([Entity47])[inspect(Entity47)]
-      server_only_entry = decoded_rules([ServerOnlyFormatEntity])[inspect(ServerOnlyFormatEntity)]
-
-      assert %{"format" => %{"source" => _source}} = client_entry["constraints"]["email"]
-      assert regex_engine_shared?([], pattern_makers, [Entity47])
-
-      assert server_only_entry["policy"]
-      refute inspect(server_only_entry) =~ "format"
-      refute regex_engine_shared?([], pattern_makers, [ServerOnlyFormatEntity])
+      assert put_regex_chunks(mfas_by_signature) == mfas_by_signature
     end
   end
 
@@ -14048,11 +14497,28 @@ defmodule Hologram.CompilerTest do
                "email" => %{
                  "format" => %{
                    "opts" => serialized([:dotall, {:newline, :anycrlf}]),
+                   "parsed" => "@",
                    "source" => "@"
                  },
                  "min_length" => 1,
                  "optional" => true
                }
+             }
+    end
+
+    test "carries the parsed form of a format, unless the parser doesn't handle it" do
+      entity_type = Hologram.CompilerTest.BakedFormats
+      constraints = decoded_rules([entity_type])[inspect(entity_type)]["constraints"]
+
+      assert constraints["unicode"]["format"] == %{
+               "opts" => serialized(Regex.opts(~r/é\d+/u)),
+               "parsed" => [0, ["é", [2, 1, nil, 0, [5, "d", 0]]]],
+               "source" => "é\\d+"
+             }
+
+      assert constraints["callout"]["format"] == %{
+               "opts" => serialized([]),
+               "source" => "a(?C1)b"
              }
     end
 

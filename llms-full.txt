@@ -9909,7 +9909,7 @@ To report a security vulnerability in Hologram, see the Reporting Vulnerabilitie
 
 ### Bundling
 
-The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
+The compiler builds one runtime bundle, which every page loads, one bundle per page, and chunks, which load only when a page needs them. One chunk holds the regex engine, another holds the regex compiler, and the others hold the code of struct types. A page bundle holds the Elixir code the page's client side can reach from its template, its actions and its layout's, compiled to JavaScript. Code that runs only on the server, like `init/3` and commands, is not bundled, but the values it hands to the client can bring code with them, as the sections below describe.
 
 The compiler writes the bundles to Hologram's build dir, `_build/<env>/lib/hologram/priv/static`, so each build environment has its own. `Hologram.Router` serves them under `/hologram/`, and sends a gzip copy to browsers that accept one. A bundle's file name carries a hash of its content, so the browser downloads each bundle once and then uses its cached copy.
 
@@ -9954,6 +9954,10 @@ In an app with a data layer, any entity the browser holds can reach client code,
 
 The regex engine, the code that runs regexes in the browser, is a chunk too. A page loads it when its client code can make a regex, with `~r` or `Regex.compile!/1` for example, or when the server sends it one. If an entity attribute the browser gets has a `format:`, every page loads the engine.
 
+The regex compiler, the code that turns a string into a regex in the browser, is a separate chunk of about 38 KB, 10 KB gzipped. A page loads it, next to the engine, only when its client code can make a regex from a string: with `Regex.compile!/1`, with a `~r` that has interpolation, or with a string pattern passed to `:re.run/2`. Any other `~r`, a regex the server sends and a `format:` reach the browser already parsed, so they need only the engine. The browser can't run a few rare regexes that the server can, like one with a callout, `~r/a(?C1)b/`. Using one there raises an error.
+
+Hologram doesn't detect a call on `:re` through a module known only at runtime, like `module.compile(source)` where `module` is `:re`. If nothing else makes the page load the regex compiler, the call raises "The regex compiler is not loaded", even on a page that has the engine. Write `:re` in the call, or use `Regex.compile!/1`.
+
 A page mounts once the chunks its state needs have loaded, and an action the server sends runs once its chunks have loaded. The development server speaks HTTP/1.1, so the browser fetches six chunks at a time there. A deployment served over HTTP/2 fetches them in parallel on one connection.
 
 #### Reflection Functions
@@ -9965,7 +9969,7 @@ schema = component.state.schema
 schema.__changeset__()
 ```
 
-So a type's reflection functions ship with a page when two things hold. The type can reach the page: the page's client code names it, or `init/3`, a command or code that broadcasts an action creates it. And the page's client code, or the runtime every page loads, calls the function on a module it does not name, like `schema.__changeset__()` above or `apply(schema, :__schema__, [:fields])`. A call on a function's parameter counts only when some caller can pass that parameter something other than a module written in the code.
+So a type's reflection functions ship with a page when two things hold. The type can reach the page: the page's client code names it, or `init/3`, a command or code that broadcasts an action creates it. And the page's client code, or the runtime every page loads, calls the function on a module it does not name, like `schema.__changeset__()` above or `apply(schema, :__schema__, [:fields])`. A call on a function's parameter counts only when some caller can pass that parameter something other than a module written in the code. A caller that holds the function's module in a variable, like `helper.build(schema)`, counts too. A caller that knows the function's name only at runtime, like `apply(helper, name, [schema])`, does not.
 
 A call through `apply/3` with a function name known only at runtime is not detected, as for any other function, so a reflection function reached only that way is not bundled and the call raises an `UndefinedFunctionError` on the client, whose message says why. Name the function in the call, or reference it anywhere in client-reachable code.
 
@@ -10016,6 +10020,8 @@ The goal is to run the whole Elixir standard library in the browser, so the numb
 Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
 
 ETS tables work in the browser. A table created in an action stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
+
+A match spec with a guard or body nested too deep gives an error in the browser, as it does on the server, but the limits differ. The browser's limit is always 8,000 levels. The server's depends on its stack size, platform and OTP version. With the default settings, it starts at about 1,300 levels on macOS and is estimated to stay under 5,000 on Linux. Each list element counts as one level, and what's inside `{:const, term}` doesn't count. A match spec nested deeper than the server's limit but within the browser's works in the browser and fails on the server.
 
 #### Printing
 

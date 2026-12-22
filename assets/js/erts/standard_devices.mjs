@@ -29,7 +29,8 @@ import Type from "../type.mjs";
 // A malformed request gets the reply to an unknown one, where OTP 29's user device would crash on
 // several of them.
 export default class StandardDevices {
-  // Lazy getters for the same reason as ERTS.INIT_PID.
+  // Lazy, and made again when the page load's creation was assigned after them, for the same reasons
+  // as ERTS.INIT_PID.
   static #standardErrorPid = null;
   static #userPid = null;
 
@@ -58,9 +59,7 @@ export default class StandardDevices {
   }
 
   static get standardErrorPid() {
-    if ($.#standardErrorPid === null) {
-      $.#standardErrorPid = Type.pid(NodeTable.CLIENT_NODE, [2, 0, 0]);
-    }
+    $.#standardErrorPid = $.#pidFor($.#standardErrorPid, 2);
 
     return $.#standardErrorPid;
   }
@@ -78,9 +77,7 @@ export default class StandardDevices {
   }
 
   static get userPid() {
-    if ($.#userPid === null) {
-      $.#userPid = Type.pid(NodeTable.CLIENT_NODE, [1, 0, 0]);
-    }
+    $.#userPid = $.#pidFor($.#userPid, 1);
 
     return $.#userPid;
   }
@@ -396,6 +393,15 @@ export default class StandardDevices {
       default:
         return false;
     }
+  }
+
+  // The given PID when it's a device PID of this page load, else a new one with the given number.
+  static #pidFor(pid, number) {
+    const creation = NodeTable.clientCreation;
+
+    return pid?.segments[2] === creation
+      ? pid
+      : Type.pid(NodeTable.CLIENT_NODE, [number, 0, creation]);
   }
 
   // Prints the held text. A finished line is printed also when it's empty.

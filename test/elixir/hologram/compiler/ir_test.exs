@@ -5,6 +5,7 @@ defmodule Hologram.Compiler.IRTest do
   alias Hologram.Commons.SystemUtils
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
+  alias Hologram.Regex, as: HologramRegex
   alias Hologram.Test.Fixtures.Compiler.IR.Module1
 
   defp my_fun(x, y), do: x + y
@@ -226,6 +227,23 @@ defmodule Hologram.Compiler.IRTest do
 
       assert for_term(fn x -> x end) == {:error, expected_msg}
     end
+  end
+
+  defp exported_pattern_ir({:re_exported_pattern, _header, source, opts, _code} = exported) do
+    {:re_exported_pattern, header, ^source, ^opts, code} =
+      HologramRegex.to_client_pattern(exported)
+
+    assert code != elem(exported, 4)
+
+    %IR.TupleType{
+      data: [
+        %IR.AtomType{value: :re_exported_pattern},
+        for_term!(header),
+        for_term!(source),
+        for_term!(opts),
+        for_term!(code)
+      ]
+    }
   end
 
   describe "for_term!/1" do
@@ -490,8 +508,23 @@ defmodule Hologram.Compiler.IRTest do
       assert data_map[%IR.AtomType{value: :re_pattern}] == %IR.RemoteFunctionCall{
                module: %IR.AtomType{value: :re},
                function: :import,
-               args: [for_term!(exported)]
+               args: [exported_pattern_ir(exported)]
              }
+    end
+
+    test "Regex struct with the E modifier" do
+      term = ~r/a(b+)/E
+
+      assert %IR.MapType{data: data} = for_term!(term)
+
+      assert Map.new(data)[%IR.AtomType{value: :re_pattern}] ==
+               exported_pattern_ir(term.re_pattern)
+    end
+
+    test "exported regex" do
+      {:ok, exported} = :re.compile("a(b+)", [:export, :caseless])
+
+      assert for_term!(exported) == exported_pattern_ir(exported)
     end
 
     test "tuple" do

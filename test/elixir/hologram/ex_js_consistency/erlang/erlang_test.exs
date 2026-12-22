@@ -27,10 +27,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   defp closed_port, do: port("0.99999")
 
+  # The error of a match spec for a bad const, with the term as the BEAM prints it.
+  defp const_error(printed_term) do
+    "Special form 'const' called with more than one argument in #{printed_term}."
+  end
+
   # A port of this node from another creation, which the BEAM treats as a port that is closed.
   defp other_creation_port do
     name = Atom.to_string(node())
     :erlang.binary_to_term(<<131, 120, 119, byte_size(name), name::binary, 5::64, 7::32>>)
+  end
+
+  # Counts the repeated errors for the key of a map nested too deep, #{k => ...}, as one. The BEAM
+  # compiles a map's keys one C call deeper than its values, so when the stack limit falls between
+  # the two, the map just above the limit gives this error for its key as well. Whether it does
+  # depends on the platform and the stack size (+sss). All the other errors are kept as they are.
+  defp dedup_key_nesting_errors({:error, errors}) do
+    key_error = {:error, to_charlist(nesting_error("k"))}
+
+    {:error, Enum.dedup_by(errors, &if(&1 == key_error, do: :key_error, else: make_ref()))}
   end
 
   # Gives a byte 1 for each level, the leaf's bytes, then a byte 2 for each level.
@@ -82,6 +97,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   defp nest_deeply(leaf, wrapper, depth \\ @deep_nesting) do
     Enum.reduce(1..depth, leaf, fn _index, term -> wrapper.(term) end)
+  end
+
+  # The error of a match spec for a malformed tuple, with the term as the BEAM prints it.
+  defp neither_error(printed_term) do
+    "#{printed_term} is neither a function call, nor a tuple (tuples are written {{ ... }})."
+  end
+
+  # The error of a match spec for a term nested too deep, with the term as the BEAM prints it.
+  defp nesting_error(printed_term) do
+    "Excessive nesting; system limit reached near: #{printed_term}"
   end
 
   # An external PID, in the external term format: there is no other way to make one without a second
@@ -142,6 +167,21 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         assert {:result, result} = reason
         result
     end
+  end
+
+  # The texts are UTF-8 bytes, cut at 99 even in the middle of a character.
+  defp term_error_result(texts) do
+    errors =
+      Enum.map(texts, fn text ->
+        bytes =
+          text
+          |> :binary.bin_to_list()
+          |> Enum.take(99)
+
+        {:error, bytes}
+      end)
+
+    {:error, errors}
   end
 
   defp timer_error_frame(function, args) do
@@ -11610,6 +11650,353 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "returns an error for a malformed tuple or const in a guard or a body" do
+      rows = [
+        {{}, neither_error("{}")},
+        {{1}, neither_error("{1}")},
+        {{:"$1", :x}, neither_error("{'$1',x}")},
+        {{{1}, 2}, neither_error("{{1},2}")},
+        {{:const}, const_error("{const}")},
+        {{:const, :a, :b}, const_error("{const,a,b}")}
+      ]
+
+      for {expression, error} <- rows do
+        expected = term_error_result([error])
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, [expression], [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
+      end
+    end
+
+    test "returns the errors for malformed tuples in the order the parts are compiled" do
+      neither_errors = fn numbers -> Enum.map(numbers, &neither_error("{#{&1}}")) end
+
+      rows = [
+        {[], [{{:"$1", [{1}], %{:"$1" => {2}}}}], neither_errors.([2, 1])},
+        {[], [%{{1} => {2}, [{3} | {4}] => {5}}], neither_errors.([5, 2, 3, 4, 1])},
+        {[{1}, {:const}], [{2}, {3}],
+         [neither_error("{1}"), const_error("{const}") | neither_errors.([2, 3])]},
+        {[], [{{:"$3", {1}, :"$4"}}],
+         ["Variable $4 is unbound.", neither_error("{1}"), "Variable $3 is unbound."]}
+      ]
+
+      for {guards, body, errors} <- rows do
+        spec = [{{:"$1", :"$2"}, guards, body}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == term_error_result(errors)
+      end
+    end
+
+    test "returns the error for a malformed tuple in an improper list of expressions" do
+      assert :erlang.match_spec_test(:a, [{:a, [], [{1} | {2}]}], :table) ==
+               term_error_result([neither_error("{1}"), "Match expression is not a proper list."])
+    end
+
+    test "doesn't compile the clauses after one with a malformed tuple" do
+      spec = [{:b, [], [{1}]}, {:a, [], [{2}]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               term_error_result([neither_error("{1}")])
+    end
+
+    test "renumbers the variables in a printed term when a head has $25" do
+      spec = [{{:"$25"}, [], [{:const, :"$25", :x}, :"$26", {:"$26", 1}]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               term_error_result([
+                 const_error("{const,'$0',x}"),
+                 "Variable $26 is unbound.",
+                 neither_error("{'$1',1}")
+               ])
+    end
+
+    test "doesn't count a variable that is a clause's whole guards or body when renumbering" do
+      expressions = [{:const, :"$25", :x}]
+      error = const_error("{const,'$0',x}")
+
+      rows = [
+        {[{{:"$25"}, expressions, :"$3"}], [error, "Body clause does not return anything."]},
+        {[{{:"$25"}, :"$3", expressions}], ["Match expression is not a list.", error]},
+        {[{{:"$25"}, [], expressions}, {:a, [], :"$3"}], [error]}
+      ]
+
+      for {spec, errors} <- rows do
+        assert :erlang.match_spec_test(:a, spec, :table) == term_error_result(errors)
+      end
+    end
+
+    test "cuts an error with a printed term at 99 bytes" do
+      long_tuple = Tuple.duplicate(1, 200)
+
+      rows = [
+        {123_456_789_012_345_678_901_234_567_890,
+         "{1,123456789012345678901234567890} is neither a function call, nor a tuple (tuples are written {{ ."},
+        {long_tuple, "{1,{" <> String.duplicate("1,", 47) <> "1"},
+        {nest_deeply(1, &{&1}, 200), "{1," <> String.duplicate("{", 96)},
+        # The last byte is the first of the two bytes of an "é".
+        {{:éééééééééééééééééééééééééééééééééééééééééééééééééé},
+         "{1,{" <> String.duplicate("é", 47) <> <<0xC3>>}
+      ]
+
+      for {printed, expected} <- rows do
+        assert byte_size(expected) == 99
+
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 {:error, [error: :binary.bin_to_list(expected)]}
+      end
+    end
+
+    test "prints integers and atoms in errors" do
+      rows = [
+        {-5, "-5"},
+        {123_456_789_012_345_678_901_234_567_890, "123456789012345678901234567890"},
+        {:a_B1, "a_B1"},
+        {:if, "if"},
+        {:ß, "ß"},
+        {:aéÀ, "aéÀ"},
+        {:"", "''"},
+        {Enum, "'Elixir.Enum'"},
+        {:_a, "'_a'"},
+        {:"1a", "'1a'"},
+        {:À, "'À'"},
+        {:"÷", "'÷'"},
+        {:a@b, "'a@b'"},
+        {:"a b", "'a b'"},
+        {:"a÷", "'a÷'"},
+        {:"a×", "'a×'"},
+        {:"aª", "'aª'"},
+        {:ał, "'ał'"},
+        {:"a😀", "'a😀'"},
+        {:"it's\\", "'it\\'s\\\\'"},
+        {:"\n\f\t\r\b\v", "'\\n\\f\\t\\r\\b\\v'"},
+        {:"\u0000\u001F", "'\\000\\037'"},
+        {:"\u007F", "'\u007F'"},
+        {:"\u0080\u009F\u00A0", "'\\200\\237\u00A0'"}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "prints lists and maps in errors" do
+      rows = [
+        {[], "[]"},
+        {%{}, "\#{}"},
+        {~c"it's a~", "\"it's a~\""},
+        {[34, 10, 9, 13, 92, 160, 255], <<34, 92, 34, 92, 110, 9, 13, 92, 160, 255, 34>>},
+        {[31], "[31]"},
+        {[127], "[127]"},
+        {[97, 159], "[97,159]"},
+        {[97, 256], "[97,256]"},
+        {[97, :b], "[97,b]"},
+        {[1 | 2], "[1|2]"},
+        {[97 | 98], "[97|98]"},
+        {[1, 2 | :a], "[1,2|a]"},
+        {[1, 97, 98], "[1,97,98]"},
+        {[:a, ~c"bc", []], "[a,\"bc\",[]]"},
+        {%{:a => [1], 1 => 2, {1} => ~c"ab"}, "\#{1=>2,a=>[1],{1}=>\"ab\"}"},
+        {%{%{} => %{[] => {}}}, "\#{\#{}=>\#{[]=>{}}}"},
+        # Cut at 99 bytes. The whole list is checked for being a string, also past the cut.
+        {List.duplicate(?a, 200), "\"" <> String.duplicate("a", 200)},
+        {List.duplicate(255, 200), "\"" <> String.duplicate(<<255>>, 200)},
+        {List.duplicate(?a, 94) ++ ~c"\"a", "\"" <> String.duplicate("a", 94) <> "\\\"a"},
+        {List.duplicate(?a, 200) ++ [1, 1], "[" <> String.duplicate("97,", 200)},
+        {List.duplicate(?a, 200) ++ :b, "[" <> String.duplicate("97,", 200)},
+        {List.duplicate(1, 200), "[" <> String.duplicate("1,", 200)},
+        {nest_deeply(1, &[&1], 200), String.duplicate("[", 200)},
+        {nest_deeply(1, &%{1 => &1}, 200), String.duplicate("\#{1=>", 200)}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "prints floats in errors" do
+      rows = [
+        {1.5, "1.500000e+00"},
+        {0.0, "0.000000e+00"},
+        {-0.0, "-0.000000e+00"},
+        # Halfway between two texts, so the last digit is rounded to an even one.
+        {10_000_005.0, "1.000000e+07"},
+        {-10_000_005.0, "-1.000000e+07"},
+        {10_000_015.0, "1.000002e+07"},
+        {4.8828125e-4, "4.882812e-04"},
+        # The closest float is a bit below the halfway point.
+        {9.9999995, "9.999999e+00"},
+        {1.0e-5, "1.000000e-05"},
+        {1.0e100, "1.000000e+100"},
+        {5.0e-324, "4.940656e-324"},
+        {1.797_693_134_862_315_7e308, "1.797693e+308"},
+        {%{1 => :a, 1.0 => :b}, "\#{1=>a,1.000000e+00=>b}"}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "prints bitstrings in errors" do
+      # Views into a larger binary that start at its 4th bit
+      <<_skipped_1::3, unaligned_bitstring::bitstring-size(13), _rest_1::bitstring>> =
+        <<0::3, 1, 5::5, 0>>
+
+      <<_skipped_2::3, unaligned_text::binary-size(2), _rest_2::bitstring>> = <<0::3, "ab", 0::5>>
+
+      rows = [
+        {"abc", ~s'<<"abc">>'},
+        {~S'a"\b', ~S'<<"a\"\b">>'},
+        {" ~", ~s'<<" ~">>'},
+        {"", "<<>>"},
+        {<<1, 2>>, "<<1,2>>"},
+        {"é", "<<195,169>>"},
+        {<<31>>, "<<31>>"},
+        {<<127>>, "<<127>>"},
+        {"a\n", "<<97,10>>"},
+        {<<5::3>>, "<<5:3>>"},
+        {<<1, 5::3>>, "<<1,5:3>>"},
+        {<<"a", 5::3>>, "<<97,5:3>>"},
+        {unaligned_bitstring, "<<1,5:5>>"},
+        {unaligned_text, ~s'<<"ab">>'},
+        # Cut at 99 bytes. The whole binary is checked for being printable, also past the cut.
+        {String.duplicate("a", 200), ~s'<<"' <> String.duplicate("a", 200)},
+        {String.duplicate(<<1>>, 200), "<<" <> String.duplicate("1,", 200)},
+        {String.duplicate("a", 200) <> <<1>>, "<<" <> String.duplicate("97,", 200)}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "prints external funs in errors" do
+      rows = [
+        {&:erlang.length/1, "fun erlang:length/1"},
+        {&:erlang.+/2, "fun erlang:'+'/2"},
+        {&Enum.map/2, "fun 'Elixir.Enum':map/2"},
+        {&String.Chars.to_string/1, "fun 'Elixir.String.Chars':to_string/1"},
+        {[1.5, {"abc", <<1, 5::3>>}, (&Enum.map/2) | 2.0],
+         ~s"[1.500000e+00,{<<\"abc\">>,<<1,5:3>>},fun 'Elixir.Enum':map/2|2.000000e+00]"}
+      ]
+
+      for {printed, text} <- rows do
+        assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                 term_error_result([neither_error("{1,#{text}}")])
+      end
+    end
+
+    test "renumbers the variables in a printed map when a head has $25" do
+      rows = [
+        {%{:"$25" => :"$30"}, "\#{'$0'=>'$2'}"},
+        # The keys keep the order they had before.
+        {%{{:"$25"} => 1, {:"$3"} => 2}, "\#{{'$1'}=>1,{'$0'}=>2}"},
+        # Both keys are variable 1, whose number wraps in the second one.
+        {%{{:"$1"} => 1, {:"$4294967297"} => 2}, "\#{{'$0'}=>1,{'$0'}=>2}"}
+      ]
+
+      for {map, text} <- rows do
+        assert :erlang.match_spec_test(:a, [{{:"$25"}, [], [:"$26", {1, map}]}], :table) ==
+                 term_error_result(["Variable $26 is unbound.", neither_error("{1,#{text}}")])
+      end
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "prints native records in errors" do
+        inner = Hologram.NativeRecord.from_parts(:nr, :q, true, x: {1.5, "a"})
+
+        rows = [
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: 1), "#nr:p{x=1}"},
+          {Hologram.NativeRecord.from_parts(:nr, :p, false, x: 1), "#nr:p{x=1}"},
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, []), "#nr:p{}"},
+          {Hologram.NativeRecord.from_parts(:A, :if1, true, "X y": :a), "#'A':if1{'X y'=a}"},
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: inner),
+           ~s'#nr:p{x=#nr:q{x={1.500000e+00,<<"a">>}}}'},
+          # Cut at 99 bytes.
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: List.duplicate(:a, 200)),
+           "#nr:p{x=[#{Enum.map_join(1..200, ",", fn _i -> "a" end)}]}"}
+        ]
+
+        for {printed, text} <- rows do
+          assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [{1, printed}]}], :table) ==
+                   term_error_result([neither_error("{1,#{text}}")])
+        end
+      end
+
+      test "renumbers the variables in a printed native record when a head has $25" do
+        rows = [
+          {Hologram.NativeRecord.from_parts(:nr, :p, true, x: {:"$3", :"$25"}),
+           "#nr:p{x={'$0','$1'}}"},
+          {Hologram.NativeRecord.from_parts(:"$3", :"$25", true, "$26": 1), "#'$0':'$1'{'$2'=1}"}
+        ]
+
+        for {printed, text} <- rows do
+          spec = [{{:"$3", :"$25"}, [], [{1, printed}]}]
+
+          assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+                   term_error_result([neither_error("{1,#{text}}")])
+        end
+      end
+
+      test "renumbers the variables in a native record in a body when a head has $25" do
+        record = Hologram.NativeRecord.from_parts(:nr, :p, false, x: {:"$3", :"$25"})
+        renamed = Hologram.NativeRecord.from_parts(:nr, :p, false, x: {:"$0", :"$1"})
+
+        rows = [
+          {{:const, record}, renamed},
+          {{:const, {:a, record}}, {:a, renamed}},
+          {record, renamed},
+          {{{record, :"$25"}}, {renamed, 2}}
+        ]
+
+        for {body, expected} <- rows do
+          spec = [{{:"$3", :"$25"}, [], [body]}]
+
+          assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+        end
+      end
+
+      test "renumbers the variables in the module, name and field names of a native record" do
+        record = Hologram.NativeRecord.from_parts(:"$3", :"$25", true, "$26": 1)
+        renamed = Hologram.NativeRecord.from_parts(:"$0", :"$1", true, "$2": 1)
+        spec = [{{:"$3", :"$25"}, [], [{:const, record}]}]
+
+        # The server renames these names in place, and the record it gives is == to a new one, but
+        # not === to it.
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, renamed, [], []}
+      end
+
+      test "renumbers the variables in a native record in a head when the head has $25" do
+        build_record = &Hologram.NativeRecord.from_parts(:nr, :p, true, x: &1, y: &2)
+        original = build_record.(:"$3", :"$25")
+        renamed = build_record.(:"$0", :"$1")
+
+        spec = [{{:"$25", original}, [], [:"$25"]}]
+        assert :erlang.match_spec_test({1, renamed}, spec, :table) == {:ok, 1, [], []}
+        assert :erlang.match_spec_test({1, original}, spec, :table) == {:ok, false, [], []}
+
+        key_spec = [{{:"$25", %{original => 2}}, [], [:"$25"]}]
+        assert :erlang.match_spec_test({1, %{renamed => 2}}, key_spec, :table) == {:ok, 1, [], []}
+
+        assert :erlang.match_spec_test({1, %{original => 2}}, key_spec, :table) ==
+                 {:ok, false, [], []}
+      end
+
+      test "doesn't renumber the variables when $25 is only inside a native record in a head" do
+        record = Hologram.NativeRecord.from_parts(:nr, :p, true, x: :"$25")
+        spec = [{{:"$1", record}, [], [{:const, {:"$1", :"$25"}}]}]
+
+        assert :erlang.match_spec_test({1, record}, spec, :table) ==
+                 {:ok, {:"$1", :"$25"}, [], []}
+      end
+    end
+
     test "builds nested tuples and lists" do
       rows = [
         {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
@@ -11620,6 +12007,86 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         spec = [{{:"$1", :"$2"}, [], [body]}]
 
         assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "returns the errors for a guard or a body nested too deep, and for what follows it" do
+      flat_error = nesting_error("[" <> String.duplicate("a,", 99))
+      list_error = nesting_error(String.duplicate("[", 99))
+      map_error = nesting_error(String.duplicate("\#{k=>", 99))
+      tuple_error = nesting_error(String.duplicate("{", 99))
+
+      flat_list = List.duplicate(:a, 100_000)
+
+      rows = [
+        {nest_deeply(:"$1", &{{&1}}, 100_000), [tuple_error]},
+        {nest_deeply(:"$1", &[&1], 100_000), [list_error, nesting_error("[]")]},
+        {nest_deeply(:"$1", &%{k: &1}, 100_000), [map_error, nesting_error("k")]},
+        {flat_list, [nesting_error("a"), flat_error]},
+        {flat_list ++ :b, [nesting_error("a"), flat_error]}
+      ]
+
+      for {expression, errors} <- rows do
+        expected = term_error_result(Enum.concat(errors, [neither_error("{1}")]))
+        expressions = [expression, {1}]
+        head = {:"$1", :"$2"}
+
+        for spec <- [[{head, expressions, [:ok]}], [{head, [], expressions}]] do
+          result = :erlang.match_spec_test({1, 2}, spec, :table)
+          assert dedup_key_nesting_errors(result) == expected
+        end
+      end
+    end
+
+    test "returns the errors for the other parts of an expression nested too deep" do
+      deep_map = nest_deeply(:"$1", &%{k: &1}, 100_000)
+      deep_tuple = nest_deeply(:"$1", &{{&1}}, 100_000)
+      spec = [{{:"$1", :"$2"}, [], [{{deep_map, {2}, deep_tuple}}]}]
+      result = :erlang.match_spec_test({1, 2}, spec, :table)
+
+      assert dedup_key_nesting_errors(result) ==
+               term_error_result([
+                 nesting_error(String.duplicate("{", 99)),
+                 neither_error("{2}"),
+                 nesting_error(String.duplicate("\#{k=>", 99)),
+                 nesting_error("k")
+               ])
+    end
+
+    test "returns the error for a body nested too deep in an improper list of expressions" do
+      deep_tuple = nest_deeply(:"$1", &{{&1}}, 100_000)
+      spec = [{{:"$1", :"$2"}, [], [deep_tuple | deep_tuple]}]
+
+      assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+               term_error_result([
+                 nesting_error(String.duplicate("{", 99)),
+                 "Match expression is not a proper list."
+               ])
+    end
+
+    test "renumbers the variables in the error for excessive nesting when a head has $25" do
+      spec = [{{:"$25"}, [], [List.duplicate(:"$25", 100_000)]}]
+
+      assert :erlang.match_spec_test(:a, spec, :table) ==
+               term_error_result([
+                 nesting_error("'$0'"),
+                 nesting_error("[" <> String.duplicate("'$0',", 99))
+               ])
+    end
+
+    test "doesn't compile a function call nested too deep" do
+      body = nest_deeply({:+, :"$1", 1}, &{{&1}}, 100_000)
+
+      assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [body]}], :table) ==
+               term_error_result([nesting_error(String.duplicate("{", 99))])
+    end
+
+    test "doesn't limit how deep a constant is" do
+      for wrapper <- [&{&1}, &[&1]] do
+        constant = nest_deeply(:"$1", wrapper, 100_000)
+        spec = [{{:"$1", :"$2"}, [], [{:const, constant}]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, constant, [], []}
       end
     end
 

@@ -1346,7 +1346,13 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("ets delete/1: id cause", () => {
       const stacktrace = etsStacktrace(
         "delete",
-        Type.list([Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3])]),
+        Type.list([
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
+        ]),
         "id",
       );
 
@@ -1368,7 +1374,13 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     it("ets delete/1: type cause with a reference", () => {
       const stacktrace = etsStacktrace(
         "delete",
-        Type.list([Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3])]),
+        Type.list([
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
+        ]),
         "type",
       );
 
@@ -1428,7 +1440,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "delete",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.atom("a"),
         ]),
         "id",
@@ -1453,7 +1469,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "delete",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.atom("a"),
         ]),
         "type",
@@ -1487,6 +1507,52 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           ],
         ]),
       );
+    });
+
+    it("ets delete_object: the table's cause and a bad object", () => {
+      const a = Type.atom("a");
+      const object = Type.tuple([Type.integer(1)]);
+      const table = Type.atom("my_table");
+      const idFragment = [
+        Type.integer(1),
+        Type.bitstring(
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      ];
+      const objectFragment = (text) => [Type.integer(2), Type.bitstring(text)];
+
+      for (const [args, cause, expected] of [
+        [Type.list([table, object]), "none", []],
+        [
+          Type.list([table, Type.tuple([])]),
+          "none",
+          [objectFragment("is an empty tuple")],
+        ],
+        [
+          Type.list([table, Type.list([object])]),
+          "none",
+          [objectFragment("not a tuple")],
+        ],
+        [Type.list([table, object]), "id", [idFragment]],
+        [
+          Type.list([table, a]),
+          "id",
+          [idFragment, objectFragment("not a tuple")],
+        ],
+        [
+          Type.improperList([table, a, Type.atom("b")]),
+          "none",
+          [objectFragment("not a tuple")],
+        ],
+      ]) {
+        assert.deepStrictEqual(
+          format_error(
+            Type.atom("badarg"),
+            etsStacktrace("delete_object", args, cause),
+          ),
+          Type.map(expected),
+        );
+      }
     });
 
     it("ets insert: access cause", () => {
@@ -1663,7 +1729,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "insert",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.tuple([Type.integer(1)]),
         ]),
         "type",
@@ -1751,6 +1821,44 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("ets insert_new: formatted as insert", () => {
+      const object = Type.tuple([Type.integer(1)]);
+      const idFragment = [
+        Type.integer(1),
+        Type.bitstring(
+          "the table identifier does not refer to an existing ETS table",
+        ),
+      ];
+      const objectsFragment = (text) => [Type.integer(2), Type.bitstring(text)];
+
+      for (const [objects, cause, expected] of [
+        [object, "none", []],
+        [Type.tuple([]), "none", [objectsFragment("is an empty tuple")]],
+        [
+          Type.list([object, Type.atom("a")]),
+          "none",
+          [
+            objectsFragment(
+              "not a non-empty tuple or a list of non-empty tuples",
+            ),
+          ],
+        ],
+        [Type.list([object]), "id", [idFragment]],
+        [Type.atom("a"), "id", [idFragment, objectsFragment("not a tuple")]],
+      ]) {
+        const stacktrace = etsStacktrace(
+          "insert_new",
+          Type.list([Type.atom("my_table"), objects]),
+          cause,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map(expected),
+        );
+      }
+    });
+
     it("ets lookup: access cause", () => {
       const stacktrace = etsStacktrace(
         "lookup",
@@ -1821,7 +1929,11 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const stacktrace = etsStacktrace(
         "lookup",
         Type.list([
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]),
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [1, 2, 3],
+          ),
           Type.atom("a"),
         ]),
         "type",
@@ -1871,6 +1983,93 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           ],
         ]),
       );
+    });
+
+    it("ets lookup_element: the table's cause, a missing key and a bad position", () => {
+      const a = Type.atom("a");
+      const b = Type.atom("b");
+      const table = Type.atom("my_table");
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+      const keyMessage = "not a key that exists in the table";
+      const sizeMessage = "position is greater than the size of the object";
+
+      for (const [position, cause, expected] of [
+        [Type.integer(1), "none", [[3, sizeMessage]]],
+        [Type.integer(0), "none", [[3, "out of range"]]],
+        [b, "none", [[3, "not an integer"]]],
+        [Type.integer(1), "badkey", [[2, keyMessage]]],
+        [
+          Type.integer(0),
+          "badkey",
+          [
+            [2, keyMessage],
+            [3, "out of range"],
+          ],
+        ],
+        [Type.integer(1), "id", [[1, idMessage]]],
+        [
+          b,
+          "id",
+          [
+            [1, idMessage],
+            [3, "not an integer"],
+          ],
+        ],
+      ]) {
+        for (const rest of [[], [Type.atom("my_default")]]) {
+          const args = Type.list([table, a, position, ...rest]);
+
+          assert.deepStrictEqual(
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace("lookup_element", args, cause),
+            ),
+            Type.map(
+              expected.map(([index, message]) => [
+                Type.integer(index),
+                Type.bitstring(message),
+              ]),
+            ),
+          );
+        }
+      }
+    });
+
+    it("ets lookup_element: other arguments are formatted by the cause alone", () => {
+      const a = Type.atom("a");
+      const table = Type.atom("my_table");
+      const [zero, one, two] = [0, 1, 2].map((value) => Type.integer(value));
+
+      for (const args of [
+        Type.integer(3),
+        Type.list([table, a]),
+        Type.improperList([table, a, zero]),
+        Type.list([table, a, zero, one, two]),
+      ]) {
+        for (const [cause, expected] of [
+          ["none", []],
+          [
+            "id",
+            [
+              [
+                one,
+                Type.bitstring(
+                  "the table identifier does not refer to an existing ETS table",
+                ),
+              ],
+            ],
+          ],
+        ]) {
+          assert.deepStrictEqual(
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace("lookup_element", args, cause),
+            ),
+            Type.map(expected),
+          );
+        }
+      }
     });
 
     it("ets new: name already exists", () => {
@@ -1998,6 +2197,349 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       const result = format_error(Type.atom("badarg"), stacktrace);
 
       assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("ets next, next_lookup, prev and prev_lookup: bad key", () => {
+      for (const name of ["next", "next_lookup", "prev", "prev_lookup"]) {
+        for (const args of [
+          Type.list([Type.atom("my_table"), Type.atom("a")]),
+          Type.integer(2),
+        ]) {
+          const result = format_error(
+            Type.atom("badarg"),
+            etsStacktrace(name, args),
+          );
+
+          assert.deepStrictEqual(
+            result,
+            Type.map([
+              [
+                Type.integer(2),
+                Type.bitstring("not a key that exists in the table"),
+              ],
+            ]),
+          );
+        }
+      }
+    });
+
+    it("ets next, next_lookup, prev and prev_lookup: id cause", () => {
+      for (const name of ["next", "next_lookup", "prev", "prev_lookup"]) {
+        const stacktrace = etsStacktrace(
+          name,
+          Type.list([Type.atom("my_table"), Type.atom("a")]),
+          "id",
+        );
+
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(
+          result,
+          Type.map([
+            [
+              Type.integer(1),
+              Type.bitstring(
+                "the table identifier does not refer to an existing ETS table",
+              ),
+            ],
+          ]),
+        );
+      }
+    });
+
+    it("ets rename: name already exists", () => {
+      const stacktrace = etsStacktrace(
+        "rename",
+        Type.list([Type.atom("my_table"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("table name already exists")],
+        ]),
+      );
+    });
+
+    it("ets rename: bad table name", () => {
+      const stacktrace = etsStacktrace(
+        "rename",
+        Type.list([Type.atom("my_table"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(2),
+            Type.bitstring("invalid table name (must be an atom)"),
+          ],
+        ]),
+      );
+    });
+
+    it("ets rename: id cause", () => {
+      const stacktrace = etsStacktrace(
+        "rename",
+        Type.list([Type.atom("my_table"), Type.atom("a")]),
+        "id",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "the table identifier does not refer to an existing ETS table",
+            ),
+          ],
+        ]),
+      );
+    });
+
+    it("ets rename: bad table name with a cause", () => {
+      const stacktrace = etsStacktrace(
+        "rename",
+        Type.list([Type.atom("my_table"), Type.integer(1)]),
+        "id",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [
+            Type.integer(1),
+            Type.bitstring(
+              "the table identifier does not refer to an existing ETS table",
+            ),
+          ],
+          [
+            Type.integer(2),
+            Type.bitstring("invalid table name (must be an atom)"),
+          ],
+        ]),
+      );
+    });
+
+    it("ets rename: an arity or improper arguments without a cause give no fragments", () => {
+      for (const args of [
+        Type.integer(2),
+        Type.improperList([Type.atom("my_table"), Type.integer(1)]),
+      ]) {
+        const result = format_error(
+          Type.atom("badarg"),
+          etsStacktrace("rename", args),
+        );
+
+        assert.deepStrictEqual(result, Type.map());
+      }
+    });
+
+    it("ets safe_fixtable and slot: a bad second argument, or only the table for a table cause", () => {
+      const args = Type.list([Type.atom("my_table"), Type.integer(-1)]);
+
+      for (const [fun, message] of [
+        ["safe_fixtable", "not a boolean value"],
+        ["slot", "out of range"],
+      ]) {
+        for (const [argsOrArity, cause, position, expected] of [
+          [args, null, 2, message],
+          [Type.integer(2), null, 2, message],
+          [
+            args,
+            "id",
+            1,
+            "the table identifier does not refer to an existing ETS table",
+          ],
+        ]) {
+          const result = format_error(
+            Type.atom("badarg"),
+            etsStacktrace(fun, argsOrArity, cause),
+          );
+
+          assert.deepStrictEqual(
+            result,
+            Type.map([[Type.integer(position), Type.bitstring(expected)]]),
+          );
+        }
+      }
+    });
+
+    it("ets update_counter: the table's cause, a bad operation and a bad default", () => {
+      const a = Type.atom("a");
+      const b = Type.atom("b");
+      const c = Type.atom("c");
+      const one = Type.integer(1);
+      const table = Type.atom("my_table");
+      const pair = Type.tuple([one, one]);
+      const quad = Type.tuple([one, one, one, one]);
+      const badQuad = Type.tuple([one, one, one, b]);
+      const triple = Type.tuple([one, one, one]);
+      const empty = Type.tuple([]);
+      const tupleC = Type.tuple([c]);
+
+      const counterMessage =
+        "the value in the given position, in the object, is not an integer";
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+      const keyMessage = "not a key that exists in the table";
+      const keyposMessage = "the position is the same as the key position";
+      const opMessage = "not a valid update operation";
+      const positionMessage =
+        "the position in the update operation is out of range";
+      const sizeMessage = "default tuple too small";
+
+      for (const [args, cause, expected] of [
+        [[one], "none", {3: counterMessage}],
+        [[pair], "none", {3: counterMessage}],
+        [[quad], "none", {3: counterMessage}],
+        [[Type.list([pair, quad, one])], "none", {3: counterMessage}],
+        [[b], "none", {3: opMessage}],
+        [[triple], "none", {3: opMessage}],
+        [[badQuad], "none", {3: opMessage}],
+        [[Type.list([pair, b])], "none", {3: opMessage}],
+        [[Type.improperList([b, one])], "none", {3: opMessage}],
+        [[pair], "badkey", {2: keyMessage}],
+        [[b], "badkey", {2: keyMessage, 3: opMessage}],
+        [[b], "keypos", {3: keyposMessage}],
+        [[b], "position", {3: positionMessage}],
+        [[pair], "default", {}],
+        [[pair], "id", {1: idMessage}],
+        [[b], "id", {1: idMessage, 3: opMessage}],
+        [[pair, tupleC], "none", {3: counterMessage}],
+        [[b, tupleC], "none", {3: opMessage}],
+        [[pair, empty], "none", {4: "is an empty tuple"}],
+        [[b, c], "none", {3: opMessage, 4: "not a tuple"}],
+        [[b, c], "badkey", {2: keyMessage, 3: opMessage, 4: "not a tuple"}],
+        [[b, c], "keypos", {3: keyposMessage, 4: "not a tuple"}],
+        [[b, c], "position", {3: positionMessage}],
+        [[pair, tupleC], "default", {4: sizeMessage}],
+        [[b, c], "id", {1: idMessage}],
+        [[Type.improperList([pair, one]), c], "id", {1: idMessage}],
+      ]) {
+        assert.deepStrictEqual(
+          format_error(
+            Type.atom("badarg"),
+            etsStacktrace(
+              "update_counter",
+              Type.list([table, a, ...args]),
+              cause,
+            ),
+          ),
+          Type.map(
+            Object.entries(expected).map(([index, message]) => [
+              Type.integer(Number(index)),
+              Type.bitstring(message),
+            ]),
+          ),
+        );
+      }
+    });
+
+    it("ets update_element: the table's cause, a bad spec and a bad default", () => {
+      const a = Type.atom("a");
+      const b = Type.atom("b");
+      const c = Type.atom("c");
+      const table = Type.atom("my_table");
+      const pair = Type.tuple([Type.integer(2), Type.integer(1)]);
+      const zeroPair = Type.tuple([Type.integer(0), Type.integer(1)]);
+      const empty = Type.tuple([]);
+      const tupleC = Type.tuple([c]);
+
+      const idMessage =
+        "the table identifier does not refer to an existing ETS table";
+      const keyposMessage = "the position is the same as the key position";
+      const positionMessage =
+        "the position in the update operation is out of range";
+      const sizeMessage = "default tuple too small";
+      const specMessage = "is not a valid element specification";
+
+      for (const [args, cause, expected] of [
+        [[pair], "none", {3: "out of range"}],
+        [[Type.list()], "none", {3: "out of range"}],
+        [[zeroPair], "none", {3: specMessage}],
+        [[Type.list([pair, b])], "none", {3: specMessage}],
+        [[Type.improperList([b, Type.integer(0)])], "none", {3: specMessage}],
+        [[b], "keypos", {3: keyposMessage}],
+        [[b], "position", {3: positionMessage}],
+        [[pair], "id", {1: idMessage}],
+        [[b], "id", {1: idMessage, 3: specMessage}],
+        [[pair, tupleC], "none", {3: "out of range"}],
+        [[b, tupleC], "none", {3: specMessage}],
+        [[b, empty], "none", {4: "is an empty tuple"}],
+        [[b, c], "keypos", {3: keyposMessage}],
+        [[b, c], "position", {3: positionMessage}],
+        [[b, empty], "default", {4: sizeMessage}],
+        [[pair, c], "default", {4: "not a tuple"}],
+        [[pair, tupleC], "id", {1: idMessage, 3: "out of range"}],
+        [[b, c], "id", {1: idMessage, 4: "not a tuple"}],
+      ]) {
+        assert.deepStrictEqual(
+          format_error(
+            Type.atom("badarg"),
+            etsStacktrace(
+              "update_element",
+              Type.list([table, a, ...args]),
+              cause,
+            ),
+          ),
+          Type.map(
+            Object.entries(expected).map(([index, message]) => [
+              Type.integer(Number(index)),
+              Type.bitstring(message),
+            ]),
+          ),
+        );
+      }
+    });
+
+    it("ets update_counter and update_element: other arguments are formatted by the cause alone", () => {
+      const a = Type.atom("a");
+      const table = Type.atom("my_table");
+      const [zero, one, two] = [0, 1, 2].map((value) => Type.integer(value));
+
+      for (const args of [
+        Type.integer(3),
+        Type.list([table, a]),
+        Type.improperList([table, a, zero]),
+        Type.list([table, a, zero, one, two]),
+      ]) {
+        for (const fun of ["update_counter", "update_element"]) {
+          assert.deepStrictEqual(
+            format_error(Type.atom("badarg"), etsStacktrace(fun, args)),
+            Type.map(),
+          );
+        }
+      }
+    });
+
+    it("ets whereis: bad table name, whatever the cause and arguments", () => {
+      for (const stacktrace of [
+        etsStacktrace("whereis", Type.list([Type.integer(1)])),
+        etsStacktrace("whereis", Type.list([Type.integer(1)]), "id"),
+        etsStacktrace("whereis", Type.integer(1)),
+      ]) {
+        const result = format_error(Type.atom("badarg"), stacktrace);
+
+        assert.deepStrictEqual(
+          result,
+          Type.map([
+            [
+              Type.integer(1),
+              Type.bitstring("invalid table name (must be an atom)"),
+            ],
+          ]),
+        );
+      }
     });
 
     it("ets unknown functions are formatted by their cause", () => {
@@ -3503,6 +4045,27 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
     });
 
     // Raising here would hide the error the message is for.
+    it("re compile/2: says nothing of the pattern with no regex compiler loaded", () => {
+      const originalCompiler = ERTS.regexCompiler;
+      ERTS.regexCompiler = null;
+
+      try {
+        const stacktrace = reStacktrace(
+          "compile",
+          Type.list([Type.bitstring("a("), Type.list([Type.atom("bad")])]),
+          badoptErrorInfo,
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(2), Type.bitstring("invalid options")]]),
+        );
+      } finally {
+        ERTS.regexCompiler = originalCompiler;
+      }
+    });
+
+    // The compiler's script can come before the engine's, which the compiler needs.
     it("re compile/2: says nothing of the pattern with no regex engine loaded", () => {
       const originalEngine = ERTS.regex;
       ERTS.regex = null;
@@ -3521,6 +4084,52 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       } finally {
         ERTS.regex = originalEngine;
       }
+    });
+
+    describe("with a compiled pattern that can't be built", () => {
+      const ref = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [301, 2, 3],
+      );
+
+      const rePattern = Type.tuple([
+        Type.atom("re_pattern"),
+        Type.integer(0),
+        Type.integer(0),
+        Type.integer(0),
+        ref,
+      ]);
+
+      beforeEach(() => {
+        ERTS.regexPatternRegistry.putUnbuilt(ref, () => {
+          throw new Error("built");
+        });
+      });
+
+      it("re inspect/2: names only the item", () => {
+        const stacktrace = reStacktrace(
+          "inspect",
+          Type.list([rePattern, Type.atom("bad")]),
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(2), Type.bitstring("not a valid item")]]),
+        );
+      });
+
+      it("re replace/3: names only the subject", () => {
+        const stacktrace = reStacktrace(
+          "replace",
+          Type.list([Type.atom("abc"), rePattern, Type.bitstring("x")]),
+        );
+
+        assert.deepStrictEqual(
+          format_error(Type.atom("badarg"), stacktrace),
+          Type.map([[Type.integer(1), Type.bitstring("not an iodata term")]]),
+        );
+      });
     });
 
     it("re compile/2: non-iodata pattern with badopt cause", () => {
@@ -4642,6 +5251,29 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
       );
     });
 
+    it("raises FunctionClauseError when the ets delete_object frame has no second argument", () => {
+      const table = Type.atom("my_table");
+
+      for (const args of [
+        Type.integer(2),
+        Type.list([table]),
+        Type.improperList([table, Type.atom("a")]),
+      ]) {
+        assertBoxedError(
+          () =>
+            format_error(
+              Type.atom("badarg"),
+              etsStacktrace("delete_object", args, "id"),
+            ),
+          "FunctionClauseError",
+          buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_object/2", [
+            args,
+            Type.atom("id"),
+          ]),
+        );
+      }
+    });
+
     it("raises FunctionClauseError when the ets insert frame carries an arity", () => {
       const args = Type.integer(2);
 
@@ -4687,6 +5319,50 @@ describe("Erlang_Erl_Stdlib_Errors", () => {
           Type.atom("id"),
         ]),
       );
+    });
+
+    it("raises FunctionClauseError when the ets insert_new frame carries an arity", () => {
+      const args = Type.integer(2);
+
+      assertBoxedError(
+        () =>
+          format_error(Type.atom("badarg"), etsStacktrace("insert_new", args)),
+        "FunctionClauseError",
+        buildFunctionClauseErrorMsg(":erl_stdlib_errors.format_objects/2", [
+          args,
+          Type.atom("none"),
+        ]),
+      );
+    });
+
+    it("raises FunctionClauseError when the ets update_counter operation or update_element spec is an improper list of valid ones", () => {
+      const c = Type.atom("c");
+      const pair = Type.tuple([Type.integer(2), Type.integer(1)]);
+      const improper = Type.improperList([pair, Type.integer(0)]);
+
+      for (const [fun, cause, rest] of [
+        ["update_counter", "badkey", []],
+        ["update_counter", "id", []],
+        ["update_counter", "none", [Type.tuple([c])]],
+        ["update_counter", "none", [c]],
+        ["update_element", "id", []],
+        ["update_element", "id", [Type.tuple([c])]],
+        ["update_element", "id", [c]],
+      ]) {
+        const args = Type.list([
+          Type.atom("my_table"),
+          Type.atom("a"),
+          improper,
+          ...rest,
+        ]);
+
+        assertBoxedError(
+          () =>
+            format_error(Type.atom("badarg"), etsStacktrace(fun, args, cause)),
+          "FunctionClauseError",
+          /^no function clause matching in :lists\.all_1\/2/,
+        );
+      }
     });
 
     it("raises FunctionClauseError for an unknown lists function", () => {

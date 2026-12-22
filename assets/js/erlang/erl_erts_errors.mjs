@@ -167,7 +167,7 @@ const Erlang_Erl_Erts_Errors = {
 
     // The client's node name with another creation counts as another node. OTP compares only the names.
     const isLocal = (term) =>
-      term.node === ERTS.nodeTable.CLIENT_NODE && term.segments.at(-1) === 0;
+      ERTS.nodeTable.isLocal(term.node, term.segments.at(-1));
 
     const mustBeLocalPid = (term) => {
       if (!Type.isPid(term)) {

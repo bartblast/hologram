@@ -11,6 +11,7 @@ import {
 
 import ActionLock from "../../../assets/js/action_lock.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
+import Deserializer from "../../../assets/js/deserializer.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import EtsTables from "../../../assets/js/erts/ets_tables.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
@@ -20,6 +21,7 @@ import NodeTable from "../../../assets/js/erts/node_table.mjs";
 import ProcessDictionary from "../../../assets/js/erts/process_dictionary.mjs";
 import ProcessExit from "../../../assets/js/errors/process_exit.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import Serializer from "../../../assets/js/serializer.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -94,7 +96,11 @@ function buildThrower(error) {
 }
 
 function clientPid(id, serial = 0) {
-  return Type.pid(NodeTable.CLIENT_NODE, [id, serial, 0]);
+  return Type.pid(NodeTable.CLIENT_NODE, [
+    id,
+    serial,
+    NodeTable.clientCreation,
+  ]);
 }
 
 // The messages in the process's mailbox that haven't been removed, oldest first.
@@ -415,6 +421,13 @@ describe("Scheduler", () => {
       }
     });
 
+    it("gives spawned processes PIDs with this page load's creation", () => {
+      const process = Scheduler.spawn(identity, []);
+
+      assert.strictEqual(process.pid.node, NodeTable.CLIENT_NODE);
+      assert.strictEqual(process.pid.segments[2], NodeTable.clientCreation);
+    });
+
     it("current() is the running process inside a block", () => {
       let seen = null;
 
@@ -470,6 +483,47 @@ describe("Scheduler", () => {
       assert.isNull(
         Scheduler.lookup(Type.pid(NodeTable.CLIENT_NODE, [3, 0, 1])),
       );
+    });
+
+    describe("a PID saved by an earlier page load", () => {
+      const clientCreation = NodeTable.clientCreation;
+
+      afterEach(() => {
+        NodeTable.clientCreation = clientCreation;
+        Scheduler.reset();
+      });
+
+      // Plays the next page load, and returns the PID read back in it.
+      function restoreInNextPageLoad(pid) {
+        const serialized = Serializer.serialize(pid, "client");
+
+        Scheduler.reset();
+        NodeTable.clientCreation = (clientCreation ^ 1) >>> 0;
+
+        return Deserializer.deserialize(serialized);
+      }
+
+      it("isn't the PID of the process that has its number now", () => {
+        const oldPid = restoreInNextPageLoad(Scheduler.spawn(pauser, []).pid);
+        const process = Scheduler.spawn(pauser, []);
+
+        assert.strictEqual(oldPid.segments[0], process.pid.segments[0]);
+        assert.isFalse(Interpreter.isStrictlyEqual(oldPid, process.pid));
+        assert.isNull(Scheduler.lookup(oldPid));
+        assert.strictEqual(Scheduler.lookup(process.pid), process);
+      });
+
+      it("isn't the PID of the root process", () => {
+        const oldPid = restoreInNextPageLoad(ERTS.INIT_PID);
+
+        assert.isFalse(Interpreter.isStrictlyEqual(oldPid, ERTS.INIT_PID));
+        assert.isNull(Scheduler.lookup(oldPid));
+
+        assert.strictEqual(
+          Scheduler.lookup(ERTS.INIT_PID),
+          Scheduler.current(),
+        );
+      });
     });
 
     it("lookup() gives null for a PID with the id of a live process but another serial", () => {
@@ -1691,6 +1745,20 @@ describe("Scheduler", () => {
 
         assertReturned(process);
         assertIgnoredExitLogged(process, ":my_reason");
+        assertRootLives();
+      });
+
+      it("from a PID of another creation are logged with the PID as a non-local one", () => {
+        NodeTable.reset();
+
+        const from = Type.pid(NodeTable.CLIENT_NODE, [5, 0, 1]);
+
+        runInProcess(() => Scheduler.exitSignal(from, root, reason, "link"));
+
+        sinon.assert.calledOnceWithExactly(
+          consoleErrorStub,
+          "Process #PID<0.0.0> can't end, so it ignored an exit signal from #PID<1.5.0>\n** (exit) :my_reason",
+        );
         assertRootLives();
       });
 
@@ -5332,6 +5400,23 @@ describe("Scheduler", () => {
       );
     });
 
+    it("the message has the current name of a renamed table", () => {
+      const heirProcess = spawnWaiting();
+      const newName = Type.atom("new_name");
+
+      const {process, table} = spawnOwner({
+        heir: {pid: heirProcess.pid, data},
+        isNamed: true,
+      });
+
+      EtsTables.rename(table, newName);
+      end(process);
+
+      assert.deepStrictEqual(liveMessages(heirProcess), [
+        transferMessage(newName, process.pid),
+      ]);
+    });
+
     it("deletes a table whose heir ended", () => {
       const heirProcess = spawnWaiting();
 
@@ -5358,6 +5443,31 @@ describe("Scheduler", () => {
 
       assert.strictEqual(EtsTables.find(table.id, "read"), "id");
       assert.strictEqual(EtsTables.owned.size, 0);
+    });
+
+    it("drops the fixations of a process that ended, also of its own table that went to the heir", () => {
+      const rootTable = createTable();
+      let ownTable;
+
+      Scheduler.spawn(() => {
+        ownTable = createTable({heir: {pid: ERTS.INIT_PID, data: null}});
+        EtsTables.fix(rootTable);
+        EtsTables.fix(ownTable);
+        EtsTables.fix(createTable());
+
+        return identity;
+      }, []);
+
+      EtsTables.fix(rootTable);
+      Scheduler.run();
+
+      assert.strictEqual(ownTable.owner, ERTS.INIT_PID);
+      assert.strictEqual(ownTable.fixations.size, 0);
+      assert.deepStrictEqual([...rootTable.fixations], [[ERTS.INIT_PID, 1]]);
+      assert.deepStrictEqual(
+        [...EtsTables.fixed],
+        [[ERTS.INIT_PID, new Set([rootTable])]],
+      );
     });
 
     it("deletes the table of a process that is its own heir", () => {

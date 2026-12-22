@@ -122,7 +122,8 @@ describe("StandardDevices", () => {
 
   describe("isDevice()", () => {
     it("is true for the devices, also for a copy of their PID", () => {
-      const copy = Type.pid(StandardDevices.userPid.node, [1, 0, 0]);
+      const {node, segments} = StandardDevices.userPid;
+      const copy = Type.pid(node, segments.slice());
 
       assert.isTrue(StandardDevices.isDevice(copy));
       assert.isTrue(StandardDevices.isDevice(StandardDevices.userPid));
@@ -132,6 +133,14 @@ describe("StandardDevices", () => {
     it("is false for another PID", () => {
       assert.isFalse(StandardDevices.isDevice(ERTS.INIT_PID));
       assert.isFalse(StandardDevices.isDevice(Type.pid("a@b", [1, 0, 0])));
+    });
+
+    it("is false for a device PID of another page load", () => {
+      const {node, segments} = StandardDevices.userPid;
+      const [id, serial, creation] = segments;
+      const stalePid = Type.pid(node, [id, serial, creation + 1]);
+
+      assert.isFalse(StandardDevices.isDevice(stalePid));
     });
   });
 

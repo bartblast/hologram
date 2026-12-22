@@ -181,6 +181,11 @@ export default class Type {
     return atom;
   }
 
+  // Returns the atom's text, or null for any other term.
+  static atomText(term) {
+    return Type.isAtom(term) ? Type.atomToString(term) : null;
+  }
+
   // Returns the atom's text, e.g. "Elixir.MyModule" for an alias.
   static atomToString(atom) {
     return atom.value;
@@ -302,6 +307,24 @@ export default class Type {
       oldIndex: oldIndex,
       oldUniq: oldUniq,
     };
+  }
+
+  // A fun made of a lambda Interpreter.defineCompiledLambda() registered, given as the entry it
+  // returned. The lambda takes the fun's args followed by env, so the env values make up the rest of
+  // its arity. See compiledFunction() for env and asyncLambda.
+  static compiledFunctionOf(definition, env, asyncLambda = null) {
+    return Type.compiledFunction(
+      definition.module,
+      definition.name,
+      definition.totalArity - env.length,
+      definition.index,
+      definition.oldUniq,
+      env,
+      definition.lambda,
+      definition.newUniq,
+      null,
+      asyncLambda,
+    );
   }
 
   static componentMetadataStruct(data = {}) {
@@ -804,6 +827,11 @@ export default class Type {
     return term === NIL_ATOM;
   }
 
+  // Improper lists are lists too, so it's any list but [].
+  static isNonemptyList(term) {
+    return Type.isList(term) && term.itemCount !== 0;
+  }
+
   static isNumber(term) {
     return Type.isInteger(term) || Type.isFloat(term);
   }
@@ -881,6 +909,10 @@ export default class Type {
 
   static isTuple(term) {
     return Array.isArray(term);
+  }
+
+  static isTupleOfSize(term, size) {
+    return Type.isTuple(term) && Type.tupleSize(term) === size;
   }
 
   static isVariablePattern(term) {
@@ -1174,7 +1206,8 @@ export default class Type {
   }
 
   // The fields the external term format writes for a PID (NEW_PID_EXT): the node name and
-  // segments [id, serial, creation]. A PID of the browser's own has node NodeTable.CLIENT_NODE.
+  // segments [id, serial, creation]. A PID of this page load has node NodeTable.CLIENT_NODE and
+  // creation NodeTable.clientCreation.
   static pid(node, segments) {
     ERTS.nodeTable.registerNode(node);
 
@@ -1182,7 +1215,8 @@ export default class Type {
   }
 
   // The fields the external term format writes for a port (V4_PORT_EXT): the node name and
-  // segments [id, creation]. A port of the browser's own has node NodeTable.CLIENT_NODE.
+  // segments [id, creation]. A port of this page load has node NodeTable.CLIENT_NODE and creation
+  // NodeTable.clientCreation.
   static port(node, segments) {
     ERTS.nodeTable.registerNode(node);
 

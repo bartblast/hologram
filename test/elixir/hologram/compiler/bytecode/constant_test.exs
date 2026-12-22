@@ -5,13 +5,16 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
   alias Hologram.Compiler.Bytecode.UnsupportedError
 
   describe "encode/1" do
-    test "integer" do
-      assert encode(-5) == "Type.integer(-5n)"
+    test "integer in the safe range" do
+      assert encode(-5) == "-5"
+      assert encode(9_007_199_254_740_991) == "9007199254740991"
     end
 
-    test "big integer" do
+    test "integer past the safe range" do
+      assert encode(-9_007_199_254_740_992) == "-9007199254740992n"
+
       assert encode(123_456_789_012_345_678_901_234_567_890) ==
-               "Type.integer(123456789012345678901234567890n)"
+               "123456789012345678901234567890n"
     end
 
     test "float" do
@@ -48,7 +51,7 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
 
     test "improper list" do
       assert encode([1, 2 | :a]) ==
-               ~s/Type.improperList([Type.integer(1n), Type.integer(2n), Type.atom("a")])/
+               ~s/Type.improperList([1, 2, Type.atom("a")])/
     end
 
     test "empty map" do
@@ -60,7 +63,7 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
 
       expected =
         1..40
-        |> Enum.map_join(", ", &"[Type.integer(#{&1}n), Type.integer(#{&1}n)]")
+        |> Enum.map_join(", ", &"[#{&1}, #{&1}]")
         |> then(&"Type.map([#{&1}])")
 
       assert encode(map) == expected
@@ -68,12 +71,23 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
 
     test "struct" do
       assert encode(%{__struct__: URI, port: 80}) ==
-               ~s/Type.map([[Type.atom("__struct__"), Type.atom("Elixir.URI")], [Type.atom("port"), Type.integer(80n)]])/
+               ~s/Type.map([[Type.atom("__struct__"), Type.atom("Elixir.URI")], [Type.atom("port"), 80]])/
     end
 
     test "nested terms" do
       assert encode({:ok, [%{a: {}}, "x"]}) ==
                ~s/Type.tuple([Type.atom("ok"), Type.list([Type.map([[Type.atom("a"), Type.tuple([])]]), Type.bitstring("x")])])/
+    end
+
+    test "exported regex" do
+      {:ok, exported} = :re.compile("a+", [:export])
+
+      header = <<"re-PCRE2", :erlang.crc32(~s'S2RP[2,1,null,0,"a"]')::32, 0, 0>>
+
+      assert encode({:ok, exported}) ==
+               ~s/Type.tuple([Type.atom("ok"), Type.tuple([Type.atom("re_exported_pattern"), / <>
+                 ~s/#{encode(header)}, Type.bitstring("a+"), Type.list([Type.atom("export")]), / <>
+                 ~S/Type.bitstring("S2RP[2,1,null,0,\"a\"]")])])/
     end
 
     test "external fun of an Erlang module" do
@@ -121,7 +135,7 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
         record = :records.create(:nr, :point, [y: [inner], x: {:ok, "b"}], %{is_exported: true})
 
         assert encode(record) ==
-                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("point"), true, [Type.atom("y"), Type.atom("x")]), [Type.list([Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("inner"), true, [Type.atom("a")]), [Type.integer(1n)])]), Type.tuple([Type.atom("ok"), Type.bitstring("b")])])/
+                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("point"), true, [Type.atom("y"), Type.atom("x")]), [Type.list([Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("nr"), Type.atom("inner"), true, [Type.atom("a")]), [1])]), Type.tuple([Type.atom("ok"), Type.bitstring("b")])])/
       end
 
       test "unexported record" do
@@ -129,7 +143,7 @@ defmodule Hologram.Compiler.Bytecode.ConstantTest do
           :records.create(Hologram.Test.ConstantRecord, :point, [x: 1], %{is_exported: false})
 
         assert encode(record) ==
-                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("Elixir.Hologram.Test.ConstantRecord"), Type.atom("point"), false, [Type.atom("x")]), [Type.integer(1n)])/
+                 ~s/Type.nativeRecord(Type.nativeRecordDefinition(Type.atom("Elixir.Hologram.Test.ConstantRecord"), Type.atom("point"), false, [Type.atom("x")]), [1])/
       end
 
       test "empty record" do

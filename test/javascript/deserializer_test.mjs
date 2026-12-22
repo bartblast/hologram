@@ -2,6 +2,8 @@
 
 import {
   assert,
+  assertBoxedError,
+  buildArgumentErrorMsg,
   contextFixture,
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
@@ -13,6 +15,7 @@ import {
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
+import Erlang_Maps from "../../assets/js/erlang/maps.mjs";
 import Erlang_Re from "../../assets/js/erlang/re.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
@@ -902,7 +905,11 @@ describe("Deserializer", () => {
         });
 
         it("of the client node, client destination", () => {
-          const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
+          const term = Type.pid(NodeTable.CLIENT_NODE, [
+            11,
+            222,
+            NodeTable.clientCreation,
+          ]);
 
           testTopLevelDeserialization(term, "client");
         });
@@ -942,7 +949,10 @@ describe("Deserializer", () => {
         });
 
         it("of the client node, client destination", () => {
-          const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
+          const term = Type.port(NodeTable.CLIENT_NODE, [
+            11,
+            NodeTable.clientCreation,
+          ]);
 
           testTopLevelDeserialization(term, "client");
         });
@@ -998,7 +1008,11 @@ describe("Deserializer", () => {
 
       describe("Regex struct", () => {
         const buildRef = (seed) =>
-          Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [seed, 2, 3]);
+          Type.reference(
+            ERTS.nodeTable.CLIENT_NODE,
+            ERTS.nodeTable.clientCreation,
+            [seed, 2, 3],
+          );
 
         const buildRegexStruct = (rePattern, source, opts) =>
           Type.map([
@@ -1017,6 +1031,16 @@ describe("Deserializer", () => {
             ref,
           ]);
 
+        // The parsed form of a(b+)
+        const AB_PLUS = [0, ["a", [26, 1, null, [2, 1, null, 0, "b"]]]];
+
+        // The struct with its parsed pattern, the way the server sends one
+        const serializeParsed = (term, parsed) => {
+          const [version, data] = JSON.parse(serialize(term));
+
+          return JSON.stringify([version, {...data, p: parsed}]);
+        };
+
         it("deserializes to the sent struct", () => {
           const ref = buildRef(101);
 
@@ -1026,7 +1050,7 @@ describe("Deserializer", () => {
             Type.list(),
           );
 
-          const deserialized = deserialize(serialize(term));
+          const deserialized = deserialize(serializeParsed(term, AB_PLUS));
 
           assert.isTrue(Interpreter.isStrictlyEqual(deserialized, term));
         });
@@ -1040,7 +1064,7 @@ describe("Deserializer", () => {
             Type.list(),
           );
 
-          deserialize(serialize(term));
+          deserialize(serializeParsed(term, AB_PLUS));
 
           const registryEntry = ERTS.regexPatternRegistry.get(ref);
 
@@ -1048,8 +1072,193 @@ describe("Deserializer", () => {
           assert.equal(registryEntry.captureCount, 1);
         });
 
-        it("compiles the pattern once, when it first runs", () => {
-          const compileSpy = sinon.spy(Erlang_Re, "compile/2");
+        describe("sent without its parsed pattern", () => {
+          const sendRegex = (ref, source, opts) =>
+            deserialize(
+              serialize(buildRegexStruct(buildRePattern(ref), source, opts)),
+            );
+
+          const run = (subject, ref) =>
+            Erlang_Re["run/3"](
+              Type.bitstring(subject),
+              buildRePattern(ref),
+              Type.list(),
+            );
+
+          const withoutCompiler = (fun) => {
+            const originalCompiler = ERTS.regexCompiler;
+            ERTS.regexCompiler = null;
+
+            try {
+              fun();
+            } finally {
+              ERTS.regexCompiler = originalCompiler;
+            }
+          };
+
+          const assertMissingCompiler = (fun) =>
+            assert.throws(
+              fun,
+              HologramRuntimeError,
+              "The regex compiler is not loaded",
+            );
+
+          const expectedMatch = Type.tuple([
+            Type.atom("match"),
+            Type.list([
+              Type.tuple([Type.integer(0), Type.integer(3)]),
+              Type.tuple([Type.integer(1), Type.integer(2)]),
+            ]),
+          ]);
+
+          it("compiles its source and options when it first runs", () => {
+            const ref = buildRef(108);
+            const buildSpy = sinon.spy(ERTS.regex, "entryFromSource");
+
+            try {
+              sendRegex(ref, "a(b+)", Type.list([Type.atom("caseless")]));
+              sinon.assert.notCalled(buildSpy);
+
+              assert.deepEqual(run("ABBC", ref), expectedMatch);
+              assert.deepEqual(run("ABBC", ref), expectedMatch);
+              sinon.assert.calledOnce(buildSpy);
+            } finally {
+              buildSpy.restore();
+            }
+          });
+
+          it("raises when it runs with no regex compiler loaded", () => {
+            const ref = buildRef(110);
+
+            withoutCompiler(() => {
+              sendRegex(ref, "a(b+)", Type.list());
+              assertMissingCompiler(() => run("abbc", ref));
+            });
+          });
+
+          it("raises like an unknown pattern when its source doesn't compile", () => {
+            const ref = buildRef(115);
+            const regex = sendRegex(ref, "a(", Type.list());
+
+            assertBoxedError(
+              () => run("abbc", ref),
+              "ArgumentError",
+              buildArgumentErrorMsg(
+                2,
+                "neither an iodata term nor a compiled regular expression",
+              ),
+            );
+
+            assert.isUndefined(JSON.parse(serialize(regex, "client"))[1].p);
+          });
+
+          it("runs with no regex compiler loaded once its parsed pattern arrives", () => {
+            const ref = buildRef(116);
+            const regex = sendRegex(ref, "a(b+)", Type.list());
+
+            deserialize(serializeParsed(regex, AB_PLUS));
+
+            withoutCompiler(() =>
+              assert.deepEqual(run("abbc", ref), expectedMatch),
+            );
+          });
+
+          it("runs when its parsed pattern arrives after its source didn't compile", () => {
+            const ref = buildRef(117);
+
+            sendRegex(ref, "a(", Type.list());
+            assert.isNull(ERTS.regexPatternRegistry.get(ref));
+
+            deserialize(
+              serializeParsed(
+                buildRegexStruct(buildRePattern(ref), "a(b+)", Type.list()),
+                AB_PLUS,
+              ),
+            );
+
+            assert.deepEqual(run("abbc", ref), expectedMatch);
+          });
+
+          it("runs once the regex compiler is loaded", () => {
+            const ref = buildRef(111);
+
+            withoutCompiler(() => {
+              sendRegex(ref, "a(b+)", Type.list());
+              assertMissingCompiler(() => run("abbc", ref));
+            });
+
+            assert.deepEqual(run("abbc", ref), expectedMatch);
+          });
+
+          it("keeps that form in a page snapshot taken before it runs", () => {
+            const ref = buildRef(112);
+
+            withoutCompiler(() => {
+              const regex = sendRegex(ref, "a(b+)", Type.list());
+              const serialized = serialize(regex, "client");
+
+              ERTS.regexPatternRegistry.clear();
+
+              const restored = deserialize(serialized);
+              assert.isTrue(Interpreter.isStrictlyEqual(restored, regex));
+            });
+
+            assert.deepEqual(run("abbc", ref), expectedMatch);
+          });
+
+          it("has its parsed pattern in a page snapshot taken after it runs", () => {
+            const ref = buildRef(113);
+            const regex = sendRegex(ref, "a(b+)", Type.list());
+
+            run("abbc", ref);
+
+            assert.deepEqual(
+              JSON.parse(serialize(regex, "client"))[1].p,
+              AB_PLUS,
+            );
+          });
+        });
+
+        for (const field of ["opts", "source"]) {
+          it(`registers nothing for a struct without the ${field} field`, () => {
+            const ref = buildRef(114);
+
+            const term = Erlang_Maps["remove/2"](
+              Type.atom(field),
+              buildRegexStruct(buildRePattern(ref), "a(b+)", Type.list()),
+            );
+
+            const deserialized = deserialize(serialize(term));
+
+            assert.isTrue(Interpreter.isStrictlyEqual(deserialized, term));
+            assert.isFalse(ERTS.regexPatternRegistry.has(ref));
+          });
+        }
+
+        it("registers nothing for a struct with an exported pattern", () => {
+          const exported = Type.tupleGet(
+            Erlang_Re["compile/2"](
+              Type.bitstring("ab"),
+              Type.list([Type.atom("export")]),
+            ),
+            1,
+          );
+
+          const term = buildRegexStruct(exported, "ab", Type.list());
+          const putSpy = sinon.spy(ERTS.regexPatternRegistry, "put");
+
+          try {
+            const deserialized = deserialize(serialize(term, "client"));
+
+            assert.isTrue(Interpreter.isStrictlyEqual(deserialized, term));
+            sinon.assert.notCalled(putSpy);
+          } finally {
+            putSpy.restore();
+          }
+        });
+
+        it("builds the pattern once, when it first runs", () => {
+          const buildSpy = sinon.spy(ERTS.regex, "entryFromParsed");
 
           try {
             const ref = buildRef(106);
@@ -1060,9 +1269,9 @@ describe("Deserializer", () => {
               Type.list(),
             );
 
-            deserialize(serialize(term));
+            deserialize(serializeParsed(term, AB_PLUS));
 
-            sinon.assert.notCalled(compileSpy);
+            sinon.assert.notCalled(buildSpy);
 
             for (let i = 0; i < 2; i++) {
               Erlang_Re["run/3"](
@@ -1072,39 +1281,46 @@ describe("Deserializer", () => {
               );
             }
 
-            sinon.assert.calledOnce(compileSpy);
+            sinon.assert.calledOnce(buildSpy);
           } finally {
-            compileSpy.restore();
+            buildSpy.restore();
           }
         });
 
-        it("the registered pattern is runnable", () => {
-          const ref = buildRef(103);
+        it("the registered pattern runs with no regex compiler loaded", () => {
+          const originalCompiler = ERTS.regexCompiler;
+          ERTS.regexCompiler = null;
 
-          const term = buildRegexStruct(
-            buildRePattern(ref),
-            "a(b+)",
-            Type.list(),
-          );
+          try {
+            const ref = buildRef(103);
 
-          deserialize(serialize(term));
+            const term = buildRegexStruct(
+              buildRePattern(ref),
+              "a(b+)",
+              Type.list(),
+            );
 
-          const result = Erlang_Re["run/3"](
-            Type.bitstring("abbc"),
-            buildRePattern(ref),
-            Type.list(),
-          );
+            deserialize(serializeParsed(term, AB_PLUS));
 
-          assert.deepEqual(
-            result,
-            Type.tuple([
-              Type.atom("match"),
-              Type.list([
-                Type.tuple([Type.integer(0), Type.integer(3)]),
-                Type.tuple([Type.integer(1), Type.integer(2)]),
+            const result = Erlang_Re["run/3"](
+              Type.bitstring("abbc"),
+              buildRePattern(ref),
+              Type.list(),
+            );
+
+            assert.deepEqual(
+              result,
+              Type.tuple([
+                Type.atom("match"),
+                Type.list([
+                  Type.tuple([Type.integer(0), Type.integer(3)]),
+                  Type.tuple([Type.integer(1), Type.integer(2)]),
+                ]),
               ]),
-            ]),
-          );
+            );
+          } finally {
+            ERTS.regexCompiler = originalCompiler;
+          }
         });
 
         it("applies the compile options", () => {
@@ -1116,7 +1332,7 @@ describe("Deserializer", () => {
             Type.list([Type.atom("caseless")]),
           );
 
-          deserialize(serialize(term));
+          deserialize(serializeParsed(term, "ab"));
 
           const result = Erlang_Re["run/3"](
             Type.bitstring("AB"),
@@ -1146,12 +1362,12 @@ describe("Deserializer", () => {
             Type.list(),
           );
 
-          deserialize(serialize(term));
+          deserialize(serializeParsed(term, AB_PLUS));
 
           assert.strictEqual(ERTS.regexPatternRegistry.get(ref), existingEntry);
         });
 
-        it("skips registration for a known ref whose pattern isn't compiled yet", () => {
+        it("skips registration for a known ref whose pattern isn't built yet", () => {
           const ref = buildRef(107);
 
           const term = buildRegexStruct(
@@ -1163,13 +1379,78 @@ describe("Deserializer", () => {
           const putSpy = sinon.spy(ERTS.regexPatternRegistry, "put");
 
           try {
-            deserialize(serialize(term));
-            deserialize(serialize(term));
+            deserialize(serializeParsed(term, AB_PLUS));
+            deserialize(serializeParsed(term, AB_PLUS));
 
             sinon.assert.calledOnce(putSpy);
           } finally {
             putSpy.restore();
           }
+        });
+
+        describe("page snapshot round trip", () => {
+          // Reads the regex back in a page that knows none of its patterns and
+          // has only the regex engine, not the compiler.
+          const testRoundTrip = (term) => {
+            const serialized = serialize(term, "client");
+
+            const originalCompiler = ERTS.regexCompiler;
+            ERTS.regexCompiler = null;
+            ERTS.regexPatternRegistry.clear();
+
+            try {
+              const deserialized = deserialize(serialized);
+
+              assert.isTrue(Interpreter.isStrictlyEqual(deserialized, term));
+
+              assert.deepEqual(
+                Erlang_Re["run/2"](
+                  Type.bitstring("xabb"),
+                  Type.mapGet(deserialized, Type.atom("re_pattern")),
+                ),
+                Type.tuple([
+                  Type.atom("match"),
+                  Type.list([
+                    Type.tuple([Type.integer(1), Type.integer(3)]),
+                    Type.tuple([Type.integer(2), Type.integer(2)]),
+                  ]),
+                ]),
+              );
+
+              // The next snapshot holds the same
+              assert.equal(serialize(deserialized, "client"), serialized);
+            } finally {
+              ERTS.regexCompiler = originalCompiler;
+            }
+          };
+
+          const compile = (opts) =>
+            Type.tupleGet(
+              Erlang_Re["compile/2"](Type.bitstring("a(b+)"), Type.list(opts)),
+              1,
+            );
+
+          it("regex sent by the server", () => {
+            const term = buildRegexStruct(
+              buildRePattern(buildRef(109)),
+              "a(b+)",
+              Type.list(),
+            );
+
+            testRoundTrip(deserialize(serializeParsed(term, AB_PLUS)));
+          });
+
+          it("imported regex", () => {
+            const rePattern = Erlang_Re["import/1"](
+              compile([Type.atom("export")]),
+            );
+
+            testRoundTrip(buildRegexStruct(rePattern, "a(b+)", Type.list()));
+          });
+
+          it("regex compiled from a string", () => {
+            testRoundTrip(buildRegexStruct(compile([]), "a(b+)", Type.list()));
+          });
         });
       });
 
@@ -1846,7 +2127,7 @@ describe("Deserializer", () => {
 
       it("Regex struct, registered under the reference it carries", () => {
         const serialized =
-          '[4,{"t":"m","d":[["are_pattern",{"t":"t","d":["are_pattern","i1","i1","i0",{"t":"r","n":"jnonode@nohost","c":0,"i":[80213,907673603,1311398366]}]}],["aopts",{"t":"l","d":["aunicode","aucp","acaseless"]}],["asource","s(a)b"],["a__struct__","aElixir.Regex"]]}]';
+          '[4,{"t":"m","d":[["are_pattern",{"t":"t","d":["are_pattern","i1","i1","i0",{"t":"r","n":"jnonode@nohost","c":0,"i":[80213,907673603,1311398366]}]}],["aopts",{"t":"l","d":["aunicode","aucp","acaseless"]}],["asource","s(a)b"],["a__struct__","aElixir.Regex"]],"p":[0,[[26,1,null,"a"],"b"]]}]';
 
         const regex = deserialize(serialized);
 

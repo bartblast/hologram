@@ -49,8 +49,9 @@ defmodule Hologram.Compiler.Cache do
   # of all the chunks' MFAs, the size each chunk was folded by, keyed by its MFAs, the struct types
   # with an implementation of a client protocol, and the ones of those whose chunks were merged into
   # the one every page preloads (see Hologram.Compiler.merge_held_chunks/2). A chunk with MFAs and
-  # no bundle info is one still to build. The regex engine's chunk is one of them, with the
-  # signature :regex_engine and no MFAs (see Hologram.Compiler.put_regex_engine_chunk/1).
+  # no bundle info is one still to build. The regex engine's chunk and the regex
+  # compiler's are among them, with the signatures :regex_engine and :regex_compiler and no MFAs
+  # (see Hologram.Compiler.put_regex_chunks/1).
   @type chunks_state :: %{
           bundle_infos: %{MapSet.t(module) => map},
           held_types: MapSet.t(module),
@@ -98,8 +99,18 @@ defmodule Hologram.Compiler.Cache do
         }
 
   # The chunk types are the struct types the page's client code names, with :regex_engine when that
-  # code makes regex patterns.
-  @type page_state :: %{bundle_info: map, chunk_types: [module], modules: MapSet.t(module)}
+  # code makes regex patterns, and :regex_compiler when it compiles one from a string. The waiting
+  # MFAs are the page's async MFAs, and the reached copies the copy MFAs of the page's modules that
+  # they reached in the waiting graph the page was built with (see
+  # Hologram.Compiler.list_reached_copy_mfas/4). They're kept here because the page's MFA list isn't
+  # dumped: the first edit in a new VM checks them too.
+  @type page_state :: %{
+          bundle_info: map,
+          chunk_types: [module],
+          modules: MapSet.t(module),
+          reached_copies: MapSet.t(mfa),
+          waiting_mfas: [mfa]
+        }
 
   @type runtime_state :: %{
           app_versions: keyword(String.t()),
@@ -541,13 +552,14 @@ defmodule Hologram.Compiler.Cache do
   end
 
   @doc """
-  Keeps the modules a page reaches, the struct types its client code names and the info of the
-  bundle built from them, so that the next compile can reuse that bundle when nothing the page
-  reaches has changed, and the page's reachable MFAs in a PLT of their own, which the page
-  partition reads only when the runtime's MFAs changed: the per-compile partition copies the state
-  of every page, and the MFAs are the bulk of it. Put right after the bundle is written, so the
-  state and the file on disk go together. The files the bundle read (`bundle_info.js_inputs`) join
-  the kept paths.
+  Keeps the modules a page reaches, the struct types its client code names, its waiting functions,
+  the waiting copies they reach and the info of the bundle built from them, so that the next compile
+  can reuse that bundle when neither anything the page reaches nor its waiting copies have changed,
+  and the page's reachable MFAs in a PLT of their own, which the page partition reads only when the
+  runtime's MFAs, or what its dynamic calls open, changed: the per-compile partition copies the state
+  of every page, and the MFAs are the bulk of it. Put right after the bundle is written, so the state
+  and the file on disk go together. The files the bundle read (`bundle_info.js_inputs`) join the kept
+  paths.
   """
   @spec put_page(module, page_state, [mfa]) :: :ok
   def put_page(page_module, page_state, mfas) do

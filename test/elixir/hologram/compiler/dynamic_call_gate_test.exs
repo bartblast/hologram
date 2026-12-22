@@ -39,7 +39,12 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
     %{
       beam_elixir_modules: MapSet.new(),
       ir_plt: PLT.start(),
-      runtime: %{exposed: %{}, open: MapSet.new(runtime_open), page_callers: %{}}
+      runtime: %{
+        exposed: %{},
+        indirect_calls: [],
+        open: MapSet.new(runtime_open),
+        page_callers: %{}
+      }
     }
   end
 
@@ -81,10 +86,20 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
     |> CallGraph.get_graph()
   end
 
+  # What the gate opens for with_literal/0, which keeps the site of build/1 closed, when the given
+  # function also makes an indirect call with the given target and argument kinds.
+  defp open_with_indirect_call(target, arg_kinds, caller \\ {Module1, :with_literal, 0}) do
+    graph =
+      Digraph.add_edge(module_1_graph(), caller, {:indirect_call, caller, target, arg_kinds})
+
+    open_from(:with_literal, 0, graph)
+  end
+
   # What the gate opens on a pages graph, which has the runtime's MFAs taken out, for code reached
   # from the given entry function, when Module1.build/1 is a runtime function whose dynamic call its
-  # runtime callers keep closed and every other function of Module1 is page code.
-  defp open_on_pages_from(function, arity) do
+  # runtime callers keep closed and every other function of Module1 is page code. The runtime makes the
+  # given indirect calls.
+  defp open_on_pages_from(function, arity, runtime_indirect_calls \\ []) do
     full_graph = module_1_graph()
     graph = Digraph.remove_vertices(full_graph, [@build, @site])
     entry = {Module1, function, arity}
@@ -94,6 +109,7 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
 
     runtime = %{
       exposed: %{{@build, 0} => MapSet.new([{:__changeset__, 0}])},
+      indirect_calls: runtime_indirect_calls,
       open: MapSet.new(),
       page_callers: %{@build => page_callers}
     }
@@ -212,6 +228,86 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
     test "a page caller outside the reach leaves an exposed runtime call closed" do
       assert open_on_pages_from(:no_call, 0) == MapSet.new()
     end
+
+    test "an indirect call passing a value from state opens a site a named caller keeps closed" do
+      assert open_from(:indirect_with_state_value, 2) == MapSet.new([{:__changeset__, 0}])
+    end
+
+    test "an indirect call passing a written module keeps a site closed" do
+      assert open_from(:indirect_with_literal, 1) == MapSet.new()
+    end
+
+    test "an indirect call passing its function's parameter is followed to that function's callers" do
+      assert open_from(:indirect_with_param_from_literal, 1) == MapSet.new()
+
+      assert open_from(:indirect_with_param_from_state_value, 2) ==
+               MapSet.new([{:__changeset__, 0}])
+    end
+
+    test "an indirect call whose argument list is not written out opens a site" do
+      assert open_from(:indirect_with_unknown_args, 2) == MapSet.new([{:__changeset__, 0}])
+    end
+
+    test "an indirect call of the function's module, name and arity opens a site" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_with_indirect_call({nil, :build, 1}, [:other]) == opened
+      assert open_with_indirect_call({nil, :build, 1}, nil) == opened
+      assert open_with_indirect_call({Module1, :build, 1}, nil) == opened
+      assert open_with_indirect_call({Module1, :build, nil}, nil) == opened
+    end
+
+    test "an indirect call of another module, name or arity keeps a site closed" do
+      assert open_with_indirect_call({Module3, :build, 1}, nil) == MapSet.new()
+      assert open_with_indirect_call({Module3, :build, nil}, nil) == MapSet.new()
+      assert open_with_indirect_call({nil, :forwarding, 1}, [:other]) == MapSet.new()
+      assert open_with_indirect_call({nil, :build, 2}, [:other, :other]) == MapSet.new()
+    end
+
+    test "an indirect call that isn't reached keeps a site closed" do
+      assert open_with_indirect_call({nil, :build, 1}, [:other], {Module1, :no_call, 0}) ==
+               MapSet.new()
+    end
+
+    test "only the argument at the parameter's index decides for an indirect call" do
+      caller = {Module1, :recursive_with_literal, 0}
+
+      for {arg_kinds, opened} <- [
+            {[:literal, :other], []},
+            {[:other, :literal], [{:__changeset__, 0}]}
+          ] do
+        indirect_call = {:indirect_call, caller, {nil, :recursive, 2}, arg_kinds}
+        graph = Digraph.add_edge(module_1_graph(), caller, indirect_call)
+
+        assert open_from(:recursive_with_literal, 0, graph) == MapSet.new(opened)
+      end
+    end
+
+    test "a function that calls itself indirectly ends the walk" do
+      assert open_from(:recursive_indirectly_with_literal, 1) == MapSet.new()
+    end
+
+    test "a page's indirect call opens an exposed runtime call no reached page caller makes" do
+      assert open_on_pages_from(:calling_indirectly_with_state_value, 2) ==
+               MapSet.new([{:__changeset__, 0}])
+    end
+
+    test "a page's indirect call passing a written module keeps an exposed runtime call closed" do
+      assert open_on_pages_from(:calling_indirectly_with_literal, 1) == MapSet.new()
+    end
+
+    test "a runtime's indirect call opens a site in a page's function" do
+      gate = put_in(gate().runtime.indirect_calls, [{{nil, :build, 1}, [:other]}])
+      graph = module_1_graph()
+      entry = {Module1, :with_literal, 0}
+
+      assert open_functions(graph, Digraph.reachable(graph, [entry]), [entry], gate) ==
+               MapSet.new([{:__changeset__, 0}])
+    end
+
+    test "a runtime's indirect call leaves an exposed runtime call closed" do
+      assert open_on_pages_from(:with_literal, 0, [{{nil, :build, 1}, [:other]}]) == MapSet.new()
+    end
   end
 
   describe "open_functions/4, a module built from its BEAM file" do
@@ -238,6 +334,12 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                graph,
                {Module3, :through_inlined_calling_build_remotely, 1},
                {Module3, :inlined_calling_build_remotely, 1}
+             )
+
+      refute Digraph.has_edge?(
+               graph,
+               {Module3, :through_inlined_calling_indirectly, 2},
+               {Module3, :inlined_calling_indirectly, 2}
              )
     end
 
@@ -278,6 +380,7 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
 
         runtime = %{
           exposed: %{{build, 0} => MapSet.new([{:__changeset__, 0}])},
+          indirect_calls: [],
           open: MapSet.new(),
           page_callers: %{build => page_callers}
         }
@@ -287,6 +390,31 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
         assert open_functions(graph, Digraph.reachable(graph, [entry]), [entry], gate) ==
                  MapSet.new([{:__changeset__, 0}])
       end
+    end
+
+    test "an indirect call in a function inlined away is followed to the caller it's inlined into" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:through_inlined_calling_indirectly, 2) == [opened, opened]
+
+      assert open_from_ir_and_beam(:through_inlined_calling_indirectly_with_literal, 1) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
+    test "a spawn on a module the code doesn't name is followed like any indirect call" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:spawning_indirectly_with_state_value, 2) == [opened, opened]
+
+      assert open_from_ir_and_beam(:spawning_indirectly_with_literal, 1) ==
+               [MapSet.new(), MapSet.new()]
+    end
+
+    test "a hibernate/3 on a named module is followed, with or without an edge to its function" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:hibernating_with_state_value, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:hibernating_with_literal, 0) == [MapSet.new(), MapSet.new()]
     end
 
     test "a caller that isn't reached, nor inlined into a reached function, opens nothing" do
@@ -326,6 +454,7 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
 
       assert result == %{
                exposed: %{{@build, 0} => MapSet.new([{:__changeset__, 0}])},
+               indirect_calls: [],
                open: MapSet.new(),
                page_callers: %{
                  @build => [
@@ -383,6 +512,56 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                {@build, 0} => MapSet.new([{:__changeset__, 0}]),
                {{Module1, :forwarding, 1}, 0} => MapSet.new([{:__changeset__, 0}])
              }
+    end
+
+    test "an indirect call between runtime functions is followed to a written module" do
+      runtime_mfas = [
+        @build,
+        {Module1, :calling_indirectly, 2},
+        {Module1, :calling_indirectly_with_literal, 1},
+        {Module1, :with_literal, 0}
+      ]
+
+      result = runtime_dynamic_calls(module_1_graph(), runtime_mfas, PLT.start(), MapSet.new())
+
+      assert result.open == MapSet.new()
+
+      assert result.exposed == %{
+               {@build, 0} => MapSet.new([{:__changeset__, 0}]),
+               {{Module1, :calling_indirectly, 2}, 1} => MapSet.new([{:__changeset__, 0}])
+             }
+    end
+
+    test "an indirect call between runtime functions is followed to a value from state" do
+      runtime_mfas = [
+        @build,
+        {Module1, :calling_indirectly, 2},
+        {Module1, :calling_indirectly_with_state_value, 2},
+        {Module1, :with_literal, 0}
+      ]
+
+      result = runtime_dynamic_calls(module_1_graph(), runtime_mfas, PLT.start(), MapSet.new())
+
+      assert result.open == MapSet.new([{:__changeset__, 0}])
+      assert result.exposed == %{}
+    end
+
+    test "returns the runtime's indirect calls, once and sorted, with parameters as other values" do
+      # The indirect calls of the first two differ only in the kind of the argument.
+      runtime_mfas = [
+        {Module1, :indirect_with_state_value, 2},
+        {Module1, :calling_indirectly, 2},
+        {Module1, :recursive_indirectly, 3},
+        {Module1, :indirect_with_unknown_args, 2}
+      ]
+
+      result = runtime_dynamic_calls(module_1_graph(), runtime_mfas, PLT.start(), MapSet.new())
+
+      assert result.indirect_calls == [
+               {{nil, :build, 1}, [:other]},
+               {{nil, :build, nil}, nil},
+               {{nil, :recursive_indirectly, 3}, [:other, :other, :other]}
+             ]
     end
 
     test "a runtime function inlined into its caller is resolved by what that caller passes" do
