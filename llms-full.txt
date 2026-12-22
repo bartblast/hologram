@@ -1287,6 +1287,8 @@ The `cid` is used to target actions and commands at specific components using th
 - `init/3`: When the component's lifecycle starts as part of server-side page rendering (pages are always first rendered on the server when you navigate to them)
 - `init/2`: When the component's lifecycle starts by being dynamically added to an already-loaded page
 
+There is one exception. When a layout's or component's `init/3` logs the user in or out, Hologram can render the page again, and `init/3` then runs twice. See "When `init/3` Runs Twice" in the Pages documentation.
+
 A component module can define both functions since you may have multiple instances - some starting on the server and others starting directly on the client. Each instance has its own unique `cid` and separate state.
 
 ###### Server-side Initialization (init/3)
@@ -1317,6 +1319,8 @@ end
 ```
 
 A component is rendered as part of a page, so its `init/3` can't end the request. A status set there with `put_status` or `put_redirect` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
+
+A component's `init/3` shouldn't log the user in or out either. Do that in the page's middleware or in a command, as "Logging In Before the Page Renders" in the Middleware documentation shows.
 
 ###### Client-side Initialization (init/2)
 
@@ -1519,6 +1523,18 @@ end
 The `init/3` function is optional. If you don't need to initialize state or perform any preparation, you can omit it entirely - Hologram provides a default implementation that simply returns the `Component` and `Server` structs unchanged.
 
 Server-side middleware attached to the page runs before `init/3`, so you can authenticate, authorize, or enrich the request before the page renders.
+
+##### When `init/3` Runs Twice
+
+A page's `init/3` normally runs once per request. It can run twice when a layout's or component's `init/3` logs the user in or out. If the app has a user entity, or the page has read entities by then, Hologram renders the page again for the new user. Every `init/3` that ran by then runs again, the page's own included.
+
+The second render builds the state from scratch, and the broadcasts and subscriptions the first one queued aren't sent twice. Anything else an `init/3` did is repeated: it writes a row again, sends an email again, or finds a one-time token already used up.
+
+To avoid this, change the user in middleware, which runs before any `init/3`, or in a command. See "Logging In Before the Page Renders" in the Middleware documentation. Hologram logs a warning when a layout's or component's `init/3` changes the user while a page renders. A later version will raise an error there.
+
+A layout or component that logs in only when `server.user_id` is `nil` skips that code in the second render. The user stays logged in, but the broadcasts, subscriptions and stash entries queued in that code are lost.
+
+When the page's own `init/3` calls `put_user_id`, it runs once. Its reads still go through the access rules of the previous user, even the ones after the call, so state filled from them holds what the previous user may read.
 
 ##### Ending the Request
 
@@ -1728,6 +1744,8 @@ end
 To link a stylesheet or other static files from the `<head>`, see the Assets documentation.
 
 Like any component, a layout can't end the request. A status set in its `init/3` raises `Hologram.MisuseError`. Set it in the page's `init/3` (see the Pages documentation) or in the page's middleware.
+
+A layout's `init/3` can read who is logged in, but shouldn't log the user in or out. Do that in the page's middleware or in a command, as "Logging In Before the Page Renders" in the Middleware documentation shows.
 
 #### Component ID
 
@@ -3615,6 +3633,70 @@ end
 
 App-wide concerns are assembled per page or component - a shared base module or composite plugged into the ones that need it. This avoids the anti-pattern of a global gate wrongly applying to public pages (login, registration) that need no auth. Truly-universal concerns that apply to every request - CSRF protection and telemetry, for example - are handled at the framework level, not via your middleware.
 
+#### Logging In Before the Page Renders
+
+Log users in and out, and check what they may access, in middleware or in a command. A layout or component only shows things: its `init/3` reads who is logged in and doesn't change it. It can still have state, load data for the header and handle commands, so a login popup in a navbar that logs in through a command is fine.
+
+A login that needs no form, like one from a "remember me" cookie, goes in middleware:
+
+```elixir
+defmodule MyApp.Middleware.RememberMe do
+  use Hologram.Middleware
+  use Hologram.DB
+
+  alias MyApp.User
+
+  def call(%{user_id: nil} = server, _opts) do
+    log_in(server, get_cookie(server, "remember_token"))
+  end
+
+  def call(server, _opts), do: server
+
+  defp log_in(server, nil), do: server
+
+  defp log_in(server, token) do
+    user =
+      User
+      |> filter(remember_token == ^token)
+      |> one()
+      |> trust()
+      |> DB.read()
+
+    if user do
+      put_user_id(server, user.id)
+    else
+      server
+    end
+  end
+end
+```
+
+`User` is the app's user entity here, with a server-only `remember_token` attribute. The lookup needs `trust()`, since it runs as a visitor, and the access rules normally don't let visitors read users. When the user is already logged in, the first clause doesn't match and nothing is looked up.
+
+Attach it in a base page module, next to the `layout`:
+
+```elixir
+defmodule MyApp.SitePage do
+  defmacro __using__(_opts) do
+    quote do
+      use Hologram.Page
+
+      middleware MyApp.Middleware.RememberMe
+
+      layout MyApp.MainLayout
+    end
+  end
+end
+```
+
+Every page with `use MyApp.SitePage` then logs the user in before anything on it runs, so the page renders once, for the new user. A few things to know:
+
+- Error pages use `Hologram.ErrorPage`, so the base module doesn't reach them. Attach the middleware to each one yourself.
+- It also runs before the page's own commands, but not before the commands of its components.
+- Middleware after it in the chain finds the new `server.user_id`, but still reads and writes entities as the visitor.
+
+A layout or component that logs the user in from its `init/3` makes Hologram render the page again when the app has a user entity, or the page has read entities by then, as the Pages documentation explains. Otherwise the page isn't rendered again, and it keeps what it took from the previous user, like a `server.user_id` that the page's `init/3` put in the state.
+
 #### Dispatch and Scoping
 
 Where middleware runs depends on where it is attached:
@@ -3802,7 +3884,7 @@ These helpers are imported into pages, components, and `use Hologram.Middleware`
 
 If your app uses the data layer, pass the ID of the user's entity, as in `put_user_id(server, user.id)`, where `user` is an entity of the type marked with `user: true`. Access rules and roles then apply to that user, in the browser and on the server. When the user changes, the browser drops the entities the previous user could read and gets the ones the new user can. An ID no user entity can have, like an integer ID from another table, counts as a logged-out visitor there. See The User Entity in the Entities documentation.
 
-Middleware that reads or writes entities does it as the logged-in user too, so it sees only what that user may read. To go past the access rules, use `trust()`, as Access Control describes.
+Middleware that reads or writes entities does it as the user the request arrived with, so it sees only what that user may read. A `put_user_id` earlier in the chain doesn't change that. To go past the access rules, use `trust()`, as Access Control describes.
 
 ##### Session and Cookies
 
