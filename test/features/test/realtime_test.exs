@@ -23,6 +23,7 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page25
   alias HologramFeatureTests.Realtime.Page26
   alias HologramFeatureTests.Realtime.Page27
+  alias HologramFeatureTests.Realtime.Page28
   alias HologramFeatureTests.Realtime.Page3
   alias HologramFeatureTests.Realtime.Page4
   alias HologramFeatureTests.Realtime.Page5
@@ -38,6 +39,7 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_26 {:room, 26}
   @channel_27 {:room, 27}
   @channel_28 {:room, 28}
+  @channel_30 {:room, 30}
   @channel_9 {:room, 9}
 
   describe "broadcasting" do
@@ -410,6 +412,50 @@ defmodule HologramFeatureTests.RealtimeTest do
       Realtime.broadcast_action(@channel_23, :show, message: "delivered after boot subscribe")
 
       assert_text(session, css("#received"), "delivered after boot subscribe")
+    end
+
+    # The other session's broadcast arrives over the stream, so it shows that the server took the
+    # subscription in. The sender's own broadcast comes back only as a self echo, which the server
+    # builds from the receipts the tab sends, so it shows that the client took them in.
+    @sessions 2
+    feature "from middleware that ends the command with a 204", %{
+      sessions: [session_1, session_2]
+    } do
+      session_2 = visit(session_2, Page28)
+
+      session_1 =
+        session_1
+        |> visit(Page28)
+        |> click(button("Subscribe with 204"))
+        |> wait_for_own_subscription(@channel_30)
+
+      click(session_2, button("Broadcast"))
+
+      session_1
+      |> assert_text(css("#deliveries"), "deliveries: 1")
+      |> click(button("Broadcast"))
+      |> assert_text(css("#deliveries"), "deliveries: 2")
+    end
+
+    @sessions 2
+    feature "from middleware that ends the command with a 403", %{
+      sessions: [session_1, session_2]
+    } do
+      session_1 = visit(session_1, Page28)
+      session_2 = visit(session_2, Page28)
+
+      assert_js_error(session_1, "command failed: 403", fn ->
+        click(session_1, button("Subscribe with 403"))
+      end)
+
+      wait_for_own_subscription(session_1, @channel_30)
+
+      click(session_2, button("Broadcast"))
+
+      session_1
+      |> assert_text(css("#deliveries"), "deliveries: 1")
+      |> click(button("Broadcast"))
+      |> assert_text(css("#deliveries"), "deliveries: 2")
     end
   end
 
