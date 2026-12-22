@@ -3523,6 +3523,140 @@ describe("Hologram", () => {
     });
   });
 
+  describe("followCommandRedirect()", () => {
+    const serialized = (term) =>
+      JSON.parse(Serializer.serialize(term, "server"));
+
+    const pageRedirect = {
+      pageModule: serialized(module7),
+      pageParams: serialized(Type.map()),
+      to: "/target",
+      type: "redirect",
+    };
+
+    let assignStub,
+      fetchPageStub,
+      loadNewPageStub,
+      navigation,
+      originalDomEpoch,
+      originalRegistryEpoch;
+
+    beforeEach(() => {
+      originalDomEpoch = Hologram.domEpoch;
+      originalRegistryEpoch = Hologram.registryEpoch;
+
+      Hologram.domEpoch = 3;
+      Hologram.registryEpoch = 3;
+
+      navigation = Hologram.navigationCount;
+
+      assignStub = sinon.stub(BrowserLocation, "assign");
+      fetchPageStub = sinon.stub(Client, "fetchPage");
+      loadNewPageStub = sinon.stub(Hologram, "loadNewPage");
+    });
+
+    afterEach(() => {
+      loadNewPageStub.restore();
+      fetchPageStub.restore();
+      assignStub.restore();
+
+      Hologram.dataLayer = null;
+      Hologram.domEpoch = originalDomEpoch;
+      Hologram.registryEpoch = originalRegistryEpoch;
+    });
+
+    it("fetches the page the redirect names once and loads it under the redirect's path", async () => {
+      const payload = {type: "page"};
+
+      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) =>
+        onSuccess(payload),
+      );
+
+      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
+
+      sinon.assert.calledOnce(fetchPageStub);
+
+      assert.deepStrictEqual(
+        fetchPageStub.firstCall.args[0],
+        Type.tuple([module7, Type.map()]),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        loadNewPageStub,
+        "/target",
+        payload,
+        1,
+        null,
+      );
+
+      sinon.assert.notCalled(assignStub);
+    });
+
+    it("hands a target that names no page to the browser", async () => {
+      await Hologram.followCommandRedirect(
+        {to: "https://example.com/x", type: "redirect"},
+        3,
+        navigation,
+      );
+
+      sinon.assert.calledOnceWithExactly(assignStub, "https://example.com/x");
+      sinon.assert.notCalled(fetchPageStub);
+    });
+
+    it("does nothing once the page the command belongs to is left", async () => {
+      Hologram.registryEpoch = 4;
+
+      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
+
+      assert.equal(Hologram.navigationCount, navigation);
+      sinon.assert.notCalled(fetchPageStub);
+      sinon.assert.notCalled(assignStub);
+    });
+
+    it("does nothing when a navigation began since the command was sent", async () => {
+      Hologram.beginNavigation();
+
+      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
+
+      assert.equal(Hologram.navigationCount, navigation + 1);
+      sinon.assert.notCalled(fetchPageStub);
+      sinon.assert.notCalled(assignStub);
+    });
+
+    // Two commands sent by a double click, each redirected.
+    it("counts as a navigation, so a second redirect of the same moment is dropped", async () => {
+      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
+      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
+
+      assert.equal(Hologram.navigationCount, navigation + 1);
+      sinon.assert.calledOnce(fetchPageStub);
+    });
+
+    it("gives way to a navigation begun while the page is fetched", async () => {
+      let onPage;
+
+      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+        onPage = onSuccess;
+      });
+
+      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
+
+      Hologram.beginNavigation();
+      onPage({type: "page"});
+
+      sinon.assert.notCalled(loadNewPageStub);
+    });
+
+    it("loads the target afresh with no fetch in a tab the server stopped serving", async () => {
+      Hologram.dataLayer = {saved: async () => null, stopped: () => true};
+
+      await Hologram.followCommandRedirect(pageRedirect, 3, navigation);
+
+      sinon.assert.calledOnceWithExactly(assignStub, "/target");
+      sinon.assert.notCalled(fetchPageStub);
+    });
+  });
+
   describe("handleUiEvent()", () => {
     let executeActionStub,
       clientSendCommandStub,

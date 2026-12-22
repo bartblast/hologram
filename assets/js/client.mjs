@@ -358,9 +358,15 @@ export default class Client {
   // session's token and reattaches its stream under it (see #recoverToken). One whose browser moved
   // to another user reloads the page instead, so a command never runs as someone else than the user
   // the page shows.
+  //
+  // A redirect the reply carries, which the command's middleware ended it with, is followed only
+  // when no navigation began since the command was sent, so that what the visitor did last is what
+  // they get.
   static async sendCommand(command, epoch = Hologram.registryEpoch) {
     // Read once, so that the reply is compared with the identity its own payload named.
     const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
+
+    const navigation = Hologram.navigationCount;
 
     // Serialized once: a command sent again goes as it went the first time, to the module it was
     // sent to even when the user has navigated since.
@@ -373,13 +379,22 @@ export default class Client {
       command,
       epoch,
       sentIdentity,
+      navigation,
       body,
       true,
     );
 
     if (refusal !== null) {
       await $.#recoverToken(refusal);
-      await $.#postCommand(command, epoch, sentIdentity, body, false);
+
+      await $.#postCommand(
+        command,
+        epoch,
+        sentIdentity,
+        navigation,
+        body,
+        false,
+      );
     }
   }
 
@@ -506,8 +521,14 @@ export default class Client {
   // Sends a command's request and takes in its reply. Answers the refusal to recover from when the
   // CSRF check refused it, the browser having moved to another session of the same user, and
   // mayRecover allows it, and null otherwise.
-  // Deps: [:maps.get/2]
-  static async #postCommand(command, epoch, sentIdentity, body, mayRecover) {
+  static async #postCommand(
+    command,
+    epoch,
+    sentIdentity,
+    navigation,
+    body,
+    mayRecover,
+  ) {
     // Read when sent, so that a command sent again goes with the token and the seal it was
     // recovered with.
     const sentToken = globalThis.Hologram.csrfToken;
@@ -553,117 +574,14 @@ export default class Client {
         $.#failCommand(response.status);
       }
 
-      // The chunks are the ones the struct types in the next action and in the self echoes need
-      // (see Hologram.schedulePushedAction). A reply from a server that names none has none.
-      const {
-        action,
-        chunks = [],
-        identity: replyIdentity,
-        selfEchoChannels: serializedSelfEchoChannels,
-        selfEchoes: serializedSelfEchoes,
-        status,
-        subReceiptAdds: serializedSubReceiptAdds,
-        subReceiptDrops: serializedSubReceiptDrops,
-        subReceiptDropsRefused = false,
-      } = await response.json();
-
-      if (status === 0) {
-        $.#failCommand(action);
-      }
-
-      const nextAction = Deserializer.deserialize(action);
-      const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
-
-      // A reply that names no identity was made for the one the command was sent under. Null when
-      // the command named none, and then there is nothing to compare.
-      const replyTag =
-        replyIdentity?.identityTag ?? sentIdentity?.identityTag ?? null;
-
-      // Another identity than the latest one the tab knows, say because it changed while the reply
-      // was on its way. What the reply pushes was made for a user the tab doesn't follow, and would
-      // write as the one it holds.
-      if (replyTag !== null && replyTag !== IdentityTracker.tag) {
-        if (!Type.isNil(nextAction) || selfEchoes.data.length > 0) {
-          console.warn(
-            "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
-            Interpreter.inspect(
-              Erlang_Maps["get/2"](Type.atom("name"), command),
-            ),
-          );
-        }
-
-        return null;
-      }
-
-      // Past the identity check, so that a reply made for another identity changes no receipts
-      // either. A reply whose page has been left changes none: the registry answers for the page
-      // mounted since, whose subscriptions the left page's command knew nothing of.
-      if (!Hologram.isPageLeft(epoch)) {
-        App.subscriptionReceiptRegistry.mergeReply(
-          Deserializer.deserialize(serializedSubReceiptAdds),
-          Deserializer.deserialize(serializedSubReceiptDrops),
-          subReceiptDropsRefused,
-        );
-      }
-
-      // The command ran as the user the reply's seal names, which a command that signs a user in
-      // makes another one than the page's period was rendered for. The page on screen acts for that
-      // user from now on. Taken only here, past the identity check: a reply made for another
-      // identity is dropped, and the page goes on acting for the user it acted for. So is the seal
-      // of a reply whose period isn't the one lasting now, which the check above doesn't see when
-      // the command named no identity: the tab had moved past its identity when it arrived, or
-      // moved on while its body was on its way. Nor is the seal of a reply whose page has been left:
-      // the page mounted since was answered for a user of its own, which a login kept in a session
-      // entry of the app's can change without the period moving on.
-      const userSeal = response.headers.get(IdentityTracker.SEAL_HEADER);
-
-      if (
-        userSeal !== null &&
-        identity.period === IdentityTracker.period &&
-        !Hologram.isPageLeft(epoch)
-      ) {
-        globalThis.Hologram.pageUserSeal = userSeal;
-      }
-
-      if (replyIdentity) {
-        // So that the tab holds the new user when what the reply pushes is scheduled.
-        Hologram.dataLayer?.followReplyIdentity(replyIdentity);
-      }
-
-      if (!Type.isNil(nextAction)) {
-        Hologram.schedulePushedAction(nextAction, chunks, epoch);
-      }
-
-      // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
-      // another tab goes: to the page on screen when it arrives, since the subscription it answers
-      // may have survived a navigation (a layout's, say), and nowhere when its target is not on
-      // that page, the way SSE skips a pushed action for a cid the page does not hold. The server
-      // picked the targets from the subscriptions the command was sent with, so one of them can
-      // be a component only the page since left had, or one the page mounted since holds without
-      // the subscription. So once the page the command was sent from has been left, an echo also
-      // needs the receipt for its {channel, target}. While that page is still the one mounted, the
-      // targets are its own subscriptions, and the receipt check is skipped: a receipt another
-      // command's reply carries may still be on its way. A reply from a server of an earlier release
-      // names no channels, and its echoes get the target check alone.
-      const selfEchoChannels =
-        serializedSelfEchoChannels === undefined || !Hologram.isPageLeft(epoch)
-          ? null
-          : Deserializer.deserialize(serializedSelfEchoChannels).data;
-
-      selfEchoes.data.forEach((action, index) => {
-        const target = Erlang_Maps["get/2"](Type.atom("target"), action);
-
-        if (
-          ComponentRegistry.isCidRegistered(target) &&
-          (selfEchoChannels === null ||
-            App.subscriptionReceiptRegistry.has(
-              selfEchoChannels[index],
-              target,
-            ))
-        ) {
-          Hologram.schedulePushedAction(action, chunks);
-        }
-      });
+      await $.#takeReply(
+        response,
+        command,
+        epoch,
+        sentIdentity,
+        navigation,
+        identity,
+      );
 
       return null;
     } catch (error) {
@@ -796,6 +714,133 @@ export default class Client {
 
     if (answer !== null) {
       IdentityTracker.observe(answer);
+    }
+  }
+
+  // Takes in what a command's reply carries: its receipts, its user, the actions it pushes and the
+  // redirect the command's middleware ended it with. Takes what observeIdentity answered for the
+  // response.
+  // Deps: [:maps.get/2]
+  static async #takeReply(
+    response,
+    command,
+    epoch,
+    sentIdentity,
+    navigation,
+    identity,
+  ) {
+    // The chunks are the ones the struct types in the next action and in the self echoes need
+    // (see Hologram.schedulePushedAction). A reply from a server that names none has none.
+    const {
+      action,
+      chunks = [],
+      identity: replyIdentity,
+      redirect = null,
+      selfEchoChannels: serializedSelfEchoChannels,
+      selfEchoes: serializedSelfEchoes,
+      status,
+      subReceiptAdds: serializedSubReceiptAdds,
+      subReceiptDrops: serializedSubReceiptDrops,
+      subReceiptDropsRefused = false,
+    } = await response.json();
+
+    if (status === 0) {
+      $.#failCommand(action);
+    }
+
+    const nextAction = Deserializer.deserialize(action);
+    const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
+
+    // A reply that names no identity was made for the one the command was sent under. Null when
+    // the command named none, and then there is nothing to compare.
+    const replyTag =
+      replyIdentity?.identityTag ?? sentIdentity?.identityTag ?? null;
+
+    // Another identity than the latest one the tab knows, say because it changed while the reply
+    // was on its way. What the reply pushes was made for a user the tab doesn't follow, and would
+    // write as the one it holds. A redirect is dropped with it.
+    if (replyTag !== null && replyTag !== IdentityTracker.tag) {
+      if (!Type.isNil(nextAction) || selfEchoes.data.length > 0 || redirect) {
+        console.warn(
+          "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+          Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), command)),
+        );
+      }
+
+      return;
+    }
+
+    // Past the identity check, so that a reply made for another identity changes no receipts
+    // either. A reply whose page has been left changes none: the registry answers for the page
+    // mounted since, whose subscriptions the left page's command knew nothing of.
+    if (!Hologram.isPageLeft(epoch)) {
+      App.subscriptionReceiptRegistry.mergeReply(
+        Deserializer.deserialize(serializedSubReceiptAdds),
+        Deserializer.deserialize(serializedSubReceiptDrops),
+        subReceiptDropsRefused,
+      );
+    }
+
+    // The command ran as the user the reply's seal names, which a command that signs a user in
+    // makes another one than the page's period was rendered for. The page on screen acts for that
+    // user from now on. Taken only here, past the identity check: a reply made for another
+    // identity is dropped, and the page goes on acting for the user it acted for. So is the seal
+    // of a reply whose period isn't the one lasting now, which the check above doesn't see when
+    // the command named no identity: the tab had moved past its identity when it arrived, or
+    // moved on while its body was on its way. Nor is the seal of a reply whose page has been left:
+    // the page mounted since was answered for a user of its own, which a login kept in a session
+    // entry of the app's can change without the period moving on.
+    const userSeal = response.headers.get(IdentityTracker.SEAL_HEADER);
+
+    if (
+      userSeal !== null &&
+      identity.period === IdentityTracker.period &&
+      !Hologram.isPageLeft(epoch)
+    ) {
+      globalThis.Hologram.pageUserSeal = userSeal;
+    }
+
+    if (replyIdentity) {
+      // So that the tab holds the new user when what the reply pushes is scheduled.
+      Hologram.dataLayer?.followReplyIdentity(replyIdentity);
+    }
+
+    if (!Type.isNil(nextAction)) {
+      Hologram.schedulePushedAction(nextAction, chunks, epoch);
+    }
+
+    // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
+    // another tab goes: to the page on screen when it arrives, since the subscription it answers
+    // may have survived a navigation (a layout's, say), and nowhere when its target is not on
+    // that page, the way SSE skips a pushed action for a cid the page does not hold. The server
+    // picked the targets from the subscriptions the command was sent with, so one of them can
+    // be a component only the page since left had, or one the page mounted since holds without
+    // the subscription. So once the page the command was sent from has been left, an echo also
+    // needs the receipt for its {channel, target}. While that page is still the one mounted, the
+    // targets are its own subscriptions, and the receipt check is skipped: a receipt another
+    // command's reply carries may still be on its way. A reply from a server of an earlier release
+    // names no channels, and its echoes get the target check alone.
+    const selfEchoChannels =
+      serializedSelfEchoChannels === undefined || !Hologram.isPageLeft(epoch)
+        ? null
+        : Deserializer.deserialize(serializedSelfEchoChannels).data;
+
+    selfEchoes.data.forEach((action, index) => {
+      const target = Erlang_Maps["get/2"](Type.atom("target"), action);
+
+      if (
+        ComponentRegistry.isCidRegistered(target) &&
+        (selfEchoChannels === null ||
+          App.subscriptionReceiptRegistry.has(selfEchoChannels[index], target))
+      ) {
+        Hologram.schedulePushedAction(action, chunks);
+      }
+    });
+
+    // Not awaited: a page that fails to load reports itself, and checking the stream's identity
+    // doesn't wait for a page.
+    if (redirect) {
+      Hologram.followCommandRedirect(redirect, epoch, navigation);
     }
   }
 

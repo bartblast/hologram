@@ -3477,6 +3477,170 @@ describe("Client", () => {
       assert.equal(stored.data[2].text, "token-b");
     });
 
+    describe("with a redirect", () => {
+      const redirect = {
+        pageModule: serialized(Type.alias("MyPage")),
+        pageParams: serialized(Type.map()),
+        to: "/my-page",
+        type: "redirect",
+      };
+
+      const identity = {
+        actorEntityId: "entity-2",
+        actorKey: "u2",
+        identityTag: "2.tag-2",
+        userRow: {put_entity: {"MyApp.User": [{id: "entity-2"}]}},
+      };
+
+      const receipt = Type.tuple([
+        Type.bitstring("ch1"),
+        Type.bitstring("page"),
+        Type.bitstring("receipt-1"),
+      ]);
+
+      const replyWith = (fields) => ({
+        headers: new Headers({"hologram-identity-tag": "2.tag-2"}),
+        ok: true,
+        json: async () => ({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list([receipt])),
+          subReceiptDrops: serialized(Type.list()),
+          ...fields,
+        }),
+      });
+
+      let followingIdentity,
+        followingRedirect,
+        originalDataLayer,
+        originalNavigationCount,
+        warning;
+
+      beforeEach(() => {
+        originalDataLayer = Hologram.dataLayer;
+        originalNavigationCount = Hologram.navigationCount;
+
+        followingIdentity = sinon.spy();
+
+        followingRedirect = sinon
+          .stub(Hologram, "followCommandRedirect")
+          .resolves();
+
+        warning = sinon.stub(console, "warn");
+
+        Hologram.dataLayer = {
+          catchUpIdentity: () => null,
+          commandIdentity: () => null,
+          followReplyIdentity: followingIdentity,
+        };
+
+        Hologram.navigationCount = 7;
+      });
+
+      afterEach(() => {
+        Hologram.dataLayer = originalDataLayer;
+        Hologram.navigationCount = originalNavigationCount;
+      });
+
+      it("follows it with the epoch and the navigation count of when the command was sent", async () => {
+        sinon.stub(globalThis, "fetch").callsFake(async () => {
+          Hologram.navigationCount = 8;
+
+          return replyWith({redirect});
+        });
+
+        await Client.sendCommand(command, 3);
+
+        sinon.assert.calledOnceWithExactly(followingRedirect, redirect, 3, 7);
+        sinon.assert.notCalled(warning);
+      });
+
+      it("keeps the navigation count of the first send for a command sent again", async () => {
+        const refusal = {
+          headers: new Headers({
+            "hologram-csrf-token": "new-token",
+            "hologram-identity-tag": "2.tag-2",
+          }),
+          ok: false,
+          status: 403,
+        };
+
+        fetchStub = sinon.stub(globalThis, "fetch");
+
+        fetchStub.onFirstCall().callsFake(async () => {
+          Hologram.navigationCount = 8;
+
+          return refusal;
+        });
+
+        fetchStub.onSecondCall().resolves(replyWith({redirect}));
+
+        sinon.stub(Sse, "reattach").resolves(true);
+
+        await Client.sendCommand(command, 3);
+
+        sinon.assert.calledTwice(fetchStub);
+        sinon.assert.calledOnceWithExactly(followingRedirect, redirect, 3, 7);
+      });
+
+      // The page it leads to is asked for with the receipts and as the user the reply brings.
+      it("follows it after merging the receipts and following the identity", async () => {
+        let receiptsSeen;
+
+        followingRedirect.callsFake(async () => {
+          receiptsSeen = App.subscriptionReceiptRegistry.entries.size;
+        });
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(replyWith({identity, redirect}));
+
+        await Client.sendCommand(command);
+
+        assert.equal(receiptsSeen, 1);
+        sinon.assert.callOrder(followingIdentity, followingRedirect);
+      });
+
+      it("doesn't wait for the page it leads to", async () => {
+        followingRedirect.returns(new Promise(() => {}));
+
+        sinon.stub(globalThis, "fetch").resolves(replyWith({redirect}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.calledOnce(followingRedirect);
+      });
+
+      it("drops it and warns when the reply was made for another identity than the latest one", async () => {
+        IdentityTracker.observe("3.tag-3");
+
+        sinon.stub(Client, "settleIdentity").resolves();
+
+        sinon
+          .stub(globalThis, "fetch")
+          .resolves(replyWith({identity, redirect}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.notCalled(followingRedirect);
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: dropped the actions of a command's reply that was made for another identity than the latest one:",
+          ":my_command",
+        );
+      });
+
+      it("follows nothing when the reply carries none", async () => {
+        sinon.stub(globalThis, "fetch").resolves(replyWith({}));
+
+        await Client.sendCommand(command);
+
+        sinon.assert.notCalled(followingRedirect);
+      });
+    });
+
     describe("the receipts of a reply whose page has been left", () => {
       const keptReceipt = Type.tuple([
         Type.atom("room_a"),

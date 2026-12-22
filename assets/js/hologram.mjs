@@ -131,10 +131,10 @@ export default class Hologram {
   static isServedStateMounted = false;
 
   // Made public to make tests easier
-  // The navigations begun so far: every click on a link and every page an action puts, every page
-  // loadNewPage is asked for, and every popstate. A page on its way - its fetch, a redirect's hop,
-  // the frame it is shown in - is dropped when a navigation was begun after it, so that what the
-  // visitor did last is what they get.
+  // The navigations begun so far: every click on a link, every page an action puts, every redirect
+  // of a command that is followed, every page loadNewPage is asked for, and every popstate. A page
+  // on its way - its fetch, a redirect's hop, the frame it is shown in - is dropped when a
+  // navigation was begun after it, so that what the visitor did last is what they get.
   static navigationCount = 0;
 
   // Made public to make tests easier
@@ -624,6 +624,30 @@ export default class Hologram {
         () => Hologram.handlePrefetchPageNotPage(mapKey),
       );
     }
+  }
+
+  // Goes where the middleware that ended a command said to go, by asking for the page it named, so
+  // that the page's middleware and init/3 run once.
+  //
+  // Given the epoch of the page the command belongs to and the count of navigations when it was
+  // sent. The redirect is dropped once that page is left, and when a navigation was begun since:
+  // what the visitor did last is what they get, and only the first of two redirects a double click
+  // brings is followed.
+  //
+  // A stopped tab hands the target to the browser before anything is fetched, since loadNewPage
+  // checks for the stop only after the fetch, and the target would run twice.
+  static async followCommandRedirect(redirect, epoch, navigation) {
+    if ($.isPageLeft(epoch) || $.navigationCount !== navigation) {
+      return;
+    }
+
+    const ownNavigation = $.beginNavigation();
+
+    if ($.isStopped()) {
+      return $.loadAfresh(ownNavigation, redirect.to);
+    }
+
+    return $.#followRedirect(redirect, 0, null, ownNavigation);
   }
 
   // Made public to make tests easier
