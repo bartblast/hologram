@@ -9347,7 +9347,7 @@ Some code can't wait for a task. A function that awaits one raises an error ther
 
 - Templates, `init/2` and derived fields. Await the task in an action, or a function it calls, and put the result in state. A template that calls a function that awaits raises on every render in the browser, even when the call sits in a branch that never runs, because the whole template becomes code that waits.
 - Callbacks inside an Elixir function that JavaScript calls, like one you pass to `JS.call/3`.
-- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `URI.encode/2` and `DB.transaction`.
+- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `DB.transaction`.
 - Calls the compiler can't follow, like `apply/3` or a call through a module held in a variable. `mod.run(items, fn item -> ... end)` raises when the callback awaits, while the same call written as `MyApp.Impl.run(items, fn item -> ... end)` waits.
 
 Where a callback can't wait, a `for` comprehension in the action can, since it runs as part of the action.
@@ -10005,12 +10005,14 @@ The Client Runtime reference page on the website shows live statistics for the n
 
 A call graph of the Elixir standard library shows which Erlang functions each Elixir function depends on. A function's progress is the percentage of those Erlang functions that are done. A module's progress is the average of its functions' progress. Overall Elixir progress is the average across all Elixir functions, and overall Erlang progress is the percentage of Erlang functions that are done.
 
+An Elixir function the compiler can't compile yet, like `Process.sleep/1`, doesn't run in the browser. A function that calls it, directly or through other functions, isn't done either. In the progress of that function, the missing one counts like an Erlang function that isn't done.
+
 Each Elixir and OTP pair has its own statuses and numbers, because the standard library and its bytecode change between versions.
 
 ##### Status Meanings
 
-- **done** - Runs in the browser. An Erlang function is done when it's ported by hand or compiled from BEAM bytecode, and so is everything it calls. An Elixir function is done when all the Erlang functions it depends on are done
-- **in progress** - For an Elixir function, only some of the Erlang functions it depends on are done. It often works in typical scenarios, when the missing ones are only called in rare code branches or edge cases. For an Erlang function, work on it has started
+- **done** - Runs in the browser. An Erlang function is done when it's ported by hand or compiled from BEAM bytecode, and so is everything it calls. An Elixir function is done when all the Erlang functions it depends on are done and the compiler can compile every Elixir function it calls
+- **in progress** - For an Elixir function, only some of the functions it depends on are done. It often works in typical scenarios, when the missing ones are only called in rare code branches or edge cases. For an Erlang function, work on it has started
 - **todo** - Doesn't run in the browser yet
 
 #### Implementation Scope
