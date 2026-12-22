@@ -1101,6 +1101,11 @@ defmodule Hologram.Compiler.CallGraph do
   With the module's definition IR, an Elixir module gets the dynamic calls of each of its IR
   functions too (see `t:dynamic_call/0`), named by the IR function. They go on the function of the
   same name and arity, when the BEAM file has it, and on each function erlc inlined it into.
+
+  With client stacktraces on, each compiled function also gets an edge to every function the guards of
+  its IR clauses call. The clause heads are rendered next to the compiled code, for the attempted
+  clauses of an error report, and their guards call ports where the compiled code tests types in place.
+  The setting is in the info's digest, so a change of it builds the module again.
   """
   # WARNING: a change in what this adds to the graph needs a bump of @dump_version (see the warning
   # there), or a kept graph dump keeps what the previous code added.
@@ -2764,6 +2769,24 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # The edges to the functions called in the guards of the module's compiled functions, which the
+  # clause heads rendered for error reports call (see build_beam_module/4).
+  defp beam_clause_head_edges(_module, _info, nil), do: []
+
+  defp beam_clause_head_edges(module, info, module_def) do
+    if Hologram.client_stacktraces?() do
+      for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <-
+            module_def.body.expressions,
+          Map.has_key?(info.compiled, {name, arity}),
+          callee <- list_remote_calls(clause.guards),
+          uniq: true do
+        {{module, name, arity}, callee}
+      end
+    else
+      []
+    end
+  end
+
   defp beam_dynamic_call_edges(_module, _info, nil), do: []
 
   defp beam_dynamic_call_edges(module, info, module_def) do
@@ -2833,6 +2856,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     edges =
       beam_call_edges(call_graph, module, info, protocol?) ++
+        beam_clause_head_edges(module, info, module_def) ++
         beam_dynamic_call_edges(module, info, module_def)
 
     update_graph(call_graph.pid, fn graph ->
@@ -3635,6 +3659,44 @@ defmodule Hologram.Compiler.CallGraph do
       module == :re or enclosing_function(caller) in @pattern_running_mfas
     end)
   end
+
+  # The functions of named modules the given IR calls remotely, with repeats. :erlang.andalso/2 and
+  # :erlang.orelse/2 aren't listed, since the encoder writes them as JavaScript operators (see build/3).
+  defp list_remote_calls(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: :erlang},
+         function: function,
+         args: [_left, _right] = args
+       })
+       when function in [:andalso, :orelse] do
+    list_remote_calls(args)
+  end
+
+  defp list_remote_calls(%IR.RemoteFunctionCall{
+         module: %IR.AtomType{value: module},
+         function: function,
+         args: args
+       }) do
+    [{module, function, length(args)} | list_remote_calls(args)]
+  end
+
+  defp list_remote_calls(%_struct{} = ir) do
+    ir
+    |> Map.from_struct()
+    |> Map.values()
+    |> list_remote_calls()
+  end
+
+  defp list_remote_calls(list) when is_list(list) do
+    Enum.flat_map(list, &list_remote_calls/1)
+  end
+
+  defp list_remote_calls(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> list_remote_calls()
+  end
+
+  defp list_remote_calls(_ir), do: []
 
   defp maybe_add_ecto_schema_call_graph_edges(call_graph, module) do
     if module_flag?(call_graph, module, :ecto_schema?) do

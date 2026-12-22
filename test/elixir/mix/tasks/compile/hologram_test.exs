@@ -9126,6 +9126,55 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
 
     @tag timeout: 600_000
+    test "have the bundles of a build from scratch after client stacktraces changed", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # Only the clause heads of its private function call :erlang.is_port/1.
+      edit_incremental_source(IncrementalBuild.SplitHelper, """
+      defmodule Hologram.Test.IncrementalBuild.SplitHelper do
+        def text_1, do: text(Process.get(:my_key))
+
+        def text_2, do: "split 2"
+
+        defp text(value) when is_port(value) or is_nil(value), do: "split 1"
+      end
+      """)
+
+      Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.SplitHelper])
+
+      clause_head_edge? = fn ->
+        CallGraph.has_edge?(
+          cache_state().call_graph,
+          {IncrementalBuild.SplitHelper, :text, 1},
+          {:erlang, :is_port, 1}
+        )
+      end
+
+      Application.put_env(:hologram, :client_stacktraces, true)
+      on_record = build_from_scratch(opts)
+      assert clause_head_edge?.()
+
+      # Changed in the running VM.
+      Application.put_env(:hologram, :client_stacktraces, false)
+      changed_off_record = build_incrementally(opts)
+      refute clause_head_edge?.()
+
+      # Changed back in a new VM, which finds the dumps made with the setting off.
+      Application.put_env(:hologram, :client_stacktraces, true)
+      Cache.reset()
+      changed_on_record = build_incrementally(opts)
+      assert clause_head_edge?.()
+
+      Application.put_env(:hologram, :client_stacktraces, false)
+      off_record = build_from_scratch(opts)
+
+      assert list_changed_bundles(changed_off_record, off_record) == []
+      assert list_changed_bundles(changed_on_record, on_record) == []
+    end
+
+    @tag timeout: 600_000
     test "put what an added broadcast caller compiled from its BEAM file references in the runtime",
          %{opts: opts} do
       Application.put_env(:hologram, :bytecode_elixir_modules, [IncrementalBuild.Broadcaster])

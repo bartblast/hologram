@@ -177,8 +177,9 @@ defmodule Hologram.Compiler.CompiledErlang do
   Returns the digest of everything the given module's info is built from: the path and content of
   its BEAM file, the server-only attributes of the entity types it names, with their defaults (see
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.list_hidden/1`), its hand-ported functions, for an
-  Elixir module the manually ported ones, the compiler's own code, the Erlang/OTP version and
-  whether pausable execution is on. Returns `:missing` when the module has no BEAM file.
+  Elixir module the manually ported ones and whether client stacktraces are on, the compiler's own
+  code, the Erlang/OTP version and whether pausable execution is on. Returns `:missing` when the
+  module has no BEAM file.
 
   The BEAM file is looked up in the given consolidated ones first, as in `info/3`.
 
@@ -191,7 +192,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     case read_beam(module, consolidated_beams) do
       {beam_path, binary} ->
         hand_ported = hand_ported_functions(module, erlang_js_dir)
-        build_digest(beam_path, binary, hand_ported, manually_ported_functions(module))
+        build_digest(module, beam_path, binary, hand_ported, manually_ported_functions(module))
 
       nil ->
         :missing
@@ -294,7 +295,7 @@ defmodule Hologram.Compiler.CompiledErlang do
         %{
           beam_path: beam_path,
           compiled: compiled,
-          digest: build_digest(beam_path, binary, hand_ported, manually_ported),
+          digest: build_digest(module, beam_path, binary, hand_ported, manually_ported),
           pause_targets: pause_targets,
           records?: beam_file.records != [],
           skipped: skipped
@@ -321,10 +322,12 @@ defmodule Hologram.Compiler.CompiledErlang do
   # listed from the original binary: a hidden one lists none. The struct keys of their entity types
   # count too, because the rewrite hides a map that has every key of the struct, and a field added
   # to the entity type changes that without changing the binary. The pausable execution setting
-  # counts because sends and receives are compiled only with it on. An Erlang module has no manually
-  # ported functions, and an Elixir one has no port file.
+  # counts because sends and receives are compiled only with it on. The client stacktraces setting
+  # counts for an Elixir module, because the call graph has the calls of its clause heads only with it
+  # on (see CallGraph.build_beam_module/4). An Erlang module has no manually ported functions, and an
+  # Elixir one has no port file.
   # sobelow_skip ["Crypto.WeakHash"]
-  defp build_digest(beam_path, binary, hand_ported, manually_ported) do
+  defp build_digest(module, beam_path, binary, hand_ported, manually_ported) do
     ported = MapSet.union(hand_ported, manually_ported)
     hidden = ServerOnlyDefaults.list_hidden(binary)
 
@@ -342,8 +345,10 @@ defmodule Hologram.Compiler.CompiledErlang do
 
     otp_version = {System.otp_release(), :erlang.system_info(:version)}
 
+    clause_heads? = Reflection.alias?(module) and Hologram.client_stacktraces?()
+
     {beam_path, :erlang.md5(binary), hidden, struct_keys, Enum.sort(ported), compiler_digests,
-     otp_version, Hologram.pausable_execution?()}
+     otp_version, Hologram.pausable_execution?(), clause_heads?}
     |> :erlang.term_to_binary(minor_version: 2)
     |> :erlang.md5()
   end

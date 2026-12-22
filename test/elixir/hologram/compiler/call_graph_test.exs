@@ -56,6 +56,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module47
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module48
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module49
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module5
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module6
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
@@ -2794,6 +2795,34 @@ defmodule Hologram.Compiler.CallGraphTest do
       dynamic_call = {:dynamic_call, {MyModule, :inner, 1}, :__changeset__, 0, {:param, 0}}
 
       assert has_edge?(call_graph, {MyModule, :outer, 1}, dynamic_call)
+    end
+
+    test "adds the edges of the functions the clause heads call",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module49, @erlang_js_dir)
+
+      build_beam_module(call_graph, Module49, info, IR.for_module(Module49))
+
+      my_fun_1 = {Module49, :my_fun_1, 1}
+      my_fun_2 = {Module49, :my_fun_2, 1}
+
+      assert has_edge?(call_graph, my_fun_1, {:erlang, :is_number, 1})
+      assert has_edge?(call_graph, my_fun_1, {:erlang, :is_binary, 1})
+      assert has_edge?(call_graph, my_fun_2, {:erlang, :>, 2})
+
+      # The encoder writes it as a JavaScript operator.
+      refute has_edge?(call_graph, my_fun_1, {:erlang, :orelse, 2})
+    end
+
+    test "adds no edges of the clause heads of a function erlc inlined away",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module49, @erlang_js_dir)
+      refute Map.has_key?(info.compiled, {:my_fun_4, 1})
+
+      build_beam_module(call_graph, Module49, info, IR.for_module(Module49))
+
+      refute has_vertex?(call_graph, {Module49, :my_fun_4, 1})
+      refute has_vertex?(call_graph, {:erlang, :is_pid, 1})
     end
   end
 
