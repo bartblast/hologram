@@ -234,6 +234,214 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "dist_spawn_request/4" do
+    # The client-only tests have no counterpart here:
+    # "nonode@nohost is another node"
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    @mfa {:erlang, :is_atom, [:a]}
+
+    defp dist_request(options, type) do
+      :erts_internal.dist_spawn_request(:a@b, @mfa, options, type)
+    end
+
+    # The BEAM answers a later request of the same process after the earlier ones.
+    defp refute_more_dist_messages do
+      ref = dist_request([reply_tag: :last], :spawn_request)
+
+      assert_receive message
+      assert message == {:last, ref, :error, :noconnection}
+    end
+
+    defp assert_request_answer(options, tag, reason) do
+      ref = dist_request(options, :spawn_request)
+
+      assert is_reference(ref)
+      assert_receive message
+      assert message == {tag, ref, :error, reason}
+    end
+
+    defp assert_spawn_opt_answer(type, options, monitor?) do
+      assert {ref, ^monitor?} = dist_request(options, type)
+      assert is_reference(ref)
+      assert_receive message
+      assert message == {:spawn_reply, ref, :error, :noconnection}
+    end
+
+    test "sends noconnection, and says whether there's a monitor option for spawn_opt" do
+      for {options, monitor?} <- [
+            {[], false},
+            {[:link], false},
+            {[link: []], false},
+            {[link: [:priority]], false},
+            {[:monitor], true},
+            {[:monitor, :link], true},
+            {[monitor: []], true},
+            {[monitor: [tag: :my_tag]], true}
+          ] do
+        assert_spawn_opt_answer(:spawn_opt, options, monitor?)
+        assert_request_answer(options, :spawn_reply, :noconnection)
+      end
+
+      refute_more_dist_messages()
+    end
+
+    test "makes no link, monitor or alias" do
+      options = [:link, {:monitor, [alias: :explicit_unalias]}]
+      {spawn_opt_ref, true} = dist_request(options, :spawn_opt)
+
+      for ref <- [spawn_opt_ref, dist_request(options, :spawn_request)] do
+        assert_receive {:spawn_reply, ^ref, :error, :noconnection}
+        refute :erlang.unalias(ref)
+      end
+
+      assert Process.info(self(), :links) == {:links, []}
+      assert Process.info(self(), :monitors) == {:monitors, []}
+    end
+
+    test "doesn't notice unknown options and bad flag values" do
+      for option <- [
+            :unknown,
+            1,
+            {1, 2},
+            {:unknown, 1},
+            {:priority, :unknown},
+            {:max_heap_size, 1},
+            :reply,
+            {:reply, :no, 1},
+            {:link, :unknown, 1},
+            {:monitor, :unknown, 1}
+          ] do
+        assert_spawn_opt_answer(:spawn_opt, [option], false)
+        assert_spawn_opt_answer(:spawn_opt, [option, :monitor], true)
+        assert_request_answer([option], :spawn_reply, :noconnection)
+      end
+    end
+
+    test "gives badarg for spawn_opt and sends badopt for spawn_request for a bad list inside link or monitor" do
+      for bad_option <- [
+            {:link, [:unknown]},
+            {:link, :unknown},
+            {:link, [:priority | :unknown]},
+            {:monitor, [:unknown]},
+            {:monitor, :unknown},
+            {:monitor, [:priority | :unknown]},
+            {:monitor, [alias: :unknown]}
+          ],
+          options <- [[bad_option], [:monitor, bad_option], [bad_option, :monitor]] do
+        assert dist_request(options, :spawn_opt) == :badarg
+        assert_request_answer(options, :spawn_reply, :badopt)
+      end
+
+      refute_more_dist_messages()
+    end
+
+    test "the reply option says whether spawn_request sends the error" do
+      for {value, sent?} <- [yes: true, no: false, error_only: true, success_only: false],
+          {options, reason} <- [
+            {[reply: value], :noconnection},
+            {[reply: value, link: [:unknown]], :badopt}
+          ] do
+        if sent? do
+          assert_request_answer(options, :spawn_reply, reason)
+        else
+          assert is_reference(dist_request(options, :spawn_request))
+        end
+
+        refute_more_dist_messages()
+      end
+    end
+
+    test "the reply_tag option replaces the first element of the spawn_request reply" do
+      for tag <- [:my_tag, {1, [:a]}] do
+        assert_request_answer([reply_tag: tag], tag, :noconnection)
+        assert_request_answer([reply_tag: tag, link: [:unknown]], tag, :badopt)
+      end
+    end
+
+    test "the last reply and reply_tag options win for spawn_request" do
+      assert is_reference(dist_request([reply: :yes, reply: :no], :spawn_request))
+      refute_more_dist_messages()
+
+      assert_request_answer([reply: :no, reply: :yes], :spawn_reply, :noconnection)
+      assert_request_answer([reply_tag: :a, reply_tag: :my_tag], :my_tag, :noconnection)
+    end
+
+    test "a bad reply value is a bad option for spawn_request" do
+      for value <- [:a, 1] do
+        assert_request_answer([reply: value], :spawn_reply, :badopt)
+
+        assert is_reference(dist_request([reply: :no, reply: value], :spawn_request))
+        refute_more_dist_messages()
+      end
+    end
+
+    test "spawn_request doesn't read the options behind a bad one" do
+      for bad_option <- [{:link, [:unknown]}, {:reply, :a}] do
+        options = [bad_option, {:reply, :no}, {:reply_tag, :my_tag}]
+
+        assert_request_answer(options, :spawn_reply, :badopt)
+        assert_request_answer([bad_option | :monitor], :spawn_reply, :badopt)
+      end
+    end
+
+    test "gives badarg for any reply and reply_tag option of spawn_opt" do
+      for option <- [reply: :yes, reply: :no, reply: :a, reply_tag: :my_tag] do
+        assert dist_request([option], :spawn_opt) == :badarg
+      end
+
+      refute_more_dist_messages()
+    end
+
+    test "returns badarg for options that are not a proper list" do
+      for type <- [:spawn_opt, :spawn_request],
+          options <- [
+            :link,
+            [:link | :monitor],
+            [:link | {:link, [:unknown]}],
+            [:unknown | :monitor]
+          ] do
+        assert dist_request(options, type) == :badarg
+      end
+
+      assert dist_request([{:reply, :no} | :monitor], :spawn_request) == :badarg
+      assert dist_request([{:link, [:unknown]} | :monitor], :spawn_opt) == :badarg
+
+      refute_more_dist_messages()
+    end
+
+    test "returns badarg for a bad node, module, function or args, also with a bad option" do
+      for {node, mfa} <- [
+            {1, @mfa},
+            {node(), @mfa},
+            {:a@b, :erlang},
+            {:a@b, {:erlang, :is_atom}},
+            {:a@b, {:erlang, :is_atom, [:a], [:a]}},
+            {:a@b, {1, :is_atom, [:a]}},
+            {:a@b, {:erlang, 1, [:a]}},
+            {:a@b, {:erlang, :is_atom, 1}},
+            {:a@b, {:erlang, :is_atom, [1 | 2]}}
+          ],
+          type <- [:spawn_opt, :spawn_request],
+          options <- [[], [link: [:unknown]]] do
+        assert :erts_internal.dist_spawn_request(node, mfa, options, type) == :badarg
+      end
+
+      refute_more_dist_messages()
+    end
+
+    test "any other type counts as spawn_opt" do
+      for type <- [:unknown, 1] do
+        assert_spawn_opt_answer(type, [], false)
+        assert_spawn_opt_answer(type, [:monitor], true)
+        assert dist_request([link: [:unknown]], type) == :badarg
+        assert dist_request([reply: :yes], type) == :badarg
+      end
+
+      refute_more_dist_messages()
+    end
+  end
+
   describe "get_creation/0" do
     test "returns undefined" do
       assert :erts_internal.get_creation() == :undefined

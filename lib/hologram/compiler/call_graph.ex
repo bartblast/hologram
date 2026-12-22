@@ -430,6 +430,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime, 0}, {:os, :system_time, 0}},
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
+    {{:erts_internal, :dist_spawn_request, 4}, {:erlang, :_monitor_options, 1}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_spawn_options, 2}},
     {{:erts_internal, :spawn_request, 4}, {:erlang, :_start_with_options, 5}},
     {{:ets, :_ms_compile, 1}, {:erlang, :*, 2}},

@@ -356,6 +356,332 @@ describe("Erlang_Erts_Internal", () => {
     });
   });
 
+  describe("dist_spawn_request/4", () => {
+    const distSpawnRequest = Erlang_Erts_Internal["dist_spawn_request/4"];
+    const badarg = Type.atom("badarg");
+    const badopt = Type.atom("badopt");
+    const erlang = Type.atom("erlang");
+    const isAtom = Type.atom("is_atom");
+    const link = Type.atom("link");
+    const monitor = Type.atom("monitor");
+    const myTag = Type.atom("my_tag");
+    const noconnection = Type.atom("noconnection");
+    const node = Type.atom("a@b");
+    const spawnOpt = Type.atom("spawn_opt");
+    const spawnReply = Type.atom("spawn_reply");
+    const spawnRequest = Type.atom("spawn_request");
+    const unknown = Type.atom("unknown");
+
+    const args = Type.list([Type.atom("a")]);
+    const improperList = Type.improperList([Type.integer(1), Type.integer(2)]);
+    const mfa = Type.tuple([erlang, isAtom, args]);
+
+    const option = (key, value) => Type.tuple([Type.atom(key), value]);
+    const reply = (value) => option("reply", Type.atom(value));
+
+    const badLink = option("link", Type.list([unknown]));
+
+    const request = (type, ...options) =>
+      distSpawnRequest(node, mfa, Type.list(options), type);
+
+    const takeMessages = () => Scheduler.current().mailbox.splice(0);
+
+    const errorReply = (tag, ref, reason) =>
+      Type.tuple([tag, ref, Type.atom("error"), reason]);
+
+    const assertRequestAnswer = (options, tag, reason) => {
+      const ref = distSpawnRequest(node, mfa, options, spawnRequest);
+
+      assert.isTrue(Type.isReference(ref));
+      assert.deepStrictEqual(takeMessages(), [errorReply(tag, ref, reason)]);
+    };
+
+    const assertSpawnOptAnswer = (type, options, hasMonitor) => {
+      const result = request(type, ...options);
+      const ref = Type.tupleGet(result, 0);
+
+      assert.isTrue(Type.isReference(ref));
+
+      assert.deepStrictEqual(
+        result,
+        Type.tuple([ref, Type.boolean(hasMonitor)]),
+      );
+
+      assert.deepStrictEqual(takeMessages(), [
+        errorReply(spawnReply, ref, noconnection),
+      ]);
+    };
+
+    const assertBadarg = (...callArgs) => {
+      assert.deepStrictEqual(distSpawnRequest(...callArgs), badarg);
+      assert.deepStrictEqual(takeMessages(), []);
+    };
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sends noconnection, and says whether there's a monitor option for spawn_opt", () => {
+      for (const [options, hasMonitor] of [
+        [[], false],
+        [[link], false],
+        [[option("link", Type.list())], false],
+        [[option("link", Type.list([Type.atom("priority")]))], false],
+        [[monitor], true],
+        [[monitor, link], true],
+        [[option("monitor", Type.list())], true],
+        [[option("monitor", Type.list([option("tag", myTag)]))], true],
+      ]) {
+        assertSpawnOptAnswer(spawnOpt, options, hasMonitor);
+        assertRequestAnswer(Type.list(options), spawnReply, noconnection);
+      }
+    });
+
+    it("makes no link, monitor or alias", () => {
+      const alias = option("alias", Type.atom("explicit_unalias"));
+      const options = [link, option("monitor", Type.list([alias]))];
+
+      for (const ref of [
+        Type.tupleGet(request(spawnOpt, ...options), 0),
+        request(spawnRequest, ...options),
+      ]) {
+        assert.isTrue(Type.isReference(ref));
+        assert.isNull(Scheduler.lookupAlias(ref));
+        assert.isNull(Scheduler.current().links);
+        assert.isNull(Scheduler.current().monitors);
+      }
+    });
+
+    it("doesn't notice unknown options and bad flag values", () => {
+      for (const badOption of [
+        unknown,
+        Type.integer(1),
+        Type.tuple([Type.integer(1), Type.integer(2)]),
+        option("unknown", Type.integer(1)),
+        option("priority", unknown),
+        option("max_heap_size", Type.integer(1)),
+        Type.atom("reply"),
+        Type.tuple([Type.atom("reply"), Type.atom("no"), Type.integer(1)]),
+        Type.tuple([Type.atom("link"), unknown, Type.integer(1)]),
+        Type.tuple([Type.atom("monitor"), unknown, Type.integer(1)]),
+      ]) {
+        assertSpawnOptAnswer(spawnOpt, [badOption], false);
+        assertSpawnOptAnswer(spawnOpt, [badOption, monitor], true);
+
+        assertRequestAnswer(Type.list([badOption]), spawnReply, noconnection);
+      }
+    });
+
+    it("gives badarg for spawn_opt and sends badopt for spawn_request for a bad list inside link or monitor", () => {
+      const improperPriority = Type.improperList([
+        Type.atom("priority"),
+        unknown,
+      ]);
+
+      for (const badOption of [
+        badLink,
+        option("link", unknown),
+        option("link", improperPriority),
+        option("monitor", Type.list([unknown])),
+        option("monitor", unknown),
+        option("monitor", improperPriority),
+        option("monitor", Type.list([option("alias", unknown)])),
+      ]) {
+        for (const options of [
+          Type.list([badOption]),
+          Type.list([monitor, badOption]),
+          Type.list([badOption, monitor]),
+        ]) {
+          assertBadarg(node, mfa, options, spawnOpt);
+          assertRequestAnswer(options, spawnReply, badopt);
+        }
+      }
+    });
+
+    it("the reply option says whether spawn_request sends the error", () => {
+      for (const [value, isSent] of [
+        ["yes", true],
+        ["no", false],
+        ["error_only", true],
+        ["success_only", false],
+      ]) {
+        for (const [options, reason] of [
+          [[reply(value)], noconnection],
+          [[reply(value), badLink], badopt],
+        ]) {
+          const ref = request(spawnRequest, ...options);
+
+          assert.isTrue(Type.isReference(ref), value);
+
+          assert.deepStrictEqual(
+            takeMessages(),
+            isSent ? [errorReply(spawnReply, ref, reason)] : [],
+            value,
+          );
+        }
+      }
+    });
+
+    it("the reply_tag option replaces the first element of the spawn_request reply", () => {
+      for (const tag of [myTag, Type.tuple([Type.integer(1), args])]) {
+        const tagOption = option("reply_tag", tag);
+
+        assertRequestAnswer(Type.list([tagOption]), tag, noconnection);
+        assertRequestAnswer(Type.list([tagOption, badLink]), tag, badopt);
+      }
+    });
+
+    it("the last reply and reply_tag options win for spawn_request", () => {
+      assert.isTrue(
+        Type.isReference(request(spawnRequest, reply("yes"), reply("no"))),
+      );
+
+      assert.deepStrictEqual(takeMessages(), []);
+
+      assertRequestAnswer(
+        Type.list([reply("no"), reply("yes")]),
+        spawnReply,
+        noconnection,
+      );
+
+      assertRequestAnswer(
+        Type.list([
+          option("reply_tag", Type.atom("a")),
+          option("reply_tag", myTag),
+        ]),
+        myTag,
+        noconnection,
+      );
+    });
+
+    it("a bad reply value is a bad option for spawn_request", () => {
+      for (const badReply of [reply("a"), option("reply", Type.integer(1))]) {
+        assertRequestAnswer(Type.list([badReply]), spawnReply, badopt);
+
+        const ref = request(spawnRequest, reply("no"), badReply);
+
+        assert.isTrue(Type.isReference(ref));
+        assert.deepStrictEqual(takeMessages(), []);
+      }
+    });
+
+    it("spawn_request doesn't read the options behind a bad one", () => {
+      for (const badOption of [badLink, reply("a")]) {
+        assertRequestAnswer(
+          Type.list([badOption, reply("no"), option("reply_tag", myTag)]),
+          spawnReply,
+          badopt,
+        );
+
+        assertRequestAnswer(
+          Type.improperList([badOption, monitor]),
+          spawnReply,
+          badopt,
+        );
+      }
+    });
+
+    it("gives badarg for any reply and reply_tag option of spawn_opt", () => {
+      for (const badOption of [
+        reply("yes"),
+        reply("no"),
+        reply("a"),
+        option("reply_tag", myTag),
+      ]) {
+        assertBadarg(node, mfa, Type.list([badOption]), spawnOpt);
+      }
+    });
+
+    it("returns badarg for options that are not a proper list", () => {
+      for (const type of [spawnOpt, spawnRequest]) {
+        for (const options of [
+          link,
+          Type.improperList([link, monitor]),
+          Type.improperList([link, badLink]),
+          Type.improperList([unknown, monitor]),
+        ]) {
+          assertBadarg(node, mfa, options, type);
+        }
+      }
+
+      assertBadarg(
+        node,
+        mfa,
+        Type.improperList([reply("no"), monitor]),
+        spawnRequest,
+      );
+
+      assertBadarg(node, mfa, Type.improperList([badLink, monitor]), spawnOpt);
+    });
+
+    it("returns badarg for a bad node, module, function or args, also with a bad option", () => {
+      for (const [badNode, badMfa] of [
+        [Type.integer(1), mfa],
+        [Type.atom(ERTS.nodeTable.CLIENT_NODE), mfa],
+        [node, erlang],
+        [node, Type.tuple([erlang, isAtom])],
+        [node, Type.tuple([erlang, isAtom, args, args])],
+        [node, Type.tuple([Type.integer(1), isAtom, args])],
+        [node, Type.tuple([erlang, Type.integer(1), args])],
+        [node, Type.tuple([erlang, isAtom, Type.integer(1)])],
+        [node, Type.tuple([erlang, isAtom, improperList])],
+      ]) {
+        for (const type of [spawnOpt, spawnRequest]) {
+          for (const options of [Type.list(), Type.list([badLink])]) {
+            assertBadarg(badNode, badMfa, options, type);
+          }
+        }
+      }
+    });
+
+    it("any other type counts as spawn_opt", () => {
+      for (const type of [unknown, Type.integer(1)]) {
+        assertSpawnOptAnswer(type, [], false);
+        assertSpawnOptAnswer(type, [monitor], true);
+        assertBadarg(node, mfa, Type.list([badLink]), type);
+        assertBadarg(node, mfa, Type.list([reply("yes")]), type);
+      }
+    });
+
+    // Client-only
+    it("nonode@nohost is another node", () => {
+      const ref = distSpawnRequest(
+        Type.atom("nonode@nohost"),
+        mfa,
+        Type.list(),
+        spawnRequest,
+      );
+
+      assert.deepStrictEqual(takeMessages(), [
+        errorReply(spawnReply, ref, noconnection),
+      ]);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for invalid arguments", () => {
+      ERTS.scheduler = null;
+
+      for (const callArgs of [
+        [node, mfa, Type.list(), spawnOpt],
+        [node, mfa, Type.list(), spawnRequest],
+        [Type.integer(1), mfa, Type.list(), spawnOpt],
+        [node, mfa, link, spawnRequest],
+      ]) {
+        assert.throw(
+          () => distSpawnRequest(...callArgs),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("get_creation/0", () => {
     it("returns undefined", () => {
       const result = Erlang_Erts_Internal["get_creation/0"]();

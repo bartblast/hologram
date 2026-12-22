@@ -132,6 +132,123 @@ const Erlang_Erts_Internal = {
   // End create_dist_channel/3
   // Deps: []
 
+  // The client has no connection to any node, so valid arguments answer as for a node that can't be
+  // reached. The answer is a message to the caller, sent before the function returns.
+  // Start dist_spawn_request/4
+  "dist_spawn_request/4": (node, mfa, options, type) => {
+    // First, so that a build without the scheduler raises for bad arguments too.
+    const scheduler = Interpreter.scheduler();
+
+    const badarg = Type.atom("badarg");
+
+    const isAtomIn = (term, names) =>
+      Type.isAtom(term) && names.includes(Type.atomToString(term));
+
+    if (
+      !Type.isAtom(node) ||
+      isAtomIn(node, [ERTS.nodeTable.CLIENT_NODE]) ||
+      !Type.isTuple(mfa) ||
+      Type.tupleSize(mfa) !== 3
+    ) {
+      return badarg;
+    }
+
+    const [module, fun, args] = Type.tupleToArray(mfa);
+
+    if (
+      !Type.isAtom(module) ||
+      !Type.isAtom(fun) ||
+      !Type.isProperList(args) ||
+      !Type.isList(options)
+    ) {
+      return badarg;
+    }
+
+    // Any other type counts as spawn_opt.
+    const isRequest = isAtomIn(type, ["spawn_request"]);
+
+    let hasMonitor = false;
+    let reply = "yes";
+    let replyTag = Type.atom("spawn_reply");
+
+    // Returns false when the option is bad. The other node is the one to check the options that aren't
+    // known here, so they're not bad.
+    const applyOption = (option) => {
+      if (isAtomIn(option, ["monitor"])) {
+        hasMonitor = true;
+        return true;
+      }
+
+      if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+        return true;
+      }
+
+      const [key, value] = Type.tupleToArray(option);
+
+      switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
+        case "link":
+          return (
+            Type.isProperList(value) &&
+            Type.listToArray(value).every((item) =>
+              isAtomIn(item, ["priority"]),
+            )
+          );
+
+        case "monitor":
+          hasMonitor = true;
+          return Erlang["_monitor_options/1"](value) !== null;
+
+        case "reply":
+          if (
+            !isRequest ||
+            !isAtomIn(value, ["yes", "no", "error_only", "success_only"])
+          ) {
+            return false;
+          }
+
+          reply = Type.atomToString(value);
+          return true;
+
+        case "reply_tag":
+          replyTag = value;
+          return isRequest;
+
+        default:
+          return true;
+      }
+    };
+
+    // The tail of an improper list is not an option, and it's noticed only when no option is bad.
+    const items = Type.listToArray(options);
+    const isImproper = Type.isImproperList(options);
+    const heads = isImproper ? items.slice(0, -1) : items;
+
+    // Reading stops at the first bad option, so the reply options behind it have no effect.
+    const isValid = heads.every(applyOption);
+
+    if (isValid ? isImproper : !isRequest) {
+      return badarg;
+    }
+
+    const ref = ERTS.uniqueReference();
+
+    if (reply === "yes" || reply === "error_only") {
+      scheduler.send(
+        scheduler.current().pid,
+        Type.tuple([
+          replyTag,
+          ref,
+          Type.atom("error"),
+          Type.atom(isValid ? "noconnection" : "badopt"),
+        ]),
+      );
+    }
+
+    return isRequest ? ref : Type.tuple([ref, Type.boolean(hasMonitor)]);
+  },
+  // End dist_spawn_request/4
+  // Deps: [:erlang._monitor_options/1]
+
   // The client never has distribution started, and a node without distribution has no creation to
   // give here. The one its identifiers have is NodeTable.clientCreation.
   // Start get_creation/0
