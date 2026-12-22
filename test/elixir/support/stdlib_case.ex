@@ -33,20 +33,24 @@ defmodule Hologram.Test.StdlibCase do
 
   ## Options
 
+    * `:case_timeout` - how long a case, or a callback of the suite or of a group, may run, in ms
+      (default: the one of `StdlibRunner.run/4`, whose limits apply)
     * `:failing` - the cases that fail on the client. They run all the same, so that the list
       shrinks once they pass (default: none)
     * `:not_run` - the cases that never start, for the ones that run too long (default: none)
   """
   @spec assert_suite_passes({StdlibSources.kind(), String.t()}, Path.t(), keyword) :: :ok
   def assert_suite_passes({kind, name}, tmp_dir, opts) do
-    opts = Keyword.validate!(opts, failing: [], not_run: [])
+    opts = Keyword.validate!(opts, [:case_timeout, failing: [], not_run: []])
 
     suite = compile!(kind, name, Path.join(tmp_dir, "beams"))
     on_exit(fn -> StdlibSuite.unload(suite) end)
 
     static_dir = Path.join(tmp_dir, "static")
     page = StdlibPage.build!(suite, static_dir)
-    results = StdlibRunner.run(suite, page, static_dir, not_run: names(opts[:not_run]))
+
+    runner_opts = [not_run: names(opts[:not_run])] ++ Keyword.take(opts, [:case_timeout])
+    results = StdlibRunner.run(suite, page, static_dir, runner_opts)
 
     # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
     IO.puts("\n#{name}: #{summary(suite.cases, results)}")
