@@ -214,7 +214,7 @@ const Erlang_Ets = {
     // db_match_compile() in erl_db_util.c do. Returns {errors, reason}, each error text as an array
     // of bytes, in the order the BEAM lists them, or {program}, whose run(term) gives the result of
     // the first clause that matches the term, or undefined when none does, and whose
-    // boundKeys(table) gives the keys to look for matching objects at. The spec is checked and
+    // candidates(table) gives the objects of the table to run it on. The spec is checked and
     // compiled once, so running the program only matches against what's compiled here: a head
     // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
     // both run in a loop, so neither compiling nor running recurses.
@@ -1279,8 +1279,9 @@ const Erlang_Ets = {
     };
 
     let compiledClauses = compileClauses(null);
+    const isRenumbered = compiledClauses === RESTART;
 
-    if (compiledClauses === RESTART) {
+    if (isRenumbered) {
       compiledClauses = compileClauses(renumberVariables());
     }
 
@@ -1325,43 +1326,146 @@ const Erlang_Ets = {
       return undefined;
     };
 
-    // Returns whether a head with the key can match only objects with that key. A map matches any map
-    // with its entries, so a key with one in it can match many keys. The compiler can rename the
-    // variable-shaped atoms in a native record, so a key with one of those isn't bound either.
-    const isBoundKey = (key) => {
+    const isWildcard = (term) =>
+      isAtomNamed(term, "_") || variableNumber(term) >= 0;
+
+    // Returns whether the predicate holds for the key or any term nested in it. Like db_has_map() and
+    // db_is_fully_bound(), it doesn't look into native records.
+    const holdsTerm = (key, predicate) => {
       const stack = [key];
 
       while (stack.length > 0) {
         const term = stack.pop();
 
-        if (
-          Type.isMap(term) ||
-          isAtomNamed(term, "_") ||
-          variableNumber(term) >= 0
-        ) {
-          return false;
+        if (predicate(term)) {
+          return true;
         }
 
-        for (const child of childrenOf(term) ?? []) {
-          stack.push(child);
+        if (!Type.isNativeRecord(term)) {
+          for (const child of childrenOf(term) ?? []) {
+            stack.push(child);
+          }
         }
       }
 
-      return true;
+      return false;
     };
 
-    // Returns a JS array of the keys the heads name, in the order of the clauses, repeats included, or
-    // null when a head that can match doesn't name one exact key, so the whole table must be scanned.
-    // An object found by a key can still not match, and each clause must be tried on it, so it goes
-    // through run().
-    const boundKeys = (table) => {
+    // Puts the pairs of parts of two tuples of the same size, or of two list cells, on the stack, the
+    // first pair on top. Returns false for any other two terms, which are compared as a whole. The
+    // BEAM takes two tails that are the same wildcard as equal, before it looks for wildcards.
+    const pushPartPairs = (term1, term2, stack) => {
+      if (Type.isTuple(term1) && Type.isTuple(term2)) {
+        const size = Type.tupleSize(term1);
+
+        if (size !== Type.tupleSize(term2)) {
+          return false;
+        }
+
+        for (let i = size - 1; i >= 0; --i) {
+          stack.push([Type.tupleGet(term1, i), Type.tupleGet(term2, i)]);
+        }
+
+        return true;
+      }
+
+      if (Type.isNonemptyList(term1) && Type.isNonemptyList(term2)) {
+        const tail1 = Type.listTail(term1);
+        const tail2 = Type.listTail(term2);
+
+        if (!isWildcard(tail1) || !Interpreter.isStrictlyEqual(tail1, tail2)) {
+          stack.push([tail1, tail2]);
+        }
+
+        stack.push([Type.listHead(term1), Type.listHead(term2)]);
+
+        return true;
+      }
+
+      return false;
+    };
+
+    // Returns whether the key of a head replaces the given end of the key range: the lower end when
+    // the sign is -1, the upper one when it's 1. Mirrors partly_bound_can_match_lesser() and
+    // partly_bound_can_match_greater().
+    const replacesRangeEnd = (key, end, sign) => {
+      const stack = [[key, end]];
+
+      while (stack.length > 0) {
+        const [term1, term2] = stack.pop();
+
+        if (isWildcard(term1)) {
+          return !isWildcard(term2);
+        }
+
+        if (isWildcard(term2)) {
+          return false;
+        }
+
+        if (pushPartPairs(term1, term2, stack)) {
+          continue;
+        }
+
+        const order = Interpreter.compareTerms(term1, term2);
+
+        if (order === sign) {
+          return true;
+        }
+
+        // The BEAM should go on after an equal integer and float, and stop after two tuples of
+        // different sizes, but it does the opposite.
+        const isSettled =
+          order === 0
+            ? Type.isInteger(term1) !== Type.isInteger(term2)
+            : !(Type.isTuple(term1) && Type.isTuple(term2));
+
+        if (isSettled) {
+          return false;
+        }
+      }
+
+      return false;
+    };
+
+    // Compares an end of the key range with the key of an object, up to the first wildcard in the
+    // end. Mirrors cmp_partly_bound().
+    const compareRangeEnd = (end, objectKey) => {
+      const stack = [[end, objectKey]];
+
+      while (stack.length > 0) {
+        const [term1, term2] = stack.pop();
+
+        if (isWildcard(term1)) {
+          return 0;
+        }
+
+        if (!pushPartPairs(term1, term2, stack)) {
+          const order = Interpreter.compareTerms(term1, term2);
+
+          if (order !== 0) {
+            return order;
+          }
+        }
+      }
+
+      return 0;
+    };
+
+    // Returns a JS array of the objects of the table to run the program on, in key order for an
+    // ordered set. When each head that can match names one exact key, only the objects with those
+    // keys are read. An object given here can still not match, and each clause must be tried on it, so
+    // it goes through run().
+    const candidates = (table) => {
       const keys = [];
+      let areKeysBound = true;
 
       for (const clause of clauses) {
         const head = Type.tupleGet(clause, 0);
 
-        if (isAtomNamed(head, "_") || variableNumber(head) >= 0) {
-          return null;
+        // The BEAM also scans for an atom whose number wraps to a negative one other than -1, which
+        // isn't a variable.
+        if (isAtomNamed(head, "_") || variableNumber(head) !== -1) {
+          return table.allObjects();
         }
 
         // A head that no object of the table can match names no key.
@@ -1371,17 +1475,59 @@ const Erlang_Ets = {
 
         const key = table.keyOf(head);
 
-        if (!isBoundKey(key)) {
-          return null;
+        // A map matches any map with its entries, so a key with one in it can match many keys.
+        if (isWildcard(key) || holdsTerm(key, Type.isMap)) {
+          return table.allObjects();
         }
 
+        areKeysBound &&= !holdsTerm(key, isWildcard);
         keys.push(key);
       }
 
-      return keys;
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      const isOrdered = table.type === "ordered_set";
+
+      // The BEAM looks for the keys as they were before the variables in their native records were
+      // renumbered, so it can miss objects that match. In an ordered set it finds the ones in the
+      // range of the keys.
+      const objects =
+        areKeysBound && !(isOrdered && isRenumbered)
+          ? table.lookupAll(keys)
+          : table.allObjects();
+
+      if (!isOrdered || keys.length === 0) {
+        return objects;
+      }
+
+      // TODO: drop the range once OTP fixes this bug. In an ordered set the BEAM only visits the keys
+      // between the lowest and the highest key of the heads. In OTP 29 analyze_pattern() picks the
+      // wrong ends when two keys have an equal integer and float, or nested tuples of different
+      // sizes, in the same place, so a select can miss objects that match. The client copies
+      // that on purpose, but not the misses that depend on how the BEAM shares terms in memory or on
+      // the shape of its tree.
+      let least = keys[0];
+      let most = keys[0];
+
+      for (const key of keys.slice(1)) {
+        if (replacesRangeEnd(key, least, -1)) {
+          least = key;
+        }
+
+        if (replacesRangeEnd(key, most, 1)) {
+          most = key;
+        }
+      }
+
+      return objects.filter((object) => {
+        const key = table.keyOf(object);
+
+        return (
+          compareRangeEnd(least, key) <= 0 && compareRangeEnd(most, key) >= 0
+        );
+      });
     };
 
-    return {program: {run, boundKeys}};
+    return {program: {run, candidates}};
   },
   // End _ms_compile/1
   // Deps: [:erlang.*/2, :erlang.+/1, :erlang.+/2, :erlang.-/1, :erlang.-/2, :erlang.//2, :erlang./=/2, :erlang.</2, :erlang.=/=/2, :erlang.=:=/2, :erlang.=</2, :erlang.==/2, :erlang.>/2, :erlang.>=/2, :erlang.abs/1, :erlang.band/2, :erlang.binary_part/2, :erlang.binary_part/3, :erlang.bit_size/1, :erlang.bnot/1, :erlang.bor/2, :erlang.bsl/2, :erlang.bsr/2, :erlang.bxor/2, :erlang.byte_size/1, :erlang.ceil/1, :erlang.div/2, :erlang.element/2, :erlang.float/1, :erlang.floor/1, :erlang.hd/1, :erlang.is_atom/1, :erlang.is_binary/1, :erlang.is_bitstring/1, :erlang.is_boolean/1, :erlang.is_float/1, :erlang.is_function/1, :erlang.is_function/2, :erlang.is_integer/1, :erlang.is_integer/3, :erlang.is_list/1, :erlang.is_map/1, :erlang.is_map_key/2, :erlang.is_number/1, :erlang.is_pid/1, :erlang.is_port/1, :erlang.is_record/3, :erlang.is_reference/1, :erlang.is_tuple/1, :erlang.length/1, :erlang.map_get/2, :erlang.map_size/1, :erlang.max/2, :erlang.min/2, :erlang.node/0, :erlang.node/1, :erlang.not/1, :erlang.rem/2, :erlang.round/1, :erlang.self/0, :erlang.size/1, :erlang.tl/1, :erlang.trunc/1, :erlang.tuple_size/1, :erlang.xor/2, :ets._ms_print_term/3]
@@ -1751,10 +1897,8 @@ const Erlang_Ets = {
       raise(reason);
     }
 
-    const keys = program.boundKeys(table);
-    const objects = keys === null ? table.allObjects() : table.lookupAll(keys);
-
-    const results = objects
+    const results = program
+      .candidates(table)
       .map((object) => program.run(object))
       .filter((result) => result !== undefined);
 

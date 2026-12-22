@@ -9,6 +9,7 @@ import {
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
   defineRuntimeGlobals,
+  nativeRecordFixture,
 } from "../support/helpers.mjs";
 
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
@@ -3895,6 +3896,96 @@ describe("Erlang_Ets", () => {
       assertSelected([object], [integerClause], []);
       assertSelected([object], [floatClause, integerClause], [object]);
       assertSelected([object], [integerClause, floatClause], [object]);
+    });
+
+    // The BEAM picks the wrong range of keys in an ordered set, and the client does the same.
+    it("keys whose range misses objects in an ordered set", () => {
+      const two = integer(2);
+      const pair = tuple([tuple([one, two]), two]);
+      const triple = tuple([tuple([one, two, integer(3)]), one]);
+      const floatPair = tuple([float(1.0), one]);
+      const floatTriple = tuple([float(1.0), one, integer(5)]);
+      const anyTail = Type.improperList([one, any]);
+      const anyTailPair = tuple([anyTail, two]);
+
+      for (const [key1, key2, storedKeys, expected, expectedReversed] of [
+        [tuple([one, two]), floatPair, [floatPair], [], [floatPair]],
+        [pair, triple, [pair, triple], [triple], [pair]],
+        [
+          tuple([one, two, any]),
+          tuple([float(1.0), one, any]),
+          [floatTriple],
+          [],
+          [floatTriple],
+        ],
+        [
+          tuple([anyTail, integer(3)]),
+          tuple([Type.improperList([one, var1]), two]),
+          [anyTailPair],
+          [],
+          [anyTailPair],
+        ],
+      ]) {
+        const clauses = [key1, key2].map((key) => clause(tuple([key, any])));
+
+        for (const type of TABLE_TYPES) {
+          const isOrdered = type === "ordered_set";
+
+          for (const [spec, foundKeys] of [
+            [clauses, isOrdered ? expected : storedKeys],
+            [clauses.toReversed(), isOrdered ? expectedReversed : storedKeys],
+          ]) {
+            const table = newTableWith(
+              type,
+              storedKeys.map((key) => tuple([key, a])),
+            );
+
+            const result = Type.listToArray(ets_select(table, Type.list(spec)));
+
+            assert.sameDeepMembers(
+              result,
+              foundKeys.map((key) => tuple([key, a])),
+            );
+          }
+        }
+      }
+    });
+
+    // Its number wraps to a negative one, so it isn't a variable, but the BEAM scans the table for it.
+    it("an atom like a variable as a head turns the range off", () => {
+      const object = tuple([tuple([float(1.0), one]), a]);
+
+      const clauses = [
+        clause(tuple([tuple([one, integer(2)]), any])),
+        clause(tuple([tuple([float(1.0), one]), any])),
+        clause(atom("$2147483648")),
+      ];
+
+      assertSelected([object], clauses, [object]);
+    });
+
+    // The BEAM renumbers $30 to $0 in the head, but looks for the key with $30.
+    it("a native record key whose variables are renumbered", () => {
+      const record = (name) =>
+        nativeRecordFixture([atom(name)], {fieldNames: ["x"]});
+
+      const recordClause = clause(tuple([record("$30"), atom("$30")]), one);
+      const otherClause = clause(tuple([one, any]), one);
+
+      for (const type of TABLE_TYPES) {
+        const table = newTableWith(type, [tuple([record("$0"), one])]);
+        const inRange = type === "ordered_set" ? [one] : [];
+
+        for (const [clauses, expected] of [
+          [[recordClause], []],
+          [[recordClause, otherClause], inRange],
+        ]) {
+          assert.deepStrictEqual(
+            ets_select(table, Type.list(clauses)),
+            Type.list(expected),
+          );
+        }
+      }
     });
 
     it("raises for a bad match spec, also when the table is empty", () => {

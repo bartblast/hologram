@@ -2977,6 +2977,61 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
       assert_selected([object], [integer_clause, float_clause], [object])
     end
 
+    # The BEAM picks the wrong range of keys in an ordered set, and the client does the same.
+    test "keys whose range misses objects in an ordered set" do
+      pair = {{1, 2}, 2}
+      triple = {{1, 2, 3}, 1}
+
+      for {key1, key2, stored_keys, expected, expected_reversed} <- [
+            {{1, 2}, {1.0, 1}, [{1.0, 1}], [], [{1.0, 1}]},
+            {pair, triple, [pair, triple], [triple], [pair]},
+            {{1, 2, :_}, {1.0, 1, :_}, [{1.0, 1, 5}], [], [{1.0, 1, 5}]},
+            {{[1 | :_], 3}, {[1 | :"$1"], 2}, [{[1 | :_], 2}], [], [{[1 | :_], 2}]}
+          ],
+          type <- @table_types do
+        table = new_table_with(type, for(key <- stored_keys, do: {key, :a}))
+        spec = for key <- [key1, key2], do: {{key, :_}, [], [:"$_"]}
+
+        for {clauses, ordered_keys} <- [
+              {spec, expected},
+              {Enum.reverse(spec), expected_reversed}
+            ] do
+          found_keys = if type == :ordered_set, do: ordered_keys, else: stored_keys
+          expected_objects = for key <- found_keys, do: {key, :a}
+          result = :ets.select(table, clauses)
+
+          assert Enum.sort(result) === Enum.sort(expected_objects)
+        end
+      end
+    end
+
+    # Its number wraps to a negative one, so it isn't a variable, but the BEAM scans the table for it.
+    test "an atom like a variable as a head turns the range off" do
+      object = {{1.0, 1}, :a}
+
+      clauses =
+        for head <- [{{1, 2}, :_}, {{1.0, 1}, :_}, :"$2147483648"], do: {head, [], [:"$_"]}
+
+      assert_selected([object], clauses, [object])
+    end
+
+    # OTP 28 has no native records.
+    if String.to_integer(System.otp_release()) >= 29 do
+      # The BEAM renumbers $30 to $0 in the head, but looks for the key with $30.
+      test "a native record key whose variables are renumbered" do
+        record = &Hologram.NativeRecord.from_parts(:nr, :point, true, x: &1)
+        record_clause = {{record.(:"$30"), :"$30"}, [], [1]}
+
+        for type <- @table_types do
+          table = new_table_with(type, [{record.(:"$0"), 1}])
+          in_range = if type == :ordered_set, do: [1], else: []
+
+          assert :ets.select(table, [record_clause]) == []
+          assert :ets.select(table, [record_clause, {{1, :_}, [], [1]}]) == in_range
+        end
+      end
+    end
+
     test "raises for a bad match spec, also when the table is empty" do
       deep = Enum.reduce(1..100_000, [], fn _index, list -> [list] end)
 
