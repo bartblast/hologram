@@ -331,7 +331,9 @@ describe("Client", () => {
         target: Type.bitstring("my_target"),
       });
 
-      const notPage = {headers: new Headers(), ok: true};
+      // Built in the tests, not while the file loads: the first Headers loads Node's messaging code,
+      // which has to wait for the warm-up in tabs_test.mjs.
+      const notPage = () => ({headers: new Headers(), ok: true});
 
       const fetchPage = (...opts) =>
         Client.fetchPage(pageModule, sinon.stub(), sinon.stub(), ...opts);
@@ -391,7 +393,7 @@ describe("Client", () => {
         const [claim] = App.subscriptionReceiptRegistry.claims;
         assert.equal(claim.size, 1);
 
-        answers[1].resolve(notPage);
+        answers[1].resolve(notPage());
         await fetching;
       });
 
@@ -417,8 +419,8 @@ describe("Client", () => {
           "/hologram/page/MyPage",
         ]);
 
-        answers[2].resolve(notPage);
-        answers[3].resolve(notPage);
+        answers[2].resolve(notPage());
+        answers[3].resolve(notPage());
         await Promise.all([sending, fetching]);
       });
 
@@ -613,7 +615,7 @@ describe("Client", () => {
         ]);
 
         answers[0].resolve({ok: true});
-        answers[1].resolve(notPage);
+        answers[1].resolve(notPage());
         await Promise.all([run, fetching]);
       });
 
@@ -633,7 +635,7 @@ describe("Client", () => {
         ]);
 
         answers[1].reject(new TypeError("Failed to fetch"));
-        answers[2].resolve(notPage);
+        answers[2].resolve(notPage());
         await Promise.all([sending, fetching]);
       });
     });
