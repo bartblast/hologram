@@ -2,6 +2,8 @@
 
 // Runs the cases of a compiled OTP or Elixir test suite on the page Hologram.Test.StdlibPage
 // builds. Mocha loads every file in this folder as a test file, so this one only exports.
+//
+// The page runs the code that ships, except for application:start/1 (see defineApplicationStart()).
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -61,6 +63,22 @@ function isConfig(value, callbackName) {
         (callbackName !== "init_per_suite" ||
           Type.tupleToArray(item).length === 2),
     )
+  );
+}
+
+// Replaces application:start/1 with one that answers as the BEAM does for an app it can't find. The
+// compiled one calls the application controller, which the client doesn't have, so a suite that starts
+// sasl or os_mon in init_per_suite would exit there and run none of its cases. With this answer it
+// goes on without them. To be removed once the client has an application controller.
+function defineApplicationStart() {
+  Interpreter.defineErlangFunction("application", "start", 1, (app) =>
+    Type.tuple([
+      Type.atom("error"),
+      Type.tuple([
+        Type.charlist("no such file or directory"),
+        Type.charlist(`${Type.atomToString(app)}.app`),
+      ]),
+    ]),
   );
 }
 
@@ -201,4 +219,7 @@ export function start({appVersions, config, pcre2Version}) {
 
   Hologram.defineManuallyPortedFunctions();
   ScriptRegistry.defineLoaded(deps);
+
+  // Comes last, so that it replaces the compiled function.
+  defineApplicationStart();
 }
