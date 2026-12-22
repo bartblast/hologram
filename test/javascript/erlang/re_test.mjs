@@ -930,35 +930,27 @@ describe("Erlang_Re", () => {
         );
       });
 
+      // No two option lists share an import key, so the earlier import is stored
+      // under the key of other options by hand
       it("raises on options that share the import key of an earlier import", () => {
+        const registry = ERTS.regexPatternRegistry;
         const source = Type.bitstring("ab");
 
-        assert.equal(
-          ERTS.regexPatternRegistry.importKey(
-            source,
-            Type.list([Type.atom("caseless"), Type.atom("unicode")]),
-          ),
-          ERTS.regexPatternRegistry.importKey(
-            source,
-            Type.list([Type.atom("caseless),atom(unicode")]),
-          ),
+        importPattern(
+          buildExported("ab", [Type.atom("export"), Type.atom("caseless")]),
         );
 
-        importPattern(
-          buildExported("ab", [
-            Type.atom("export"),
-            Type.atom("caseless"),
-            Type.atom("unicode"),
-          ]),
+        registry.putImport(
+          registry.importKey(source, Type.list([Type.atom("invalid")])),
+          registry.getImport(
+            registry.importKey(source, Type.list([Type.atom("caseless")])),
+          ),
         );
 
         assertBoxedError(
           () =>
             importPattern(
-              buildExported("ab", [
-                Type.atom("export"),
-                Type.atom("caseless),atom(unicode"),
-              ]),
+              buildExported("ab", [Type.atom("export"), Type.atom("invalid")]),
             ),
           "ArgumentError",
           buildArgumentErrorMsg(1, "not an exported regular expression"),

@@ -1972,6 +1972,7 @@ export default class Interpreter {
   }
 
   static #areFunctionsEqual(function1, function2) {
+    if (function1 === function2) return true;
     if (function1.capturedModule === null) return false;
 
     return (
@@ -2348,10 +2349,7 @@ export default class Interpreter {
   // Ordering two different functions is #2434, so only the same closure or
   // strictly equal captures compare, as 0.
   static #compareFunctions(function1, function2) {
-    if (
-      function1 === function2 ||
-      Interpreter.isStrictlyEqual(function1, function2)
-    ) {
+    if (Interpreter.isStrictlyEqual(function1, function2)) {
       return 0;
     }
 
@@ -2468,8 +2466,9 @@ export default class Interpreter {
     // their keys again.
     const sharedEncodedKeys = new Set();
 
-    // Keys that encode the same can still differ exactly, like -0.0 and 0.0
-    // (#1309), so they count as shared only when they are exactly equal.
+    // Keys that encode the same can still differ exactly, like a function
+    // restored from a page snapshot and one made after the reload (#2465), so
+    // they count as shared only when they are exactly equal.
     for (const encodedKey of encodedKeys1) {
       const [key1, value1] = map1.data[encodedKey];
       const entry2 = map2.data[encodedKey];
@@ -3461,8 +3460,9 @@ export default class Interpreter {
   // Takes the [key, order, value] entries of keys that only one map has, all
   // of one type, and gives the order of the smallest key, or 0 when every key
   // has an exactly equal one in the other map. Keys that encode differently can
-  // still be exactly equal, like two captures of one function, so those pair up
-  // and go to sharedEntries as [key, value1, value2].
+  // still be exactly equal, like references whose id words differ only in
+  // trailing zero words, so those pair up and go to sharedEntries as
+  // [key, value1, value2].
   static #pairUnsharedMapKeys(entries, sharedEntries) {
     if (entries.every(([, order]) => order === entries[0][1])) {
       return entries[0][1];

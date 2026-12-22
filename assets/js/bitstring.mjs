@@ -297,9 +297,10 @@ export default class Bitstring {
     return codePoint;
   }
 
-  // The map key of a bitstring (see Type.encodeMapKey()). Text carries its length, so text holding
-  // a comma or a parenthesis can't run into the next item of a list or tuple key and make two
-  // different keys equal. A bitstring that isn't text keys by its hex form, which holds neither.
+  // The map key of a bitstring (see Type.encodeMapKey()). Text keys by its length and content, and
+  // a bitstring that isn't text by its hex form. The length isn't what keeps the items of a list or
+  // tuple key apart, since those keys write each item with its own length. The format stays, because
+  // saved answer slots hold it (see DataLayer).
   static encodeMapKey(bitstring) {
     const text = $.#serializableText(bitstring);
 
