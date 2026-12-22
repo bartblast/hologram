@@ -645,7 +645,6 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
       fill(stood, id, 1, %{label: "Oslo"})
 
       assert as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
-      assert as_filled?(past(stood, id, step: 2), "title", stamp(1.2))
 
       entry(stood, id, 2, "update", 3.5, %{new_data: %{title: "mine"}})
 
@@ -690,6 +689,25 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
       fill(stood, id, 1, %{city: 7})
 
       refute as_filled?(past(stood, id), "city", stamp(1.2))
+    end
+
+    test "is false for a field written between two fills of it", %{id: id} do
+      stood = stand([@create, [@fill_label], [@delete_city]])
+      fill(stood, id, 1, %{label: "Oslo"})
+      entry(stood, id, 1, "update", 2.5, %{new_data: %{label: nil}})
+      fill(stood, id, 2, %{label: "none"})
+
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+
+    # The row was made after the first file, so only the second one filled it.
+    test "is false for a field another file than the step's filled", %{id: id} do
+      stood = stand([@create, [@fill_label], [@delete_city]])
+      entry(stood, id, 1, "create", 2.2, %{new_data: %{label: "mine"}})
+      entry(stood, id, 1, "update", 2.5, %{new_data: %{label: nil}})
+      fill(stood, id, 2, %{label: "none"})
+
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
     end
 
     test "is false for a fill of a file the batch was built after", %{id: id} do

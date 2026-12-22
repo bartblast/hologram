@@ -155,18 +155,22 @@ defmodule Hologram.WriteBatch.Translation.Past do
   end
 
   @doc """
-  Returns whether the given field is known to hold what a migration file since the batch's point filled
-  it with: the log has the fill's entry, and none after it by anyone else that wrote the field, or can't
-  be read. A type change is logged as a fill is, but the value it converts can be an app's, so it's none.
+  Returns whether the given field is known to hold what a migration file filled it with, the one with the
+  last of the steps the row's names are after: the log has the entry of that file's fill, and none after it
+  by anyone else that wrote the field, or can't be read. A later file's fill says nothing of it, as it can
+  fill a nil somebody left. A type change is logged as a fill is, but the value it converts can be an app's,
+  so it's none.
   """
   @spec as_filled?(t, String.t(), pos_integer) :: boolean
   def as_filled?(past, field, stamp) do
+    file = file_of(past.step - 1, past.log)
+
     with {:ok, tracked} <- judge(past, field, stamp),
          names = names(tracked, past.log),
          %{seq: seq} <-
-           past.entries
-           |> Enum.reverse()
-           |> Enum.find(&fills?(&1, names, tracked, past.log)) do
+           Enum.find(past.entries, fn entry ->
+             places(entry, past.log) == [file] and fills?(entry, names, tracked, past.log)
+           end) do
       Enum.all?(past.entries, fn entry ->
         entry.authority == :migration or entry.op == :delete or entry.seq < seq or
           edited?(entry, names, past.log) == false
