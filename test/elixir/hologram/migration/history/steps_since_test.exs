@@ -42,6 +42,25 @@ defmodule Hologram.Migration.History.StepsSinceTest do
              :persistent_term.get({History, :point, Model.digest(), ["20260101000000000"]})
   end
 
+  test "returns the points since a recorded one from the history kept for the running model" do
+    migrations = [
+      %{ops: @create, version: "20260101000000000"},
+      %{ops: [@rename], version: "20260102000000000"}
+    ]
+
+    recorded = %{"20260101000000000" => "h1", "20260102000000000" => Model.digest()}
+    history = %{History.build(recorded, migrations) | data_model_digest: Model.digest()}
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, history})
+
+    digest = History.client_digest("h1", ["20260101000000000"])
+
+    assert {:ok, %{earlier: [], points: [%{steps: 0}, %{steps: 1}]}} =
+             History.points_since(digest)
+
+    assert History.points_since("made-up") == :unknown
+    assert History.points_since(History.client_digest()) == :current
+  end
+
   test "keeps apart two digests sharing their latest point" do
     create = [
       %{op: :create_entity_type, entity_type: Module39},
