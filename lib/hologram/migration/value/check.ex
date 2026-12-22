@@ -58,32 +58,16 @@ defmodule Hologram.Migration.Value.Check do
   end
 
   @doc """
-  Validates that no fill among the given physical ops, one file's in order, uses an enum value an
-  earlier op added to a type standing before it with ALTER TYPE: PostgreSQL refuses such a value
-  until the transaction commits, so a copy would pass on an empty table and fail on real rows.
+  Validates that the value an added column is filled with, among the given physical ops, one file's
+  in order, is one its type holds there: a file that adds a member with a backfill and then deletes
+  that value from its type in the same chunk creates the type without it, so the fill would fail on
+  every row. A tightening's backfill has a chunk of its own, and a declared default its type doesn't
+  hold yet is asked about where it fills rows (see Hologram.DB.Preflight.check_fill!/1).
 
-  Read from the physical ops because a logical add doesn't always add a value that way: a value
-  arriving with its type is usable, as is one a rebuild has since carried into a new type.
-
-  A column turning required takes its declared default the same way, but one in a file rendered
-  in one piece only meets this on rows it has to fill, and applies on the others, so it's asked
-  about only in a file with a cut: there a value that would have arrived with its type no longer
-  does.
-
-  Validates as well that the value an added column is filled with is one its type holds there: a
-  file that adds a member with a backfill and then deletes that value from its type in the same
-  chunk creates the type without it, so the fill would fail on every row. A tightening's backfill
-  has a chunk of its own, and a declared default its type doesn't hold yet is asked about where it
-  fills rows (see Hologram.DB.Preflight.check_fill!/1).
-
-  Raises Hologram.CompileError naming the column or the fill's line, and the value.
+  Raises Hologram.CompileError naming the column and the value.
   """
-  @spec validate_enum_uses!(list(%{atom => any}), boolean) :: :ok
-  def validate_enum_uses!(physical_ops, cut?) do
-    checked =
-      if cut?, do: physical_ops, else: Enum.reject(physical_ops, &Map.has_key?(&1, :fill))
-
-    _added = Enum.reduce(checked, MapSet.new(), &track_enum_values/2)
+  @spec validate_added_fills!(list(%{atom => any})) :: :ok
+  def validate_added_fills!(physical_ops) do
     _held = Enum.reduce(physical_ops, %{}, &track_held_values/2)
 
     :ok
@@ -411,10 +395,6 @@ defmodule Hologram.Migration.Value.Check do
     end
   end
 
-  defp fill_word(%{fill_source: :backfill}), do: "backfill"
-
-  defp fill_word(_op), do: "default"
-
   defp final_bound(nil, _final_model), do: nil
 
   defp final_bound({entity, name}, final_model),
@@ -697,67 +677,6 @@ defmodule Hologram.Migration.Value.Check do
 
     %{entry | attributes: attributes, uniques: uniques}
   end
-
-  defp track_enum_values(%{op: :add_enum_value} = op, added) do
-    MapSet.put(added, {op.enum_type, op.value})
-  end
-
-  defp track_enum_values(%{op: :alter_column, fill: value} = op, added) do
-    if MapSet.member?(added, {op.after.type, value}) do
-      raise Hologram.CompileError,
-        message:
-          ~s(the #{fill_word(op)} #{printed(value)} of column "#{op.column}" on table ) <>
-            ~s("#{op.table}" is ) <>
-            "an enum value this file adds to its type - PostgreSQL can't use a value in the " <>
-            "transaction adding it (#1687), so move the change making the column required to " <>
-            "the next migration file, under the names things have there"
-    end
-
-    added
-  end
-
-  defp track_enum_values(%{op: kind} = op, added) when kind in [:create_rows, :fill_column] do
-    case Enum.find(op.enum_uses, &MapSet.member?(added, &1)) do
-      {_enum_type, value} ->
-        refuse!(
-          %{entity_type: op.entity_type, line: op.line, name: op.member},
-          "uses the enum value #{inspect(value)}, which this file adds to its type - PostgreSQL " <>
-            "can't use a value in the transaction adding it (#1687), so move #{filling_op(op)}, " <>
-            "with its backfill, to the next migration file, under the names things have there"
-        )
-
-      nil ->
-        added
-    end
-  end
-
-  defp track_enum_values(%{op: kind, enum_type: enum_type}, added)
-       when kind in [:drop_enum_type, :rebuild_enum_type] do
-    added
-    |> Enum.reject(fn {type, _value} -> type == enum_type end)
-    |> MapSet.new()
-  end
-
-  defp track_enum_values(%{op: :rename_enum_type, from: from, to: to}, added) do
-    MapSet.new(added, fn
-      {^from, value} -> {to, value}
-      pair -> pair
-    end)
-  end
-
-  defp track_enum_values(%{op: :rename_enum_value, enum_type: type, from: from, to: to}, added) do
-    MapSet.new(added, fn
-      {^type, ^from} -> {type, to}
-      pair -> pair
-    end)
-  end
-
-  defp track_enum_values(_op, added), do: added
-
-  # A backfill can't stand on its own, so the op carrying it moves.
-  defp filling_op(%{nulls_only: true}), do: "the op making the member required"
-
-  defp filling_op(_fill), do: "the op adding the member"
 
   # The values of each enum type the file creates or rebuilds, as the ops so far leave them.
   defp track_held_values(%{op: kind, enum_type: type, values: values}, held)

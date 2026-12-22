@@ -365,6 +365,35 @@ defmodule Hologram.Migration.GrantStoreTest do
       end)
     end
 
+    test "keeps the grants of a shared role a file renames on an entity type it creates", %{
+      create: create,
+      first_model: first_model,
+      scratch: scratch
+    } do
+      # MyApp.Task declaring :editor too makes the rename single out MyApp.Video's grants, by an
+      # entity type value the same transaction added.
+      renamed =
+        migration("20260813142237000", [
+          %{op: :create_entity_type, entity_type: MyApp.Video, line: 3},
+          %{op: :add_role, entity_type: MyApp.Video, name: :editor, opts: [], line: 4},
+          %{op: :rename_role, entity_type: MyApp.Video, from: :editor, to: :owner, line: 5}
+        ])
+
+      full_model = Model.fold(first_model, renamed.ops)
+      task_id = "00000000-0000-0000-0000-0000000000b1"
+
+      route(scratch, fn ->
+        task_grant_id = insert_grant("MyApp.Task", task_id, "editor")
+
+        assert run([create, renamed], full_model, @context) == :ok
+
+        assert grant_id("MyApp.Task", task_id, "editor") == task_grant_id
+        assert grant_roles() == ["editor", "editor", "editor"]
+        assert enum_values("hologram_role_grant_role_$enum") == ["editor", "owner", "viewer"]
+        assert_ids_derived()
+      end)
+    end
+
     test "re-derives the ids of the grants a global role rename relabels", %{
       create: create,
       first_model: first_model,
