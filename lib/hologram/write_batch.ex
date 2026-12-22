@@ -56,6 +56,7 @@ defmodule Hologram.WriteBatch do
   alias Hologram.WriteBatch.Record
   alias Hologram.WriteBatch.Ref
   alias Hologram.WriteBatch.Translation
+  alias Hologram.WriteBatch.Translation.Past
   alias Hologram.WriteBatch.Write
 
   # How far ahead of this node's wall clock a writer's stamp may run. A stamp is stored as given -
@@ -188,10 +189,19 @@ defmodule Hologram.WriteBatch do
 
   # A job's framework fields don't count when its delete is weighed: no app code can write them, so
   # there's no edit to keep, and a job kept for one of them could run again after a retry.
+  #
+  # A fill can leave a row with a revision newer than any edit of it, so a delete from before the fill goes
+  # by the oplog when it loses to the revisions. One refused then for the rows pointing at its row loses
+  # after all, as refusing it would take the batch's other writes with it.
   defp apply_delete(write, row, index, batch) do
     case Merge.resolve_delete(write.base_revisions, write.stamp, weighed_revisions(row)) do
-      :delete -> run_delete(write, index, batch)
-      :drop -> {lost_values(write, stored_columns(row)), :row}
+      :delete ->
+        run_delete(write, index, batch)
+
+      :drop ->
+        if only_filled_since?(write, batch) and delete_row(write) == :ok,
+          do: {%{}, nil},
+          else: {lost_values(write, stored_columns(row)), :row}
     end
   end
 
@@ -279,7 +289,7 @@ defmodule Hologram.WriteBatch do
       references = widened_references(envelope.writes, translation)
       last_serial = if references != [], do: Oplog.last_serial()
 
-      {answer, dropped} = apply_writes(envelope.writes, envelope.copy, envelope.answered_through)
+      {answer, dropped} = apply_writes(envelope)
 
       result =
         answer
@@ -523,19 +533,21 @@ defmodule Hologram.WriteBatch do
   # far that a later write is judged by: the rows it created and the rows whose delete it dropped.
   # Those rows come back beside the answer, for the batch's record to keep: a later batch of the same
   # replica judges a delete by them too. It also keeps up to which of its replica's batches the
-  # writer had the answers, when the batch says.
-  defp apply_writes(writes, copy, answered_through) do
+  # writer had the answers, when the batch says, and what the oplog is asked with about a batch
+  # with a delete built against an older model.
+  defp apply_writes(%{writes: writes} = envelope) do
     verdicts =
       writes
       |> calls()
       |> Enum.reduce(
         %{
-          answered_through: answered_through,
-          copy_place: copy_place(copy),
+          answered_through: envelope.answered_through,
+          copy_place: copy_place(envelope.copy),
           created: MapSet.new(),
           dropped: MapSet.new(),
           dropped_writes: MapSet.new(),
           overridden_values: %{},
+          past_log: past_log(envelope),
           settled: settled_revisions(writes),
           specs: %{}
         },
@@ -616,6 +628,12 @@ defmodule Hologram.WriteBatch do
   defp clock_off?(%Write{stamp: stamp, base_revisions: base_revisions}, clock_allowance_ms) do
     stamp > System.os_time(:microsecond) + clock_allowance_ms * 1000 or
       Enum.any?(base_revisions, fn {_name, revision} -> stamp <= revision end)
+  end
+
+  defp delete_row(write) do
+    write
+    |> Write.to_entity()
+    |> Writer.delete()
   end
 
   # What each write LOST and what its answer is to say stands in its place
@@ -1553,6 +1571,27 @@ defmodule Hologram.WriteBatch do
     }
   end
 
+  # Whether the oplog has a fill of the row and no change of it that the delete would lose to (see
+  # `Hologram.WriteBatch.Translation.Past.only_filled_since?/2`). Asked with the row locked, so none can land
+  # in between.
+  defp only_filled_since?(_write, %{past_log: nil}), do: false
+
+  defp only_filled_since?(write, %{past_log: log}) do
+    log
+    |> Past.read(write.entity_type, length(log.steps), write.entity_id)
+    |> Past.only_filled_since?(write.stamp)
+  end
+
+  defp past_log(%{data_model_digest: data_model_digest, writes: writes}) do
+    with true <- Enum.any?(writes, &(&1.op == :delete)),
+         {:ok, points} <- History.points_since(data_model_digest),
+         {:ok, steps} <- History.steps_since(data_model_digest) do
+      Past.log(points, steps, Ref.get())
+    else
+      _none_or_current_or_unknown -> nil
+    end
+  end
+
   # What a refusal of a rewritten write answers: the write's place in the batch as sent - for a call
   # whose leading write was dropped, the place the call started at - and the fields of its
   # violations under the names the write spelled them by, a field new since under its own. A row made
@@ -1858,12 +1897,7 @@ defmodule Hologram.WriteBatch do
   # is one whose copy this server can't place. The delete's own statement was undone with it, and
   # the row stays locked by its read, so nothing can point at it meanwhile.
   defp run_delete(write, index, batch) do
-    result =
-      write
-      |> Write.to_entity()
-      |> Writer.delete()
-
-    case result do
+    case delete_row(write) do
       :ok ->
         {%{}, nil}
 

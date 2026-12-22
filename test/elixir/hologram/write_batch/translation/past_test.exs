@@ -937,4 +937,105 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
       refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
     end
   end
+
+  describe "only_filled_since?/2" do
+    defp left?(stood, id, hours) do
+      stood
+      |> past(id, step: length(stood.steps))
+      |> only_filled_since?(stamp(hours))
+    end
+
+    test "is true for a row last changed before the stamp", %{id: id} do
+      stood = stand([@create, [@fill_label, @delete_city]])
+      fill(stood, id, 1, %{label: "Oslo"})
+      entry(stood, id, 0, "update", 1.4, %{new_data: %{city: "Oslo"}})
+
+      assert left?(stood, id, 1.5)
+      refute left?(stood, id, 1.4)
+      refute left?(stood, id, 1.3)
+    end
+
+    test "is false for a row created or deleted since, whatever the model" do
+      stood = stand([@create, [@fill_label, @delete_city]])
+
+      for op <- ["create", "delete", "update"], digest <- [unplaced_digest(), Model.digest()] do
+        ModelHistory.record_model(digest, Model.empty(), "0.5.0")
+
+        id = Entity.generate_id()
+        fill(stood, id, 1, %{label: "Oslo"})
+        assert left?(stood, id, 1.3)
+
+        insert_entry(digest, id, op, 1.4, %{})
+        refute left?(stood, id, 1.3)
+      end
+    end
+
+    test "is false without a fill of a file after the batch's point", %{id: id} do
+      stood = stand([@create, [@fill_label, @delete_city]])
+      refute left?(stood, id, 1.3)
+
+      later = stand([@create, [@fill_label], [@delete_city]], place: 1)
+      fill(later, id, 1, %{label: "Oslo"})
+
+      refute left?(later, id, 2.2)
+    end
+
+    test "is false for a row a file only changed the type of a field of" do
+      retype = %{
+        op: :update_attribute,
+        entity_type: Visit,
+        name: :city,
+        changes: [type: :integer]
+      }
+
+      stood = stand([@create, [@fill_label, retype]])
+
+      for {new_data, left?} <- [{%{city: 7}, false}, {%{city: 7, label: "Oslo"}, true}] do
+        id = Entity.generate_id()
+        fill(stood, id, 1, new_data)
+
+        assert left?(stood, id, 1.3) == left?
+      end
+    end
+
+    test "follows the row's type through renames", %{id: id} do
+      rename = %{op: :rename_entity_type, from: OldVisit, to: Visit}
+      [address | visit] = @create
+      create = [address | Enum.map(visit, &%{&1 | entity_type: OldVisit})]
+
+      stood = stand([create, [%{@fill_label | entity_type: OldVisit}], [rename]])
+      old = %{authority: "migration", entity_type: OldVisit, new_data: %{label: "Oslo"}}
+      entry(stood, id, 1, "update", 2, old)
+
+      assert left?(stood, id, 1.3)
+
+      entry(stood, id, 0, "update", 1.4, %{entity_type: OldVisit, new_data: %{city: "Oslo"}})
+
+      refute left?(stood, id, 1.3)
+    end
+
+    # An old update of the to-one lands as links, which are no entries of the row.
+    test "is false for a row with a to-one widened since", %{id: id} do
+      widen = %{
+        op: :update_relationship,
+        entity_type: Visit,
+        name: :address,
+        changes: [type: [Address]]
+      }
+
+      for {ops, left?} <- [{[@fill_label], true}, {[@fill_label, widen], false}] do
+        stood = stand([Enum.concat(@create, [@add_address]), ops])
+        fill(stood, id, 1, %{label: "Oslo"})
+
+        assert left?(stood, id, 1.3) == left?
+      end
+    end
+
+    test "is false when the log doesn't reach back to the stamp", %{id: id} do
+      stood = stand([@create, [@fill_label]], log_starts: 1.5)
+      fill(stood, id, 1, %{label: "Oslo"})
+
+      refute left?(stood, id, 1.3)
+    end
+  end
 end

@@ -30,6 +30,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.Test.Fixtures.Entity.Module27, as: Topic
   alias Hologram.Test.Fixtures.Entity.Module67, as: Note
   alias Hologram.Test.Fixtures.Job.Module1, as: Job
+  alias Hologram.Test.Fixtures.Job.Module4, as: Upload
   alias Hologram.Test.Fixtures.Job.Module5, as: Export
   alias Hologram.Test.Fixtures.Policy.Module2, as: Shared
   alias Hologram.Test.Fixtures.Policy.Module38, as: Room
@@ -41,6 +42,8 @@ defmodule Hologram.WriteBatch.OldModelTest do
   alias Hologram.Test.Fixtures.WriteBatch.Module11, as: Tour
   alias Hologram.Test.Fixtures.WriteBatch.Module12, as: Stop
   alias Hologram.Test.Fixtures.WriteBatch.Module13, as: Visit
+  alias Hologram.Test.Fixtures.WriteBatch.Module15, as: Todo
+  alias Hologram.Test.Fixtures.WriteBatch.Module16, as: Subtask
   alias Hologram.Test.Fixtures.WriteBatch.Module6, as: Ticket
   alias Hologram.Test.Fixtures.WriteBatch.Module9, as: Place
   alias Hologram.WriteBatch.Record
@@ -8685,6 +8688,160 @@ defmodule Hologram.WriteBatch.OldModelTest do
       end
 
     assert titles == ["Moss S2", "Moss S2"]
+  end
+
+  # A row created an hour ago, by the oplog, with a field the file after the batch's point gave a newer
+  # revision than the delete below.
+  defp create_filled(row, field \\ "label") do
+    set_revisions(row.__struct__, row.id, %{field => stamp_ago(10)})
+
+    {:ok, _result} =
+      Connection.query(
+        ~s|UPDATE "hologram_system"."oplog" SET "written_at" = $1 WHERE "entity_id" = $2|,
+        [Codec.encode(minutes_ago(60), :datetime), Codec.encode(row.id, :id)]
+      )
+
+    row
+  end
+
+  defp old_delete(row), do: %{delete_write(row.__struct__, row) | "stamp" => stamp_ago(30)}
+
+  test "lands an old delete of a row only a migration changed since, a resend too" do
+    stand_logged_label(:first)
+
+    filled = create_filled(create_account("Oslo"))
+    log_fill(Module21, filled.id, %{"label" => "Oslo"})
+
+    edited = create_filled(create_account("Oslo"))
+    log_old_edit(Module21, edited.id, 40, %{"label" => "Oslo"})
+    log_fill(Module21, edited.id, %{"label" => "Oslo"})
+
+    for row <- [filled, edited] do
+      batch = envelope([old_delete(row)])
+
+      assert run(batch, server()) == confirmed(%{})
+      assert EntityOperations.get(Module21, row.id) == nil
+      assert run(batch, server()) == confirmed(%{})
+    end
+  end
+
+  test "keeps the row of an old delete somebody changed since, or the oplog has no fill of" do
+    stand_logged_label(:first)
+
+    unlogged = create_filled(create_account("Oslo"))
+
+    changed =
+      for new_data <- [%{"first" => "Oslo"}, %{"label" => "Oslo"}] do
+        row = create_filled(create_account("Oslo"))
+        log_old_edit(Module21, row.id, 20, new_data)
+        log_fill(Module21, row.id, %{"label" => "Oslo"})
+
+        row
+      end
+
+    for row <- [unlogged | changed] do
+      assert {:ok, %{"status" => "confirmed"}} = run(envelope([old_delete(row)]), server())
+      assert stored_label(row) == "Oslo"
+    end
+  end
+
+  test "lands an old delete after an older update that landed late" do
+    stand_logged_label(:first)
+
+    row = create_filled(create_account("Oslo"))
+    log_removal(Module21, row.id, %{"first" => "Oslo"})
+    log_fill(Module21, row.id, %{"label" => "Oslo"})
+
+    update = typed_write("update", Module21, row.id, %{"first" => "Moss"}, stamp: stamp_ago(40))
+
+    assert run(envelope([update]), server()) == confirmed(%{})
+    assert stored_label(row) == "Moss"
+
+    assert run(envelope([old_delete(row)]), server()) == confirmed(%{})
+    assert EntityOperations.get(Module21, row.id) == nil
+  end
+
+  test "keeps a row only a migration changed since an old delete when another row points at it" do
+    code = %{op: :add_attribute, entity_type: Todo, name: :code, opts: [], type: :string}
+
+    stand_logged(
+      [
+        %{op: :create_entity_type, entity_type: Todo},
+        code,
+        %{op: :create_entity_type, entity_type: Subtask}
+      ],
+      [
+        Map.merge(code, %{
+          line: 1,
+          name: :title,
+          opts: [backfill: %Value{term: {:name, [:code]}}, optional: true]
+        }),
+        %{op: :delete_attribute, entity_type: Todo, name: :code}
+      ]
+    )
+
+    [pointed_at, other] =
+      for _nth <- 1..2 do
+        todo =
+          %{title: "N1"}
+          |> Todo.new()
+          |> DB.create!()
+          |> create_filled("title")
+
+        log_fill(Todo, todo.id, %{"title" => "N1"})
+
+        todo
+      end
+
+    %{task_id: pointed_at.id}
+    |> Subtask.new()
+    |> DB.create!()
+
+    assert {:ok, %{"status" => "confirmed"}} =
+             run(envelope([old_delete(pointed_at), old_delete(other)]), server())
+
+    assert EntityOperations.get(Todo, pointed_at.id).title == "N1"
+    assert EntityOperations.get(Todo, other.id) == nil
+  end
+
+  test "lands an old delete of a job only the framework and a migration changed since" do
+    code = %{op: :add_attribute, entity_type: Upload, name: :code, opts: [], type: :string}
+
+    stand_logged(
+      [%{op: :create_entity_type, entity_type: Upload}, code],
+      [
+        Map.merge(code, %{
+          line: 1,
+          name: :label,
+          opts: [backfill: %Value{term: {:name, [:code]}}, optional: true]
+        }),
+        %{op: :delete_attribute, entity_type: Upload, name: :code}
+      ]
+    )
+
+    user = create_user("old-job-delete@example.com")
+
+    [left, edited] =
+      for _nth <- 1..2 do
+        job =
+          Context.with_actor(user.id, fn -> Hologram.Job.create!(Upload, %{label: "N1"}) end)
+
+        create_filled(job)
+        log_old_edit(Upload, job.id, 20, %{"attempt" => 1, "status" => "queued"})
+        log_fill(Upload, job.id, %{"label" => "N1"})
+
+        job
+      end
+
+    log_old_edit(Upload, edited.id, 20, %{"label" => "N1", "status" => "queued"})
+
+    for job <- [left, edited] do
+      assert {:ok, %{"status" => "confirmed"}} =
+               run(envelope([old_delete(job)]), server(user.id))
+    end
+
+    assert EntityOperations.get(Upload, left.id) == nil
+    assert EntityOperations.get(Upload, edited.id).label == "N1"
   end
 
   # Makes the last ops of the history's last file a file of their own, and returns the digest of the model the

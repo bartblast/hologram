@@ -20,8 +20,10 @@ defmodule Hologram.WriteBatch.Translation.Past do
   alias Hologram.DB.Codec
   alias Hologram.DB.Oplog
   alias Hologram.Entity
+  alias Hologram.Job
   alias Hologram.Migration.History
   alias Hologram.Migration.History.Names
+  alias Hologram.Reflection
   alias Hologram.WriteBatch
 
   @update_ops [:update_attribute, :update_relationship]
@@ -360,6 +362,49 @@ defmodule Hologram.WriteBatch.Translation.Past do
     end
   end
 
+  @doc """
+  Returns whether a file since the batch's point filled a field of the row, and the log has no create, update
+  or delete of the row by anyone but migrations and the batch itself at the given stamp or later. The row's
+  names are those of the running model.
+
+  An entry that can't be read counts, as does one that may be of another type's row with the same id. An
+  update of nothing but a job's framework fields doesn't, as in the merge. A type change is no fill (see
+  `as_filled?/3`). It's false too when the log doesn't reach back far enough (see `newest_edit/3`), and when a
+  relationship of the type was made a to-many since, as an old update of a to-one then lands as links alone,
+  or was pointed at another type as one.
+  """
+  @spec only_filled_since?(t, pos_integer) :: boolean
+  def only_filled_since?(past, stamp) do
+    reaches?(past.log, stamp) and not widened?(past) and
+      Enum.any?(past.entries, &(&1.certain and fills_any?(&1, past.log))) and
+      not Enum.any?(past.entries, fn entry ->
+        entry.authority != :migration and
+          DateTime.to_unix(entry.written_at, :microsecond) >= stamp and
+          not framework_update?(entry, past.entity_type)
+      end)
+  end
+
+  defp widened?(%{log: log} = past) do
+    types = track({:entity, past.entity_type}, past.step, log)
+
+    log.steps
+    |> Enum.with_index()
+    |> Enum.any?(fn
+      {{%{op: :update_relationship} = op, _pre_model, _post_model, _chunk_model}, place} ->
+        elem(types, place) == {:entity, op.entity_type} and is_list(op.changes[:type])
+
+      _other_op ->
+        false
+    end)
+  end
+
+  defp framework_update?(%{fields: [_field | _others] = fields, op: :update}, entity_type) do
+    Reflection.job?(entity_type) and
+      fields -- Enum.map(Job.framework_field_names(), &Atom.to_string/1) == []
+  end
+
+  defp framework_update?(_entry, _entity_type), do: false
+
   # The names of the row's type that are another type's at some point.
   defp reused_types(_types, %{steps: []}), do: []
 
@@ -658,17 +703,38 @@ defmodule Hologram.WriteBatch.Translation.Past do
 
   defp gives_value?(_op, _member), do: false
 
-  # Whether the entry is a file's fill of the field. A digest the batch's point or an earlier one has too
-  # can be of a fill the tab was built after.
-  defp fills?(%{authority: :migration, op: :update} = entry, names, tracked, log) do
-    places = places(entry, log)
-
-    not earlier?(entry, log) and places != [] and 0 not in places and
-      edited?(entry, names, log) == true and
-      not Enum.any?(places, &converted?(tracked, &1, log))
+  # Whether the entry is a file's fill of the field.
+  defp fills?(entry, names, tracked, log) do
+    writes_since?(entry, log) and edited?(entry, names, log) == true and
+      not converted_at_any?(tracked, entry, log)
   end
 
-  defp fills?(_entry, _names, _tracked, _log), do: false
+  # Whether the entry is a file's fill of any field.
+  defp fills_any?(entry, log) do
+    writes_since?(entry, log) and
+      Enum.any?(entry.fields, fn field ->
+        step = Enum.at(log.points, hd(places(entry, log))).steps
+        member = member(%{entity_type: entry.entity_type, log: log, step: step}, field)
+
+        member != nil and not converted_at_any?(track(member, step, log), entry, log)
+      end)
+  end
+
+  # Whether the entry is of what a file since the batch's point wrote. A digest the batch's point or an
+  # earlier one has too can be of a fill the tab was built after.
+  defp writes_since?(%{authority: :migration, op: :update} = entry, log) do
+    places = places(entry, log)
+
+    not earlier?(entry, log) and places != [] and 0 not in places
+  end
+
+  defp writes_since?(_entry, _log), do: false
+
+  defp converted_at_any?(tracked, entry, log) do
+    entry
+    |> places(log)
+    |> Enum.any?(&converted?(tracked, &1, log))
+  end
 
   # Whether the file leaving the point at the given place changed the type of the field it found.
   defp converted?(tracked, place, log) do
