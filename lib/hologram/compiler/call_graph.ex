@@ -1283,6 +1283,13 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns the edges for the calls of standard library functions on a module they read from data, like
+  a struct's calendar, or are given, which no static analysis can discover.
+  """
+  @spec dynamic_dispatch_edges :: [{mfa, mfa}]
+  def dynamic_dispatch_edges, do: @dynamic_dispatch_edges
+
+  @doc """
   Returns graph edges.
   """
   @spec edges(t) :: [edge]

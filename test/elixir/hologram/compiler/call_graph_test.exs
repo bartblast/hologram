@@ -3554,6 +3554,13 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
+  test "dynamic_dispatch_edges/0" do
+    result = dynamic_dispatch_edges()
+
+    assert is_list(result)
+    assert {{Date, :new, 4}, {Calendar.ISO, :valid_date?, 3}} in result
+  end
+
   test "edges/1", %{empty_call_graph: call_graph} do
     call_graph
     |> add_edge(:vertex_4, :vertex_5)
