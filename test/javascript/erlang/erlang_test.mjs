@@ -4729,6 +4729,35 @@ describe("Erlang", () => {
       );
     });
 
+    it("appends an element when the result has the max tuple size", () => {
+      const result = append_element(new Array(16_777_214), Type.atom("b"));
+
+      assert.equal(Type.tupleSize(result), 16_777_215);
+      assert.equal(Type.tupleGet(result, 16_777_214), Type.atom("b"));
+    });
+
+    it("raises ArgumentError if the result would be past the max tuple size", () => {
+      const tuple = new Array(16_777_215);
+      const inspect = Interpreter.inspect;
+
+      // The error's report prints the args, which takes seconds for a tuple this big.
+      const inspectStub = sinon
+        .stub(Interpreter, "inspect")
+        .callsFake((term, ...rest) =>
+          term === tuple ? "{...}" : inspect(term, ...rest),
+        );
+
+      try {
+        assertBoxedError(
+          () => append_element(tuple, Type.atom("b")),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "not a tuple"),
+        );
+      } finally {
+        inspectStub.restore();
+      }
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -20025,6 +20054,20 @@ describe("Erlang", () => {
       );
     });
 
+    it("raises ArgumentError if the list is longer than the max tuple size", () => {
+      // Only the cached length is past the limit, since building and printing a list this long
+      // takes seconds.
+      const list = Type.list([Type.atom("a")]);
+      // eslint-disable-next-line hologram/no-term-field-access -- fakes the cached length
+      list.itemCount = 16_777_216;
+
+      assertBoxedError(
+        () => list_to_tuple(list),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a list"),
+      );
+    });
+
     it("error frame carries args and error_info", () => {
       let caught;
 
@@ -21034,6 +21077,183 @@ describe("Erlang", () => {
         ertsErrorFrame(
           "make_tuple",
           Type.list([Type.atom("a"), Type.atom("x")]),
+        ),
+      ]);
+    });
+  });
+
+  describe("make_tuple/3", () => {
+    const make_tuple = Erlang["make_tuple/3"];
+
+    it("creates tuple with all elements set to the default value when there are no pairs", () => {
+      const tuple = make_tuple(integer3, atomA, Type.list());
+
+      assert.deepStrictEqual(tuple, Type.tuple([atomA, atomA, atomA]));
+    });
+
+    it("sets the elements at the given positions", () => {
+      const tuple = make_tuple(
+        integer3,
+        atomA,
+        Type.list([
+          Type.tuple([integer3, Type.atom("c")]),
+          Type.tuple([integer1, Type.atom("b")]),
+        ]),
+      );
+
+      assert.deepStrictEqual(tuple, Type.tuple([atomB, atomA, atomC]));
+    });
+
+    it("uses the last pair when a position is repeated", () => {
+      const tuple = make_tuple(
+        integer3,
+        atomA,
+        Type.list([
+          Type.tuple([integer2, Type.atom("b")]),
+          Type.tuple([integer2, Type.atom("c")]),
+        ]),
+      );
+
+      assert.deepStrictEqual(tuple, Type.tuple([atomA, atomC, atomA]));
+    });
+
+    it("creates an empty tuple when arity is zero", () => {
+      const tuple = make_tuple(integer0, atomA, Type.list());
+
+      assert.deepStrictEqual(tuple, Type.tuple([]));
+    });
+
+    it("raises ArgumentError when arity is negative", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(-1), atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError when arity is not an integer", () => {
+      assertBoxedError(
+        () => make_tuple(float2, atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an integer"),
+      );
+    });
+
+    it("raises ArgumentError when arity is one past the max tuple size", () => {
+      assertBoxedError(
+        () => make_tuple(Type.integer(16_777_216), atomA, Type.list()),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when the third argument is not a list", () => {
+      assertBoxedError(
+        () => make_tuple(integer3, atomA, atomB),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a list"),
+      );
+    });
+
+    it("raises ArgumentError when the third argument is an improper list", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.improperList([Type.tuple([integer1, Type.atom("b")]), atomC]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "not a proper list"),
+      );
+    });
+
+    it("raises ArgumentError when a list item is not a tuple", () => {
+      assertBoxedError(
+        () => make_tuple(integer3, atomA, Type.list([atomB])),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a list item is not a pair", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([integer1, atomB, atomC])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is not an integer", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([Type.float(1.0), Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is zero", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([integer0, Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is one past the arity", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer3,
+            atomA,
+            Type.list([Type.tuple([integer4, Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("raises ArgumentError when a position is given for arity zero", () => {
+      assertBoxedError(
+        () =>
+          make_tuple(
+            integer0,
+            atomA,
+            Type.list([Type.tuple([integer1, Type.atom("b")])]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(3, "invalid option in list"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        Erlang["make_tuple/3"](Type.atom("a"), Type.atom("x"), Type.list());
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame(
+          "make_tuple",
+          Type.list([Type.atom("a"), Type.atom("x"), Type.list()]),
         ),
       ]);
     });

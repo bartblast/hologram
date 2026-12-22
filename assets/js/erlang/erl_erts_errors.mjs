@@ -740,11 +740,17 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "make_tuple": {
-        if (args?.length !== 2) {
+        if (args?.length === 2) {
+          return ["range"];
+        }
+
+        if (args?.length !== 3) {
           return [];
         }
 
-        return ["range"];
+        const arityError = mustBeNonNegInt(args[0]);
+
+        return [arityError, "", maybeOptionListError(args[2], arityError)];
       }
 
       // OTP gives no text for a bad time_offset item, since its formatter has no clause for it.

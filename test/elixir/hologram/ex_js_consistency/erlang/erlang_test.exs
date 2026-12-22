@@ -2503,6 +2503,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :append_element, [:abc, 1]}
     end
 
+    test "appends an element when the result has the max tuple size" do
+      tuple = :erlang.make_tuple(16_777_214, :a)
+
+      assert tuple_size(:erlang.append_element(tuple, :b)) == 16_777_215
+    end
+
+    test "raises ArgumentError if the result would be past the max tuple size" do
+      tuple = :erlang.make_tuple(16_777_215, :a)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a tuple"),
+                   {:erlang, :append_element, [tuple, :b]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -10906,6 +10920,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :list_to_tuple, [[1, 2 | 3]]}
     end
 
+    test "raises ArgumentError if the list is longer than the max tuple size" do
+      list = :lists.duplicate(16_777_216, :a)
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :list_to_tuple, [list]}
+    end
+
     test "error frame carries args and error_info" do
       arg = wrap_term(:abc)
 
@@ -11191,6 +11213,103 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :make_tuple, [:a, :x], @erts_info}
+    end
+  end
+
+  describe "make_tuple/3" do
+    test "creates tuple with all elements set to the default value when there are no pairs" do
+      assert :erlang.make_tuple(3, :a, []) === {:a, :a, :a}
+    end
+
+    test "sets the elements at the given positions" do
+      assert :erlang.make_tuple(3, :a, [{3, :c}, {1, :b}]) === {:b, :a, :c}
+    end
+
+    test "uses the last pair when a position is repeated" do
+      assert :erlang.make_tuple(3, :a, [{2, :b}, {2, :c}]) === {:a, :c, :a}
+    end
+
+    test "creates an empty tuple when arity is zero" do
+      assert :erlang.make_tuple(0, :a, []) === {}
+    end
+
+    test "raises ArgumentError when arity is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "out of range"),
+                   {:erlang, :make_tuple, [-1, :a, []]}
+    end
+
+    test "raises ArgumentError when arity is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an integer"),
+                   {:erlang, :make_tuple, [2.0, :a, []]}
+    end
+
+    test "raises ArgumentError when arity is one past the max tuple size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [16_777_216, :a, []]}
+    end
+
+    test "raises ArgumentError when the third argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a list"),
+                   {:erlang, :make_tuple, [3, :a, :b]}
+    end
+
+    test "raises ArgumentError when the third argument is an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "not a proper list"),
+                   {:erlang, :make_tuple, [3, :a, [{1, :b} | :c]]}
+    end
+
+    test "raises ArgumentError when a list item is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [:b]]}
+    end
+
+    test "raises ArgumentError when a list item is not a pair" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{1, :b, :c}]]}
+    end
+
+    test "raises ArgumentError when a position is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{1.0, :b}]]}
+    end
+
+    test "raises ArgumentError when a position is zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{0, :b}]]}
+    end
+
+    test "raises ArgumentError when a position is one past the arity" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [3, :a, [{4, :b}]]}
+    end
+
+    test "raises ArgumentError when a position is given for arity zero" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(3, "invalid option in list"),
+                   {:erlang, :make_tuple, [0, :a, [{1, :b}]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.make_tuple(arg, :x, [])
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :make_tuple, [:a, :x, []], @erts_info}
     end
   end
 
