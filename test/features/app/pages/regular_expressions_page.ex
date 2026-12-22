@@ -28,6 +28,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
       <button id="match operator" $click="match operator"> match operator </button>
       <button id="named captures" $click="named captures"> named captures </button>
+      <button id="option scope and quantifier mode" $click="option scope and quantifier mode"> option scope and quantifier mode </button>
       <button id="pcre2 version" $click="pcre2 version"> pcre2 version </button>
       <button id="regex match?" $click="regex match?"> regex match? </button>
       <button id="regex replace" $click="regex replace"> regex replace </button>
@@ -67,6 +68,28 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
 
   def action(:"named captures", _params, component) do
     put_state(component, :result, Regex.named_captures(~r/(?<number>\d+)/, "no 42"))
+  end
+
+  # The page's compiler parses the literals, the client parses the patterns made at runtime.
+  def action(:"option scope and quantifier mode", _params, component) do
+    runtime_option_scope =
+      "(*pla:(?x))a b"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_quantifier_mode =
+      "a+\\E?"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    result = [
+      Regex.run(~r/(*pla:(?x))a b/, "a b"),
+      Regex.run(runtime_option_scope, "a b"),
+      Regex.run(~r/a+\E?/, "aa"),
+      Regex.run(runtime_quantifier_mode, "aa")
+    ]
+
+    put_state(component, :result, result)
   end
 
   def action(:"pcre2 version", _params, component) do
