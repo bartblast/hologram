@@ -460,4 +460,50 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
                [{:ok, {:one, :normal, true}}]
     end
   end
+
+  describe "spawn_opt/4 with options inside monitor" do
+    # The process waits for go, so the messages sent to the alias come before the DOWN. The result
+    # has the messages, the DOWN's tag and whether the alias is still there.
+    test "the tag, each alias mode and a repeated monitor option", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_spawn_opt, "f/1, wait/0", """
+        wait() ->
+          receive go -> ok end.
+        f(Opts) ->
+          {Pid, Ref} = spawn_opt(aliases_test_spawn_opt, wait, [], Opts),
+          Ref ! one,
+          Ref ! two,
+          Messages = {next(), next()},
+          Pid ! go,
+          Tag = case next() of
+            {T, Ref, process, Pid, normal} -> T;
+            none -> none
+          end,
+          {Messages, Tag, unalias(Ref)}.
+        """)
+
+      none = {:none, :none}
+      both = {:one, :two}
+      tag = {:tag, {:my_tag, 1}}
+      alias_option = {:alias, :explicit_unalias}
+
+      calls_with_results = [
+        {[:monitor], {none, :DOWN, false}},
+        {[monitor: [tag]], {none, {:my_tag, 1}, false}},
+        {[monitor: [alias_option]], {both, :DOWN, true}},
+        {[monitor: [alias: :demonitor]], {both, :DOWN, false}},
+        {[monitor: [alias: :reply_demonitor]], {{:one, :none}, :none, false}},
+        {[monitor: [tag, alias_option]], {both, {:my_tag, 1}, true}},
+        {[{:monitor, [tag, alias_option]}, :monitor], {none, :DOWN, false}},
+        {[monitor: [tag, alias_option], monitor: []], {none, :DOWN, false}},
+        {[monitor: [tag], monitor: [alias_option]], {both, :DOWN, true}},
+        {[:monitor, {:monitor, [tag, alias_option]}], {both, {:my_tag, 1}, true}}
+      ]
+
+      calls = Enum.map(calls_with_results, fn {opts, _result} -> {:f, [opts]} end)
+      results = Enum.map(calls_with_results, fn {_opts, result} -> {:ok, result} end)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+  end
 end

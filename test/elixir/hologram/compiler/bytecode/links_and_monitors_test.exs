@@ -926,12 +926,18 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
 
       max_heap_map = %{size: 233, kill: true, error_logger: false, include_shared_binaries: true}
 
-      monitor_options = [[:monitor], [{:monitor, []}], [:link, :link, :monitor, :monitor]]
+      monitor_options = [
+        [:monitor],
+        [{:monitor, []}],
+        [{:monitor, [:priority]}],
+        [:link, :link, :monitor, :monitor]
+      ]
 
       other_options = [
         [],
         [:link],
         [{:link, []}],
+        [{:link, [:priority]}],
         [{:priority, :low}, {:priority, :normal}, {:priority, :high}, {:priority, :max}],
         [{:min_heap_size, 0}, {:min_heap_size, 1000}],
         [{:min_bin_vheap_size, 46_422}],
@@ -1019,6 +1025,8 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
         [{:link, [], 1}],
         [{:monitor, [:x]}],
         [{:monitor, [{:alias, :x}]}],
+        [{:monitor, [{:alias, :reply}]}],
+        [{:monitor, [:x]}, :monitor],
         [{:monitor, [{:tag, 1} | :x]}],
         [{:priority, :x}],
         [{:min_heap_size, -1}],

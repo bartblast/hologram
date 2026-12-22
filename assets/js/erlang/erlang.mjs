@@ -1923,27 +1923,8 @@ const Erlang = {
       return Type.listToArray(list);
     };
 
-    const isMonitorOption = (option) => {
-      if (isAtomIn(option, ["priority"])) {
-        return true;
-      }
-
-      if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
-        return false;
-      }
-
-      const [key, value] = Type.tupleToArray(option);
-
-      return (
-        isAtomIn(key, ["tag"]) ||
-        (isAtomIn(key, ["alias"]) &&
-          isAtomIn(value, ["explicit_unalias", "demonitor", "reply_demonitor"]))
-      );
-    };
-
     let isLink = options === null;
-    let isMonitor = false;
-    let unportedCase = null;
+    let monitorOptions = null;
     let flags = null;
 
     if (options !== null) {
@@ -1954,7 +1935,7 @@ const Erlang = {
         }
 
         if (isAtomIn(option, ["monitor"])) {
-          isMonitor = true;
+          monitorOptions = {};
           continue;
         }
 
@@ -1966,29 +1947,18 @@ const Erlang = {
         let isValid;
 
         switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
-          case "link": {
-            const items = itemsOf(value);
-            isValid = items.every((item) => isAtomIn(item, ["priority"]));
+          case "link":
+            isValid = itemsOf(value).every((item) =>
+              isAtomIn(item, ["priority"]),
+            );
             isLink = true;
-
-            if (items.length > 0) {
-              unportedCase ??= "{link, Opts} with options";
-            }
-
             break;
-          }
 
-          case "monitor": {
-            const items = itemsOf(value);
-            isValid = items.every(isMonitorOption);
-            isMonitor = true;
-
-            if (items.length > 0) {
-              unportedCase ??= "{monitor, Opts} with options";
-            }
-
+          // The last monitor option replaces an earlier one whole.
+          case "monitor":
+            monitorOptions = Erlang["_monitor_options/1"](value);
+            isValid = monitorOptions !== null;
             break;
-          }
 
           case "async_dist":
           case "fullsweep_after":
@@ -2050,15 +2020,6 @@ const Erlang = {
       raiseBadarg();
     }
 
-    if (unportedCase !== null) {
-      Interpreter.raiseNotYetPortedError(
-        "erlang",
-        "spawn_opt",
-        4,
-        unportedCase,
-      );
-    }
-
     const current = scheduler.current();
     const process = scheduler.spawn(
       () => scheduler.apply(module, fun, args),
@@ -2071,17 +2032,25 @@ const Erlang = {
       scheduler.link(current, process);
     }
 
-    if (!isMonitor) {
+    if (monitorOptions === null) {
       return process.pid;
     }
 
     const ref = ERTS.uniqueReference();
-    scheduler.monitor(current, process, ref, Type.atom("process"), process.pid);
+
+    scheduler.monitor(
+      current,
+      process,
+      ref,
+      Type.atom("process"),
+      process.pid,
+      monitorOptions,
+    );
 
     return Type.tuple([process.pid, ref]);
   },
   // End _spawn_with_options/5
-  // Deps: [:erlang._process_flag_value/2]
+  // Deps: [:erlang._monitor_options/1, :erlang._process_flag_value/2]
 
   // Sets a timer that sends the message to dest, for the public function with the given name (a JS
   // string), and returns the timer's reference. start_timer sends {timeout, Ref, Message} instead of

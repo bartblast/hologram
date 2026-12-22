@@ -16978,7 +16978,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     # The client-only tests have no counterpart here:
-    # "throws for {link, Opts} and {monitor, Opts} with options, after checking the other options and the arguments"
     # "raises ArgumentError for a min size past the largest heap size"
     # "raises ArgumentError for a scheduler other than 0 and 1"
     # "throws when the build doesn't ship the scheduler, also for invalid arguments"
@@ -17148,6 +17147,58 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "{monitor, Opts} with options puts the tag in the DOWN message" do
+      {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [tag: :my_tag])
+
+      assert_receive {:my_tag, ^ref, :process, ^pid, :normal}
+      refute :erlang.unalias(ref)
+    end
+
+    test "{monitor, Opts} with options makes an alias of the caller with the monitor's reference" do
+      for {mode, kept?} <- [explicit_unalias: true, demonitor: false, reply_demonitor: false] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [alias: mode])
+
+        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+        assert :erlang.unalias(ref) == kept?
+      end
+    end
+
+    test "{monitor, Opts} with options is replaced whole by a later monitor option" do
+      tag = {:tag, :my_tag}
+      alias_option = {:alias, :explicit_unalias}
+
+      for {options, expected_tag, alias?} <- [
+            {[{:monitor, [tag, alias_option]}, :monitor], :DOWN, false},
+            {[monitor: [tag, alias_option], monitor: []], :DOWN, false},
+            {[monitor: [alias_option], monitor: [tag]], :my_tag, false},
+            {[monitor: [tag], monitor: [alias_option]], :DOWN, true},
+            {[:monitor, {:monitor, [tag, alias_option]}], :my_tag, true}
+          ] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], options)
+
+        assert_receive {^expected_tag, ^ref, :process, ^pid, :normal}
+        assert :erlang.unalias(ref) == alias?
+      end
+    end
+
+    test "takes priority in {link, Opts} and {monitor, Opts}" do
+      options = [link: [:priority], monitor: [:priority]]
+      {pid, ref} = :erlang.spawn_opt(:timer, :sleep, [:infinity], options)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert is_reference(ref)
+      assert Process.info(self(), :links) == {:links, [pid]}
+      assert Process.info(self(), :monitors) == {:monitors, [process: pid]}
+    end
+
+    test "raises ArgumentError for a bad argument next to valid {link, Opts} and {monitor, Opts}" do
+      options = [link: [:priority], monitor: [tag: :a]]
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :spawn_opt, [1, :is_atom, [:a], options]}
+    end
+
     test "raises ArgumentError if an option is invalid" do
       option_lists = [
         [:a],
@@ -17158,7 +17209,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         [{:link, [], 1}],
         [monitor: [:a]],
         [monitor: [alias: :a]],
+        [monitor: [alias: :reply]],
         [monitor: [{:tag, :a} | :a]],
+        # A bad option counts also when a later one replaces it.
+        [{:monitor, [:a]}, :monitor],
         [priority: :a],
         [min_heap_size: -1],
         [min_heap_size: 2 ** 59],

@@ -30560,36 +30560,117 @@ describe("Erlang", () => {
       }
     });
 
-    // Client-only: the BEAM takes them.
-    it("throws for {link, Opts} and {monitor, Opts} with options, after checking the other options and the arguments", () => {
-      const linkOpts = option("link", Type.list([Type.atom("priority")]));
+    describe("{monitor, Opts} with options", () => {
+      const tag = Type.atom("my_tag");
 
-      const monitorOpts = option("monitor", Type.list([option("tag", atomA)]));
+      const monitorWith = (...items) => option("monitor", Type.list(items));
 
-      for (const [opts, unportedCase] of [
-        [linkOpts, "{link, Opts} with options"],
-        [monitorOpts, "{monitor, Opts} with options"],
-      ]) {
-        assert.throw(
-          () => spawnOpt(erlang, isAtom, args, Type.list([opts])),
-          HologramInterpreterError,
-          `Function :erlang.spawn_opt/4 is not yet ported for ${unportedCase}.\n`,
-        );
+      const spawnMonitored = (...options) =>
+        Type.tupleToArray(spawnOpt(erlang, isAtom, args, Type.list(options)));
 
-        assertBoxedError(
-          () => spawnOpt(erlang, isAtom, args, Type.list([opts, atomA])),
-          "ArgumentError",
-          buildArgumentErrorMsg(4, "invalid spawn option"),
-        );
+      const down = (downTag, pid, ref) =>
+        Type.tuple([
+          downTag,
+          ref,
+          Type.atom("process"),
+          pid,
+          Type.atom("normal"),
+        ]);
 
-        assertBoxedError(
-          () => spawnOpt(integer1, isAtom, args, Type.list([opts])),
-          "ArgumentError",
-          buildArgumentErrorMsg(1, "not an atom"),
-        );
-      }
+      it("puts the tag in the DOWN message", () => {
+        const [pid, ref] = spawnMonitored(monitorWith(option("tag", tag)));
 
-      assert.strictEqual(Scheduler.lookup(Scheduler.pidFor(1)), null);
+        assert.isNull(Scheduler.lookupAlias(ref));
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(Scheduler.current().mailbox, [
+          down(tag, pid, ref),
+        ]);
+      });
+
+      it("makes an alias of the caller with the monitor's reference", () => {
+        for (const [mode, isKept] of [
+          ["explicit_unalias", true],
+          ["demonitor", false],
+          ["reply_demonitor", false],
+        ]) {
+          Scheduler.reset();
+
+          const [pid, ref] = spawnMonitored(
+            monitorWith(option("alias", Type.atom(mode))),
+          );
+
+          assert.deepStrictEqual(
+            Scheduler.lookupAlias(ref),
+            {process: Scheduler.current(), mode, priority: false},
+            mode,
+          );
+
+          Scheduler.run();
+
+          assert.deepStrictEqual(
+            Scheduler.current().mailbox,
+            [down(Type.atom("DOWN"), pid, ref)],
+            mode,
+          );
+
+          assert.strictEqual(Scheduler.lookupAlias(ref) !== null, isKept, mode);
+        }
+      });
+
+      it("is replaced whole by a later monitor option", () => {
+        const alias = option("alias", Type.atom("explicit_unalias"));
+
+        for (const [options, expectedTag, hasAlias] of [
+          [[monitorWith(option("tag", tag), alias), monitor], null, false],
+          [
+            [monitorWith(option("tag", tag), alias), monitorWith()],
+            null,
+            false,
+          ],
+          [[monitorWith(alias), monitorWith(option("tag", tag))], tag, false],
+          [[monitorWith(option("tag", tag)), monitorWith(alias)], null, true],
+          [[monitor, monitorWith(option("tag", tag), alias)], tag, true],
+        ]) {
+          Scheduler.reset();
+
+          const [pid, ref] = spawnMonitored(...options);
+
+          assert.strictEqual(Scheduler.lookupAlias(ref) !== null, hasAlias);
+
+          Scheduler.run();
+
+          assert.deepStrictEqual(Scheduler.current().mailbox, [
+            down(expectedTag ?? Type.atom("DOWN"), pid, ref),
+          ]);
+        }
+      });
+    });
+
+    it("takes priority in {link, Opts} and {monitor, Opts}", () => {
+      const priority = Type.list([Type.atom("priority")]);
+      const options = [option("link", priority), option("monitor", priority)];
+      const result = spawnOpt(erlang, isAtom, args, Type.list(options));
+      const process = Scheduler.lookup(Type.tupleGet(result, 0));
+
+      assert.strictEqual(process.links.size, 1);
+      assert.strictEqual(process.monitoredBy.size, 1);
+    });
+
+    it("raises ArgumentError for a bad argument next to valid {link, Opts} and {monitor, Opts}", () => {
+      const options = Type.list([
+        option("link", Type.list([Type.atom("priority")])),
+        option("monitor", Type.list([option("tag", atomA)])),
+      ]);
+
+      assertBoxedError(
+        () => spawnOpt(integer1, isAtom, args, options),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not an atom"),
+      );
+
+      assert.isNull(Scheduler.lookup(Scheduler.pidFor(1)));
     });
 
     // Client-only: the BEAM takes up to its number of schedulers.
@@ -30617,7 +30698,10 @@ describe("Erlang", () => {
         [Type.tuple([link, Type.list(), integer1])],
         [option("monitor", Type.list([atomA]))],
         [option("monitor", Type.list([option("alias", atomA)]))],
+        [option("monitor", Type.list([option("alias", Type.atom("reply"))]))],
         [option("monitor", Type.improperList([option("tag", atomA), atomA]))],
+        // A bad option counts also when a later one replaces it.
+        [option("monitor", Type.list([atomA])), monitor],
         [option("priority", atomA)],
         [option("min_heap_size", Type.integer(-1))],
         [option("min_heap_size", Type.integer(2n ** 59n))],
