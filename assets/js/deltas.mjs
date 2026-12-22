@@ -45,9 +45,10 @@ export default class Deltas {
   // overwriting would put back a value nothing will correct, since the server sees nothing new to
   // send. It loses nothing: every change to a row the client already has arrives on the stream, in
   // order. That holds for a row filed after the store was read. One filed before it is settled by
-  // the store read, which keeps the stored copy unless the tab leads from the store and the store,
-  // under the same digest of the sync tokens, isn't past the page's render (see
-  // LocalDatabase.restore).
+  // the store read: the page's copy stays when the tab leads from the store and the store, under the
+  // same digest of the sync tokens, isn't past the page's render, unless a queued batch moves a
+  // counter of the row. Otherwise the stored copy goes over it, less the values the page is known to
+  // have newer (see LocalDatabase.restore).
   //
   // Answers the rows this frame WROTE, each keyed "<type> <id>" - what a pending write of this
   // client's is matched against to learn that the base now holds its effect.

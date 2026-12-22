@@ -4976,6 +4976,59 @@ describe("Durability", () => {
       });
     });
 
+    // The page can count a queued move already, and the batch still adds it.
+    it("puts the stored row whole when a queued batch of this user moves its counter", async () => {
+      const TASK = "MyApp.Task";
+
+      const task = (likes, number, revision) => ({
+        $revisions: {likes: revision},
+        id: "t1",
+        likes,
+        server_updated_seq: number,
+      });
+
+      await createSchema();
+
+      await writeRecords([
+        {facts: {}, id: "t1", row: task(1, 4, 100), type: TASK},
+      ]);
+
+      await writeMeta({
+        actorKey: "u1",
+        cursor: "12.7.1700000000000000.digest-1.p0.t0",
+        finalSeq: 10,
+        syncTokensDigest: "digest-1",
+      });
+
+      await writeBatches([
+        {
+          actorKey: "u1",
+          seq: 1,
+          syncedWriteIndexes: [],
+          writes: [
+            {
+              attribute_ops: {likes: {increment: 1}},
+              entity_id: "t1",
+              entity_type: TASK,
+              op: "update",
+            },
+          ],
+        },
+      ]);
+
+      LocalDatabase.actorKey = "u1";
+      LocalDatabase.adoptSyncTokensDigest("digest-1");
+      LocalDatabase.putRow(TASK, task(2, 9, 200));
+      LocalDatabase.noteCarriedPoint("10", "digest-1");
+
+      await Durability.open();
+      await Durability.load();
+
+      Durability.restore(false);
+
+      assert.equal(LocalDatabase.baseRow(TASK, "t1").likes, 1);
+    });
+
     describe("a type the bundle declares lazy", () => {
       const PRODUCT = "MyApp.Product";
 
