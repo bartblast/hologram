@@ -88,6 +88,12 @@ defmodule Hologram.WriteBatch do
           | map
 
   @doc """
+  Returns how many milliseconds a writer's stamp may run ahead of the clock of the node taking it.
+  """
+  @spec clock_allowance_ms() :: pos_integer
+  def clock_allowance_ms, do: @clock_allowance_ms
+
+  @doc """
   Applies the given batch, as the request decoded it, on behalf of the given session.
 
   Returns `{:ok, answer}` - what to send back, spelled as the wire carries it, for a batch that

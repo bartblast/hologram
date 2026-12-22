@@ -1,0 +1,688 @@
+defmodule Hologram.WriteBatch.Translation.PastTest do
+  use Hologram.Test.FixtureDatabaseCase, async: true
+
+  import Hologram.WriteBatch.Translation.Past
+
+  alias Hologram.DB.ModelHistory
+  alias Hologram.Entity
+  alias Hologram.Entity.Model
+  alias Hologram.Migration.History
+  alias Hologram.Test.Fixtures.Entity.Module14, as: Address
+  alias Hologram.Test.Fixtures.Entity.Module2, as: OldVisit
+  alias Hologram.Test.Fixtures.Entity.Module3, as: Visit
+
+  @batch %{replica_id: "0192b1e9-7a2b-7c3d-8e4f-5a6b7c8d9e11", seq: 3}
+
+  @started_at ~U[2026-01-01 00:00:00.000000Z]
+
+  # The files are applied an hour apart, the first one an hour after the log starts.
+  @hour 3_600
+
+  @create [
+    %{op: :create_entity_type, entity_type: Address},
+    %{op: :create_entity_type, entity_type: Visit},
+    %{op: :add_attribute, entity_type: Visit, name: :city, type: :string, opts: [optional: true]}
+  ]
+
+  @fill_label %{
+    op: :add_attribute,
+    entity_type: Visit,
+    name: :label,
+    type: :string,
+    opts: [optional: true]
+  }
+
+  @add_address %{
+    op: :add_relationship,
+    entity_type: Visit,
+    name: :address,
+    type: Address,
+    opts: []
+  }
+
+  @delete_city %{op: :delete_attribute, entity_type: Visit, name: :city}
+
+  setup do
+    [id: Entity.generate_id()]
+  end
+
+  defp version(place), do: "2026010#{place + 1}000000000"
+
+  # The time the given number of hours after the log started, the file at place n being applied at n + 1.
+  defp at(hours), do: DateTime.add(@started_at, round(hours * @hour))
+
+  defp stamp(hours) do
+    hours
+    |> at()
+    |> DateTime.to_unix(:microsecond)
+  end
+
+  # The log and its points for a batch built at the given place of the given files' history, with every
+  # model recorded and an entry of another row to start the log.
+  defp stand(files, opts \\ []) do
+    place = Keyword.get(opts, :place, 0)
+    started = Keyword.get(opts, :log_starts, 0)
+
+    migrations =
+      for {ops, index} <- Enum.with_index(files), do: %{ops: ops, version: version(index)}
+
+    applied =
+      for {_ops, index} <- Enum.with_index(files), into: %{}, do: {version(index), at(index + 1)}
+
+    history = History.build(%{}, migrations, applied)
+
+    for {_version, digests} <- history.digests,
+        digest <- digests,
+        do: ModelHistory.record_model(digest, Model.empty(), "0.5.0")
+
+    if started, do: insert_oplog_row(%{server_written_at: at(started)})
+
+    [digest] = history.digests[version(place)]
+    client_digest = History.client_digest(digest, Enum.map(0..place, &version/1))
+
+    {:ok, points} = History.points_since(client_digest, history)
+    {:ok, steps} = History.steps_since(client_digest, history)
+
+    %{history: history, points: points, steps: steps}
+  end
+
+  # An entry of the row under the model the file at the given place leaves.
+  defp entry(stood, id, place, op, hours, values) do
+    [digest] = stood.history.digests[version(place)]
+
+    insert_entry(digest, id, op, hours, values)
+  end
+
+  defp insert_entry(digest, id, op, hours, values) do
+    defaults = %{
+      authority: "rules",
+      data_model_id: ModelHistory.model_id(digest),
+      entity_id: id,
+      entity_type: Visit,
+      op: op,
+      server_written_at: at(hours),
+      written_at: at(hours)
+    }
+
+    defaults
+    |> Map.merge(values)
+    |> insert_oplog_row()
+  end
+
+  # What the file at the given place logs of the values it removes, under the model before it.
+  defp removal(stood, id, place, old_data) do
+    entry(stood, id, place - 1, "update", place + 1, %{
+      authority: "migration",
+      new_data: %{},
+      old_data: old_data
+    })
+  end
+
+  defp fill(stood, id, place, new_data) do
+    entry(stood, id, place, "update", place + 1, %{authority: "migration", new_data: new_data})
+  end
+
+  defp past(stood, id, opts \\ []) do
+    stood.points
+    |> log(stood.steps, @batch)
+    |> read(Keyword.get(opts, :type, Visit), Keyword.get(opts, :step, 0), id)
+  end
+
+  # A digest no point has, as one of a Hologram that spelled the model another way.
+  defp unplaced_digest do
+    digest = "00112233445566778899aabbccddeeff"
+    ModelHistory.record_model(digest, Model.empty(), "0.5.0")
+
+    digest
+  end
+
+  describe "newest_edit/3" do
+    test "returns nothing for a field no entry of the row wrote", %{id: id} do
+      stood = stand([@create, [@delete_city]])
+      entry(stood, Entity.generate_id(), 0, "update", 1.5, %{new_data: %{city: "Oslo"}})
+      entry(stood, id, 0, "update", 1.5, %{new_data: %{other: 1}})
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == {:ok, nil}
+    end
+
+    # The last one written isn't the newest by its writer's time.
+    test "returns the highest writer's time of the creates and updates holding the field", %{
+      id: id
+    } do
+      stood = stand([@create, [@delete_city]])
+      entry(stood, id, 0, "create", 1.1, %{new_data: %{city: "Rome"}})
+      entry(stood, id, 0, "update", 1.7, %{new_data: %{city: "Oslo"}})
+      entry(stood, id, 0, "update", 1.4, %{new_data: %{city: "Bonn"}})
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == {:ok, stamp(1.7)}
+    end
+
+    test "passes over the writes of migrations", %{id: id} do
+      stood = stand([@create, [@delete_city]])
+      fill(stood, id, 0, %{city: "Oslo"})
+      removal(stood, id, 1, %{city: "Oslo"})
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == {:ok, nil}
+    end
+
+    # The restore's create has the older time, and no city any more.
+    test "counts a delete of a row restored since", %{id: id} do
+      stood = stand([@create, [@delete_city]])
+      entry(stood, id, 0, "create", 1.1, %{new_data: %{city: "Rome"}})
+      entry(stood, id, 1, "delete", 2.5, %{old_data: %{}})
+      entry(stood, id, 1, "create", 2.2, %{new_data: %{}})
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == {:ok, stamp(2.5)}
+    end
+
+    test "follows the field and its type through renames before the delete", %{id: id} do
+      create = [
+        %{op: :create_entity_type, entity_type: OldVisit},
+        %{op: :add_attribute, entity_type: OldVisit, name: :town, type: :string, opts: []}
+      ]
+
+      stood =
+        stand([
+          create,
+          [
+            %{op: :rename_attribute, entity_type: OldVisit, from: :town, to: :city},
+            %{op: :rename_entity_type, from: OldVisit, to: Visit}
+          ],
+          [@delete_city]
+        ])
+
+      entry(stood, id, 0, "update", 1.3, %{entity_type: OldVisit, new_data: %{town: "Rome"}})
+      entry(stood, id, 1, "update", 2.4, %{new_data: %{city: "Oslo"}})
+
+      # No name the field had there.
+      entry(stood, id, 1, "update", 2.6, %{new_data: %{town: "Bonn"}})
+
+      assert newest_edit(past(stood, id, type: OldVisit), "town", stamp(1.2)) == {:ok, stamp(2.4)}
+      assert newest_edit(past(stood, id, step: 2), "city", stamp(1.2)) == {:ok, stamp(2.4)}
+    end
+
+    test "reads a to-one by its reference field", %{id: id} do
+      stood =
+        stand([
+          Enum.concat(@create, [@add_address]),
+          [%{op: :delete_relationship, entity_type: Visit, name: :address}]
+        ])
+
+      entry(stood, id, 0, "update", 1.5, %{new_data: %{address_id: Entity.generate_id()}})
+
+      assert newest_edit(past(stood, id), "address_id", stamp(1.2)) == {:ok, stamp(1.5)}
+      assert newest_edit(past(stood, id), "address", stamp(1.2)) == :unknown
+    end
+
+    test "knows nothing of a to-one widened since, whose links are no entries of it", %{id: id} do
+      stood =
+        stand([
+          Enum.concat(@create, [@add_address]),
+          [
+            %{
+              op: :update_relationship,
+              entity_type: Visit,
+              name: :address,
+              changes: [type: [Address]]
+            }
+          ],
+          [%{op: :delete_relationship, entity_type: Visit, name: :address}]
+        ])
+
+      assert newest_edit(past(stood, id), "address_id", stamp(1.2)) == :unknown
+    end
+
+    # A writer's clock can run ahead, so one can be newer than an edit of a tab built since.
+    test "is unknown when an entry as new as the edit is of a point before the batch's", %{id: id} do
+      stood = stand([@create, [@fill_label], [@delete_city]], place: 1)
+      entry(stood, id, 0, "update", 2.4, %{new_data: %{city: "Oslo"}})
+
+      assert newest_edit(past(stood, id), "city", stamp(2.2)) == :unknown
+      assert newest_edit(past(stood, id), "city", stamp(2.5)) == {:ok, nil}
+    end
+
+    test "is unknown when an entry as new as the edit has a digest no point has", %{id: id} do
+      stood = stand([@create, [@delete_city]])
+      insert_entry(unplaced_digest(), id, "update", 1.5, %{new_data: %{city: "Oslo"}})
+
+      assert newest_edit(past(stood, id), "city", stamp(1.5)) == :unknown
+      assert newest_edit(past(stood, id), "city", stamp(1.6)) == {:ok, nil}
+    end
+
+    # The second file swaps the two through a temporary name, so both points have one digest.
+    test "is unknown when points sharing the entry's digest call the field differently", %{id: id} do
+      town = %{
+        op: :add_attribute,
+        entity_type: Visit,
+        name: :town,
+        type: :string,
+        opts: [optional: true]
+      }
+
+      swap =
+        for {from, to} <- [city: :middle, town: :city, middle: :town],
+            do: %{op: :rename_attribute, entity_type: Visit, from: from, to: to}
+
+      stood =
+        stand([
+          Enum.concat(@create, [town]),
+          swap,
+          [%{op: :delete_attribute, entity_type: Visit, name: :town}]
+        ])
+
+      entry(stood, id, 0, "update", 1.5, %{new_data: %{city: "Oslo"}})
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == :unknown
+      assert newest_edit(past(stood, id), "city", stamp(1.6)) == {:ok, nil}
+    end
+
+    test "skips the entries of the batch itself", %{id: id} do
+      stood = stand([@create, [@delete_city]])
+
+      entry(stood, id, 0, "update", 1.5, %{
+        new_data: %{city: "Oslo"},
+        replica_id: @batch.replica_id,
+        write_batch_seq: @batch.seq
+      })
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == {:ok, nil}
+
+      entry(stood, id, 0, "update", 1.4, %{
+        new_data: %{city: "Rome"},
+        replica_id: @batch.replica_id,
+        write_batch_seq: @batch.seq - 1
+      })
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == {:ok, stamp(1.4)}
+    end
+
+    test "is unknown when the log starts after the edit", %{id: id} do
+      stood = stand([@create, [@delete_city]], log_starts: 1.5)
+
+      # Within the clock allowance, an edit newer than this one can be from before the log.
+      assert newest_edit(past(stood, id), "city", stamp(1.55)) == :unknown
+
+      # And so it can within the minute more left for the servers' own times.
+      assert newest_edit(past(stood, id), "city", stamp(1.59)) == :unknown
+      assert newest_edit(past(stood, id), "city", stamp(1.61)) == {:ok, nil}
+    end
+
+    test "is unknown when the log starts after the first later file", %{id: id} do
+      stood = stand([@create, [@delete_city]], log_starts: 2.5)
+
+      assert newest_edit(past(stood, id), "city", stamp(3)) == :unknown
+    end
+
+    test "is unknown when the files since have no op", %{id: id} do
+      stood = stand([@create, []])
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+
+    test "is unknown when the log is empty", %{id: id} do
+      stood = stand([@create, [@delete_city]], log_starts: nil)
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+  end
+
+  describe "value_at_delete/3" do
+    test "returns the value the file deleting the field logged", %{id: id} do
+      stood = stand([@create, [@delete_city]])
+      removal(stood, id, 1, %{city: "Oslo"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, "Oslo"}
+    end
+
+    test "reads it under the name before a file renaming and deleting it two files later", %{
+      id: id
+    } do
+      stood =
+        stand([
+          @create,
+          [%{op: :rename_attribute, entity_type: Visit, from: :city, to: :town}],
+          [@fill_label],
+          [
+            %{op: :rename_attribute, entity_type: Visit, from: :town, to: :place},
+            %{op: :delete_attribute, entity_type: Visit, name: :place}
+          ]
+        ])
+
+      removal(stood, id, 3, %{town: "Oslo"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, "Oslo"}
+      assert value_at_delete(past(stood, id, step: 3), "place", stamp(1.2)) == {:ok, "Oslo"}
+    end
+
+    test "reads it as the field's type", %{id: id} do
+      visited = %{op: :add_attribute, entity_type: Visit, name: :on, type: :date, opts: []}
+
+      stood =
+        stand([
+          Enum.concat(@create, [visited]),
+          [%{op: :delete_attribute, entity_type: Visit, name: :on}]
+        ])
+
+      removal(stood, id, 1, %{on: "2026-05-06"})
+
+      assert value_at_delete(past(stood, id), "on", stamp(1.2)) == {:ok, ~D[2026-05-06]}
+    end
+
+    test "reads the row a deleted type's file logged as deleted", %{id: id} do
+      stood = stand([@create, [%{op: :delete_entity_type, entity_type: Visit}]])
+
+      entry(stood, id, 0, "delete", 2, %{authority: "migration", old_data: %{city: "Oslo"}})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, "Oslo"}
+    end
+
+    test "returns nil when the file logged the row without the field", %{id: id} do
+      stood = stand([@create, [@delete_city]])
+      removal(stood, id, 1, %{other: "x"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, nil}
+    end
+
+    # The older entry is of a model no point has, which still says the row was there.
+    test "returns nil when the file only filled a row that was there before", %{id: id} do
+      stood = stand([@create, [@fill_label, @delete_city]])
+      insert_entry(unplaced_digest(), id, "create", 0.5, %{new_data: %{city: nil}})
+      fill(stood, id, 1, %{label: "none"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, nil}
+    end
+
+    test "is unknown when nothing says the row was there before the file", %{id: id} do
+      stood = stand([@create, [@fill_label, @delete_city]])
+      fill(stood, id, 1, %{label: "none"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+
+    test "is unknown for a row created after the delete", %{id: id} do
+      stood = stand([@create, [@delete_city]])
+      entry(stood, id, 1, "create", 2.5, %{new_data: %{}})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+
+    test "is unknown when a removal under a digest no point has may be the file's", %{id: id} do
+      stood = stand([@create, [@fill_label, @delete_city]])
+      entry(stood, id, 0, "create", 1.1, %{new_data: %{city: "Oslo"}})
+
+      insert_entry(unplaced_digest(), id, "update", 2, %{
+        authority: "migration",
+        new_data: %{},
+        old_data: %{city: "Oslo"}
+      })
+
+      fill(stood, id, 1, %{label: "Oslo"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+
+    test "returns the value of a row deleted and restored since", %{id: id} do
+      stood = stand([@create, [@delete_city]])
+      removal(stood, id, 1, %{city: "Oslo"})
+      entry(stood, id, 1, "delete", 2.5, %{old_data: %{}})
+      entry(stood, id, 1, "create", 2.6, %{new_data: %{}})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, "Oslo"}
+    end
+
+    test "is unknown for a field no later file deletes", %{id: id} do
+      stood = stand([@create, [@fill_label]])
+      entry(stood, id, 0, "create", 1.1, %{new_data: %{city: "Oslo"}})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+
+    test "is unknown when the field had another type at the delete", %{id: id} do
+      stood =
+        stand([
+          @create,
+          [%{op: :update_attribute, entity_type: Visit, name: :city, changes: [type: :integer]}],
+          [@delete_city]
+        ])
+
+      removal(stood, id, 2, %{city: 7})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+      assert value_at_delete(past(stood, id, step: 1), "city", stamp(1.2)) == {:ok, 7}
+    end
+
+    test "is unknown when the enum values changed before the delete", %{id: id} do
+      kind = %{
+        op: :add_attribute,
+        entity_type: Visit,
+        name: :kind,
+        type: :enum,
+        opts: [values: [:x, :y]]
+      }
+
+      delete = %{op: :delete_attribute, entity_type: Visit, name: :kind}
+
+      # The two values swap names, which leaves the attribute the same ones.
+      swap =
+        for {from, to} <- [x: :z, y: :x, z: :y],
+            do: %{
+              op: :rename_enum_value,
+              entity_type: Visit,
+              attribute: :kind,
+              from: from,
+              to: to
+            }
+
+      same_file = stand([Enum.concat(@create, [kind]), Enum.concat(swap, [delete])])
+      removal(same_file, id, 1, %{kind: "x"})
+
+      assert value_at_delete(past(same_file, id), "kind", stamp(1.2)) == {:ok, :x}
+      assert value_at_delete(past(same_file, id, step: 3), "kind", stamp(1.2)) == :unknown
+
+      add = %{op: :add_enum_value, entity_type: Visit, attribute: :kind, value: :w, opts: []}
+      other_id = Entity.generate_id()
+      earlier_file = stand([Enum.concat(@create, [kind]), [add], [delete]])
+      removal(earlier_file, other_id, 2, %{kind: "x"})
+
+      assert value_at_delete(past(earlier_file, other_id), "kind", stamp(1.2)) == :unknown
+
+      assert value_at_delete(past(earlier_file, other_id, step: 1), "kind", stamp(1.2)) ==
+               {:ok, :x}
+    end
+
+    test "is unknown when an enum value was deleted and added again before the delete", %{id: id} do
+      kind = %{
+        op: :add_attribute,
+        entity_type: Visit,
+        name: :kind,
+        type: :enum,
+        opts: [values: [:x, :y]]
+      }
+
+      value = %{entity_type: Visit, attribute: :kind, value: :x}
+
+      stood =
+        stand([
+          Enum.concat(@create, [kind]),
+          [Map.put(value, :op, :delete_enum_value)],
+          [Map.merge(value, %{op: :add_enum_value, opts: []})],
+          [%{op: :delete_attribute, entity_type: Visit, name: :kind}]
+        ])
+
+      removal(stood, id, 3, %{kind: "x"})
+
+      assert value_at_delete(past(stood, id), "kind", stamp(1.2)) == :unknown
+      assert value_at_delete(past(stood, id, step: 2), "kind", stamp(1.2)) == {:ok, :x}
+    end
+
+    test "is unknown when the file changed the field before deleting it", %{id: id} do
+      require = %{
+        op: :update_attribute,
+        entity_type: Visit,
+        name: :city,
+        changes: [optional: false, default: "none"]
+      }
+
+      stood = stand([@create, [require, @delete_city]])
+      removal(stood, id, 1, %{other: "x"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+
+    test "is unknown when the log doesn't reach back to the edit or the file", %{id: id} do
+      stood = stand([@create, [@delete_city]], log_starts: 1.5)
+      removal(stood, id, 1, %{city: "Oslo"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+      assert value_at_delete(past(stood, id), "city", stamp(1.61)) == {:ok, "Oslo"}
+    end
+  end
+
+  # The second file renames the row's type and gives its name to another type, a row of which has the
+  # same id.
+  describe "a type name given to another type" do
+    setup do
+      note = %{op: :add_attribute, entity_type: Visit, name: :note, type: :string, opts: []}
+
+      stood =
+        stand([
+          @create,
+          [
+            %{op: :rename_entity_type, from: Visit, to: OldVisit},
+            %{op: :create_entity_type, entity_type: Visit},
+            note
+          ],
+          [
+            %{@fill_label | entity_type: OldVisit},
+            %{@delete_city | entity_type: OldVisit},
+            %{op: :delete_attribute, entity_type: Visit, name: :note}
+          ]
+        ])
+
+      [stood: stood]
+    end
+
+    test "doesn't count a delete of the other type's row as an edit", %{id: id, stood: stood} do
+      entry(stood, id, 1, "delete", 2.5, %{old_data: %{}})
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == {:ok, nil}
+
+      entry(stood, id, 1, "delete", 2.4, %{entity_type: OldVisit, old_data: %{}})
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == {:ok, stamp(2.4)}
+    end
+
+    test "leaves a delete unknown when its digest can't say which type it is of", %{
+      id: id,
+      stood: stood
+    } do
+      insert_entry(unplaced_digest(), id, "delete", 2.5, %{old_data: %{}})
+
+      assert newest_edit(past(stood, id), "city", stamp(1.2)) == :unknown
+      assert newest_edit(past(stood, id), "city", stamp(2.6)) == {:ok, nil}
+    end
+
+    test "doesn't take what a file removed of the other type's row for the row's own", %{
+      id: id,
+      stood: stood
+    } do
+      removal(stood, id, 2, %{note: "x"})
+      entry(stood, id, 2, "create", 3.5, %{entity_type: OldVisit, new_data: %{}})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+
+    test "doesn't take an entry that may be of the other type's row for a sign of the row", %{
+      id: id,
+      stood: stood
+    } do
+      insert_entry(unplaced_digest(), id, "create", 2.5, %{new_data: %{}})
+
+      entry(stood, id, 2, "update", 3, %{
+        authority: "migration",
+        entity_type: OldVisit,
+        new_data: %{label: "none"}
+      })
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+  end
+
+  describe "as_filled?/3" do
+    test "is true for a field only a fill wrote", %{id: id} do
+      stood = stand([@create, [@fill_label, @delete_city]])
+      entry(stood, id, 0, "create", 1.1, %{new_data: %{city: "Oslo"}})
+      fill(stood, id, 1, %{label: "Oslo"})
+      entry(stood, id, 1, "update", 2.5, %{new_data: %{other: 1}})
+
+      assert as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+
+    test "is true for a field renamed since the fill", %{id: id} do
+      rename = %{op: :rename_attribute, entity_type: Visit, from: :label, to: :title}
+      stood = stand([@create, [@fill_label], [rename]])
+      fill(stood, id, 1, %{label: "Oslo"})
+
+      assert as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+      assert as_filled?(past(stood, id, step: 2), "title", stamp(1.2))
+
+      entry(stood, id, 2, "update", 3.5, %{new_data: %{title: "mine"}})
+
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+
+    test "is false without a fill entry of the field", %{id: id} do
+      stood = stand([@create, [@fill_label]])
+      fill(stood, id, 1, %{other: "Oslo"})
+
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+
+    # The edit has an older time than the fill, and the higher seq.
+    test "is false for a field written after the fill", %{id: id} do
+      stood = stand([@create, [@fill_label]])
+      fill(stood, id, 1, %{label: "Oslo"})
+      entry(stood, id, 1, "update", 1.5, %{new_data: %{label: "mine"}})
+
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+
+    test "is false after an entry that can't be read", %{id: id} do
+      stood = stand([@create, [@fill_label]])
+      fill(stood, id, 1, %{label: "Oslo"})
+      insert_entry(unplaced_digest(), id, "update", 2.5, %{new_data: %{other: 1}})
+
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+
+    # An app's own value, which the file only converted.
+    test "is false for a field a file only changed the type of", %{id: id} do
+      retype = %{
+        op: :update_attribute,
+        entity_type: Visit,
+        name: :city,
+        changes: [type: :integer]
+      }
+
+      stood = stand([@create, [retype]])
+      entry(stood, id, 0, "update", 1.5, %{new_data: %{city: "7"}})
+      fill(stood, id, 1, %{city: 7})
+
+      refute as_filled?(past(stood, id), "city", stamp(1.2))
+    end
+
+    test "is false for a fill of a file the batch was built after", %{id: id} do
+      stood = stand([@create, [@fill_label], [@delete_city]], place: 1)
+      fill(stood, id, 1, %{label: "Oslo"})
+
+      refute as_filled?(past(stood, id), "label", stamp(2.2))
+    end
+
+    test "is false when the log starts after the edit", %{id: id} do
+      stood = stand([@create, [@fill_label]], log_starts: 1.5)
+      fill(stood, id, 1, %{label: "Oslo"})
+
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+  end
+end

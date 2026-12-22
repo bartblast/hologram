@@ -1251,6 +1251,128 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
+  describe "oldest_entry_time/0" do
+    test "returns nothing for an empty log" do
+      assert oldest_entry_time() == nil
+    end
+
+    test "returns the server's time of the entry with the lowest seq, whatever the later ones'" do
+      insert_oplog_row(%{server_written_at: @server_written_at})
+      insert_oplog_row(%{server_written_at: DateTime.add(@server_written_at, -1, :hour)})
+
+      assert oldest_entry_time() == @server_written_at
+    end
+  end
+
+  describe "row_entries/2" do
+    @labels ["Hologram.Test.Fixtures.Entity.Module2", "Hologram.Test.Fixtures.Entity.Module14"]
+
+    test "returns the row's entries under any of the labels and any model, in seq order" do
+      model_id = ModelHistory.model_id(Model.digest())
+      migration = %{authority: "migration", data_model_id: model_id}
+
+      create_seq =
+        seed(200, "create", "Hologram.Test.Fixtures.Entity.Module14", @entity_id, %{
+          authority: "rules",
+          new_data: %{b: 1, c: "secret"},
+          replica_id: @replica_id_1,
+          write_batch_seq: 7,
+          written_at: @written_at
+        })
+
+      removal_seq =
+        seed(
+          201,
+          "update",
+          "Hologram.Test.Fixtures.Entity.Module2",
+          @entity_id,
+          Map.merge(migration, %{
+            new_data: %{},
+            old_data: %{c: "gone"},
+            written_at: @written_at
+          })
+        )
+
+      fill_seq =
+        seed(
+          202,
+          "update",
+          "Hologram.Test.Fixtures.Entity.Module2",
+          @entity_id,
+          Map.merge(migration, %{new_data: %{d: "filled"}, written_at: @written_at})
+        )
+
+      delete_seq =
+        seed(203, "delete", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+          authority: "trust",
+          data_model_id: model_id,
+          old_data: %{d: "secret"},
+          written_at: @written_at
+        })
+
+      base = %{
+        authority: :migration,
+        data_model_digest: Model.digest(),
+        entity_type: Module2,
+        fields: [],
+        new_data: nil,
+        old_data: nil,
+        op: :update,
+        replica_id: nil,
+        write_batch_seq: nil,
+        written_at: @written_at
+      }
+
+      assert [create, removal, fill, delete] = row_entries(@labels, @entity_id)
+
+      assert %{create | fields: Enum.sort(create.fields)} ==
+               Map.merge(base, %{
+                 authority: :rules,
+                 data_model_digest: nil,
+                 entity_type: Module14,
+                 fields: ["b", "c"],
+                 op: :create,
+                 replica_id: @replica_id_1,
+                 seq: create_seq,
+                 write_batch_seq: 7
+               })
+
+      assert removal ==
+               Map.merge(base, %{new_data: %{}, old_data: %{"c" => "gone"}, seq: removal_seq})
+
+      assert fill ==
+               Map.merge(base, %{fields: ["d"], new_data: %{"d" => "filled"}, seq: fill_seq})
+
+      assert delete == Map.merge(base, %{authority: :trust, op: :delete, seq: delete_seq})
+    end
+
+    test "leaves out other rows, other types and links" do
+      seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @target_id)
+      seed(201, "update", "Hologram.Test.Fixtures.Entity.Module3", @entity_id)
+
+      seed(202, "add_relationship", "Hologram.Test.Fixtures.Entity.Module2", @entity_id, %{
+        new_data: %{relationship: "x", target_id: @target_id}
+      })
+
+      assert row_entries(@labels, @entity_id) == []
+    end
+
+    test "returns nothing of a type the log can't hold" do
+      seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+
+      assert row_entries(["MyApp.NeverCompiled"], @entity_id) == []
+    end
+
+    test "reads the row's entries through the index on the log's entity_id and seq" do
+      seed_other_rows(5_000)
+      seed(200, "update", "Hologram.Test.Fixtures.Entity.Module2", @entity_id)
+      scans = entity_id_seq_index_scans()
+
+      assert [_entry] = row_entries(@labels, @entity_id)
+      assert entity_id_seq_index_scans() > scans
+    end
+  end
+
   describe "reference_writers_after/4" do
     test "returns nothing for no references" do
       assert reference_writers_after([], @target_id, 0, @replica_id_1) == %{}
