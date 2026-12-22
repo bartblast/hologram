@@ -730,14 +730,19 @@ export default class RegexInterpreter {
 
       case "conditional": {
         const savedCaptures = $.#saveCaptures(state);
-        const branch = $.#conditionHolds(node.condition, state, position)
-          ? node.yes
-          : node.no;
+        const holds = $.#conditionHolds(node.condition, state, position);
+        const branch = holds ? node.yes : node.no;
+
+        // Option settings leak lexically from the yes branch into the no
+        // branch, matching PCRE2 behavior
+        const branchState = holds
+          ? state
+          : $.#stateAfterBranchOptions(node.yes, state);
 
         const matched =
           branch === null
             ? continuation(position)
-            : $.#matchNode(branch, state, position, continuation);
+            : $.#matchNode(branch, branchState, position, continuation);
 
         // Roll back captures set by an assertion condition on failure
         if (!matched) {
@@ -866,6 +871,10 @@ export default class RegexInterpreter {
           position,
           continuation,
         );
+
+      // A standalone option setting has nothing left in its scope
+      case "optionSetting":
+        return continuation(position);
 
       case "quantifier":
         return $.#matchQuantifier(node, state, position, continuation);

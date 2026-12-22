@@ -3,8 +3,10 @@
 -compile(export_all).
 
 all() ->
-    [passes, fails_match, misses_function, returns_failure, returns_skip, throws_skip, loops,
-     never_settles, passes_after_hangs, not_run].
+    [passes, fails_match, misses_function, returns_failure, returns_skip, saves_skip,
+     throws_skip, loops, never_settles, passes_after_hangs, not_run, {group, again}].
+
+groups() -> [{again, [], [passes, not_run]}].
 
 passes(_Config) -> any_value.
 
@@ -15,6 +17,8 @@ misses_function(_Config) -> missing_module:missing_function(1).
 returns_failure(_Config) -> {failed, returned}.
 
 returns_skip(_Config) -> {skip, "returned"}.
+
+saves_skip(_Config) -> {skip_and_save, "saved", [{my_key, 1}]}.
 
 throws_skip(_Config) -> throw({skipped, "thrown"}).
 

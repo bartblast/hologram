@@ -7,6 +7,9 @@ defmodule HologramFeatureTests.Ets.Page1 do
   alias Hologram.UI.Link
   alias HologramFeatureTests.Ets.Page2
 
+  # OTP's spec of :ets.setopts/2 leaves out the :protection option.
+  @dialyzer {:no_return, use_table_settings: 1}
+
   route "/ets/1"
 
   layout HologramFeatureTests.Components.DefaultLayout
@@ -29,6 +32,8 @@ defmodule HologramFeatureTests.Ets.Page1 do
       <button $click="use_single_objects"> Use single objects </button>
       <button $click="use_table_names"> Use table names </button>
       <button $click="update_missing_counter"> Update missing counter </button>
+      <button $click="use_table_settings"> Use table settings </button>
+      <button $click="test_give_away_errors"> Test give away errors </button>
       <Link to={Page2}>Page 2 link</Link>
     </p>
     <p>
@@ -46,6 +51,10 @@ defmodule HologramFeatureTests.Ets.Page1 do
 
   def action(:look_up_in_missing_table, _params, component) do
     put_state(component, :result, missing_table_message())
+  end
+
+  def action(:test_give_away_errors, _params, component) do
+    put_state(component, :result, test_give_away_errors())
   end
 
   def action(:test_match_spec_errors, _params, component) do
@@ -66,6 +75,10 @@ defmodule HologramFeatureTests.Ets.Page1 do
 
   def action(:use_table_names, _params, component) do
     put_state(component, :result, use_table_names())
+  end
+
+  def action(:use_table_settings, _params, component) do
+    put_state(component, :result, use_table_settings())
   end
 
   def action(:use_tables, _params, component) do
@@ -97,11 +110,27 @@ defmodule HologramFeatureTests.Ets.Page1 do
   end
 
   # Public, so that the tests can run it on the server, too.
+  def test_give_away_errors do
+    table = :ets.new(:my_table, [:set])
+    result = Enum.map([self(), :not_a_pid], &give_away_message(table, &1))
+    :ets.delete(table)
+
+    result
+  end
+
+  # Public, so that the tests can run it on the server, too.
   def test_match_spec_errors do
+    # Well past the nesting limit of any server. The levels are a list, because reducing a range
+    # this long overflows the stack in the browser.
+    levels = :lists.seq(1, 100_000)
+    deep_body = Enum.reduce(levels, :a, fn _level, acc -> {{acc}} end)
+
     [
       :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{1, {~c"abc", %{b: 2}}}]}]),
       :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:const, :b, :c}]}]),
-      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [[{1}, {:const}]]}])
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [[{1}, {:const}]]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{1, {1.5, "abc", &Enum.map/2}}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [deep_body]}])
     ]
   end
 
@@ -146,6 +175,11 @@ defmodule HologramFeatureTests.Ets.Page1 do
   end
 
   # Public, so that the tests can run it on the server, too.
+  def use_table_settings do
+    Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &use_table_settings/1)
+  end
+
+  # Public, so that the tests can run it on the server, too.
   def use_tables do
     Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &use_table/1)
   end
@@ -153,6 +187,12 @@ defmodule HologramFeatureTests.Ets.Page1 do
   # Public, so that the tests can run it on the server, too.
   def walk_tables do
     Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &walk_table/1)
+  end
+
+  defp give_away_message(table, pid) do
+    :ets.give_away(table, pid, :my_gift)
+  rescue
+    error -> Exception.message(error)
   end
 
   # The keys of the other types come in an order of their own, which differs between the client and the server.
@@ -225,6 +265,44 @@ defmodule HologramFeatureTests.Ets.Page1 do
     :ets.delete(table)
 
     result
+  end
+
+  defp use_table_settings(type) do
+    table = :ets.new(:my_table, [type, :compressed, {:keypos, 2}, {:read_concurrency, true}])
+    :ets.insert(table, [{1, :a}, {2, :b}])
+
+    all_info = :ets.info(table)
+
+    # The other items, like the memory, differ between the client and the server.
+    same_items = [
+      :compressed,
+      :decentralized_counters,
+      :heir,
+      :keypos,
+      :name,
+      :named_table,
+      :protection,
+      :read_concurrency,
+      :size,
+      :type,
+      :write_concurrency
+    ]
+
+    result = [
+      Keyword.keys(all_info),
+      Keyword.take(all_info, same_items),
+      :ets.info(table, :owner) == self(),
+      :ets.info(table, :fixed),
+      :ets.setopts(table, [{:heir, self(), :my_data}, {:protection, :private}]),
+      :ets.info(table, :heir) == self(),
+      :ets.info(table, :protection),
+      :ets.setopts(table, {:heir, :none}),
+      :ets.info(table, :heir)
+    ]
+
+    :ets.delete(table)
+
+    {type, result, :ets.info(table), :ets.info(table, :size)}
   end
 
   defp walk_table(type) do

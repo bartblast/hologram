@@ -1,6 +1,8 @@
 "use strict";
 
+import Bitstring from "../bitstring.mjs";
 import ERTS from "../erts.mjs";
+import Erlang from "./erlang.mjs";
 import HologramInterpreterError from "../errors/interpreter_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -12,6 +14,144 @@ import Type from "../type.mjs";
 // The tables live in ERTS.etsTables. The ports check the arguments and raise the errors.
 
 const Erlang_Ets = {
+  // Start _info_item/2
+  "_info_item/2": (table, itemName) => {
+    // Takes an EtsTable and the text of an info item, and returns the item's value, or null when
+    // there's no such item.
+
+    // {Time, [{Pid, Count}]} with one of the times of the first fixation, or false. The BEAM gives
+    // the processes in no defined order, here they're in the order they fixed the table.
+    const fixationInfo = (timeName) => {
+      if (table.fixedAt === null) {
+        return Type.boolean(false);
+      }
+
+      const processes = Array.from(table.fixations, ([pid, count]) =>
+        Type.tuple([pid, Type.integer(count)]),
+      );
+
+      return Type.tuple([table.fixedAt[timeName], Type.list(processes)]);
+    };
+
+    const statsInfo = () => {
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      if (table.type === "ordered_set") {
+        // The BEAM keeps one with write concurrency in a tree of trees, and gives the numbers of its
+        // route nodes and base nodes and its depth. These are the ones of a new table.
+        return table.writeConcurrency === false
+          ? Type.boolean(false)
+          : Type.tuple([Type.integer(0), Type.integer(1), Type.integer(0)]);
+      }
+
+      const stats = table.stats();
+
+      return Type.tuple([
+        Type.integer(table.slotCount()),
+        Type.float(stats.average),
+        Type.float(stats.standardDeviation),
+        Type.float(stats.expectedStandardDeviation),
+        Type.integer(stats.min),
+        Type.integer(stats.max),
+        Type.integer(stats.keptCount),
+        Type.integer(stats.lockCount),
+      ]);
+    };
+
+    const writeConcurrencyInfo = () => {
+      const {writeConcurrency} = table;
+
+      switch (typeof writeConcurrency) {
+        case "boolean":
+          return Type.boolean(writeConcurrency);
+
+        case "number":
+          return Type.tuple([
+            Type.atom("debug_hash_fixed_number_of_locks"),
+            Type.integer(writeConcurrency),
+          ]);
+
+        default:
+          return Type.atom(writeConcurrency);
+      }
+    };
+
+    switch (itemName) {
+      // The BEAM's reference counted binaries that the objects hold, which the client doesn't have.
+      case "binary":
+        return Type.list();
+
+      case "compressed":
+        return Type.boolean(table.isCompressed);
+
+      // An undocumented debug item, which prints the table straight to the VM's stdout.
+      case "data":
+        throw new HologramInterpreterError(
+          "the :data ETS info item is not yet implemented in Hologram",
+        );
+
+      case "decentralized_counters":
+        return Type.boolean(table.hasDecentralizedCounters);
+
+      case "fixed":
+        return Type.boolean(table.fixations.size > 0);
+
+      case "heir":
+        return table.heir?.pid ?? Type.atom("none");
+
+      case "id":
+        return table.reference;
+
+      case "keypos":
+        return Type.integer(table.keypos);
+
+      // In words of 8 bytes, the word size :erlang.system_info/1 gives. It's a rough estimate.
+      case "memory":
+        return Type.integer(Math.ceil(table.memorySize() / 8));
+
+      case "name":
+        return table.name;
+
+      case "named_table":
+        return Type.boolean(table.isNamed);
+
+      case "node":
+        return Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+      case "owner":
+        return table.owner;
+
+      case "protection":
+        return Type.atom(table.protection);
+
+      case "read_concurrency":
+        return Type.boolean(table.hasReadConcurrency);
+
+      case "safe_fixed":
+        return fixationInfo("timestamp");
+
+      case "safe_fixed_monotonic_time":
+        return fixationInfo("monotonic");
+
+      case "size":
+        return Type.integer(table.size);
+
+      case "stats":
+        return statsInfo();
+
+      case "type":
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        return Type.atom(table.type);
+
+      case "write_concurrency":
+        return writeConcurrencyInfo();
+
+      default:
+        return null;
+    }
+  },
+  // End _info_item/2
+  // Deps: []
+
   // Start _lookup_element/1
   "_lookup_element/1": (args) => {
     // Takes the args of lookup_element/3 or lookup_element/4.
@@ -78,10 +218,25 @@ const Erlang_Ets = {
     // both run in a loop, so neither compiling nor running recurses. Throws
     // HologramInterpreterError for a clause with a function call in its guards or body, which
     // Hologram can't compile yet.
+    // On the BEAM, ets:select/2 and the other functions that compile a spec raise by its first error:
+    // system_limit when it's the one for excessive nesting, badarg when it's any other. The errors
+    // given here don't tell the two apart yet.
 
     // The BEAM formats an error with a term in it into a buffer of 100 bytes (DMC_ERR_STR_LEN), the
     // last one a NUL, and cuts what doesn't fit, even in the middle of a UTF-8 sequence.
     const MAX_ERROR_BYTE_COUNT = 99;
+
+    // How deep a part of a guard or body expression can be. The BEAM's limit is in bytes of the C
+    // stack, so it depends on the platform, the OTP version, the shape of the term and the +sss flag.
+    // By default, the deepest that pass on macOS are 1,297 {{}} tuples, 1,869 list cells and 1,513
+    // maps on OTP 29, and 1,324, 1,869 and 1,513 on OTP 27. For Linux the numbers are calculated from
+    // the stack frames of the OTP 29.2 builds, not measured: about 4,890 {{}} tuples, 4,240 list
+    // cells and 1,800 maps on x86-64, and about 4,540 tuples and 4,000 list cells on arm64. The limit
+    // here is well above the highest of them, since refusing a spec that works on the BEAM is worse
+    // than building one the BEAM refuses, which is what happens between the two limits. A BEAM with a
+    // bigger stack (+sss) can still accept more. A long flat list gives an error on both, but the
+    // text can name another element.
+    const MAX_NESTING_DEPTH = 8000;
 
     const errors = [];
 
@@ -113,7 +268,9 @@ const Erlang_Ets = {
       Type.isMap(term) ||
       (Type.isList(term) && !Type.isEmptyList(term));
 
-    // The terms nested directly in a term, or null for one that holds none.
+    // The terms nested directly in a term, or null for one that holds none. A native record holds its
+    // module, name and field names too, since the BEAM renumbers the variable-shaped atoms in them.
+    // A fun holds none, since the BEAM leaves the ones in its env as they are.
     const childrenOf = (term) => {
       if (Type.isTuple(term)) {
         return Type.tupleToArray(term);
@@ -125,6 +282,15 @@ const Erlang_Ets = {
 
       if (Type.isList(term) && !Type.isEmptyList(term)) {
         return Type.listToArray(term);
+      }
+
+      if (Type.isNativeRecord(term)) {
+        return [
+          Type.nativeRecordModule(term),
+          Type.nativeRecordName(term),
+          ...Type.nativeRecordFieldNames(term),
+          ...Type.nativeRecordValues(term),
+        ];
       }
 
       return null;
@@ -168,9 +334,9 @@ const Erlang_Ets = {
     // in the whole spec again from '$0', in the order of their numbers, and compiles the spec again
     // (match_compact()). That keeps the order of the variables, so the client binds them by their
     // own numbers, and only the variable-shaped atoms taken as they are, those in a head's map
-    // keys, in {const, T} and in the terms the errors print, change. An atom that is the whole
-    // guards or body of a clause isn't counted, since dmc_one_term() never puts it in the buffer
-    // that match_compact() scans. Gives each variable number in the spec its new atom.
+    // keys, in native records, in {const, T} and in the terms the errors print, change. An atom that
+    // is the whole guards or body of a clause isn't counted, since dmc_one_term() never puts it in
+    // the buffer that match_compact() scans. Gives each variable number in the spec its new atom.
     const renumberVariables = () => {
       const numbers = new Set();
 
@@ -203,8 +369,16 @@ const Erlang_Ets = {
     const renameLeaf = (term, renamed) =>
       renamed.get(variableNumber(term)) ?? term;
 
-    // Rebuilds the term with its variable-shaped atoms renamed.
+    // Rebuilds the term with its variable-shaped atoms renamed, those in a native record's module,
+    // name and field names included. Gives the term as it is when renamed is null.
     const renameVariables = (root, renamed) => {
+      if (renamed === null) {
+        return root;
+      }
+
+      // The BEAM renames the module, name and field names of a native record in place, which leaves a
+      // record that is == to a new one with the same parts but not =:=, so the two don't match in a
+      // head. The one built here is =:= to the new one, and matches it.
       const build = (term, items) => {
         if (Type.isTuple(term)) {
           return Type.tuple(items);
@@ -218,6 +392,20 @@ const Erlang_Ets = {
           }
 
           return Type.map(pairs);
+        }
+
+        if (Type.isNativeRecord(term)) {
+          const [module, name, ...fields] = items;
+          const fieldCount = fields.length / 2;
+
+          const definition = Type.sharedNativeRecordDefinition(
+            module,
+            name,
+            Type.nativeRecordIsExported(term),
+            fields.slice(0, fieldCount),
+          );
+
+          return Type.nativeRecord(definition, fields.slice(fieldCount));
         }
 
         return Type.isProperList(term)
@@ -290,7 +478,10 @@ const Erlang_Ets = {
         const number = variableNumber(term);
 
         if (number < 0) {
-          return (value) => Interpreter.isStrictlyEqual(value, term);
+          // Only a native record has anything to rename here. It's compared as a whole.
+          const matchedTerm = renameVariables(term, renamed);
+
+          return (value) => Interpreter.isStrictlyEqual(value, matchedTerm);
         }
 
         if (number >= 25 && renamed === null) {
@@ -361,8 +552,7 @@ const Erlang_Ets = {
             }
 
             // Keys match exactly, as map keys do: 1.0 doesn't find 1.
-            const matchedKey =
-              renamed === null ? key : renameVariables(key, renamed);
+            const matchedKey = renameVariables(key, renamed);
 
             steps.push((state) => {
               const found = Type.mapGet(state.current, matchedKey);
@@ -587,7 +777,11 @@ const Erlang_Ets = {
             return {op: "allBindings", numbers: sortedNumbers};
           }
 
-          return {op: "constant", constant: expression};
+          // Only a native record has anything to rename here.
+          return {
+            op: "constant",
+            constant: renameVariables(expression, renamed),
+          };
         };
 
         // Compiles an expression into instructions that push values on a stack and build containers
@@ -600,9 +794,10 @@ const Erlang_Ets = {
         const compileExpression = (root) => {
           const instructions = [];
 
-          // What's left to do, the next one last: an expression to visit, or the instruction that
-          // builds a container once its parts are visited.
-          const pending = [{expression: root}];
+          // What's left to do, the next one last: an expression to visit, with its depth, or the
+          // instruction that builds a container once its parts are visited. A part is one level
+          // deeper than its container, and so is a list's tail, as in dmc_expr().
+          const pending = [{expression: root, depth: 0}];
 
           // The placeholder stands for a part that can't be compiled, so a container still finds one
           // instruction for it, and isn't a constant, so the container isn't built from it. It never
@@ -610,10 +805,19 @@ const Erlang_Ets = {
           const addPlaceholder = () => instructions.push({op: "placeholder"});
 
           while (pending.length > 0) {
-            const {expression, instruction} = pending.pop();
+            const {expression, depth, instruction} = pending.pop();
+            const partDepth = depth + 1;
 
             if (instruction !== undefined) {
               addBuildInstruction(instructions, instruction);
+            } else if (depth > MAX_NESTING_DEPTH) {
+              addTermError(
+                "Excessive nesting; system limit reached near: ",
+                expression,
+                "",
+              );
+
+              addPlaceholder();
             } else if (Type.isTuple(expression)) {
               const first =
                 Type.tupleSize(expression) > 0
@@ -626,7 +830,7 @@ const Erlang_Ets = {
                 });
 
                 for (const element of Type.tupleToArray(first)) {
-                  pending.push({expression: element});
+                  pending.push({expression: element, depth: partDepth});
                 }
               } else if (
                 first !== null &&
@@ -638,10 +842,7 @@ const Erlang_Ets = {
                 // The BEAM renumbers the variable-shaped atoms in a constant too.
                 instructions.push({
                   op: "constant",
-                  constant:
-                    renamed === null
-                      ? constant
-                      : renameVariables(constant, renamed),
+                  constant: renameVariables(constant, renamed),
                 });
               } else if (
                 first !== null &&
@@ -678,17 +879,20 @@ const Erlang_Ets = {
                 pending.push({instruction: {op: "bigMap", partCount}});
 
                 for (const [key, value] of entries.reverse()) {
-                  pending.push({expression: value}, {expression: key});
+                  pending.push(
+                    {expression: value, depth: partDepth},
+                    {expression: key, depth: partDepth},
+                  );
                 }
               } else {
                 pending.push({instruction: {op: "map", partCount}});
 
                 for (const [key] of entries) {
-                  pending.push({expression: key});
+                  pending.push({expression: key, depth: partDepth});
                 }
 
                 for (const [, value] of entries) {
-                  pending.push({expression: value});
+                  pending.push({expression: value, depth: partDepth});
                 }
               }
             } else if (
@@ -697,8 +901,8 @@ const Erlang_Ets = {
             ) {
               pending.push(
                 {instruction: {op: "cons", partCount: 2}},
-                {expression: Type.listTail(expression)},
-                {expression: Type.listHead(expression)},
+                {expression: Type.listTail(expression), depth: partDepth},
+                {expression: Type.listHead(expression), depth: partDepth},
               );
             } else {
               instructions.push(compileLeaf(expression));
@@ -823,8 +1027,8 @@ const Erlang_Ets = {
     // Prints a term the way %T does in the BEAM's error texts, as print_term() in
     // erl_printf_term.c, and returns the text's first maxByteCount bytes as an array. The term is
     // walked with a stack, so its depth doesn't matter. Every atom prints as the one renameAtom
-    // gives for it. Floats, bitstrings, PIDs, ports, references, funs and native records don't
-    // print as on the server yet, they print as Interpreter.inspect() gives them.
+    // gives for it. PIDs, ports, references and funs have the server's form, but the client's own
+    // numbers.
 
     const ESCAPES = {
       "'": "\\'",
@@ -855,6 +1059,105 @@ const Erlang_Ets = {
       );
 
       return `'${escaped}'`;
+    };
+
+    // Mirrors C's %e, which has at least 2 digits in the exponent and rounds a tie to an even digit.
+    const printFloat = (float) => {
+      const number = Type.floatToNumber(float);
+
+      // The digits of a tie, cut after the last one that is printed, when that one is even.
+      // toExponential() rounds a tie up. Only a tie has zeros alone after the 5: no other double
+      // has that many of them there.
+      const cutTie = number
+        .toExponential(100)
+        .match(/^(-?\d\.\d{5}[02468])50*(e.+)$/);
+
+      const text = cutTie ? cutTie[1] + cutTie[2] : number.toExponential(6);
+      const sign = Object.is(number, -0) ? "-" : "";
+
+      return sign + text.replace(/(?<=e[+-])\d$/, "0$&");
+    };
+
+    // A binary prints as a string when all its bytes, the ones past the cut included, are printable
+    // ASCII characters. Only quotes are escaped in it.
+    const printBitstring = (bitstring) => {
+      const allBytes = Bitstring.toBytes(bitstring);
+      const leftoverBitCount = Bitstring.leftoverBitCount(bitstring);
+
+      // Every byte prints at least one byte, so the rest is never reached.
+      const reachedBytes = Array.from(allBytes.subarray(0, maxByteCount));
+
+      const isPrintable =
+        allBytes.length > 0 &&
+        leftoverBitCount === 0 &&
+        allBytes.every((byte) => byte >= 32 && byte <= 126);
+
+      if (isPrintable) {
+        const text = String.fromCharCode(...reachedBytes);
+
+        return `<<"${text.replaceAll('"', '\\"')}">>`;
+      }
+
+      const segments = reachedBytes.map((byte, index) =>
+        leftoverBitCount > 0 && index === allBytes.length - 1
+          ? `${byte >>> (8 - leftoverBitCount)}:${leftoverBitCount}`
+          : byte,
+      );
+
+      return `<<${segments.join(",")}>>`;
+    };
+
+    const printPid = (pid) => {
+      const [id, serial, creation] = pid.segments;
+
+      const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+        pid.node,
+        creation,
+      );
+
+      return `<${localIncarnationId}.${id}.${serial}>`;
+    };
+
+    const printPort = (port) => {
+      const [id, creation] = port.segments;
+
+      const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+        port.node,
+        creation,
+      );
+
+      return `#Port<${localIncarnationId}.${id}>`;
+    };
+
+    const printReference = (reference) => {
+      const localIncarnationId = ERTS.nodeTable.getLocalIncarnationId(
+        reference.node,
+        reference.creation,
+      );
+
+      return `#Ref<${localIncarnationId}.${reference.idWords.toReversed().join(".")}>`;
+    };
+
+    // The atoms in a fun aren't renamed. A capture of a local function, like &my_fun/1, prints as an
+    // external fun too, since the client doesn't tell the two apart.
+    const printFun = (fun) => {
+      if (fun.capturedModule !== null) {
+        // Erlang modules are prefixed with ":" (e.g. ":erlang"), Elixir modules are not.
+        const moduleName = fun.capturedModule.startsWith(":")
+          ? fun.capturedModule.slice(1)
+          : Type.atomToString(Type.alias(fun.capturedModule));
+
+        return `fun ${printAtom(moduleName)}:${printAtom(fun.capturedFunction)}/${fun.arity}`;
+      }
+
+      // The same module and numbers as :erlang._fun_identity/1 gives.
+      const isCompiled = fun.lambda !== null;
+      const module = fun.context.module ?? Type.nil();
+      const oldIndex = isCompiled ? (fun.oldIndex ?? fun.index) : fun.uniq;
+      const oldUniq = isCompiled ? fun.oldUniq : fun.uniq;
+
+      // The module name is never quoted here.
+      return `#Fun<${Type.atomToString(module)}.${oldIndex}.${oldUniq}>`;
     };
 
     // Mirrors is_printable_string(). A list prints as a string when all its items, the ones past
@@ -920,8 +1223,8 @@ const Erlang_Ets = {
       pushParts(parts);
     };
 
-    // The entries of a map with more than 32 keys, or with several atom keys, can print in another
-    // order than on the server.
+    // The entries of a map with more than 32 keys, or with several atom or fun keys, can print in
+    // another order than on the server.
     const pushMap = (map) => {
       const parts = Type.mapEntries(map)
         .slice(0, maxByteCount)
@@ -930,6 +1233,30 @@ const Erlang_Ets = {
         );
 
       pushParts(["#{", ...parts, "}"]);
+    };
+
+    // The fields print in declaration order. The server prints them in the order of its atom table,
+    // which the client can't see.
+    const pushNativeRecord = (record) => {
+      const values = Type.nativeRecordValues(record);
+
+      const parts = Type.nativeRecordFieldNames(record)
+        .slice(0, maxByteCount)
+        .flatMap((fieldName, index) =>
+          index === 0
+            ? [fieldName, "=", values[index]]
+            : [",", fieldName, "=", values[index]],
+        );
+
+      pushParts([
+        "#",
+        Type.nativeRecordModule(record),
+        ":",
+        Type.nativeRecordName(record),
+        "{",
+        ...parts,
+        "}",
+      ]);
     };
 
     const pushTuple = (tuple) => {
@@ -976,6 +1303,11 @@ const Erlang_Ets = {
         continue;
       }
 
+      if (Type.isNativeRecord(item)) {
+        pushNativeRecord(item);
+        continue;
+      }
+
       if (Type.isList(item)) {
         if (isPrintableString(item)) {
           printString(item);
@@ -994,8 +1326,19 @@ const Erlang_Ets = {
         text = printAtom(Type.atomToString(renameAtom(item)));
       } else if (Type.isInteger(item)) {
         text = item.toString();
+      } else if (Type.isFloat(item)) {
+        text = printFloat(item);
+      } else if (Type.isBitstring(item)) {
+        text = printBitstring(item);
+      } else if (Type.isPid(item)) {
+        text = printPid(item);
+      } else if (Type.isPort(item)) {
+        text = printPort(item);
+      } else if (Type.isReference(item)) {
+        text = printReference(item);
       } else {
-        text = Interpreter.inspect(item);
+        // Funs are the only kind left.
+        text = printFun(item);
       }
 
       bytes.push(
@@ -1382,6 +1725,140 @@ const Erlang_Ets = {
   // End first_lookup/1
   // Deps: []
 
+  // Start give_away/3
+  "give_away/3": (tableId, pid, giftData) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "give_away",
+        [tableId, pid, giftData],
+        undefined,
+        cause,
+      );
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    const newOwner = ERTS.etsTables.livePid(pid);
+
+    if (newOwner === null) {
+      raiseBadarg();
+    }
+
+    // Another process gets here with a public table.
+    if (!ERTS.etsTables.isOwned(table)) {
+      raiseBadarg("not_owner");
+    }
+
+    if (newOwner === table.owner) {
+      raiseBadarg("owner");
+    }
+
+    ERTS.etsTables.giveAway(table, newOwner, giftData);
+
+    return Type.boolean(true);
+  },
+  // End give_away/3
+  // Deps: []
+
+  // Start info/1
+  "info/1": (tableId) => {
+    // In the BEAM's order
+    const ITEM_NAMES = [
+      "id",
+      "decentralized_counters",
+      "read_concurrency",
+      "write_concurrency",
+      "compressed",
+      "memory",
+      "owner",
+      "heir",
+      "name",
+      "size",
+      "node",
+      "named_table",
+      "type",
+      "keypos",
+      "protection",
+    ];
+
+    const table = ERTS.etsTables.find(tableId, "info");
+
+    if (table === "id") {
+      return Type.atom("undefined");
+    }
+
+    if (typeof table === "string") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "info",
+        [tableId],
+        undefined,
+        table,
+      );
+    }
+
+    return Type.keywordList(
+      ITEM_NAMES.map((itemName) => [
+        Type.atom(itemName),
+        Erlang_Ets["_info_item/2"](table, itemName),
+      ]),
+    );
+  },
+  // End info/1
+  // Deps: [:ets._info_item/2]
+
+  // Start info/2
+  "info/2": (tableId, item) => {
+    const table = ERTS.etsTables.find(tableId, "info");
+    const itemName = Type.isAtom(item) ? Type.atomToString(item) : null;
+
+    if (typeof table === "string") {
+      // On the BEAM erts_internal:ets_info_binary/1 takes over for this item, and fixing the table is
+      // what fails there.
+      if (itemName === "binary") {
+        Interpreter.raiseBifError(
+          "badarg",
+          "ets",
+          "safe_fixtable",
+          [tableId, Type.boolean(false)],
+          undefined,
+          table,
+          {
+            module: "erts_internal",
+            function: "ets_info_binary",
+            arityOrArgs: 1,
+          },
+        );
+      }
+
+      if (table === "id") {
+        return Type.atom("undefined");
+      }
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "info",
+        [tableId, item],
+        undefined,
+        table,
+      );
+    }
+
+    return (
+      Erlang_Ets["_info_item/2"](table, itemName) ??
+      Interpreter.raiseBifError("badarg", "ets", "info", [tableId, item])
+    );
+  },
+  // End info/2
+  // Deps: [:ets._info_item/2]
+
   // Start insert/2
   "insert/2": (tableId, objectOrObjects) => {
     const raiseBadarg = (cause) =>
@@ -1577,6 +2054,7 @@ const Erlang_Ets = {
     // The highest keypos the BEAM takes, 2^59 - 1
     const MAX_KEYPOS = 576460752303423487n;
 
+    const MIN_LOCK_COUNT = 64;
     const MAX_LOCK_COUNT = 32768;
 
     const raiseBadarg = (cause) =>
@@ -1597,33 +2075,43 @@ const Erlang_Ets = {
     }
 
     const settings = {
+      hasDecentralizedCounters: false,
+      hasReadConcurrency: false,
       heir: null,
+      isCompressed: false,
       isNamed: false,
       keypos: 1,
       name,
       protection: "protected",
       type: "set",
+      writeConcurrency: false,
     };
 
-    // Whether the last write_concurrency option gives a number of locks
-    let hasFixedLocks = false;
+    // The value of the last decentralized_counters option, null when there's none
+    let decentralizedCountersOption = null;
 
     const isAtomNamed = (term, text) =>
       Type.isAtom(term) && Type.atomToString(term) === text;
 
-    // An undocumented debug option
-    const isFixedLocks = (term) => {
+    // Returns the number of locks the BEAM would use for an undocumented debug option, or null when
+    // the term isn't that option.
+    const fixedLockCount = (term) => {
       if (
         !Type.isTuple(term) ||
         Type.tupleSize(term) !== 2 ||
         !isAtomNamed(Type.tupleGet(term, 0), "debug_hash_fixed_number_of_locks")
       ) {
-        return false;
+        return null;
       }
 
       const count = Type.tupleGet(term, 1);
 
-      return Type.isInteger(count) && count >= 1 && count <= MAX_LOCK_COUNT;
+      if (!Type.isInteger(count) || count < 1 || count > MAX_LOCK_COUNT) {
+        return null;
+      }
+
+      // Rounded down to a power of two
+      return Math.max(1 << (31 - Math.clz32(Number(count))), MIN_LOCK_COUNT);
     };
 
     // These return false for an option that isn't valid.
@@ -1637,6 +2125,12 @@ const Erlang_Ets = {
         case "ordered_set":
           // eslint-disable-next-line hologram/no-term-field-access -- not a term
           settings.type = optionName;
+
+          // On the BEAM an ordered set turns them on, and a later type leaves them so.
+          if (optionName === "ordered_set") {
+            settings.hasDecentralizedCounters = true;
+          }
+
           return true;
 
         case "private":
@@ -1653,13 +2147,37 @@ const Erlang_Ets = {
         case "set":
           return true;
 
-        // Only saves memory on the BEAM
         case "compressed":
+          settings.isCompressed = true;
           return true;
 
         default:
           return false;
       }
+    };
+
+    const applyWriteConcurrency = (value) => {
+      if (Type.isBoolean(value)) {
+        settings.writeConcurrency = Type.isTrue(value);
+
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        if (settings.writeConcurrency && settings.type !== "ordered_set") {
+          settings.hasDecentralizedCounters = false;
+        }
+
+        return true;
+      }
+
+      const mode = isAtomNamed(value, "auto") ? "auto" : fixedLockCount(value);
+
+      if (mode === null) {
+        return false;
+      }
+
+      settings.writeConcurrency = mode;
+      settings.hasDecentralizedCounters = true;
+
+      return true;
     };
 
     const applyPair = (key, value) => {
@@ -1684,18 +2202,16 @@ const Erlang_Ets = {
           );
           return true;
 
-        // These only tune the speed on the BEAM
-
         case "decentralized_counters":
+          decentralizedCountersOption = Type.isTrue(value);
+          return Type.isBoolean(value);
+
         case "read_concurrency":
+          settings.hasReadConcurrency = Type.isTrue(value);
           return Type.isBoolean(value);
 
         case "write_concurrency":
-          hasFixedLocks = isFixedLocks(value);
-
-          return (
-            hasFixedLocks || Type.isBoolean(value) || isAtomNamed(value, "auto")
-          );
+          return applyWriteConcurrency(value);
 
         default:
           return false;
@@ -1742,10 +2258,23 @@ const Erlang_Ets = {
     }
 
     // An ordered set has no hash table to lock.
-    // eslint-disable-next-line hologram/no-term-field-access -- not a term
-    if (hasFixedLocks && settings.type === "ordered_set") {
+    if (
+      typeof settings.writeConcurrency === "number" &&
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      settings.type === "ordered_set"
+    ) {
       raiseBadarg();
     }
+
+    // Only the owner uses a private table, so the BEAM ignores these settings for it.
+    if (settings.protection === "private") {
+      settings.hasReadConcurrency = false;
+      settings.writeConcurrency = false;
+    }
+
+    settings.hasDecentralizedCounters =
+      settings.writeConcurrency !== false &&
+      (decentralizedCountersOption ?? settings.hasDecentralizedCounters);
 
     const table = ERTS.etsTables.create(settings);
 
@@ -1924,7 +2453,10 @@ const Erlang_Ets = {
     }
 
     if (Type.isTrue(isFixed)) {
-      ERTS.etsTables.fix(table);
+      ERTS.etsTables.fix(table, {
+        monotonic: Erlang["monotonic_time/0"](),
+        timestamp: Erlang["timestamp/0"](),
+      });
     } else {
       ERTS.etsTables.unfix(table);
     }
@@ -1932,6 +2464,117 @@ const Erlang_Ets = {
     return Type.boolean(true);
   },
   // End safe_fixtable/2
+  // Deps: [:erlang.monotonic_time/0, :erlang.timestamp/0]
+
+  // Start setopts/2
+  "setopts/2": (tableId, optionOrOptions) => {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "ets",
+        "setopts",
+        [tableId, optionOrOptions],
+        undefined,
+        cause,
+      );
+
+    const isAtomNamed = (term, text) =>
+      Type.isAtom(term) && Type.atomToString(term) === text;
+
+    const isLocalPid = (term) =>
+      Type.isPid(term) && ERTS.nodeTable.isLocal(term.node, term.segments[2]);
+
+    const table = ERTS.etsTables.find(tableId, "write");
+
+    if (typeof table === "string") {
+      raiseBadarg(table);
+    }
+
+    const options = Type.isTuple(optionOrOptions)
+      ? Type.list([optionOrOptions])
+      : optionOrOptions;
+
+    if (!Type.isProperList(options)) {
+      raiseBadarg();
+    }
+
+    // The new settings, undefined when there's no option for them. A null heir is none.
+    let heir;
+    let protection;
+
+    // These return false for an option that isn't valid.
+
+    const applyHeir = (option) => {
+      const pid = Type.tupleGet(option, 1);
+      const size = Type.tupleSize(option);
+
+      if (heir !== undefined || size > 3) {
+        return false;
+      }
+
+      if (isLocalPid(pid)) {
+        heir = {pid, data: size === 3 ? Type.tupleGet(option, 2) : null};
+        return true;
+      }
+
+      heir = null;
+      return size === 2 && isAtomNamed(pid, "none");
+    };
+
+    const applyProtection = (option) => {
+      const mode = Type.tupleGet(option, 1);
+
+      if (
+        protection !== undefined ||
+        Type.tupleSize(option) !== 2 ||
+        !["private", "protected", "public"].some((name) =>
+          isAtomNamed(mode, name),
+        )
+      ) {
+        return false;
+      }
+
+      protection = Type.atomToString(mode);
+      return true;
+    };
+
+    const applyOption = (option) => {
+      if (!Type.isTuple(option) || Type.tupleSize(option) < 2) {
+        return false;
+      }
+
+      const key = Type.tupleGet(option, 0);
+
+      if (isAtomNamed(key, "heir")) {
+        return applyHeir(option);
+      }
+
+      return isAtomNamed(key, "protection") && applyProtection(option);
+    };
+
+    // All are checked before the table changes, because either all of them are set or none.
+    for (const option of Type.listItems(options)) {
+      if (!applyOption(option)) {
+        raiseBadarg();
+      }
+    }
+
+    // Another process gets here with a public table.
+    if (!ERTS.etsTables.isOwned(table)) {
+      raiseBadarg();
+    }
+
+    if (heir !== undefined) {
+      ERTS.etsTables.setHeir(table, heir);
+    }
+
+    if (protection !== undefined) {
+      table.protection = protection;
+    }
+
+    return Type.boolean(true);
+  },
+  // End setopts/2
   // Deps: []
 
   // Start slot/2

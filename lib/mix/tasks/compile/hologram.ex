@@ -2838,8 +2838,9 @@ defmodule Mix.Tasks.Compile.Hologram do
   # loses one had a module it reaches edited, and is rebuilt for that, and a page that does not
   # reach it lists the same MFAs either way.
   defp runtime_dynamic_calls_changed?(kept_runtime, runtime_dynamic_calls) do
-    Map.take(kept_runtime.dynamic_calls, [:exposed, :open]) !=
-      Map.take(runtime_dynamic_calls, [:exposed, :open])
+    keys = [:exposed, :indirect_calls, :open]
+
+    Map.take(kept_runtime.dynamic_calls, keys) != Map.take(runtime_dynamic_calls, keys)
   end
 
   defp runtime_mfas_changed?(nil, _runtime_mfas), do: false

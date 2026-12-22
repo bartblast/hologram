@@ -17,11 +17,23 @@ const a = atom("a");
 const b = atom("b");
 const c = atom("c");
 
+const time1 = {
+  monotonic: integer(1),
+  timestamp: tuple([integer(0), integer(0), integer(1)]),
+};
+const time2 = {
+  monotonic: integer(2),
+  timestamp: tuple([integer(0), integer(0), integer(2)]),
+};
+
 const ALL_TYPES = ["set", "ordered_set", "bag", "duplicate_bag"];
 
-function buildTable(type, keypos = 1) {
+function buildTable(type, keypos = 1, writeConcurrency = false) {
   return new EtsTable({
+    hasDecentralizedCounters: false,
+    hasReadConcurrency: false,
     heir: null,
+    isCompressed: false,
     isNamed: true,
     keypos,
     name: atom("my_table"),
@@ -29,6 +41,7 @@ function buildTable(type, keypos = 1) {
     protection: "protected",
     reference: ERTS.uniqueReference(),
     type,
+    writeConcurrency,
   });
 }
 
@@ -80,7 +93,10 @@ describe("EtsTable", () => {
     const reference = ERTS.uniqueReference();
 
     const table = new EtsTable({
+      hasDecentralizedCounters: true,
+      hasReadConcurrency: true,
       heir,
+      isCompressed: true,
       isNamed: true,
       keypos: 2,
       name,
@@ -88,9 +104,13 @@ describe("EtsTable", () => {
       protection: "private",
       reference,
       type: "bag",
+      writeConcurrency: 64,
     });
 
+    assert.isTrue(table.hasDecentralizedCounters);
+    assert.isTrue(table.hasReadConcurrency);
     assert.strictEqual(table.heir, heir);
+    assert.isTrue(table.isCompressed);
     assert.isTrue(table.isNamed);
     assert.strictEqual(table.keypos, 2);
     assert.strictEqual(table.name, name);
@@ -100,17 +120,23 @@ describe("EtsTable", () => {
 
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     assert.strictEqual(table.type, "bag");
+
+    assert.strictEqual(table.writeConcurrency, 64);
   });
 
   it("id", () => {
     const options = {
+      hasDecentralizedCounters: false,
+      hasReadConcurrency: false,
       heir: null,
+      isCompressed: false,
       keypos: 1,
       name: a,
       owner: ERTS.INIT_PID,
       protection: "protected",
       reference: ERTS.uniqueReference(),
       type: "set",
+      writeConcurrency: false,
     };
 
     const namedTable = new EtsTable({...options, isNamed: true});
@@ -221,7 +247,7 @@ describe("EtsTable", () => {
         assert.isFalse(table.has(b));
 
         // A key deleted from a fixed table keeps its place, but the table doesn't have it.
-        table.fix(ERTS.INIT_PID);
+        table.fix(ERTS.INIT_PID, time1);
         table.delete(a);
         assert.isFalse(table.has(a));
       });
@@ -484,7 +510,7 @@ describe("EtsTable", () => {
     it(`${type} keeps a key's place in a fixed table once its last object is deleted`, () => {
       const table = buildTable(type);
       insertAll(table, [tuple([a, b]), tuple([a, c])]);
-      table.fix(ERTS.INIT_PID);
+      table.fix(ERTS.INIT_PID, time1);
 
       table.deleteObject(tuple([a, b]));
       assert.deepStrictEqual(table.lookup(a), [tuple([a, c])]);
@@ -492,6 +518,48 @@ describe("EtsTable", () => {
       table.deleteObject(tuple([a, c]));
       assert.isFalse(table.has(a));
       assert.isTrue(table.hasPlace(a));
+    });
+  }
+
+  for (const type of ALL_TYPES) {
+    describe(`${type} fixedAt`, () => {
+      const otherPid = Type.pid(ERTS.INIT_PID.node, [0, 1, 0]);
+
+      it("is the time of the first fixation", () => {
+        const table = buildTable(type);
+        assert.isNull(table.fixedAt);
+
+        table.fix(ERTS.INIT_PID, time1);
+        table.fix(ERTS.INIT_PID, time2);
+        table.fix(otherPid, time2);
+        assert.strictEqual(table.fixedAt, time1);
+
+        table.unfix(ERTS.INIT_PID);
+        assert.strictEqual(table.fixedAt, time1);
+      });
+
+      it("stays when the process that fixed first lets go and another one doesn't", () => {
+        const table = buildTable(type);
+        table.fix(ERTS.INIT_PID, time1);
+        table.fix(otherPid, time2);
+
+        table.unfix(ERTS.INIT_PID);
+        assert.strictEqual(table.fixedAt, time1);
+      });
+
+      it("goes with the last fixation", () => {
+        const table = buildTable(type);
+
+        table.fix(ERTS.INIT_PID, time1);
+        table.unfix(ERTS.INIT_PID);
+        assert.isNull(table.fixedAt);
+
+        table.fix(ERTS.INIT_PID, time2);
+        assert.strictEqual(table.fixedAt, time2);
+
+        table.releaseFixations(ERTS.INIT_PID);
+        assert.isNull(table.fixedAt);
+      });
     });
   }
 
@@ -510,6 +578,321 @@ describe("EtsTable", () => {
       // The slot is a copy.
       slots[0].pop();
       assert.deepStrictEqual(table.lookup(a), objects);
+    });
+  }
+
+  for (const type of ALL_TYPES) {
+    describe(`${type} size`, () => {
+      it("counts inserted objects", () => {
+        const table = buildTable(type);
+        assert.strictEqual(table.size, 0);
+
+        table.insert(tuple([a]));
+        assert.strictEqual(table.size, 1);
+
+        table.insert(tuple([b]));
+        assert.strictEqual(table.size, 2);
+      });
+
+      it("after inserts with a stored key", () => {
+        const table = buildTable(type);
+        const isBag = type.endsWith("bag");
+        table.insert(tuple([a, b]));
+
+        table.insert(tuple([a, c]));
+        assert.strictEqual(table.size, isBag ? 2 : 1);
+
+        table.insert(tuple([a, b]));
+        assert.strictEqual(
+          table.size,
+          {bag: 2, duplicate_bag: 3, ordered_set: 1, set: 1}[type],
+        );
+      });
+
+      it("after inserts with keys that are == but not =:=", () => {
+        const table = buildTable(type);
+        insertAll(table, [tuple([integer(1)]), tuple([float(1.0)])]);
+
+        assert.strictEqual(table.size, type === "ordered_set" ? 1 : 2);
+      });
+
+      it("after a deleted key", () => {
+        for (const isFixed of [false, true]) {
+          const table = buildTable(type);
+          insertAll(table, [tuple([a, b]), tuple([a, c]), tuple([b])]);
+
+          if (isFixed) {
+            table.fix(ERTS.INIT_PID, time1);
+          }
+
+          table.delete(c);
+          assert.strictEqual(table.size, type.endsWith("bag") ? 3 : 2);
+
+          table.delete(a);
+          assert.strictEqual(table.size, 1);
+
+          table.delete(a);
+          assert.strictEqual(table.size, 1);
+
+          table.delete(b);
+          assert.strictEqual(table.size, 0);
+        }
+      });
+
+      it("after a deleted object", () => {
+        const table = buildTable(type);
+        insertAll(table, [tuple([a, b]), tuple([b])]);
+
+        table.deleteObject(tuple([a, c]));
+        assert.strictEqual(table.size, 2);
+
+        table.deleteObject(tuple([a, b]));
+        assert.strictEqual(table.size, 1);
+      });
+
+      it("matches the stored objects of a large table", () => {
+        const table = buildTable(type);
+        const numbers = shuffledRange(2_000);
+        insertAll(
+          table,
+          numbers.map((number) => tuple([integer(number)])),
+        );
+        assert.strictEqual(table.size, 2_000);
+
+        for (const number of numbers.slice(0, 1_500)) {
+          table.delete(integer(number));
+        }
+
+        assert.strictEqual(table.size, 500);
+      });
+    });
+
+    describe(`${type} memorySize()`, () => {
+      it("is 0 for an empty table", () => {
+        assert.strictEqual(buildTable(type).memorySize(), 0);
+      });
+
+      it("counts an object and what the table takes for it", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a, float(1.5)]));
+
+        const entrySize = {
+          bag: 56 + 28,
+          duplicate_bag: 56 + 28,
+          ordered_set: 8,
+          set: 56,
+        }[type];
+
+        assert.strictEqual(table.memorySize(), 24 + 2 * 4 + 32 + entrySize);
+      });
+
+      it("grows with objects and drops back", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a, float(1.5)]));
+        const size1 = table.memorySize();
+
+        table.insert(tuple([b, float(2.5)]));
+        const size2 = table.memorySize();
+        assert.strictEqual(size2, 2 * size1);
+
+        table.delete(b);
+        assert.strictEqual(table.memorySize(), size1);
+
+        table.delete(a);
+        assert.strictEqual(table.memorySize(), 0);
+      });
+    });
+  }
+
+  for (const type of ["bag", "duplicate_bag"]) {
+    it(`${type} size after one of a key's objects was deleted`, () => {
+      const table = buildTable(type);
+      insertAll(table, [tuple([a, b]), tuple([a, c]), tuple([a, b])]);
+      table.deleteObject(tuple([a, b]));
+
+      assert.strictEqual(table.size, 1);
+    });
+
+    it(`${type} memorySize() counts the grown array of a key's objects`, () => {
+      const table = buildTable(type);
+      insertAll(table, [tuple([a, a]), tuple([a, b]), tuple([a, c])]);
+
+      assert.strictEqual(
+        table.memorySize(),
+        3 * (24 + 2 * 4) + 56 + 28 + 20 + 2 * 5,
+      );
+
+      table.deleteObject(tuple([a, b]));
+      table.deleteObject(tuple([a, c]));
+
+      assert.strictEqual(table.memorySize(), 24 + 2 * 4 + 56 + 28);
+    });
+  }
+
+  for (const type of ["set", "bag", "duplicate_bag"]) {
+    it(`${type} memorySize() counts the deleted keys of a fixed table`, () => {
+      const table = buildTable(type);
+      const key = float(1.5);
+      table.insert(tuple([key]));
+      const size = table.memorySize();
+
+      table.fix(ERTS.INIT_PID, time1);
+      table.delete(key);
+      assert.strictEqual(table.memorySize(), 32 + 56);
+
+      // The fixed table still keeps the deleted key.
+      table.insert(tuple([key]));
+      assert.strictEqual(table.memorySize(), size + 56);
+
+      table.delete(key);
+      table.unfix(ERTS.INIT_PID);
+      assert.strictEqual(table.memorySize(), 0);
+    });
+
+    it(`${type} memorySize() counts the first key when its object is replaced or deleted`, () => {
+      const table = buildTable(type);
+      const object = tuple([float(1.5), b]);
+      table.insert(object);
+      const size = table.memorySize();
+
+      table.insert(tuple([float(1.5), c]));
+      table.deleteObject(object);
+
+      assert.deepStrictEqual(table.lookup(float(1.5)), [
+        tuple([float(1.5), c]),
+      ]);
+      assert.strictEqual(table.memorySize(), size + 32);
+    });
+
+    it(`${type} memorySize() counts a large integer key once`, () => {
+      const table = buildTable(type);
+      table.insert(tuple([a]));
+      const size = table.memorySize();
+
+      table.insert(tuple([integer(2n ** 63n)]));
+      assert.strictEqual(table.memorySize(), 2 * size + 16);
+    });
+
+    describe(`${type} stats()`, () => {
+      it("empty table", () => {
+        assert.deepStrictEqual(buildTable(type).stats(), {
+          average: 0,
+          standardDeviation: 0,
+          expectedStandardDeviation: 0,
+          min: 0,
+          max: 0,
+          keptCount: 0,
+          lockCount: 1,
+        });
+      });
+
+      it("one object", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a]));
+
+        assert.deepStrictEqual(table.stats(), {
+          average: 1 / 256,
+          standardDeviation: Math.fround(Math.sqrt(255) / 256),
+          expectedStandardDeviation: Math.fround(Math.sqrt(255) / 256),
+          min: 0,
+          max: 1,
+          keptCount: 0,
+          lockCount: 1,
+        });
+      });
+
+      it("many objects", () => {
+        const table = buildTable(type);
+        insertAll(
+          table,
+          shuffledRange(5_000).map((number) => tuple([integer(number)])),
+        );
+
+        const lengths = Array.from(
+          {length: 256},
+          (_item, i) => table.slot(i).length,
+        );
+
+        const average = 5_000 / 256;
+
+        const variance =
+          lengths.reduce((sum, length) => sum + (length - average) ** 2, 0) /
+          256;
+
+        const stats = table.stats();
+
+        assert.strictEqual(stats.average, average);
+        assert.approximately(
+          stats.standardDeviation,
+          Math.sqrt(variance),
+          1e-5,
+        );
+        assert.approximately(
+          stats.expectedStandardDeviation,
+          Math.sqrt((average * 255) / 256),
+          1e-5,
+        );
+        assert.strictEqual(stats.min, Math.min(...lengths));
+        assert.strictEqual(stats.max, Math.max(...lengths));
+      });
+
+      it("more objects than a 32-bit float can count", () => {
+        const table = buildTable(type);
+
+        // Stands in for 2^24 + 3 objects, which are too many to insert here.
+        table.size = 2 ** 24 + 3;
+        table.slot = (index) => new Array(index < 3 ? 65_537 : 65_536);
+
+        const stats = table.stats();
+
+        assert.strictEqual(stats.average, Math.fround((2 ** 24 + 3) / 256));
+        assert.approximately(stats.standardDeviation, 0.107617, 1e-6);
+      });
+
+      it("deleted keys of a fixed table", () => {
+        const table = buildTable(type);
+        insertAll(table, [tuple([a]), tuple([b]), tuple([c])]);
+
+        table.delete(c);
+        table.fix(ERTS.INIT_PID, time1);
+        assert.strictEqual(table.stats().keptCount, 0);
+
+        table.delete(a);
+        table.delete(b);
+        assert.strictEqual(table.stats().keptCount, 2);
+        assert.strictEqual(table.stats().max, 0);
+
+        table.insert(tuple([a]));
+        assert.strictEqual(table.stats().keptCount, 1);
+        assert.strictEqual(table.stats().max, 1);
+
+        table.unfix(ERTS.INIT_PID);
+        assert.strictEqual(table.stats().keptCount, 0);
+      });
+
+      it("locks", () => {
+        for (const [writeConcurrency, lockCount] of [
+          [false, 1],
+          [true, 64],
+          ["auto", 64],
+          [128, 128],
+        ]) {
+          const table = buildTable(type, 1, writeConcurrency);
+          assert.strictEqual(table.stats().lockCount, lockCount);
+        }
+      });
+    });
+  }
+
+  for (const type of ["bag", "duplicate_bag"]) {
+    it(`${type} stats() counts every object of a key`, () => {
+      const table = buildTable(type);
+      insertAll(table, [tuple([a, a]), tuple([a, b]), tuple([a, c])]);
+      const stats = table.stats();
+
+      assert.strictEqual(stats.average, 3 / 256);
+      assert.strictEqual(stats.min, 0);
+      assert.strictEqual(stats.max, 3);
     });
   }
 
