@@ -38,6 +38,16 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     :erlang.binary_to_term(<<131, 120, 119, byte_size(name), name::binary, 5::64, 7::32>>)
   end
 
+  # Counts the repeated errors for the key of a map nested too deep, #{k => ...}, as one. The BEAM
+  # compiles a map's keys one C call deeper than its values, so when the stack limit falls between
+  # the two, the map just above the limit gives this error for its key as well. Whether it does
+  # depends on the platform and the stack size (+sss). All the other errors are kept as they are.
+  defp dedup_key_nesting_errors({:error, errors}) do
+    key_error = {:error, to_charlist(nesting_error("k"))}
+
+    {:error, Enum.dedup_by(errors, &if(&1 == key_error, do: :key_error, else: make_ref()))}
+  end
+
   # Gives a byte 1 for each level, the leaf's bytes, then a byte 2 for each level.
   defp deep_iolist(leaf) do
     nest_deeply(leaf, &[1, [1, &1, 2] | <<2>>], div(@deep_nesting, 2))
@@ -11956,8 +11966,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         expressions = [expression, {1}]
         head = {:"$1", :"$2"}
 
-        assert :erlang.match_spec_test({1, 2}, [{head, expressions, [:ok]}], :table) == expected
-        assert :erlang.match_spec_test({1, 2}, [{head, [], expressions}], :table) == expected
+        for spec <- [[{head, expressions, [:ok]}], [{head, [], expressions}]] do
+          result = :erlang.match_spec_test({1, 2}, spec, :table)
+          assert dedup_key_nesting_errors(result) == expected
+        end
       end
     end
 
@@ -11965,8 +11977,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       deep_map = nest_deeply(:"$1", &%{k: &1}, 100_000)
       deep_tuple = nest_deeply(:"$1", &{{&1}}, 100_000)
       spec = [{{:"$1", :"$2"}, [], [{{deep_map, {2}, deep_tuple}}]}]
+      result = :erlang.match_spec_test({1, 2}, spec, :table)
 
-      assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+      assert dedup_key_nesting_errors(result) ==
                term_error_result([
                  nesting_error(String.duplicate("{", 99)),
                  neither_error("{2}"),
