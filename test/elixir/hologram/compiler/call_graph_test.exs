@@ -593,6 +593,30 @@ defmodule Hologram.Compiler.CallGraphTest do
     }
   end
 
+  # What reach_gate_mfas/3 lists when Exception.message/1 is the runtime's, the page's init/3 names
+  # ReachTest.Error too, and the page's template calls Exception.message/1.
+  defp reach_exception_gate_mfas(edges, opts \\ []) do
+    reach_gate_mfas(
+      [{{ReachTest.Page, :template, 0}, {Exception, :message, 1}} | edges],
+      [{Exception, :message, 1}],
+      reach_exception_opts(opts)
+    )
+  end
+
+  # The options that add ReachTest.Error, which the page's init/3 names, to reach_gate_mfas/3's graph.
+  defp reach_exception_opts(opts \\ []) do
+    modules =
+      reach_modules_with_exception()
+      |> Map.take([ReachTest.Error, ReachTest.MessageHelper])
+      |> Map.put(
+        ReachTest.Server,
+        {%{}, [{:load, 0, [ReachTest.Named, ReachTest.Error, ReachTest.Schema]}]}
+      )
+      |> Map.merge(Keyword.get(opts, :modules, %{}))
+
+    Keyword.put(opts, :modules, modules)
+  end
+
   # reach_modules/0 with the given implementation of the protocol, for the given type, calling the SQL
   # surface, which calls the driver.
   defp reach_modules_with_sql_impl(impl, type) do
@@ -5799,6 +5823,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
+            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new(),
@@ -5830,6 +5855,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
+            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new(),
@@ -5860,6 +5886,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
+            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new([{:__schema__, 1}]),
@@ -6004,6 +6031,96 @@ defmodule Hologram.Compiler.CallGraphTest do
       impl_modules = [ReachTest.ImplHelper, ReachTest.Proto.TypeA, ReachTest.Proto3.TypeA]
 
       refute Enum.any?(result, fn {module, _function, _arity} -> module in impl_modules end)
+    end
+
+    # In the tests below, the page's init/3 names ReachTest.Error too.
+
+    test "lists the reflection functions an exception's message/1 opens on a page that calls Exception.message/1" do
+      result =
+        reach_exception_gate_mfas([reach_reflection_edge({ReachTest.MessageHelper, :fun, 0})])
+
+      assert {ReachTest.Schema, :__changeset__, 0} in result
+      refute {ReachTest.Schema, :__schema__, 1} in result
+      refute {ReachTest.Error, :message, 1} in result
+      refute {ReachTest.MessageHelper, :fun, 0} in result
+    end
+
+    test "lists the reflection functions the message/1 of an exception only a message/1's component holds opens" do
+      edges = [
+        {{ReachTest.MessageHelper, :fun, 0}, {ReachTest.ImplComponent, :template, 0}},
+        reach_reflection_edge({ReachTest.Error2, :message, 1})
+      ]
+
+      modules = %{
+        ReachTest.Error2 =>
+          {%{exception?: true, struct?: true}, [{:exception, 1, []}, {:message, 1, []}]},
+        ReachTest.ImplComponent =>
+          {%{component?: true}, [{:init, 3, [ReachTest.Error2]}, {:template, 0, []}]}
+      }
+
+      assert {ReachTest.Schema, :__changeset__, 0} in reach_exception_gate_mfas(edges,
+               modules: modules
+             )
+    end
+
+    # The runtime calls message/1 with an exception of its own, whatever the page's code passes.
+    test "opens an exception's message/1 the page also calls with a named module" do
+      message_mfa = {ReachTest.Error, :message, 1}
+
+      edges = [
+        {{ReachTest.Page, :template, 0}, message_mfa},
+        reach_reflection_edge(message_mfa, {:param, 0})
+      ]
+
+      opts = [ir_plt: reach_caller_ir_plt(message_mfa)]
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
+               edges,
+               [{Exception, :message, 1}],
+               reach_exception_opts(opts)
+             )
+
+      assert {ReachTest.Schema, :__changeset__, 0} in reach_exception_gate_mfas(edges, opts)
+    end
+
+    test "lists no reflection functions only an exception's message/1 opens on a page that doesn't call Exception.message/1" do
+      # A function the page doesn't reach calls it.
+      edges = [
+        {{ReachTest.Unreached, :fun, 0}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.Error, :message, 1})
+      ]
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
+               edges,
+               [{Exception, :message, 1}],
+               reach_exception_opts()
+             )
+    end
+
+    test "lists no reflection functions only an exception's message/1 opens on a page where only a struct's implementation calls Exception.message/1" do
+      edges = [
+        {{ReachTest.Proto3.TypeA, :fun, 1}, {Exception, :message, 1}},
+        reach_reflection_edge({ReachTest.Error, :message, 1})
+      ]
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_gate_mfas(
+               edges,
+               [{Exception, :message, 1}, {ReachTest.Proto3, :fun, 1}],
+               reach_exception_opts()
+             )
+    end
+
+    test "lists no reflection functions only the message/1 of an exception the page can't hold opens" do
+      edges = [reach_reflection_edge({ReachTest.Error2, :message, 1})]
+
+      modules = %{
+        ReachTest.Error2 =>
+          {%{exception?: true, struct?: true}, [{:exception, 1, []}, {:message, 1, []}]}
+      }
+
+      refute {ReachTest.Schema, :__changeset__, 0} in reach_exception_gate_mfas(edges,
+               modules: modules
+             )
     end
   end
 
@@ -8586,6 +8703,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
 
       assert result == %{
+               exception_message_callers: [],
                exposed: %{},
                indirect_calls: [],
                open: MapSet.new([{:__changeset__, 0}, {:__schema__, 2}, {:__struct__, 1}]),
@@ -8615,6 +8733,21 @@ defmodule Hologram.Compiler.CallGraphTest do
       result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
 
       assert result.open == MapSet.new([{:__changeset__, 0}])
+    end
+
+    test "gives the callers of Exception.message/1 outside the runtime", %{
+      empty_call_graph: call_graph
+    } do
+      add_edges(call_graph, [
+        {{:module_2, :fun_b, 1}, {Exception, :message, 1}},
+        {{:module_1, :fun_a, 1}, {Exception, :message, 1}},
+        {{Exception, :format, 3}, {Exception, :message, 1}}
+      ])
+
+      runtime_mfas = [{Exception, :format, 3}, {Exception, :message, 1}]
+      result = runtime_dynamic_calls(call_graph, runtime_mfas, PLT.start())
+
+      assert result.exception_message_callers == [{:module_1, :fun_a, 1}, {:module_2, :fun_b, 1}]
     end
 
     test "gives the struct implementations of the runtime's protocol functions" do
@@ -8653,6 +8786,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> add_vertex({:module_1, :fun_a, 1})
 
       assert runtime_dynamic_calls(call_graph, [{:module_1, :fun_a, 1}], PLT.start()) == %{
+               exception_message_callers: [],
                exposed: %{},
                indirect_calls: [],
                open: MapSet.new(),

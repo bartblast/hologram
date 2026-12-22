@@ -416,9 +416,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
   # Pages whose inits put an Ecto schema into state. The open page calls a reflection function on a
   # module it does not name, the impl page dispatches a protocol whose implementation for a struct
-  # does, the held types page dispatches one implemented only for struct types it does not name, and
-  # the closed page calls none (see the dynamic call gate tests).
+  # does, the held types page dispatches one implemented only for struct types it does not name, the
+  # exception page asks for the message of an exception whose message/1 does, and the closed page calls
+  # none (see the dynamic call gate tests).
   @reflection_closed_page Hologram.Test.Fixtures.Compiler.CallGraph.Module43
+  @reflection_exception_page Hologram.Test.Fixtures.Compiler.CallGraph.Module55
   @reflection_held_types_page Hologram.Test.Fixtures.Compiler.CallGraph.Module52
   @reflection_impl_page Hologram.Test.Fixtures.Compiler.CallGraph.Module50
   @reflection_open_page Hologram.Test.Fixtures.Compiler.CallGraph.Module44
@@ -8897,6 +8899,18 @@ defmodule Mix.Tasks.Compile.HologramTest do
       refute {@reflection_schema, :__schema__, 1} in mfas
     end
 
+    # Only the message/1 of an exception the page's init/3 puts into state calls __changeset__/0, and
+    # it ships in the exception's chunk.
+    test "a page gets the reflection function an exception's message/1 calls", %{opts: opts} do
+      start_cold(opts)
+      run(opts)
+
+      {:ok, mfas} = PLT.get(cache_state().page_mfas_plt, @reflection_exception_page)
+
+      assert {@reflection_schema, :__changeset__, 0} in mfas
+      refute {@reflection_schema, :__schema__, 1} in mfas
+    end
+
     # The page names neither struct type the protocol it dispatches is implemented for. Broadcasting
     # code names the one whose implementation calls __changeset__/0, and the other, whose
     # implementation calls __schema__/1, is an entity type sync sends rows of.
@@ -8949,6 +8963,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert %{
                runtime: %{
                  dynamic_calls: %{
+                   exception_message_callers: [_caller | _other_callers],
                    exposed: %{},
                    indirect_calls: [_indirect_call | _rest],
                    open: %MapSet{},

@@ -12752,6 +12752,7 @@ defmodule Hologram.CompilerTest do
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
+            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new(),
@@ -12892,6 +12893,7 @@ defmodule Hologram.CompilerTest do
           held_types: MapSet.new(),
           ir_plt: PLT.start(),
           runtime: %{
+            exception_message_callers: [],
             exposed: %{},
             indirect_calls: [],
             open: MapSet.new(),
@@ -13745,6 +13747,7 @@ defmodule Hologram.CompilerTest do
         held_types: MapSet.new(),
         ir_plt: PLT.start(),
         runtime: %{
+          exception_message_callers: [],
           exposed: %{},
           indirect_calls: [],
           open: MapSet.new(),

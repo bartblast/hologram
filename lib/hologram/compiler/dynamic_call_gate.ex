@@ -12,10 +12,11 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # the code. The callers are followed up the reached functions: a caller passing an atom it names
   # keeps the call closed, one passing its own parameter is followed in turn, and one passing
   # anything else opens it. Anything the walk cannot see opens it too: an entry (a function the
-  # runtime's JavaScript calls, or one of a struct's protocol implementation the runtime dispatches
-  # to), a function no reached function calls, a module vertex among the callers (the runtime calls a
-  # component's functions), and a caller whose code shows no call of the function (a capture, a
-  # protocol dispatch, a call the graph was given by hand).
+  # runtime's JavaScript calls, one of a struct's protocol implementation the runtime dispatches to,
+  # or an exception's message/1 the runtime calls), a function no reached function calls, a module
+  # vertex among the callers (the runtime calls a component's functions), and a caller whose code
+  # shows no call of the function (a capture, a protocol dispatch, a call the graph was given by
+  # hand).
   #
   # A call that names its function but gives the graph no edge to it, such as `mod.build(x)` or
   # `spawn_link(mod, :build, [x])`, is an indirect call (see
@@ -31,8 +32,12 @@ defmodule Hologram.Compiler.DynamicCallGate do
   # too, that one alone decides.
   #
   # The reach a page is judged by includes the protocol implementations for the struct types it can
-  # hold, which ship in those types' chunks and not in the page's bundle (see
-  # Hologram.Compiler.CallGraph.list_page_mfas/5).
+  # hold, and when its client code calls Exception.message/1, the message/1 of the exceptions among
+  # them. Both ship in those types' chunks and not in the page's bundle (see
+  # Hologram.Compiler.CallGraph.list_page_mfas/5). An exception is not followed on a page that only
+  # re-raises it, or where only a struct's protocol implementation calls Exception.message/1. Nor is
+  # one that only a broadcast brings to the page, unless it has a protocol implementation: the held
+  # types below leave it out.
   #
   # The graph of a module built from its BEAM file (see beam_elixir_modules in
   # Hologram.Compiler.CallGraph) holds what erlc made of the code, while the arguments are read from
@@ -63,7 +68,8 @@ defmodule Hologram.Compiler.DynamicCallGate do
           runtime: CallGraph.runtime_dynamic_calls()
         }
 
-  # What runtime_dynamic_calls/4 returns. The call graph adds the struct implementations to it.
+  # What runtime_dynamic_calls/4 returns. The call graph adds the struct implementations and the
+  # callers of Exception.message/1 to it.
   @type runtime_calls :: %{
           exposed: %{{mfa, non_neg_integer} => MapSet.t({atom, arity})},
           indirect_calls: [DynamicCallSites.indirect_call()],

@@ -2843,9 +2843,9 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp runtime_dynamic_calls_changed?(nil, _runtime_dynamic_calls), do: false
 
-  # The page callers of the exposed runtime functions are left out: a page whose reach gains or
-  # loses one had a module it reaches edited, and is rebuilt for that, and a page that does not
-  # reach it lists the same MFAs either way.
+  # The page callers of the exposed runtime functions and the callers of Exception.message/1 are left
+  # out: a page whose reach gains or loses one had a module it reaches edited, and is rebuilt for
+  # that, and a page that does not reach it lists the same MFAs either way.
   defp runtime_dynamic_calls_changed?(kept_runtime, runtime_dynamic_calls) do
     keys = [:exposed, :indirect_calls, :open]
 

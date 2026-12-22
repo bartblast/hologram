@@ -79,9 +79,11 @@ defmodule Hologram.Compiler.CallGraph do
   @type regex_script :: :regex_compiler | :regex_engine
 
   # What the runtime's own dynamic calls open for every page, what page code can still open through
-  # the runtime's functions, the runtime's indirect calls, which can land on a page's functions, and
-  # the struct implementations the runtime can dispatch to (see runtime_dynamic_calls/3).
+  # the runtime's functions, the runtime's indirect calls, which can land on a page's functions, the
+  # struct implementations the runtime can dispatch to, and the page code that asks the runtime for an
+  # exception's message (see runtime_dynamic_calls/3).
   @type runtime_dynamic_calls :: %{
+          exception_message_callers: [vertex],
           exposed: %{{mfa, non_neg_integer} => MapSet.t({atom, arity})},
           indirect_calls: [DynamicCallSites.indirect_call()],
           open: MapSet.t({atom, arity}),
@@ -1802,14 +1804,15 @@ defmodule Hologram.Compiler.CallGraph do
 
   The reflection functions of an Ecto schema (`__changeset__/0` and `__schema__/1,2`) are listed
   for the types that can appear at protocol dispatch on the page (the ones its client code names
-  and the ones its templatables' server callbacks name, those of the components only the
-  implementations below reach included), but only the ones the page can call on a module its code
+  and the ones its templatables' server callbacks name, those of the components only the code read
+  for the gate below reaches included), but only the ones the page can call on a module its code
   does not name: the `:gate` opt (see `Hologram.Compiler.DynamicCallGate`) says which, from the
   dynamic calls the page's client code reaches and the ones the runtime holds. The code the gate
   reads includes the implementations for the struct types the page can hold, of the protocols the
-  page or the runtime can dispatch, though they are not listed here: their chunks are shared between
-  pages, so what they call on a module they do not name is listed with the page. With no gate, every
-  such function of every such type is listed.
+  page or the runtime can dispatch, and when the page's client code calls `Exception.message/1`, the
+  `message/1` of the exceptions among those types. They are not listed here: their chunks are shared
+  between pages, so what they call on a module they do not name is listed with the page. With no
+  gate, every such function of every such type is listed.
 
   Benchmark: https://github.com/bartblast/hologram/blob/master/benchmarks/elixir/compiler/call_graph/list_page_mfas_4/README.md
   """
@@ -1827,7 +1830,7 @@ defmodule Hologram.Compiler.CallGraph do
       page_gate_reach(graph, page_state, templatables, analyses, module_info_plt, opts[:gate])
 
     entries =
-      list_page_entry_mfas(page_module, module_info_plt) ++ gate_reach.struct_impl_entries
+      list_page_entry_mfas(page_module, module_info_plt) ++ gate_reach.runtime_entries
 
     open_reflection_functions =
       DynamicCallGate.open_functions(graph, gate_reach.reached_vertices, entries, opts[:gate])
@@ -2443,6 +2446,11 @@ defmodule Hologram.Compiler.CallGraph do
   `Hologram.Compiler.DynamicCallGate.runtime_dynamic_calls/4`, which reads the callers' code from
   the given IR PLT). Every page loads the runtime, so what its functions can call, any page can.
 
+  The `:exception_message_callers` are the callers of `Exception.message/1` that are not runtime
+  MFAs, sorted. The runtime's function calls `message/1` on the module of the exception it is given,
+  and the pages graph no longer has it, so a page's listing tells from these whether the page's code
+  calls it.
+
   The `:struct_impls` are the implementations for struct types of the protocols the runtime's
   functions dispatch, sorted, each with the functions a dispatch enters, but for the runtime's own
   MFAs. The pages graph no longer leads from the runtime's protocol functions to them, so a page's
@@ -2462,10 +2470,10 @@ defmodule Hologram.Compiler.CallGraph do
         ir_plt,
         call_graph.beam_elixir_modules
       )
-      |> Map.put(
-        :struct_impls,
-        runtime_struct_impls(graph, runtime_mfas, call_graph.module_info_plt)
-      )
+      |> Map.merge(%{
+        exception_message_callers: exception_message_callers(graph, runtime_mfas),
+        struct_impls: runtime_struct_impls(graph, runtime_mfas, call_graph.module_info_plt)
+      })
     end)
   end
 
@@ -3051,6 +3059,30 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
+  # The callers of Exception.message/1 that are not runtime MFAs (see runtime_dynamic_calls/3).
+  defp exception_message_callers(graph, runtime_mfas) do
+    runtime = MapSet.new(runtime_mfas)
+
+    callers =
+      for {caller, _callee} <- Digraph.incoming_edges(graph, {Exception, :message, 1}),
+          not MapSet.member?(runtime, caller) do
+        caller
+      end
+
+    Enum.sort(callers)
+  end
+
+  # The message/1 of each exception among the given types, when the graph holds it. The pages graph
+  # does not hold one that is among the runtime's MFAs.
+  defp exception_message_vertices(graph, types, module_info_plt) do
+    for type <- types,
+        flag?(module_info_plt, type, :exception?),
+        vertex = {type, :message, 1},
+        Digraph.has_vertex?(graph, vertex) do
+      vertex
+    end
+  end
+
   # An Elixir-named module exists when the module info PLT has an entry for it (one ETS lookup);
   # an Erlang-named one is asked the usual way.
   defp existing_module?(module, module_info_plt) do
@@ -3058,6 +3090,34 @@ defmodule Hologram.Compiler.CallGraph do
       module_info_plt != nil and PLT.member?(module_info_plt, module)
     else
       Reflection.module?(module)
+    end
+  end
+
+  # Enters the message/1 of each exception among the state's types, which the runtime's
+  # Exception.message/1 calls on the struct's module, then what that reached (see
+  # expand_impl_state/5), which can bring further exceptions, until none turns up. Returns the state
+  # and the templatables, the components reached included.
+  defp expand_exception_state(graph, state, templatables, analyses, module_info_plt) do
+    new_vertices =
+      graph
+      |> exception_message_vertices(state.types, module_info_plt)
+      |> Enum.reject(&MapSet.member?(state.reached_vertices, &1))
+
+    if new_vertices == [] do
+      {state, templatables}
+    else
+      entered_state = expand_reachable_state(graph, state, new_vertices, module_info_plt)
+
+      {expanded_state, expanded_templatables} =
+        expand_impl_state(graph, entered_state, templatables, analyses, module_info_plt)
+
+      expand_exception_state(
+        graph,
+        expanded_state,
+        expanded_templatables,
+        analyses,
+        module_info_plt
+      )
     end
   end
 
@@ -3807,10 +3867,16 @@ defmodule Hologram.Compiler.CallGraph do
   # are not taken either, but for the ones the server callbacks of the components only it reached
   # name: the gate's held types can be most of an app's schemas, and a schema an implementation's
   # code names has its reflection functions in the implementation's chunk, through its module vertex.
+  #
+  # The walk enters the message/1 of the exceptions the page can hold too, but only when the page's
+  # own client code calls Exception.message/1. The types include every exception the server callbacks'
+  # code names, and message/1 of Ecto.InvalidChangesetError, which Ecto's insert! and the like name,
+  # calls reflection functions on a module it does not name. Following it on every page would list
+  # those of every schema the page can hold.
   defp page_gate_reach(_graph, page_state, _templatables, _analyses, _module_info_plt, nil) do
     %{
       reached_vertices: page_state.reached_vertices,
-      struct_impl_entries: [],
+      runtime_entries: [],
       types: page_state.types
     }
   end
@@ -3828,10 +3894,28 @@ defmodule Hologram.Compiler.CallGraph do
     entered_state =
       expand_reachable_state_with_types(graph, initial_state, gate.held_types, module_info_plt)
 
-    {gate_state, gate_templatables} =
+    {impl_state, impl_templatables} =
       expand_impl_state(graph, entered_state, templatables, analyses, module_info_plt)
 
-    # The runtime calls these with arguments the pages graph cannot see.
+    calls_exception_message? =
+      Enum.any?(
+        gate.runtime.exception_message_callers,
+        &MapSet.member?(page_state.reached_vertices, &1)
+      )
+
+    # The runtime calls these entries, and the struct implementations' below, with arguments the pages
+    # graph cannot see.
+    {gate_state, gate_templatables, exception_message_entries} =
+      if calls_exception_message? do
+        {state, state_templatables} =
+          expand_exception_state(graph, impl_state, impl_templatables, analyses, module_info_plt)
+
+        {state, state_templatables,
+         exception_message_vertices(graph, state.types, module_info_plt)}
+      else
+        {impl_state, impl_templatables, []}
+      end
+
     struct_impl_entries =
       for {impl, impl_entry_vertices} <- struct_impls,
           protocol_implementation_reachable?(impl, gate_state.types, module_info_plt),
@@ -3844,7 +3928,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     %{
       reached_vertices: gate_state.reached_vertices,
-      struct_impl_entries: struct_impl_entries,
+      runtime_entries: exception_message_entries ++ struct_impl_entries,
       types: MapSet.union(page_state.types, impl_server_types)
     }
   end
