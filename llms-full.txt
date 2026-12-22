@@ -10017,6 +10017,18 @@ Many "in progress" functions with a high percentage already work fine for web de
 
 ETS tables work in the browser. A table created in an action stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
 
+#### Printing
+
+Code that runs in the browser prints to the browser console:
+
+- `IO.puts`, `IO.write`, `IO.inspect` and `dbg` print with `console.log`
+- Anything sent to `:stderr`, like `IO.puts(:stderr, "failed")`, prints with `console.error`
+- `IO.warn` prints with `console.warn`
+
+Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI` and `dbg` show as console styles in every browser.
+
+There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `IO.inspect` and `dbg` ignore options like `width` and `limit` there. Printing to a process your app wrote doesn't work yet.
+
 ### Features
 
 Comprehensive overview of all Hologram features organized by area. Each feature shows implementation status, progress percentage, and category classification. Visit https://hologram.page/reference/features for the live, up-to-date version.
