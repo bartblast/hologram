@@ -66,6 +66,49 @@ const Erlang = {
   // End _atom_hash/1
   // Deps: []
 
+  // Returns the given part of the binary, or null when the arguments are invalid. The callers raise,
+  // since the error holds their own arguments.
+  // Start _binary_part/3
+  "_binary_part/3": (subject, start, length) => {
+    if (
+      !Type.isBinary(subject) ||
+      !Type.isInteger(start) ||
+      !Type.isInteger(length)
+    ) {
+      return null;
+    }
+
+    const totalBytes = Bitstring.calculateBitCount(subject) / 8;
+    const startValue = Type.integerToBigInt(start);
+    const lengthValue = Type.integerToBigInt(length);
+
+    if (startValue < 0n || startValue > totalBytes) {
+      return null;
+    }
+
+    const isReverse = lengthValue < 0n;
+
+    const outOfRangeForward =
+      !isReverse && startValue + lengthValue > totalBytes;
+
+    const outOfRangeReverse = isReverse && startValue + lengthValue < 0n;
+
+    if (outOfRangeForward || outOfRangeReverse) {
+      return null;
+    }
+
+    const actualStart = isReverse ? startValue + lengthValue : startValue;
+    const actualLength = isReverse ? -lengthValue : lengthValue;
+
+    return Bitstring.takeChunk(
+      subject,
+      Number(actualStart) * 8,
+      Number(actualLength) * 8,
+    );
+  },
+  // End _binary_part/3
+  // Deps: []
+
   // Converts a time in native units (nanoseconds) to the given unit, rounding down. The caller
   // checks the unit with _is_valid_time_unit/1 first.
   // See: docs/erlang_time_functions_porting_strategy.md
@@ -395,7 +438,7 @@ const Erlang = {
 
     const encodeNode = (node, creation) => {
       // The local form leaves out the name of the browser's own node.
-      if (local && node === ERTS.nodeTable.CLIENT_NODE && creation === 0) {
+      if (local && ERTS.nodeTable.isLocal(node, creation)) {
         writeUint8(NIL_EXT);
       } else {
         encodeAtom(Type.atom(node));
@@ -667,6 +710,80 @@ const Erlang = {
   // End _encode_external_term/2
   // Deps: [:erlang._fun_identity/1, :erlang._local_term_hash/1, :erlang.float_to_binary/2]
 
+  // Sends an exit signal for the public function with the given name (a JS string). options is a boxed
+  // list, or JS null for exit/2 and exit_signal/2. The client has no distribution and no live ports,
+  // so a signal to a PID of another node or to a port goes nowhere, as one to a process that has ended
+  // or to a reference that is no alias. The priority option puts the 'EXIT' message ahead of the
+  // ordinary ones when the signal is sent to an alias made with that option, and else changes nothing.
+  // Start _exit/4
+  "_exit/4": (functionName, dest, reason, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raise = (cause) => {
+      const args = options === null ? [dest, reason] : [dest, reason, options];
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        functionName,
+        args,
+        undefined,
+        cause,
+      );
+    };
+
+    const isPriority = (option) =>
+      Type.isAtom(option) && Type.atomToString(option) === "priority";
+
+    if (
+      options !== null &&
+      !(
+        Type.isProperList(options) &&
+        Type.listToArray(options).every(isPriority)
+      )
+    ) {
+      raise("badopt");
+    }
+
+    let process = null;
+    let isPrioritySignal = false;
+
+    if (Type.isPid(dest)) {
+      process = scheduler.lookup(dest);
+    } else if (Type.isReference(dest)) {
+      const alias = scheduler.lookupAlias(dest);
+
+      if (alias !== null) {
+        process = alias.process;
+
+        // Every option is priority.
+        isPrioritySignal =
+          alias.priority &&
+          options !== null &&
+          Type.listToArray(options).length > 0;
+      }
+    } else if (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE) {
+      raise();
+    }
+
+    if (process !== null) {
+      const kind =
+        functionName === "exit" && Type.isPid(dest) ? "exit" : "signal";
+
+      scheduler.exitSignal(
+        scheduler.current().pid,
+        process,
+        reason,
+        kind,
+        isPrioritySignal,
+      );
+    }
+
+    return Type.boolean(true);
+  },
+  // End _exit/4
+  // Deps: []
+
   // Returns what identifies a local fun besides its arity: the module as an atom term, index,
   // oldIndex and oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of
   // terms. oldIndex is the index unless the fun was decoded with another old index.
@@ -816,6 +933,90 @@ const Erlang = {
     );
   },
   // End _is_valid_time_unit/1
+  // Deps: []
+
+  // Shared by link/1 and link/2, which gives the options, JS null for link/1. The client has no
+  // distribution, so a link to a process of another node goes down at once, and it has no live ports.
+  // The priority option puts the 'EXIT' message the caller gets through the link ahead of the ordinary
+  // ones.
+  // Start _link/2
+  "_link/2": (pidOrPort, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raise = (reason, cause) => {
+      const args = options === null ? [pidOrPort] : [pidOrPort, options];
+
+      Interpreter.raiseBifError(
+        reason,
+        "erlang",
+        "link",
+        args,
+        undefined,
+        cause,
+      );
+    };
+
+    const isPriority = (option) =>
+      Type.isAtom(option) && Type.atomToString(option) === "priority";
+
+    if (
+      options !== null &&
+      !(
+        Type.isProperList(options) &&
+        Type.listToArray(options).every(isPriority)
+      )
+    ) {
+      raise("badarg", "badopt");
+    }
+
+    // Every option is priority.
+    const isPriorityLink =
+      options !== null && Type.listToArray(options).length > 0;
+
+    const isPid = Type.isPid(pidOrPort);
+
+    const isLocalPort =
+      Type.isPort(pidOrPort) && pidOrPort.node === ERTS.nodeTable.CLIENT_NODE;
+
+    if (!isPid && !isLocalPort) {
+      raise("badarg");
+    }
+
+    const current = scheduler.current();
+
+    // A PID of the client's node from another creation goes on to lookup(), which finds no process
+    // for it, so it gets noproc, as on the BEAM.
+    if (isPid && pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE) {
+      scheduler.exitSignal(
+        pidOrPort,
+        current,
+        Type.atom("noconnection"),
+        "link",
+        isPriorityLink,
+      );
+
+      return Type.boolean(true);
+    }
+
+    const process = isPid ? scheduler.lookup(pidOrPort) : null;
+
+    if (process !== null) {
+      scheduler.link(current, process, isPriorityLink);
+    } else if (current.trapExit) {
+      scheduler.exitSignal(
+        pidOrPort,
+        current,
+        Type.atom("noproc"),
+        "link",
+        isPriorityLink,
+      );
+    } else {
+      raise("noproc");
+    }
+
+    return Type.boolean(true);
+  },
+  // End _link/2
   // Deps: []
 
   // Returns the 32-bit hash, as a number, that the local external term format stores in front of
@@ -1495,6 +1696,137 @@ const Erlang = {
   // End _md5_hash_blocks/2
   // Deps: []
 
+  // Shared by monitor/2 and monitor/3, which gives the options, null for monitor/2. The client has
+  // no distribution, so a monitor on a process of another node fires at once with noconnection, and
+  // it has no live ports, so one on a port fires at once with noproc. The priority option puts the
+  // DOWN message ahead of the ordinary ones, also one that is sent at once.
+  // Start _monitor/3
+  "_monitor/3": (type, item, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = (cause) => {
+      const args = options === null ? [type, item] : [type, item, options];
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "monitor",
+        args,
+        undefined,
+        cause,
+      );
+    };
+
+    const monitorOptions =
+      options === null
+        ? {tag: null, alias: null, priority: false}
+        : Erlang["_monitor_options/1"](options);
+
+    if (monitorOptions === null) {
+      raiseBadarg("badopt");
+    }
+
+    const typeName = Type.isAtom(type) ? Type.atomToString(type) : null;
+
+    if (!["process", "port", "time_offset"].includes(typeName)) {
+      raiseBadarg("badtype");
+    }
+
+    const current = scheduler.current();
+    const ref = ERTS.uniqueReference();
+    const node = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    const sendDown = (downItem, reason) => {
+      const {tag, alias, priority} = monitorOptions;
+
+      // The DOWN takes an alias of the other modes away, so there's no need to make it.
+      if (alias === "explicit_unalias") {
+        scheduler.alias(current, ref, alias, false);
+      }
+
+      scheduler.send(
+        current.pid,
+        Type.tuple([
+          tag ?? Type.atom("DOWN"),
+          ref,
+          type,
+          downItem,
+          Type.atom(reason),
+        ]),
+        priority,
+      );
+
+      return ref;
+    };
+
+    if (typeName === "time_offset") {
+      if (!Type.isAtom(item) || Type.atomToString(item) !== "clock_service") {
+        raiseBadarg();
+      }
+
+      scheduler.monitor(current, null, ref, type, item, monitorOptions);
+
+      return ref;
+    }
+
+    if (typeName === "process" && Type.isPid(item)) {
+      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
+        return sendDown(item, "noconnection");
+      }
+
+      // A PID of the client's node from another creation has no process, as on the BEAM.
+      const process = scheduler.lookup(item);
+
+      if (process === null) {
+        return sendDown(item, "noproc");
+      }
+
+      scheduler.monitor(current, process, ref, type, item, monitorOptions);
+
+      return ref;
+    }
+
+    // A port of the client's node from another creation counts as a port that has closed, as on
+    // the BEAM.
+    if (typeName === "port" && Type.isPort(item)) {
+      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
+        raiseBadarg();
+      }
+
+      return sendDown(item, "noproc");
+    }
+
+    let name = null;
+
+    if (Type.isAtom(item)) {
+      name = item;
+    } else if (
+      Type.isTuple(item) &&
+      Type.tupleSize(item) === 2 &&
+      Type.isAtom(Type.tupleGet(item, 0)) &&
+      Interpreter.isStrictlyEqual(Type.tupleGet(item, 1), node)
+    ) {
+      name = Type.tupleGet(item, 0);
+    } else {
+      raiseBadarg();
+    }
+
+    const namedItem = Type.tuple([name, node]);
+
+    // No port has a name, since the client has no live ports.
+    const process = typeName === "process" ? scheduler.lookupName(name) : null;
+
+    if (process === null) {
+      return sendDown(namedItem, "noproc");
+    }
+
+    scheduler.monitor(current, process, ref, type, namedItem, monitorOptions);
+
+    return ref;
+  },
+  // End _monitor/3
+  // Deps: [:erlang._monitor_options/1]
+
   // Returns the reason monitor_node/2 and monitor_node/3 raise for the given node and flag, or null
   // when they're valid. The client has no distribution, so any other node is an error. The client's
   // own node never goes down, so there's nothing to monitor.
@@ -1512,6 +1844,92 @@ const Erlang = {
     return Type.isBoolean(flag) ? null : "badarg";
   },
   // End _monitor_node_error/2
+  // Deps: []
+
+  // Returns what the given boxed list of monitor options says, as {tag, alias, priority}: the term
+  // that replaces 'DOWN' or null, the mode of the monitor's alias (a JS string) or null, and
+  // whether priority is given. Returns null when the list or an option is bad.
+  // Start _monitor_options/1
+  "_monitor_options/1": (options) => {
+    if (!Type.isProperList(options)) {
+      return null;
+    }
+
+    let tag = null;
+    let alias = null;
+    let priority = false;
+
+    for (const option of Type.listItems(options)) {
+      if (Type.isAtom(option) && Type.atomToString(option) === "priority") {
+        priority = true;
+        continue;
+      }
+
+      if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+        return null;
+      }
+
+      const [key, value] = Type.tupleToArray(option);
+
+      switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
+        case "alias":
+          alias = Type.isAtom(value) ? Type.atomToString(value) : null;
+
+          if (
+            !["explicit_unalias", "demonitor", "reply_demonitor"].includes(
+              alias,
+            )
+          ) {
+            return null;
+          }
+
+          break;
+
+        case "tag":
+          tag = value;
+          break;
+
+        default:
+          return null;
+      }
+    }
+
+    return {tag, alias, priority};
+  },
+  // End _monitor_options/1
+  // Deps: []
+
+  // Returns the smallest heap size of the BEAM (erts_next_heap_size in erl_gc.c) that is at least the
+  // given size, both in words as JS numbers, or null past the largest one. The sizes grow like
+  // Fibonacci numbers up to the 23rd, then by a fifth.
+  // Start _next_heap_size/1
+  "_next_heap_size/1": (size) => {
+    const largestHeapSize = 885767171276247;
+
+    if (size > largestHeapSize) {
+      return null;
+    }
+
+    let previous = 12;
+    let current = 38;
+
+    if (size <= previous) {
+      return previous;
+    }
+
+    for (let position = 2; current < size; ++position) {
+      const next =
+        position < 23
+          ? previous + current + 1
+          : current + Math.floor(current / 5);
+
+      previous = current;
+      current = next;
+    }
+
+    return current;
+  },
+  // End _next_heap_size/1
   // Deps: []
 
   // Mirrors the ERTS time_to_parts/2 shape check plus the IN_RANGE bounds
@@ -1588,6 +2006,109 @@ const Erlang = {
   // End _parse_datetime/2
   // Deps: []
 
+  // Checks the value of a process flag, whose name is a JS string, and returns it as the BEAM keeps
+  // it: the heap sizes rounded up, fullsweep_after cut to its low 16 bits and max_heap_size as the
+  // full map. Returns null when the value is bad, or when the flag isn't one of these. It doesn't
+  // compare max_heap_size with min_heap_size, which the callers do.
+  // Start _process_flag_value/2
+  "_process_flag_value/2": (name, value) => {
+    const atomIn = (names) =>
+      Type.isAtom(value) && names.includes(Type.atomToString(value))
+        ? value
+        : null;
+
+    const isIntegerUpTo = (term, max) =>
+      Type.isInteger(term) &&
+      Type.integerToBigInt(term) >= 0n &&
+      Type.integerToBigInt(term) <= max;
+
+    // A size is a non-negative small integer of the BEAM, the largest of which is 2^59 - 1.
+    const isSize = (term) => isIntegerUpTo(term, 2n ** 59n - 1n);
+
+    // The BEAM crashes on a size past its largest heap size, so that's a bad value here.
+    const heapSize = (min) => {
+      if (!isSize(value)) {
+        return null;
+      }
+
+      const size = Erlang["_next_heap_size/1"](
+        Math.max(Number(Type.integerToBigInt(value)), min),
+      );
+
+      return size === null ? null : Type.integer(size);
+    };
+
+    const maxHeapSize = () => {
+      const isMap = Type.isMap(value);
+      const size = isMap ? Type.mapGet(value, Type.atom("size")) : value;
+
+      if (size === undefined || !isSize(size)) {
+        return null;
+      }
+
+      const entries = [[Type.atom("size"), size]];
+
+      for (const [key, defaultValue] of [
+        ["error_logger", true],
+        ["include_shared_binaries", false],
+        ["kill", true],
+      ]) {
+        const option =
+          (isMap ? Type.mapGet(value, Type.atom(key)) : undefined) ??
+          Type.boolean(defaultValue);
+
+        if (!Type.isBoolean(option)) {
+          return null;
+        }
+
+        entries.push([Type.atom(key), option]);
+      }
+
+      return Type.map(entries);
+    };
+
+    switch (name) {
+      case "async_dist":
+      case "sensitive":
+        return Type.isBoolean(value) ? value : null;
+
+      case "error_handler":
+        return Type.isAtom(value) ? value : null;
+
+      case "fullsweep_after":
+        return isSize(value)
+          ? Type.integer(Type.integerToBigInt(value) & 0xffffn)
+          : null;
+
+      case "max_heap_size":
+        return maxHeapSize();
+
+      case "message_queue_data":
+        return atomIn(["off_heap", "on_heap"]);
+
+      case "min_bin_vheap_size":
+        return heapSize(46422);
+
+      case "min_heap_size":
+        return heapSize(233);
+
+      case "priority":
+        return atomIn(["low", "normal", "high", "max"]);
+
+      case "save_calls":
+        return isIntegerUpTo(value, 10000n) ? value : null;
+
+      // The client runs its processes on one scheduler, so it takes 0 and 1, as a BEAM with one does.
+      case "scheduler":
+        return isIntegerUpTo(value, 1n) ? value : null;
+
+      default:
+        return null;
+    }
+  },
+  // End _process_flag_value/2
+  // Deps: [:erlang._next_heap_size/1]
+
   // Returns the names of the nodes of the given type or list of types, without duplicates and with
   // the client's own node last, or null when the term is neither. The client never connects to other
   // nodes, so there are no visible, hidden or connected ones.
@@ -1625,14 +2146,82 @@ const Erlang = {
   // End _select_nodes/1
   // Deps: []
 
+  // Sends the message for send/2 and send/3, which gives the options, JS null for send/2. Returns a JS
+  // string: ok or noconnect, or badopt for bad options and badarg for a bad destination. The callers
+  // raise the errors, so that the stacktrace has no frame of this port. The client isn't connected
+  // to other nodes, so a message to one of them is dropped, and noconnect is returned when that
+  // option is given. A send never suspends the process here, so nosuspend changes nothing. The
+  // priority option is for an alias made with that option, and else changes nothing.
+  // Start _send/3
+  "_send/3": (dest, message, options) => {
+    const scheduler = Interpreter.scheduler();
+    let isNoconnect = false;
+    let isPriority = false;
+
+    if (options !== null) {
+      if (!Type.isProperList(options)) {
+        return "badopt";
+      }
+
+      for (const option of Type.listItems(options)) {
+        switch (Type.isAtom(option) ? Type.atomToString(option) : null) {
+          case "noconnect":
+            isNoconnect = true;
+            break;
+
+          case "nosuspend":
+            break;
+
+          case "priority":
+            isPriority = true;
+            break;
+
+          default:
+            return "badopt";
+        }
+      }
+    }
+
+    const clientNode = ERTS.nodeTable.CLIENT_NODE;
+    let node = clientNode;
+
+    if (Type.isPid(dest)) {
+      node = dest.node;
+      scheduler.send(dest, message);
+    } else if (Type.isReference(dest)) {
+      node = dest.node;
+      scheduler.sendToAlias(dest, message, isPriority);
+    } else if (Type.isAtom(dest)) {
+      if (!scheduler.sendToName(dest, message)) {
+        return "badarg";
+      }
+    } else if (
+      Type.isTuple(dest) &&
+      Type.tupleSize(dest) === 2 &&
+      Type.tupleToArray(dest).every(Type.isAtom)
+    ) {
+      node = Type.atomToString(Type.tupleGet(dest, 1));
+
+      // The BEAM drops a message to a name nobody has here.
+      if (node === clientNode) {
+        scheduler.sendToName(Type.tupleGet(dest, 0), message);
+      }
+    } else if (!Type.isPort(dest) || dest.node !== clientNode) {
+      // The client has no live ports, and the BEAM drops a message sent to a dead one of its node.
+      return "badarg";
+    }
+
+    return isNoconnect && node !== clientNode ? "noconnect" : "ok";
+  },
+  // End _send/3
+  // Deps: []
+
   // Spawns a process that applies module:fun to args, for the public function with the given name
   // (a JS string), and returns its PID, or {Pid, Ref} with the monitor option. options is a boxed
   // list of spawn_opt options, or JS null for spawn_link, which links and takes none. The link and
-  // the monitor are made before the new process runs. The client has no heaps and one scheduler, so
-  // the options for those are only checked. So is priority: unlike on the BEAM, processes run in the
-  // order they became runnable, whatever their priority. A heap size is a BEAM small integer (below
-  // 2^59), and the BEAM rounds min_heap_size up to a size of its heap table before it compares it
-  // with max_heap_size, which isn't done here.
+  // the monitor are made before the new process runs. The other options become flags of the new
+  // process, which inherits none from its parent, and like the flags they change nothing else (see
+  // process_flag/2).
   // Start _spawn_with_options/5
   "_spawn_with_options/5": (functionName, module, fun, args, options) => {
     const scheduler = Interpreter.scheduler();
@@ -1659,12 +2248,6 @@ const Erlang = {
     const isAtomIn = (term, names) =>
       Type.isAtom(term) && names.includes(Type.atomToString(term));
 
-    // The BEAM's largest small integer is 2^59 - 1.
-    const isSize = (term) =>
-      Type.isInteger(term) &&
-      Type.integerToBigInt(term) >= 0n &&
-      Type.integerToBigInt(term) < 2n ** 59n;
-
     const itemsOf = (list) => {
       if (!Type.isProperList(list)) {
         raiseBadopt();
@@ -1673,51 +2256,10 @@ const Erlang = {
       return Type.listToArray(list);
     };
 
-    const isMonitorOption = (option) => {
-      if (isAtomIn(option, ["priority"])) {
-        return true;
-      }
-
-      if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
-        return false;
-      }
-
-      const [key, value] = Type.tupleToArray(option);
-
-      return (
-        isAtomIn(key, ["tag"]) ||
-        (isAtomIn(key, ["alias"]) &&
-          isAtomIn(value, ["explicit_unalias", "demonitor", "reply_demonitor"]))
-      );
-    };
-
-    // The max_heap_size option's size, or null when the value isn't valid.
-    const maxHeapSize = (value) => {
-      if (!Type.isMap(value)) {
-        return isSize(value) ? Type.integerToBigInt(value) : null;
-      }
-
-      const size = Type.mapGet(value, Type.atom("size"));
-
-      const hasBadFlag = [
-        "kill",
-        "error_logger",
-        "include_shared_binaries",
-      ].some((flag) => {
-        const flagValue = Type.mapGet(value, Type.atom(flag));
-        return flagValue !== undefined && !Type.isBoolean(flagValue);
-      });
-
-      return size !== undefined && isSize(size) && !hasBadFlag
-        ? Type.integerToBigInt(size)
-        : null;
-    };
-
     let isLink = options === null;
-    let isMonitor = false;
-    let unportedCase = null;
-    let minHeapSize = 0n;
-    let maxSize = 0n;
+    let isPriorityLink = false;
+    let monitorOptions = null;
+    let flags = null;
 
     if (options !== null) {
       for (const option of itemsOf(options)) {
@@ -1727,7 +2269,7 @@ const Erlang = {
         }
 
         if (isAtomIn(option, ["monitor"])) {
-          isMonitor = true;
+          monitorOptions = {};
           continue;
         }
 
@@ -1739,61 +2281,37 @@ const Erlang = {
         let isValid;
 
         switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
+          // The last link option with a list says whether the link has priority. A plain link leaves
+          // that as it is.
           case "link": {
             const items = itemsOf(value);
             isValid = items.every((item) => isAtomIn(item, ["priority"]));
             isLink = true;
-
-            if (items.length > 0) {
-              unportedCase ??= "{link, Opts} with options";
-            }
-
+            isPriorityLink = items.length > 0;
             break;
           }
 
-          case "monitor": {
-            const items = itemsOf(value);
-            isValid = items.every(isMonitorOption);
-            isMonitor = true;
-
-            if (items.length > 0) {
-              unportedCase ??= "{monitor, Opts} with options";
-            }
-
-            break;
-          }
-
-          case "priority":
-            isValid = isAtomIn(value, ["low", "normal", "high", "max"]);
-            break;
-
-          case "min_heap_size":
-            isValid = isSize(value);
-            minHeapSize = isValid ? Type.integerToBigInt(value) : 0n;
-            break;
-
-          case "min_bin_vheap_size":
-          case "fullsweep_after":
-            isValid = isSize(value);
-            break;
-
-          case "max_heap_size":
-            maxSize = maxHeapSize(value);
-            isValid = maxSize !== null;
-            break;
-
-          case "message_queue_data":
-            isValid = isAtomIn(value, ["off_heap", "on_heap"]);
+          // The last monitor option replaces an earlier one whole.
+          case "monitor":
+            monitorOptions = Erlang["_monitor_options/1"](value);
+            isValid = monitorOptions !== null;
             break;
 
           case "async_dist":
-            isValid = Type.isBoolean(value);
+          case "fullsweep_after":
+          case "max_heap_size":
+          case "message_queue_data":
+          case "min_bin_vheap_size":
+          case "min_heap_size":
+          case "priority":
+          case "scheduler": {
+            const name = Type.atomToString(key);
+            const flagValue = Erlang["_process_flag_value/2"](name, value);
+            isValid = flagValue !== null;
+            flags ??= new Map();
+            flags.set(name, flagValue);
             break;
-
-          // The client runs its processes on one scheduler, so it takes 0 and 1, as a BEAM with one does.
-          case "scheduler":
-            isValid = isSize(value) && Type.integerToBigInt(value) <= 1n;
-            break;
+          }
 
           default:
             isValid = false;
@@ -1805,22 +2323,38 @@ const Erlang = {
       }
     }
 
-    // The BEAM's smallest heap is 233 words.
-    if (maxSize !== 0n && (maxSize < 233n || maxSize < minHeapSize)) {
-      raiseBadopt();
+    // The BEAM keeps min_bin_vheap_size only next to one of these options, whatever their values.
+    if (
+      flags?.has("min_bin_vheap_size") &&
+      ![
+        "fullsweep_after",
+        "max_heap_size",
+        "min_heap_size",
+        "priority",
+        "scheduler",
+      ].some((name) => flags.has(name))
+    ) {
+      flags.delete("min_bin_vheap_size");
+    }
+
+    // Compared once all the options are read, so their order doesn't matter. The BEAM's smallest heap,
+    // which is the default, is 233 words.
+    if (flags?.has("max_heap_size")) {
+      const maxSize = Type.integerToBigInt(
+        Type.mapGet(flags.get("max_heap_size"), Type.atom("size")),
+      );
+
+      const minSize = Type.integerToBigInt(
+        flags.get("min_heap_size") ?? Type.integer(233),
+      );
+
+      if (maxSize !== 0n && maxSize < minSize) {
+        raiseBadopt();
+      }
     }
 
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
       raiseBadarg();
-    }
-
-    if (unportedCase !== null) {
-      Interpreter.raiseNotYetPortedError(
-        "erlang",
-        "spawn_opt",
-        4,
-        unportedCase,
-      );
     }
 
     const current = scheduler.current();
@@ -1829,21 +2363,31 @@ const Erlang = {
       [],
     );
 
+    process.flags = flags;
+
     if (isLink) {
-      scheduler.link(current, process);
+      scheduler.link(current, process, isPriorityLink);
     }
 
-    if (!isMonitor) {
+    if (monitorOptions === null) {
       return process.pid;
     }
 
     const ref = ERTS.uniqueReference();
-    scheduler.monitor(current, process, ref, Type.atom("process"), process.pid);
+
+    scheduler.monitor(
+      current,
+      process,
+      ref,
+      Type.atom("process"),
+      process.pid,
+      monitorOptions,
+    );
 
     return Type.tuple([process.pid, ref]);
   },
   // End _spawn_with_options/5
-  // Deps: []
+  // Deps: [:erlang._monitor_options/1, :erlang._process_flag_value/2]
 
   // Sets a timer that sends the message to dest, for the public function with the given name (a JS
   // string), and returns the timer's reference. start_timer sends {timeout, Ref, Message} instead of
@@ -2444,6 +2988,47 @@ const Erlang = {
   // End abs/1
   // Deps: []
 
+  // Start alias/1
+  "alias/1": (options) => {
+    const scheduler = Interpreter.scheduler();
+
+    // The BEAM gives no cause for a bad option.
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "alias", [options]);
+
+    if (!Type.isProperList(options)) {
+      raiseBadarg();
+    }
+
+    let mode = "explicit_unalias";
+    let priority = false;
+
+    for (const option of Type.listItems(options)) {
+      const name = Type.isAtom(option) ? Type.atomToString(option) : null;
+
+      switch (name) {
+        case "explicit_unalias":
+        case "reply":
+          mode = name;
+          break;
+
+        case "priority":
+          priority = true;
+          break;
+
+        default:
+          raiseBadarg();
+      }
+    }
+
+    const ref = ERTS.uniqueReference();
+    scheduler.alias(scheduler.current(), ref, mode, priority);
+
+    return ref;
+  },
+  // End alias/1
+  // Deps: []
+
   // Start and/2
   "and/2": (left, right) => {
     if (!Type.isBoolean(left) || !Type.isBoolean(right)) {
@@ -2615,58 +3200,45 @@ const Erlang = {
   // End big_binary_to_int/2
   // Deps: [:erts_internal.binary_to_integer/2]
 
+  // Start binary_part/2
+  "binary_part/2": (subject, range) => {
+    const result =
+      Type.isTuple(range) && Type.tupleSize(range) === 2
+        ? Erlang["_binary_part/3"](
+            subject,
+            Type.tupleGet(range, 0),
+            Type.tupleGet(range, 1),
+          )
+        : null;
+
+    if (result === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "binary_part", [
+        subject,
+        range,
+      ]);
+    }
+
+    return result;
+  },
+  // End binary_part/2
+  // Deps: [:erlang._binary_part/3]
+
   // Start binary_part/3
   "binary_part/3": (subject, start, length) => {
-    const raiseBadarg = () => {
+    const result = Erlang["_binary_part/3"](subject, start, length);
+
+    if (result === null) {
       Interpreter.raiseBifError("badarg", "erlang", "binary_part", [
         subject,
         start,
         length,
       ]);
-    };
-
-    if (!Type.isBinary(subject)) {
-      raiseBadarg();
     }
 
-    if (!Type.isInteger(start)) {
-      raiseBadarg();
-    }
-
-    if (!Type.isInteger(length)) {
-      raiseBadarg();
-    }
-
-    const totalBytes = Bitstring.calculateBitCount(subject) / 8;
-    const startValue = Type.integerToBigInt(start);
-    const lengthValue = Type.integerToBigInt(length);
-
-    if (startValue < 0n || startValue > totalBytes) {
-      raiseBadarg();
-    }
-
-    const isReverse = lengthValue < 0n;
-
-    const outOfRangeForward =
-      !isReverse && startValue + lengthValue > totalBytes;
-
-    const outOfRangeReverse = isReverse && startValue + lengthValue < 0n;
-
-    if (outOfRangeForward || outOfRangeReverse) {
-      raiseBadarg();
-    }
-
-    const actualStart = isReverse ? startValue + lengthValue : startValue;
-    const actualLength = isReverse ? -lengthValue : lengthValue;
-
-    return Bitstring.takeChunk(
-      subject,
-      Number(actualStart) * 8,
-      Number(actualLength) * 8,
-    );
+    return result;
   },
   // End binary_part/3
-  // Deps: []
+  // Deps: [:erlang._binary_part/3]
 
   // Start binary_to_atom/2
   "binary_to_atom/2": (binary, encoding) => {
@@ -3381,11 +3953,9 @@ const Erlang = {
       return creation;
     };
 
-    // OTP ignores the creation when the node's name is left out.
-    const nodeCreation = (node, creation) => (node.isOmitted ? 0 : creation);
-
-    const isOwnNode = (name, creation) =>
-      name === ERTS.nodeTable.CLIENT_NODE && creation === 0;
+    // OTP ignores the creation when the node's name is left out, and takes the node's own.
+    const nodeCreation = (node, creation) =>
+      node.isOmitted ? ERTS.nodeTable.clientCreation : creation;
 
     const decodeReferenceWithOptions = (dataView, bytes, offset, options) => {
       let currentOffset = offset;
@@ -3449,7 +4019,9 @@ const Erlang = {
           Type.reference(
             nodeResult.name,
             creation,
-            isOwnNode(nodeResult.name, creation) ? ownIdWords : idWords,
+            ERTS.nodeTable.isLocal(nodeResult.name, creation)
+              ? ownIdWords
+              : idWords,
           ),
         ),
         newOffset: currentOffset,
@@ -3487,11 +4059,11 @@ const Erlang = {
 
     // OTP limits the ID of the node's own PIDs to 28 bits
     const isValidPidId = (node, id, creation) =>
-      !isOwnNode(node, creation) || id <= 0xfffffff;
+      !ERTS.nodeTable.isLocal(node, creation) || id <= 0xfffffff;
 
     // OTP limits the ID of the node's own ports to 60 bits
     const isValidPortId = (node, id, creation) =>
-      !isOwnNode(node, creation) || id <= 0xfffffffffffffffn;
+      !ERTS.nodeTable.isLocal(node, creation) || id <= 0xfffffffffffffffn;
 
     const decodePid = (dataView, bytes, offset) => {
       let currentOffset = offset;
@@ -4076,6 +4648,80 @@ const Erlang = {
   // End demonitor/2
   // Deps: [:erlang._demonitor/2]
 
+  // The term is laid out as io_lib's ~p does it. The BEAM uses a C printer for debugging here, which
+  // never breaks a line and writes some terms in another way, like 1.5 as 1.500000e+00.
+  // Start display/1
+  "display/1": (term) => {
+    ERTS.standardDevices.display(term);
+    return Type.boolean(true);
+  },
+  // End display/1
+  // Deps: []
+
+  // display_string/1, which prints to stderr, is Erlang code that calls this function, so it's
+  // compiled.
+  // Start display_string/2
+  "display_string/2": (device, string) => {
+    const raiseBadarg = (cause = null) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "display_string",
+        [device, string],
+        "erl_erts_errors",
+        cause,
+      );
+
+    const deviceName = Type.isAtom(device) ? Type.atomToString(device) : null;
+
+    // On the BEAM, stdin stands for the terminal the OS process runs in. A browser has none, and
+    // this is the error the BEAM gives without one, before it looks at the string.
+    if (deviceName === "stdin") {
+      raiseBadarg("enxio");
+    }
+
+    if (deviceName !== "stdout" && deviceName !== "stderr") {
+      raiseBadarg();
+    }
+
+    let text = "";
+
+    if (Type.isBinary(string)) {
+      text = Bitstring.toText(string);
+
+      // The BEAM writes the bytes as they are, and a terminal shows the invalid ones as U+FFFD. Each
+      // call is decoded on its own here, so a character split between two calls prints as U+FFFD
+      // too, where a terminal would show the character.
+      if (text === false) {
+        text = new TextDecoder("utf-8", {ignoreBOM: true}).decode(
+          Bitstring.toBytes(string),
+        );
+      }
+    } else if (Type.isProperList(string)) {
+      for (const codePoint of Type.listItems(string)) {
+        if (
+          !Type.isInteger(codePoint) ||
+          !Bitstring.isUnicodeScalarValue(Type.integerToNumber(codePoint))
+        ) {
+          raiseBadarg();
+        }
+
+        text += String.fromCodePoint(Type.integerToNumber(codePoint));
+      }
+    } else {
+      raiseBadarg();
+    }
+
+    ERTS.standardDevices.write(
+      deviceName === "stdout" ? "user" : "standard_error",
+      text,
+    );
+
+    return Type.boolean(true);
+  },
+  // End display_string/2
+  // Deps: []
+
   // The client never has distribution started, so there's nothing for this function to act on.
   // Start dist_ctrl_get_data/1
   "dist_ctrl_get_data/1": (handle) => {
@@ -4317,30 +4963,33 @@ const Erlang = {
   // End exit/1
   // Deps: []
 
-  // The client has no distribution and no live ports, so a signal to a PID of another node or to a
-  // port goes nowhere, as one to a process that has ended. A reference names a process alias, which
-  // the client doesn't make yet (#2672), so it goes nowhere too.
   // Start exit/2
   "exit/2": (dest, reason) => {
-    const scheduler = Interpreter.scheduler();
-
-    if (Type.isPid(dest)) {
-      const process = scheduler.lookup(dest);
-
-      if (process !== null) {
-        scheduler.exitSignal(scheduler.current().pid, process, reason, "exit");
-      }
-    } else if (
-      !Type.isReference(dest) &&
-      (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE)
-    ) {
-      Interpreter.raiseBifError("badarg", "erlang", "exit", [dest, reason]);
-    }
-
-    return Type.boolean(true);
+    return Erlang["_exit/4"]("exit", dest, reason, null);
   },
   // End exit/2
-  // Deps: []
+  // Deps: [:erlang._exit/4]
+
+  // Start exit/3
+  "exit/3": (dest, reason, options) => {
+    return Erlang["_exit/4"]("exit", dest, reason, options);
+  },
+  // End exit/3
+  // Deps: [:erlang._exit/4]
+
+  // Start exit_signal/2
+  "exit_signal/2": (dest, reason) => {
+    return Erlang["_exit/4"]("exit_signal", dest, reason, null);
+  },
+  // End exit_signal/2
+  // Deps: [:erlang._exit/4]
+
+  // Start exit_signal/3
+  "exit_signal/3": (dest, reason, options) => {
+    return Erlang["_exit/4"]("exit_signal", dest, reason, options);
+  },
+  // End exit_signal/3
+  // Deps: [:erlang._exit/4]
 
   // Start float/1
   "float/1": (number) => {
@@ -4780,6 +5429,21 @@ const Erlang = {
   // End fun_info/2
   // Deps: [:erlang._fun_identity/1]
 
+  // Start fun_info_mfa/1
+  "fun_info_mfa/1": (fun) => {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBifError("badarg", "erlang", "fun_info_mfa", [fun]);
+    }
+
+    return Type.tuple(
+      ["module", "name", "arity"].map((item) =>
+        Type.tupleGet(Erlang["fun_info/2"](fun, Type.atom(item)), 1),
+      ),
+    );
+  },
+  // End fun_info_mfa/1
+  // Deps: [:erlang.fun_info/2]
+
   // Start function_exported/3
   "function_exported/3": (module, functionName, arity) => {
     const raiseBadarg = () => {
@@ -4858,6 +5522,15 @@ const Erlang = {
     return Type.list(keys);
   },
   // End get_keys/1
+  // Deps: []
+
+  // All processes have the same group leader.
+  // TODO: in #2733, give each process its own.
+  // Start group_leader/0
+  "group_leader/0": () => {
+    return ERTS.standardDevices.groupLeader;
+  },
+  // End group_leader/0
   // Deps: []
 
   // Start hd/1
@@ -5228,6 +5901,20 @@ const Erlang = {
   // End is_port/1
   // Deps: []
 
+  // Start is_process_alive/1
+  "is_process_alive/1": (pid) => {
+    const scheduler = Interpreter.scheduler();
+
+    // A PID of the client's node from another creation is fine, its process has ended.
+    if (!Type.isPid(pid) || pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+      Interpreter.raiseBifError("badarg", "erlang", "is_process_alive", [pid]);
+    }
+
+    return Type.boolean(scheduler.lookup(pid) !== null);
+  },
+  // End is_process_alive/1
+  // Deps: []
+
   // Start is_record/1
   "is_record/1": (term) => {
     return Type.boolean(Type.isNativeRecord(term));
@@ -5323,49 +6010,19 @@ const Erlang = {
   // End length/1
   // Deps: []
 
-  // The client has no distribution, so a link to a process of another node goes down at once, and
-  // it has no live ports.
   // Start link/1
   "link/1": (pidOrPort) => {
-    const scheduler = Interpreter.scheduler();
-    const isPid = Type.isPid(pidOrPort);
-
-    const isLocalPort =
-      Type.isPort(pidOrPort) && pidOrPort.node === ERTS.nodeTable.CLIENT_NODE;
-
-    if (!isPid && !isLocalPort) {
-      Interpreter.raiseBifError("badarg", "erlang", "link", [pidOrPort]);
-    }
-
-    const current = scheduler.current();
-
-    // A PID of the client's node from another creation goes on to lookup(), which finds no process
-    // for it, so it gets noproc, as on the BEAM.
-    if (isPid && pidOrPort.node !== ERTS.nodeTable.CLIENT_NODE) {
-      scheduler.exitSignal(
-        pidOrPort,
-        current,
-        Type.atom("noconnection"),
-        "link",
-      );
-
-      return Type.boolean(true);
-    }
-
-    const process = isPid ? scheduler.lookup(pidOrPort) : null;
-
-    if (process !== null) {
-      scheduler.link(current, process);
-    } else if (current.trapExit) {
-      scheduler.exitSignal(pidOrPort, current, Type.atom("noproc"), "link");
-    } else {
-      Interpreter.raiseBifError("noproc", "erlang", "link", [pidOrPort]);
-    }
-
-    return Type.boolean(true);
+    return Erlang["_link/2"](pidOrPort, null);
   },
   // End link/1
-  // Deps: []
+  // Deps: [:erlang._link/2]
+
+  // Start link/2
+  "link/2": (pidOrPort, options) => {
+    return Erlang["_link/2"](pidOrPort, options);
+  },
+  // End link/2
+  // Deps: [:erlang._link/2]
 
   // Start list_to_atom/1
   "list_to_atom/1": (codePoints) => {
@@ -5683,11 +6340,11 @@ const Erlang = {
       raiseBadarg();
     }
 
-    const isOwn =
-      refInfo.node === ERTS.nodeTable.CLIENT_NODE && refInfo.creation === 0;
+    const isOwn = localIncarnationId === 0;
 
     // The BEAM's own references have 3 ID words. It also reads 5, for aliases, and keeps the
-    // first 3 of them when there's no such alias. The browser has no aliases.
+    // first 3 of them when there's no such alias. The client's aliases have 3 words, like its other
+    // references.
     if (isOwn && idWords.length !== 3 && idWords.length !== 5) {
       raiseBadarg();
     }
@@ -6217,108 +6874,19 @@ const Erlang = {
   // End min/2
   // Deps: []
 
-  // The client has no distribution, so a monitor on a process of another node fires at once with
-  // noconnection, and it has no live ports, so one on a port fires at once with noproc.
   // Start monitor/2
   "monitor/2": (type, item) => {
-    const scheduler = Interpreter.scheduler();
-    const args = [type, item];
-    const typeName = Type.isAtom(type) ? Type.atomToString(type) : null;
-
-    if (!["process", "port", "time_offset"].includes(typeName)) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "erlang",
-        "monitor",
-        args,
-        "erl_erts_errors",
-        "badtype",
-      );
-    }
-
-    const raiseBadarg = () =>
-      Interpreter.raiseBifError("badarg", "erlang", "monitor", args);
-
-    const current = scheduler.current();
-    const ref = ERTS.uniqueReference();
-    const node = Type.atom(ERTS.nodeTable.CLIENT_NODE);
-
-    const sendDown = (downItem, reason) => {
-      scheduler.send(
-        current.pid,
-        Type.tuple([Type.atom("DOWN"), ref, type, downItem, Type.atom(reason)]),
-      );
-
-      return ref;
-    };
-
-    if (typeName === "time_offset") {
-      if (!Type.isAtom(item) || Type.atomToString(item) !== "clock_service") {
-        raiseBadarg();
-      }
-
-      scheduler.monitor(current, null, ref, type, item);
-
-      return ref;
-    }
-
-    if (typeName === "process" && Type.isPid(item)) {
-      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
-        return sendDown(item, "noconnection");
-      }
-
-      // A PID of the client's node from another creation has no process, as on the BEAM.
-      const process = scheduler.lookup(item);
-
-      if (process === null) {
-        return sendDown(item, "noproc");
-      }
-
-      scheduler.monitor(current, process, ref, type, item);
-
-      return ref;
-    }
-
-    // A port of the client's node from another creation counts as a port that has closed, as on
-    // the BEAM.
-    if (typeName === "port" && Type.isPort(item)) {
-      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
-        raiseBadarg();
-      }
-
-      return sendDown(item, "noproc");
-    }
-
-    let name = null;
-
-    if (Type.isAtom(item)) {
-      name = item;
-    } else if (
-      Type.isTuple(item) &&
-      Type.tupleSize(item) === 2 &&
-      Type.isAtom(Type.tupleGet(item, 0)) &&
-      Interpreter.isStrictlyEqual(Type.tupleGet(item, 1), node)
-    ) {
-      name = Type.tupleGet(item, 0);
-    } else {
-      raiseBadarg();
-    }
-
-    const namedItem = Type.tuple([name, node]);
-
-    // No port has a name, since the client has no live ports.
-    const process = typeName === "process" ? scheduler.lookupName(name) : null;
-
-    if (process === null) {
-      return sendDown(namedItem, "noproc");
-    }
-
-    scheduler.monitor(current, process, ref, type, namedItem);
-
-    return ref;
+    return Erlang["_monitor/3"](type, item, null);
   },
   // End monitor/2
-  // Deps: []
+  // Deps: [:erlang._monitor/3]
+
+  // Start monitor/3
+  "monitor/3": (type, item, options) => {
+    return Erlang["_monitor/3"](type, item, options);
+  },
+  // End monitor/3
+  // Deps: [:erlang._monitor/3]
 
   // Start monitor_node/2
   "monitor_node/2": (node, flag) => {
@@ -6834,17 +7402,111 @@ const Erlang = {
   // End posixtime_to_universaltime/1
   // Deps: []
 
-  // Only the trap_exit flag is ported.
+  // The flags other than trap_exit are only stored: the client has no heaps, no tracing and one
+  // scheduler, never connects to other nodes, and runs processes in the order they became runnable,
+  // whatever their priority.
   // Start process_flag/2
   "process_flag/2": (flag, value) => {
     const process = Interpreter.scheduler().current();
 
-    if (Type.isAtom(flag) && Type.atomToString(flag) === "trap_exit") {
+    const raiseBadarg = (cause) =>
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "process_flag",
+        [flag, value],
+        undefined,
+        cause,
+      );
+
+    const defaultValue = (name) => {
+      switch (name) {
+        case "async_dist":
+        case "sensitive":
+          return Type.boolean(false);
+
+        case "error_handler":
+          return Type.atom("error_handler");
+
+        case "fullsweep_after":
+          return Type.integer(65535);
+
+        case "max_heap_size":
+          return Erlang["_process_flag_value/2"](name, Type.integer(0));
+
+        case "message_queue_data":
+          return Type.atom("on_heap");
+
+        case "min_bin_vheap_size":
+          return Type.integer(46422);
+
+        case "min_heap_size":
+          return Type.integer(233);
+
+        case "priority":
+          return Type.atom("normal");
+
+        case "save_calls":
+        case "scheduler":
+          return Type.integer(0);
+
+        default:
+          return null;
+      }
+    };
+
+    const flagValue = (name) => process.flags?.get(name) ?? defaultValue(name);
+
+    // Returns the name that the counter for the given options of the monitor_nodes flag is kept under,
+    // or null when the options are bad. An empty list is the same as the plain flag, and an empty map
+    // isn't. An option that is false is the same as one that isn't there.
+    const monitorNodesName = (options) => {
+      if (Type.isEmptyList(options)) {
+        return "monitor_nodes";
+      }
+
+      if (!Type.isMap(options)) {
+        return null;
+      }
+
+      const allowedValues = {
+        connection_id: ["false", "true"],
+        node_type: ["all", "hidden", "visible"],
+        nodedown_reason: ["false", "true"],
+      };
+
+      const parts = [];
+
+      for (const key of Type.mapKeys(options)) {
+        const option = Type.mapGet(options, key);
+
+        if (!Type.isAtom(key) || !Type.isAtom(option)) {
+          return null;
+        }
+
+        const optionName = Type.atomToString(key);
+        const optionValue = Type.atomToString(option);
+
+        if (
+          !Object.hasOwn(allowedValues, optionName) ||
+          !allowedValues[optionName].includes(optionValue)
+        ) {
+          return null;
+        }
+
+        if (optionValue !== "false") {
+          parts.push(`${optionName}=${optionValue}`);
+        }
+      }
+
+      return `monitor_nodes/${parts.sort().join("/")}`;
+    };
+
+    const name = Type.isAtom(flag) ? Type.atomToString(flag) : null;
+
+    if (name === "trap_exit") {
       if (!Type.isBoolean(value)) {
-        Interpreter.raiseBifError("badarg", "erlang", "process_flag", [
-          flag,
-          value,
-        ]);
+        raiseBadarg();
       }
 
       const oldValue = process.trapExit;
@@ -6853,47 +7515,258 @@ const Erlang = {
       return Type.boolean(oldValue);
     }
 
-    const otherFlags = [
-      "async_dist",
-      "error_handler",
-      "fullsweep_after",
-      "max_heap_size",
-      "message_queue_data",
-      "min_bin_vheap_size",
-      "min_heap_size",
-      "monitor_nodes",
-      "priority",
-      "save_calls",
-      "scheduler",
-      "sensitive",
-    ];
-
-    const isOtherFlag =
-      (Type.isAtom(flag) && otherFlags.includes(Type.atomToString(flag))) ||
+    const isMonitorNodes =
+      name === "monitor_nodes" ||
       (Type.isTuple(flag) &&
         Type.tupleSize(flag) === 2 &&
         Type.isAtom(Type.tupleGet(flag, 0)) &&
         Type.atomToString(Type.tupleGet(flag, 0)) === "monitor_nodes");
 
-    if (isOtherFlag) {
-      Interpreter.raiseNotYetPortedError(
-        "erlang",
-        "process_flag",
-        2,
-        `the ${Interpreter.inspect(flag)} flag`,
+    // This flag counts how many times it was turned on, for each set of options, and turning it off
+    // sets the count back to 0.
+    if (isMonitorNodes) {
+      const counterName =
+        name === "monitor_nodes"
+          ? name
+          : monitorNodesName(Type.tupleGet(flag, 1));
+
+      if (counterName === null || !Type.isBoolean(value)) {
+        raiseBadarg();
+      }
+
+      const oldCount = process.flags?.get(counterName) ?? Type.integer(0);
+
+      process.flags ??= new Map();
+
+      process.flags.set(
+        counterName,
+        Type.isTrue(value)
+          ? Type.integer(Type.integerToBigInt(oldCount) + 1n)
+          : Type.integer(0),
       );
+
+      return oldCount;
     }
 
-    Interpreter.raiseBifError(
-      "badarg",
-      "erlang",
-      "process_flag",
-      [flag, value],
-      undefined,
-      "badopt",
-    );
+    // Checked before the flag is read, since an unknown name can be the name of a monitor_nodes counter.
+    if (defaultValue(name) === null) {
+      raiseBadarg("badopt");
+    }
+
+    const oldValue = flagValue(name);
+    const newValue = Erlang["_process_flag_value/2"](name, value);
+
+    if (newValue === null) {
+      raiseBadarg(name === "save_calls" ? "none" : undefined);
+    }
+
+    // A limit has to leave room for the smallest heap. Only this flag checks it: min_heap_size can go
+    // above the limit later.
+    if (name === "max_heap_size") {
+      const size = Type.integerToBigInt(
+        Type.mapGet(newValue, Type.atom("size")),
+      );
+
+      const minSize = Type.integerToBigInt(flagValue("min_heap_size"));
+
+      if (size !== 0n && size < minSize) {
+        raiseBadarg();
+      }
+    }
+
+    process.flags ??= new Map();
+    process.flags.set(name, newValue);
+
+    return oldValue;
   },
   // End process_flag/2
+  // Deps: [:erlang._process_flag_value/2]
+
+  // TODO: in #2312, port the other items, and give real values for current_function, heap_size,
+  // initial_call, reductions and stack_size, which are the same for every process here.
+  // The links come in the order they were made, while the BEAM gives them in the order of its own
+  // link table.
+  // Start process_info/2
+  "process_info/2": (pid, itemOrItems) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "process_info", [
+        pid,
+        itemOrItems,
+      ]);
+
+    // Valid on the BEAM, but not ported.
+    const otherItems = [
+      "async_dist",
+      "backtrace",
+      "binary",
+      "catchlevel",
+      "current_location",
+      "error_handler",
+      "fullsweep_after",
+      "garbage_collection",
+      "garbage_collection_info",
+      "group_leader",
+      "label",
+      "last_calls",
+      "magic_ref",
+      "max_heap_size",
+      "memory",
+      "message_queue_data",
+      "min_bin_vheap_size",
+      "min_heap_size",
+      "monitored_by",
+      "monitors",
+      "parent",
+      "priority",
+      "priority_messages",
+      "sequential_trace_token",
+      "suspending",
+      "total_heap_size",
+      "trace",
+    ];
+
+    const isCurrent = (process) => process === scheduler.current();
+
+    const dictionaryOf = (process) =>
+      isCurrent(process)
+        ? ERTS.processDictionary.current()
+        : process.dictionary;
+
+    const getters = {
+      current_function: (_process) => Type.atom("undefined"),
+      // Empty with client stacktraces off, since there are no frames then.
+      current_stacktrace: (process) => {
+        if (isCurrent(process)) {
+          // The BEAM gives no frame for process_info/2 itself.
+          ERTS.callStack.hideErlangFrame("process_info");
+        }
+
+        const frames = isCurrent(process)
+          ? ERTS.callStack.frames()
+          : process.frames;
+
+        // The BEAM gives at most 8 entries (the default of the backtrace_depth system flag), and one
+        // entry for the frames in a row that the same recursive call made. Equal entries are merged
+        // here, so two such calls on one line give one entry too, while the BEAM keeps both.
+        return Type.list(
+          ERTS.callStack
+            .snapshot(frames)
+            .map(ERTS.callStack.boxFrame)
+            .filter(
+              (entry, index, entries) =>
+                index === 0 ||
+                !Interpreter.isStrictlyEqual(entry, entries[index - 1]),
+            )
+            .slice(0, 8),
+        );
+      },
+      dictionary: (process) =>
+        Type.list(
+          ERTS.processDictionary
+            .entries(dictionaryOf(process))
+            .map((entry) => Type.tuple(entry)),
+        ),
+      heap_size: (_process) => Type.integer(0),
+      initial_call: (_process) =>
+        Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
+      links: (process) =>
+        Type.list([...(process.links?.values() ?? [])].map(({pid}) => pid)),
+      message_queue_len: (process) =>
+        Type.integer(process.mailbox.length - process.mailboxHead),
+      messages: (process) =>
+        Type.list(process.mailbox.slice(process.mailboxHead)),
+      reductions: (_process) => Type.integer(0),
+      registered_name: (process) => process.registeredName ?? Type.list(),
+      stack_size: (_process) => Type.integer(0),
+      // The root process always has the running status, but it has nothing to run while another
+      // process runs.
+      status: (process) => {
+        if (isCurrent(process)) {
+          return Type.atom("running");
+        }
+
+        return Type.atom(
+          process.status === "running" ? "waiting" : process.status,
+        );
+      },
+      trap_exit: (process) => Type.boolean(process.trapExit),
+    };
+
+    const isPortedAtom = (item) =>
+      Type.isAtom(item) && Object.hasOwn(getters, Type.atomToString(item));
+
+    // {dictionary, Key}, with any term as the key.
+    const isDictionaryKeyItem = (item) =>
+      Type.isTuple(item) &&
+      Type.tupleSize(item) === 2 &&
+      Type.isAtom(Type.tupleGet(item, 0)) &&
+      Type.atomToString(Type.tupleGet(item, 0)) === "dictionary";
+
+    const isValidItem = (item) =>
+      isPortedAtom(item) ||
+      isDictionaryKeyItem(item) ||
+      (Type.isAtom(item) && otherItems.includes(Type.atomToString(item)));
+
+    if (!Type.isPid(pid) || pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+      raiseBadarg();
+    }
+
+    const isList = Type.isList(itemOrItems);
+
+    if (isList && !Type.isProperList(itemOrItems)) {
+      raiseBadarg();
+    }
+
+    const items = isList ? Type.listToArray(itemOrItems) : [itemOrItems];
+
+    // The BEAM checks the items first, also for a process that has ended.
+    if (!items.every(isValidItem)) {
+      raiseBadarg();
+    }
+
+    // A PID of the client's node from another creation has no process, as on the BEAM.
+    const process = scheduler.lookup(pid);
+
+    if (process === null) {
+      return Type.atom("undefined");
+    }
+
+    const infos = items.map((item) => {
+      if (isDictionaryKeyItem(item)) {
+        const value = ERTS.processDictionary.get(
+          Type.tupleGet(item, 1),
+          dictionaryOf(process),
+        );
+
+        return Type.tuple([item, value ?? Type.atom("undefined")]);
+      }
+
+      if (!isPortedAtom(item)) {
+        Interpreter.raiseNotYetPortedError(
+          "erlang",
+          "process_info",
+          2,
+          `the ${Interpreter.inspect(item)} item`,
+        );
+      }
+
+      return Type.tuple([item, getters[Type.atomToString(item)](process)]);
+    });
+
+    if (isList) {
+      return Type.list(infos);
+    }
+
+    // Only without a list, a process with no name gives [] instead of {registered_name, []}.
+    return Type.isAtom(itemOrItems) &&
+      Type.atomToString(itemOrItems) === "registered_name" &&
+      process.registeredName === null
+      ? Type.list()
+      : infos[0];
+  },
+  // End process_info/2
   // Deps: []
 
   // Start put/2
@@ -7028,7 +7901,10 @@ const Erlang = {
       raiseBadarg("registered_name");
     }
 
-    if (scheduler.lookupName(name) !== null) {
+    if (
+      ERTS.standardDevices.lookup(name) !== null ||
+      scheduler.lookupName(name) !== null
+    ) {
       raiseBadarg("none");
     }
 
@@ -7039,10 +7915,14 @@ const Erlang = {
   // End register/2
   // Deps: []
 
-  // A build without pausable execution has no scheduler, so no process has a name.
+  // A build without pausable execution has no scheduler, so only the standard output devices have a
+  // name.
   // Start registered/0
   "registered/0": () => {
-    return Type.list(ERTS.scheduler?.registeredNames() ?? []);
+    return Type.list([
+      ...ERTS.standardDevices.registeredNames(),
+      ...(ERTS.scheduler?.registeredNames() ?? []),
+    ]);
   },
   // End registered/0
   // Deps: []
@@ -7096,42 +7976,34 @@ const Erlang = {
 
   // Start send/2
   "send/2": (dest, message) => {
-    const scheduler = Interpreter.scheduler();
-
-    if (Type.isPid(dest)) {
-      scheduler.send(dest, message);
-      return message;
+    if (Erlang["_send/3"](dest, message, null) === "badarg") {
+      Interpreter.raiseBifError("badarg", "erlang", "send", [dest, message]);
     }
 
-    if (Type.isAtom(dest) && scheduler.sendToName(dest, message)) {
-      return message;
-    }
-
-    if (
-      Type.isTuple(dest) &&
-      Type.tupleSize(dest) === 2 &&
-      Type.tupleToArray(dest).every(Type.isAtom)
-    ) {
-      const [name, node] = Type.tupleToArray(dest);
-
-      // The BEAM drops a message to a name nobody has here. The client isn't connected to other
-      // nodes, so a message to a name on one of them is dropped too.
-      if (Type.atomToString(node) === ERTS.nodeTable.CLIENT_NODE) {
-        scheduler.sendToName(name, message);
-      }
-
-      return message;
-    }
-
-    // The client has no live ports or aliases, and the BEAM drops a message sent to a dead one.
-    if (Type.isReference(dest) || Type.isPort(dest)) {
-      return message;
-    }
-
-    Interpreter.raiseBifError("badarg", "erlang", "send", [dest, message]);
+    return message;
   },
   // End send/2
-  // Deps: []
+  // Deps: [:erlang._send/3]
+
+  // Start send/3
+  "send/3": (dest, message, options) => {
+    const result = Erlang["_send/3"](dest, message, options);
+
+    if (result === "badarg" || result === "badopt") {
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "send",
+        [dest, message, options],
+        undefined,
+        result === "badopt" ? result : undefined,
+      );
+    }
+
+    return Type.atom(result);
+  },
+  // End send/3
+  // Deps: [:erlang._send/3]
 
   // Start send_after/3
   "send_after/3": (time, dest, message) => {
@@ -7209,6 +8081,22 @@ const Erlang = {
     Interpreter.raiseBifError("badarg", "erlang", "setnode", [node, creation]);
   },
   // End setnode/2
+  // Deps: []
+
+  // Start size/1
+  "size/1": (term) => {
+    if (Type.isTuple(term)) {
+      return Type.integer(Type.tupleSize(term));
+    }
+
+    if (!Type.isBitstring(term)) {
+      Interpreter.raiseBifError("badarg", "erlang", "size", [term]);
+    }
+
+    // Only the whole bytes count, while byte_size/1 rounds up
+    return Type.integer(Math.floor(Bitstring.calculateBitCount(term) / 8));
+  },
+  // End size/1
   // Deps: []
 
   // Start spawn/1
@@ -7634,6 +8522,19 @@ const Erlang = {
   // End tuple_to_list/1
   // Deps: []
 
+  // Start unalias/1
+  "unalias/1": (ref) => {
+    const scheduler = Interpreter.scheduler();
+
+    if (!Type.isReference(ref)) {
+      Interpreter.raiseBifError("badarg", "erlang", "unalias", [ref]);
+    }
+
+    return Type.boolean(scheduler.unalias(scheduler.current(), ref));
+  },
+  // End unalias/1
+  // Deps: []
+
   // Start unique_integer/0
   "unique_integer/0": () => {
     return Type.integer(ERTS.uniqueIntegerSequence.next());
@@ -7818,14 +8719,19 @@ const Erlang = {
   // End unregister/1
   // Deps: []
 
-  // A build without pausable execution has no scheduler, so no process has a name.
+  // A build without pausable execution has no scheduler, so only the standard output devices have a
+  // name.
   // Start whereis/1
   "whereis/1": (name) => {
     if (!Type.isAtom(name)) {
       Interpreter.raiseBifError("badarg", "erlang", "whereis", [name]);
     }
 
-    return ERTS.scheduler?.lookupName(name)?.pid ?? Type.atom("undefined");
+    return (
+      ERTS.standardDevices.lookup(name) ??
+      ERTS.scheduler?.lookupName(name)?.pid ??
+      Type.atom("undefined")
+    );
   },
   // End whereis/1
   // Deps: []

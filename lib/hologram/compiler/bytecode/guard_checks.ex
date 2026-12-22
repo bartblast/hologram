@@ -7,7 +7,8 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
   #
   # Every check mirrors the raise condition of the BIF's port in assets/js/erlang/erlang.mjs (or
   # maps.mjs for map_get/2 and is_map_key/2), so a port that gains a raise path has to update its
-  # check here.
+  # check here. FUNCTIONS in :ets._ms_compile/1 (ets.mjs) mirrors the predicates for match specs, so
+  # a port that stops raising on a type has to update both.
   #
   # A check is a predicate per argument and, for some BIFs, a relation over the arguments, which
   # comes last, since it reads terms the predicates have checked. A literal argument is checked at
@@ -266,7 +267,7 @@ defmodule Hologram.Compiler.Bytecode.GuardChecks do
       "Type.isNumber(#{js}) && " <>
         "(Type.isFloat(#{js}) ? Type.floatToNumber(#{js}) !== 0 : #{js} !== 0)"
 
-  defp predicate_js(:nonempty_list, js), do: "Type.isList(#{js}) && !Type.isEmptyList(#{js})"
+  defp predicate_js(:nonempty_list, js), do: "Type.isNonemptyList(#{js})"
 
   defp predicate_js(:number, js), do: "Type.isNumber(#{js})"
 

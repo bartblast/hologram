@@ -22,6 +22,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     [error_info: %{cause: cause, module: :erl_stdlib_errors}]
   end
 
+  defp format_io_error(function, args, cause) do
+    stacktrace = [
+      {:io, function, args, [error_info: %{cause: cause, module: :erl_stdlib_errors}]}
+    ]
+
+    # OTP gives some texts as nested chardata, and the client gives each as a binary.
+    :badarg
+    |> :erl_stdlib_errors.format_error(stacktrace)
+    |> Map.new(fn {key, text} -> {key, IO.chardata_to_string(text)} end)
+  end
+
   describe "format_error/2" do
     test "returns an empty map when the module has no formatter" do
       stacktrace = [{:some_module, :f, [1], @error_info}]
@@ -603,6 +614,49 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "ets delete_object: the table's cause and a bad object" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {args, cause, expected} <- [
+            {[:my_table, {1}], :none, %{}},
+            {[:my_table, {}], :none, %{2 => "is an empty tuple"}},
+            {[:my_table, [{1}]], :none, %{2 => "not a tuple"}},
+            {[:my_table, {1}], :id, %{1 => id_message}},
+            {[:my_table, :a], :id, %{1 => id_message, 2 => "not a tuple"}},
+            {[:my_table, :a | :b], :none, %{2 => "not a tuple"}}
+          ] do
+        stacktrace = [{:ets, :delete_object, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets give_away: the table's cause, the owner causes and a bad process" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      owned_message = "the process is already the owner of the table"
+      not_owned_message = "the current process is not the owner"
+
+      for {args, cause, expected} <- [
+            {[:my_table, self(), :a], :none, %{2 => "the pid refers to a terminated process"}},
+            {[:my_table, :a, :a], :none, %{2 => "not a pid"}},
+            {[:my_table, self(), :a], :id, %{1 => id_message}},
+            {[:my_table, :a, :a], :id, %{1 => id_message, 2 => "not a pid"}},
+            {[:my_table, self(), :a], :owner, %{2 => owned_message}},
+            {[:my_table, :a, :a], :owner, %{2 => owned_message}},
+            {[:my_table, self(), :a], :not_owner, %{2 => not_owned_message}},
+            {[:my_table, :a, :a], :not_owner, %{2 => not_owned_message}},
+            # Other arguments are formatted by the cause alone.
+            {3, :owner, %{}},
+            {3, :id, %{1 => id_message}},
+            {[:my_table, :a], :none, %{}},
+            {[:my_table, :a | :a], :none, %{}}
+          ] do
+        stacktrace = [{:ets, :give_away, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets insert: access cause" do
       stacktrace = [{:ets, :insert, [:my_table, {1}], ets_error_info(:access)}]
 
@@ -701,6 +755,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
              }
     end
 
+    test "ets insert_new: formatted as insert" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {objects, cause, expected} <- [
+            {{1}, :none, %{}},
+            {{}, :none, %{2 => "is an empty tuple"}},
+            {[{1}, :a], :none, %{2 => "not a non-empty tuple or a list of non-empty tuples"}},
+            {[{1}], :id, %{1 => id_message}},
+            {:a, :id, %{1 => id_message, 2 => "not a tuple"}}
+          ] do
+        stacktrace = [{:ets, :insert_new, [:my_table, objects], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
     test "ets lookup: access cause" do
       stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:access)}]
 
@@ -748,6 +818,40 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
                1 => "not an atom or a table identifier"
              }
+    end
+
+    test "ets lookup_element: the table's cause, a missing key and a bad position" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      key_message = "not a key that exists in the table"
+      size_message = "position is greater than the size of the object"
+
+      for {position, cause, expected} <- [
+            {1, :none, %{3 => size_message}},
+            {0, :none, %{3 => "out of range"}},
+            {:b, :none, %{3 => "not an integer"}},
+            {1, :badkey, %{2 => key_message}},
+            {0, :badkey, %{2 => key_message, 3 => "out of range"}},
+            {1, :id, %{1 => id_message}},
+            {:b, :id, %{1 => id_message, 3 => "not an integer"}}
+          ],
+          rest <- [[], [:my_default]] do
+        args = [:my_table, :a, position | rest]
+        stacktrace = [{:ets, :lookup_element, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets lookup_element: other arguments are formatted by the cause alone" do
+      for args <- [3, [:my_table, :a], [:my_table, :a | 0], [:my_table, :a, 0, 1, 2]],
+          {cause, expected} <- [
+            none: %{},
+            id: %{1 => "the table identifier does not refer to an existing ETS table"}
+          ] do
+        stacktrace = [{:ets, :lookup_element, args, ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
     end
 
     test "ets new: name already exists" do
@@ -809,6 +913,185 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "ets next, next_lookup, prev and prev_lookup: bad key" do
+      for fun <- [:next, :next_lookup, :prev, :prev_lookup], args <- [[:my_table, :a], 2] do
+        stacktrace = [{:ets, fun, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 2 => "not a key that exists in the table"
+               }
+      end
+    end
+
+    test "ets next, next_lookup, prev and prev_lookup: id cause" do
+      for fun <- [:next, :next_lookup, :prev, :prev_lookup] do
+        stacktrace = [{:ets, fun, [:my_table, :a], ets_error_info(:id)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "the table identifier does not refer to an existing ETS table"
+               }
+      end
+    end
+
+    test "ets rename: name already exists" do
+      stacktrace = [{:ets, :rename, [:my_table, :a], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "table name already exists"
+             }
+    end
+
+    test "ets rename: bad table name" do
+      stacktrace = [{:ets, :rename, [:my_table, 1], @error_info}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               2 => "invalid table name (must be an atom)"
+             }
+    end
+
+    test "ets rename: id cause" do
+      stacktrace = [{:ets, :rename, [:my_table, :a], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table"
+             }
+    end
+
+    test "ets rename: bad table name with a cause" do
+      stacktrace = [{:ets, :rename, [:my_table, 1], ets_error_info(:id)}]
+
+      assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+               1 => "the table identifier does not refer to an existing ETS table",
+               2 => "invalid table name (must be an atom)"
+             }
+    end
+
+    test "ets rename: an arity or improper arguments without a cause give no fragments" do
+      for args <- [2, [:my_table | 1]] do
+        stacktrace = [{:ets, :rename, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "ets info, safe_fixtable, setopts and slot: a bad second argument, or only the table for a table cause" do
+      args = [:my_table, -1]
+      id_message = "the table identifier does not refer to an existing ETS table"
+
+      for {fun, message} <- [
+            info: "not a valid info item",
+            safe_fixtable: "not a boolean value",
+            setopts: "invalid options",
+            slot: "out of range"
+          ],
+          {args_or_arity, error_info, expected} <- [
+            {args, @error_info, %{2 => message}},
+            {2, @error_info, %{2 => message}},
+            {args, ets_error_info(:id), %{1 => id_message}}
+          ] do
+        stacktrace = [{:ets, fun, args_or_arity, error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets update_counter: the table's cause, a bad operation and a bad default" do
+      counter_message = "the value in the given position, in the object, is not an integer"
+      id_message = "the table identifier does not refer to an existing ETS table"
+      key_message = "not a key that exists in the table"
+      keypos_message = "the position is the same as the key position"
+      op_message = "not a valid update operation"
+      position_message = "the position in the update operation is out of range"
+      size_message = "default tuple too small"
+
+      for {args, cause, expected} <- [
+            {[1], :none, %{3 => counter_message}},
+            {[{1, 1}], :none, %{3 => counter_message}},
+            {[{1, 1, 1, 1}], :none, %{3 => counter_message}},
+            {[[{1, 1}, {1, 1, 1, 1}, 1]], :none, %{3 => counter_message}},
+            {[:b], :none, %{3 => op_message}},
+            {[{1, 1, 1}], :none, %{3 => op_message}},
+            {[{1, 1, 1, :b}], :none, %{3 => op_message}},
+            {[[{1, 1}, :b]], :none, %{3 => op_message}},
+            {[[:b | 1]], :none, %{3 => op_message}},
+            {[{1, 1}], :badkey, %{2 => key_message}},
+            {[:b], :badkey, %{2 => key_message, 3 => op_message}},
+            {[:b], :keypos, %{3 => keypos_message}},
+            {[:b], :position, %{3 => position_message}},
+            {[{1, 1}], :default, %{}},
+            {[{1, 1}], :id, %{1 => id_message}},
+            {[:b], :id, %{1 => id_message, 3 => op_message}},
+            {[{1, 1}, {:c}], :none, %{3 => counter_message}},
+            {[:b, {:c}], :none, %{3 => op_message}},
+            {[{1, 1}, {}], :none, %{4 => "is an empty tuple"}},
+            {[:b, :c], :none, %{3 => op_message, 4 => "not a tuple"}},
+            {[:b, :c], :badkey, %{2 => key_message, 3 => op_message, 4 => "not a tuple"}},
+            {[:b, :c], :keypos, %{3 => keypos_message, 4 => "not a tuple"}},
+            {[:b, :c], :position, %{3 => position_message}},
+            {[{1, 1}, {:c}], :default, %{4 => size_message}},
+            {[:b, :c], :id, %{1 => id_message}},
+            {[[{1, 1} | 1], :c], :id, %{1 => id_message}}
+          ] do
+        stacktrace = [{:ets, :update_counter, [:my_table, :a | args], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets update_element: the table's cause, a bad spec and a bad default" do
+      id_message = "the table identifier does not refer to an existing ETS table"
+      keypos_message = "the position is the same as the key position"
+      position_message = "the position in the update operation is out of range"
+      size_message = "default tuple too small"
+      spec_message = "is not a valid element specification"
+
+      for {args, cause, expected} <- [
+            {[{2, 1}], :none, %{3 => "out of range"}},
+            {[[]], :none, %{3 => "out of range"}},
+            {[{0, 1}], :none, %{3 => spec_message}},
+            {[[{2, 1}, :b]], :none, %{3 => spec_message}},
+            {[[:b | 0]], :none, %{3 => spec_message}},
+            {[:b], :keypos, %{3 => keypos_message}},
+            {[:b], :position, %{3 => position_message}},
+            {[{2, 1}], :id, %{1 => id_message}},
+            {[:b], :id, %{1 => id_message, 3 => spec_message}},
+            {[{2, 1}, {:c}], :none, %{3 => "out of range"}},
+            {[:b, {:c}], :none, %{3 => spec_message}},
+            {[:b, {}], :none, %{4 => "is an empty tuple"}},
+            {[:b, :c], :keypos, %{3 => keypos_message}},
+            {[:b, :c], :position, %{3 => position_message}},
+            {[:b, {}], :default, %{4 => size_message}},
+            {[{2, 1}, :c], :default, %{4 => "not a tuple"}},
+            {[{2, 1}, {:c}], :id, %{1 => id_message, 3 => "out of range"}},
+            {[:b, :c], :id, %{1 => id_message, 4 => "not a tuple"}}
+          ] do
+        stacktrace = [{:ets, :update_element, [:my_table, :a | args], ets_error_info(cause)}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == expected
+      end
+    end
+
+    test "ets update_counter and update_element: other arguments are formatted by the cause alone" do
+      for args <- [3, [:my_table, :a], [:my_table, :a | 0], [:my_table, :a, 0, 1, 2]],
+          fun <- [:update_counter, :update_element] do
+        stacktrace = [{:ets, fun, args, @error_info}]
+
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "ets whereis: bad table name, whatever the cause and arguments" do
+      for stacktrace <- [
+            [{:ets, :whereis, [1], @error_info}],
+            [{:ets, :whereis, [1], ets_error_info(:id)}],
+            [{:ets, :whereis, 1, @error_info}]
+          ] do
+        assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{
+                 1 => "invalid table name (must be an atom)"
+               }
+      end
+    end
+
     test "ets unknown functions are formatted by their cause" do
       stacktrace = [{:ets, :my_fun, [:my_table, :a], ets_error_info(:id)}]
 
@@ -822,6 +1105,503 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
         stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(cause)}]
 
         assert :erl_stdlib_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "io format: terminated device" do
+      assert format_io_error(:format, [:my_device, "a", []], {:io, :terminated}) == %{
+               1 => "the device has terminated"
+             }
+    end
+
+    test "io fwrite: current process as the device" do
+      assert format_io_error(:fwrite, [:my_device, "a", []], {:io, :calling_self}) == %{
+               1 => "the device is not allowed to be the current process"
+             }
+    end
+
+    test "io format: arguments not a list" do
+      assert format_io_error(:format, ["~p", :x], {:device, :format}) == %{2 => "not a list"}
+    end
+
+    test "io format: arguments not a list for a device" do
+      assert format_io_error(:format, [:my_device, "~p", :x], {:device, :format}) == %{
+               3 => "not a list"
+             }
+    end
+
+    test "io format: bad format and arguments" do
+      assert format_io_error(:format, [1, 2], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a list"
+             }
+    end
+
+    test "io format: bad format and arguments for a device" do
+      assert format_io_error(:format, [:my_device, 1, 2], {:device, :format}) == %{
+               2 => "not a valid format string",
+               3 => "not a list"
+             }
+    end
+
+    test "io format: bad format and improper arguments" do
+      assert format_io_error(:format, [1, [1 | 2]], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a proper list"
+             }
+    end
+
+    test "io format: bad format and no argument list" do
+      assert format_io_error(:format, [1], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: a bitstring as the format" do
+      assert format_io_error(:format, [<<1::1>>, []], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: an improper list as the format" do
+      assert format_io_error(:format, [[97 | 98], []], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: a list with a binary as the format" do
+      assert format_io_error(:format, [["a"], []], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: a PID and a format string" do
+      assert format_io_error(:format, [self(), "abc"], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a list",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: a PID and a format string for a device" do
+      assert format_io_error(:format, [:my_device, self(), "abc"], {:device, :format}) == %{
+               2 => "not a valid format string",
+               3 => "not a list",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: a PID and no format string" do
+      assert format_io_error(:format, [self(), [:x]], {:device, :format}) == %{
+               1 => "not a valid format string"
+             }
+    end
+
+    test "io format: too few arguments" do
+      assert format_io_error(:format, ["~p", []], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: no argument list" do
+      assert format_io_error(:format, ["~p"], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too many arguments for a device" do
+      assert format_io_error(:format, [:my_device, "abc", [1]], {:device, :format}) == %{
+               2 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: wrong number of arguments for an atom" do
+      assert format_io_error(:format, [:user, [1]], {:device, :format}) == %{
+               1 => "wrong number of arguments",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: wrong number of arguments for an atom and a device" do
+      assert format_io_error(:format, [:my_device, :user, [1]], {:device, :format}) == %{
+               2 => "wrong number of arguments",
+               general: "possibly missing argument list"
+             }
+    end
+
+    test "io format: too few arguments for width, precision, padding and modifier" do
+      assert format_io_error(:format, ["~*.*.*Kp", [1, 2, 3, 4]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too many arguments for width, precision, padding and modifier" do
+      assert format_io_error(:format, ["~*.*.*Kp", [1, 2, 3, 4, 5, 6]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too few arguments for a negative width" do
+      assert format_io_error(:format, ["~-*p", [1]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too many arguments for a negative width" do
+      assert format_io_error(:format, ["~-*p", [1, 2, 3]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too few arguments for literal width, precision and padding" do
+      assert format_io_error(:format, ["~-10.5.*tlkp", [1]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too many arguments for literal width, precision and padding" do
+      assert format_io_error(:format, ["~-10.5._tlkp", [1, 2]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: too few arguments for controls that take two" do
+      assert format_io_error(:format, ["~x~X~W~P", [1, 2, 3, 4, 5, 6, 7]], {:device, :format}) ==
+               %{1 => "wrong number of arguments"}
+    end
+
+    test "io format: too many arguments for controls that take two" do
+      assert format_io_error(
+               :format,
+               ["~x~X~W~P", [1, 2, 3, 4, 5, 6, 7, 8, 9]],
+               {:device, :format}
+             ) == %{1 => "wrong number of arguments"}
+    end
+
+    test "io format: too few arguments for controls that take one" do
+      assert format_io_error(
+               :format,
+               ["~c~f~e~g~s~w~p~b~B~+~#~i", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+               {:device, :format}
+             ) == %{1 => "wrong number of arguments"}
+    end
+
+    test "io format: too many arguments for controls that take one" do
+      assert format_io_error(
+               :format,
+               ["~c~f~e~g~s~w~p~b~B~+~#~i", [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]],
+               {:device, :format}
+             ) == %{1 => "wrong number of arguments"}
+    end
+
+    test "io format: arguments for controls that take none" do
+      assert format_io_error(:format, ["~~~n", [1]], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: invalid control character" do
+      assert format_io_error(:format, ["~y", [1]], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~y)"
+             }
+    end
+
+    test "io format: invalid control character for a device" do
+      assert format_io_error(:format, [:my_device, "~y", [1]], {:device, :format}) == %{
+               2 => "format string invalid (invalid control ~y)"
+             }
+    end
+
+    test "io format: invalid control character in a list" do
+      assert format_io_error(:format, [[126, 322], []], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~ł)"
+             }
+    end
+
+    test "io format: invalid control character in an atom" do
+      assert format_io_error(:format, [:"~ł", []], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~ł)"
+             }
+    end
+
+    test "io format: invalid control character and improper arguments" do
+      assert format_io_error(:format, ["~y", [1 | 2]], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~y)"
+             }
+    end
+
+    test "io format: a minus sign with no width" do
+      assert format_io_error(:format, ["~-p", [1]], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~-)"
+             }
+    end
+
+    test "io format: a dot after the precision at the end" do
+      assert format_io_error(:format, ["~5.2.", [1]], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~.)"
+             }
+    end
+
+    test "io format: the bytes of a binary are read as characters" do
+      assert format_io_error(:format, ["~ÿ", []], {:device, :format}) == %{
+               1 => "format string invalid (invalid control ~Ã)"
+             }
+    end
+
+    test "io format: a tilde with a combining character starts no control sequence" do
+      assert format_io_error(:format, [[126, 769, 126, 112], []], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: a tilde with more than one combining character starts no control sequence" do
+      assert format_io_error(:format, [[126, 769, 770, 126, 112], []], {:device, :format}) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: a surrogate after a tilde with a combining character" do
+      assert format_io_error(:format, [[126, 769, 0xD800, 126, 112], []], {:device, :format}) ==
+               %{
+                 1 => "wrong number of arguments"
+               }
+    end
+
+    test "io format: a character between a tilde with a combining character and an integer that is no character" do
+      assert format_io_error(
+               :format,
+               [[126, 769, 97, 0x110000, 126, 112], []],
+               {:device, :format}
+             ) == %{
+               1 => "wrong number of arguments"
+             }
+    end
+
+    test "io format: truncated" do
+      assert format_io_error(:format, ["abc~5.2t", [1]], {:device, :format}) == %{
+               1 => "format string invalid (truncated)"
+             }
+    end
+
+    test "io format: truncated after the tilde" do
+      assert format_io_error(:format, ["~", []], {:device, :format}) == %{
+               1 => "format string invalid (truncated)"
+             }
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: a control character above the last character" do
+      assert_raise FunctionClauseError, fn ->
+        format_io_error(:format, [[126, 0x110000], []], {:device, :format})
+      end
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: a negative control character after a width" do
+      assert_raise ArgumentError, fn ->
+        format_io_error(:format, [[126, ?1, -1], []], {:device, :format})
+      end
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: an integer that is no character after a tilde with a combining character" do
+      assert_raise FunctionClauseError, fn ->
+        format_io_error(:format, [[126, 769, 0x110000], []], {:device, :format})
+      end
+    end
+
+    # The client gives the bare "argument error" instead.
+    test "io format: a negative integer after a tilde with a combining character" do
+      assert_raise FunctionClauseError, fn ->
+        format_io_error(:format, [[126, 769, -1], []], {:device, :format})
+      end
+    end
+
+    test "io format: arguments of wrong types" do
+      assert format_io_error(:format, ["~s~f~b~c", [1, 1, 1.5, :a]], {:device, :format}) == %{
+               2 =>
+                 "element 1 must be of type string\nelement 2 must be of type float\nelement 3 must be of type integer\nelement 4 must be of type integer"
+             }
+    end
+
+    test "io format: arguments of wrong types for a device" do
+      assert format_io_error(:format, [:my_device, "~s", [1.5]], {:device, :format}) == %{
+               3 => "element 1 must be of type string"
+             }
+    end
+
+    test "io format: an argument of a wrong type among valid ones" do
+      assert format_io_error(:format, ["~p~e~w~B~s", [:a, 1.5, :b, :c, :d]], {:device, :format}) ==
+               %{2 => "element 4 must be of type integer"}
+    end
+
+    test "io format: arguments of wrong types for width, precision and padding" do
+      assert format_io_error(
+               :format,
+               [:my_device, "~*.*.*p", [:a, :b, :c, 1]],
+               {:device, :format}
+             ) == %{
+               3 =>
+                 "element 1 must be of type integer\nelement 2 must be of type integer\nelement 3 must be of type integer"
+             }
+    end
+
+    test "io format: arguments of wrong types for controls that take two" do
+      assert format_io_error(:format, ["~W~x", [1, :a, 2, 3]], {:device, :format}) == %{
+               2 => "element 2 must be of type integer\nelement 4 must be of type string"
+             }
+    end
+
+    test "io format: a bitstring that is no binary for a string" do
+      assert format_io_error(:format, ["~s", [<<0b101::3>>]], {:device, :format}) == %{
+               2 => "element 1 must be of type string"
+             }
+    end
+
+    test "io format: a binary that is no valid text for a string" do
+      assert format_io_error(:format, ["~s", [<<255>>]], {:device, :format}) == %{
+               1 => "failed to format string"
+             }
+    end
+
+    test "io format: a list that is no chardata for a string" do
+      assert format_io_error(:format, ["~ts", [[:x]]], {:device, :format}) == %{
+               2 => "element 1 must be of type string"
+             }
+    end
+
+    test "io format: a string with an invalid character before a term that is no chardata" do
+      assert format_io_error(:format, ["~s", [[0xD800, :x]]], {:device, :format}) == %{
+               2 => "element 1 must be of type string"
+             }
+    end
+
+    test "io format: bad order of map keys" do
+      assert format_io_error(:format, ["~Kp", [1, 1]], {:device, :format}) == %{
+               2 =>
+                 "element 1 must be 'undefined', 'ordered', 'reversed', or a fun that takes two arguments"
+             }
+    end
+
+    test "io format: a fun with a wrong arity as the order of map keys" do
+      assert format_io_error(:format, ["~Kp", [fn _a -> true end, 1]], {:device, :format}) == %{
+               2 =>
+                 "element 1 must be 'undefined', 'ordered', 'reversed', or a fun that takes two arguments"
+             }
+    end
+
+    test "io format: valid order of map keys" do
+      assert format_io_error(
+               :format,
+               [
+                 "~Kp~Kp~Kp~Kp",
+                 [:undefined, 1, :ordered, 1, :reversed, 1, fn _a, _b -> true end, 1]
+               ],
+               {:device, :format}
+             ) == %{1 => "failed to format string"}
+    end
+
+    test "io format: formatting failed" do
+      assert format_io_error(:format, ["~s", [[300]]], {:device, :format}) == %{
+               1 => "failed to format string"
+             }
+    end
+
+    test "io format: formatting failed for a device" do
+      assert format_io_error(:format, [:my_device, "~s", [[300]]], {:device, :format}) == %{
+               2 => "failed to format string"
+             }
+    end
+
+    # The device gives put_chars also when formatting failed.
+    test "io format: formatting fails again for a device that names no reason" do
+      assert format_io_error(:format, ["~s", [[300]]], {:device, :put_chars}) == %{
+               1 => "failed to format string"
+             }
+    end
+
+    test "io format: formatting fails again for a given device that names no reason" do
+      assert format_io_error(:format, [:my_device, "~s", [[300]]], {:device, :put_chars}) == %{
+               2 => "failed to format string"
+             }
+    end
+
+    test "io format: formatting works but the device can't print the text" do
+      assert format_io_error(:format, ["~ts", [[0xD800]]], {:device, :put_chars}) == %{
+               general: "unknown error: put_chars"
+             }
+    end
+
+    test "io format: formatting works but the given device can't print the text" do
+      assert format_io_error(:format, [:my_device, "~ts", [[0xD800]]], {:device, :put_chars}) ==
+               %{general: "unknown error: put_chars"}
+    end
+
+    test "io fwrite: an argument of a wrong type" do
+      assert format_io_error(:fwrite, ["~s", [1.5]], {:device, :format}) == %{
+               2 => "element 1 must be of type string"
+             }
+    end
+
+    test "io fwrite: arguments not a list for a device" do
+      assert format_io_error(:fwrite, [:my_device, "~p", :x], {:device, :format}) == %{
+               3 => "not a list"
+             }
+    end
+
+    test "io fwrite: bad format and arguments" do
+      assert format_io_error(:fwrite, [1, 2], {:device, :format}) == %{
+               1 => "not a valid format string",
+               2 => "not a list"
+             }
+    end
+
+    test "io nl: terminated default device" do
+      assert format_io_error(:nl, [], {:io, :terminated}) == %{
+               general: "the device has terminated"
+             }
+    end
+
+    test "io nl: another error of the device" do
+      assert format_io_error(:nl, [:my_device], {:device, :abc}) == %{
+               general: "unknown error: abc"
+             }
+    end
+
+    test "io put_chars: unknown device" do
+      assert format_io_error(:put_chars, [:my_device, "a"], {:io, :arguments}) == %{
+               1 => "the device does not exist"
+             }
+    end
+
+    test "io put_chars: bad characters" do
+      assert format_io_error(:put_chars, [:my_device, [:x]], {:device, :put_chars}) == %{
+               2 => "not valid character data (an iodata term)"
+             }
+    end
+
+    test "io put_chars: invalid UTF-8" do
+      assert format_io_error(:put_chars, [:my_device, [<<255>>, 10]], {:device, :put_chars}) == %{
+               2 => "not valid character data (an iodata term)"
+             }
+    end
+
+    test "io write: unknown device" do
+      assert format_io_error(:write, [:my_device, 1], {:io, :arguments}) == %{
+               1 => "the device does not exist"
+             }
+    end
+
+    test "io other functions: terminated device" do
+      assert format_io_error(:get_line, [:my_device, "a"], {:io, :terminated}) == %{
+               general: "the device has terminated"
+             }
+    end
+
+    # OTP's formatter raises, which Elixir turns into the bare "argument error", as it does no fragments.
+    test "io put_chars: bad characters for the user device" do
+      assert_raise ArgumentError, fn ->
+        format_io_error(:put_chars, [:my_device, [:x]], {:device, {:put_chars, :unicode, [:x]}})
       end
     end
 
@@ -1858,6 +2638,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
     end
 
+    test "raises FunctionClauseError for an unknown io cause" do
+      stacktrace = [
+        {:io, :nl, [], [error_info: %{cause: {:io, :abc}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_io_error/4", [
+                     :nl,
+                     [],
+                     {:io, :abc},
+                     false
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format has no arguments" do
+      stacktrace = [
+        {:io, :format, [], [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_format/2", [
+                     [],
+                     :format
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format frame carries an arity" do
+      stacktrace = [
+        {:io, :format, 2, [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_format/2", [
+                     2,
+                     :format
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format frame carries improper arguments" do
+      stacktrace = [
+        {:io, :format, ["a" | "b"],
+         [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_format/2", [
+                     ["a" | "b"],
+                     :format
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format has an improper argument list" do
+      stacktrace = [
+        {:io, :format, ["~p~s", [1 | 2]],
+         [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_arguments/3", [
+                     [:string],
+                     2,
+                     2
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when an io format has an improper argument list with more elements than the format takes" do
+      stacktrace = [
+        {:io, :format, ["abc", [1 | 2]],
+         [error_info: %{cause: {:device, :format}, module: :erl_stdlib_errors}]}
+      ]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.check_io_arguments/3", [
+                     [],
+                     [1 | 2],
+                     1
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
     test "raises CaseClauseError for an unknown ets cause" do
       stacktrace = [{:ets, :lookup, [:my_table, :a], ets_error_info(:abc)}]
 
@@ -1880,6 +2745,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
       assert_error CaseClauseError,
                    build_case_clause_error_msg(:already_exists),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets delete_object frame has no second argument" do
+      for args <- [2, [:my_table], [:my_table | :a]] do
+        stacktrace = [{:ets, :delete_object, args, ets_error_info(:id)}]
+
+        assert_error FunctionClauseError,
+                     build_function_clause_error_msg(":erl_stdlib_errors.format_object/2", [
+                       args,
+                       :id
+                     ]),
+                     {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+      end
     end
 
     test "raises FunctionClauseError when the ets insert frame carries an arity" do
@@ -1913,6 +2791,36 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
                      :id
                    ]),
                    {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets insert_new frame carries an arity" do
+      stacktrace = [{:ets, :insert_new, 2, @error_info}]
+
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":erl_stdlib_errors.format_objects/2", [
+                     2,
+                     :none
+                   ]),
+                   {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+    end
+
+    test "raises FunctionClauseError when the ets update_counter operation or update_element spec is an improper list of valid ones" do
+      for {fun, cause, rest} <- [
+            {:update_counter, :badkey, []},
+            {:update_counter, :id, []},
+            {:update_counter, :none, [{:c}]},
+            {:update_counter, :none, [:c]},
+            {:update_element, :id, []},
+            {:update_element, :id, [{:c}]},
+            {:update_element, :id, [:c]}
+          ] do
+        args = [:my_table, :a, [{2, 1} | 0] | rest]
+        stacktrace = [{:ets, fun, args, ets_error_info(cause)}]
+
+        assert_error FunctionClauseError,
+                     ~r"^no function clause matching in :lists\.all_1/2",
+                     {:erl_stdlib_errors, :format_error, [:badarg, stacktrace]}
+      end
     end
 
     test "raises FunctionClauseError for an unknown lists function" do

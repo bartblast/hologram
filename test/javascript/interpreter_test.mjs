@@ -47,6 +47,35 @@ defineRuntimeGlobals();
 defineInterpreterModule1Fixture();
 defineMatchOperatorModule1Fixture();
 
+// Numbers at and past both safe limits, equal integers and floats, and terms of other types.
+function orderingTermsFixture() {
+  return [
+    Type.integer(-9007199254740992n),
+    Type.integer(-9007199254740991),
+    Type.integer(-5),
+    Type.integer(0),
+    Type.integer(1),
+    Type.integer(5),
+    Type.integer(9007199254740991),
+    Type.integer(9007199254740992n),
+    Type.integer(9007199254740993n),
+    Type.float(-5.5),
+    Type.float(-0.0),
+    Type.float(0.0),
+    Type.float(1.0),
+    Type.float(9007199254740992.0),
+    Type.atom("a"),
+    Type.atom("b"),
+    Type.tuple(),
+    Type.tuple([Type.integer(1)]),
+    Type.map(),
+    Type.list(),
+    Type.list([Type.integer(1)]),
+    Type.bitstring("a"),
+    Type.bitstring("b"),
+  ];
+}
+
 // A compiled fun of arity 1 whose lambda returns its arg and env values in a tuple.
 function compiledFunFixture(env = [Type.atom("a"), Type.atom("b")]) {
   return Type.compiledFunction(
@@ -6393,11 +6422,13 @@ describe("Interpreter", () => {
       const entry = Interpreter.compiledLambda("compiled_lambda_test", 3, 123);
 
       assert.deepStrictEqual(entry, {
+        module: Type.atom("compiled_lambda_test"),
         name: "-f/1-fun-0-",
         totalArity: 2,
+        index: 3,
+        oldUniq: 123,
         lambda: lambda,
         newUniq: null,
-        oldUniq: 123,
       });
     });
 
@@ -9125,6 +9156,34 @@ describe("Interpreter", () => {
       assert.strictEqual(registered(1, 1), lambda1);
       assert.strictEqual(registered(2, 1), lambda2);
       assert.strictEqual(registered(1, 2), lambda3);
+    });
+
+    it("returns the entry it registers", () => {
+      const lambda = () => Type.atom("a");
+
+      const entry = Interpreter.defineCompiledLambda(
+        "define_compiled_lambda_test",
+        "-f/1-fun-0-",
+        3,
+        6,
+        1,
+        lambda,
+      );
+
+      assert.deepStrictEqual(entry, {
+        module: Type.atom("define_compiled_lambda_test"),
+        name: "-f/1-fun-0-",
+        totalArity: 3,
+        index: 6,
+        oldUniq: 1,
+        lambda: lambda,
+        newUniq: null,
+      });
+
+      assert.strictEqual(
+        entry,
+        Interpreter.compiledLambda("define_compiled_lambda_test", 6, 1),
+      );
     });
 
     it("stores the new uniq", () => {
@@ -12361,7 +12420,11 @@ describe("Interpreter", () => {
 
     describe("PID", () => {
       it("client node", () => {
-        const term = Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0]);
+        const term = Type.pid(NodeTable.CLIENT_NODE, [
+          11,
+          222,
+          NodeTable.clientCreation,
+        ]);
         const result = Interpreter.inspect(term);
 
         assert.equal(result, "#PID<0.11.222>");
@@ -12379,7 +12442,10 @@ describe("Interpreter", () => {
 
     describe("port", () => {
       it("client node", () => {
-        const term = Type.port(NodeTable.CLIENT_NODE, [11, 0]);
+        const term = Type.port(NodeTable.CLIENT_NODE, [
+          11,
+          NodeTable.clientCreation,
+        ]);
         const result = Interpreter.inspect(term);
 
         assert.equal(result, "#Port<0.11>");
@@ -12441,7 +12507,11 @@ describe("Interpreter", () => {
 
     describe("reference", () => {
       it("client node", () => {
-        const term = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+        const term = Type.reference(
+          NodeTable.CLIENT_NODE,
+          NodeTable.clientCreation,
+          [3, 2, 1],
+        );
         const result = Interpreter.inspect(term);
 
         assert.equal(result, "#Reference<0.1.2.3>");
@@ -12713,6 +12783,31 @@ describe("Interpreter", () => {
           '{"count":"9007199254740993"}',
         );
       });
+    });
+  });
+
+  describe("isAtLeast()", () => {
+    it("small integers", () => {
+      assert.isTrue(Interpreter.isAtLeast(Type.integer(2), Type.integer(1)));
+      assert.isTrue(Interpreter.isAtLeast(Type.integer(1), Type.integer(1)));
+      assert.isFalse(Interpreter.isAtLeast(Type.integer(1), Type.integer(2)));
+    });
+
+    it("an integer and a float", () => {
+      assert.isTrue(Interpreter.isAtLeast(Type.integer(1), Type.float(1.0)));
+      assert.isFalse(Interpreter.isAtLeast(Type.integer(1), Type.float(1.5)));
+    });
+
+    it("gives what compareTerms() gives for all pairs of terms", () => {
+      for (const left of orderingTermsFixture()) {
+        for (const right of orderingTermsFixture()) {
+          assert.strictEqual(
+            Interpreter.isAtLeast(left, right),
+            Interpreter.compareTerms(left, right) >= 0,
+            `${Interpreter.inspect(left)} >= ${Interpreter.inspect(right)}`,
+          );
+        }
+      }
     });
   });
 
@@ -13018,6 +13113,31 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("isLess()", () => {
+    it("small integers", () => {
+      assert.isTrue(Interpreter.isLess(Type.integer(1), Type.integer(2)));
+      assert.isFalse(Interpreter.isLess(Type.integer(1), Type.integer(1)));
+      assert.isFalse(Interpreter.isLess(Type.integer(2), Type.integer(1)));
+    });
+
+    it("an integer and a float", () => {
+      assert.isTrue(Interpreter.isLess(Type.integer(1), Type.float(1.5)));
+      assert.isFalse(Interpreter.isLess(Type.integer(1), Type.float(1.0)));
+    });
+
+    it("gives what compareTerms() gives for all pairs of terms", () => {
+      for (const left of orderingTermsFixture()) {
+        for (const right of orderingTermsFixture()) {
+          assert.strictEqual(
+            Interpreter.isLess(left, right),
+            Interpreter.compareTerms(left, right) < 0,
+            `${Interpreter.inspect(left)} < ${Interpreter.inspect(right)}`,
+          );
+        }
+      }
+    });
+  });
+
   describe("isMatched()", () => {
     let context;
 
@@ -13171,6 +13291,22 @@ describe("Interpreter", () => {
     it("tuple", () => {
       const tuple = Type.tuple([Type.atom("point"), Type.integer(1)]);
       assert.isFalse(isNativeRecordOf(tuple, "nr", "point"));
+    });
+  });
+
+  describe("isProcessExit()", () => {
+    it("returns true for a process exit", () => {
+      const error = new ProcessExit(Type.atom("my_reason"));
+
+      assert.isTrue(Interpreter.isProcessExit(error));
+    });
+
+    it("returns false for any other thrown value", () => {
+      assert.isFalse(
+        Interpreter.isProcessExit(new HologramBoxedError(Type.atom("badarg"))),
+      );
+
+      assert.isFalse(Interpreter.isProcessExit(null));
     });
   });
 
@@ -20549,6 +20685,94 @@ describe("Interpreter", () => {
 
       assert.equal(boxedErrorMessage(caught), "(ArgumentError) argument error");
     });
+
+    describe("from a private port", () => {
+      const buildFrame = (module, functionName, arity) => ({
+        module,
+        function: functionName,
+        arityOrArgs: arity,
+        file: null,
+        line: null,
+        errorInfo: null,
+      });
+
+      const args = [Type.atom("a"), Type.atom("b")];
+      const callerFrame = buildFrame("my_module", "my_fun", 1);
+
+      // Raises as my_port:my_port_fun/2 with the given frames on the stack, outermost first, and
+      // returns the frames under the raising one.
+      const outerFrames = (...frames) => {
+        frames.forEach((frame) => CallStack.push(frame));
+
+        try {
+          Interpreter.raiseBifError("badarg", "my_port", "my_port_fun", args);
+        } catch (error) {
+          assert.equal(error.stacktrace[0].function, "my_port_fun");
+          assert.deepStrictEqual(
+            error.stacktrace[0].arityOrArgs,
+            Type.list(args),
+          );
+
+          return error.stacktrace.slice(1);
+        }
+
+        assert.fail("nothing was raised");
+      };
+
+      it("drops the frame of the function it raises for", () => {
+        const result = outerFrames(
+          callerFrame,
+          buildFrame("my_port", "my_port_fun", 2),
+          buildFrame("my_port", "_my_private_fun", 3),
+        );
+
+        assert.deepStrictEqual(result, [callerFrame]);
+      });
+
+      it("drops only one frame of the function it raises for", () => {
+        const recursiveFrame = buildFrame("my_port", "my_port_fun", 2);
+
+        const result = outerFrames(
+          callerFrame,
+          recursiveFrame,
+          buildFrame("my_port", "my_port_fun", 2),
+          buildFrame("my_port", "_my_private_fun", 3),
+        );
+
+        assert.deepStrictEqual(result, [recursiveFrame, callerFrame]);
+      });
+
+      it("keeps the frame of another function", () => {
+        for (const frame of [
+          buildFrame("my_port", "my_other_fun", 2),
+          buildFrame("my_port", "my_port_fun", 1),
+          buildFrame("my_other_port", "my_port_fun", 2),
+        ]) {
+          CallStack.reset();
+
+          const result = outerFrames(
+            callerFrame,
+            frame,
+            buildFrame("my_port", "_my_private_fun", 3),
+          );
+
+          assert.deepStrictEqual(result, [frame, callerFrame]);
+        }
+      });
+
+      it("keeps the frame when the raising port is public or of another module", () => {
+        for (const ownFrame of [
+          buildFrame("my_port", "my_port_fun", 2),
+          buildFrame("my_other_port", "_my_private_fun", 3),
+        ]) {
+          CallStack.reset();
+          const frame = buildFrame("my_port", "my_port_fun", 2);
+          const result = outerFrames(callerFrame, frame, ownFrame);
+
+          assert.deepStrictEqual(result, [frame, callerFrame]);
+        }
+      });
+    });
   });
 
   describe("raiseBitstringConstructionError()", () => {
@@ -21067,6 +21291,20 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(caught.value, Type.atom("function_clause"));
       assert.deepStrictEqual(caught.stacktrace, [raisingFrame]);
     });
+
+    it("has no file or line when they aren't given", () => {
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClause("Elixir.MyModule", "my_fun", args);
+      } catch (error) {
+        caught = error;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {...raisingFrame, file: null, line: null},
+      ]);
+    });
   });
 
   describe("raiseFunctionClauseError()", () => {
@@ -21085,6 +21323,33 @@ describe("Interpreter", () => {
 
     beforeEach(() => {
       CallStack.reset();
+    });
+
+    it("keeps the caller of a function with a name like a private port's that calls itself", () => {
+      const frame = {
+        module: "MyModule",
+        function: "_my_fun",
+        arityOrArgs: 1,
+        file: "lib/my_module.ex",
+        line: 11,
+        errorInfo: null,
+      };
+
+      CallStack.push(frame);
+      CallStack.push({...frame});
+
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClauseError("MyModule", "_my_fun", 1, [
+          Type.atom("a"),
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 2);
+      assert.equal(caught.stacktrace[1], frame);
     });
 
     it("replaces the function's own frame with an args-bearing raising frame", () => {

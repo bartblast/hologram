@@ -131,7 +131,25 @@ const Erlang_Erts_Internal = {
   // End create_dist_channel/3
   // Deps: []
 
-  // The client never has distribution started, so the node has no creation.
+  // The JS engine collects garbage on its own, so there's nothing to do.
+  // Start garbage_collect/1
+  "garbage_collect/1": (mode) => {
+    if (
+      !Type.isAtom(mode) ||
+      !["major", "minor"].includes(Type.atomToString(mode))
+    ) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "garbage_collect", [
+        mode,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End garbage_collect/1
+  // Deps: []
+
+  // The client never has distribution started, and a node without distribution has no creation to
+  // give here. The one its identifiers have is NodeTable.clientCreation.
   // Start get_creation/0
   "get_creation/0": () => {
     return Type.atom("undefined");
@@ -631,9 +649,7 @@ const Erlang_Erts_Internal = {
   // Start port_info/1
   "port_info/1": (port) => {
     const isLocalPort =
-      Type.isPort(port) &&
-      port.node === ERTS.nodeTable.CLIENT_NODE &&
-      port.segments[1] === 0;
+      Type.isPort(port) && ERTS.nodeTable.isLocal(port.node, port.segments[1]);
 
     return Type.atom(isLocalPort || Type.isAtom(port) ? "undefined" : "badarg");
   },
@@ -643,15 +659,46 @@ const Erlang_Erts_Internal = {
   // Start port_info/2
   "port_info/2": (port, _item) => {
     const isLocalPort =
-      Type.isPort(port) &&
-      port.node === ERTS.nodeTable.CLIENT_NODE &&
-      port.segments[1] === 0;
+      Type.isPort(port) && ERTS.nodeTable.isLocal(port.node, port.segments[1]);
 
     return Type.atom(
       isLocalPort || Type.isAtom(port) ? "undefined" : "badtype",
     );
   },
   // End port_info/2
+  // Deps: []
+
+  // The BEAM returns a reference for a process other than the caller, and sends it the answer as a
+  // {Ref, Answer} message. Here the answer is always returned, which erlang:process_flag/3 takes too.
+  // Start process_flag/3
+  "process_flag/3": (pid, flag, value) => {
+    const process = Type.isPid(pid)
+      ? Interpreter.scheduler().lookup(pid)
+      : null;
+
+    if (process === null) {
+      return Type.atom("badtype");
+    }
+
+    const isValid =
+      Type.isAtom(flag) &&
+      Type.atomToString(flag) === "save_calls" &&
+      Type.isInteger(value) &&
+      Type.integerToBigInt(value) >= 0n &&
+      Type.integerToBigInt(value) <= 10_000n;
+
+    if (!isValid) {
+      return Type.atom("badarg");
+    }
+
+    const oldValue = process.flags?.get("save_calls") ?? Type.integer(0);
+
+    process.flags ??= new Map();
+    process.flags.set("save_calls", value);
+
+    return oldValue;
+  },
+  // End process_flag/3
   // Deps: []
 
   // Start time_unit/0

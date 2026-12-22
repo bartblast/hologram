@@ -8,8 +8,16 @@ import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
 
-const ref1 = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [3, 2, 1]);
-const ref2 = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [4, 3, 2]);
+const ref1 = Type.reference(
+  ERTS.nodeTable.CLIENT_NODE,
+  ERTS.nodeTable.clientCreation,
+  [3, 2, 1],
+);
+const ref2 = Type.reference(
+  ERTS.nodeTable.CLIENT_NODE,
+  ERTS.nodeTable.clientCreation,
+  [4, 3, 2],
+);
 
 describe("BinaryPatternRegistry", () => {
   beforeEach(() => {

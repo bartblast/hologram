@@ -15,6 +15,18 @@ groups() ->
      {overridden, [], [{nested, [], [in_overridden]}]},
      {top_no_props, [in_top_no_props]}].
 
+init_per_suite(Config) -> Config.
+
+end_per_suite(_Config) -> ok.
+
+init_per_group(_Name, Config) -> Config.
+
+end_per_group(_Name, _Config) -> ok.
+
+init_per_testcase(_Name, Config) -> Config.
+
+end_per_testcase(_Name, _Config) -> ok.
+
 first(Config) when is_list(Config) -> ?FIXTURE_VALUE = helper().
 
 in_flat(_Config) -> ok.

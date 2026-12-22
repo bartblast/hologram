@@ -14,6 +14,7 @@ import {
 import Bitstring from "../../assets/js/bitstring.mjs";
 import ERTS from "../../assets/js/erts.mjs";
 import HologramInterpreterError from "../../assets/js/errors/interpreter_error.mjs";
+import Interpreter from "../../assets/js/interpreter.mjs";
 import AtomOrder from "../../assets/js/persistent_map/atom_order.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -178,6 +179,29 @@ describe("Type", () => {
 
     it("returns a frozen object", () => {
       assert.isTrue(Object.isFrozen(Type.atom("test")));
+    });
+  });
+
+  describe("atomText()", () => {
+    it("atom", () => {
+      assert.equal(Type.atomText(Type.atom("abc")), "abc");
+    });
+
+    it("atom with empty text", () => {
+      assert.equal(Type.atomText(Type.atom("")), "");
+    });
+
+    it("not an atom", () => {
+      for (const term of [
+        Type.integer(1),
+        Type.integer(9007199254740992n),
+        Type.float(1.0),
+        Type.bitstring("abc"),
+        Type.list(),
+        Type.tuple([Type.atom("abc")]),
+      ]) {
+        assert.isNull(Type.atomText(term));
+      }
     });
   });
 
@@ -563,6 +587,76 @@ describe("Type", () => {
 
       assert.strictEqual(result.asyncLambda, asyncLambda);
       assert.strictEqual(result.lambda, lambda);
+    });
+  });
+
+  describe("compiledFunctionOf()", () => {
+    const newUniq = Type.bitstring("0123456789abcdef");
+    const lambda = (x, y, z) => Type.tuple([x, y, z]);
+    const asyncLambda = async (x, y, z) => Type.tuple([x, y, z]);
+    const name = "-my_fun/1-fun-0-";
+    const env = [Type.integer(1), Type.atom("a")];
+
+    const define = (...newUniqArg) =>
+      Interpreter.defineCompiledLambda(
+        "compiled_function_of_test",
+        name,
+        3,
+        2,
+        12345,
+        lambda,
+        ...newUniqArg,
+      );
+
+    // Both funs get the same uniq from the sequence, so they can be compared as a whole.
+    const assertSameFun = (definition, args, arity, compiledFunctionArgs) => {
+      ERTS.funSequence.reset();
+      const result = Type.compiledFunctionOf(definition, ...args);
+
+      ERTS.funSequence.reset();
+
+      const expected = Type.compiledFunction(
+        Type.atom("compiled_function_of_test"),
+        name,
+        arity,
+        2,
+        12345,
+        ...compiledFunctionArgs,
+      );
+
+      assert.deepStrictEqual(result, expected);
+    };
+
+    it("without env", () => {
+      assertSameFun(define(newUniq), [[]], 3, [[], lambda, newUniq]);
+    });
+
+    it("with env", () => {
+      assertSameFun(define(newUniq), [env], 1, [env, lambda, newUniq]);
+    });
+
+    it("with an async lambda and without env", () => {
+      assertSameFun(define(newUniq), [[], asyncLambda], 3, [
+        [],
+        lambda,
+        newUniq,
+        null,
+        asyncLambda,
+      ]);
+    });
+
+    it("with an async lambda and env", () => {
+      assertSameFun(define(newUniq), [env, asyncLambda], 1, [
+        env,
+        lambda,
+        newUniq,
+        null,
+        asyncLambda,
+      ]);
+    });
+
+    it("without new uniq", () => {
+      assertSameFun(define(), [env], 1, [env, lambda]);
     });
   });
 
@@ -1075,7 +1169,8 @@ describe("Type", () => {
       ERTS.nodeTable.reset();
 
       const node = ERTS.nodeTable.CLIENT_NODE;
-      const ref = Type.reference(node, 0, [3, 2, 1]);
+      const creation = ERTS.nodeTable.clientCreation;
+      const ref = Type.reference(node, creation, [3, 2, 1]);
       const result = Type.encodeMapKey(ref);
 
       assert.equal(result, "r0.1.2.3");
@@ -3049,6 +3144,33 @@ describe("Type", () => {
     });
   });
 
+  describe("isNonemptyList()", () => {
+    it("empty list", () => {
+      assert.isFalse(Type.isNonemptyList(Type.list()));
+    });
+
+    it("non-empty proper list", () => {
+      assert.isTrue(Type.isNonemptyList(Type.list([Type.integer(1)])));
+    });
+
+    it("improper list", () => {
+      const term = Type.improperList([Type.integer(1), Type.integer(2)]);
+      assert.isTrue(Type.isNonemptyList(term));
+    });
+
+    it("not a list", () => {
+      for (const term of [
+        Type.atom("abc"),
+        Type.integer(1),
+        Type.integer(9007199254740992n),
+        Type.float(1.0),
+        Type.tuple([Type.integer(1)]),
+      ]) {
+        assert.isFalse(Type.isNonemptyList(term));
+      }
+    });
+  });
+
   describe("isNumber()", () => {
     it("returns true for boxed floats", () => {
       const arg = Type.float(1.23);
@@ -3213,7 +3335,11 @@ describe("Type", () => {
 
   describe("isReference()", () => {
     it("returns true if the term is a reference", () => {
-      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      const term = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [1, 2, 3],
+      );
       assert.isTrue(Type.isReference(term));
     });
 
@@ -3338,6 +3464,38 @@ describe("Type", () => {
     it("returns false if the term is a map", () => {
       const term = Type.map([[Type.atom("a"), Type.integer(1)]]);
       assert.isFalse(Type.isTuple(term));
+    });
+  });
+
+  describe("isTupleOfSize()", () => {
+    it("tuple of the size", () => {
+      const term = Type.tuple([Type.integer(1), Type.integer(2)]);
+      assert.isTrue(Type.isTupleOfSize(term, 2));
+    });
+
+    it("empty tuple", () => {
+      assert.isTrue(Type.isTupleOfSize(Type.tuple(), 0));
+      assert.isFalse(Type.isTupleOfSize(Type.tuple(), 1));
+    });
+
+    it("tuple of another size", () => {
+      const term = Type.tuple([Type.integer(1), Type.integer(2)]);
+
+      assert.isFalse(Type.isTupleOfSize(term, 1));
+      assert.isFalse(Type.isTupleOfSize(term, 3));
+    });
+
+    it("not a tuple", () => {
+      for (const term of [
+        Type.atom("ab"),
+        Type.integer(2),
+        Type.integer(9007199254740992n),
+        Type.float(2.0),
+        Type.bitstring("ab"),
+        Type.list([Type.integer(1), Type.integer(2)]),
+      ]) {
+        assert.isFalse(Type.isTupleOfSize(term, 2));
+      }
     });
   });
 
@@ -4550,12 +4708,16 @@ describe("Type", () => {
     });
 
     it("returns a boxed reference", () => {
-      const result = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      const result = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [1, 2, 3],
+      );
 
       const expected = {
         type: "reference",
         node: ERTS.nodeTable.CLIENT_NODE,
-        creation: 0,
+        creation: ERTS.nodeTable.clientCreation,
         idWords: [1, 2, 3],
       };
 
@@ -4569,7 +4731,11 @@ describe("Type", () => {
     });
 
     it("doesn't register the client node", () => {
-      Type.reference(NodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      Type.reference(
+        NodeTable.CLIENT_NODE,
+        NodeTable.clientCreation,
+        [1, 2, 3],
+      );
 
       assert.deepStrictEqual(NodeTable.getKnownNodes(), []);
     });
@@ -4665,8 +4831,16 @@ describe("Type", () => {
       Type.integer(1),
     ]);
 
-    const owner = Type.pid(NodeTable.CLIENT_NODE, [1, 0, 0]);
-    const ref = Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]);
+    const owner = Type.pid(NodeTable.CLIENT_NODE, [
+      1,
+      0,
+      NodeTable.clientCreation,
+    ]);
+    const ref = Type.reference(
+      NodeTable.CLIENT_NODE,
+      NodeTable.clientCreation,
+      [3, 2, 1],
+    );
 
     it("without pid (defaults to nil)", () => {
       const result = Type.taskStruct(mfa, owner, ref);
@@ -4821,7 +4995,11 @@ describe("Type", () => {
     });
 
     it("reference", () => {
-      const term = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [1, 2, 3]);
+      const term = Type.reference(
+        ERTS.nodeTable.CLIENT_NODE,
+        ERTS.nodeTable.clientCreation,
+        [1, 2, 3],
+      );
       assert.equal(Type.typeOf(term), "reference");
     });
 

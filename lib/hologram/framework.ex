@@ -164,11 +164,6 @@ defmodule Hologram.Framework do
   @stdlib_status_opts [
     in_progress_erlang_funs: [],
     overrides: %{
-      # The dbg overrides go when :io.put_chars/2 runs on the client. The code dbg expands to always
-      # prints with IO.write/1, which is built on it, so it raises on the client whatever its argument.
-      {Kernel, :dbg, 0} => {:todo, 0},
-      {Kernel, :dbg, 1} => {:todo, 0},
-      {Kernel, :dbg, 2} => {:todo, 0},
       # Goes when pausable execution is on by default. Without it :erlang.hibernate/3 always raises.
       {Process, :hibernate, 3} => {:todo, 0},
       # Goes when the client supports receive. A function that uses it needs no override, as the bytecode
@@ -769,7 +764,7 @@ defmodule Hologram.Framework do
       iex> stdlib_status_opts()
       [
         in_progress_erlang_funs: [],
-        overrides: %{{Kernel, :dbg, 2} => {:todo, 0}, ...}
+        overrides: %{{Process, :hibernate, 3} => {:todo, 0}, ...}
       ]
   """
   @spec stdlib_status_opts :: keyword()

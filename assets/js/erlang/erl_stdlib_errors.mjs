@@ -6,6 +6,7 @@ import Erlang_Binary from "../erlang/binary.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Unicode from "../erlang/unicode.mjs";
 import ERTS from "../erts.mjs";
+import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
 
@@ -14,12 +15,363 @@ import Type from "../type.mjs";
 // Also, in such case add respective call graph edges in Hologram.CallGraph.list_runtime_mfas/1.
 
 const Erlang_Erl_Stdlib_Errors = {
+  // Mirrors erl_lint:check_format_string/2 when it's not strict. Returns {types}, the types of the
+  // arguments the format string takes ("float", "fun", "int", "string" or "term"), or {error} with
+  // the text that says what is wrong with it. The error is null for a control sequence that ends in
+  // an integer that is no character, for which OTP raises or gives a text that is no valid chardata,
+  // and for such an integer after a "~" with combining characters, for which OTP raises.
+  // Start _check_format_string/1
+  "_check_format_string/1": (format) => {
+    let chars;
+
+    if (Type.isAtom(format)) {
+      chars = Array.from(Type.atomToString(format), (char) =>
+        char.codePointAt(0),
+      );
+    } else if (Type.isBinary(format)) {
+      // OTP reads the bytes of a binary as characters, also when it's UTF-8 text.
+      chars = Array.from(Bitstring.toBytes(format));
+    } else {
+      chars = Type.listToArray(format).map((char) =>
+        Number(Type.integerToBigInt(char)),
+      );
+    }
+
+    // The character at the index as text, "" for one that is not ASCII and null after the end.
+    const at = (index) => {
+      if (index >= chars.length) {
+        return null;
+      }
+
+      return chars[index] >= 0 && chars[index] < 128
+        ? String.fromCharCode(chars[index])
+        : "";
+    };
+
+    const isDigit = (char) => char !== null && char >= "0" && char <= "9";
+
+    // No character below U+0300 combines with the one before it.
+    const isJoinedToTilde = (char) =>
+      char >= 0x300 &&
+      char <= 0x10ffff &&
+      Array.from(
+        ERTS.graphemeSegmenter.segment(`~${String.fromCodePoint(char)}`),
+      ).length === 1;
+
+    const typesByControl = {
+      "~": [],
+      n: [],
+      c: ["int"],
+      f: ["float"],
+      e: ["float"],
+      g: ["float"],
+      s: ["string"],
+      w: ["term"],
+      p: ["term"],
+      W: ["term", "int"],
+      P: ["term", "int"],
+      b: ["int"],
+      B: ["int"],
+      x: ["int", "string"],
+      X: ["int", "string"],
+      "+": ["term"],
+      "#": ["term"],
+      i: ["term"],
+    };
+
+    const types = [];
+    let index = 0;
+
+    const skipDigits = () => {
+      while (isDigit(at(index))) {
+        ++index;
+      }
+    };
+
+    while (index < chars.length) {
+      if (at(index++) !== "~") {
+        continue;
+      }
+
+      // OTP looks for "~" as a whole grapheme cluster, so one with combining characters after it starts
+      // no control sequence. It reads one integer past the cluster, and raises if that is no character.
+      if (isJoinedToTilde(chars[index])) {
+        while (isJoinedToTilde(chars[index])) {
+          ++index;
+        }
+
+        if (chars[index] < 0 || chars[index] > 0x10ffff) {
+          return {error: null};
+        }
+
+        continue;
+      }
+
+      // The field width. A "-" that nothing follows is left for the control character.
+      const widthIndex = at(index) === "-" ? index + 1 : index;
+
+      if (at(widthIndex) === "*") {
+        types.push("int");
+        index = widthIndex + 1;
+      } else if (isDigit(at(widthIndex))) {
+        index = widthIndex;
+        skipDigits();
+      }
+
+      // The precision, then the padding character, which can be any character.
+      let hasPrecision = false;
+
+      if (at(index) === ".") {
+        hasPrecision = true;
+        ++index;
+
+        if (at(index) === "*") {
+          types.push("int");
+          ++index;
+        } else {
+          skipDigits();
+        }
+      }
+
+      if (hasPrecision && at(index) === "." && at(index + 1) !== null) {
+        if (at(index + 1) === "*") {
+          types.push("int");
+        }
+
+        index += 2;
+      }
+
+      while (["K", "k", "l", "t"].includes(at(index))) {
+        if (at(index) === "K") {
+          types.push("fun");
+        }
+
+        ++index;
+      }
+
+      if (index >= chars.length) {
+        return {error: "truncated"};
+      }
+
+      const control = at(index);
+
+      if (!Object.hasOwn(typesByControl, control)) {
+        const char = chars[index];
+
+        const isCharacter =
+          char >= 0 && char <= 0x10ffff && !(char >= 0xd800 && char <= 0xdfff);
+
+        return {
+          error: isCharacter
+            ? `invalid control ~${String.fromCodePoint(char)}`
+            : null,
+        };
+      }
+
+      types.push(...typesByControl[control]);
+      ++index;
+    }
+
+    return {types};
+  },
+  // End _check_format_string/1
+  // Deps: []
+
+  // Mirrors OTP's private check_io_arguments/2, which says which of the arguments don't have the types
+  // that _check_format_string/1 gives for them. Returns the fragments that follow the device's.
+  // Start _check_io_arguments/2
+  "_check_io_arguments/2": (types, args) => {
+    const isOfType = (term, type) => {
+      switch (type) {
+        case "float":
+          return Type.isFloat(term);
+
+        case "fun":
+          return (
+            (Type.isAtom(term) &&
+              ["ordered", "reversed", "undefined"].includes(
+                Type.atomToString(term),
+              )) ||
+            Erlang_Erl_Stdlib_Errors["_must_be_fun/2"](term, 2) === ""
+          );
+
+        case "int":
+          return Type.isInteger(term);
+
+        // OTP rejects only a list for which unicode:characters_to_binary/1 raises, not one for which
+        // it returns an error tuple.
+        case "string":
+          return (
+            Type.isAtom(term) ||
+            Type.isBinary(term) ||
+            (Type.isList(term) && Erlang_Unicode["_utf8_need/1"](term))
+          );
+
+        default:
+          return true;
+      }
+    };
+
+    const errors = [];
+    let index = 0;
+    let rest = args;
+
+    while (
+      index < types.length &&
+      Type.isList(rest) &&
+      !Type.isEmptyList(rest)
+    ) {
+      const type = types[index];
+      ++index;
+
+      if (!isOfType(Type.listHead(rest), type)) {
+        const expected =
+          type === "fun"
+            ? "'undefined', 'ordered', 'reversed', or a fun that takes two arguments"
+            : `of type ${type === "int" ? "integer" : type}`;
+
+        errors.push(`element ${index} must be ${expected}`);
+      }
+
+      rest = Type.listTail(rest);
+    }
+
+    // Only an improper list leaves something here, as the caller has compared the lengths.
+    if (index < types.length || !Type.isEmptyList(rest)) {
+      Interpreter.raiseFunctionClauseError(
+        "erl_stdlib_errors",
+        "check_io_arguments",
+        3,
+        [
+          Type.list(types.slice(index).map((type) => Type.atom(type))),
+          rest,
+          Type.integer(index + 1),
+        ],
+      );
+    }
+
+    return errors.length === 0 ? [] : ["", errors.join("\n")];
+  },
+  // End _check_io_arguments/2
+  // Deps: [:erl_stdlib_errors._must_be_fun/2, :unicode._utf8_need/1]
+
+  // Mirrors OTP's private check_io_format/2 and the part of format_io_error_cause/4 that calls it.
+  // Takes the arguments or the arity from the frame, the reason the device gave, and whether the
+  // arguments start with the device. It ships only in apps that reach a function of :io that takes a
+  // format, so its texts are here and not in _expand_error/1, which ships in every app.
+  // Start _check_io_format/3
+  "_check_io_format/3": (argsOrArity, reason, hasDevice) => {
+    const isFormat = (term) =>
+      Type.isAtom(term) ||
+      Type.isBinary(term) ||
+      (Type.isProperList(term) &&
+        Type.listToArray(term).every((item) => Type.isInteger(item)));
+
+    const frameArgs = Type.isProperList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : [];
+
+    const formatArgs = hasDevice ? frameArgs.slice(1) : frameArgs;
+
+    if (formatArgs.length !== 1 && formatArgs.length !== 2) {
+      Interpreter.raiseFunctionClauseError(
+        "erl_stdlib_errors",
+        "check_io_format",
+        2,
+        [argsOrArity, reason],
+      );
+    }
+
+    const [format, args = Type.list()] = formatArgs;
+    const deviceFragments = hasDevice ? [""] : [];
+    const listError = Erlang_Erl_Stdlib_Errors["_must_be_list/1"](args);
+
+    if (!isFormat(format)) {
+      const fragments = [
+        ...deviceFragments,
+        "not a valid format string",
+        listError,
+      ];
+
+      // With a PID first, the call looks like io:format(Device, "text").
+      return Type.isPid(format) && isFormat(args)
+        ? [...fragments, {general: "possibly missing argument list"}]
+        : fragments;
+    }
+
+    if (listError === "not_list") {
+      return [...deviceFragments, "", listError];
+    }
+
+    const {error, types} =
+      Erlang_Erl_Stdlib_Errors["_check_format_string/1"](format);
+
+    // The server has no message to match for this error, and no fragments give the bare "argument
+    // error".
+    if (error === null) {
+      return [];
+    }
+
+    if (error !== undefined) {
+      return [...deviceFragments, `format string invalid (${error})`];
+    }
+
+    // OTP doesn't count the arguments in an improper list.
+    if (listError === "" && types.length !== Type.listLength(args)) {
+      const fragments = [...deviceFragments, "wrong number of arguments"];
+
+      // With an atom first, the call looks like io:format(user, "text").
+      return Type.isAtom(format)
+        ? [...fragments, {general: "possibly missing argument list"}]
+        : fragments;
+    }
+
+    const argumentFragments = Erlang_Erl_Stdlib_Errors["_check_io_arguments/2"](
+      types,
+      args,
+    );
+
+    if (argumentFragments.length > 0) {
+      return [...deviceFragments, ...argumentFragments];
+    }
+
+    const formatFailed = [...deviceFragments, "failed to format string"];
+    const reasonName = Type.atomToString(reason);
+
+    if (reasonName === "format") {
+      return formatFailed;
+    }
+
+    // Another reason doesn't say whether formatting failed or the device can't print the text, so the
+    // format runs once more, like in OTP. The functions of :io that take a format ship
+    // io_lib:format/2 already, so it's no dependency here.
+    try {
+      Interpreter.applySync(
+        Type.atom("io_lib"),
+        Type.atom("format"),
+        Type.list([format, args]),
+      );
+    } catch (error) {
+      // A JavaScript failure is passed on
+      if (error instanceof HologramBoxedError) {
+        return formatFailed;
+      }
+
+      throw error;
+    }
+
+    return [...deviceFragments, {general: `unknown error: ${reasonName}`}];
+  },
+  // End _check_io_format/3
+  // Deps: [:erl_stdlib_errors._check_format_string/1, :erl_stdlib_errors._check_io_arguments/2, :erl_stdlib_errors._must_be_list/1]
+
   // Mirrors OTP's private expand_error/1, returning boxed chardata. Every
-  // fragment text is colocated here. The formatter clauses and must_be_*
-  // helpers return tags, and fragments without an entry (e.g. "not present in
-  // map") are literal texts that pass through unchanged, like OTP's
-  // expand_error(Other) -> Other fallback. So do boxed binaries, which carry
-  // the texts built from an argument's bytes.
+  // fragment text is colocated here, except the ones of _check_io_format/3
+  // and _check_io_arguments/2, which don't ship in every app. The formatter
+  // clauses and must_be_* helpers return tags, and fragments without an entry
+  // (e.g. "not present in map") are literal texts that pass through unchanged,
+  // like OTP's expand_error(Other) -> Other fallback. So do boxed binaries,
+  // which carry the texts built from an argument's bytes.
   // Start _expand_error/1
   "_expand_error/1": (fragment) => {
     if (typeof fragment === "object") {
@@ -36,17 +388,29 @@ const Erlang_Erl_Stdlib_Errors = {
     }
 
     const texts = {
+      already_owner: "the process is already the owner of the table",
       bad_binary_list: "not a flat list of binaries",
       bad_binary_pattern: "not a valid pattern",
+      bad_boolean: "not a boolean value",
       bad_char: "not a valid character",
       bad_char_data: "not valid character data (an iodata term)",
       bad_encoding: "not a valid encoding",
       bad_endianness: "must be 'big' or 'little'",
       bad_hex_case: "not 'uppercase' or 'lowercase'",
+      bad_info_item: "not a valid info item",
       bad_iterator: "not a valid iterator",
+      bad_key: "not a key that exists in the table",
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
+      bad_table_name: "invalid table name (must be an atom)",
+      bad_update_op: "not a valid update operation",
       bitstring: "is a bitstring (expected a binary)",
+      calling_self: "the device is not allowed to be the current process",
+      counter_not_integer:
+        "the value in the given position, in the object, is not an integer",
+      dead_process: "the pid refers to a terminated process",
+      device_arguments: "the device does not exist",
+      device_terminated: "the device has terminated",
       domain_error: "is outside the domain for this function",
       empty_binary: "a zero-sized binary is not allowed",
       empty_tuple: "is an empty tuple",
@@ -65,11 +429,15 @@ const Erlang_Erl_Stdlib_Errors = {
         "not 'undefined', 'ordered', 'reversed', or a fun that takes two arguments",
       not_map_or_iterator: "not a map or an iterator",
       not_number: "not a number",
+      not_owner: "the current process is not the owner",
+      not_pid: "not a pid",
       not_proper_list: "not a proper list",
       not_regexp: "neither an iodata term nor a compiled regular expression",
       not_tuple: "not a tuple",
       not_tuple_or_list: "not a non-empty tuple or a list of non-empty tuples",
       range: "out of range",
+      same_as_keypos: "the position is the same as the key position",
+      update_op_range: "the position in the update operation is out of range",
     };
 
     return Type.bitstring(texts[fragment] ?? fragment);
@@ -427,8 +795,10 @@ const Erlang_Erl_Stdlib_Errors = {
   // End _format_error_map/3
   // Deps: [:erl_stdlib_errors._expand_error/1]
 
-  // Mirrors OTP's private format_ets_error/3 and its format_cause/2 and
-  // format_objects/2 helpers.
+  // Mirrors OTP's private format_ets_error/3 and its format_cause/2,
+  // format_default_tuple/2, format_non_negative_integer/1, format_object/2,
+  // format_objects/2, format_tuple/1, format_update_op/1, is_element_spec_top/1
+  // and is_update_op_top/1 helpers.
   // The cause is the boxed atom from the frame's error_info map (:none when
   // absent). A function without a clause of its own here is formatted by its
   // cause alone, like in OTP's catch-all clause. The clauses for functions
@@ -474,19 +844,26 @@ const Erlang_Erl_Stdlib_Errors = {
       }
     };
 
-    // Mirrors OTP's format_objects/2 after its clause head.
-    const formatObjects = (objects) => {
-      const isNonEmptyTuple = (term) =>
-        Type.isTuple(term) && Type.tupleSize(term) > 0;
+    const isNonEmptyTuple = (term) =>
+      Type.isTuple(term) && Type.tupleSize(term) > 0;
 
-      if (isNonEmptyTuple(objects)) {
+    // Mirrors OTP's format_tuple/1, but returns the only element of its list.
+    const formatTuple = (term) => {
+      if (isNonEmptyTuple(term)) {
         return "";
       }
 
-      if (Type.isTuple(objects)) {
-        return "empty_tuple";
-      }
+      return Type.isTuple(term) ? "empty_tuple" : "not_tuple";
+    };
 
+    // Mirrors OTP's format_default_tuple/2, but returns the only element of its list.
+    const formatDefaultTuple = (term) =>
+      causeName === "default" && Type.isTuple(term)
+        ? "default tuple too small"
+        : formatTuple(term);
+
+    // Mirrors OTP's format_objects/2 after its clause head.
+    const formatObjects = (objects) => {
       if (Type.isList(objects)) {
         return Type.isProperList(objects) &&
           Type.listToArray(objects).every(isNonEmptyTuple)
@@ -494,24 +871,135 @@ const Erlang_Erl_Stdlib_Errors = {
           : "not_tuple_or_list";
       }
 
-      return "not_tuple";
+      return formatTuple(objects);
     };
 
-    if (funName === "insert") {
-      // OTP's clause head is [_, Term | _], and the last of the args of an improper list is its
-      // tail.
+    // Mirrors OTP's format_non_negative_integer/1, which takes no 0 despite its name.
+    const formatPosition = (term) => {
+      if (!Type.isInteger(term)) {
+        return "not_integer";
+      }
+
+      return Type.integerToBigInt(term) < 1n ? "range" : "";
+    };
+
+    const isElementSpec = (term) =>
+      Type.isTuple(term) &&
+      Type.tupleSize(term) === 2 &&
+      Type.isInteger(Type.tupleGet(term, 0)) &&
+      Type.tupleGet(term, 0) > 0;
+
+    // Mirrors lists:all/2, which OTP checks a list of element specs or update operations with. It
+    // raises for an improper list when all of the items before the tail pass. The error has no args,
+    // because one of them is OTP's own fun, which has no term here.
+    const isEvery = (list, predicate) => {
+      const items = Type.listToArray(list);
+
+      if (Type.isProperList(list)) {
+        return items.every(predicate);
+      }
+
+      if (items.slice(0, -1).every(predicate)) {
+        Interpreter.raiseFunctionClauseError("lists", "all_1", 2);
+      }
+
+      return false;
+    };
+
+    const isUpdateOp = (term) => {
+      if (!Type.isTuple(term)) {
+        return Type.isInteger(term);
+      }
+
+      const size = Type.tupleSize(term);
+
+      return (
+        (size === 2 || size === 4) &&
+        Type.tupleToArray(term).every((element) => Type.isInteger(element))
+      );
+    };
+
+    // Mirrors OTP's format_update_op/1.
+    const formatUpdateOp = (term) => {
+      const isValid = Type.isList(term)
+        ? isEvery(term, isUpdateOp)
+        : isUpdateOp(term);
+
+      return isValid ? "" : "bad_update_op";
+    };
+
+    // Raises unless the args match [_, Term | _], the clause head of OTP's format_object/2 and
+    // format_objects/2.
+    const requireSecondArg = (helperName) => {
+      // The last of the args of an improper list is its tail.
       const minLength = Type.isProperList(argsOrArity) ? 2 : 3;
 
       if (args === null || args.length < minLength) {
         Interpreter.raiseFunctionClauseError(
           "erl_stdlib_errors",
-          "format_objects",
+          helperName,
           2,
           [argsOrArity, cause],
         );
       }
+    };
+
+    if (funName === "delete_object") {
+      requireSecondArg("format_object");
+
+      return [formatCause(), formatTuple(args[1])];
+    }
+
+    if (
+      funName === "give_away" &&
+      args?.length === 3 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      if (causeName === "owner") {
+        return [tableError, "already_owner"];
+      }
+
+      if (causeName === "not_owner") {
+        return [tableError, "not_owner"];
+      }
+
+      if (!Type.isPid(args[1])) {
+        return [tableError, "not_pid"];
+      }
+
+      return [tableError, tableError === "" ? "dead_process" : ""];
+    }
+
+    if (funName === "info") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_info_item"] : [tableError];
+    }
+
+    if (funName === "insert" || funName === "insert_new") {
+      requireSecondArg("format_objects");
 
       return [formatCause(), formatObjects(args[1])];
+    }
+
+    // With 4 args the last one is the default, which OTP leaves out.
+    if (
+      funName === "lookup_element" &&
+      (args?.length === 3 || args?.length === 4) &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+      const positionError = formatPosition(args[2]);
+
+      if (causeName === "badkey") {
+        return [tableError, "bad_key", positionError];
+      }
+
+      return tableError === "" && positionError === ""
+        ? ["", "", "position is greater than the size of the object"]
+        : [tableError, "", positionError];
     }
 
     if (
@@ -531,10 +1019,247 @@ const Erlang_Erl_Stdlib_Errors = {
         : ["", "bad_options"];
     }
 
+    if (["next", "next_lookup", "prev", "prev_lookup"].includes(funName)) {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_key"] : [tableError];
+    }
+
+    if (
+      funName === "rename" &&
+      args?.length === 2 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+      const nameError = Type.isAtom(args[1]) ? "" : "bad_table_name";
+
+      return tableError === "" && nameError === ""
+        ? ["", "name_already_exists"]
+        : [tableError, nameError];
+    }
+
+    if (funName === "safe_fixtable") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_boolean"] : [tableError];
+    }
+
+    if (funName === "setopts") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_options"] : [tableError];
+    }
+
+    if (funName === "slot") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "range"] : [tableError];
+    }
+
+    if (
+      funName === "update_counter" &&
+      (args?.length === 3 || args?.length === 4) &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      // With 4 args OTP looks at the other ones only when the table is fine.
+      if (args.length === 4 && tableError !== "") {
+        return [tableError];
+      }
+
+      // OTP leaves the default out when the position is out of range.
+      if (causeName === "position") {
+        return [tableError, "", "update_op_range"];
+      }
+
+      const defaultErrors =
+        args.length === 4 ? [formatDefaultTuple(args[3])] : [];
+
+      if (causeName === "keypos") {
+        return [tableError, "", "same_as_keypos", ...defaultErrors];
+      }
+
+      const updateOpError = formatUpdateOp(args[2]);
+
+      if (causeName === "badkey") {
+        return [tableError, "bad_key", updateOpError, ...defaultErrors];
+      }
+
+      const hasOtherError = [tableError, updateOpError, ...defaultErrors].some(
+        (error) => error !== "",
+      );
+
+      // The counter is to blame when nothing else is. With 3 args OTP also wants no cause for that.
+      return !hasOtherError && (args.length === 4 || causeName === "none")
+        ? ["", "", "counter_not_integer"]
+        : [tableError, "", updateOpError, ...defaultErrors];
+    }
+
+    if (
+      funName === "update_element" &&
+      (args?.length === 3 || args?.length === 4) &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      if (causeName === "keypos") {
+        return [tableError, "", "same_as_keypos"];
+      }
+
+      if (causeName === "position") {
+        return [tableError, "", "update_op_range"];
+      }
+
+      const isValidSpec = Type.isList(args[2])
+        ? isEvery(args[2], isElementSpec)
+        : isElementSpec(args[2]);
+
+      const defaultError = args.length === 4 ? formatDefaultTuple(args[3]) : "";
+
+      if (defaultError !== "") {
+        return [tableError, "", "", defaultError];
+      }
+
+      if (!isValidSpec) {
+        return [tableError, "", "is not a valid element specification"];
+      }
+
+      // With 3 args OTP blames the position only when the table is fine.
+      return tableError === "" || args.length === 4
+        ? [tableError, "", "range"]
+        : [tableError, ""];
+    }
+
+    if (funName === "whereis") {
+      return ["bad_table_name"];
+    }
+
     return [formatCause()];
   },
   // End _format_ets_error/3
   // Deps: [:erl_stdlib_errors._must_be_list/1]
+
+  // Mirrors OTP's private format_io_error/3 and its format_io_error/4 and format_io_error_cause/4
+  // helpers. The cause is {io, Reason} when the io module found the error itself, and
+  // {device, Reason} when it's the device's reply. OTP explains a reason of a device that is a POSIX
+  // error or a failed translation to latin1 too. The browser's devices never answer with them to the
+  // requests of these functions, so those clauses are omitted. The atoms they do answer with need no
+  // quotes.
+  // TODO: in #2733, explain these reasons of a device process the app wrote, and quote its atoms.
+  // Start _format_io_error/3
+  "_format_io_error/3": (fun, argsOrArity, cause) => {
+    const args = Type.isProperList(argsOrArity)
+      ? Type.listToArray(argsOrArity)
+      : null;
+    const funName = Type.isAtom(fun) ? Type.atomToString(fun) : null;
+
+    const [origin, reason] =
+      Type.isTuple(cause) && Type.tupleSize(cause) === 2
+        ? Type.tupleToArray(cause)
+        : [null, null];
+
+    const originName =
+      origin !== null && Type.isAtom(origin) ? Type.atomToString(origin) : null;
+    const reasonName =
+      reason !== null && Type.isAtom(reason) ? Type.atomToString(reason) : null;
+
+    // The numbers of arguments with which the function takes the device first.
+    const aritiesWithDevice = {
+      format: [3],
+      fwrite: [3],
+      nl: [1],
+      put_chars: [2, 3],
+      write: [2],
+    };
+
+    const hasDevice =
+      Object.hasOwn(aritiesWithDevice, funName) &&
+      aritiesWithDevice[funName].includes(args?.length);
+
+    const raiseFunctionClause = () => {
+      Interpreter.raiseFunctionClauseError(
+        "erl_stdlib_errors",
+        "format_io_error",
+        4,
+        [
+          funName === "fwrite" ? Type.atom("format") : fun,
+          argsOrArity,
+          cause,
+          Type.boolean(hasDevice),
+        ],
+      );
+    };
+
+    if (originName === "io") {
+      const fragments = {
+        arguments: "device_arguments",
+        calling_self: "calling_self",
+        terminated: "device_terminated",
+      };
+
+      if (!Object.hasOwn(fragments, reasonName)) {
+        raiseFunctionClause();
+      }
+
+      const fragment = fragments[reasonName];
+
+      return hasDevice ? [fragment] : [{general: fragment}];
+    }
+
+    if (originName !== "device") {
+      raiseFunctionClause();
+    }
+
+    // OTP's formatter crashes when the reason isn't an atom, like the {put_chars, unicode, Chars}
+    // of the user device, or when the arguments are missing. Elixir rescues that into the bare
+    // "argument error", which no fragments give.
+    if (reasonName === null) {
+      return [];
+    }
+
+    switch (funName) {
+      // The checker ships only with the functions of :io that take a format, so it's no dependency
+      // here, which would put it in every app. A missing function reads as one that raises, hence
+      // the check for an own property.
+      case "format":
+      case "fwrite":
+        return Object.hasOwn(Erlang_Erl_Stdlib_Errors, "_check_io_format/3")
+          ? Erlang_Erl_Stdlib_Errors["_check_io_format/3"](
+              argsOrArity,
+              reason,
+              hasDevice,
+            )
+          : [];
+
+      case "nl":
+      case "write":
+        return [{general: `unknown error: ${reasonName}`}];
+
+      case "put_chars": {
+        if (!Type.isList(argsOrArity) || Type.isEmptyList(argsOrArity)) {
+          return [];
+        }
+
+        // With an encoding given, OTP checks it in place of the characters.
+        const charsError = Erlang_Erl_Stdlib_Errors["_unicode_char_data/1"](
+          hasDevice ? args[1] : Type.listHead(argsOrArity),
+        );
+
+        const fragment =
+          charsError === ""
+            ? {general: `unknown error: ${reasonName}`}
+            : charsError;
+
+        return hasDevice ? ["", fragment] : [fragment];
+      }
+
+      default:
+        return [];
+    }
+  },
+  // End _format_io_error/3
+  // Deps: [:erl_stdlib_errors._unicode_char_data/1]
 
   // Mirrors OTP's private format_lists_error/2. The keymember and keysearch
   // clauses delegate to the keyfind clause, like OTP's do. The increment
@@ -1298,12 +2023,14 @@ const Erlang_Erl_Stdlib_Errors = {
   // recurse.
   // Start _unicode_char_data/1
   "_unicode_char_data/1": (chars) => {
-    const result = Erlang_Unicode["_chardata_to_utf8_binary/1"](chars);
+    const isValid =
+      Erlang_Unicode["_utf8_need/1"](chars) &&
+      Erlang_Unicode["_build_utf8/2"](chars, false).reason === null;
 
-    return result === null || Type.isTuple(result) ? "bad_char_data" : "";
+    return isValid ? "" : "bad_char_data";
   },
   // End _unicode_char_data/1
-  // Deps: [:unicode._chardata_to_utf8_binary/1]
+  // Deps: [:unicode._build_utf8/2, :unicode._utf8_need/1]
 
   // Mirrors OTP's private unicode_encoding/1, which probes the term by
   // attempting a conversion with it as the encoding. The client checks
@@ -1381,6 +2108,14 @@ const Erlang_Erl_Stdlib_Errors = {
         );
         break;
 
+      case "io":
+        fragments = Erlang_Erl_Stdlib_Errors["_format_io_error/3"](
+          frame.function,
+          frame.arityOrArgs,
+          cause,
+        );
+        break;
+
       case "lists":
         fragments = Erlang_Erl_Stdlib_Errors["_format_lists_error/2"](
           frame.function,
@@ -1428,7 +2163,7 @@ const Erlang_Erl_Stdlib_Errors = {
     );
   },
   // End format_error/2
-  // Deps: [:erl_stdlib_errors._format_binary_error/3, :erl_stdlib_errors._format_error_map/3, :erl_stdlib_errors._format_ets_error/3, :erl_stdlib_errors._format_lists_error/2, :erl_stdlib_errors._format_maps_error/2, :erl_stdlib_errors._format_math_error/2, :erl_stdlib_errors._format_re_error/3, :erl_stdlib_errors._format_unicode_error/2]
+  // Deps: [:erl_stdlib_errors._format_binary_error/3, :erl_stdlib_errors._format_error_map/3, :erl_stdlib_errors._format_ets_error/3, :erl_stdlib_errors._format_io_error/3, :erl_stdlib_errors._format_lists_error/2, :erl_stdlib_errors._format_maps_error/2, :erl_stdlib_errors._format_math_error/2, :erl_stdlib_errors._format_re_error/3, :erl_stdlib_errors._format_unicode_error/2]
 };
 
 export default Erlang_Erl_Stdlib_Errors;

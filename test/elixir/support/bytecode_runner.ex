@@ -14,6 +14,7 @@ defmodule Hologram.Test.BytecodeRunner do
   alias Hologram.Compiler.Bytecode.Constant
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.PauseTargets
+  alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.Encoder
@@ -91,6 +92,61 @@ defmodule Hologram.Test.BytecodeRunner do
   """
   @spec families() :: [module]
   def families, do: @families
+
+  @doc """
+  Returns the given JS of compiled modules with the names they share declared before it, as a build
+  puts it in a bundle (see `Hologram.Compiler.Bytecode.SharedNames`).
+  """
+  @spec with_shared_names([String.t()]) :: String.t()
+  def with_shared_names(modules_js) do
+    {extracted_js, names} =
+      modules_js
+      |> Enum.map(&SharedNames.extract/1)
+      |> Enum.unzip()
+
+    declarations_js =
+      names
+      |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+      |> SharedNames.declarations_js()
+
+    Enum.join([declarations_js | extracted_js], "\n")
+  end
+
+  @doc """
+  Whether the given script, minified by esbuild, defines the given function from its bytecode with the
+  given function of the interpreter, like `"defineErlangFunction"`.
+
+  The code of a module calls the interpreter's function by a short name its bundle declares, and keeps
+  the module's name in a variable. esbuild renames both, and writes the module's name in place of its
+  variable when it's used only once.
+  """
+  @spec defined_in_minified?(String.t(), String.t(), module, atom | String.t(), arity) :: boolean
+  def defined_in_minified?(js, define, module, function, arity) do
+    args = ~s'"#{function}",#{arity},'
+
+    # What calls the interpreter's function: its short name, or its full name in code rendered
+    # another way, like a hand port's.
+    short_names =
+      ~r/[{,]#{define}:([\w$]+)[,}]/
+      |> Regex.scan(js, capture: :all_but_first)
+      |> Enum.map(fn [short_name] -> "(?<![\\w$.])" <> Regex.escape(short_name) end)
+
+    callees = Enum.join(["\\.#{define}" | short_names], "|")
+
+    # The module's code ends with its IIFE, as another module can use the same variable name. esbuild
+    # can join the IIFEs of modules with commas, so what follows the call isn't always a semicolon.
+    code_by_name =
+      Regex.scan(~r/\blet ([\w$]+)="#{Regex.escape("#{module}")}"[,;](.*?)\}\)\(\)/s, js,
+        capture: :all_but_first
+      )
+
+    calls? = fn code, module_js ->
+      code =~ Regex.compile!("(?:#{callees})" <> Regex.escape("(#{module_js},#{args}"))
+    end
+
+    calls?.(js, ~s'"#{module}"') or
+      Enum.any?(code_by_name, fn [name, code] -> calls?.(code, name) end)
+  end
 
   @doc """
   Compiles Erlang module source, with its own -module and -export, to a BEAM binary, with extra
@@ -290,7 +346,8 @@ defmodule Hologram.Test.BytecodeRunner do
   end
 
   # The JS of every module of a run, all compiled with one pausable set, since a module enters or
-  # calls another one's function by it.
+  # calls another one's function by it. As in a build, one block declares the names the modules share.
+  # It's in braces with the modules, since a run can hold the code of more than one pass.
   defp modules_js(beam_file, other_beam_files, made_fun?, opts, pausable) do
     families = Keyword.get(opts, :families, @families)
     made_fun_beam_files = if made_fun?, do: [made_fun_beam_file()], else: []
@@ -322,7 +379,8 @@ defmodule Hologram.Test.BytecodeRunner do
 
     made_fun_js
     |> Enum.concat([main_js | other_js])
-    |> Enum.join("\n")
+    |> with_shared_names()
+    |> then(&"{\n#{&1}\n}")
   end
 
   defp pausable_mfas(nil, _beam_files, _opts), do: MapSet.new()

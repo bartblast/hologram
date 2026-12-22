@@ -39,11 +39,12 @@ defmodule Hologram.Test.StdlibSuiteTest do
                modules: [Helper, Required, SecondByName, FirstByName, Evaluated],
                beam_dir: beam_dir,
                cases: [
-                 {SecondByName, :"test top level"},
-                 {SecondByName, :"test block described"},
-                 {SecondByName, :"test failing"},
-                 {FirstByName, :"test in the other module"}
-               ]
+                 %{module: SecondByName, name: :"test top level", groups: []},
+                 %{module: SecondByName, name: :"test block described", groups: []},
+                 %{module: SecondByName, name: :"test failing", groups: []},
+                 %{module: FirstByName, name: :"test in the other module", groups: []}
+               ],
+               callbacks: []
              }
     end
 
@@ -91,7 +92,7 @@ defmodule Hologram.Test.StdlibSuiteTest do
       end
       """)
 
-      assert %{modules: [FirstByName], cases: [{FirstByName, :"test only one"}]} =
+      assert %{modules: [FirstByName], cases: [%{module: FirstByName, name: :"test only one"}]} =
                compile_elixir!(path, beam_dir)
     end
 
@@ -107,22 +108,71 @@ defmodule Hologram.Test.StdlibSuiteTest do
   end
 
   describe "compile_otp!/2" do
-    test "gives each case of all/0 and its groups once", %{beam_dir: beam_dir} do
+    test "gives the cases of all/0 once per group they're in, each place of a group with its own id",
+         %{beam_dir: beam_dir} do
+      outer = %{id: 1, name: :outer}
+      first_flat = %{id: 4, name: :flat}
+      second_flat = %{id: 5, name: :flat}
+      overridden = %{id: 7, name: :overridden}
+
       assert compile_otp!(@otp_path, beam_dir) == %StdlibSuite{
                kind: :otp,
                modules: [:fixture_SUITE],
                beam_dir: beam_dir,
                cases: [
-                 {:fixture_SUITE, :first},
-                 {:fixture_SUITE, :in_outer},
-                 {:fixture_SUITE, :in_inner},
-                 {:fixture_SUITE, :in_no_props},
-                 {:fixture_SUITE, :in_flat},
-                 {:fixture_SUITE, :with_props},
-                 {:fixture_SUITE, :in_top_no_props},
-                 {:fixture_SUITE, :in_overridden}
+                 fixture_case(:first, []),
+                 fixture_case(:in_outer, [outer]),
+                 fixture_case(:in_inner, [outer, %{id: 2, name: :inner}]),
+                 fixture_case(:in_no_props, [outer, %{id: 3, name: :no_props}]),
+                 fixture_case(:in_flat, [outer, first_flat]),
+                 fixture_case(:first, [outer, first_flat]),
+                 fixture_case(:with_props, []),
+                 fixture_case(:in_flat, [second_flat]),
+                 fixture_case(:first, [second_flat]),
+                 fixture_case(:in_top_no_props, [%{id: 6, name: :top_no_props}]),
+                 fixture_case(:in_overridden, [overridden, %{id: 8, name: :nested}])
+               ],
+               callbacks: [
+                 init_per_suite: 1,
+                 end_per_suite: 1,
+                 init_per_group: 2,
+                 end_per_group: 2,
+                 init_per_testcase: 2,
+                 end_per_testcase: 2
                ]
              }
+    end
+
+    test "gives a case listed twice in one group twice", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "fixture_SUITE.erl")
+
+      File.write!(path, """
+      -module(fixture_SUITE).
+      -export([all/0, groups/0, my_case/1]).
+      all() -> [{group, my_group}].
+      groups() -> [{my_group, [], [my_case, my_case]}].
+      my_case(_Config) -> ok.
+      """)
+
+      suite_case = fixture_case(:my_case, [%{id: 1, name: :my_group}])
+
+      assert %{cases: [^suite_case, ^suite_case]} = compile_otp!(path, beam_dir)
+    end
+
+    test "gives only the callbacks the suite exports", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
+      path = Path.join(tmp_dir, "fixture_SUITE.erl")
+
+      # Common Test doesn't call the ones with another arity.
+      File.write!(path, """
+      -module(fixture_SUITE).
+      -export([all/0, end_per_testcase/1, end_per_testcase/2, init_per_testcase/3]).
+      all() -> [].
+      end_per_testcase(_Config) -> ok.
+      end_per_testcase(_Name, _Config) -> ok.
+      init_per_testcase(_Name, _Config, _Other) -> ok.
+      """)
+
+      assert %{callbacks: [end_per_testcase: 2]} = compile_otp!(path, beam_dir)
     end
 
     test "puts the module on the code path", %{beam_dir: beam_dir} do
@@ -141,7 +191,8 @@ defmodule Hologram.Test.StdlibSuiteTest do
       only_one(_Config) -> ok.
       """)
 
-      assert %{cases: [{:fixture_SUITE, :only_one}]} = compile_otp!(path, beam_dir)
+      assert %{cases: [%{module: :fixture_SUITE, name: :only_one, groups: []}]} =
+               compile_otp!(path, beam_dir)
     end
 
     test "raises with the compile errors", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
@@ -154,4 +205,6 @@ defmodule Hologram.Test.StdlibSuiteTest do
                "compiling #{path} failed:\n#{path}:3:10: variable 'Missing' is unbound\n"
     end
   end
+
+  defp fixture_case(name, groups), do: %{module: :fixture_SUITE, name: name, groups: groups}
 end

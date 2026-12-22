@@ -12,6 +12,7 @@ defmodule Hologram.Test.StdlibPage do
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
+  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.StdlibSuite
 
   @root Path.expand("../../..", __DIR__)
@@ -24,9 +25,13 @@ defmodule Hologram.Test.StdlibPage do
   @page_js_path Path.join(@root, "test/javascript/support/stdlib_page.mjs")
 
   @doc """
-  Builds the page into the given dir and returns its file name. On the page,
-  `runCase(module, name)`, with both names as strings, runs a case and returns a promise of its
-  result as JSON, in the format of `Hologram.Test.BytecodeRunner`.
+  Builds the page into the given dir and returns its file name. The page has these functions, which
+  take names as strings and return a promise of the results as JSON (see stdlib_page.mjs):
+
+    * `openScope(module, group)` - calls the init callback of the group, or of the suite when the
+      group is null. The groups and cases run until the scope is closed get the config it returns
+    * `runCase(module, name)` - runs a case with the case callbacks around it
+    * `closeScope(module, group)` - calls the end callback of the scope opened last
   """
   @spec build!(StdlibSuite.t(), Path.t()) :: String.t()
   def build!(suite, static_dir) do
@@ -94,10 +99,19 @@ defmodule Hologram.Test.StdlibPage do
         supervisor: sup
       )
 
-    case_edges = for {module, name} <- suite.cases, do: {@case_entry, {module, name, 1}}
+    # A case is listed once per group it's in.
+    case_edges =
+      suite.cases
+      |> Enum.map(&{@case_entry, {&1.module, &1.name, 1}})
+      |> Enum.uniq()
+
+    callback_edges =
+      for module <- suite.modules,
+          {name, arity} <- suite.callbacks,
+          do: {@case_entry, {module, name, arity}}
 
     call_graph
-    |> CallGraph.add_edges(case_edges)
+    |> CallGraph.add_edges(case_edges ++ callback_edges)
     |> CallGraph.add_non_discoverable_edges()
 
     no_diff = %{added_modules: [], edited_modules: [], removed_modules: []}
@@ -128,13 +142,14 @@ defmodule Hologram.Test.StdlibPage do
     suite_js =
       suite_mfas
       |> Enum.group_by(&elem(&1, 0), fn {_module, name, arity} -> {name, arity} end)
-      |> Enum.map_join("\n", fn {module, functions} ->
+      |> Enum.map(fn {module, functions} ->
         compile_module(PLT.get!(erlang_info_plt, module), functions, mfa_sets)
       end)
+      |> BytecodeRunner.with_shared_names()
 
     clause_heads_js = Compiler.render_manually_ported_clause_heads(ir_plt, [])
 
-    {functions_js, runner_js(suite.kind, clause_heads_js <> "\n\n" <> suite_js, app_versions)}
+    {functions_js, runner_js(suite, clause_heads_js <> "\n\n" <> suite_js, app_versions)}
   end
 
   defp build_module_info_plt(suite, suite_modules, sup) do
@@ -169,7 +184,9 @@ defmodule Hologram.Test.StdlibPage do
   end
 
   # The config has stacktraces on, since the BEAM always has them and OTP suites match on them.
-  defp runner_js(kind, definitions_js, app_versions) do
+  defp runner_js(suite, definitions_js, app_versions) do
+    callbacks = Enum.map(suite.callbacks, fn {name, arity} -> "#{name}/#{arity}" end)
+
     start_opts = %{
       appVersions: Map.new(app_versions),
       config: %{stacktraces: true},
@@ -177,7 +194,7 @@ defmodule Hologram.Test.StdlibPage do
     }
 
     """
-    import {deps, runCase, start} from #{Jason.encode!(@page_js_path)};
+    import {closeScope, deps, openScope, runCase, start} from #{Jason.encode!(@page_js_path)};
 
     const {
       Bitstring,
@@ -197,7 +214,14 @@ defmodule Hologram.Test.StdlibPage do
 
     #{definitions_js}
 
-    globalThis.runCase = (module, name) => runCase(module, name, #{case_arg_js(kind)});
+    const run = {
+      callbacks: #{Jason.encode!(callbacks)},
+      configs: [#{case_arg_js(suite.kind)}],
+    };
+
+    globalThis.closeScope = (module, group) => closeScope(run, module, group);
+    globalThis.openScope = (module, group) => openScope(run, module, group);
+    globalThis.runCase = (module, name) => runCase(run, module, name);
     """
   end
 

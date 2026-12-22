@@ -972,21 +972,31 @@ describe("ErlangTermPrinter", () => {
     describe("pid, port, reference and fun, not checked against the BEAM's output", () => {
       it("pid", () => {
         assert.equal(
-          printValue(Type.pid(NodeTable.CLIENT_NODE, [94, 0, 0])),
+          printValue(
+            Type.pid(NodeTable.CLIENT_NODE, [94, 0, NodeTable.clientCreation]),
+          ),
           "<0.94.0>",
         );
       });
 
       it("port", () => {
         assert.equal(
-          printValue(Type.port(NodeTable.CLIENT_NODE, [5, 0])),
+          printValue(
+            Type.port(NodeTable.CLIENT_NODE, [5, NodeTable.clientCreation]),
+          ),
           "#Port<0.5>",
         );
       });
 
       it("reference", () => {
         assert.equal(
-          printValue(Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1])),
+          printValue(
+            Type.reference(
+              NodeTable.CLIENT_NODE,
+              NodeTable.clientCreation,
+              [3, 2, 1],
+            ),
+          ),
           "#Ref<0.1.2.3>",
         );
       });

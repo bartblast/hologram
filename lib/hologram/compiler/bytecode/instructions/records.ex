@@ -4,7 +4,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
   # Native records (#2416).
   #
   # Module and record names reach the runtime as atom texts (JS strings), the keys
-  # Interpreter.defineNativeRecord registers records under.
+  # Interpreter.defineNativeRecord registers records under. The current module's name is the output's
+  # constant m.
 
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Context
@@ -54,7 +55,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
     module =
       case access do
         :external -> "null"
-        :auto_local -> string(context.module)
+        :auto_local -> "m"
       end
 
     {"if (!Interpreter.isNativeRecordAccessible(#{src}, #{module})) #{jump}", new_context}
@@ -146,7 +147,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Records do
   # The call a put_record compiles to, up to its field names and values: a create without a source
   # (a local one in the current module, an external one checking the export), an update with one.
   defp put_record_call({:atom, name}, nil, context) do
-    {"Interpreter.createNativeRecord(#{string(context.module)}, #{string(name)}, false, ",
+    {"Interpreter.createNativeRecord(m, #{string(name)}, false, ",
      Context.put_call(context, {:records, context.module})}
   end
 

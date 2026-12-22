@@ -7,6 +7,7 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
+  alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
 
   @module :bytecode_pausable_execution_test
@@ -95,6 +96,55 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       assert calls[{:f, 1}] == MapSet.new([{:erlang, :send, 2}, {:lists, :reverse, 1}])
       assert calls[{:g, 1}] == MapSet.new()
+    end
+  end
+
+  describe "list_calls/2, a function that names kernel_sup" do
+    setup do
+      source = """
+      -module(#{@module}).
+      -export([operand/0, literal/0, neither/0]).
+      operand() -> supervisor:which_children(kernel_sup).
+      literal() -> {local, kernel_sup}.
+      neither() -> {local, kernel_safe_sup}.
+      """
+
+      beam_file =
+        source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      [beam_file: beam_file]
+    end
+
+    test "calls the function that starts it when pausable execution is on", %{
+      beam_file: beam_file
+    } do
+      enable_pausable_execution()
+      calls = list_calls(beam_file)
+      starter = {:hologram_kernel, :start, 1}
+
+      assert calls[{:operand, 0}] == MapSet.new([starter, {:supervisor, :which_children, 1}])
+      assert calls[{:literal, 0}] == MapSet.new([starter])
+      assert calls[{:neither, 0}] == MapSet.new()
+    end
+
+    test "doesn't call the function that starts it when pausable execution is off", %{
+      beam_file: beam_file
+    } do
+      calls = list_calls(beam_file)
+
+      assert calls[{:operand, 0}] == MapSet.new([{:supervisor, :which_children, 1}])
+      assert calls[{:literal, 0}] == MapSet.new()
+    end
+  end
+
+  describe "CallGraph" do
+    test "start/1 takes the setting" do
+      refute CallGraph.start().pausable_execution?
+
+      enable_pausable_execution()
+      assert CallGraph.start().pausable_execution?
     end
   end
 

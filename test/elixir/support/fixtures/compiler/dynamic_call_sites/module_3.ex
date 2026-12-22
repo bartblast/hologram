@@ -18,6 +18,8 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
 
   def calls_repeated(module), do: {target(module, []), target(Module2, [])}
 
+  def hibernate_call(module), do: :erlang.hibernate(__MODULE__, :target, [module, []])
+
   def local_call(module), do: target(module, [])
 
   def other(module), do: module
@@ -46,4 +48,12 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
   end
 
   def target(module, fields), do: {module, fields}
+
+  def timer_functions(module) do
+    {
+      :timer.apply_after(1, __MODULE__, :target, [module, []]),
+      :timer.apply_interval(1, __MODULE__, :target, [module, []]),
+      :timer.apply_repeatedly(1, __MODULE__, :target, [module, []])
+    }
+  end
 end

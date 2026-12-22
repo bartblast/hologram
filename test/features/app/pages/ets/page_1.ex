@@ -7,6 +7,9 @@ defmodule HologramFeatureTests.Ets.Page1 do
   alias Hologram.UI.Link
   alias HologramFeatureTests.Ets.Page2
 
+  # OTP's spec of :ets.setopts/2 leaves out the :protection option.
+  @dialyzer {:no_return, use_table_settings: 1}
+
   route "/ets/1"
 
   layout HologramFeatureTests.Components.DefaultLayout
@@ -25,6 +28,12 @@ defmodule HologramFeatureTests.Ets.Page1 do
       <button $click="create_named_table"> Create named table </button>
       <button $click="test_match_specs"> Test match specs </button>
       <button $click="test_match_spec_errors"> Test match spec errors </button>
+      <button $click="walk_tables"> Walk tables </button>
+      <button $click="use_single_objects"> Use single objects </button>
+      <button $click="use_table_names"> Use table names </button>
+      <button $click="update_missing_counter"> Update missing counter </button>
+      <button $click="use_table_settings"> Use table settings </button>
+      <button $click="test_give_away_errors"> Test give away errors </button>
       <Link to={Page2}>Page 2 link</Link>
     </p>
     <p>
@@ -44,6 +53,10 @@ defmodule HologramFeatureTests.Ets.Page1 do
     put_state(component, :result, missing_table_message())
   end
 
+  def action(:test_give_away_errors, _params, component) do
+    put_state(component, :result, test_give_away_errors())
+  end
+
   def action(:test_match_spec_errors, _params, component) do
     put_state(component, :result, test_match_spec_errors())
   end
@@ -52,8 +65,41 @@ defmodule HologramFeatureTests.Ets.Page1 do
     put_state(component, :result, test_match_specs())
   end
 
+  def action(:update_missing_counter, _params, component) do
+    put_state(component, :result, missing_counter_message())
+  end
+
+  def action(:use_single_objects, _params, component) do
+    put_state(component, :result, use_single_objects())
+  end
+
+  def action(:use_table_names, _params, component) do
+    put_state(component, :result, use_table_names())
+  end
+
+  def action(:use_table_settings, _params, component) do
+    put_state(component, :result, use_table_settings())
+  end
+
   def action(:use_tables, _params, component) do
     put_state(component, :result, use_tables())
+  end
+
+  def action(:walk_tables, _params, component) do
+    put_state(component, :result, walk_tables())
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def missing_counter_message do
+    table = :ets.new(:my_table, [:set])
+
+    try do
+      :ets.update_counter(table, :my_key, 1)
+    rescue
+      error -> Exception.message(error)
+    after
+      :ets.delete(table)
+    end
   end
 
   # Public, so that the tests can run it on the server, too.
@@ -64,11 +110,33 @@ defmodule HologramFeatureTests.Ets.Page1 do
   end
 
   # Public, so that the tests can run it on the server, too.
+  def test_give_away_errors do
+    table = :ets.new(:my_table, [:set])
+    result = Enum.map([self(), :not_a_pid], &give_away_message(table, &1))
+    :ets.delete(table)
+
+    result
+  end
+
+  # Public, so that the tests can run it on the server, too.
   def test_match_spec_errors do
+    # Well past the nesting limit of any server. The levels are a list, because reducing a range
+    # this long overflows the stack in the browser.
+    levels = :lists.seq(1, 100_000)
+    deep_body = Enum.reduce(levels, :a, fn _level, acc -> {{acc}} end)
+
     [
       :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{1, {~c"abc", %{b: 2}}}]}]),
       :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:const, :b, :c}]}]),
-      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [[{1}, {:const}]]}])
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [[{1}, {:const}]]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{1, {1.5, "abc", &Enum.map/2}}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [deep_body]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:my_fun, :"$1"}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:get_tcw}], [:"$1"]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:and}], [:"$1"]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:andthen}], [:"$1"]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:self, 1}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:message}]}])
     ]
   end
 
@@ -81,13 +149,129 @@ defmodule HologramFeatureTests.Ets.Page1 do
       :ets.test_ms({:a, 1, 2}, [{{:a, :"$1", :"$2"}, [], [{{:"$2", {{:b, :"$1"}}}}]}]),
       :ets.test_ms({:a, 1, 2}, [{{:a, :"$1", :"$2"}, [], [[:"$2", :b, :"$1"]]}]),
       :ets.test_ms({:a, 1, 2}, [{{:a, :"$1", :"$2"}, [], [%{:b => :"$2", :"$1" => 3}]}]),
-      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:const, {:"$1", {:b}}}]}])
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:const, {:"$1", {:b}}}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:>, :"$1", 0}], [{:+, :"$1", 1}]}]),
+      :ets.test_ms({:a, 1}, [
+        {{:a, :"$1"}, [{:>, {:hd, :"$1"}, 0}], [:first]},
+        {{:a, :"$1"}, [{:is_integer, :"$1"}], [:second]}
+      ]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{{:"$1", {:hd, :"$1"}}}]}]),
+      :ets.test_ms({:a, 1}, [
+        {{:a, :"$1"}, [{:andalso, {:is_integer, :"$1"}, {:>, :"$1", 0}}], [:"$1"]}
+      ]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:orelse, true, {:hd, :"$1"}}], [:"$1"]}]),
+      :ets.test_ms({:a, 1}, [
+        {{:a, :"$1"}, [{:or, true, {:hd, :"$1"}}], [:first]},
+        {{:a, :"$1"}, [], [:second]}
+      ]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [], [{:and, {:>, :"$1", 0}, {:<, :"$1", 1}}]}]),
+      :ets.test_ms({:a, 1}, [{{:a, :"$1"}, [{:is_pid, {:self}}], [:"$1"]}])
     ]
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def use_single_objects do
+    Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &use_single_objects/1)
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def use_table_names do
+    table = :ets.new(:feature_test_old_name, [:named_table])
+    reference = :ets.whereis(table)
+    :ets.insert(reference, {:my_key, "my value"})
+
+    renamed = :ets.rename(table, :feature_test_new_name)
+
+    result = [
+      is_reference(reference),
+      renamed,
+      :ets.whereis(:feature_test_old_name),
+      :ets.whereis(renamed) == reference,
+      :ets.lookup(renamed, :my_key),
+      renamed in :ets.all()
+    ]
+
+    :ets.delete(reference)
+
+    result ++ [:ets.whereis(renamed), renamed in :ets.all()]
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def use_table_settings do
+    Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &use_table_settings/1)
   end
 
   # Public, so that the tests can run it on the server, too.
   def use_tables do
     Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &use_table/1)
+  end
+
+  # Public, so that the tests can run it on the server, too.
+  def walk_tables do
+    Enum.map([:set, :ordered_set, :bag, :duplicate_bag], &walk_table/1)
+  end
+
+  defp give_away_message(table, pid) do
+    :ets.give_away(table, pid, :my_gift)
+  rescue
+    error -> Exception.message(error)
+  end
+
+  # The keys of the other types come in an order of their own, which differs between the client and the server.
+  defp maybe_sort(items, :ordered_set), do: items
+
+  defp maybe_sort(items, _type), do: Enum.sort(items)
+
+  defp read_slots(table, index) do
+    case :ets.slot(table, index) do
+      :"$end_of_table" -> []
+      objects -> [objects | read_slots(table, index + 1)]
+    end
+  end
+
+  defp take_keys(_table, :"$end_of_table"), do: []
+
+  defp take_keys(table, key) do
+    :ets.delete(table, key)
+    [key | take_keys(table, :ets.next(table, key))]
+  end
+
+  defp update_objects(table, type) when type in [:set, :ordered_set] do
+    [
+      :ets.update_counter(table, :a, 5),
+      :ets.update_counter(table, :a, [{2, 10}, {2, 1, 12, 0}]),
+      :ets.update_counter(table, :d, {2, 3}, {:d, 1}),
+      :ets.update_element(table, :a, {2, 7}),
+      :ets.update_element(table, :missing, {2, 7}),
+      :ets.lookup(table, :a),
+      :ets.lookup(table, :d)
+    ]
+  end
+
+  # Bags don't take update_counter and update_element.
+  defp update_objects(_table, _type), do: []
+
+  defp use_single_objects(type) do
+    table = :ets.new(:my_table, [type])
+    :ets.insert(table, [{:a, 1}, {:b, 1}, {:b, 2}, {:c, 3}])
+
+    result = [
+      :ets.member(table, :a),
+      :ets.member(table, :missing),
+      :ets.insert_new(table, {:a, 9}),
+      :ets.insert_new(table, {:e, 5}),
+      :ets.lookup_element(table, :b, 2),
+      :ets.lookup_element(table, :missing, 2, :default),
+      :ets.delete_object(table, {:b, 2}),
+      :ets.lookup(table, :b),
+      :ets.take(table, :c),
+      :ets.member(table, :c),
+      update_objects(table, type)
+    ]
+
+    :ets.delete(table)
+
+    {type, result}
   end
 
   defp use_table(type) do
@@ -99,6 +283,69 @@ defmodule HologramFeatureTests.Ets.Page1 do
 
     result =
       {type, :ets.lookup(table, 1), :ets.lookup(table, 1.0), :ets.lookup(table, 2)}
+
+    :ets.delete(table)
+
+    result
+  end
+
+  defp use_table_settings(type) do
+    table = :ets.new(:my_table, [type, :compressed, {:keypos, 2}, {:read_concurrency, true}])
+    :ets.insert(table, [{1, :a}, {2, :b}])
+
+    all_info = :ets.info(table)
+
+    # The other items, like the memory, differ between the client and the server.
+    same_items = [
+      :compressed,
+      :decentralized_counters,
+      :heir,
+      :keypos,
+      :name,
+      :named_table,
+      :protection,
+      :read_concurrency,
+      :size,
+      :type,
+      :write_concurrency
+    ]
+
+    result = [
+      Keyword.keys(all_info),
+      Keyword.take(all_info, same_items),
+      :ets.info(table, :owner) == self(),
+      :ets.info(table, :fixed),
+      :ets.setopts(table, [{:heir, self(), :my_data}, {:protection, :private}]),
+      :ets.info(table, :heir) == self(),
+      :ets.info(table, :protection),
+      :ets.setopts(table, {:heir, :none}),
+      :ets.info(table, :heir)
+    ]
+
+    :ets.delete(table)
+
+    {type, result, :ets.info(table), :ets.info(table, :size)}
+  end
+
+  defp walk_table(type) do
+    table = :ets.new(:my_table, [type])
+    :ets.insert(table, for(key <- 1..20, do: {key, key * key}))
+    :ets.insert(table, {3, :x})
+
+    collect = fn object, acc -> [object | acc] end
+    folded_left = :ets.foldl(collect, [], table)
+    folded_right = :ets.foldr(collect, [], table)
+
+    # The slots of the other types depend on how the keys are hashed.
+    slots = if type == :ordered_set, do: read_slots(table, 0), else: []
+
+    :ets.safe_fixtable(table, true)
+    keys = take_keys(table, :ets.first(table))
+    :ets.safe_fixtable(table, false)
+
+    result =
+      {type, maybe_sort(folded_left, type), maybe_sort(folded_right, type), slots,
+       maybe_sort(keys, type), :ets.first(table)}
 
     :ets.delete(table)
 

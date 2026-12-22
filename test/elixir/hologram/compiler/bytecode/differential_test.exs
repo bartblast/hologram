@@ -20,7 +20,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   # listed. Each comment names everything the function waits on.
 
   test ":lists", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:lists, tmp_dir, args: lists_args())
+    assert_runs_like_beam_in_both_modes(:lists, tmp_dir,
+      args: lists_args(),
+      groups?: true
+    )
   end
 
   test ":ordsets", %{tmp_dir: tmp_dir} do
@@ -89,6 +92,150 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
       end)
 
     BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
+  end
+
+  # ets:foldl/3 and ets:foldr/3 have no ports, OTP writes them in Erlang over the other functions.
+  #
+  # fold_raising/1: the table is no longer fixed after the raise, so the deleted key has no next one.
+  test "folds over ETS tables", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_folds).
+    -export([fold/3, fold_deleting/2, fold_missing/1, fold_named/1, fold_raising/1]).
+
+    fold(Fold, Type, Objects) -> in_walk_order(Type, collect(Fold, table(Type, Objects))).
+
+    fold_deleting(Fold, Type) ->
+        Table = table(Type, [{N, N * 2} || N <- lists:seq(1, 100)]),
+        Fun = fun({Key, _} = Object, Acc) -> ets:delete(Table, Key), [Object | Acc] end,
+        {in_walk_order(Type, ets:Fold(Fun, [], Table)), ets:first(Table)}.
+
+    fold_missing(Fold) -> collect(Fold, ets_folds_missing).
+
+    fold_named(Fold) ->
+        ets:new(ets_folds_named, [named_table, ordered_set]),
+        ets:insert(ets_folds_named, [{2, b}, {1, a}]),
+        collect(Fold, ets_folds_named).
+
+    fold_raising(Fold) ->
+        Table = table(set, [{1, a}]),
+        Raised = (catch ets:Fold(fun(_, _) -> ets:delete(Table, 1), throw(stop) end, [], Table)),
+        {Raised, try ets:next(Table, 1) catch error:Reason -> Reason end}.
+
+    collect(Fold, Table) -> ets:Fold(fun(Object, Acc) -> [Object | Acc] end, [], Table).
+
+    in_walk_order(ordered_set, Objects) -> Objects;
+    in_walk_order(_, Objects) -> lists:sort(Objects).
+
+    table(Type, Objects) ->
+        Table = ets:new(ets_folds, [Type]),
+        ets:insert(Table, Objects),
+        Table.
+    """
+
+    folds = [:foldl, :foldr]
+    types = [:set, :ordered_set, :bag, :duplicate_bag]
+
+    objects = [
+      [],
+      [{2, :b}, {1, :a}, {2, :c}, {1.0, :d}, {2, :b}, {:x, "y"}],
+      Enum.map(1..150, &{&1, -&1})
+    ]
+
+    calls =
+      for(
+        fold <- folds,
+        type <- types,
+        table_objects <- objects,
+        do: {:fold, [fold, type, table_objects]}
+      ) ++
+        for(fold <- folds, type <- types, do: {:fold_deleting, [fold, type]}) ++
+        for(
+          function <- [:fold_missing, :fold_named, :fold_raising],
+          fold <- folds,
+          do: {function, [fold]}
+        )
+
+    other_modules =
+      Enum.map([:ets, :lists], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:ets, :all, 0}]
+    )
+  end
+
+  # Calls every function a match spec can call, and the special forms and, andalso, andthen, or,
+  # orelse and self, with each combination of the terms, in a body, as a guard, and in a guard that is
+  # true for any value, so that it fails only when the call does. With three operands, the forms take
+  # only booleans and 1.
+  #
+  # Left out are the names of nodes, which differ by design, and what OTP 28 does in another way than
+  # OTP 29: is_integer/3, is_record/3 with an atom as the last argument, and integers of 2^64 and more
+  # turned into floats.
+  test "function calls and special forms in ETS match specs", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(ets_match_spec_calls).
+    -export([call/2]).
+
+    call(Name, Arity) -> [call_with(Name, Args) || Args <- args(Name, Arity)].
+
+    call_with(Name, Args) ->
+        Vars = lists:sublist(['$1', '$2', '$3'], length(Args)),
+        Call = list_to_tuple([Name | Vars]),
+        Test = fun(Guards, Body) ->
+            ets:test_ms(list_to_tuple(Args), [{list_to_tuple(Vars), Guards, [Body]}])
+        end,
+        {ok, Value} = Test([], Call),
+        {ok, IsTrue} = Test([Call], passed),
+        {ok, IsCalled} = Test([{'=:=', Call, Call}], passed),
+        {[plain(Arg) || Arg <- Args], plain(Value), IsTrue, IsCalled}.
+
+    args(_, 0) -> [[]];
+    args(node, 1) -> [[Term] || Term <- terms(), not is_pid(Term)];
+    args(is_record, 3) ->
+        [[A, B, C] || A <- [{a, 1}, {a}, {}, {1, a}, a, [a]], B <- [a, b, 1], C <- [0, 1, 2, -1, 2.0, 1 bsl 62]];
+    args(binary_part, 3) ->
+        Numbers = [0, 1, 3, 4, -1, -3, 1.0, a, 1 bsl 62],
+        [[A, B, C] || A <- [<<"abc">>, <<>>, <<1, 2:3>>, a], B <- Numbers, C <- Numbers];
+    args(_, 1) -> [[Term] || Term <- terms()];
+    args(_, 2) -> [[A, B] || A <- terms(), B <- terms()];
+    args(_, 3) -> [[A, B, C] || A <- [true, false, 1], B <- [true, false, 1], C <- [true, false, 1]].
+
+    terms() ->
+        [0, 1, 2, -3, 70, 1 bsl 62, -(1 bsl 62) - 1, 0.0, -0.0, 1.0, -2.5, 1.0e308, a, true, false,
+         [], [1, a], [1 | a], {}, {1, 2}, {0, -1}, {a, b, c}, \#{}, \#{1 => a, 1.0 => b, a => 1},
+         <<>>, <<"abc">>, <<1, 2:3>>, self(), fun(X) -> X end].
+
+    plain(Term) when is_pid(Term) -> pid;
+    plain(Term) when is_function(Term) -> function;
+    plain(Term) -> Term.
+    """
+
+    function_calls =
+      for {{:ets, :_ms_compile, 1}, {:erlang, name, arity}} <- CallGraph.erlang_mfa_edges(),
+          {name, arity} not in [is_integer: 3, node: 0],
+          do: {:call, [name, arity]}
+
+    form_calls =
+      for name <- [:and, :andalso, :andthen, :or, :orelse],
+          arity <- 1..3,
+          do: {:call, [name, arity]}
+
+    calls = function_calls ++ form_calls
+
+    other_modules =
+      Enum.map([:ets, :lists], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir,
+      other_modules: other_modules,
+      ported: [{:ets, :all, 0}]
+    )
   end
 
   # Only the functions OTP writes in Erlang that replaced hand-written ports run here.
@@ -196,10 +343,6 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     exports = :rand.module_info(:exports) -- [module_info: 0, module_info: 1]
     otp_29? = String.to_integer(System.otp_release()) >= 29
 
-    # OTP 28's generated states make normal_s/1 and normal_s/3 shift past the BEAM's integer size
-    # limit, which crashes on the client (#2694). The next test covers them.
-    left_out = if otp_29?, do: [], else: [normal_s: 1, normal_s: 3]
-
     # each draws from a default seed, which comes from the time and the pid
     default_seeded =
       [
@@ -215,7 +358,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
 
     assert_runs_like_beam_in_both_modes(:rand, tmp_dir,
       # format_jumpconst58/1 prints through io:format/2
-      only: exports -- [{:format_jumpconst58, 1} | left_out],
+      only: exports -- [format_jumpconst58: 1],
       known: Map.new(default_seeded, &{&1, "by design"}),
       other_modules: [:io_lib, :io_lib_format, :lists, :maps],
       # the generator can't make args for these from OTP 29's types, which take a state: the next
@@ -344,7 +487,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   test ":unicode_util", %{tmp_dir: tmp_dir} do
-    assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir, other_modules: [:lists])
+    assert_runs_like_beam_in_both_modes(:unicode_util, tmp_dir,
+      groups?: true,
+      other_modules: [:lists]
+    )
   end
 
   test ":unicode", %{tmp_dir: tmp_dir} do
@@ -737,11 +883,16 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
   end
 
   # Runs the module as plain code, then with the functions that can pause compiled as pausable (see
-  # :listed in BytecodeRunner.run_js/4). Returns the plain run.
+  # :listed in BytecodeRunner.run_js/4). With groups?: true, runs those a second time without
+  # stacktraces, which puts the ones that call each other in a cycle into one JS function (see
+  # Hologram.Compiler.Bytecode.CallGroups). Returns the plain run.
   defp assert_runs_like_beam_in_both_modes(module, tmp_dir, opts) do
-    run = assert_module_runs_like_beam(module, tmp_dir, opts)
+    {groups?, opts} = Keyword.pop(opts, :groups?, false)
+    group_modes = if groups?, do: [[pausable: :listed, stacktraces?: false]], else: []
+    modes = [[], [pausable: :listed] | group_modes]
 
-    assert_module_runs_like_beam(module, tmp_dir, Keyword.put(opts, :pausable, :listed))
+    [run | _pausable_runs] =
+      assert_module_runs_like_beam_in_modes(module, tmp_dir, modes, opts)
 
     run
   end

@@ -18,16 +18,20 @@ defmodule Hologram.Regex.Parser do
     defstruct extended: false,
               extended_more: false,
               group_count: 0,
+              newline: :lf,
               no_auto_capture: false,
               total_groups: nil,
+              ucp: false,
               unicode: false
 
     @type t :: %__MODULE__{
             extended: boolean,
             extended_more: boolean,
             group_count: non_neg_integer,
+            newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
             total_groups: non_neg_integer | nil,
+            ucp: boolean,
             unicode: boolean
           }
   end
@@ -71,8 +75,44 @@ defmodule Hologram.Regex.Parser do
   # Escape letters of shorthand classes, both in and outside character classes.
   @shorthand_letters ~c"DHSVWdhsvw"
 
-  # Whitespace chars ignored in extended mode outside character classes.
-  @extended_whitespace [?\s, ?\t, ?\n, ?\v, ?\f, ?\r]
+  # Whitespace chars ignored in extended mode outside character classes, which are the ones with
+  # the Unicode Pattern_White_Space property.
+  @extended_whitespace [
+    ?\s,
+    ?\t,
+    ?\n,
+    ?\v,
+    ?\f,
+    ?\r,
+    0x85,
+    0x200E,
+    0x200F,
+    0x2028,
+    0x2029
+  ]
+
+  # Newline conventions with a two-char CR LF sequence.
+  @newline_pair_conventions [:any, :anycrlf, :crlf]
+
+  # Single chars that alone form a complete newline, per convention.
+  @newline_singles %{
+    any: [?\n, ?\v, ?\f, ?\r, 0x85, 0x2028, 0x2029],
+    anycrlf: [?\n, ?\r],
+    cr: [?\r],
+    crlf: [],
+    lf: [?\n],
+    nul: [0]
+  }
+
+  # Start-of-pattern verbs that select a newline convention.
+  @newline_verbs %{
+    "ANY" => :any,
+    "ANYCRLF" => :anycrlf,
+    "CR" => :cr,
+    "CRLF" => :crlf,
+    "LF" => :lf,
+    "NUL" => :nul
+  }
 
   # Option verbs recognized at the start of a pattern. The LIMIT_ verbs take an =number value.
   @start_option_verbs [
@@ -114,16 +154,21 @@ defmodule Hologram.Regex.Parser do
   @doc """
   Parses the given pattern with the given `:re.compile/2` options.
 
-  Reads the `:unicode`, `:never_utf`, `:extended` and `:no_auto_capture` options and ignores
-  the others. Returns `:error` when the pattern uses a construct the parser doesn't handle.
+  Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture` and
+  `{:newline, type}` options and ignores the others. Returns `:error` when the pattern uses a
+  construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
-    with {:ok, unicode?} <- unicode_mode(source, opts),
+    start_option_names = start_option_names(source)
+
+    with {:ok, unicode?} <- unicode_mode(start_option_names, opts),
          {:ok, chars} <- chars(source, unicode?) do
       state = %State{
         extended: :extended in opts,
+        newline: newline_option(opts),
         no_auto_capture: :no_auto_capture in opts,
+        ucp: :ucp in opts or "UCP" in start_option_names,
         unicode: unicode?
       }
 
@@ -139,18 +184,18 @@ defmodule Hologram.Regex.Parser do
     :unsupported -> :error
   end
 
-  # A UTF start option switches byte input to UTF-8, unless the never_utf option forbids it.
-  defp unicode_mode(source, opts) do
+  defp start_option_names(source) do
     {start_options, _rest} =
       source
       |> :binary.bin_to_list()
       |> scan_start_options([])
 
-    utf_option? =
-      Enum.any?(
-        start_options,
-        &match?({:start_option, name, _value} when name in ["UTF", "UTF8"], &1)
-      )
+    Enum.map(start_options, fn {:start_option, name, _value} -> name end)
+  end
+
+  # A UTF start option switches byte input to UTF-8, unless the never_utf option forbids it.
+  defp unicode_mode(start_option_names, opts) do
+    utf_option? = Enum.any?(start_option_names, &(&1 in ["UTF", "UTF8"]))
 
     cond do
       :unicode in opts -> {:ok, true}
@@ -167,6 +212,21 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp chars(source, false), do: {:ok, :binary.bin_to_list(source)}
+
+  # The last newline option wins, matching :re behavior.
+  defp newline_option(opts) do
+    Enum.reduce(opts, :lf, fn
+      {:newline, type}, _newline -> type
+      _opt, newline -> newline
+    end)
+  end
+
+  # The last newline verb wins, also over the compile option.
+  defp newline_start_option(start_options, newline) do
+    Enum.reduce(start_options, newline, fn {:start_option, name, _value}, newline ->
+      Map.get(@newline_verbs, name, newline)
+    end)
+  end
 
   # Parses the content of a (*name:...) alpha assertion, with the chars past the colon.
   defp parse_alpha_assertion(word, chars, state) do
@@ -282,44 +342,15 @@ defmodule Hologram.Regex.Parser do
   defp parse_char_escape([]), do: unsupported()
 
   # Parses a character class with the chars past the [.
-  defp parse_character_class([?^ | rest], state) do
-    {items, rest} = parse_class_items(rest, state, false, true, [])
-    {{:class, true, items}, rest, state}
-  end
-
   defp parse_character_class(chars, state) do
-    {items, rest} = parse_class_items(chars, state, false, true, [])
-    {{:class, false, items}, rest, state}
-  end
-
-  # Parses a class member char or a range starting with it.
-  defp parse_class_char_or_range(chars, in_quote?) do
-    {from, after_from} = parse_class_single_code_point(chars, in_quote?)
-    {after_markers, in_quote?} = skip_class_quote_markers(after_from, in_quote?)
-
-    case after_markers do
-      # - forms a range only outside quoting and between two members, before ] or at the
-      # pattern end it's a literal
-      [?-, next | after_dash] when not in_quote? and next != ?] ->
-        {to_chars, in_quote?} = skip_class_quote_markers([next | after_dash], in_quote?)
-        if not in_quote?, do: check_class_range_end(to_chars)
-        {to, after_to} = parse_class_single_code_point(to_chars, in_quote?)
-
-        # The server checked the range order, so a backwards range means the pattern was misread
-        if to < from, do: unsupported()
-
-        {{:range, from, to}, after_to, in_quote?}
-
-      _no_range ->
-        {{:literal, from}, after_markers, in_quote?}
-    end
+    {negated?, after_start} = parse_class_start(chars, state, false)
+    {items, rest} = parse_class_items(after_start, state)
+    {{:class, negated?, items}, rest, state}
   end
 
   # Parses the condition of a conditional group, with the chars past the condition's (.
-  # An assertion condition is parsed without the option restore of parse_group/2, like the
-  # client's parser.
   defp parse_condition([?? | rest], state) do
-    case parse_group_extension(rest, state) do
+    case parse_in_option_scope(state, &parse_group_extension(rest, &1)) do
       {{:lookaround, _direction, _negated?, _atomic?, _content} = assertion, rest, state} ->
         {{:assertion_condition, assertion}, rest, state}
 
@@ -374,86 +405,121 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_class_char_escape(chars), do: parse_char_escape(chars)
 
-  # Takes the class items in reverse order and returns them in order with the chars past the ].
-  defp parse_class_items(chars, state, in_quote?, first?, items) do
-    {chars, in_quote?} = skip_class_quote_markers(chars, in_quote?)
-
-    case chars do
-      # Extended-more mode ignores unescaped spaces and tabs in classes
-      [char | rest] when not in_quote? and state.extended_more and char in [?\s, ?\t] ->
-        parse_class_items(rest, state, in_quote?, first?, items)
-
-      [] ->
-        unsupported()
-
-      _quoted when in_quote? ->
-        {item, rest, in_quote?} = parse_class_char_or_range(chars, true)
-        parse_class_items(rest, state, in_quote?, false, [item | items])
-
-      # ] is a literal member when it's the first item, matching PCRE2 behavior
-      [?] | rest] when not first? ->
-        {Enum.reverse(items), rest}
-
-      _member ->
-        {item, rest, in_quote?} = parse_class_member(chars, state)
-        parse_class_items(rest, state, in_quote?, false, [item | items])
-    end
+  # Parses the class members up to the closing ] and returns them with the chars past it. Like in
+  # PCRE2, the range state tells what a - or a char means after what was read so far, where a set
+  # is a shorthand, a property or a POSIX class:
+  # - none: at the class start or after a finished range, a - is a plain char
+  # - char: after a char that can start a range
+  # - started: after a char and a -, the next char ends the range
+  # - set: after a set
+  # - set_dash: after a set and a -, where only the closing ] is valid
+  # Quote markers and ignored chars don't change it. The - is added as a literal, which it stays
+  # when the class ends right after it.
+  #
+  # ] is a literal member when it's the first item, matching PCRE2 behavior.
+  defp parse_class_items([?] | rest], state) do
+    parse_class_items(rest, state, false, :char, [{:literal, ?]}])
   end
 
-  # Parses a class member outside \Q...\E quoting, other than the closing ].
+  defp parse_class_items(chars, state), do: parse_class_items(chars, state, false, :none, [])
+
+  # Takes the items in reverse order
+  defp parse_class_items([?\\, ?E | rest], state, _in_quote?, range_state, items) do
+    parse_class_items(rest, state, false, range_state, items)
+  end
+
+  defp parse_class_items([char | rest], state, true, range_state, items) do
+    {range_state, items} = add_class_char(char, range_state, items)
+    parse_class_items(rest, state, true, range_state, items)
+  end
+
+  defp parse_class_items([?\\, ?Q | rest], state, false, range_state, items) do
+    parse_class_items(rest, state, true, range_state, items)
+  end
+
+  # Extended-more mode ignores unescaped spaces and tabs in classes
+  defp parse_class_items([char | rest], %{extended_more: true} = state, false, range_state, items)
+       when char in [?\s, ?\t] do
+    parse_class_items(rest, state, false, range_state, items)
+  end
+
+  defp parse_class_items([?] | rest], _state, false, _range_state, items) do
+    {Enum.reverse(items), rest}
+  end
+
+  defp parse_class_items([?- | rest], state, false, :char, items) do
+    parse_class_items(rest, state, false, :started, [{:literal, ?-} | items])
+  end
+
+  defp parse_class_items([?- | rest], state, false, :set, items) do
+    parse_class_items(rest, state, false, :set_dash, [{:literal, ?-} | items])
+  end
+
+  defp parse_class_items([_char | _rest] = chars, state, false, range_state, items) do
+    {member, rest} = parse_class_member(chars, state)
+
+    {range_state, items} =
+      case member do
+        {:literal, code_point} -> add_class_char(code_point, range_state, items)
+        set -> add_class_set(set, range_state, items)
+      end
+
+    parse_class_items(rest, state, false, range_state, items)
+  end
+
+  defp parse_class_items([], _state, _in_quote?, _range_state, _items), do: unsupported()
+
+  # Parses a single unquoted class member, a char or a set.
   defp parse_class_member([?\\, letter | rest], _state) when letter in @shorthand_letters do
-    require_no_class_range(rest)
-    {build_shorthand(letter), rest, false}
+    {build_shorthand(letter), rest}
   end
 
   defp parse_class_member([?\\, letter | rest], state) when letter in [?p, ?P] do
     {property, rest, _state} = parse_unicode_property(rest, state, letter == ?P)
-    require_no_class_range(rest)
-    {property, rest, false}
+    {property, rest}
   end
 
-  # A POSIX class, or a char or range when [ doesn't start one
-  defp parse_class_member([?[, ?: | _rest] = chars, _state) do
-    case try_parse_posix_class(chars) do
-      nil -> parse_class_char_or_range(chars, false)
-      {posix_class, rest} -> {posix_class, rest, false}
-    end
+  defp parse_class_member([?\\ | rest], _state) do
+    {code_point, rest} = parse_class_char_escape(rest)
+    {{:literal, code_point}, rest}
   end
 
-  defp parse_class_member(chars, _state), do: parse_class_char_or_range(chars, false)
-
-  # Parses a single class member char, either plain or produced by an escape. Inside \Q...\E
-  # quoting every char is taken literally.
-  defp parse_class_single_code_point([code_point | rest], true), do: {code_point, rest}
-
-  # \N, \C, \R and \X are invalid in a class
-  defp parse_class_single_code_point([?\\, char | _rest], false) when char in ~c"NCRX" do
-    unsupported()
+  # A POSIX class, or a literal [ when it doesn't start one
+  defp parse_class_member([?[, ?: | after_opener] = chars, _state) do
+    try_parse_posix_class(chars) || {{:literal, ?[}, [?: | after_opener]}
   end
 
-  defp parse_class_single_code_point([?\\ | rest], false), do: parse_class_char_escape(rest)
+  defp parse_class_member([code_point | rest], _state), do: {{:literal, code_point}, rest}
 
-  defp parse_class_single_code_point([code_point | rest], false), do: {code_point, rest}
+  # Consumes the chars before the first class member and returns whether the class is negated with
+  # the chars past them. The ^ can come after chars that are ignored, matching PCRE2 behavior. A
+  # second ^ is the first member, and so is the content of a non-empty quote.
+  defp parse_class_start([?\\, ?E | rest], state, negated?) do
+    parse_class_start(rest, state, negated?)
+  end
 
-  defp parse_class_single_code_point([], _in_quote?), do: unsupported()
+  defp parse_class_start([?\\, ?Q, ?\\, ?E | rest], state, negated?) do
+    parse_class_start(rest, state, negated?)
+  end
 
-  # Takes the items in reverse order.
+  defp parse_class_start([char | rest], %{extended_more: true} = state, negated?)
+       when char in [?\s, ?\t] do
+    parse_class_start(rest, state, negated?)
+  end
+
+  defp parse_class_start([?^ | rest], state, false), do: parse_class_start(rest, state, true)
+
+  defp parse_class_start(chars, _state, negated?), do: {negated?, chars}
+
+  # Takes the items in reverse order. A quantifier after ignored chars applies to the item before
+  # them, matching PCRE2 behavior.
   defp parse_concatenation(chars, state, items) do
-    chars = if state.extended, do: skip_extended_whitespace(chars), else: chars
-
-    case chars do
-      [char | _rest] when char in [?|, ?)] ->
+    case skip_ignored(chars, state) do
+      [char | _rest] = chars when char in [?|, ?)] ->
         {concatenation(items), chars, state}
 
       [] ->
-        {concatenation(items), chars, state}
-
-      # Comments are invisible: a quantifier after one applies to the item before it, matching
-      # PCRE2 behavior
-      [?(, ??, ?# | rest] ->
-        rest
-        |> skip_comment()
-        |> parse_concatenation(state, items)
+        {concatenation(items), [], state}
 
       # \Q...\E quoting: quoted chars are literal atoms, so a quantifier after \E applies to the
       # last quoted char, matching PCRE2 behavior
@@ -461,11 +527,11 @@ defmodule Hologram.Regex.Parser do
         {items, rest} = parse_quoted(rest, items)
         parse_concatenation(rest, state, items)
 
-      # \E without a preceding \Q is ignored
-      [?\\, ?E | rest] ->
-        parse_concatenation(rest, state, items)
+      # [[:<:]] (word start) and [[:>:]] (word end)
+      [?[, ?[, ?:, char, ?:, ?], ?] | rest] when char in [?<, ?>] ->
+        parse_concatenation(rest, state, add_word_edge_items(char, state, items))
 
-      _other ->
+      chars ->
         parse_concatenation_item(chars, state, items)
     end
   end
@@ -478,6 +544,11 @@ defmodule Hologram.Regex.Parser do
 
       {{_min, _max, _mode, _rest}, []} ->
         unsupported()
+
+      # PCRE2 wraps a quantified (*ACCEPT) in a non-capturing group
+      {{min, max, mode, rest}, [{:verb, "accept", _name} = verb | items]} ->
+        item = {:non_capturing_group, verb}
+        parse_concatenation(rest, state, [{:quantifier, min, max, mode, item} | items])
 
       # The server checked that the item is repeatable, so one that isn't means the pattern was
       # misread
@@ -556,38 +627,23 @@ defmodule Hologram.Regex.Parser do
     {{:literal, code_point}, rest, state}
   end
 
-  defp parse_group([?* | rest], state), do: parse_verb(rest, state)
-
   defp parse_group(chars, state) do
-    {node, rest, inner_state} =
+    parse_in_option_scope(state, fn state ->
       case chars do
+        [?* | rest] ->
+          parse_verb(rest, state)
+
         [?? | rest] ->
           parse_group_extension(rest, state)
 
         _no_extension when state.no_auto_capture ->
-          {content, rest, inner_state} = parse_delimited_content(chars, state)
-          {{:non_capturing_group, content}, rest, inner_state}
+          {content, rest, state} = parse_delimited_content(chars, state)
+          {{:non_capturing_group, content}, rest, state}
 
         _no_extension ->
           parse_capturing_group(chars, state, nil)
       end
-
-    # Inline option settings persist to the end of the enclosing group
-    restored_state =
-      case node do
-        {:option_setting, _reset, _set, _unset} ->
-          inner_state
-
-        _other ->
-          %{
-            inner_state
-            | extended: state.extended,
-              extended_more: state.extended_more,
-              no_auto_capture: state.no_auto_capture
-          }
-      end
-
-    {node, rest, restored_state}
+    end)
   end
 
   # Parses a \g reference (\gn, \g{n}, \g{-n}, \g{+n}, \g{name}, or a \g<...> or \g'...'
@@ -698,7 +754,8 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension([?( | rest], state), do: parse_conditional(rest, state)
 
-  defp parse_group_extension([char | _rest] = chars, state) when char in ~c"iJmnsUxa^-" do
+  # (?) is an option setting without letters
+  defp parse_group_extension([char | _rest] = chars, state) when char in ~c"iJmnsUxa^-)" do
     parse_option_setting(chars, state)
   end
 
@@ -712,6 +769,26 @@ defmodule Hologram.Regex.Parser do
     case take_digits(chars, &hex_digit?/1, 2) do
       {[], _rest} -> unsupported()
       {digits, rest} -> {List.to_integer(digits, 16), rest}
+    end
+  end
+
+  # Runs the given parse function on the state and restores the parse options the parsed item's
+  # content changed, matching PCRE2 behavior.
+  defp parse_in_option_scope(state, parse_item) do
+    case parse_item.(state) do
+      # Inline option settings persist to the end of the enclosing group
+      {{:option_setting, _reset, _set, _unset}, _rest, _inner_state} = result ->
+        result
+
+      {node, rest, inner_state} ->
+        restored_state = %{
+          inner_state
+          | extended: state.extended,
+            extended_more: state.extended_more,
+            no_auto_capture: state.no_auto_capture
+        }
+
+        {node, rest, restored_state}
     end
   end
 
@@ -788,7 +865,8 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_pattern(chars, state) do
     {start_options, chars} = scan_start_options(chars, [])
-    {node, rest, state} = parse_alternation(chars, state)
+    newline = newline_start_option(start_options, state.newline)
+    {node, rest, state} = parse_alternation(chars, %{state | newline: newline})
 
     # Only an unmatched ) can stop the top-level alternation before the end
     if rest != [], do: unsupported()
@@ -955,24 +1033,42 @@ defmodule Hologram.Regex.Parser do
     }
   end
 
-  # A shorthand, a property or a POSIX class can't end a range, matching PCRE2 behavior.
-  defp check_class_range_end([?\\, letter | _rest]) when letter in @shorthand_letters do
+  # Adds a char to the class items, which are in reverse order, and returns them with the range
+  # state after it. A char after a started range replaces the range's start and the - with the
+  # range.
+  defp add_class_char(to, :started, [_dash, {:literal, from} | items]) when to >= from do
+    {:none, [{:range, from, to} | items]}
+  end
+
+  # The server checked the ranges, so a backwards range, or a char after a set and a -, means the
+  # pattern was misread
+  defp add_class_char(_code_point, range_state, _items)
+       when range_state in [:started, :set_dash] do
     unsupported()
   end
 
-  defp check_class_range_end([?\\, letter | _rest]) when letter in [?p, ?P], do: unsupported()
-
-  defp check_class_range_end([?[, ?: | _rest] = chars) do
-    if try_parse_posix_class(chars), do: unsupported(), else: :ok
+  defp add_class_char(code_point, _range_state, items) do
+    {:char, [{:literal, code_point} | items]}
   end
 
-  defp check_class_range_end(_chars), do: :ok
+  # Adds a shorthand, a property or a POSIX class to the class items, like add_class_char/3. It
+  # can't be next to the - of a range, matching PCRE2 behavior.
+  defp add_class_set(_set, range_state, _items) when range_state in [:started, :set_dash] do
+    unsupported()
+  end
 
-  # A - after a shorthand or a property forms an invalid range unless it's a literal before ],
-  # matching PCRE2 behavior.
-  defp require_no_class_range([?-, next | _rest]) when next != ?], do: unsupported()
+  defp add_class_set(set, _range_state, items), do: {:set, [set | items]}
 
-  defp require_no_class_range(_chars), do: :ok
+  # Adds the items [[:<:]] or [[:>:]] stands for to the items, which are in reverse order. Like in
+  # PCRE2, they are a \b and a lookaround for one word char, and a quantifier after them applies to
+  # the lookaround only. The word char is a property with ucp, because the options that limit \w to
+  # ASCII don't limit it.
+  defp add_word_edge_items(char, state, items) do
+    direction = if char == ?<, do: "ahead", else: "behind"
+    word_char = if state.ucp, do: {:unicode_property, "Xwd", false}, else: build_shorthand(?w)
+
+    [{:lookaround, direction, false, true, word_char}, {:anchor, "wordBoundary"} | items]
+  end
 
   defp require_group_close([?) | rest]), do: rest
 
@@ -1030,16 +1126,6 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
-  # Consumes \Q and \E markers inside a class, toggling the quoting state. \Q inside an active
-  # quote is not a marker, because the backslash is literal there.
-  defp skip_class_quote_markers([?\\, ?Q | rest], false), do: skip_class_quote_markers(rest, true)
-
-  defp skip_class_quote_markers([?\\, ?E | rest], _in_quote?) do
-    skip_class_quote_markers(rest, false)
-  end
-
-  defp skip_class_quote_markers(chars, in_quote?), do: {chars, in_quote?}
-
   defp skip_comment(chars) do
     case Enum.drop_while(chars, &(&1 != ?))) do
       [?) | rest] -> rest
@@ -1047,17 +1133,51 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
-  defp skip_extended_whitespace([char | rest]) when char in @extended_whitespace do
-    skip_extended_whitespace(rest)
+  # Skips whitespace and # comments in extended mode, outside character classes. A comment ends
+  # after the pattern's newline.
+  defp skip_extended_whitespace([char | rest], newline) when char in @extended_whitespace do
+    skip_extended_whitespace(rest, newline)
   end
 
-  defp skip_extended_whitespace([?# | rest]) do
+  defp skip_extended_whitespace([?# | rest], newline) do
     rest
-    |> Enum.drop_while(&(&1 != ?\n))
-    |> skip_extended_whitespace()
+    |> skip_line_comment(newline)
+    |> skip_extended_whitespace(newline)
   end
 
-  defp skip_extended_whitespace(chars), do: chars
+  defp skip_extended_whitespace(chars, _newline), do: chars
+
+  # Skips everything PCRE2 ignores between items: \E without a preceding \Q, empty \Q\E quotes,
+  # (?#...) comments, and whitespace and # comments in extended mode.
+  defp skip_ignored(chars, state) do
+    case if(state.extended, do: skip_extended_whitespace(chars, state.newline), else: chars) do
+      [?\\, ?E | rest] ->
+        skip_ignored(rest, state)
+
+      [?\\, ?Q, ?\\, ?E | rest] ->
+        skip_ignored(rest, state)
+
+      [?(, ??, ?# | rest] ->
+        rest
+        |> skip_comment()
+        |> skip_ignored(state)
+
+      chars ->
+        chars
+    end
+  end
+
+  # Skips a # comment with the newline that ends it, with the chars past the #. Without a newline
+  # the comment runs to the end of the pattern.
+  defp skip_line_comment([?\r, ?\n | rest], newline) when newline in @newline_pair_conventions do
+    rest
+  end
+
+  defp skip_line_comment([char | rest], newline) do
+    if char in @newline_singles[newline], do: rest, else: skip_line_comment(rest, newline)
+  end
+
+  defp skip_line_comment([], _newline), do: []
 
   # Scans a {n}, {n,}, {n,m} or {,m} bounds spec, with the chars past the {. Spaces and tabs
   # around the numbers are allowed, matching PCRE2 behavior. Returns nil when the braces don't
@@ -1100,7 +1220,9 @@ defmodule Hologram.Regex.Parser do
   end
 
   # Scans a [:name:] or [:^name:] POSIX class element. Returns nil when the syntax doesn't form
-  # one, in which case [ is a literal class member, matching PCRE2 behavior.
+  # one, in which case [ is a literal class member, matching PCRE2 behavior. The client's parser
+  # also reads names with other chars, the [.name.] and [=name=] elements, and any of them used as
+  # a whole class. They aren't read here, because the server rejects all such patterns.
   defp try_parse_posix_class([?[, ?: | chars]) do
     {negated?, chars} =
       case chars do
@@ -1136,9 +1258,8 @@ defmodule Hologram.Regex.Parser do
         nil
 
       {min, max, rest} ->
-        rest = if state.extended, do: skip_extended_whitespace(rest), else: rest
-
-        case rest do
+        # Ignored chars can stand between the bounds and the ? or + that sets the mode
+        case skip_ignored(rest, state) do
           [?? | rest] -> {min, max, "lazy", rest}
           [?+ | rest] -> {min, max, "possessive", rest}
           rest -> {min, max, "greedy", rest}

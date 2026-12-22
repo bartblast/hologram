@@ -17,14 +17,18 @@ import Erlang_Elixir_Erl_Pass from "../../../assets/js/erlang/elixir_erl_pass.mj
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
+import Erlang_Erts_Debug from "../../../assets/js/erlang/erts_debug.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
+import Erlang_Inet_Config from "../../../assets/js/erlang/inet_config.mjs";
 import Erlang_Init from "../../../assets/js/erlang/init.mjs";
 import Erlang_Io from "../../../assets/js/erlang/io.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
+import Erlang_Logger from "../../../assets/js/erlang/logger.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import Erlang_Math from "../../../assets/js/erlang/math.mjs";
+import Erlang_Net_Kernel from "../../../assets/js/erlang/net_kernel.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mjs";
 import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
@@ -42,6 +46,8 @@ import Renderer from "../../../assets/js/renderer.mjs";
 import ScriptEvaluator from "../../../assets/js/script_evaluator.mjs";
 import Type from "../../../assets/js/type.mjs";
 import Utils from "../../../assets/js/utils.mjs";
+
+const DEFAULT_ERROR_INFO_REASON = "errors were found at the given arguments";
 
 // Keep this message in sync with build_bad_arity_error_msg in Hologram.Commons.TestUtils.
 export function buildBadArityErrorMsg(fun, args) {
@@ -71,7 +77,7 @@ export function buildMultiArgumentErrorMsg(entries) {
     )
     .join("");
 
-  return `errors were found at the given arguments:\n\n${bullets}`;
+  return `${DEFAULT_ERROR_INFO_REASON}:\n\n${bullets}`;
 }
 
 // Compiles code into a function the way ScriptEvaluator.compile does, in the tests' own realm.
@@ -197,6 +203,23 @@ function defineElixirExceptionModule() {
       return Type.tuple([struct, stacktrace]);
     },
 
+    // Mirrors Exception.format_exit/1 (only the reasons exercised by tests are
+    // mirrored).
+    "format_exit/1": (reason) => {
+      if (
+        Type.isTuple(reason) &&
+        Type.tupleSize(reason) === 2 &&
+        Type.isAtom(Type.tupleGet(reason, 0)) &&
+        Type.atomToString(Type.tupleGet(reason, 0)) === "bad_return_value"
+      ) {
+        const value = Interpreter.inspect(Type.tupleGet(reason, 1));
+
+        return Type.bitstring(`bad return value: ${value}`);
+      }
+
+      return Type.bitstring(Interpreter.inspect(reason));
+    },
+
     // Mirrors Exception.format_mfa/3, which spells a call the way source
     // would.
     "format_mfa/3": (module, fun, arity) =>
@@ -233,7 +256,10 @@ function defineElixirExceptionModule() {
     // by tests are mirrored), and any other bare reason is wrapped in an
     // ErlangError struct.
     "normalize/3": (_kind, reason, stacktrace) => {
-      if (Type.isStruct(reason)) {
+      if (
+        Type.isStruct(reason) &&
+        Type.mapHas(reason, Type.atom("__exception__"))
+      ) {
         return reason;
       }
 
@@ -285,7 +311,11 @@ function defineElixirExceptionModule() {
       }
 
       if (Type.isAtom(reason) && Type.atomToString(reason) === "system_limit") {
-        const message = deriveErrorInfoMessage(reason, stacktrace);
+        const message = deriveErrorInfoMessage(
+          reason,
+          stacktrace,
+          "a system limit has been reached due to errors at the given arguments",
+        );
 
         return Type.errorStruct(
           "SystemLimitError",
@@ -669,14 +699,18 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
+  defineGlobalModule("Erlang_Erts_Debug", Erlang_Erts_Debug);
   defineGlobalModule("Erlang_Erts_Internal", Erlang_Erts_Internal);
   defineGlobalModule("Erlang_Ets", Erlang_Ets);
   defineGlobalModule("Erlang_File", Erlang_File);
+  defineGlobalModule("Erlang_Inet_Config", Erlang_Inet_Config);
   defineGlobalModule("Erlang_Init", Erlang_Init);
   defineGlobalModule("Erlang_Io", Erlang_Io);
   defineGlobalModule("Erlang_Lists", Erlang_Lists);
+  defineGlobalModule("Erlang_Logger", Erlang_Logger);
   defineGlobalModule("Erlang_Maps", Erlang_Maps);
   defineGlobalModule("Erlang_Math", Erlang_Math);
+  defineGlobalModule("Erlang_Net_Kernel", Erlang_Net_Kernel);
   defineGlobalModule("Erlang_Os", Erlang_Os);
   defineGlobalModule("Erlang_Persistent_Term", Erlang_Persistent_Term);
   defineGlobalModule("Erlang_Rand", Erlang_Rand);
@@ -963,7 +997,11 @@ function deriveApplyErrorMessage(stacktrace) {
 // the positional ones into the multi-argument listing, a general one into the
 // reason-prefixed one-liner. Returns null when no message can be derived (no
 // error_info, no format module, a formatter that raises, or no fragments).
-function deriveErrorInfoMessage(reason, stacktrace) {
+function deriveErrorInfoMessage(
+  reason,
+  stacktrace,
+  defaultReason = DEFAULT_ERROR_INFO_REASON,
+) {
   if (!Type.isList(stacktrace) || Type.isEmptyList(stacktrace)) {
     return null;
   }
@@ -1036,7 +1074,10 @@ function deriveErrorInfoMessage(reason, stacktrace) {
     .toSorted(([n1, _msg1], [n2, _msg2]) => n1 - n2);
 
   if (entries.length > 0) {
-    return buildMultiArgumentErrorMsg(entries);
+    return buildMultiArgumentErrorMsg(entries).replace(
+      DEFAULT_ERROR_INFO_REASON,
+      defaultReason,
+    );
   }
 
   const general = Type.mapGet(fragments, Type.atom("general"));
@@ -1049,7 +1090,7 @@ function deriveErrorInfoMessage(reason, stacktrace) {
 
   const reasonText = reasonFragment
     ? flattenChardata(reasonFragment)
-    : "errors were found at the given arguments";
+    : defaultReason;
 
   return `${reasonText}: ${flattenChardata(general)}`;
 }

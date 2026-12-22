@@ -23,7 +23,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     is_list: "Type.isList($)",
     is_map: "Type.isMap($)",
     is_nil: "Type.isEmptyList($)",
-    is_nonempty_list: "Type.isList($) && !Type.isEmptyList($)",
+    is_nonempty_list: "Type.isNonemptyList($)",
     is_number: "Type.isNumber($)",
     is_pid: "Type.isPid($)",
     is_port: "Type.isPort($)",
@@ -31,21 +31,21 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     is_tuple: "Type.isTuple($)"
   }
 
-  # The JS condition of each comparison, with $1 and $2 standing for the operands.
+  # The JS condition of each equality comparison, with $1 and $2 standing for the operands.
   @comparisons %{
     is_eq: "Interpreter.isEqual($1, $2)",
     is_eq_exact: "Interpreter.isStrictlyEqual($1, $2)",
-    is_ge: "Interpreter.compareTerms($1, $2) !== -1",
-    is_lt: "Interpreter.compareTerms($1, $2) === -1",
     is_ne: "!Interpreter.isEqual($1, $2)",
     is_ne_exact: "!Interpreter.isStrictlyEqual($1, $2)"
   }
 
-  # The JS operator of each ordering comparison, which small integers are compared with in place.
-  @ordering_ops %{is_ge: ">=", is_lt: "<"}
+  # The erlang function of each ordering comparison.
+  @ordering_functions %{is_ge: :>=, is_lt: :<}
 
   @tests Map.keys(@type_tests) ++
-           Map.keys(@comparisons) ++ [:is_function2, :is_tagged_tuple, :test_arity]
+           Map.keys(@comparisons) ++
+           Map.keys(@ordering_functions) ++
+           [:is_function2, :is_tagged_tuple, :is_tuple_of_size, :test_arity]
 
   @doc """
   Returns the instruction keys this family encodes.
@@ -88,7 +88,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
       [:atom] ->
         switch(
           selector_context,
-          "Type.isAtom(#{selector}) ? Type.atomToString(#{selector}) : null",
+          "Type.atomText(#{selector})",
           pairs,
           fail,
           &encode_name/1
@@ -117,12 +117,6 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     switch(tuple_context, "Type.tupleSize(#{tuple})", pairs, fail, &Integer.to_string/1)
   end
 
-  defp comparison(name, left, right) do
-    @comparisons[name]
-    |> String.replace("$1", left)
-    |> String.replace("$2", right)
-  end
-
   defp condition(name, args, context) when name in [:is_eq_exact, :is_ne_exact] do
     case ExactComparisons.condition(context, args, name == :is_ne_exact) do
       {:ok, js, new_context} -> {js, new_context}
@@ -130,16 +124,8 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
     end
   end
 
-  defp condition(name, args, context) when is_map_key(@ordering_ops, name) do
-    case SmallIntegers.operands(context, args) do
-      {:ok, [left, right], check, new_context} ->
-        {"#{check} ? #{left} #{@ordering_ops[name]} #{right} : #{comparison(name, left, right)}",
-         new_context}
-
-      :error ->
-        general_condition(name, args, context)
-    end
-  end
+  defp condition(name, args, context) when is_map_key(@ordering_functions, name),
+    do: SmallIntegers.ordering(context, @ordering_functions[name], args)
 
   defp condition(name, args, context) when is_map_key(@comparisons, name),
     do: general_condition(name, args, context)
@@ -160,6 +146,12 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
 
     {"Type.isAnonymousFunction(#{fun}) && Type.isInteger(#{arity}) && " <>
        "#{fun}.arity === Type.integerToNumber(#{arity})", new_context}
+  end
+
+  # An is_tuple and a test_arity in one (see Hologram.Compiler.Bytecode).
+  defp condition(:is_tuple_of_size, [term, size], context) do
+    {term, new_context} = Context.operand(context, term)
+    {"Type.isTupleOfSize(#{term}, #{size})", new_context}
   end
 
   # The validator guarantees a tuple here.
@@ -201,18 +193,24 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
 
   defp general_condition(name, args, context) do
     {[left, right], new_context} = operands(context, args)
-    {comparison(name, left, right), new_context}
+
+    js =
+      @comparisons[name]
+      |> String.replace("$1", left)
+      |> String.replace("$2", right)
+
+    {js, new_context}
   end
 
   defp switch(context, discriminant, pairs, fail, encode_value) do
     {cases, cases_context} =
       Enum.map_reduce(pairs, context, fn [{tag, value}, {:f, label}], acc ->
-        {jump, jump_acc} = Context.jump(acc, label)
+        {jump, jump_acc} = Context.jump_statements(acc, label)
         new_acc = if tag == :atom, do: Context.put_alias(jump_acc, value), else: jump_acc
         {"case #{encode_value.(value)}: #{jump}\n", new_acc}
       end)
 
-    {fail_jump, new_context} = Context.jump(cases_context, fail)
+    {fail_jump, new_context} = Context.jump_statements(cases_context, fail)
     {["switch (", discriminant, ") {\n", cases, "default: ", fail_jump, "\n}"], new_context}
   end
 

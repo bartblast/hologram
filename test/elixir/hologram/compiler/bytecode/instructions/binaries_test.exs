@@ -122,7 +122,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
           2
         )
 
-      assert js =~ "\nconst c0 = Type.integer(8n);\n"
+      assert js =~ "\nconst c0 = 8;\n"
 
       assert js =~
                ~s/\nx0 = Bitstring.build([["integer", 1, 1, false, x0, c0], / <>
@@ -225,7 +225,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body) =~
                ~s/{const b = Bitstring.buildInGuard([["integer", 1, 1, false, x0, c0]]); / <>
-                 ~s/if (b === null) return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); / <>
+                 ~s/if (b === null) return Interpreter.raiseFunctionClause(m, "f", [x0]); / <>
                  "x0 = b;}\n"
     end
 
@@ -238,7 +238,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
     test "bs_start_match3 failing to the func_info label writes Dst only on success" do
       assert compile([{:test, :bs_start_match3, {:f, 1}, 1, [x: 0], {:x, 0}}]) =~
                "\n{const c = Bitstring.startMatch(x0); " <>
-                 ~s/if (c === null) return Interpreter.raiseFunctionClause("m", "f", [x0], null, null); / <>
+                 ~s/if (c === null) return Interpreter.raiseFunctionClause(m, "f", [x0]); / <>
                  "x0 = c;}\n"
     end
 
@@ -388,7 +388,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
     test "bs_match failing to the func_info label raises FunctionClauseError" do
       js = compile([bs_match({:f, 1}, [{:ensure_exactly, 8}, {:"=:=", nil, 8, 1}])], 2)
 
-      raise_js = ~s/return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null);/
+      raise_js = ~s/return Interpreter.raiseFunctionClause(m, "f", [x0, x1]);/
 
       assert js =~
                "\nif (x1.bitCount - x1.offset !== 8) #{raise_js}\n" <>
@@ -435,7 +435,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
           2
         )
 
-      assert js =~ "\nconst c0 = Type.integer(16n);\n"
+      assert js =~ "\nconst c0 = 16;\n"
 
       assert js =~
                "\n{const n = Bitstring.matchSize(x1, c0, 1); " <>
@@ -454,7 +454,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       assert compile(body, 2) =~
                "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
                  "const v = n < 0 ? null : Bitstring.matchIntegerChecked(x1, n, false, false); " <>
-                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x0 = v;}\n"
     end
 
@@ -470,7 +470,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
           2
         )
 
-      assert js =~ "\nconst c0 = Type.integer(64n);\n"
+      assert js =~ "\nconst c0 = 64;\n"
 
       assert js =~
                "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
@@ -489,7 +489,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
       assert compile(body, 2) =~
                "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
                  "const v = n < 0 ? null : Bitstring.matchFloat(x1, n, false); " <>
-                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x0 = v;}\n"
     end
 
@@ -505,7 +505,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
           2
         )
 
-      assert js =~ "\nconst c0 = Type.integer(2n);\n"
+      assert js =~ "\nconst c0 = 2;\n"
 
       assert js =~
                "\n{const n = Bitstring.matchSize(x1, x0, 3); " <>
@@ -521,7 +521,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body, 2) =~
                "\n{const n = Bitstring.matchSize(x1, x0, 8); " <>
-                 ~s/if (n < 0) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 ~s/if (n < 0) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x0 = Bitstring.matchBitstring(x1, n);}\n"
     end
 
@@ -548,7 +548,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
           2
         )
 
-      assert js =~ "\nconst c0 = Type.integer(5n);\n"
+      assert js =~ "\nconst c0 = 5;\n"
 
       assert js =~
                "\n{const n = Bitstring.matchSize(x1, x0, 4); " <>
@@ -562,7 +562,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body, 2) =~
                "\n{const n = Bitstring.matchSize(x1, x0, 1); " <>
-                 ~s/if (n < 0) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 ~s/if (n < 0) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x1.offset += n;}\n"
     end
 
@@ -608,7 +608,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body, 2) =~
                "\nif (!Bitstring.matchString(x1, 16, c0)) " <>
-                 ~s/return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null);\n/
+                 ~s/return Interpreter.raiseFunctionClause(m, "f", [x0, x1]);\n/
     end
 
     test "bs_match_string without a fail label raises UnsupportedError" do
@@ -667,7 +667,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.BinariesTest do
 
       assert compile(body, 2) =~
                "\n{const v = Bitstring.matchUtf8(x1); " <>
-                 ~s/if (v === null) return Interpreter.raiseFunctionClause("m", "f", [x0, x1], null, null); / <>
+                 ~s/if (v === null) return Interpreter.raiseFunctionClause(m, "f", [x0, x1]); / <>
                  "x1 = v;}\n"
     end
 

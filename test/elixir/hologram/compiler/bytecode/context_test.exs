@@ -71,11 +71,14 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
         with_jump
         |> local("h")
         |> set_catch("throw error;")
+        |> in_group([@function, @other_function], 8)
         |> for_function(@other_function)
 
       assert next.registers == MapSet.new()
       assert next.locals == MapSet.new()
       assert next.labels == MapSet.new([6])
+      assert next.last_label == 6
+      assert next.group == %{}
       assert next.catch == nil
       assert next.jumps? == false
       assert next.location == nil
@@ -128,6 +131,83 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     assert next.stacktraces? == false
   end
 
+  describe "in_group/3" do
+    setup %{context: context} do
+      [group_context: in_group(context, [@function, @other_function], 8)]
+    end
+
+    test "sets the group", %{group_context: context} do
+      assert context.group == %{{:"a'b", 2} => 2, {:g, 0} => 6}
+    end
+
+    test "makes the entries of the members labels a jump can target", %{
+      context: context,
+      group_context: group_context
+    } do
+      assert group_context.labels == MapSet.put(context.labels, 6)
+
+      assert {"{label = 6; continue body;}", %{jumps?: true}} = jump(group_context, 6)
+    end
+
+    test "starts new labels above the given one", %{group_context: context} do
+      {first, first_context} = resume_label(context)
+      {second, _second_context} = new_label(first_context)
+
+      assert {first, second} == {9, 10}
+    end
+
+    test "keeps the numbers of the labels", %{context: context} do
+      # The labels of the members start at 1 together, so those of this one start later.
+      member_context =
+        context
+        |> for_function(@other_function, :pausable)
+        |> in_group([@function, @other_function], 8)
+
+      assert label_js(member_context, @other_function.entry) == "6"
+      assert label_js(member_context, @function.entry) == "2"
+    end
+
+    test "tells whether a member calls a member in a non-tail call", %{context: context} do
+      module = :"m\"n"
+
+      # The flag is the same in the context of every member, whichever of them makes the call.
+      for callee <- [{module, :"a'b", 2}, {module, :g, 0}],
+          caller <- [@function, @other_function] do
+        calling = %{caller | body: [{:call, elem(callee, 2), callee} | caller.body]}
+
+        members =
+          Enum.map(
+            [@function, @other_function],
+            &if(&1.name == caller.name, do: calling, else: &1)
+          )
+
+        for member <- members do
+          member_context = for_function(context, member, :pausable)
+          assert in_group(member_context, members, 8).self_calls?
+        end
+      end
+
+      for other_call <- [
+            {:call_only, 2, {module, :"a'b", 2}},
+            {:call_last, 2, {module, :"a'b", 2}, 1},
+            {:call_ext, 2, {:extfunc, module, :"a'b", 2}},
+            {:call, 1, {module, :h, 1}}
+          ] do
+        caller = %{@other_function | body: [other_call | @other_function.body]}
+
+        refute in_group(context, [@function, caller], 8).self_calls?
+      end
+    end
+  end
+
+  test "catches?/1" do
+    for opcode <- [:catch, :try] do
+      assert catches?(%{@function | body: [{opcode, {:y, 0}, {:f, 6}} | @function.body]})
+    end
+
+    refute catches?(@function)
+  end
+
   test "put_call/2 records each call once, for the current function only", %{context: context} do
     with_calls =
       context
@@ -161,16 +241,23 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
     end
   end
 
-  test "put_lambda/3 records each lambda once, for the whole module", %{context: context} do
-    lambdas =
-      context
-      |> put_lambda({:"-f/1-fun-0-", 2, 0, 7}, "f1")
-      |> put_lambda({:"-f/1-fun-0-", 2, 0, 7}, "f1")
-      |> for_function(@other_function)
-      |> put_lambda({:g, 0, 1, 7}, "f2")
-      |> Map.fetch!(:lambdas)
+  test "put_lambda/3 names each lambda once, for the whole module, in the order of first use", %{
+    context: context
+  } do
+    lambda1 = {:"-f/1-fun-0-", 2, 1, 7}
+    lambda2 = {:g, 0, 0, 7}
 
-    assert lambdas == %{{:"-f/1-fun-0-", 2, 0, 7} => "f1", {:g, 0, 1, 7} => "f2"}
+    assert {"l0", context} = put_lambda(context, lambda1, "f1")
+    assert {"l0", context} = put_lambda(context, lambda1, "f1")
+
+    assert {"l1", context} =
+             context
+             |> for_function(@other_function)
+             |> put_lambda(lambda2, "f2")
+
+    assert {"l0", context} = put_lambda(context, lambda1, "f1")
+
+    assert context.lambdas == %{lambda1 => {"l0", "f1"}, lambda2 => {"l1", "f2"}}
   end
 
   describe "operand/2" do
@@ -198,9 +285,9 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
 
       assert context.constants == %{
                :ok => {"c0", ~s/Type.atom("ok")/},
-               1 => {"c1", "Type.integer(1n)"},
+               1 => {"c1", "1"},
                1.0 => {"c2", "Type.float(1.0)"},
-               {1} => {"c3", "Type.tuple([Type.integer(1n)])"},
+               {1} => {"c3", "Type.tuple([1])"},
                [] => {"c4", "Type.list([])"}
              }
 
@@ -278,36 +365,36 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
   describe "jump/2" do
     test "to the fail label raises function_clause with the arguments and the head line",
          %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1], "m.erl", 3);/,
+      assert {~s/return Interpreter.raiseFunctionClause(m, "a'b", [x0, x1], "m.erl", 3);/,
               %{jumps?: false}} = jump(%{context | location: {~c"m.erl", 9}}, 1)
     end
 
     test "to the fail label of a function with arity 0 and no head location",
          %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "g", [], null, null);/, _context} =
+      assert {~s/return Interpreter.raiseFunctionClause(m, "g", []);/, _context} =
                jump(for_function(context, @other_function), 5)
     end
 
-    test "to the fail label of an Elixir module names it by its full atom text",
-         %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("Elixir.A.B", "a'b", [x0, x1], "m.erl", 3);/,
-              _context} = jump(%{context | module: A.B}, 1)
-    end
-
     test "to the fail label of a module without a source file", %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1], "m\\"n.erl", 3);/,
+      assert {~s/return Interpreter.raiseFunctionClause(m, "a'b", [x0, x1], "m\\"n.erl", 3);/,
               _context} = jump(%{context | head_location: {[], 3}}, 1)
     end
 
     test "to the fail label with client stacktraces off gives no file or line",
          %{context: context} do
-      assert {~s/return Interpreter.raiseFunctionClause("m\\"n", "a'b", [x0, x1], null, null);/,
-              _context} = jump(%{context | stacktraces?: false}, 1)
+      assert {~s/return Interpreter.raiseFunctionClause(m, "a'b", [x0, x1]);/, _context} =
+               jump(%{context | stacktraces?: false}, 1)
     end
 
     test "to a body label or the entry", %{context: context} do
       assert {"{label = 4; continue body;}", %{jumps?: true}} = jump(context, 4)
       assert {"{label = 2; continue body;}", %{jumps?: true}} = jump(context, 2)
+    end
+
+    test "to a label of a later function gives its number in the function", %{context: context} do
+      later = %{@other_function | body: [{:label, 8}, :return]}
+
+      assert {"{label = 4; continue body;}", _context} = jump(for_function(context, later), 8)
     end
 
     test "to label 0 or a label outside the function raises ArgumentError", %{context: context} do
@@ -316,6 +403,38 @@ defmodule Hologram.Compiler.Bytecode.ContextTest do
           jump(context, label)
         end
       end
+    end
+  end
+
+  describe "jump_statements/2" do
+    test "gives a jump without braces", %{context: context} do
+      assert {"label = 4; continue body;", %{jumps?: true}} = jump_statements(context, 4)
+    end
+
+    test "gives the raise of function_clause for the fail label", %{context: context} do
+      assert jump_statements(context, 1) == jump(context, 1)
+    end
+  end
+
+  describe "label_js/2" do
+    test "numbers the labels of the module's first function as the BEAM does", %{
+      context: context
+    } do
+      assert Enum.map([1, 2, 4], &label_js(context, &1)) == ["1", "2", "4"]
+    end
+
+    test "numbers the labels of a later function like those of the first", %{context: context} do
+      later_context = for_function(context, @other_function)
+
+      assert Enum.map([5, 6, 8], &label_js(later_context, &1)) == ["1", "2", "4"]
+    end
+
+    test "raises ArgumentError for a label below the func_info label", %{context: context} do
+      later_context = for_function(context, @other_function)
+
+      assert_raise ArgumentError,
+                   ~s/label 4 is below the func_info label 5 in :"m\\"n".g\/0/,
+                   fn -> label_js(later_context, 4) end
     end
   end
 
