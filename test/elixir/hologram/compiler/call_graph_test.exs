@@ -590,6 +590,23 @@ defmodule Hologram.Compiler.CallGraphTest do
     })
   end
 
+  # The chunk MFAs of reach_modules_with_schema/0 with an implementation of ReachTest.Proto for the
+  # schema, which calls ReachTest.ImplHelper, a second schema, and the given edges.
+  defp reach_schema_chunk_mfas(edges, client_protocols, runtime_mfas) do
+    call_graph =
+      reach_modules_with_schema()
+      |> Map.merge(%{
+        ReachTest.Proto.Schema => reach_impl(ReachTest.Schema, [{ReachTest.ImplHelper, :fun, 0}]),
+        ReachTest.Schema2 => reach_schema()
+      })
+      |> reach_full()
+      |> add_edges(edges)
+
+    entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
+
+    list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+  end
+
   defp reach_schema do
     {%{ecto_schema?: true, struct?: true},
      [
@@ -4812,6 +4829,97 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {ReachTest.Schema, :__changeset__, 0} in result[ReachTest.TypeA]
       assert {ReachTest.Schema, :__schema__, 1} in result[ReachTest.TypeA]
       assert {ReachTest.Schema, :__schema__, 2} in result[ReachTest.TypeA]
+    end
+
+    # The schema's implementation passes the schema's own name to a helper. The walk stops at the
+    # schema's own module vertex, so nothing but the helper's dynamic call brings the function.
+    test "lists the reflection function of an Ecto schema its own code calls on a module it does not name",
+         %{client_protocols: client_protocols} do
+      edges = [
+        {{ReachTest.Proto.Schema, :fun, 1}, ReachTest.Schema},
+        reach_reflection_edge({ReachTest.ImplHelper, :fun, 0}, {:param, 0})
+      ]
+
+      result = reach_schema_chunk_mfas(edges, client_protocols, [])
+
+      assert result[ReachTest.Schema] == [
+               {ReachTest.ImplHelper, :fun, 0},
+               {ReachTest.Proto.Schema, :__impl__, 1},
+               {ReachTest.Proto.Schema, :fun, 1},
+               {ReachTest.Schema, :__changeset__, 0},
+               {ReachTest.Schema, :__struct__, 0},
+               {ReachTest.Schema, :__struct__, 1}
+             ]
+    end
+
+    test "lists a reflection function an Ecto schema's code calls both by name and on a module it does not name once",
+         %{client_protocols: client_protocols} do
+      edges = [
+        {{ReachTest.Proto.Schema, :fun, 1}, {ReachTest.Schema, :__changeset__, 0}},
+        reach_reflection_edge({ReachTest.ImplHelper, :fun, 0}),
+        reach_reflection_edge({ReachTest.Proto.Schema, :fun, 1})
+      ]
+
+      result = reach_schema_chunk_mfas(edges, client_protocols, [])
+
+      assert Enum.count(result[ReachTest.Schema], &(&1 == {ReachTest.Schema, :__changeset__, 0})) ==
+               1
+    end
+
+    test "leaves out an Ecto schema's own reflection function the runtime holds", %{
+      client_protocols: client_protocols
+    } do
+      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+      runtime_mfas = [{ReachTest.Schema, :__changeset__, 0}]
+
+      result = reach_schema_chunk_mfas(edges, client_protocols, runtime_mfas)
+
+      assert {ReachTest.Proto.Schema, :fun, 1} in result[ReachTest.Schema]
+      refute {ReachTest.Schema, :__changeset__, 0} in result[ReachTest.Schema]
+    end
+
+    # ReachTest.Proto.TypeB makes the call, and ReachTest.Proto.Schema makes none.
+    test "leaves out the reflection functions of an Ecto schema whose own code makes no such call",
+         %{client_protocols: client_protocols} do
+      edges = [
+        {{ReachTest.Proto.Schema, :fun, 1}, ReachTest.Schema},
+        reach_reflection_edge({ReachTest.Proto.TypeB, :fun, 1})
+      ]
+
+      result = reach_schema_chunk_mfas(edges, client_protocols, [])
+
+      assert result[ReachTest.Schema] == [
+               {ReachTest.ImplHelper, :fun, 0},
+               {ReachTest.Proto.Schema, :__impl__, 1},
+               {ReachTest.Proto.Schema, :fun, 1},
+               {ReachTest.Schema, :__struct__, 0},
+               {ReachTest.Schema, :__struct__, 1}
+             ]
+    end
+
+    test "leaves out the reflection functions of the other types when a schema's code makes such a call",
+         %{client_protocols: client_protocols} do
+      edges = [reach_reflection_edge({ReachTest.Proto.Schema, :fun, 1})]
+
+      result = reach_schema_chunk_mfas(edges, client_protocols, [])
+
+      assert result[ReachTest.Schema2] == [
+               {ReachTest.Schema2, :__struct__, 0},
+               {ReachTest.Schema2, :__struct__, 1}
+             ]
+
+      refute Enum.any?(result[ReachTest.Schema], &match?({ReachTest.Schema2, _name, _arity}, &1))
+    end
+
+    # TypeA is a struct with no reflection functions, and its implementation calls the helper.
+    test "lists no reflection function for a type that is no Ecto schema", %{
+      client_protocols: client_protocols
+    } do
+      edges = [reach_reflection_edge({ReachTest.ImplHelper, :fun, 0})]
+
+      result = reach_schema_chunk_mfas(edges, client_protocols, [])
+
+      refute {ReachTest.TypeA, :__changeset__, 0} in result[ReachTest.TypeA]
     end
 
     test "lists what each type's entries reach, sorted", %{

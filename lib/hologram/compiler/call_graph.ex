@@ -1530,7 +1530,15 @@ defmodule Hologram.Compiler.CallGraph do
   The walk does not go through the type's own module vertex (the `:opaque_vertices` option of
   reachable_mfas/5): its struct functions name the type, and its entries, which hold those struct
   functions and an exception's `message/1`, are what the vertex would bring the client, but for an
-  exception's `exception/1`, which only code that names the type needs.
+  exception's `exception/1`, which only code that names the type needs, and an Ecto schema's
+  reflection functions.
+
+  An Ecto schema's chunks list those of its reflection functions that the reached code calls on a
+  module it does not name: an implementation can pass the schema's own name to a helper that calls
+  `mod.__changeset__()`, and a page's bundle does not list a function for a call whose module is
+  written in the code (see `Hologram.Compiler.DynamicCallGate`). Any such call counts, whatever
+  module it is made on, so a chunk can hold one the client never calls. The walk does not go on from
+  the functions listed this way.
 
   The walk stops at a function that runs only on the server, which is not listed either.
   """
@@ -3682,11 +3690,16 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   defp list_chunk_mfas(graph, type, entries, walk) do
+    state =
+      start_reachable_state(graph, entries, MapSet.new([type]), walk.module_info_plt,
+        opaque_vertices: MapSet.new([type | @server_only_mfas]),
+        opaque_protocols: walk.client_protocols
+      )
+
     graph
-    |> reachable_mfas(entries, MapSet.new([type]), walk.module_info_plt,
-      opaque_vertices: MapSet.new([type | @server_only_mfas]),
-      opaque_protocols: walk.client_protocols
-    )
+    |> finalize_reachable_mfas(state, walk.module_info_plt)
+    |> Enum.concat(list_own_reflection_mfas(type, state.reached_vertices, walk.module_info_plt))
+    |> Enum.uniq()
     |> reject_hex_mfas()
     |> reject_server_only_mfas()
     |> Enum.reject(&MapSet.member?(walk.runtime_mfa_set, &1))
@@ -3719,6 +3732,18 @@ defmodule Hologram.Compiler.CallGraph do
     |> Enum.reject(protocol_function_mfa?)
     |> MapSet.new(&vertex_module/1)
     |> MapSet.union(target_modules)
+  end
+
+  # The reflection functions of the given type that the code reached from its entries calls on a module
+  # it does not name, when the type is an Ecto schema (see list_chunk_mfas_by_type/4).
+  defp list_own_reflection_mfas(type, reached_vertices, module_info_plt) do
+    if flag?(module_info_plt, type, :ecto_schema?) do
+      for {:dynamic_call, _caller, name, arity, _kind} <- reached_vertices, uniq: true do
+        {type, name, arity}
+      end
+    else
+      []
+    end
   end
 
   # The functions that call one of the given functions of :re with a pattern of their own.
