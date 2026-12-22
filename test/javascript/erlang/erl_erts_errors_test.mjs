@@ -768,6 +768,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang bitstring_to_list: not a bitstring", () => {
+      const stacktrace = erlangStacktrace(
+        "bitstring_to_list",
+        Type.list([Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a bitstring")]]),
+      );
+    });
+
     it("erlang byte_size: not a bitstring", () => {
       const stacktrace = erlangStacktrace(
         "byte_size",

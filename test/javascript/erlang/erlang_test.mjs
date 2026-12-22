@@ -10352,6 +10352,82 @@ describe("Erlang", () => {
     });
   });
 
+  describe("bitstring_to_list/1", () => {
+    const bitstring_to_list = Erlang["bitstring_to_list/1"];
+
+    it("bytes-based binary", () => {
+      const result = bitstring_to_list(Bitstring.fromBytes([1, 2, 255]));
+
+      assertBoxedStrictEqual(
+        result,
+        Type.list([integer1, integer2, Type.integer(255)]),
+      );
+    });
+
+    it("text-based binary", () => {
+      const result = bitstring_to_list(Type.bitstring("ał"));
+
+      assertBoxedStrictEqual(
+        result,
+        Type.list([Type.integer(97), Type.integer(197), Type.integer(130)]),
+      );
+    });
+
+    it("empty binary", () => {
+      const result = bitstring_to_list(Type.bitstring(""));
+
+      assertBoxedStrictEqual(result, Type.list());
+    });
+
+    it("whole bytes and leftover bits", () => {
+      const result = bitstring_to_list(Bitstring.fromBytes([1, 2, 0x50], 4));
+
+      assertBoxedStrictEqual(
+        result,
+        Type.list([integer1, integer2, Type.bitstring([0, 1, 0, 1])]),
+      );
+    });
+
+    it("only leftover bits", () => {
+      const result = bitstring_to_list(Type.bitstring([1, 0, 1]));
+
+      assertBoxedStrictEqual(result, Type.list([Type.bitstring([1, 0, 1])]));
+    });
+
+    it("part of a bitstring that starts in the middle of a byte", () => {
+      const bitstring = Bitstring.fromBytes([0xf0, 0x1a, 0xbc]);
+      const result = bitstring_to_list(Bitstring.takeChunk(bitstring, 4, 15));
+
+      // 0x01, then the first 7 bits of 0xab
+      assertBoxedStrictEqual(
+        result,
+        Type.list([integer1, Type.bitstring([1, 0, 1, 0, 1, 0, 1])]),
+      );
+    });
+
+    it("raises ArgumentError if the argument is not a bitstring", () => {
+      assertBoxedError(
+        () => bitstring_to_list(atomAbc),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a bitstring"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        bitstring_to_list(atomAbc);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("bitstring_to_list", Type.list([atomAbc])),
+      ]);
+    });
+  });
+
   describe("bnot/1", () => {
     const testedFun = Erlang["bnot/1"];
 
