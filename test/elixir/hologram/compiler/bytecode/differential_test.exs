@@ -166,7 +166,8 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
-  # Only the functions OTP writes in Erlang that replaced hand-written ports run here.
+  # Only the functions OTP writes in Erlang that replaced hand-written ports run here, and
+  # garbage_collect/0, which calls one.
   test ":erlang", %{tmp_dir: tmp_dir} do
     # The client's clocks tick in nanoseconds. The clocks of some BEAMs tick in another unit, like on
     # Windows, and there a conversion from or to a clock's unit gives another result.
@@ -198,6 +199,7 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           binary_to_integer: 2,
           convert_time_unit: 3,
           fun_info: 1,
+          garbage_collect: 0,
           list_to_integer: 1,
           list_to_integer: 2,
           localtime_to_universaltime: 1

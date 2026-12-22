@@ -131,6 +131,23 @@ const Erlang_Erts_Internal = {
   // End create_dist_channel/3
   // Deps: []
 
+  // The browser collects garbage on its own, so there's nothing to do here.
+  // Start garbage_collect/1
+  "garbage_collect/1": (type) => {
+    if (
+      !Type.isAtom(type) ||
+      !["major", "minor"].includes(Type.atomToString(type))
+    ) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "garbage_collect", [
+        type,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End garbage_collect/1
+  // Deps: []
+
   // The client never has distribution started, and a node without distribution has no creation to
   // give here. The one its identifiers have is NodeTable.clientCreation.
   // Start get_creation/0

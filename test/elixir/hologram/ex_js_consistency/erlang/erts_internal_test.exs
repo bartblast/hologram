@@ -208,6 +208,39 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "garbage_collect/1" do
+    test "major" do
+      assert :erts_internal.garbage_collect(:major) == true
+    end
+
+    test "minor" do
+      assert :erts_internal.garbage_collect(:minor) == true
+    end
+
+    test "raises ArgumentError if the type is another atom" do
+      assert_error ArgumentError, "argument error", {:erts_internal, :garbage_collect, [:abc]}
+    end
+
+    test "raises ArgumentError if the type is not an atom" do
+      assert_error ArgumentError, "argument error", {:erts_internal, :garbage_collect, ["major"]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erts_internal.garbage_collect(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erts_internal, :garbage_collect, [:abc],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
   describe "get_creation/0" do
     test "returns undefined" do
       assert :erts_internal.get_creation() == :undefined

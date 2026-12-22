@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertBoxedTrue,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
 
@@ -351,6 +352,58 @@ describe("Erlang_Erts_Internal", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("garbage_collect/1", () => {
+    const garbageCollect = Erlang_Erts_Internal["garbage_collect/1"];
+
+    it("major", () => {
+      assertBoxedTrue(garbageCollect(Type.atom("major")));
+    });
+
+    it("minor", () => {
+      assertBoxedTrue(garbageCollect(Type.atom("minor")));
+    });
+
+    it("raises ArgumentError if the type is another atom", () => {
+      assertBoxedError(
+        () => garbageCollect(Type.atom("abc")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("raises ArgumentError if the type is not an atom", () => {
+      assertBoxedError(
+        () => garbageCollect(Type.bitstring("major")),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const type = Type.atom("abc");
+      let caught;
+
+      try {
+        garbageCollect(type);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "erts_internal",
+          function: "garbage_collect",
+          arityOrArgs: Type.list([type]),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_erts_errors")],
+          ]),
+        },
+      ]);
     });
   });
 
