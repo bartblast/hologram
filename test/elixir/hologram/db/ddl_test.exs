@@ -1100,7 +1100,7 @@ defmodule Hologram.DB.DDLTest do
 
       assert cast_statement =~
                ~s{USING (CASE WHEN "role"::text = 'editor' } <>
-                 ~s{AND "entity_type" = 'MyApp.Task' THEN 'reviewer' } <>
+                 ~s{AND "entity_type"::text = 'MyApp.Task' THEN 'reviewer' } <>
                  ~s{ELSE "role"::text END)}
     end
 

@@ -1,6 +1,8 @@
 "use strict";
 
 import App from "./app.mjs";
+import BootState from "./boot_state.mjs";
+import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Deserializer from "./deserializer.mjs";
@@ -9,7 +11,9 @@ import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountGate from "./mount_gate.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
+import PageUser from "./page_user.mjs";
 import ScriptRegistry from "./script_registry.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -154,11 +158,9 @@ export default class BackForward {
     // page may never render, so the browser loads the entry it is on afresh, which is a normal
     // load and can't come back here (see #reloadEntry).
     const bootState =
-      Hologram.bootState === "pending"
-        ? await new Promise((resolve) =>
-            Hologram.bootStateWaiters.push(resolve),
-          )
-        : Hologram.bootState;
+      BootState.state === "pending"
+        ? await BootState.whenSettled()
+        : BootState.state;
 
     if (bootState === "failed") {
       $.#reloadEntry(event.isFoundByAddress);
@@ -306,9 +308,8 @@ export default class BackForward {
       // and with no snapshot the document is loaded afresh. So the epoch advances here -
       // otherwise an action armed before this point would settle against state that has been
       // replaced underneath it.
-      Hologram.registryEpoch =
-        Math.max(Hologram.domEpoch, Hologram.registryEpoch) + 1;
-      Hologram.noteMountEpochStart(Hologram.registryEpoch);
+      PageEpochs.beginInRegistry();
+      PageUser.noteMountEpochStart(PageEpochs.registryEpoch);
       Client.abortBinding();
     } finally {
       $.#popstatesDeciding -= 1;
@@ -325,10 +326,8 @@ export default class BackForward {
     // answers - neither the answer nor the failure of a superseded wait says anything about the
     // navigation now in flight. That includes a Link clicked meanwhile, which moves no epoch
     // until its page arrives.
-    const epoch = Hologram.registryEpoch;
-    const isSuperseded = () =>
-      Math.max(Hologram.domEpoch, Hologram.registryEpoch) !== epoch ||
-      isOvertaken();
+    const epoch = PageEpochs.registryEpoch;
+    const isSuperseded = () => PageEpochs.latest() !== epoch || isOvertaken();
 
     const giveWay = (refusal) =>
       $.#giveWay(refusal, historyEntryId, pageSnapshot, epoch, navigation);
@@ -486,7 +485,7 @@ export default class BackForward {
           // When superseded, the scripts required and the mount waiting are the later navigation's.
           if (!isSuperseded()) {
             // The mount that would have closed this transition is never going to run.
-            Hologram.deadEpochs.add(epoch);
+            PageEpochs.markDead(epoch);
             Hologram.loadAfresh(navigation, null);
           }
 
@@ -647,8 +646,7 @@ export default class BackForward {
     navigation,
   ) {
     const isSuperseded = () =>
-      Math.max(Hologram.domEpoch, Hologram.registryEpoch) !== epoch ||
-      Hologram.navigationCount !== navigation;
+      PageEpochs.latest() !== epoch || Hologram.navigationCount !== navigation;
 
     // A mount still waiting belongs to a navigation this one supersedes.
     MountGate.cancel();
@@ -657,7 +655,7 @@ export default class BackForward {
     // A document that hasn't rendered has no tree to patch a fetched page onto, and its memory can
     // already hold rows of the user the snapshot was for. The server renders the entry afresh.
     if (Hologram.virtualDocument === null) {
-      Hologram.reloadBrowserLocation();
+      BrowserLocation.reload();
       return;
     }
 
@@ -692,7 +690,7 @@ export default class BackForward {
     } catch (error) {
       // The mount that would have closed this transition is never going to run.
       if (!isSuperseded()) {
-        Hologram.deadEpochs.add(epoch);
+        PageEpochs.markDead(epoch);
       }
 
       throw error;
@@ -750,15 +748,14 @@ export default class BackForward {
       // Without storage the entry's page renders afresh.
     }
 
-    Hologram.reloadBrowserLocation();
+    BrowserLocation.reload();
   }
 
   // Made public to make tests easier
   //
   // Restores the given snapshot into the document it was found for, before the document's mount.
   static restoreDocumentSnapshot(pageSnapshot) {
-    Hologram.registryEpoch =
-      Math.max(Hologram.domEpoch, Hologram.registryEpoch) + 1;
+    PageEpochs.beginInRegistry();
 
     // The mount after a restore reads no mount data, which is where a page's bundle digest is
     // recorded, so this document's is recorded here: the snapshot it saves on leaving is stamped
@@ -865,8 +862,8 @@ export default class BackForward {
       // The identity the page's state was produced for. The snapshot is restored only for it: in
       // this document while the period lasts, in another when the tag matches (see
       // #isSnapshotOfCurrentIdentity).
-      identityPeriod: Hologram.pageIdentityPeriod,
-      identityTag: IdentityTracker.tagFor(Hologram.pageIdentityPeriod),
+      identityPeriod: PageUser.identityPeriod,
+      identityTag: IdentityTracker.tagFor(PageUser.identityPeriod),
       instanceId: App.instanceId,
       // What the fields reading lazy types last showed, for the page to show again when it is
       // restored (see DataLayer.restoreAnswers).
@@ -1221,9 +1218,7 @@ export default class BackForward {
   // ahead of the screen, or it is mounting.
   static #isNavigationUnderWay() {
     return (
-      $.#popstatesDeciding > 0 ||
-      Hologram.domEpoch !== Hologram.registryEpoch ||
-      Hologram.isMounting
+      $.#popstatesDeciding > 0 || !PageEpochs.isSettled() || Hologram.isMounting
     );
   }
 
@@ -1391,8 +1386,7 @@ export default class BackForward {
   //   the snapshot doesn't hold which code of that page decided, so the requested page is asked for
   //   again, which also runs its middleware with its current code.
   static #refusalOf(pageSnapshot, {isDocumentLoad, pageDigest, url}) {
-    const isAddressSettled =
-      !isDocumentLoad || Hologram.bootStateWaiters.length === 0;
+    const isAddressSettled = !isDocumentLoad || BootState.waiters.length === 0;
 
     if (url !== null && isAddressSettled && $.entryUrl() !== url) {
       return "address";
@@ -1483,7 +1477,7 @@ export default class BackForward {
       try {
         sessionStorage.setItem($.#RELOAD_NOTE_KEY, window.location.href);
       } catch {
-        Hologram.replaceBrowserLocation(window.location.href);
+        BrowserLocation.replace(window.location.href);
 
         return;
       }

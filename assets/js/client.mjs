@@ -2,6 +2,7 @@
 
 import App from "./app.mjs";
 import Bitstring from "./bitstring.mjs";
+import BrowserLocation from "./browser_location.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Config from "./config.mjs";
 import Connection from "./connection.mjs";
@@ -12,6 +13,7 @@ import HttpTransport from "./http_transport.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import Interpreter from "./interpreter.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import Serializer from "./serializer.mjs";
 import Sse from "./sse.mjs";
 import Type from "./type.mjs";
@@ -232,7 +234,7 @@ export default class Client {
   }
 
   // Asks the server for the tag of the identity the browser's session holds now (see
-  // Hologram.checkIdentity). Answers null when no answer comes - offline, say - which says nothing
+  // PageUser.checkIdentity). Answers null when no answer comes - offline, say - which says nothing
   // about the identity, and so does a server that doesn't answer in time: navigations and the sync
   // stream wait on this (see settleIdentity).
   static async fetchIdentityTag() {
@@ -433,7 +435,7 @@ export default class Client {
   // session's token and reattaches its stream under it (see #recoverToken). One whose browser moved
   // to another user reloads the page instead, so a command never runs as someone else than the user
   // the page shows.
-  static async sendCommand(command, epoch = Hologram.registryEpoch) {
+  static async sendCommand(command, epoch = PageEpochs.registryEpoch) {
     // Read once, so that the reply is compared with the identity its own payload named.
     const sentIdentity = Hologram.dataLayer?.commandIdentity() ?? null;
 
@@ -592,12 +594,12 @@ export default class Client {
     // page is left it no longer waits: sent after the next page's subscriptions are bound, it would
     // change those. Awaited right here, so that it goes out ahead of the next page's run, which
     // started waiting for the same promise later.
-    if ($.#binding !== null && !Hologram.isPageLeft(epoch)) {
+    if ($.#binding !== null && !PageEpochs.isLeft(epoch)) {
       const userStamp = $.#userStamp();
 
       do {
         await $.#binding.settled;
-      } while ($.#binding !== null && !Hologram.isPageLeft(epoch));
+      } while ($.#binding !== null && !PageEpochs.isLeft(epoch));
 
       // The server would run it as the new user, with what the previous one typed.
       if ($.#userStamp() !== userStamp) {
@@ -696,7 +698,7 @@ export default class Client {
       // Past the identity check, so that a reply made for another identity changes no receipts
       // either. A reply whose page has been left changes none: the registry answers for the page
       // mounted since, whose subscriptions the left page's command knew nothing of.
-      if (!Hologram.isPageLeft(epoch)) {
+      if (!PageEpochs.isLeft(epoch)) {
         App.subscriptionReceiptRegistry.mergeReply(
           Deserializer.deserialize(serializedSubReceiptAdds),
           Deserializer.deserialize(serializedSubReceiptDrops),
@@ -718,7 +720,7 @@ export default class Client {
       if (
         userSeal !== null &&
         identity.period === IdentityTracker.period &&
-        !Hologram.isPageLeft(epoch)
+        !PageEpochs.isLeft(epoch)
       ) {
         globalThis.Hologram.pageUserSeal = userSeal;
       }
@@ -744,7 +746,7 @@ export default class Client {
       // command's reply carries may still be on its way. A reply from a server of an earlier release
       // names no channels, and its echoes get the target check alone.
       const selfEchoChannels =
-        serializedSelfEchoChannels === undefined || !Hologram.isPageLeft(epoch)
+        serializedSelfEchoChannels === undefined || !PageEpochs.isLeft(epoch)
           ? null
           : Deserializer.deserialize(serializedSelfEchoChannels).data;
 
@@ -806,7 +808,7 @@ export default class Client {
         return {sentToken, token: null};
       }
 
-      Hologram.reloadBrowserLocation();
+      BrowserLocation.reload();
 
       return $.#RELOADING;
     }
@@ -907,7 +909,7 @@ export default class Client {
       await previous.settled;
     }
 
-    const isOver = () => binding.isAborted || Hologram.isPageLeft(epoch);
+    const isOver = () => binding.isAborted || PageEpochs.isLeft(epoch);
 
     let hasFailed = false;
     let isResent = false;

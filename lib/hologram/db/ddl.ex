@@ -838,9 +838,11 @@ defmodule Hologram.DB.DDL do
     "WHEN #{quoted_column}::text = #{literal(entry.from)} THEN #{literal(entry.to)}"
   end
 
+  # The scope column is compared as text, because PostgreSQL would read the literal as a value
+  # of the column's enum type, and refuses one the same transaction added.
   defp remap_branch(%{scope: {column, value}} = entry, quoted_column) do
     "WHEN #{quoted_column}::text = #{literal(entry.from)} " <>
-      "AND #{Mapper.quote_identifier(column)} = #{literal(value)} " <>
+      "AND #{Mapper.quote_identifier(column)}::text = #{literal(value)} " <>
       "THEN #{literal(entry.to)}"
   end
 

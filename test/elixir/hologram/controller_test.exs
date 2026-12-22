@@ -50,6 +50,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module11
   alias Hologram.Test.Fixtures.Controller.Module110
   alias Hologram.Test.Fixtures.Controller.Module111
+  alias Hologram.Test.Fixtures.Controller.Module112
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -5158,6 +5159,22 @@ defmodule Hologram.ControllerTest do
         |> handle_initial_page_request(Module107)
 
       assert Plug.Conn.get_resp_header(conn, "x-in-session") == ["true"]
+    end
+
+    test "runs the page's init/3 once, as the user its middleware signed in" do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module112, :dummy_module_112_digest)
+      Process.delete(:module_112_runs)
+
+      log =
+        capture_log(fn ->
+          :get
+          |> Plug.Test.conn("/hologram-test-fixtures-controller-module112")
+          |> Plug.Test.init_test_session(%{})
+          |> handle_initial_page_request(Module112)
+        end)
+
+      assert Process.get(:module_112_runs) == [{7, 7}]
+      assert log == ""
     end
 
     test "sends the response headers a layout's init/3 set" do

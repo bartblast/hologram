@@ -11,6 +11,7 @@ import {
 } from "./support/helpers.mjs";
 
 import App from "../../assets/js/app.mjs";
+import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
@@ -19,6 +20,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import HttpTransport from "../../assets/js/http_transport.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -63,7 +65,7 @@ describe("Client", () => {
 
     // Leaves the page the way a navigation does (see Hologram.#showNewPage).
     const leavePage = () => {
-      Hologram.domEpoch = epoch + 1;
+      PageEpochs.domEpoch = epoch + 1;
       Client.abortBinding();
     };
 
@@ -88,10 +90,10 @@ describe("Client", () => {
       originalInstanceId = App.instanceId;
       App.instanceId = "test-instance-id";
 
-      originalDomEpoch = Hologram.domEpoch;
-      originalRegistryEpoch = Hologram.registryEpoch;
-      Hologram.domEpoch = epoch;
-      Hologram.registryEpoch = epoch;
+      originalDomEpoch = PageEpochs.domEpoch;
+      originalRegistryEpoch = PageEpochs.registryEpoch;
+      PageEpochs.domEpoch = epoch;
+      PageEpochs.registryEpoch = epoch;
 
       IdentityTracker.init("1.tag-1");
     });
@@ -107,8 +109,8 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.entries.clear();
       App.subscriptionReceiptRegistry.releaseClaims();
       App.instanceId = originalInstanceId;
-      Hologram.domEpoch = originalDomEpoch;
-      Hologram.registryEpoch = originalRegistryEpoch;
+      PageEpochs.domEpoch = originalDomEpoch;
+      PageEpochs.registryEpoch = originalRegistryEpoch;
 
       IdentityTracker.documentPeriod = null;
       IdentityTracker.period = null;
@@ -280,8 +282,8 @@ describe("Client", () => {
     it("calls off the run before it and sends once that one has ended", async () => {
       const firstRun = Client.bindSubscriptions(epoch);
 
-      Hologram.domEpoch = epoch + 1;
-      Hologram.registryEpoch = epoch + 1;
+      PageEpochs.domEpoch = epoch + 1;
+      PageEpochs.registryEpoch = epoch + 1;
 
       const secondRun = Client.bindSubscriptions(epoch + 1);
 
@@ -304,8 +306,8 @@ describe("Client", () => {
       const runs = [Client.bindSubscriptions(epoch)];
 
       for (const nextEpoch of [epoch + 1, epoch + 2]) {
-        Hologram.domEpoch = nextEpoch;
-        Hologram.registryEpoch = nextEpoch;
+        PageEpochs.domEpoch = nextEpoch;
+        PageEpochs.registryEpoch = nextEpoch;
         runs.push(Client.bindSubscriptions(nextEpoch));
       }
 
@@ -449,7 +451,7 @@ describe("Client", () => {
         await waitForEventLoop();
 
         leavePage();
-        Hologram.registryEpoch = epoch + 1;
+        PageEpochs.registryEpoch = epoch + 1;
         const secondRun = Client.bindSubscriptions(epoch + 1);
         await waitForEventLoop();
 
@@ -478,7 +480,7 @@ describe("Client", () => {
 
           change();
           leavePage();
-          Hologram.registryEpoch = epoch + 1;
+          PageEpochs.registryEpoch = epoch + 1;
           globalThis.Hologram.pageUserSeal = "seal-2";
           await waitForEventLoop();
 
@@ -1835,7 +1837,7 @@ describe("Client", () => {
       beforeEach(() => {
         globalThis.Hologram.pageUserSeal = "seal-1";
         reattachStub = sinon.stub(Sse, "reattach").resolves(true);
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
       });
 
       it("reattaches the stream, takes the session's token and answers null, so that it's asked again", async () => {
@@ -1991,7 +1993,7 @@ describe("Client", () => {
       Hologram.dataLayer = {catchUpIdentity: sinon.spy()};
 
       reattachStub = sinon.stub(Sse, "reattach").resolves(true);
-      reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+      reloadStub = sinon.stub(BrowserLocation, "reload");
     });
 
     afterEach(() => {
@@ -2229,8 +2231,8 @@ describe("Client", () => {
 
       // A value another test is unlikely to leave behind, so that the stamp the reply's actions
       // carry is visibly this describe's.
-      originalRegistryEpoch = Hologram.registryEpoch;
-      Hologram.registryEpoch = 3;
+      originalRegistryEpoch = PageEpochs.registryEpoch;
+      PageEpochs.registryEpoch = 3;
 
       IdentityTracker.init("1.tag-1");
     });
@@ -2240,7 +2242,7 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.entries.clear();
       globalThis.Hologram = originalHologram;
       App.instanceId = originalInstanceId;
-      Hologram.registryEpoch = originalRegistryEpoch;
+      PageEpochs.registryEpoch = originalRegistryEpoch;
 
       IdentityTracker.documentPeriod = null;
       IdentityTracker.period = null;
@@ -2595,7 +2597,7 @@ describe("Client", () => {
         const sending = Client.sendCommand(command);
         await new Promise((resolve) => setTimeout(resolve, 0));
 
-        Hologram.registryEpoch = 4;
+        PageEpochs.registryEpoch = 4;
         globalThis.Hologram.pageUserSeal = "seal-2";
 
         answerBody({
@@ -2680,7 +2682,7 @@ describe("Client", () => {
       beforeEach(() => {
         globalThis.Hologram.pageUserSeal = "seal-1";
         reattachStub = sinon.stub(Sse, "reattach").resolves(true);
-        reloadStub = sinon.stub(Hologram, "reloadBrowserLocation");
+        reloadStub = sinon.stub(BrowserLocation, "reload");
       });
 
       it("takes the session's token, reattaches the stream and sends the command again with it", async () => {
@@ -4024,7 +4026,7 @@ describe("Client", () => {
       const sendCommandPromise = Client.sendCommand(command);
 
       // A page transition completing mid-flight.
-      Hologram.registryEpoch = 4;
+      PageEpochs.registryEpoch = 4;
 
       resolveFetch({
         headers: new Headers(),

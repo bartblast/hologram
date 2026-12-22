@@ -15,7 +15,10 @@ defmodule Hologram.Test.Fixtures.Template.Renderer.Module182 do
   derived :page_entities, [PolicyEntity], fn -> sort(PolicyEntity, priority) end
 
   @impl Page
-  def init(params, component, _server) do
+  def init(params, component, server) do
+    user_ids = Process.get(:module_182_user_ids, [])
+    Process.put(:module_182_user_ids, [server.user_id | user_ids])
+
     put_state(component, :user_id, params.user_id)
   end
 

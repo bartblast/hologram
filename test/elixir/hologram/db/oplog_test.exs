@@ -1095,8 +1095,11 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
-  # Entries of other rows than the ones a test reads, so the log holds enough rows for the planner
-  # to weigh its indexes as it would on a log in use.
+  # Entries of other rows than the ones a test reads, inside the sandbox's transaction, so the log
+  # holds enough rows for the planner to weigh its indexes as it would on a log in use, and the
+  # statistics that count them. A log an autovacuum or an ANALYZE has seen with only uncommitted or
+  # rolled back rows is known to hold no rows, and over no rows a scan of the primary key costs about
+  # the same as one of the index on entity_id and seq.
   defp seed_other_rows(count) do
     statement = """
     INSERT INTO "hologram_system"."oplog"
@@ -1108,19 +1111,24 @@ defmodule Hologram.DB.OplogTest do
     """
 
     {:ok, _result} = Connection.query(statement, [count])
+    {:ok, _result} = Connection.query(~s|ANALYZE "hologram_system"."oplog"|)
+
+    :ok
   end
 
-  # How many scans of the index on the log's entity_id and seq this transaction has made.
-  defp entity_id_seq_index_scans do
+  # How many entries of the index on the log's entity_id and seq this transaction's scans of it have
+  # read. A lookup of a row with one entry adds exactly 1: none means it took another plan, more mean
+  # its scan wasn't narrowed to the row.
+  defp entity_id_seq_index_entries_read do
     statement = """
-    SELECT pg_catalog.pg_stat_get_xact_numscans(
+    SELECT pg_catalog.pg_stat_get_xact_tuples_returned(
       '"hologram_system"."oplog_entity_id_seq_$idx"'::pg_catalog.regclass
     )
     """
 
-    {:ok, %Postgrex.Result{rows: [[scans]]}} = Connection.query(statement)
+    {:ok, %Postgrex.Result{rows: [[entries_read]]}} = Connection.query(statement)
 
-    scans
+    entries_read
   end
 
   describe "last_delete_after/5" do
@@ -1207,14 +1215,18 @@ defmodule Hologram.DB.OplogTest do
     end
 
     test "reads the row's entries through the index on the log's entity_id and seq" do
+      # Not @entity_id, whose entries that rolled back tests left in the index would count too.
+      entity_id = Hologram.Entity.generate_id()
+
       seed_other_rows(5_000)
-      seed_delete(200, @entity_id, %{old_data: %{c: "gone"}})
-      scans = entity_id_seq_index_scans()
+      seed_delete(200, entity_id, %{old_data: %{c: "gone"}})
+
+      entries_read = entity_id_seq_index_entries_read()
 
       assert %{old_data: %{"c" => "gone"}} =
-               last_delete_after(Module2, @entity_id, 0, Model.digest(), @replica_id_1)
+               last_delete_after(Module2, entity_id, 0, Model.digest(), @replica_id_1)
 
-      assert entity_id_seq_index_scans() > scans
+      assert entity_id_seq_index_entries_read() == entries_read + 1
     end
   end
 
@@ -1249,6 +1261,20 @@ defmodule Hologram.DB.OplogTest do
 
       assert last_delete_seq(MyApp.NeverCompiled, @entity_id) == nil
     end
+
+    test "reads the row's entries through the index on the log's entity_id and seq" do
+      # Not @entity_id, whose entries that rolled back tests left in the index would count too.
+      entity_id = Hologram.Entity.generate_id()
+
+      seed_other_rows(5_000)
+      seq = seed_delete(200, entity_id, %{})
+
+      entries_read = entity_id_seq_index_entries_read()
+
+      assert last_delete_seq(Module2, entity_id) == seq
+
+      assert entity_id_seq_index_entries_read() == entries_read + 1
+    end
   end
 
   describe "reference_writers_after/4" do
@@ -1266,13 +1292,13 @@ defmodule Hologram.DB.OplogTest do
         new_data: %{c_id: @target_id}
       })
 
-      scans = entity_id_seq_index_scans()
+      entries_read = entity_id_seq_index_entries_read()
 
       assert reference_writers_after([reference], @target_id, 0, @replica_id_1) == %{
                reference => nil
              }
 
-      assert entity_id_seq_index_scans() > scans
+      assert entity_id_seq_index_entries_read() == entries_read + 1
     end
 
     test "returns the replica of the newest entry above the seq that set each reference" do

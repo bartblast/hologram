@@ -1,5 +1,6 @@
 "use strict";
 
+import BrowserLocation from "./browser_location.mjs";
 import Hologram from "./hologram.mjs";
 
 // The notice a tab shows once the server has stopped serving it: a small card in the corner of the
@@ -108,7 +109,7 @@ export default class ReloadNotice {
         reload.disabled = false;
       }
 
-      Hologram.reloadBrowserLocation();
+      BrowserLocation.reload();
     });
 
     const dismiss = $.#buildButton("×", {

@@ -16,6 +16,7 @@ import LazyQueries from "../../assets/js/lazy_queries.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import Model from "../../assets/js/model.mjs";
 import Overlay from "../../assets/js/overlay.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Replica from "../../assets/js/replica.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -42,8 +43,8 @@ describe("SyncStream", () => {
     // Level, which is what "not mid-navigation" is - the state a repaint is allowed to run in.
     // Reset here rather than by the one test that parts them, so a failing assertion cannot leave
     // every test after it looking mid-navigation.
-    Hologram.domEpoch = 0;
-    Hologram.registryEpoch = 0;
+    PageEpochs.domEpoch = 0;
+    PageEpochs.registryEpoch = 0;
 
     LocalDatabase.reset();
     Model.reset();
@@ -1686,7 +1687,7 @@ describe("SyncStream", () => {
 
       eventSource.listeners.sync_deltas({data: frame()});
 
-      Hologram.domEpoch = Hologram.registryEpoch + 1;
+      PageEpochs.domEpoch = PageEpochs.registryEpoch + 1;
 
       animationFrames[0]();
 

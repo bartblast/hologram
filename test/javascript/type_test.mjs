@@ -572,6 +572,50 @@ describe("Type", () => {
       assert.equal(result, "anonymous_function(1)");
     });
 
+    it("encodes different boxed anonymous function values as different map keys", () => {
+      const fun1 = Type.anonymousFunction(1, [], contextFixture());
+      const fun2 = Type.anonymousFunction(1, [], contextFixture());
+
+      assert.notEqual(Type.encodeMapKey(fun1), Type.encodeMapKey(fun2));
+    });
+
+    it("encodes boxed captures of the same function as the same map key", () => {
+      const context = contextFixture();
+      const capture1 = Type.functionCapture(
+        "MyModule",
+        "my_fun",
+        2,
+        [],
+        context,
+      );
+
+      const capture2 = Type.functionCapture(
+        "MyModule",
+        "my_fun",
+        2,
+        [],
+        context,
+      );
+
+      const expected = 'function_capture(["MyModule","my_fun",2])';
+
+      assert.equal(Type.encodeMapKey(capture1), expected);
+      assert.equal(Type.encodeMapKey(capture2), expected);
+    });
+
+    it("encodes boxed captures that differ in module, function or arity as different map keys", () => {
+      const context = contextFixture();
+
+      const encodedKeys = [
+        Type.functionCapture("MyModule", "my_fun", 2, [], context),
+        Type.functionCapture("OtherModule", "my_fun", 2, [], context),
+        Type.functionCapture("MyModule", "other_fun", 2, [], context),
+        Type.functionCapture("MyModule", "my_fun", 3, [], context),
+      ].map((capture) => Type.encodeMapKey(capture));
+
+      assert.equal(new Set(encodedKeys).size, 4);
+    });
+
     it("encodes boxed atom value as map key", () => {
       const atom = Type.atom("abc");
       const result = Type.encodeMapKey(atom);
@@ -593,6 +637,19 @@ describe("Type", () => {
       assert.equal(result, "float(1.23)");
     });
 
+    it("encodes 0.0 and -0.0 as different map keys", () => {
+      assert.equal(Type.encodeMapKey(Type.float(0.0)), "float(0)");
+      assert.equal(Type.encodeMapKey(Type.float(-0.0)), "float(-0)");
+    });
+
+    it("encodes boxed tuple values holding 0.0 and -0.0 as different map keys", () => {
+      const tuple1 = Type.tuple([Type.float(0.0)]);
+      const tuple2 = Type.tuple([Type.float(-0.0)]);
+
+      assert.equal(Type.encodeMapKey(tuple1), "tuple(8:float(0))");
+      assert.equal(Type.encodeMapKey(tuple2), "tuple(9:float(-0))");
+    });
+
     it("encodes boxed integer value as map key", () => {
       const integer = Type.integer(123);
       const result = Type.encodeMapKey(integer);
@@ -610,7 +667,7 @@ describe("Type", () => {
       const list = Type.list([Type.integer(1), Type.atom("b")]);
       const result = Type.encodeMapKey(list);
 
-      assert.equal(result, "list(integer(1),atom(b))");
+      assert.equal(result, "list(10:integer(1)7:atom(b))");
     });
 
     // A string holding a comma must not read as two strings, or the two lists below would share a
@@ -619,15 +676,23 @@ describe("Type", () => {
       const list1 = Type.list([Type.bitstring("yes,sir")]);
       const list2 = Type.list([Type.bitstring("yes"), Type.bitstring("ir")]);
 
-      assert.equal(Type.encodeMapKey(list1), "list(s7:yes,sir)");
-      assert.equal(Type.encodeMapKey(list2), "list(s3:yes,s2:ir)");
+      assert.equal(Type.encodeMapKey(list1), "list(10:s7:yes,sir)");
+      assert.equal(Type.encodeMapKey(list2), "list(6:s3:yes5:s2:ir)");
+    });
+
+    it("encodes boxed list values whose atoms would join the same way as different map keys", () => {
+      const list1 = Type.list([Type.atom("a"), Type.atom("b")]);
+      const list2 = Type.list([Type.atom("a),atom(b")]);
+
+      assert.equal(Type.encodeMapKey(list1), "list(7:atom(a)7:atom(b))");
+      assert.equal(Type.encodeMapKey(list2), "list(15:atom(a),atom(b))");
     });
 
     it("encodes boxed improper list value as map key", () => {
       const list = Type.improperList([Type.integer(1), Type.integer(2)]);
       const result = Type.encodeMapKey(list);
 
-      assert.equal(result, "improper_list(integer(1),integer(2))");
+      assert.equal(result, "improper_list(10:integer(1)10:integer(2))");
     });
 
     // An improper list holds its tail as the last item of its data, like the proper list holding
@@ -656,7 +721,38 @@ describe("Type", () => {
 
       const result = Type.encodeMapKey(map);
 
-      assert.equal(result, "map(atom(a):integer(1),atom(b):integer(2))");
+      assert.equal(result, "map(7:atom(a)10:integer(1)7:atom(b)10:integer(2))");
+    });
+
+    it("encodes boxed map values whose atoms would join the same way as different map keys", () => {
+      const map1 = Type.map([
+        [Type.atom("a"), Type.atom("b")],
+        [Type.atom("c"), Type.atom("d")],
+      ]);
+
+      const map2 = Type.map([[Type.atom("a"), Type.atom("b),atom(c):atom(d")]]);
+
+      assert.equal(
+        Type.encodeMapKey(map1),
+        "map(7:atom(a)7:atom(b)7:atom(c)7:atom(d))",
+      );
+
+      assert.equal(
+        Type.encodeMapKey(map2),
+        "map(7:atom(a)23:atom(b),atom(c):atom(d))",
+      );
+    });
+
+    it("encodes boxed map values holding tuples whose atoms would join the same way as different map keys", () => {
+      const map1 = Type.map([
+        [Type.atom("k"), Type.tuple([Type.atom("a"), Type.atom("b")])],
+      ]);
+
+      const map2 = Type.map([
+        [Type.atom("k"), Type.tuple([Type.atom("a),atom(b")])],
+      ]);
+
+      assert.notEqual(Type.encodeMapKey(map1), Type.encodeMapKey(map2));
     });
 
     it("encodes boxed pid value as map key", () => {
@@ -719,7 +815,7 @@ describe("Type", () => {
       const tuple = Type.tuple([Type.integer(1), Type.atom("b")]);
       const result = Type.encodeMapKey(tuple);
 
-      assert.equal(result, "tuple(integer(1),atom(b))");
+      assert.equal(result, "tuple(10:integer(1)7:atom(b))");
     });
 
     it("encodes boxed tuple values whose strings would join the same way as different map keys", () => {
@@ -736,10 +832,49 @@ describe("Type", () => {
         Type.bitstring("c"),
       ]);
 
-      assert.equal(Type.encodeMapKey(tuple1), "tuple(atom(room),s4:a,sb,s1:c)");
+      assert.equal(
+        Type.encodeMapKey(tuple1),
+        "tuple(10:atom(room)7:s4:a,sb4:s1:c)",
+      );
+
       assert.equal(
         Type.encodeMapKey(tuple2),
-        "tuple(atom(room),s1:a,s1:b,s1:c)",
+        "tuple(10:atom(room)4:s1:a4:s1:b4:s1:c)",
+      );
+    });
+
+    it("encodes boxed tuple values whose atoms would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const tuple2 = Type.tuple([Type.atom("a),atom(b")]);
+
+      assert.equal(Type.encodeMapKey(tuple1), "tuple(7:atom(a)7:atom(b))");
+      assert.equal(Type.encodeMapKey(tuple2), "tuple(15:atom(a),atom(b))");
+    });
+
+    it("encodes boxed tuple values whose atom and integer would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([Type.atom("x"), Type.integer(1)]);
+      const tuple2 = Type.tuple([Type.atom("x),integer(1")]);
+
+      assert.equal(Type.encodeMapKey(tuple1), "tuple(7:atom(x)10:integer(1))");
+      assert.equal(Type.encodeMapKey(tuple2), "tuple(18:atom(x),integer(1))");
+    });
+
+    it("encodes boxed tuple values whose pids would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([
+        Type.pid("a@b", [1, 2, 3]),
+        Type.pid("c@d", [4, 5, 6]),
+      ]);
+
+      const tuple2 = Type.tuple([Type.pid("a@b),pid(4.5.6,c@d", [1, 2, 3])]);
+
+      assert.equal(
+        Type.encodeMapKey(tuple1),
+        "tuple(14:pid(1.2.3,a@b)14:pid(4.5.6,c@d))",
+      );
+
+      assert.equal(
+        Type.encodeMapKey(tuple2),
+        "tuple(29:pid(1.2.3,a@b),pid(4.5.6,c@d))",
       );
     });
   });
@@ -1638,13 +1773,43 @@ describe("Type", () => {
       ];
 
       const expectedData = {
-        "list(s7:yes,sir)": [key1, Type.integer(1)],
-        "list(s3:yes,s2:ir)": [key2, Type.integer(2)],
+        "list(10:s7:yes,sir)": [key1, Type.integer(1)],
+        "list(6:s3:yes5:s2:ir)": [key2, Type.integer(2)],
       };
 
       const expected = {type: "map", data: expectedData};
 
       assert.deepStrictEqual(Type.map(inputData), expected);
+    });
+
+    it("keeps keys apart whose atoms would join the same way", () => {
+      const key1 = Type.tuple([Type.atom("a"), Type.atom("b")]);
+      const key2 = Type.tuple([Type.atom("a),atom(b")]);
+
+      const map = Type.map([
+        [key1, Type.integer(1)],
+        [key2, Type.integer(2)],
+      ]);
+
+      assert.deepStrictEqual(Object.values(map.data), [
+        [key1, Type.integer(1)],
+        [key2, Type.integer(2)],
+      ]);
+    });
+
+    it("keeps 0.0 and -0.0 keys apart", () => {
+      const key1 = Type.float(0.0);
+      const key2 = Type.float(-0.0);
+
+      const map = Type.map([
+        [key1, Type.integer(1)],
+        [key2, Type.integer(2)],
+      ]);
+
+      assert.deepStrictEqual(Object.values(map.data), [
+        [key1, Type.integer(1)],
+        [key2, Type.integer(2)],
+      ]);
     });
 
     it("keeps different pid keys apart", () => {
