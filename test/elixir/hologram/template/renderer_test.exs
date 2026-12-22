@@ -1979,7 +1979,7 @@ defmodule Hologram.Template.RendererTest do
                render_tree(node, env, @server)
     end
 
-    # The name isn't known when the template compiles, so these two differ from a static tag.
+    # The name isn't known when the template compiles, so these three differ from a static tag.
 
     test "an if block's text loses it in slot content, and keeps it elsewhere" do
       # <{"pre"}>{%if true}\nx{/if}</{"pre"}>
@@ -1989,6 +1989,18 @@ defmodule Hologram.Template.RendererTest do
                render_tree(node, @env, @server)
 
       # <Module8><{"pre"}>{%if true}\nx{/if}</{"pre"}></Module8>
+      assert render_dom({:component, Module8, [], [node]}, @env, @server) ==
+               {"abc<pre>x</pre>xyz", %{}, @server}
+    end
+
+    test "text after an empty block loses it in slot content, and keeps it elsewhere" do
+      # <{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}>
+      node = {:dynamic_tag, {"pre"}, [], [[], {:text, "\nx"}]}
+
+      assert {{:element, "pre", [], [text: "\nx"]}, %{}, @server} =
+               render_tree(node, @env, @server)
+
+      # <Module8><{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}></Module8>
       assert render_dom({:component, Module8, [], [node]}, @env, @server) ==
                {"abc<pre>x</pre>xyz", %{}, @server}
     end

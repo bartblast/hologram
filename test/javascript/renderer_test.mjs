@@ -9089,7 +9089,7 @@ describe("Renderer", () => {
       assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
     });
 
-    // The name isn't known when the template compiles, so these two differ from a static tag.
+    // The name isn't known when the template compiles, so these three differ from a static tag.
 
     it("an if block's text loses it in slot content, and keeps it elsewhere", () => {
       // <{"pre"}>{%if true}\nx{/if}</{"pre"}>
@@ -9098,6 +9098,27 @@ describe("Renderer", () => {
       assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
 
       // <Module8><{"pre"}>{%if true}\nx{/if}</{"pre"}></Module8>
+      const componentNode = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module8"),
+        Type.list(),
+        Type.list([node]),
+      ]);
+
+      assert.deepStrictEqual(render(componentNode), [
+        "abc",
+        vnode("pre", {attrs: {}, on: {}}, ["x"]),
+        "xyz",
+      ]);
+    });
+
+    it("text after an empty block loses it in slot content, and keeps it elsewhere", () => {
+      // <{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}>
+      const node = dynamicTag("pre", [Type.list(), text("\nx")]);
+
+      assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
+
+      // <Module8><{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}></Module8>
       const componentNode = Type.tuple([
         Type.atom("component"),
         Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module8"),
