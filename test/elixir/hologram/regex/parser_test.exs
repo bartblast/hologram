@@ -536,6 +536,59 @@ defmodule Hologram.Regex.ParserTest do
     test "a quantified class" do
       assert parse("[a]+", []) == {:ok, quantifier(1, nil, "greedy", {:class, false, [lit(?a)]})}
     end
+
+    test "the word start class" do
+      assert parse("[[:<:]]", []) ==
+               {:ok,
+                concat([
+                  {:anchor, "wordBoundary"},
+                  {:lookaround, "ahead", false, true, {:shorthand, "w", false}}
+                ])}
+    end
+
+    test "the word end class" do
+      assert parse("[[:>:]]", []) ==
+               {:ok,
+                concat([
+                  {:anchor, "wordBoundary"},
+                  {:lookaround, "behind", false, true, {:shorthand, "w", false}}
+                ])}
+    end
+
+    test "a quantified word start class between items" do
+      assert parse("a[[:<:]]?b", []) ==
+               {:ok,
+                concat([
+                  lit(?a),
+                  {:anchor, "wordBoundary"},
+                  quantifier(
+                    0,
+                    1,
+                    "greedy",
+                    {:lookaround, "ahead", false, true, {:shorthand, "w", false}}
+                  ),
+                  lit(?b)
+                ])}
+    end
+
+    test "the word start class with ucp" do
+      assert parse("[[:<:]]", [:ucp]) ==
+               {:ok,
+                concat([
+                  {:anchor, "wordBoundary"},
+                  {:lookaround, "ahead", false, true, {:unicode_property, "Xwd", false}}
+                ])}
+    end
+
+    test "the word end class with a UCP start option" do
+      assert parse("(*UCP)[[:>:]]", []) ==
+               {:ok,
+                concat([
+                  {:start_option, "UCP", nil},
+                  {:anchor, "wordBoundary"},
+                  {:lookaround, "behind", false, true, {:unicode_property, "Xwd", false}}
+                ])}
+    end
   end
 
   describe "named groups" do

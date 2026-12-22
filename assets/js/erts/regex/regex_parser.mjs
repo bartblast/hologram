@@ -280,6 +280,7 @@ export default class RegexParser {
   #position = 0;
   #source;
   #totalGroups = null;
+  #ucp;
   #unicode;
 
   // Parsing is done in two passes, because PCRE2 allows forward references:
@@ -307,6 +308,7 @@ export default class RegexParser {
     this.#newlineType = opts.newline ?? "lf";
     this.#noAutoCapture = opts.no_auto_capture === true;
     this.#source = source;
+    this.#ucp = opts.ucp === true;
     this.#unicode = opts.unicode === true;
   }
 
@@ -1029,6 +1031,13 @@ export default class RegexParser {
           items.push({type: "literal", codePoint: this.#takeCodePoint()});
         }
 
+        continue;
+      }
+
+      const wordEdgeItems = this.#tryParseWordEdgeClass();
+
+      if (wordEdgeItems !== null) {
+        items.push(...wordEdgeItems);
         continue;
       }
 
@@ -1995,6 +2004,8 @@ export default class RegexParser {
         this.#unicode = true;
       }
 
+      if (name === "UCP") this.#ucp = true;
+
       // The last newline verb wins, also over the compile option
       this.#newlineType = ERTS.regex.newlineVerbs[name] ?? this.#newlineType;
 
@@ -2686,5 +2697,33 @@ export default class RegexParser {
         position: errorPosition,
       });
     }
+  }
+
+  // Parses [[:<:]] (word start) or [[:>:]] (word end) and returns the items it
+  // stands for, or null when there's none at the position. Like in PCRE2, they
+  // are a \b and a lookaround for one word char, and a quantifier after them
+  // applies to the lookaround only. The word char is a property with ucp,
+  // because the options that limit \w to ASCII don't limit it.
+  #tryParseWordEdgeClass() {
+    const isStart = this.#source.startsWith("[[:<:]]", this.#position);
+
+    if (!isStart && !this.#source.startsWith("[[:>:]]", this.#position)) {
+      return null;
+    }
+
+    this.#position += 7;
+
+    return [
+      {type: "anchor", kind: "wordBoundary"},
+      {
+        type: "lookaround",
+        direction: isStart ? "ahead" : "behind",
+        negated: false,
+        atomic: true,
+        content: this.#ucp
+          ? {type: "unicodeProperty", name: "Xwd", negated: false}
+          : this.#buildShorthand("w"),
+      },
+    ];
   }
 }

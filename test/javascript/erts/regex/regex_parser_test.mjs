@@ -1353,6 +1353,89 @@ describe("RegexParser", () => {
           9,
         );
       });
+
+      it("parses word start class", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("[[:<:]]"),
+          concat(
+            {type: "anchor", kind: "wordBoundary"},
+            {
+              type: "lookaround",
+              direction: "ahead",
+              negated: false,
+              atomic: true,
+              content: {type: "shorthand", letter: "w", negated: false},
+            },
+          ),
+        );
+      });
+
+      it("parses word end class", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("[[:>:]]"),
+          concat(
+            {type: "anchor", kind: "wordBoundary"},
+            {
+              type: "lookaround",
+              direction: "behind",
+              negated: false,
+              atomic: true,
+              content: {type: "shorthand", letter: "w", negated: false},
+            },
+          ),
+        );
+      });
+
+      it("applies quantifier after word start class to its lookaround", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("a[[:<:]]?b"),
+          concat(
+            lit("a"),
+            {type: "anchor", kind: "wordBoundary"},
+            quant(0, 1, "greedy", {
+              type: "lookaround",
+              direction: "ahead",
+              negated: false,
+              atomic: true,
+              content: {type: "shorthand", letter: "w", negated: false},
+            }),
+            lit("b"),
+          ),
+        );
+      });
+
+      it("parses word start class with ucp option", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("[[:<:]]", {ucp: true}),
+          concat(
+            {type: "anchor", kind: "wordBoundary"},
+            {
+              type: "lookaround",
+              direction: "ahead",
+              negated: false,
+              atomic: true,
+              content: {type: "unicodeProperty", name: "Xwd", negated: false},
+            },
+          ),
+        );
+      });
+
+      it("parses word end class with UCP start option", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("(*UCP)[[:>:]]"),
+          concat(
+            {type: "startOption", name: "UCP", value: null},
+            {type: "anchor", kind: "wordBoundary"},
+            {
+              type: "lookaround",
+              direction: "behind",
+              negated: false,
+              atomic: true,
+              content: {type: "unicodeProperty", name: "Xwd", negated: false},
+            },
+          ),
+        );
+      });
     });
 
     describe("comments", () => {

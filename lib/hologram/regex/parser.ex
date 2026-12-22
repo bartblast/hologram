@@ -21,6 +21,7 @@ defmodule Hologram.Regex.Parser do
               newline: :lf,
               no_auto_capture: false,
               total_groups: nil,
+              ucp: false,
               unicode: false
 
     @type t :: %__MODULE__{
@@ -30,6 +31,7 @@ defmodule Hologram.Regex.Parser do
             newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
             total_groups: non_neg_integer | nil,
+            ucp: boolean,
             unicode: boolean
           }
   end
@@ -152,18 +154,21 @@ defmodule Hologram.Regex.Parser do
   @doc """
   Parses the given pattern with the given `:re.compile/2` options.
 
-  Reads the `:unicode`, `:never_utf`, `:extended`, `:no_auto_capture` and `{:newline, type}`
-  options and ignores the others. Returns `:error` when the pattern uses a construct the parser
-  doesn't handle.
+  Reads the `:unicode`, `:ucp`, `:never_utf`, `:extended`, `:no_auto_capture` and
+  `{:newline, type}` options and ignores the others. Returns `:error` when the pattern uses a
+  construct the parser doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
-    with {:ok, unicode?} <- unicode_mode(source, opts),
+    start_option_names = start_option_names(source)
+
+    with {:ok, unicode?} <- unicode_mode(start_option_names, opts),
          {:ok, chars} <- chars(source, unicode?) do
       state = %State{
         extended: :extended in opts,
         newline: newline_option(opts),
         no_auto_capture: :no_auto_capture in opts,
+        ucp: :ucp in opts or "UCP" in start_option_names,
         unicode: unicode?
       }
 
@@ -179,18 +184,18 @@ defmodule Hologram.Regex.Parser do
     :unsupported -> :error
   end
 
-  # A UTF start option switches byte input to UTF-8, unless the never_utf option forbids it.
-  defp unicode_mode(source, opts) do
+  defp start_option_names(source) do
     {start_options, _rest} =
       source
       |> :binary.bin_to_list()
       |> scan_start_options([])
 
-    utf_option? =
-      Enum.any?(
-        start_options,
-        &match?({:start_option, name, _value} when name in ["UTF", "UTF8"], &1)
-      )
+    Enum.map(start_options, fn {:start_option, name, _value} -> name end)
+  end
+
+  # A UTF start option switches byte input to UTF-8, unless the never_utf option forbids it.
+  defp unicode_mode(start_option_names, opts) do
+    utf_option? = Enum.any?(start_option_names, &(&1 in ["UTF", "UTF8"]))
 
     cond do
       :unicode in opts -> {:ok, true}
@@ -524,6 +529,10 @@ defmodule Hologram.Regex.Parser do
       [?\\, ?Q | rest] ->
         {items, rest} = parse_quoted(rest, items)
         parse_concatenation(rest, state, items)
+
+      # [[:<:]] (word start) and [[:>:]] (word end)
+      [?[, ?[, ?:, char, ?:, ?], ?] | rest] when char in [?<, ?>] ->
+        parse_concatenation(rest, state, add_word_edge_items(char, state, items))
 
       chars ->
         parse_concatenation_item(chars, state, items)
@@ -1052,6 +1061,17 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp add_class_set(set, _range_state, items), do: {:set, [set | items]}
+
+  # Adds the items [[:<:]] or [[:>:]] stands for to the items, which are in reverse order. Like in
+  # PCRE2, they are a \b and a lookaround for one word char, and a quantifier after them applies to
+  # the lookaround only. The word char is a property with ucp, because the options that limit \w to
+  # ASCII don't limit it.
+  defp add_word_edge_items(char, state, items) do
+    direction = if char == ?<, do: "ahead", else: "behind"
+    word_char = if state.ucp, do: {:unicode_property, "Xwd", false}, else: build_shorthand(?w)
+
+    [{:lookaround, direction, false, true, word_char}, {:anchor, "wordBoundary"} | items]
+  end
 
   defp require_group_close([?) | rest]), do: rest
 
