@@ -46,6 +46,17 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
 
   @delete_city %{op: :delete_attribute, entity_type: Visit, name: :city}
 
+  # Two files of these leave the model they found, so its digest is at two points.
+  @add_note %{
+    op: :add_attribute,
+    entity_type: Visit,
+    name: :note,
+    type: :string,
+    opts: [optional: true]
+  }
+
+  @delete_note %{op: :delete_attribute, entity_type: Visit, name: :note}
+
   setup do
     [id: Entity.generate_id()]
   end
@@ -497,6 +508,70 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
       assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, "Oslo"}
     end
 
+    # The third file leaves the model the first one did.
+    test "returns nil when the file's entry without the field names a model of two points", %{
+      id: id
+    } do
+      code = %{@add_note | name: :code}
+      delete_code = %{@delete_note | name: :code}
+      files = [Enum.concat(@create, [code]), [@add_note], [@delete_note]]
+
+      stood = stand(Enum.concat(files, [[@delete_city, delete_code]]))
+      removal(stood, id, 3, %{code: "N1"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, nil}
+    end
+
+    # The second and the fourth file both delete the code.
+    test "is unknown when the entry without the field can be of another file's removal", %{id: id} do
+      code = %{@add_note | name: :code}
+      delete_code = %{@delete_note | name: :code}
+      create = Enum.concat(@create, [code])
+
+      stood = stand([create, [delete_code], [code], [@delete_city, delete_code]])
+      removal(stood, id, 3, %{code: "N1"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+
+    test "returns nil when a later file leaves the model of the one that only filled the row", %{
+      id: id
+    } do
+      stood = stand([@create, [@fill_label, @delete_city], [@add_note], [@delete_note]])
+      entry(stood, id, 0, "create", 1.1, %{new_data: %{city: nil}})
+      fill(stood, id, 1, %{label: "none"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, nil}
+    end
+
+    # The second file changes the code's type and the third one changes it back.
+    test "returns nil when another file at the entry's model only changes a type", %{id: id} do
+      code = %{@add_note | name: :code}
+      delete_code = %{@delete_note | name: :code}
+
+      retype =
+        &%{op: :update_attribute, entity_type: Visit, name: :code, changes: [type: &1]}
+
+      files = [Enum.concat(@create, [code]), [retype.(:integer)], [retype.(:string)]]
+      stood = stand(Enum.concat(files, [[@delete_city, delete_code]]))
+      removal(stood, id, 3, %{code: "N1"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == {:ok, nil}
+    end
+
+    # The row can have been made after the second file, with a label the fourth one only converted.
+    test "is unknown when the row's fill can be a later file's type change", %{id: id} do
+      retype =
+        &%{op: :update_attribute, entity_type: Visit, name: :label, changes: [type: &1]}
+
+      files = [@create, [@fill_label, @delete_city], [retype.(:integer)], [retype.(:string)]]
+      stood = stand(files)
+      insert_entry(unplaced_digest(), id, "create", 2.5, %{new_data: %{label: "7"}})
+      fill(stood, id, 3, %{label: "7"})
+
+      assert value_at_delete(past(stood, id), "city", stamp(1.2)) == :unknown
+    end
+
     test "is unknown for a field no later file deletes", %{id: id} do
       stood = stand([@create, [@fill_label]])
       entry(stood, id, 0, "create", 1.1, %{new_data: %{city: "Oslo"}})
@@ -851,6 +926,33 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
       refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
     end
 
+    test "is true when a later file leaves the model the filling one did", %{id: id} do
+      stood = stand([@create, [@fill_label, @delete_city], [@add_note], [@delete_note]])
+      fill(stood, id, 1, %{label: "Oslo"})
+
+      assert as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+
+      entry(stood, id, 3, "update", 4.5, %{new_data: %{label: "mine"}})
+
+      refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+    end
+
+    # The third file makes the label optional, and the fourth one required again, which fills it with its
+    # default. An `optional: nil` makes it required too.
+    test "is false when a later file leaving the same model fills the field too" do
+      change = &%{op: :update_attribute, entity_type: Visit, name: :label, changes: &1}
+      add = %{@fill_label | opts: [backfill: "none", default: "none"]}
+
+      for optional <- [false, nil] do
+        id = Entity.generate_id()
+        files = [@create, [add], [change.(optional: true)], [change.(optional: optional)]]
+        stood = stand(files)
+        fill(stood, id, 1, %{label: "Oslo"})
+
+        refute as_filled?(past(stood, id, step: 1), "label", stamp(1.2))
+      end
+    end
+
     test "is false without a fill entry of the field", %{id: id} do
       stood = stand([@create, [@fill_label]])
       fill(stood, id, 1, %{other: "Oslo"})
@@ -1120,6 +1222,19 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
 
         assert left?(stood, id, 1.3) == left?
       end
+    end
+
+    # The third file deletes the code and adds an integer one, which the fourth one makes a string, so the
+    # second one's model is there again.
+    test "is false for a row a file changed the type of a field added again of", %{id: id} do
+      code = %{@add_note | name: :code}
+      again = [%{@delete_note | name: :code}, %{code | type: :integer}]
+      retype = %{op: :update_attribute, entity_type: Visit, name: :code, changes: [type: :string]}
+
+      stood = stand([@create, [code], again, [retype]])
+      fill(stood, id, 3, %{code: "7"})
+
+      refute left?(stood, id, 1.3)
     end
 
     test "follows the row's type through renames", %{id: id} do

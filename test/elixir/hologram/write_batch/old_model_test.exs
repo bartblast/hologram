@@ -7894,7 +7894,12 @@ defmodule Hologram.WriteBatch.OldModelTest do
   end
 
   # A visit's `city` and `code`, which the file after the batch's point merges into the title.
-  defp stand_logged_merge(code_opts \\ [optional: true], title \\ :title, later \\ []) do
+  defp stand_logged_merge(
+         code_opts \\ [optional: true],
+         title \\ :title,
+         later \\ [],
+         optional \\ true
+       ) do
     base = Enum.reject(visit_base(), &(&1[:name] in [:keeper, :title]))
     term = {:concat, [name: [:city], value: " ", name: [:code]]}
 
@@ -7905,7 +7910,7 @@ defmodule Hologram.WriteBatch.OldModelTest do
       ]),
       Enum.concat([
         [
-          visit_member(Visit, title, :string, backfill: %Value{term: term}, optional: true),
+          visit_member(Visit, title, :string, backfill: %Value{term: term}, optional: optional),
           %{op: :delete_attribute, entity_type: Visit, name: :city},
           %{op: :delete_attribute, entity_type: Visit, name: :code}
         ],
@@ -7948,11 +7953,51 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert stored_visit(visit).title == "Edited"
   end
 
+  test "merges an old update of one deleted field when a later file leaves the same model" do
+    stand_logged_merge()
+
+    stand_same_model_again(
+      [visit_member(Visit, :note, :string, optional: true)],
+      [%{op: :delete_attribute, entity_type: Visit, name: :note}]
+    )
+
+    visit = create_merged_visit()
+    write = visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(30))
+
+    assert run(envelope([write]), server()) == confirmed(%{})
+    assert stored_visit(visit).title == "Moss N1"
+  end
+
+  # The oplog can't tell which of the two files gave the title its value.
+  test "leaves out an old update of one deleted field when a later file filling the merged one leaves the same model" do
+    stand_logged_merge([optional: true], :title, [], false)
+
+    change = fn changes ->
+      %{op: :update_attribute, entity_type: Visit, name: :title, changes: changes, line: 3}
+    end
+
+    stand_same_model_again(
+      [change.(optional: true)],
+      [change.(optional: false, backfill: "none")]
+    )
+
+    visit = create_merged_visit()
+    write = visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(30))
+
+    assert_left_out(write, %{"city" => "Moss"})
+    assert stored_visit(visit).title == "Oslo N1"
+  end
+
   test "rewrites a resend as first when a field it settled was edited since" do
     stand_logged_merge()
 
     visit = create_merged_visit()
     batch = envelope([visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(30))])
+
+    assert run(batch, server()) == confirmed(%{})
+    assert stored_visit(visit).title == "Moss N1"
+
+    DB.update!(Visit, visit.id, title: "Edited")
 
     {:ok, steps} = History.steps_since(@old_client_digest)
     points = fn -> History.points_since(@old_client_digest) end
@@ -7964,11 +8009,8 @@ defmodule Hologram.WriteBatch.OldModelTest do
       {translated["writes"], info.positions}
     end
 
-    first = translate.(%{})
-    DB.update!(Visit, visit.id, title: "Edited")
-
     capture_log(fn -> assert translate.(%{}) == {[], []} end)
-    assert translate.(%{"0" => ["title"]}) == first
+    assert {[%{"new_data" => %{"title" => "Moss N1"}}], [0]} = translate.(%{"0" => ["title"]})
   end
 
   test "merges an old update of two deleted fields without the one a newer edit had replaced" do
@@ -8518,6 +8560,12 @@ defmodule Hologram.WriteBatch.OldModelTest do
     batch = envelope([visit_update(visit, %{"city" => "Moss"}, stamp: stamp_ago(30))])
     newer = envelope([visit_update(visit, %{"city" => "Voss"}, stamp: stamp_ago(25))])
 
+    assert run(batch, server()) == confirmed(%{})
+    assert stored_visit(visit).title == "Moss N1"
+
+    assert run(newer, server()) == confirmed(%{})
+    assert stored_visit(visit).title == "Voss N1"
+
     {:ok, steps} = History.steps_since(@old_client_digest)
     points = fn -> History.points_since(@old_client_digest) end
 
@@ -8528,14 +8576,8 @@ defmodule Hologram.WriteBatch.OldModelTest do
       writes
     end
 
-    first = translate.(%{})
-    assert [%{"new_data" => %{"title" => "Moss N1"}}] = first
+    assert [%{"new_data" => %{"title" => "Moss N1"}}] = translate.(%{"0" => ["title"]})
 
-    assert run(batch, server()) == confirmed(%{})
-    assert run(newer, server()) == confirmed(%{})
-    assert stored_visit(visit).title == "Voss N1"
-
-    assert translate.(%{"0" => ["title"]}) == first
     assert run(batch, server()) == confirmed(%{})
     assert stored_visit(visit).title == "Voss N1"
   end
@@ -9025,6 +9067,40 @@ defmodule Hologram.WriteBatch.OldModelTest do
     :persistent_term.put({History, :history, Model.digest()}, {:ok, split})
 
     middle_digest
+  end
+
+  # Two files with the given ops run after the history's last one, the second leaving the model the last one
+  # did.
+  defp stand_same_model_again(ops, undoing_ops) do
+    {:ok, history} = :persistent_term.get({History, :history, Model.digest()})
+
+    between_version = "20260202000000000"
+    between_digest = "abcdef0123456789abcdef0123456789"
+    last_version = "20260203000000000"
+    ModelHistory.record_model(between_digest, Model.empty(), "0.5.0")
+
+    recorded = %{
+      @old_version => @old_digest,
+      @current_version => Model.digest(),
+      between_version => between_digest,
+      last_version => Model.digest()
+    }
+
+    applied = %{
+      @old_version => minutes_ago(170),
+      @current_version => minutes_ago(10),
+      between_version => minutes_ago(8),
+      last_version => minutes_ago(6)
+    }
+
+    migrations =
+      Enum.concat(history.migrations, [
+        %{ops: ops, version: between_version},
+        %{ops: undoing_ops, version: last_version}
+      ])
+
+    stood = %{History.build(recorded, migrations, applied) | data_model_digest: Model.digest()}
+    :persistent_term.put({History, :history, Model.digest()}, {:ok, stood})
   end
 
   defp record_under_earlier_model(replica_id, replacement_values \\ nil) do

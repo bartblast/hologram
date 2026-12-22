@@ -341,7 +341,8 @@ defmodule Hologram.WriteBatch.Translation.Past do
   nothing says what else it made this one from. A later file's fill says nothing of it, as it can
   fill a nil somebody left. A type change is logged as a fill is, but the value it converts can be an app's,
   so it's none. When the file fills the field more than once, its entry doesn't say which fill gave the row its
-  value, so the field isn't known to hold that of either.
+  value, so the field isn't known to hold that of either. Nor is it when another file leaves the same model
+  and fills the field too, as the entry can be of either file.
   """
   @spec as_filled?(t, String.t(), pos_integer) :: boolean
   def as_filled?(past, field, stamp) do
@@ -351,9 +352,10 @@ defmodule Hologram.WriteBatch.Translation.Past do
          names = names(tracked, past.log),
          %{seq: seq} <-
            Enum.find(past.entries, fn entry ->
-             places(entry, past.log) == [file] and fills?(entry, names, tracked, past.log)
+             fills?(entry, names, tracked, past.log) and
+               written_by?(entry, file, tracked, past.log)
            end),
-         true <- filled_once?(tracked, file, past.log) do
+         true <- fill_count(tracked, file, past.log) <= 1 do
       version = file_version(past.log, past.step - 1)
 
       recorded =
@@ -731,11 +733,12 @@ defmodule Hologram.WriteBatch.Translation.Past do
   end
 
   defp there_before?(past, removals, file) do
-    removed? = Enum.any?(removals, fn {entry, _name} -> only_at?(entry, file - 1, past.log) end)
+    removed? = Enum.any?(removals, fn {entry, _name} -> removed_by?(entry, file, past.log) end)
 
     first =
       Enum.find(past.entries, fn entry ->
-        entry.authority == :migration and not removal?(entry) and only_at?(entry, file, past.log)
+        entry.authority == :migration and not removal?(entry) and
+          filled_by?(entry, file, past.log)
       end)
 
     removed? or
@@ -750,15 +753,80 @@ defmodule Hologram.WriteBatch.Translation.Past do
 
   defp removal?(_entry), do: false
 
-  # Whether at most one step of the file at the given place can have filled the field.
-  defp filled_once?(tracked, file, log) do
+  # Whether the entry of a file's removals can only be of the given file. It names the model before the
+  # file, which a file that takes back what another one added can leave a second time. Only the files after
+  # the entry's points that remove a field it holds can have logged it.
+  defp removed_by?(entry, file, log) do
+    only_at?(entry, file - 1, log) or
+      (entry.op == :update and
+         Enum.any?(entry.old_data, fn {field, _value} ->
+           only_file?(entry, file - 1, field, log, &removes?/3)
+         end))
+  end
+
+  # Whether the entry of what a file wrote can only be of the given file, as `removed_by?/3` tells it. A
+  # create's entry doesn't say which file's backfill made the row.
+  defp filled_by?(entry, file, log) do
+    only_at?(entry, file, log) or
+      (entry.op == :update and
+         Enum.any?(entry.fields, fn field ->
+           only_file?(entry, file, field, log, &writes?/3)
+         end))
+  end
+
+  # As `only_touched_at?/5`, of the field the entry's model calls by the given name.
+  defp only_file?(entry, place, field, log, touches?) do
+    with %{steps: step} <- Enum.at(log.points, place),
+         member when member != nil <-
+           member(%{entity_type: entry.entity_type, log: log, step: step}, field) do
+      only_touched_at?(entry, place, track(member, step, log), log, touches?)
+    else
+      _not_there -> false
+    end
+  end
+
+  # Whether the fill entry of the field can only be of the given file.
+  defp written_by?(entry, file, tracked, log),
+    do: only_touched_at?(entry, file, tracked, log, &writes?/3)
+
+  # Whether the entry's model is at the given place, and at each other place it's at, the field is called the
+  # same and the given function says that place's file didn't touch it.
+  defp only_touched_at?(entry, place, tracked, log, touches?) do
+    places = places(entry, log)
+    called = &elem(tracked, Enum.at(log.points, &1).steps)
+
+    place in places and not earlier?(entry, log) and
+      Enum.all?(places, fn other ->
+        other == place or
+          (called.(other) == called.(place) and not touches?.(tracked, other, log))
+      end)
+  end
+
+  # Whether the file after the given place removed what the field held. Changing its type keeps the column, so
+  # it logs no removal.
+  defp removes?(tracked, place, log) do
+    case Enum.at(log.points, place + 1) do
+      %{steps: finish} -> elem(tracked, finish) == nil
+      nil -> false
+    end
+  end
+
+  # Whether the file leaving the point at the given place can have written the field. What the one leaving the
+  # batch's own point did isn't among the steps.
+  defp writes?(_tracked, 0, _log), do: true
+
+  defp writes?(tracked, place, log),
+    do: fill_count(tracked, place, log) > 0 or converted?(tracked, place, log)
+
+  # How many steps of the file at the given place can have filled the field.
+  defp fill_count(tracked, file, log) do
     [%{steps: start}, %{steps: finish}] = Enum.slice(log.points, (file - 1)..file)
 
     Enum.count(start..(finish - 1)//1, fn place ->
       {op, _pre_model, _post_model, _chunk_model} = Enum.at(log.steps, place)
 
       gives_value?(op, elem(tracked, place + 1))
-    end) <= 1
+    end)
   end
 
   defp gives_value?(%{op: :add_attribute, entity_type: type, name: name}, member),
@@ -769,7 +837,7 @@ defmodule Hologram.WriteBatch.Translation.Past do
 
   defp gives_value?(%{op: op_name, changes: changes} = op, member) when op_name in @update_ops do
     changes_member?(op, member) and
-      (Keyword.has_key?(changes, :backfill) or changes[:optional] == false)
+      (Keyword.has_key?(changes, :backfill) or Keyword.get(changes, :optional, true) != true)
   end
 
   defp gives_value?(_op, _member), do: false
@@ -780,14 +848,19 @@ defmodule Hologram.WriteBatch.Translation.Past do
       not converted_at_any?(tracked, entry, log)
   end
 
-  # Whether the entry is a file's fill of any field.
+  # Whether the entry is a file's fill of any field. The field is followed from each point its model is at,
+  # as it can be another one of the same name at each.
   defp fills_any?(entry, log) do
     writes_since?(entry, log) and
       Enum.any?(entry.fields, fn field ->
-        step = Enum.at(log.points, hd(places(entry, log))).steps
-        member = member(%{entity_type: entry.entity_type, log: log, step: step}, field)
+        entry
+        |> places(log)
+        |> Enum.all?(fn place ->
+          step = Enum.at(log.points, place).steps
+          member = member(%{entity_type: entry.entity_type, log: log, step: step}, field)
 
-        member != nil and not converted_at_any?(track(member, step, log), entry, log)
+          member != nil and not converted?(track(member, step, log), place, log)
+        end)
       end)
   end
 
