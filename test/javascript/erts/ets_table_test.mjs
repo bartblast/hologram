@@ -80,6 +80,13 @@ function walkKeys(table, firstStep, move) {
   return keys;
 }
 
+// The objects of a whole walk with first and next.
+function walkObjects(table) {
+  return walkKeys(table, table.first(), "next").flatMap((key) =>
+    table.lookup(key),
+  );
+}
+
 // The numbers from 0 to count - 1, in an order that is the same on every run.
 function shuffledRange(count) {
   // 7_919 is a prime that doesn't divide the counts used here, so no number repeats.
@@ -896,6 +903,112 @@ describe("EtsTable", () => {
     });
   }
 
+  for (const type of ALL_TYPES) {
+    describe(`${type} allObjects()`, () => {
+      it("empty table", () => {
+        assert.deepStrictEqual(buildTable(type).allObjects(), []);
+      });
+
+      it("gives every object, in the order of a walk", () => {
+        const count = 2 * EtsTable.MAX_CHUNK_SIZE;
+        const table = buildTable(type);
+        const objects = shuffledRange(count).map((number) =>
+          tuple([integer(number), a]),
+        );
+        insertAll(table, objects);
+
+        const result = table.allObjects();
+
+        assert.strictEqual(result.length, count);
+        assert.deepStrictEqual(result, walkObjects(table));
+      });
+
+      it("returns an array that later changes to the table and to it don't affect", () => {
+        const table = buildTable(type);
+        table.insert(tuple([a, integer(1)]));
+
+        const result = table.allObjects();
+        insertAll(table, [tuple([a, integer(2)]), tuple([b])]);
+        assert.deepStrictEqual(result, [tuple([a, integer(1)])]);
+
+        const expected = table.allObjects();
+        table.allObjects().push(tuple([c]));
+        assert.deepStrictEqual(table.allObjects(), expected);
+      });
+    });
+
+    describe(`${type} lookupAll()`, () => {
+      function buildAtomsTable() {
+        const table = buildTable(type, 2);
+        insertAll(table, [tuple([integer(1), a]), tuple([integer(2), b])]);
+
+        return table;
+      }
+
+      it("no keys", () => {
+        assert.deepStrictEqual(buildAtomsTable().lookupAll([]), []);
+      });
+
+      it("missing keys", () => {
+        const table = buildAtomsTable();
+
+        assert.deepStrictEqual(table.lookupAll([c]), []);
+        assert.deepStrictEqual(table.lookupAll([c, b]), [
+          tuple([integer(2), b]),
+        ]);
+        assert.deepStrictEqual(buildTable(type).lookupAll([a, b]), []);
+      });
+
+      it("repeated keys", () => {
+        assert.deepStrictEqual(buildAtomsTable().lookupAll([a, b, a, b, b]), [
+          tuple([integer(1), a]),
+          tuple([integer(2), b]),
+        ]);
+      });
+
+      it("doesn't change the given array", () => {
+        const keys = [b, a, b];
+        buildAtomsTable().lookupAll(keys);
+
+        assert.deepStrictEqual(keys, [b, a, b]);
+      });
+    });
+  }
+
+  for (const type of ["set", "bag", "duplicate_bag"]) {
+    it(`${type} lookupAll() goes in the order of the keys and tells 1 from 1.0`, () => {
+      const table = buildTable(type);
+      const object1 = tuple([integer(1), a]);
+      const object2 = tuple([float(1.0), b]);
+      const object3 = tuple([integer(0), c]);
+      insertAll(table, [object1, object2, object3]);
+
+      assert.deepStrictEqual(
+        table.lookupAll([float(1.0), integer(1), float(0.0), integer(0)]),
+        [object2, object1, object3],
+      );
+    });
+  }
+
+  for (const type of ["bag", "duplicate_bag"]) {
+    it(`${type} allObjects() and lookupAll() give all objects of a key`, () => {
+      const table = buildTable(type);
+      const aObjects = [tuple([a, c]), tuple([a, b]), tuple([a])];
+      const bObjects = [tuple([b, c]), tuple([b, a])];
+      insertAll(table, [...aObjects, ...bObjects]);
+
+      const objects = table.allObjects();
+
+      assert.sameDeepMembers(objects, [...aObjects, ...bObjects]);
+      assert.deepStrictEqual(objects, walkObjects(table));
+
+      assert.deepStrictEqual(table.lookupAll([b, a, b]), [
+        ...bObjects,
+        ...aObjects,
+      ]);
+    });
+  }
+
   it("set replaces the object with the same key", () => {
     const table = buildTable("set");
     insertAll(table, [tuple([a, integer(1)]), tuple([a, integer(2), b])]);
@@ -1118,6 +1231,34 @@ describe("EtsTable", () => {
       assert.deepStrictEqual(table.prev(float(1.0)), step(integer(0)));
       assert.deepStrictEqual(table.next(float(0.0)), step(integer(1)));
       assert.deepStrictEqual(table.prev(float(2.0)), step(integer(1)));
+    });
+
+    it("gives all objects of several chunks in key order", () => {
+      const table = buildNumbersTable(orders.shuffled);
+
+      assert.isAbove(table.chunks.length, 1);
+      assert.deepStrictEqual(
+        table.allObjects(),
+        ascending.map((number) => tuple([integer(number)])),
+      );
+    });
+
+    it("looks up many keys in key order, with 1.0 the same key as 1", () => {
+      const table = buildNumbersTable(ascending);
+      const keys = [
+        integer(count - 1),
+        float(1.0),
+        integer(2),
+        integer(1),
+        float(0.5),
+        integer(0),
+        float(1.0),
+      ];
+
+      assert.deepStrictEqual(
+        table.lookupAll(keys),
+        [0, 1, 2, count - 1].map((number) => tuple([integer(number)])),
+      );
     });
 
     for (const [name, numbers] of Object.entries(orders)) {
