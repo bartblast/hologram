@@ -1,0 +1,476 @@
+defmodule Hologram.Compiler.FixedOptions do
+  @moduledoc false
+
+  # The rules for calls whose fixed args need less code than the function they call can reach. Some
+  # library functions reach a lot of code that only one option value or format string needs, like the
+  # pretty printer, which io:format/2 needs for ~p and ~P only. The rules tell which calls can need
+  # such code.
+  #
+  # A rule has:
+  #
+  #   * gated calls: the calls, by caller and callee, that lead to the code only some option values
+  #     need. They run only when some reached code can need all of the rule's code.
+  #   * guarded functions, each with the arg that decides and a test for a light value, one that
+  #     doesn't need the gated code. Any other value needs it, and so does one that isn't known. A
+  #     function with :heavy instead of a test needs it whatever its args are.
+  #   * forwarders: library functions that pass on an arg their own caller was already checked for, so
+  #     their calls of guarded functions add nothing. A function erlc or the Elixir compiler made out
+  #     of another one's code, like -approved/0-lc$^0/1-0-, counts as the function its name starts
+  #     with. :all stands for every function of the module.
+  #   * modules: a function that names one of them as a value may call its guarded functions in a way
+  #     that can't be followed, like apply(mod, fun, args). The rule's own modules are left out, as
+  #     they name themselves and each other only in tags and in lists of modules to load.
+  #
+  # The rules are exact MFAs, since a rule that guesses could drop code a page needs. An arg that
+  # isn't known counts as one that needs all the code, which only costs size. So does the name of a
+  # called function, when the definition that calls it holds the name of a guarded function as an
+  # atom. A call is not seen when the definition holds no such atom, even if it makes the name from
+  # a string, and no code names the module.
+
+  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
+
+  alias Hologram.Compiler.Bytecode.NamedTargets
+  alias Hologram.Compiler.IR
+  alias Hologram.Compiler.SpawnFunctions
+
+  @rules %{
+    greek_casing: %{
+      gated: [
+        {{String, :downcase_after_capitalize, 3}, {String.Unicode, :downcase_greek, 3}}
+      ],
+      guarded: %{{String, :capitalize, 2} => {1, :not_greek}},
+      forwarders: [],
+      modules: [String]
+    },
+    # The pretty printer runs for ~p and ~P, and for the chars_limit option.
+    pretty_print: %{
+      gated: [
+        {{:io_lib, :write, 5}, {:io_lib_pretty, :intermediate, 7}},
+        {{:io_lib, :write, 5}, {:io_lib_pretty, :write, 1}},
+        {{:io_lib, :write_bin, 5}, {:io_lib_pretty, :intermediate, 7}},
+        {{:io_lib, :write_bin, 5}, {:io_lib_pretty, :write, 2}},
+        {{:io_lib_format, :print, 12}, {:io_lib_pretty, :print, 2}},
+        {{:io_lib_format, :print, 12}, {:io_lib_pretty, :print_bin, 2}}
+      ],
+      # io_lib_format:fwrite_g/1 and indentation/2 are left out, since they print no term.
+      # io_lib:write1/4 calls the first one for floats, so guarding it would make every format heavy.
+      guarded: %{
+        {:io, :format, 1} => {0, :light_format},
+        {:io, :format, 2} => {0, :light_format},
+        {:io, :format, 3} => {1, :light_format},
+        {:io, :fwrite, 1} => {0, :light_format},
+        {:io, :fwrite, 2} => {0, :light_format},
+        {:io, :fwrite, 3} => {1, :light_format},
+        {:io, :request, 1} => :heavy,
+        {:io, :request, 2} => :heavy,
+        {:io, :requests, 1} => :heavy,
+        {:io, :requests, 2} => :heavy,
+        {:io_lib, :bformat, 2} => {0, :light_format},
+        {:io_lib, :bformat, 3} => :heavy,
+        {:io_lib, :bfwrite, 2} => {0, :light_format},
+        {:io_lib, :bfwrite, 3} => :heavy,
+        {:io_lib, :build_text, 1} => :heavy,
+        {:io_lib, :build_text, 2} => :heavy,
+        {:io_lib, :bwrite, 2} => :heavy,
+        {:io_lib, :format, 2} => {0, :light_format},
+        {:io_lib, :format, 3} => :heavy,
+        {:io_lib, :fwrite, 2} => {0, :light_format},
+        {:io_lib, :fwrite, 3} => :heavy,
+        {:io_lib, :scan_format, 2} => :heavy,
+        {:io_lib, :unscan_format, 1} => :heavy,
+        {:io_lib, :write, 2} => {1, :integer},
+        {:io_lib, :write, 5} => :heavy,
+        {:io_lib, :write_bin, 5} => :heavy,
+        {:io_lib_format, :build, 1} => :heavy,
+        {:io_lib_format, :build, 2} => :heavy,
+        {:io_lib_format, :build_bin, 1} => :heavy,
+        {:io_lib_format, :build_bin, 2} => :heavy,
+        {:io_lib_format, :fwrite, 2} => :heavy,
+        {:io_lib_format, :fwrite, 3} => :heavy,
+        {:io_lib_format, :fwrite_bin, 2} => :heavy,
+        {:io_lib_format, :fwrite_bin, 3} => :heavy,
+        {:io_lib_format, :scan, 2} => :heavy,
+        {:io_lib_format, :unscan, 1} => :heavy
+      },
+      # The rest of io_lib isn't here: do_format_prompt/2 passes on a ~p format its caller builds.
+      forwarders: [
+        {:io_lib, :bformat, 2},
+        {:io_lib, :bformat, 3},
+        {:io_lib, :bfwrite, 2},
+        {:io_lib, :bfwrite, 3},
+        {:io_lib, :bwrite, 2},
+        {:io_lib, :format, 2},
+        {:io_lib, :format, 3},
+        {:io_lib, :fwrite, 2},
+        {:io_lib, :fwrite, 3},
+        {:io_lib, :write, 2},
+        {:io_lib_format, :all}
+      ],
+      modules: [:io, :io_lib, :io_lib_format]
+    },
+    # The error for an unknown feature has a formatter that uses ~p. Writing any atom reaches the
+    # functions that raise it, but only with the features OTP itself lists. collect_features/1 does
+    # in OTP 28 what approved/0 does in OTP 29.
+    unknown_feature: %{
+      gated: [
+        {{:erl_features, :info, 1}, {:erl_features, :format_error, 2}},
+        {{:erl_features, :keywords, 1}, {:erl_features, :format_error, 2}}
+      ],
+      guarded: %{
+        {:erl_features, :info, 1} => :heavy,
+        {:erl_features, :keywords, 1} => :heavy,
+        {:erl_features, :long, 1} => :heavy,
+        {:erl_features, :short, 1} => :heavy
+      },
+      forwarders: [
+        {:erl_features, :approved, 0},
+        {:erl_features, :collect_features, 1},
+        {:erl_features, :configurable, 0}
+      ],
+      modules: [:erl_features]
+    }
+  }
+
+  @gated_calls for {rule, %{gated: calls}} <- @rules, call <- calls, into: %{}, do: {call, rule}
+
+  @guarded_functions for {rule, %{guarded: functions}} <- @rules,
+                         {mfa, test} <- functions,
+                         into: %{},
+                         do: {mfa, {rule, test}}
+
+  @guarded_names @guarded_functions
+                 |> Map.keys()
+                 |> Enum.group_by(fn {_module, function, _arity} -> function end)
+
+  # The name and arity are text, as in the names of the functions made out of a function's code.
+  @forwarders for {rule, %{forwarders: forwarders}} <- @rules,
+                  forwarder <- forwarders,
+                  into: MapSet.new(),
+                  do:
+                    (case forwarder do
+                       {module, :all} -> {rule, module}
+                       {module, function, arity} -> {rule, module, "#{function}/#{arity}"}
+                     end)
+
+  @module_rules for {rule, %{modules: modules}} <- @rules,
+                    module <- modules,
+                    into: %{},
+                    do: {module, rule}
+
+  # The functions besides the spawn functions that run the function their args name: the module, the
+  # function and its args list.
+  @applying_mfas [
+    {:erlang, :apply, 3}
+    | Enum.reject(NamedTargets.naming_mfas(), fn {module, function, arity} ->
+        module == :erlang and is_spawn(function, arity)
+      end)
+  ]
+
+  # The functions that make a fun of the function their args name: the module, the function and its
+  # arity.
+  @capturing_mfas [{:erlang, :make_fun, 3}, {Function, :capture, 3}]
+
+  # The control chars of a format that don't print with the pretty printer.
+  @light_control_chars ~c"wWsefgbBxX+#c~ni"
+
+  @type rule :: :greek_casing | :pretty_print | :unknown_feature
+
+  # What a call's args, its module or its function name are known to be: a term written in the code,
+  # a list with a known number of elements, or anything else.
+  @type value :: {:fixed, term} | {:list, [value]} | :unknown
+
+  # A sign that a function can need the gated code of a rule: it calls a guarded function, or it
+  # calls one by a name alone or names one of the rule's modules, and then the guarded function may
+  # not be in the function's own bundle.
+  @type sign :: {:option, rule} | {:option_by_name, rule}
+
+  @doc """
+  Returns the signs of a call the given function makes, with what's known of the called module, the
+  called function's name and the args, `:unknown` when not even their number is known.
+
+  A call with a known module is checked against the guarded functions of that module, and one with
+  only the name known against all the guarded functions with that name.
+  """
+  @spec call_signs(mfa, value, value, [value] | :unknown) :: [sign]
+  def call_signs(from, {:fixed, module}, {:fixed, function}, args) do
+    for {^module, _function, _arity} = mfa <- Map.get(@guarded_names, function, []),
+        rule = heavy_call_rule(mfa, args),
+        not forwarder?(rule, from),
+        uniq: true,
+        do: {:option, rule}
+  end
+
+  def call_signs(_from, _module, {:fixed, function}, args) do
+    for mfa <- Map.get(@guarded_names, function, []),
+        rule = heavy_call_rule(mfa, args),
+        uniq: true,
+        do: {:option_by_name, rule}
+  end
+
+  def call_signs(_from, _module, _function, _args), do: []
+
+  @doc """
+  Returns the rule that gates the call of the second function in the first one, or nil when the call
+  isn't gated.
+  """
+  @spec gated_call_rule(mfa, mfa) :: rule | nil
+  def gated_call_rule(from, to), do: @gated_calls[{from, to}]
+
+  @doc """
+  Returns the gated calls of all rules, as `{caller, callee}` tuples.
+  """
+  @spec gated_calls :: [{mfa, mfa}]
+  def gated_calls, do: Map.keys(@gated_calls)
+
+  @doc """
+  Returns the names of guarded functions the given IR holds as atoms, at any depth.
+  """
+  @spec ir_names(term) :: MapSet.t(atom)
+  def ir_names(ir) do
+    ir
+    |> collect_names([])
+    |> MapSet.new()
+  end
+
+  @doc """
+  Returns the signs of the given piece of IR in the given function: a call, or an atom, which can be
+  a module named as a value. Only the piece itself is checked, not what's inside it.
+
+  `names` are the names of guarded functions the whole definition of the function holds (see
+  `ir_names/1`). A call of a function whose name isn't known is checked with each of them, since the
+  name can come from a variable, a match or an arg of an anonymous function.
+  """
+  @spec ir_signs(IR.t(), mfa, Enumerable.t(atom)) :: [sign]
+  def ir_signs(%IR.AtomType{value: value}, from, _names), do: module_signs(from, value)
+
+  def ir_signs(
+        %IR.LocalFunctionCall{function: function, args: args},
+        {module, _function, _arity} = from,
+        _names
+      ) do
+    call_signs(from, {:fixed, module}, {:fixed, function}, Enum.map(args, &ir_value/1))
+  end
+
+  def ir_signs(
+        %IR.RemoteFunctionCall{module: module, function: function, args: args},
+        from,
+        names
+      ) do
+    arg_values = Enum.map(args, &ir_value/1)
+
+    with %IR.AtomType{value: module_atom} <- module,
+         {_module, _function, _args} = named_call <-
+           split_named({module_atom, function, length(args)}, arg_values) do
+      named_call_signs(from, named_call, names)
+    else
+      _no_named_function -> call_signs(from, ir_value(module), {:fixed, function}, arg_values)
+    end
+  end
+
+  def ir_signs(_ir, _from, _names), do: []
+
+  @doc """
+  Returns the signs of an atom the given function names as a value.
+  """
+  @spec module_signs(mfa, atom) :: [sign]
+  def module_signs({from_module, _function, _arity}, atom) do
+    case @module_rules do
+      %{^atom => rule} ->
+        if @module_rules[from_module] == rule, do: [], else: [{:option_by_name, rule}]
+
+      _no_rule ->
+        []
+    end
+  end
+
+  @doc """
+  Returns the signs of a call of the function that the args of another call name, as `split_named/2`
+  returns it. When its name isn't known, it's checked with each of the given names.
+  """
+  @spec named_call_signs(mfa, {value, value, [value] | :unknown}, Enumerable.t(atom)) :: [sign]
+  def named_call_signs(from, {module, {:fixed, function}, args}, _names),
+    do: call_signs(from, module, {:fixed, function}, args)
+
+  def named_call_signs(from, {module, :unknown, args}, names) do
+    names
+    |> Enum.flat_map(&call_signs(from, module, {:fixed, &1}, args))
+    |> Enum.uniq()
+  end
+
+  def named_call_signs(_from, _named_call, _names), do: []
+
+  @doc """
+  Returns the name and arity, as text, of the function in whose code the given one is written: the
+  function itself, or the one the compiler made it out of.
+  """
+  @spec source_function(atom, arity) :: String.t()
+  def source_function(function, arity) do
+    name = Atom.to_string(function)
+
+    case Regex.run(~r"^-(.+?/\d+)-", name) do
+      [_match, source] -> source
+      nil -> "#{name}/#{arity}"
+    end
+  end
+
+  @doc """
+  Splits the args of a call of a function that runs, or makes a fun of, the function its args name,
+  like `:erlang.apply/3`, a spawn function or `:erlang.make_fun/3`: into the module, the function
+  name and the args the named function gets. Returns nil for any other function.
+  """
+  @spec split_named(mfa, [value]) :: {value, value, [value] | :unknown} | nil
+  def split_named({:erlang, function, arity}, args) when is_spawn(function, arity) do
+    {module, spawned_function, args_list, _other_args} =
+      SpawnFunctions.split(function, args, &match?({:fixed, atom} when is_atom(atom), &1))
+
+    {module, spawned_function, list_values(args_list)}
+  end
+
+  def split_named(mfa, [module, function, args_list]) when mfa in @applying_mfas,
+    do: {module, function, list_values(args_list)}
+
+  def split_named(mfa, [module, function, arity]) when mfa in @capturing_mfas do
+    case arity do
+      {:fixed, number} when number in 0..255 ->
+        {module, function, List.duplicate(:unknown, number)}
+
+      _unknown ->
+        {module, function, :unknown}
+    end
+  end
+
+  def split_named(_mfa, _args), do: nil
+
+  defp collect_names(%IR.AtomType{value: value}, names) when is_map_key(@guarded_names, value),
+    do: [value | names]
+
+  defp collect_names(%_struct{} = ir, names) do
+    ir
+    |> Map.from_struct()
+    |> Map.values()
+    |> collect_names(names)
+  end
+
+  defp collect_names(ir, names) when is_list(ir), do: Enum.reduce(ir, names, &collect_names/2)
+
+  defp collect_names(ir, names) when is_map(ir) do
+    ir
+    |> Map.to_list()
+    |> collect_names(names)
+  end
+
+  defp collect_names(ir, names) when is_tuple(ir) do
+    ir
+    |> Tuple.to_list()
+    |> collect_names(names)
+  end
+
+  defp collect_names(_ir, names), do: names
+
+  defp forwarder?(rule, {module, function, arity}) do
+    MapSet.member?(@forwarders, {rule, module}) or
+      MapSet.member?(@forwarders, {rule, module, source_function(function, arity)})
+  end
+
+  # The rule of a guarded function when a call of it with the given args can need the gated code.
+  defp heavy_call_rule({_module, _function, arity} = mfa, args) do
+    {rule, test} = Map.fetch!(@guarded_functions, mfa)
+
+    cond do
+      args == :unknown -> rule
+      length(args) != arity -> nil
+      light_args?(test, args) -> nil
+      true -> rule
+    end
+  end
+
+  defp ir_value(%IR.AtomType{value: value}), do: {:fixed, value}
+
+  defp ir_value(%IR.IntegerType{value: value}), do: {:fixed, value}
+
+  defp ir_value(%IR.ListType{data: data}) do
+    values = Enum.map(data, &ir_value/1)
+
+    if Enum.all?(values, &match?({:fixed, _term}, &1)),
+      do: {:fixed, Enum.map(values, &elem(&1, 1))},
+      else: {:list, values}
+  end
+
+  defp ir_value(%IR.StringType{value: value}), do: {:fixed, value}
+
+  defp ir_value(_ir), do: :unknown
+
+  defp light_args?(:heavy, _args), do: false
+
+  defp light_args?({index, test}, args) do
+    case Enum.at(args, index) do
+      {:fixed, value} -> light_value?(test, value)
+      _unknown -> false
+    end
+  end
+
+  # Reads a format as io_lib_format:scan/2 does. An element that isn't a char isn't light, since a
+  # charlist format can also hold control sequences that are already scanned, as maps.
+  defp light_format?([?~ | rest]) do
+    after_modifiers =
+      rest
+      |> skip_width()
+      |> skip_precision()
+      |> skip_pad_char()
+      |> Enum.drop_while(&(&1 in ~c"tlkK"))
+
+    case after_modifiers do
+      [char | new_rest] when char in @light_control_chars -> light_format?(new_rest)
+      _heavy_or_invalid -> false
+    end
+  end
+
+  defp light_format?([char | rest]) when is_integer(char), do: light_format?(rest)
+
+  defp light_format?(rest), do: rest == []
+
+  defp light_value?(:integer, value), do: is_integer(value)
+
+  defp light_value?(:light_format, value) when is_atom(value) do
+    value
+    |> Atom.to_charlist()
+    |> light_format?()
+  end
+
+  defp light_value?(:light_format, value) when is_binary(value) do
+    value
+    |> :binary.bin_to_list()
+    |> light_format?()
+  end
+
+  defp light_value?(:light_format, value) when is_list(value),
+    do: not List.improper?(value) and light_format?(value)
+
+  defp light_value?(:light_format, _value), do: false
+
+  defp light_value?(:not_greek, value), do: is_atom(value) and value != :greek
+
+  defp list_values({:fixed, list}) when is_list(list) do
+    if List.improper?(list), do: :unknown, else: Enum.map(list, &{:fixed, &1})
+  end
+
+  defp list_values({:list, values}), do: values
+
+  defp list_values(_value), do: :unknown
+
+  defp skip_number([?* | rest]), do: rest
+
+  defp skip_number(format), do: Enum.drop_while(format, &(&1 in ?0..?9))
+
+  defp skip_pad_char([?., _char | rest]), do: rest
+
+  defp skip_pad_char(format), do: format
+
+  defp skip_precision([?. | rest]), do: skip_number(rest)
+
+  defp skip_precision(format), do: format
+
+  defp skip_width([?- | rest]), do: skip_number(rest)
+
+  defp skip_width(format), do: skip_number(format)
+end
