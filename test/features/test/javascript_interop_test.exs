@@ -246,6 +246,13 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
       |> assert_text(css("#call_result"), "[3, 7]")
     end
 
+    feature "URI.encode/2", %{session: session} do
+      session
+      |> visit(AsyncPage)
+      |> click(button("Callback URI.encode"))
+      |> assert_text(css("#call_result"), ~s/"é%20b"/)
+    end
+
     feature "nested callbacks", %{session: session} do
       session
       |> visit(AsyncPage)
@@ -270,13 +277,13 @@ defmodule HologramFeatureTests.JavaScriptInteropTest do
 
     feature "callback that awaits passed to code that can't wait", %{session: session} do
       expected_msg =
-        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from URI.encode/2, which can't wait for it. " <>
+        "the anonymous function in HologramFeatureTests.JavaScriptInterop.AsyncPage.action/3 awaits a task with Task.await/1, but it was called from IO.warn_once/3, which can't wait for it. " <>
           can_not_wait_hint()
 
       assert_client_error session, MisuseError, expected_msg, fn ->
         session
         |> visit(AsyncPage)
-        |> click(button("Callback URI.encode"))
+        |> click(button("Callback IO.warn_once"))
       end
     end
 

@@ -469,11 +469,9 @@ defmodule Hologram.Compiler.CallGraph do
   # * the function must access the Hologram client runtime
   # * the function has only a client-side implementation
   @manually_ported_elixir_mfas [
-    {Application, :get_env, 3},
     {Cldr.Locale, :language_data, 0},
     {Cldr.Validity.U, :encode_key, 2},
     {Code, :ensure_compiled, 1},
-    {Code, :ensure_loaded, 1},
     {Exception, :format_stacktrace, 1},
     {FunctionClauseError, :blame, 2},
     {FunctionClauseError, :message, 1},
@@ -588,8 +586,7 @@ defmodule Hologram.Compiler.CallGraph do
     {String.Unicode, :case_context, 1},
     {String.Unicode, :downcase, 3},
     {String.Unicode, :upcase, 3},
-    {Task, :await, 1},
-    {URI, :encode, 2}
+    {Task, :await, 1}
   ]
 
   @mfas_used_by_all_pages_and_components [

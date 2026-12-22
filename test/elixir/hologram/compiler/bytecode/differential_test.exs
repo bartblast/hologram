@@ -607,6 +607,70 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
+  # The functions of Elixir that replaced hand-written ports. An app env with a value isn't tested, since
+  # the client can't set one.
+  test "Application.get_env/3, Code.ensure_loaded/1 and URI.encode/2", %{tmp_dir: tmp_dir} do
+    source = """
+    -module(former_elixir_ports).
+    -export([encode/2, encode_long/1, ensure_loaded/1, get_env/3]).
+
+    encode(String, Predicate) -> 'Elixir.URI':encode(String, predicate(Predicate)).
+
+    encode_long(Size) ->
+      'Elixir.URI':encode(binary:copy(<<"a ">>, Size div 2), predicate(unreserved)).
+
+    ensure_loaded(Module) -> 'Elixir.Code':ensure_loaded(Module).
+
+    get_env(App, Key, Default) -> 'Elixir.Application':get_env(App, Key, Default).
+
+    predicate(all) -> fun(_) -> true end;
+    predicate(arity_2) -> fun(_, _) -> true end;
+    predicate(none) -> fun(_) -> false end;
+    predicate(not_space) -> fun(Char) -> Char =/= $\\s end;
+    predicate(truthy) -> fun($a) -> keep; ($b) -> false; (_) -> nil end;
+    predicate(unreserved) -> fun 'Elixir.URI':'char_unreserved?'/1;
+    predicate(Term) -> Term.
+    """
+
+    strings = [
+      "",
+      "abcXYZ019-._~",
+      ":/?#[]@!$&'()*+,;=",
+      "hello%20world",
+      "line1\nline2\ttab",
+      "café au lait",
+      "全息图",
+      <<255, ?A>>,
+      <<5::3>>,
+      :abc
+    ]
+
+    encode_calls =
+      for string <- strings,
+          predicate <- [:all, :arity_2, :none, :not_a_fun, :not_space, :truthy, :unreserved] do
+        {:encode, [string, predicate]}
+      end
+
+    calls =
+      encode_calls ++
+        [
+          encode_long: [20_000],
+          ensure_loaded: [URI],
+          ensure_loaded: [MyModule],
+          ensure_loaded: [1],
+          get_env: [:my_app_not_set, :my_key, :default],
+          get_env: ["my_app", :my_key, :default]
+        ]
+
+    other_modules =
+      Enum.map([:binary, Application, Code, URI], fn module ->
+        {^module, binary, _path} = :code.get_object_code(module)
+        binary
+      end)
+
+    BytecodeRunner.assert_runs_like_beam(source, calls, tmp_dir, other_modules: other_modules)
+  end
+
   test ":elixir_aliases", %{tmp_dir: tmp_dir} do
     run =
       assert_runs_like_beam_in_both_modes(:elixir_aliases, tmp_dir,

@@ -3897,13 +3897,13 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       result =
         start()
-        |> add_edge({MyModule, :action, 3}, {URI, :encode, 2})
-        |> add_edge({URI, :encode, 2}, callback_call_vertex())
+        |> add_edge({MyModule, :action, 3}, {IO, :warn_once, 3})
+        |> add_edge({IO, :warn_once, 3}, callback_call_vertex())
         |> add_edge({MyModule, :action, 3}, {MyModule, :neighbour, 1})
         |> add_edge({MyModule, :neighbour, 1}, callback_call_vertex())
         |> list_async_copy_mfas(async_mfas)
 
-      assert {URI, :encode, 2} in manually_ported_elixir_mfas()
+      assert {IO, :warn_once, 3} in manually_ported_elixir_mfas()
       assert result == MapSet.new([{MyModule, :neighbour, 1}])
     end
 

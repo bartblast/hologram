@@ -57,7 +57,6 @@ import SelectEvent from "./events/select_event.mjs";
 import SubmitEvent from "./events/submit_event.mjs";
 import TransitionEvent from "./events/transition_event.mjs";
 
-import ManuallyPortedElixirApplication from "./elixir/application.mjs";
 import ManuallyPortedElixirCldrLocale from "./elixir/cldr/locale.mjs";
 import ManuallyPortedElixirCldrValidityU from "./elixir/cldr/validity/u.mjs";
 import ManuallyPortedElixirCode from "./elixir/code.mjs";
@@ -72,7 +71,6 @@ import ManuallyPortedElixirString from "./elixir/string.mjs";
 import ManuallyPortedElixirStringTokenizer from "./elixir/string/tokenizer.mjs";
 import ManuallyPortedElixirStringUnicode from "./elixir/string/unicode.mjs";
 import ManuallyPortedElixirTask from "./elixir/task.mjs";
-import ManuallyPortedElixirURI from "./elixir/uri.mjs";
 
 // TODO: test
 export default class Hologram {
@@ -1748,13 +1746,6 @@ export default class Hologram {
   // Made public to make tests easier
   static defineManuallyPortedFunctions() {
     Interpreter.defineManuallyPortedFunction(
-      "Application",
-      "get_env/3",
-      "public",
-      ManuallyPortedElixirApplication["get_env/3"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
       "Cldr.Locale",
       "language_data/0",
       "public",
@@ -1773,13 +1764,6 @@ export default class Hologram {
       "ensure_compiled/1",
       "public",
       ManuallyPortedElixirCode["ensure_compiled/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Code",
-      "ensure_loaded/1",
-      "public",
-      ManuallyPortedElixirCode["ensure_loaded/1"],
     );
 
     Interpreter.defineManuallyPortedFunction(
@@ -2018,13 +2002,6 @@ export default class Hologram {
       "await/1",
       "public",
       ManuallyPortedElixirTask["await/1"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "URI",
-      "encode/2",
-      "public",
-      ManuallyPortedElixirURI["encode/2"],
     );
   }
 
