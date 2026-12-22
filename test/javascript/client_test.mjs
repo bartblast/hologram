@@ -20,6 +20,7 @@ import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import HttpTransport from "../../assets/js/http_transport.mjs";
 import IdentityTracker from "../../assets/js/identity_tracker.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Serializer from "../../assets/js/serializer.mjs";
 import Sse from "../../assets/js/sse.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -1572,8 +1573,8 @@ describe("Client", () => {
 
       // A value another test is unlikely to leave behind, so that the stamp the reply's actions
       // carry is visibly this describe's.
-      originalRegistryEpoch = Hologram.registryEpoch;
-      Hologram.registryEpoch = 3;
+      originalRegistryEpoch = PageEpochs.registryEpoch;
+      PageEpochs.registryEpoch = 3;
 
       IdentityTracker.init("1.tag-1");
     });
@@ -1583,7 +1584,7 @@ describe("Client", () => {
       App.subscriptionReceiptRegistry.entries.clear();
       globalThis.Hologram = originalHologram;
       App.instanceId = originalInstanceId;
-      Hologram.registryEpoch = originalRegistryEpoch;
+      PageEpochs.registryEpoch = originalRegistryEpoch;
 
       IdentityTracker.documentPeriod = null;
       IdentityTracker.period = null;
@@ -1938,7 +1939,7 @@ describe("Client", () => {
         const sending = Client.sendCommand(command);
         await new Promise((resolve) => setTimeout(resolve, 0));
 
-        Hologram.registryEpoch = 4;
+        PageEpochs.registryEpoch = 4;
         globalThis.Hologram.pageUserSeal = "seal-2";
 
         answerBody({
@@ -3367,7 +3368,7 @@ describe("Client", () => {
       const sendCommandPromise = Client.sendCommand(command);
 
       // A page transition completing mid-flight.
-      Hologram.registryEpoch = 4;
+      PageEpochs.registryEpoch = 4;
 
       resolveFetch({
         headers: new Headers(),

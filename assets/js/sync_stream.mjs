@@ -10,6 +10,7 @@ import LazyQueries from "./lazy_queries.mjs";
 import LocalDatabase from "./local_database.mjs";
 import Logger from "./logger.mjs";
 import Model from "./model.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import Replica from "./replica.mjs";
 import Sse from "./sse.mjs";
 import Tabs from "./tabs.mjs";
@@ -888,7 +889,7 @@ export default class SyncStream {
       if (
         Hologram.pageModule() === null ||
         Hologram.isMounting ||
-        Hologram.domEpoch !== Hologram.registryEpoch
+        !PageEpochs.isSettled()
       ) {
         return;
       }

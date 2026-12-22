@@ -30,6 +30,7 @@ import JsInterop from "./js_interop.mjs";
 import LiveReload from "./live_reload.mjs";
 import MemoryStorage from "./memory_storage.mjs";
 import MountGate from "./mount_gate.mjs";
+import PageEpochs from "./page_epochs.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
 import PortedFunctions from "./ported_functions.mjs";
@@ -78,24 +79,9 @@ export default class Hologram {
   // doesn't apply to (see handleSubmitEvent).
   static #isFlushingForm = false;
 
-  // Made public to make tests easier
-  // The epoch of the page whose components the component registry holds. A history restore moves
-  // registryEpoch on to its page as soon as it is decided on, while the registry still holds the
-  // page being left, so the two differ until the snapshot is in place. Set where the registry takes
-  // a page, in #mountPage and restorePageState.
-  static componentsEpoch = 0;
-
   // The data layer's class (see data_layer.mjs), set by the runtime entry file of an app with a data
   // model and null for an app without one. Public because the entry file sets it.
   static dataLayer = null;
-
-  // Made public to make tests easier
-  // Epochs whose navigation failed before it could mount - nothing can ever answer for them.
-  static deadEpochs = new Set();
-
-  // Made public to make tests easier
-  // The epoch of the page whose markup is on screen.
-  static domEpoch = 0;
 
   // Made public to make tests easier
   // True from the start of a mount to the end of its first render. The registry arrives with every
@@ -145,10 +131,6 @@ export default class Hologram {
 
   // Made public to make tests easier
   static prefetchedPages = new Map();
-
-  // Made public to make tests easier
-  // The epoch of the page the component registry answers for.
-  static registryEpoch = 0;
 
   // Made public to make tests easier
   static virtualDocument = null;
@@ -344,7 +326,7 @@ export default class Hologram {
     // the page on screen - which during a transition is not yet the page the registry answers
     // for. The stamp is what lets it wait for that page's mount instead of resolving against the
     // page being left.
-    Hologram.scheduleAction(action, $.domEpoch);
+    Hologram.scheduleAction(action, PageEpochs.domEpoch);
   }
 
   // Puts an action on the queue and runs the queue: a DOM event's dispatch, a timer scheduleAction
@@ -356,7 +338,7 @@ export default class Hologram {
   // marked as such (see schedulePushedAction).
   static enqueueAction(
     action,
-    epoch = $.registryEpoch,
+    epoch = PageEpochs.registryEpoch,
     actorKeyChanges = $.#actorKeyChanges(),
     isPushed = false,
   ) {
@@ -371,7 +353,7 @@ export default class Hologram {
   // Deps: [:maps.get/3]
   static enqueueActionAfterDelay(
     action,
-    epoch = $.registryEpoch,
+    epoch = PageEpochs.registryEpoch,
     actorKeyChanges = $.#actorKeyChanges(),
   ) {
     const delay = Erlang_Maps["get/3"](
@@ -401,7 +383,7 @@ export default class Hologram {
   // Deps: [:maps.get/2]
   static executeAction(
     action,
-    epoch = $.registryEpoch,
+    epoch = PageEpochs.registryEpoch,
     actorKeyChanges = $.#actorKeyChanges(),
   ) {
     // Before the target is looked up: the new user's page may be the one that holds it.
@@ -759,7 +741,7 @@ export default class Hologram {
     // click (see holdForClick) holds it, and a navigation can start in between - so the page the
     // user acted on is recorded now, while it is still the page on screen, and so is the logged-in
     // user it was acting as.
-    const epoch = $.domEpoch;
+    const epoch = PageEpochs.domEpoch;
     const actorKeyChanges = $.#actorKeyChanges();
 
     const runDispatch = (dispatch) => {
@@ -806,8 +788,8 @@ export default class Hologram {
         // components to the page the registry answers for - so it is dropped, as the queue drops
         // an action whose page has been left.
         if (
-          $.#hasPageBeenLeft(epoch) ||
-          $.domEpoch !== $.registryEpoch ||
+          PageEpochs.isLeft(epoch) ||
+          !PageEpochs.isSettled() ||
           $.isMounting
         ) {
           console.warn(
@@ -1075,7 +1057,10 @@ export default class Hologram {
           );
         }
 
-        Hologram.enqueueActionAfterDelay(actionWithTarget, $.registryEpoch);
+        Hologram.enqueueActionAfterDelay(
+          actionWithTarget,
+          PageEpochs.registryEpoch,
+        );
       }
     }
   }
@@ -1083,7 +1068,7 @@ export default class Hologram {
   // Made public to make tests easier
   static queueSelfEchoes(selfEchoes) {
     for (const action of selfEchoes.data) {
-      Hologram.enqueueActionAfterDelay(action, $.registryEpoch);
+      Hologram.enqueueActionAfterDelay(action, PageEpochs.registryEpoch);
     }
   }
 
@@ -1356,7 +1341,7 @@ export default class Hologram {
   // stays marked as such on the queue (see schedulePushedAction).
   static scheduleAction(
     action,
-    epoch = $.registryEpoch,
+    epoch = PageEpochs.registryEpoch,
     actorKeyChanges = $.#actorKeyChanges(),
     isPushed = false,
   ) {
@@ -1402,7 +1387,7 @@ export default class Hologram {
   static schedulePushedAction(
     action,
     chunkDigests,
-    epoch = $.componentsEpoch,
+    epoch = PageEpochs.componentsEpoch,
     actorKeyChanges = $.#actorKeyChanges(),
   ) {
     $.requestChunks(chunkDigests);
@@ -1750,7 +1735,7 @@ export default class Hologram {
     // compared the epoch just before running the action, and nothing can navigate inside a
     // synchronous call. Resolved rather than rejected, so that the queue's finally releases the
     // component and goes on.
-    if ($.#hasPageBeenLeft(epoch)) {
+    if (PageEpochs.isLeft(epoch)) {
       // The action's writes are not the page's: a batch outlives the page that made it, so it is
       // sealed as the action returned rather than dropped with the result.
       Hologram.dataLayer?.closeBatch(batch);
@@ -1797,7 +1782,11 @@ export default class Hologram {
         target: Type.bitstring(target),
       });
 
-      ActionQueue.enqueue(action, $.registryEpoch, $.#actorKeyChanges());
+      ActionQueue.enqueue(
+        action,
+        PageEpochs.registryEpoch,
+        $.#actorKeyChanges(),
+      );
     });
   }
 
@@ -1961,28 +1950,12 @@ export default class Hologram {
   static handleScriptFailure(digest) {
     if (MountGate.requires(digest)) {
       MountGate.cancel();
-      $.deadEpochs.add(Math.max($.domEpoch, $.registryEpoch));
+      PageEpochs.markDead(PageEpochs.latest());
 
       return false;
     }
 
     return BackForward.isRestoreWaitingFor(digest);
-  }
-
-  // Whether the page the given epoch names is gone (see #hasPageBeenLeft).
-  static isPageLeft(epoch) {
-    return $.#hasPageBeenLeft(epoch);
-  }
-
-  // Whether the page an epoch names is gone: left for another page, or never mounted because its
-  // navigation failed. The one definition behind every drop - the queue's, a command's, an
-  // asynchronous action's result - so that they cannot disagree about it. Equality means the page
-  // has not been left: a navigation away from it always moves one side past it, and a mount only
-  // brings the two level.
-  static #hasPageBeenLeft(epoch) {
-    return (
-      epoch < Math.max($.domEpoch, $.registryEpoch) || $.deadEpochs.has(epoch)
-    );
   }
 
   // Executed only once, on the initial page load.
@@ -2380,9 +2353,7 @@ export default class Hologram {
     // the frame of the mount's first render, which is what replaces the markup on screen: after a
     // history restore the left page's markup stays up, with its bindings, until then, and a click
     // on it must still carry the left page's epoch.
-    const epoch = Math.max($.domEpoch, $.registryEpoch);
-    $.registryEpoch = epoch;
-    $.componentsEpoch = epoch;
+    const epoch = PageEpochs.mount();
 
     // Nothing runs until the first render below has written the props - see the flag.
     $.isMounting = true;
@@ -2473,7 +2444,7 @@ export default class Hologram {
       // page's. A click on the left page's markup happened before this frame and carries its own
       // epoch. A navigation started since may have moved the displayed epoch further on, and
       // keeps it.
-      $.domEpoch = Math.max($.domEpoch, epoch);
+      PageEpochs.show(epoch);
 
       // A restored page replaces the markup of the page left only here. Before the render, as in
       // #showNewPage.
@@ -2496,7 +2467,7 @@ export default class Hologram {
         // that has put another page on screen since leaves nothing to show it over.
         if (
           serverError !== null &&
-          $.domEpoch === epoch &&
+          PageEpochs.domEpoch === epoch &&
           globalThis.Hologram.config.errorOverlay
         ) {
           ServerErrorOverlay.show(serverError);
@@ -2595,7 +2566,7 @@ export default class Hologram {
               ? $.#mountData.requestedPage
               : $.#requestedPage,
           },
-          Math.max($.domEpoch, $.registryEpoch),
+          PageEpochs.latest(),
           navigation,
         );
 
@@ -2785,8 +2756,8 @@ export default class Hologram {
     // of what is displayed advances here, ahead of the registry - the mount brings the registry
     // level. What the destination's script dispatches from here on carries that epoch and waits
     // for the mount, while everything armed before this line belongs to the page being left.
-    $.domEpoch = Math.max($.domEpoch, $.registryEpoch) + 1;
-    $.noteMountEpochStart($.domEpoch);
+    PageEpochs.beginOnScreen();
+    $.noteMountEpochStart(PageEpochs.domEpoch);
 
     const pageModule = Deserializer.deserialize(payload.pageModule);
     const isPageModuleRegistered = $.isPageModuleRegistered(pageModule);
@@ -3177,7 +3148,7 @@ export default class Hologram {
     // answers for was advanced when the restore was decided on; the frame of the mount's first
     // render brings the displayed side level, as that render replaces the previous page's markup.
     ComponentRegistry.populate(componentRegistryEntries);
-    $.componentsEpoch = $.registryEpoch;
+    PageEpochs.takeComponents();
 
     // No page has rendered since the tab moved to another user, this one included.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {
@@ -3246,7 +3217,7 @@ export default class Hologram {
           ActionQueue.entries[index];
 
         // Dropped whatever the page is doing: a stale entry has nothing to wait for.
-        if ($.#hasPageBeenLeft(epoch)) {
+        if (PageEpochs.isLeft(epoch)) {
           ActionQueue.removeAt(index);
 
           console.warn(
@@ -3262,7 +3233,7 @@ export default class Hologram {
         // And while an action holds the lock: it runs with no other action's code inside it until
         // it stops at Task.await/1 or ends, which runs the queue again (see ActionLock).
         if (
-          $.domEpoch !== $.registryEpoch ||
+          !PageEpochs.isSettled() ||
           $.isMounting ||
           $.isRendering ||
           ActionLock.isHeld()
