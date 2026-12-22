@@ -429,6 +429,34 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "binary_part": {
+        if (args?.length === 2) {
+          const [bin, range] = args;
+
+          if (
+            !Type.isTuple(range) ||
+            Type.tupleSize(range) !== 2 ||
+            !Type.tupleToArray(range).every(Type.isInteger)
+          ) {
+            return [mustBeBinary(bin), "not a valid {Pos,Length} tuple"];
+          }
+
+          const errors = Erlang_Erl_Erts_Errors["_format_erlang_error/3"](
+            fun,
+            Type.list([bin, ...Type.tupleToArray(range)]),
+            cause,
+          );
+
+          // OTP's clause matches only three fragments, so it crashes when the position is past the
+          // end of the binary, and the error message has no details then.
+          if (errors.length !== 3) {
+            return [];
+          }
+
+          return errors[1] === "" && errors[2] === ""
+            ? [errors[0]]
+            : [errors[0], "range"];
+        }
+
         if (args?.length !== 3) {
           return [];
         }
@@ -1009,6 +1037,9 @@ const Erlang_Erl_Erts_Errors = {
         return args?.length === 2
           ? [mustBeLiveNode(args[0]), mustBeAtom(args[1])]
           : [];
+
+      case "size":
+        return args?.length === 1 ? ["not tuple or binary"] : [];
 
       case "spawn":
       case "spawn_link":

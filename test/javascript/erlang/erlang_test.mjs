@@ -5838,6 +5838,178 @@ describe("Erlang", () => {
     });
   });
 
+  describe("binary_part/2", () => {
+    const binary_part = Erlang["binary_part/2"];
+
+    it("length is positive", () => {
+      const result = binary_part(
+        Type.bitstring("goldfish"),
+        Type.tuple([Type.integer(4), Type.integer(4)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring("fish"));
+    });
+
+    it("length is negative", () => {
+      const result = binary_part(
+        Type.bitstring("goldfish"),
+        Type.tuple([Type.integer(8), Type.integer(-4)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring("fish"));
+    });
+
+    it("length is zero", () => {
+      const result = binary_part(
+        Type.bitstring("goldfish"),
+        Type.tuple([Type.integer(8), Type.integer(0)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring(""));
+    });
+
+    it("takes whole binary", () => {
+      const result = binary_part(
+        Type.bitstring("goldfish"),
+        Type.tuple([Type.integer(0), Type.integer(8)]),
+      );
+
+      assertBoxedStrictEqual(result, Type.bitstring("goldfish"));
+    });
+
+    it("raises ArgumentError if the first argument is not a binary", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.atom("abc"),
+            Type.tuple([Type.integer(1), Type.integer(2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the first argument is a non-binary bitstring", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring([1, 0, 1]),
+            Type.tuple([Type.integer(0), Type.integer(0)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a binary"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is not a tuple", () => {
+      assertBoxedError(
+        () => binary_part(Type.bitstring("goldfish"), Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError if the second argument is a tuple of another size", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(1), Type.integer(2), Type.integer(3)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError if the start is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.float(1.0), Type.integer(2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError if the length is not an integer", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(1), Type.float(2.0)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a valid {Pos,Length} tuple"),
+      );
+    });
+
+    it("raises ArgumentError if the start is negative", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(-1), Type.integer(2)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the part ends after the end of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(1), Type.integer(8)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    it("raises ArgumentError if the part starts before the start of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(4), Type.integer(-5)]),
+          ),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "out of range"),
+      );
+    });
+
+    // OTP's error formatter fails for these arguments
+    it("raises ArgumentError without details if the start is larger than the size of the binary", () => {
+      assertBoxedError(
+        () =>
+          binary_part(
+            Type.bitstring("goldfish"),
+            Type.tuple([Type.integer(9), Type.integer(0)]),
+          ),
+        "ArgumentError",
+        "argument error",
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [Type.bitstring("abc"), Type.atom("a")];
+      let caught;
+
+      try {
+        binary_part(...args);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("binary_part", Type.list(args)),
+      ]);
+    });
+  });
+
   describe("binary_part/3", () => {
     const binary_part = Erlang["binary_part/3"];
 
@@ -29135,6 +29307,72 @@ describe("Erlang", () => {
 
       assert.deepStrictEqual(caught.stacktrace, [
         ertsErrorFrame("setnode", Type.list([Type.atom("a@host"), integer1])),
+      ]);
+    });
+  });
+
+  describe("size/1", () => {
+    const size = Erlang["size/1"];
+
+    it("returns the number of elements in a tuple", () => {
+      const result = size(Type.tuple([Type.atom("a"), Type.atom("b")]));
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("returns 0 for an empty tuple", () => {
+      const result = size(Type.tuple());
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("returns the number of bytes in a binary", () => {
+      const result = size(Type.bitstring("abc"));
+
+      assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("returns 0 for an empty binary", () => {
+      const result = size(Type.bitstring(""));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("rounds the size of a bitstring down to whole bytes", () => {
+      const result = size(
+        Type.bitstring([
+          0, 0, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 1, 0, 0, 1, 1,
+        ]),
+      );
+
+      assert.deepStrictEqual(result, Type.integer(2));
+    });
+
+    it("returns 0 for a bitstring shorter than a byte", () => {
+      const result = size(Type.bitstring([0, 1, 1]));
+
+      assert.deepStrictEqual(result, Type.integer(0));
+    });
+
+    it("raises ArgumentError if the argument is not a tuple or a bitstring", () => {
+      assertBoxedError(
+        () => size(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not tuple or binary"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        size(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("size", Type.list([Type.atom("abc")])),
       ]);
     });
   });

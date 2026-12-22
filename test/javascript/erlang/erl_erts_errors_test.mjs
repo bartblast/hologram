@@ -1806,6 +1806,87 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang binary_part/2: bad binary", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_part",
+        Type.list([
+          Type.atom("a"),
+          Type.tuple([Type.integer(1), Type.integer(2)]),
+        ]),
+      );
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a binary")]]),
+      );
+    });
+
+    it("erlang binary_part/2: range not a tuple of two integers", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_part",
+        Type.list([Type.atom("a"), Type.atom("b")]),
+      );
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("not a valid {Pos,Length} tuple")],
+        ]),
+      );
+    });
+
+    it("erlang binary_part/2: bad binary and negative start", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_part",
+        Type.list([
+          Type.atom("a"),
+          Type.tuple([Type.integer(-1), Type.integer(2)]),
+        ]),
+      );
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a binary")],
+          [Type.integer(2), Type.bitstring("out of range")],
+        ]),
+      );
+    });
+
+    it("erlang binary_part/2: length out of range", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_part",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.tuple([Type.integer(1), Type.integer(5)]),
+        ]),
+      );
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("out of range")]]),
+      );
+    });
+
+    // On the server format_error/2 raises for it, and the error message has no details
+    it("erlang binary_part/2: start out of range", () => {
+      const stacktrace = erlangStacktrace(
+        "binary_part",
+        Type.list([
+          Type.bitstring("abc"),
+          Type.tuple([Type.integer(5), Type.integer(1)]),
+        ]),
+      );
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
     it("erlang binary_part: bad positions", () => {
       const stacktrace = erlangStacktrace(
         "binary_part",
@@ -4428,6 +4509,23 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("erlang size: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("size", Type.integer(1));
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang size: not a tuple or a bitstring", () => {
+      const stacktrace = erlangStacktrace("size", Type.list([Type.atom("a")]));
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not tuple or binary")]]),
       );
     });
 

@@ -66,6 +66,49 @@ const Erlang = {
   // End _atom_hash/1
   // Deps: []
 
+  // Returns the given part of the binary, or null when the arguments are invalid. The callers raise,
+  // since the error holds their own arguments.
+  // Start _binary_part/3
+  "_binary_part/3": (subject, start, length) => {
+    if (
+      !Type.isBinary(subject) ||
+      !Type.isInteger(start) ||
+      !Type.isInteger(length)
+    ) {
+      return null;
+    }
+
+    const totalBytes = Bitstring.calculateBitCount(subject) / 8;
+    const startValue = Type.integerToBigInt(start);
+    const lengthValue = Type.integerToBigInt(length);
+
+    if (startValue < 0n || startValue > totalBytes) {
+      return null;
+    }
+
+    const isReverse = lengthValue < 0n;
+
+    const outOfRangeForward =
+      !isReverse && startValue + lengthValue > totalBytes;
+
+    const outOfRangeReverse = isReverse && startValue + lengthValue < 0n;
+
+    if (outOfRangeForward || outOfRangeReverse) {
+      return null;
+    }
+
+    const actualStart = isReverse ? startValue + lengthValue : startValue;
+    const actualLength = isReverse ? -lengthValue : lengthValue;
+
+    return Bitstring.takeChunk(
+      subject,
+      Number(actualStart) * 8,
+      Number(actualLength) * 8,
+    );
+  },
+  // End _binary_part/3
+  // Deps: []
+
   // Converts a time in native units (nanoseconds) to the given unit, rounding down. The caller
   // checks the unit with _is_valid_time_unit/1 first.
   // See: docs/erlang_time_functions_porting_strategy.md
@@ -2555,58 +2598,45 @@ const Erlang = {
   // End big_binary_to_int/2
   // Deps: [:erts_internal.binary_to_integer/2]
 
+  // Start binary_part/2
+  "binary_part/2": (subject, range) => {
+    const result =
+      Type.isTuple(range) && Type.tupleSize(range) === 2
+        ? Erlang["_binary_part/3"](
+            subject,
+            Type.tupleGet(range, 0),
+            Type.tupleGet(range, 1),
+          )
+        : null;
+
+    if (result === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "binary_part", [
+        subject,
+        range,
+      ]);
+    }
+
+    return result;
+  },
+  // End binary_part/2
+  // Deps: [:erlang._binary_part/3]
+
   // Start binary_part/3
   "binary_part/3": (subject, start, length) => {
-    const raiseBadarg = () => {
+    const result = Erlang["_binary_part/3"](subject, start, length);
+
+    if (result === null) {
       Interpreter.raiseBifError("badarg", "erlang", "binary_part", [
         subject,
         start,
         length,
       ]);
-    };
-
-    if (!Type.isBinary(subject)) {
-      raiseBadarg();
     }
 
-    if (!Type.isInteger(start)) {
-      raiseBadarg();
-    }
-
-    if (!Type.isInteger(length)) {
-      raiseBadarg();
-    }
-
-    const totalBytes = Bitstring.calculateBitCount(subject) / 8;
-    const startValue = Type.integerToBigInt(start);
-    const lengthValue = Type.integerToBigInt(length);
-
-    if (startValue < 0n || startValue > totalBytes) {
-      raiseBadarg();
-    }
-
-    const isReverse = lengthValue < 0n;
-
-    const outOfRangeForward =
-      !isReverse && startValue + lengthValue > totalBytes;
-
-    const outOfRangeReverse = isReverse && startValue + lengthValue < 0n;
-
-    if (outOfRangeForward || outOfRangeReverse) {
-      raiseBadarg();
-    }
-
-    const actualStart = isReverse ? startValue + lengthValue : startValue;
-    const actualLength = isReverse ? -lengthValue : lengthValue;
-
-    return Bitstring.takeChunk(
-      subject,
-      Number(actualStart) * 8,
-      Number(actualLength) * 8,
-    );
+    return result;
   },
   // End binary_part/3
-  // Deps: []
+  // Deps: [:erlang._binary_part/3]
 
   // Start binary_to_atom/2
   "binary_to_atom/2": (binary, encoding) => {
@@ -7181,6 +7211,22 @@ const Erlang = {
     Interpreter.raiseBifError("badarg", "erlang", "setnode", [node, creation]);
   },
   // End setnode/2
+  // Deps: []
+
+  // Start size/1
+  "size/1": (term) => {
+    if (Type.isTuple(term)) {
+      return Type.integer(Type.tupleSize(term));
+    }
+
+    if (!Type.isBitstring(term)) {
+      Interpreter.raiseBifError("badarg", "erlang", "size", [term]);
+    }
+
+    // Only the whole bytes count, while byte_size/1 rounds up
+    return Type.integer(Math.floor(Bitstring.calculateBitCount(term) / 8));
+  },
+  // End size/1
   // Deps: []
 
   // Start spawn/1

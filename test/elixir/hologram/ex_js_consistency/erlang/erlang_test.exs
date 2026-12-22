@@ -2822,6 +2822,98 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "binary_part/2" do
+    test "length is positive" do
+      assert :erlang.binary_part("goldfish", {4, 4}) == "fish"
+    end
+
+    test "length is negative" do
+      assert :erlang.binary_part("goldfish", {8, -4}) == "fish"
+    end
+
+    test "length is zero" do
+      assert :erlang.binary_part("goldfish", {8, 0}) == ""
+    end
+
+    test "takes whole binary" do
+      assert :erlang.binary_part("goldfish", {0, 8}) == "goldfish"
+    end
+
+    test "raises ArgumentError if the first argument is not a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :binary_part, [:abc, {1, 2}]}
+    end
+
+    test "raises ArgumentError if the first argument is a non-binary bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a binary"),
+                   {:erlang, :binary_part, [<<1::1, 0::1, 1::1>>, {0, 0}]}
+    end
+
+    test "raises ArgumentError if the second argument is not a tuple" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   {:erlang, :binary_part, ["goldfish", :abc]}
+    end
+
+    test "raises ArgumentError if the second argument is a tuple of another size" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   {:erlang, :binary_part, ["goldfish", {1, 2, 3}]}
+    end
+
+    test "raises ArgumentError if the start is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   {:erlang, :binary_part, ["goldfish", {1.0, 2}]}
+    end
+
+    test "raises ArgumentError if the length is not an integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "not a valid {Pos,Length} tuple"),
+                   {:erlang, :binary_part, ["goldfish", {1, 2.0}]}
+    end
+
+    test "raises ArgumentError if the start is negative" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_part, ["goldfish", {-1, 2}]}
+    end
+
+    test "raises ArgumentError if the part ends after the end of the binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_part, ["goldfish", {1, 8}]}
+    end
+
+    test "raises ArgumentError if the part starts before the start of the binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(2, "out of range"),
+                   {:erlang, :binary_part, ["goldfish", {4, -5}]}
+    end
+
+    # OTP's error formatter fails for these arguments
+    test "raises ArgumentError without details if the start is larger than the size of the binary" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :binary_part, ["goldfish", {9, 0}]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.binary_part("abc", arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :binary_part, ["abc", :a], @erts_info}
+    end
+  end
+
   describe "binary_part/3" do
     test "subject is a text binary" do
       assert :erlang.binary_part("mygoldfish", 6, 4) == "fish"
@@ -16281,6 +16373,51 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :setnode, [:a@host, 1], @erts_info}
+    end
+  end
+
+  describe "size/1" do
+    test "returns the number of elements in a tuple" do
+      assert :erlang.size({:a, :b}) == 2
+    end
+
+    test "returns 0 for an empty tuple" do
+      assert :erlang.size({}) == 0
+    end
+
+    test "returns the number of bytes in a binary" do
+      assert :erlang.size("abc") == 3
+    end
+
+    test "returns 0 for an empty binary" do
+      assert :erlang.size("") == 0
+    end
+
+    test "rounds the size of a bitstring down to whole bytes" do
+      assert :erlang.size(<<1, 2, 3::3>>) == 2
+    end
+
+    test "returns 0 for a bitstring shorter than a byte" do
+      assert :erlang.size(<<3::3>>) == 0
+    end
+
+    test "raises ArgumentError if the argument is not a tuple or a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not tuple or binary"),
+                   {:erlang, :size, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.size(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :size, [:abc], @erts_info}
     end
   end
 

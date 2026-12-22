@@ -784,6 +784,45 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
              }
     end
 
+    test "erlang binary_part/2: bad binary" do
+      stacktrace = [{:erlang, :binary_part, [:a, {1, 2}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a binary"}
+    end
+
+    test "erlang binary_part/2: range not a tuple of two integers" do
+      stacktrace = [{:erlang, :binary_part, [:a, :b], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "not a valid {Pos,Length} tuple"
+             }
+    end
+
+    test "erlang binary_part/2: bad binary and negative start" do
+      stacktrace = [{:erlang, :binary_part, [:a, {-1, 2}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a binary",
+               2 => "out of range"
+             }
+    end
+
+    test "erlang binary_part/2: length out of range" do
+      stacktrace = [{:erlang, :binary_part, ["abc", {1, 5}], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "out of range"}
+    end
+
+    # On the client format_error/2 returns no details instead of raising
+    test "erlang binary_part/2: start out of range" do
+      stacktrace = [{:erlang, :binary_part, ["abc", {5, 1}], @error_info}]
+
+      assert_raise CaseClauseError, fn ->
+        :erl_erts_errors.format_error(:badarg, stacktrace)
+      end
+    end
+
     test "erlang binary_part: bad positions" do
       stacktrace = [{:erlang, :binary_part, ["abc", :a, :b], @error_info}]
 
@@ -1999,6 +2038,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :setelement, [0, {:a}, :x], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
+    end
+
+    test "erlang size: arity instead of args" do
+      stacktrace = [{:erlang, :size, 1, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang size: not a tuple or a bitstring" do
+      stacktrace = [{:erlang, :size, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not tuple or binary"}
     end
 
     test "erlang spawn/1: not a fun" do
