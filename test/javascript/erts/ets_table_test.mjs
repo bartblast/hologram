@@ -719,7 +719,7 @@ describe("EtsTable", () => {
 
       assert.strictEqual(
         table.memorySize(),
-        3 * (24 + 2 * 4) + 56 + 28 + 54 + 2 * 6,
+        3 * (24 + 2 * 4) + 56 + 28 + 20 + 2 * 5,
       );
 
       table.deleteObject(tuple([a, b]));

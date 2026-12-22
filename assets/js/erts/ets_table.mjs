@@ -6,13 +6,14 @@ import MemorySize from "../memory_size.mjs";
 import Type from "../type.mjs";
 
 // The bytes the table itself takes for its objects, measured in desktop Chrome (see MemorySize). An
-// array grows in steps, so the costs for a key with more objects and for an ordered_set are averages.
+// array grows in steps, so the costs for a key with more objects and for an ordered_set are averages
+// over the sizes between two steps.
 
 // The array of a key's objects in a bag, with one object in it.
 const BAG_ARRAY_COST = 28;
 // What the array takes on top of that once it has more objects.
-const BAG_ARRAY_GROWTH_COST = 54;
-const BAG_ARRAY_NEXT_OBJECT_COST = 6;
+const BAG_ARRAY_GROWTH_COST = 20;
+const BAG_ARRAY_NEXT_OBJECT_COST = 5;
 
 const ORDERED_OBJECT_COST = 8;
 
