@@ -33,6 +33,7 @@ import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mj
 import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
+import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -714,6 +715,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Rand", Erlang_Rand);
   defineGlobalModule("Erlang_Re", Erlang_Re);
   defineGlobalModule("Erlang_Sets", Erlang_Sets);
+  defineGlobalModule("Erlang_String", Erlang_String);
   defineGlobalModule("Erlang_Unicode", Erlang_Unicode);
   defineGlobalModule("Erlang_Zlib", Erlang_Zlib);
 

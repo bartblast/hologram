@@ -328,6 +328,20 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a bitstring"}
     end
 
+    test "erlang bitstring_to_list: arity or a wrong argument count instead of args" do
+      for args <- [1, []] do
+        stacktrace = [{:erlang, :bitstring_to_list, args, @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+      end
+    end
+
+    test "erlang bitstring_to_list: not a bitstring" do
+      stacktrace = [{:erlang, :bitstring_to_list, [1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a bitstring"}
+    end
+
     test "erlang byte_size: arity or a wrong argument count instead of args" do
       for args <- [1, []] do
         stacktrace = [{:erlang, :byte_size, args, @error_info}]

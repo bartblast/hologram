@@ -690,6 +690,16 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "adds edges to the normal form functions string:equal/4 calls by the name it's given", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      for caller <- [:equal_norm, :equal_norm_nocase], form <- [:nfc, :nfd, :nfkc, :nfkd] do
+        assert has_edge?(call_graph, {:string, caller, 3}, {:unicode_util, form, 1})
+      end
+    end
+
     # A server without its handle_info/2 or terminate/2 still runs, so a run doesn't show a missing edge.
     test "adds the edges of the calls OTP servers make dynamically", %{
       empty_call_graph: call_graph

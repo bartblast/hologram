@@ -22,7 +22,16 @@ defmodule Hologram.Test.StdlibSuiteTest do
     on_exit(fn ->
       Code.delete_path(beam_dir)
 
-      for module <- [:fixture_SUITE, Evaluated, FirstByName, Helper, Required, SecondByName] do
+      for module <- [
+            :fixture_SUITE,
+            :fixture_direct,
+            :fixture_indirect,
+            Evaluated,
+            FirstByName,
+            Helper,
+            Required,
+            SecondByName
+          ] do
         :code.purge(module)
         :code.delete(module)
         :code.purge(module)
@@ -195,6 +204,23 @@ defmodule Hologram.Test.StdlibSuiteTest do
                compile_otp!(path, beam_dir)
     end
 
+    test "compiles the helpers beside the suite, but no other suite", %{
+      beam_dir: beam_dir,
+      tmp_dir: tmp_dir
+    } do
+      suite = compile_with_helpers!(tmp_dir, beam_dir)
+
+      assert %{modules: [:fixture_SUITE], helpers: [:fixture_direct, :fixture_indirect]} = suite
+
+      assert beam_dir
+             |> File.ls!()
+             |> Enum.sort() == [
+               "fixture_SUITE.beam",
+               "fixture_direct.beam",
+               "fixture_indirect.beam"
+             ]
+    end
+
     test "raises with the compile errors", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
       path = Path.join(tmp_dir, "broken_SUITE.erl")
       File.write!(path, "-module(broken_SUITE).\n-export([all/0]).\nall() -> Missing.\n")
@@ -204,6 +230,37 @@ defmodule Hologram.Test.StdlibSuiteTest do
       assert error.message ==
                "compiling #{path} failed:\n#{path}:3:10: variable 'Missing' is unbound\n"
     end
+  end
+
+  test "unload/1 purges the suite's modules and helpers", %{beam_dir: beam_dir, tmp_dir: tmp_dir} do
+    suite = compile_with_helpers!(tmp_dir, beam_dir)
+    modules = [:fixture_SUITE, :fixture_direct, :fixture_indirect]
+
+    for module <- modules, do: Code.ensure_loaded!(module)
+
+    assert unload(suite) == :ok
+
+    for module <- modules, do: refute(Code.ensure_loaded?(module))
+  end
+
+  # The suite calls a helper and another suite. The helper calls a second one, which calls it back.
+  defp compile_with_helpers!(tmp_dir, beam_dir) do
+    sources = [
+      fixture_SUITE: "run() -> {fixture_direct:run(), other_SUITE:run()}.",
+      fixture_direct: "run() -> fixture_indirect:run().",
+      fixture_indirect: "run() -> fixture_direct:run().",
+      other_SUITE: "run() -> ok."
+    ]
+
+    for {module, source} <- sources do
+      tmp_dir
+      |> Path.join("#{module}.erl")
+      |> File.write!("-module(#{module}).\n-export([all/0, run/0]).\nall() -> [].\n#{source}\n")
+    end
+
+    tmp_dir
+    |> Path.join("fixture_SUITE.erl")
+    |> compile_otp!(beam_dir)
   end
 
   defp fixture_case(name, groups), do: %{module: :fixture_SUITE, name: name, groups: groups}
