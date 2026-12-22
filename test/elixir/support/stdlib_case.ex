@@ -28,7 +28,8 @@ defmodule Hologram.Test.StdlibCase do
   @doc """
   Runs the suite, like `{:otp, "proplists_SUITE"}` or `{:elixir, "tuple_test"}`, in headless Chrome
   and flunks with every problem `problems/3` finds. Prints how many cases passed, failed, were
-  skipped and weren't run, and the reason of each skipped one.
+  skipped and weren't run, the reason of each skipped one, and how many callbacks of the suite and
+  its groups failed.
 
   ## Options
 
@@ -47,7 +48,8 @@ defmodule Hologram.Test.StdlibCase do
     page = StdlibPage.build!(suite, static_dir)
     results = StdlibRunner.run(suite, page, static_dir, not_run: names(opts[:not_run]))
 
-    print_summary(name, suite, results)
+    # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
+    IO.puts("\n#{name}: #{summary(suite.cases, results)}")
 
     case problems(suite.cases, results, opts) do
       [] -> :ok
@@ -58,8 +60,9 @@ defmodule Hologram.Test.StdlibCase do
   @doc """
   Returns a message for each case that failed without being listed, name listed as failing that
   has a result but didn't fail in any of its groups, listed name no case has, and name listed more
-  than once, and one for a suite without cases. Takes the suite's cases, the results of the ones
-  that ran, and the lists as in `assert_suite_passes/3`.
+  than once, and one for a suite without cases. A failed callback of the suite or of a group always
+  gets a message, since the lists hold only cases. Takes the suite's cases, the results of the run,
+  and the lists as in `assert_suite_passes/3`.
   """
   @spec problems([StdlibSuite.suite_case()], [StdlibRunner.result()],
           failing: case_list,
@@ -73,16 +76,18 @@ defmodule Hologram.Test.StdlibCase do
     case_names = Enum.map(cases, & &1.name)
 
     failed =
-      for %{name: name, status: {:failed, message}} = result <- results,
-          name not in failing,
+      for %{status: {:failed, message}} = result <- results,
+          result.callback? or result.name not in failing,
           do: "#{label(result, cases)} failed: #{message}"
 
+    case_results = Enum.reject(results, & &1.callback?)
+
     result_names =
-      results
+      case_results
       |> Enum.map(& &1.name)
       |> Enum.uniq()
 
-    failed_names = for %{name: name, status: {:failed, _message}} <- results, do: name
+    failed_names = for %{name: name, status: {:failed, _message}} <- case_results, do: name
 
     not_failed =
       for name <- result_names,
@@ -100,6 +105,39 @@ defmodule Hologram.Test.StdlibCase do
     no_cases ++ failed ++ not_failed ++ unknown ++ repeated
   end
 
+  @doc """
+  Returns how many cases passed, failed, were skipped and weren't run, how many callbacks of the suite
+  and its groups failed when some did, and a line with the reason for each skipped case. Takes the
+  suite's cases and the results of the run.
+  """
+  @spec summary([StdlibSuite.suite_case()], [StdlibRunner.result()]) :: String.t()
+  def summary(cases, results) do
+    {callback_results, case_results} = Enum.split_with(results, & &1.callback?)
+
+    passed = Enum.count(case_results, &(&1.status == :passed))
+    failed = Enum.count(case_results, &match?({:failed, _message}, &1.status))
+
+    skipped =
+      for %{status: {:skipped, reason}} = result <- case_results,
+          do: {label(result, cases), reason}
+
+    case_places = Enum.map(cases, &{&1.module, &1.name, StdlibRunner.group_names(&1)})
+    result_places = Enum.map(case_results, &{&1.module, &1.name, &1.groups})
+    not_run = length(case_places -- result_places)
+
+    counts =
+      "#{passed} passed, #{failed} failed, #{length(skipped)} skipped, #{not_run} not run"
+
+    # A callback has a result only when it failed.
+    callback_count =
+      if callback_results == [], do: "", else: ", #{length(callback_results)} callbacks failed"
+
+    skipped_lines =
+      for {label, reason} <- skipped, do: "\n  skipped #{label}: #{inspect(reason)}"
+
+    "#{counts}#{callback_count}#{skipped_lines}"
+  end
+
   defp compile!(:elixir, name, beam_dir) do
     :elixir
     |> StdlibSources.fetch!()
@@ -114,34 +152,12 @@ defmodule Hologram.Test.StdlibCase do
     |> StdlibSuite.compile_otp!(beam_dir)
   end
 
-  # Names the groups only when they tell apart the places of a case that is in several.
-  defp label(%{name: name, groups: groups}, cases) do
-    if groups != [] and Enum.count(cases, &(&1.name == name)) > 1,
-      do: "#{inspect(name)} in #{Enum.map_join(groups, " > ", &inspect/1)}",
-      else: inspect(name)
+  # Names a case's groups only when they tell apart its places, for a case that is in several.
+  defp label(%{name: name, groups: groups} = result, cases) do
+    if result.callback? or Enum.count(cases, &(&1.name == name)) > 1,
+      do: StdlibRunner.label(name, groups),
+      else: StdlibRunner.label(name, [])
   end
 
   defp names(case_list), do: Enum.flat_map(case_list, fn {_reason, names} -> names end)
-
-  defp print_summary(name, suite, results) do
-    passed = Enum.count(results, &(&1.status == :passed))
-    failed = Enum.count(results, &match?({:failed, _message}, &1.status))
-
-    skipped =
-      for %{status: {:skipped, reason}} = result <- results,
-          do: {label(result, suite.cases), reason}
-
-    case_places = Enum.map(suite.cases, &{&1.module, &1.name, StdlibRunner.group_names(&1)})
-    result_places = Enum.map(results, &{&1.module, &1.name, &1.groups})
-    not_run = length(case_places -- result_places)
-
-    counts =
-      "#{passed} passed, #{failed} failed, #{length(skipped)} skipped, #{not_run} not run"
-
-    skipped_lines =
-      for {label, reason} <- skipped, do: "\n  skipped #{label}: #{inspect(reason)}"
-
-    # credo:disable-for-next-line Credo.Check.Refactor.IoPuts
-    IO.puts("\n#{name}: #{counts}#{skipped_lines}")
-  end
 end

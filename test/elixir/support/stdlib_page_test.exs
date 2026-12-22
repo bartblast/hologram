@@ -51,6 +51,188 @@ defmodule Hologram.Test.StdlibPageTest do
     end
   end
 
+  describe "openScope() and closeScope()" do
+    test "give each callback and case the config of the innermost open scope", %{tmp_dir: tmp_dir} do
+      functions_js = """
+      init_per_suite: (config) => Type.list([Type.tuple([Type.atom("suite"), config])]),
+      init_per_group: (name, config) => Type.list([name, config].map((term) => Type.tuple([term]))),
+      end_per_group: (name, config) => Type.tuple([Type.atom("fail"), Type.list([name, config])]),
+      end_per_suite: (config) => Type.tuple([Type.atom("fail"), config]),
+      my_case: (config) => config,
+      """
+
+      callbacks = [init_per_suite: 1, end_per_suite: 1, init_per_group: 2, end_per_group: 2]
+
+      calls = [
+        ["openScope", nil],
+        ["openScope", "outer"],
+        ["openScope", "inner"],
+        ["runCase", "my_case"],
+        ["closeScope", "inner"],
+        ["runCase", "my_case"],
+        ["closeScope", "outer"],
+        ["closeScope", nil],
+        ["runCase", "my_case"]
+      ]
+
+      suite_config = [suite: [my_arg: 1]]
+      outer_config = [{:outer}, {suite_config}]
+      inner_config = [{:inner}, {outer_config}]
+
+      assert run_calls(tmp_dir, calls, callbacks, functions_js) == [
+               %{},
+               %{},
+               %{},
+               %{"case" => {:ok, inner_config}},
+               %{"end" => {:ok, {:fail, [:inner, inner_config]}}},
+               %{"case" => {:ok, outer_config}},
+               %{"end" => {:ok, {:fail, [:outer, outer_config]}}},
+               %{"end" => {:ok, {:fail, suite_config}}},
+               %{"case" => {:ok, [my_arg: 1]}}
+             ]
+    end
+
+    test "keep the config when the suite has no callbacks", %{tmp_dir: tmp_dir} do
+      calls = [
+        ["openScope", nil],
+        ["openScope", "my_group"],
+        ["runCase", "my_case"],
+        ["closeScope", "my_group"],
+        ["closeScope", nil],
+        ["runCase", "my_case"]
+      ]
+
+      answer = %{"case" => {:ok, [my_arg: 1]}}
+
+      assert run_calls(tmp_dir, calls, [], "my_case: (config) => config") ==
+               [%{}, %{}, answer, %{}, %{}, answer]
+    end
+
+    test "leave the scope closed when the init callback gives no config", %{tmp_dir: tmp_dir} do
+      functions_js = """
+      init_per_suite: (_config) => Type.tuple([Type.atom("skip"), Type.atom("my_reason")]),
+      init_per_group: (name, _config) => name === Type.atom("no_term") ? undefined : name,
+      my_case: (config) => config,
+      """
+
+      calls = [
+        ["openScope", nil],
+        ["openScope", "no_term"],
+        ["openScope", "no_list"],
+        ["runCase", "my_case"]
+      ]
+
+      assert run_calls(tmp_dir, calls, [init_per_suite: 1, init_per_group: 2], functions_js) == [
+               %{"init" => {:ok, {:skip, :my_reason}}},
+               %{"init" => {:crash, "Error: not a term: undefined"}},
+               %{"init" => {:ok, :no_list}},
+               %{"case" => {:ok, [my_arg: 1]}}
+             ]
+    end
+
+    test "take a config with tuples of any size from init_per_group, but only pairs from init_per_suite",
+         %{tmp_dir: tmp_dir} do
+      functions_js = """
+      init_per_suite: (_config) => Type.list([Type.tuple([Type.atom("my_flag")])]),
+      init_per_group: (_name, _config) => Type.list([Type.tuple([Type.atom("my_flag")])]),
+      """
+
+      calls = [["openScope", nil], ["openScope", "my_group"]]
+
+      assert run_calls(tmp_dir, calls, [init_per_suite: 1, init_per_group: 2], functions_js) == [
+               %{"init" => {:ok, [{:my_flag}]}},
+               %{}
+             ]
+    end
+
+    test "report an end callback that returned a failure", %{tmp_dir: tmp_dir} do
+      functions_js = """
+      end_per_group: (name, _config) => Type.tuple([name, Type.atom("my_reason")]),
+      """
+
+      calls =
+        Enum.flat_map(
+          ["EXIT", "fail", "failed", "skip"],
+          &[["openScope", &1], ["closeScope", &1]]
+        )
+
+      assert run_calls(tmp_dir, calls, [end_per_group: 2], functions_js) == [
+               %{},
+               %{"end" => {:ok, {:EXIT, :my_reason}}},
+               %{},
+               %{"end" => {:ok, {:fail, :my_reason}}},
+               %{},
+               %{"end" => {:ok, {:failed, :my_reason}}},
+               %{},
+               %{}
+             ]
+    end
+
+    test "report an end callback that raised", %{tmp_dir: tmp_dir} do
+      functions_js = """
+      end_per_group: (name, _config) => name,
+      """
+
+      calls = [
+        ["openScope", nil],
+        ["openScope", "my_group"],
+        ["closeScope", "my_group"],
+        ["closeScope", nil]
+      ]
+
+      # end_per_suite is missing on the page.
+      assert [%{}, %{}, group_answer, %{"end" => {:error, :error, :undef, _stacktrace}}] =
+               run_calls(tmp_dir, calls, [end_per_group: 2, end_per_suite: 1], functions_js)
+
+      assert group_answer == %{}
+    end
+
+    test "start with an empty process dictionary and no tables", %{tmp_dir: tmp_dir} do
+      functions_js = """
+      init_per_group: (_name, _config) => Type.list([Type.tuple([Type.atom("init"), useState()])]),
+      end_per_group: (_name, config) => Type.tuple([Type.atom("fail"), Type.tuple([config, useState()])]),
+      my_case: (config) => Type.list([...Type.listToArray(config), Type.tuple([Type.atom("case"), useState()])]),
+      """
+
+      # Returns how much is in the process dictionary and how many tables there are, and adds to both.
+      helpers_js = """
+      const useState = () => {
+        const state = Type.tuple([
+          Type.integer(ERTS.processDictionary.entries().length),
+          Type.integer(ERTS.etsTables.all().length),
+        ]);
+
+        ERTS.processDictionary.put(Type.atom("my_key"), Type.integer(1));
+
+        ERTS.etsTables.create({
+          heir: null,
+          isNamed: true,
+          keypos: 1,
+          name: Type.atom("my_table"),
+          protection: "protected",
+          type: "set",
+        });
+
+        return state;
+      };
+      """
+
+      calls = [["openScope", "my_group"], ["runCase", "my_case"], ["closeScope", "my_group"]]
+
+      assert run_calls(
+               tmp_dir,
+               calls,
+               [init_per_group: 2, end_per_group: 2],
+               functions_js,
+               helpers_js
+             ) == [
+               %{},
+               %{"case" => {:ok, [init: {0, 0}, case: {0, 0}]}},
+               %{"end" => {:ok, {:fail, {[init: {0, 0}], {0, 0}}}}}
+             ]
+    end
+  end
+
   describe "runCase()" do
     test "calls the case with the given arg when there are no callbacks", %{tmp_dir: tmp_dir} do
       assert run_cases(tmp_dir, [:my_case], [], "my_case: (arg) => arg") == [
@@ -109,6 +291,23 @@ defmodule Hologram.Test.StdlibPageTest do
 
       assert run_cases(tmp_dir, [:no_term, :in_tuple], [end_per_testcase: 2], functions_js) ==
                [answer, answer]
+    end
+
+    test "reports only {fail, _} among the pairs end_per_testcase returns", %{tmp_dir: tmp_dir} do
+      functions_js = """
+      end_per_testcase: (name, _config) => Type.tuple([name, Type.atom("my_reason")]),
+      EXIT: (_config) => Type.atom("ran"),
+      fail: (_config) => Type.atom("ran"),
+      failed: (_config) => Type.atom("ran"),
+      """
+
+      names = ["EXIT", "fail", "failed"]
+
+      assert run_cases(tmp_dir, names, [end_per_testcase: 2], functions_js) == [
+               %{"case" => {:ok, :ran}},
+               %{"case" => {:ok, :ran}, "end" => {:ok, {:fail, :my_reason}}},
+               %{"case" => {:ok, :ran}}
+             ]
     end
 
     test "reports a callback that is missing on the page", %{tmp_dir: tmp_dir} do
@@ -203,9 +402,10 @@ defmodule Hologram.Test.StdlibPageTest do
   defp case_mfas(suite),
     do: for(suite_case <- suite.cases, do: {suite_case.module, suite_case.name, 1})
 
-  # Runs the cases one after another with runCase(), giving each the config [my_arg: 1], and returns
-  # the decoded steps of their answers. The suite's functions are the entries of a JS object.
-  defp run_cases(tmp_dir, names, callbacks, functions_js, helpers_js \\ "") do
+  # Calls the page's functions one after another, each given as [function, name], with the config
+  # [my_arg: 1] to start with, and returns the decoded steps of their answers. The suite's functions
+  # are the entries of a JS object.
+  defp run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js \\ "") do
     source = """
     -module(stdlib_page_test_identity).
     -export([id/1]).
@@ -216,7 +416,7 @@ defmodule Hologram.Test.StdlibPageTest do
     callbacks_js = Jason.encode!(for {name, arity} <- callbacks, do: "#{name}/#{arity}")
 
     setup_js = """
-    const {runCase} = await import("#{page_url}");
+    const page = await import("#{page_url}");
 
     #{helpers_js}
 
@@ -225,10 +425,11 @@ defmodule Hologram.Test.StdlibPageTest do
     }
 
     const arg = Type.list([Type.tuple([Type.atom("my_arg"), Type.integer(1)])]);
+    const run = {callbacks: #{callbacks_js}, configs: [arg]};
     const answers = [];
 
-    for (const name of #{Jason.encode!(names)}) {
-      answers.push(await runCase("stdlib_page_test_suite", name, arg, #{callbacks_js}));
+    for (const [functionName, name] of #{Jason.encode!(calls)}) {
+      answers.push(await page[functionName](run, "stdlib_page_test_suite", name));
     }
     """
 
@@ -244,5 +445,10 @@ defmodule Hologram.Test.StdlibPageTest do
       |> Jason.decode!()
       |> Map.new(fn {step, result} -> {step, BytecodeRunner.decode_js_result(result)} end)
     end
+  end
+
+  defp run_cases(tmp_dir, names, callbacks, functions_js, helpers_js \\ "") do
+    calls = Enum.map(names, &["runCase", &1])
+    run_calls(tmp_dir, calls, callbacks, functions_js, helpers_js)
   end
 end

@@ -25,9 +25,13 @@ defmodule Hologram.Test.StdlibPage do
   @page_js_path Path.join(@root, "test/javascript/support/stdlib_page.mjs")
 
   @doc """
-  Builds the page into the given dir and returns its file name. On the page,
-  `runCase(module, name)`, with both names as strings, runs a case with the suite's callbacks around
-  it and returns a promise of the results as JSON (see `runCase` in stdlib_page.mjs).
+  Builds the page into the given dir and returns its file name. The page has these functions, which
+  take names as strings and return a promise of the results as JSON (see stdlib_page.mjs):
+
+    * `openScope(module, group)` - calls the init callback of the group, or of the suite when the
+      group is null. The groups and cases run until the scope is closed get the config it returns
+    * `runCase(module, name)` - runs a case with the case callbacks around it
+    * `closeScope(module, group)` - calls the end callback of the scope opened last
   """
   @spec build!(StdlibSuite.t(), Path.t()) :: String.t()
   def build!(suite, static_dir) do
@@ -189,7 +193,7 @@ defmodule Hologram.Test.StdlibPage do
     }
 
     """
-    import {deps, runCase, start} from #{Jason.encode!(@page_js_path)};
+    import {closeScope, deps, openScope, runCase, start} from #{Jason.encode!(@page_js_path)};
 
     const {
       Bitstring,
@@ -209,8 +213,14 @@ defmodule Hologram.Test.StdlibPage do
 
     #{definitions_js}
 
-    globalThis.runCase = (module, name) =>
-      runCase(module, name, #{case_arg_js(suite.kind)}, #{Jason.encode!(callbacks)});
+    const run = {
+      callbacks: #{Jason.encode!(callbacks)},
+      configs: [#{case_arg_js(suite.kind)}],
+    };
+
+    globalThis.closeScope = (module, group) => closeScope(run, module, group);
+    globalThis.openScope = (module, group) => openScope(run, module, group);
+    globalThis.runCase = (module, name) => runCase(run, module, name);
     """
   end
 
