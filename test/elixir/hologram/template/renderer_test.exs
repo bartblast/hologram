@@ -8,6 +8,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
   alias Hologram.Commons.ETS
   alias Hologram.Component
+  alias Hologram.Policy
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.Deserializer
   alias Hologram.Runtime.Serializer
@@ -83,6 +84,7 @@ defmodule Hologram.Template.RendererTest do
   alias Hologram.Test.Fixtures.Template.Renderer.Module211
   alias Hologram.Test.Fixtures.Template.Renderer.Module212
   alias Hologram.Test.Fixtures.Template.Renderer.Module214
+  alias Hologram.Test.Fixtures.Template.Renderer.Module217
   alias Hologram.Test.Fixtures.Template.Renderer.Module24
   alias Hologram.Test.Fixtures.Template.Renderer.Module25
   alias Hologram.Test.Fixtures.Template.Renderer.Module27
@@ -3417,7 +3419,9 @@ defmodule Hologram.Template.RendererTest do
                :sync_count_types,
                :sync_counts,
                :sync_lazy_keys,
+               :sync_log_seq,
                :sync_point,
+               :sync_policy_digest,
                :sync_rebuild_seq,
                :sync_rows,
                :sync_tokens_digest
@@ -3429,6 +3433,7 @@ defmodule Hologram.Template.RendererTest do
       assert mount_data.sync_count_types == %{}
       assert mount_data.sync_counts == %{}
       assert mount_data.sync_lazy_keys == %{}
+      assert mount_data.sync_log_seq == nil
       assert mount_data.sync_rows == %{}
       assert %{"page" => %{module: Module48}} = mount_data.component_registry
     end
@@ -3521,6 +3526,48 @@ defmodule Hologram.Template.RendererTest do
 
       assert Rebuild.seq() == 4
       assert mount_data.sync_rebuild_seq == 3
+    end
+
+    # The browser tells from it whether the page's rows were judged by the rules its stored ones were.
+    test "carries the policy digest the node had when the render started" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module217,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      on_exit(&Policy.reset_model_facts_cache/0)
+
+      policy_digest = "0123456789abcdef0123456789abcdef"
+      :persistent_term.put({Policy, :cursor_digest}, policy_digest)
+
+      # The page's init/3 puts another one.
+      %{mount_data: mount_data} = render_page(Module217, @params, @server, @opts)
+
+      assert Policy.cursor_digest() != policy_digest
+      assert mount_data.sync_policy_digest == policy_digest
+    end
+
+    test "carries no policy digest when no secret key base resolves" do
+      ETS.put(
+        PageDigestRegistryStub.ets_table_name(),
+        Module48,
+        "102790adb6c3b1956db310be523a7693"
+      )
+
+      secret_key_base = System.fetch_env!("SECRET_KEY_BASE")
+
+      on_exit(fn ->
+        System.put_env("SECRET_KEY_BASE", secret_key_base)
+        Policy.reset_model_facts_cache()
+      end)
+
+      System.delete_env("SECRET_KEY_BASE")
+      Policy.reset_model_facts_cache()
+
+      %{mount_data: mount_data} = render_page(Module48, @params, @server, @opts)
+
+      assert mount_data.sync_policy_digest == nil
     end
   end
 

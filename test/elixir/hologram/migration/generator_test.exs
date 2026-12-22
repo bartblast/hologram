@@ -1347,6 +1347,80 @@ defmodule Hologram.Migration.GeneratorTest do
       end
     end
 
+    # The create can give a value the target gains, or leave out an attribute whose new default is one,
+    # so the target's block comes first, whichever name sorts first.
+    for {label, dir, target, link} <- [
+          {"before", "extract_values_before", MyApp.Address, :address},
+          {"after", "extract_values_after", MyApp.Zone, :zone}
+        ] do
+      @tag :database
+      test "writes the values a create's target gains above it, for a target sorting #{label} the source" do
+        opts = opts!(unquote(dir))
+        target = unquote(target)
+        link = unquote(link)
+
+        migrations =
+          history([
+            {"20260813091521000",
+             """
+             create_entity_type #{inspect(target)} do
+               add_attribute :kind, :enum, values: [:home]
+               add_attribute :state, :enum, default: :new, values: [:new]
+             end
+
+             create_entity_type MyApp.Trip do
+               add_attribute :kind, :enum, values: [:home, :work]
+             end
+             """}
+          ])
+
+        current =
+          model(%{
+            target => %{
+              attributes: [
+                {:kind, :enum, [values: [:home, :work]]},
+                {:state, :enum, [default: :open, values: [:new, :open]]}
+              ]
+            },
+            MyApp.Trip => %{relationships: [{link, target, [optional: true]}]}
+          })
+
+        assert {:ok, path, _question_lines} = amend(migrations, nil, current, opts)
+
+        draft =
+          path
+          |> File.read!()
+          |> answer_deletes()
+
+        assert [target_block, source_block] =
+                 draft
+                 |> String.split(~r/(?=update_entity_type )/)
+                 |> Enum.drop(1)
+
+        assert target_block =~ "update_entity_type #{inspect(target)} do\n"
+        assert target_block =~ "add_enum_value :kind, :work"
+        assert target_block =~ "add_enum_value :state, :open"
+        assert target_block =~ "update_attribute :state, default: :open"
+
+        line = "add_relationship #{inspect(link)}, #{inspect(target)}, optional: true"
+        move = "resolve! :move, attributes: [:kind], to: #{inspect(target)}\n"
+
+        assert [_before, _after] = String.split(source_block, "    #{line}\n")
+        assert [_before, _after] = String.split(source_block, move)
+
+        answered =
+          draft
+          |> String.replace(move, "")
+          |> String.replace("    #{line}\n", "    #{line}, backfill: create(kind: kind)\n")
+
+        refute answered =~ ~r/^ *resolve!/m
+
+        File.write!(path, answered)
+
+        assert_builds(migrations, path, current, opts)
+      end
+    end
+
     # The lines offered first, filled in by the generator, stand as written once the values are moved.
     for {label, dir, trip_links, address_links, {from, to}, values} <- [
           {"through a required to-one", "old_values_required", [{:address, MyApp.Address, []}],
@@ -3681,7 +3755,6 @@ defmodule Hologram.Migration.GeneratorTest do
             moves: [
               move.(:home, {:create, [street: :street]},
                 gives: [:zip],
-                values_first: [:kind],
                 nils_refused: [:street, :city]
               ),
               move.(:work, {:path, [:place, :street]}, [:nil_refused, name_taken: :place])
@@ -3694,10 +3767,8 @@ defmodule Hologram.Migration.GeneratorTest do
       rendered = render(plan, @module)
 
       assert rendered =~
-               "what it reads deleted below, giving :zip too, once an earlier file adds the new " <>
-                 "values of\n    # :kind on MyApp.Address, unless they're renamed here, but a row " <>
-                 "whose :street or :city is nil\n    # is refused, so give it a value, like " <>
-                 "street: coalesce(street, <value>)\n"
+               "what it reads deleted below, giving :zip too, but a row whose :street or :city is " <>
+                 "nil is\n    # refused, so give it a value, like street: coalesce(street, <value>)\n"
 
       assert rendered =~
                "read through :place, which is deleted below,\n    # but a row it's nil in is " <>

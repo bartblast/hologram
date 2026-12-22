@@ -213,8 +213,8 @@ const Erlang_Re = {
 
     // The pattern compiled by an earlier import of the same source and
     // options is registered under a fresh ref, since the server imports a
-    // new pattern on each call too. Different terms can share a map key, so
-    // the stored source and options are compared as well.
+    // new pattern on each call too. The stored source and options are compared
+    // as well, so a shared key can never give back another pattern.
     const key = ERTS.regexPatternRegistry.importKey(source, compileOptions);
     const imported = ERTS.regexPatternRegistry.getImport(key);
 

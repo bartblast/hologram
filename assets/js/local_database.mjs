@@ -109,6 +109,11 @@ export default class LocalDatabase {
   // under different digests have no order.
   static #carriedPoint = null;
 
+  // The digest of the rules the pages noted with the point above were judged by, as a cursor names
+  // it (see Hologram.Sync.Cursor). UNKNOWN once one of them named none or two of them named different
+  // ones, and null while none was noted.
+  static #carriedPolicyDigest = null;
+
   // The lowest rebuild seq the pages noted with the point above were rendered under (see
   // Hologram.Sync.Rebuild), and null while none was noted. The lowest for the same reason.
   static #carriedRebuildSeq = null;
@@ -148,6 +153,21 @@ export default class LocalDatabase {
   static #syncedAll = false;
 
   static #syncedTypes = new Set();
+
+  // type -> id -> how far the log went when what the row holds was read, as the wire spelled it: every
+  // logged change in the row, its sets and its verdicts is at or below it. Every write to a row
+  // forgets its seq, and whoever wrote it notes one again when it knows one covering all the row
+  // holds. Taken under the digest of the sync tokens held, as the numbers are. A seq covers what a
+  // migration changed too, since it logs the rows it fills, converts or drops. It says nothing of the
+  // rules the sets and the verdicts were judged by, since a change of rules is not in the log.
+  static #logSeqs = {};
+
+  // The rows an answer to one of this client's own batches can have changed since a seq covering all
+  // they hold was last noted (see #logSeqs). An answer can overtake what the session read before the
+  // batch, so the seq of that read doesn't cover the change. Deleting a row leaves it here, since a page
+  // can bring the row back before what the session read ahead of the delete arrives. The seq of the
+  // page's row leaves it here too, for the same reason.
+  static #answeredRows = new Set();
 
   // The bundle's lazy types (Hologram.sync.lazyTypes) as a set, with the list it was made from.
   static #lazy = {list: null, set: new Set()};
@@ -199,10 +219,11 @@ export default class LocalDatabase {
 
   // type -> relationship -> source id -> Set of the ids its stored set names and the set held here
   // doesn't: a set a page filed is kept in a tab that leads from the store when the store isn't
-  // past the page's render (see `restore`), and the stored one stays as it was. A pair a cut stream
-  // left there would come back on a later page load, so a drop naming one takes it out of the
-  // stored set too (see `takeStoredFactRemovals`). Only the pair: the holder held here can be older
-  // than the stored one, so it isn't written over it.
+  // past the page's render, and a row made again since the stored one takes no stored set (see
+  // `restore`), while the stored one stays as it was. A pair a cut stream left there would come back
+  // on a later page load, so a drop naming one takes it out of the stored set too (see
+  // `takeStoredFactRemovals`). Only the pair: the holder held here can be older than the stored one,
+  // so it isn't written over it.
   static #storedOnlyFacts = {};
 
   // What the last frame took out of stored sets, each `{id, relationship, targetIds, type}`, until
@@ -255,6 +276,7 @@ export default class LocalDatabase {
 
   static addFact(type, relationship, sourceId, targetId) {
     LocalDatabase.#filings += 1;
+    LocalDatabase.#forgetLogSeq(type, sourceId);
     LocalDatabase.#targetIds(type, relationship, sourceId).add(targetId);
   }
 
@@ -534,7 +556,11 @@ export default class LocalDatabase {
   static deleteFact(type, relationship, sourceId, targetId) {
     LocalDatabase.#removals += 1;
 
-    LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId);
+    if (
+      LocalDatabase.#facts[type]?.[relationship]?.[sourceId]?.delete(targetId)
+    ) {
+      LocalDatabase.#forgetLogSeq(type, sourceId);
+    }
   }
 
   // Drops the last ready answer kept for the given field slot (see #answers).
@@ -665,6 +691,7 @@ export default class LocalDatabase {
   // nothing once there is no row to read them from.
   static deleteRow(type, id) {
     LocalDatabase.#removals += 1;
+    LocalDatabase.#forgetLogSeq(type, id);
     LocalDatabase.#promotedSeqs.delete(`${type}${SEPARATOR}${id}`);
 
     const table = LocalDatabase.#tables[type];
@@ -761,7 +788,9 @@ export default class LocalDatabase {
   // Keeping a page's is safe, since a page naming no digest shows numbers only in a test sandbox,
   // where every number is final. The same goes for a user row. A stored record's come once the
   // digest stored with them is adopted (see restore and Tabs.#takeStore), and that doesn't vouch
-  // for the ones of a store naming no digest.
+  // for the ones of a store naming no digest. The seqs of the log kept with the rows go too. A page's
+  // are noted only under the digest held, so none is known before one is adopted (see
+  // DataLayer.ingestMountData).
   //
   // Null or undefined names no digest, so nothing is adopted.
   static adoptSyncTokensDigest(syncTokensDigest) {
@@ -779,6 +808,7 @@ export default class LocalDatabase {
       Object.keys(LocalDatabase.#typeFinalSeqs).length === 0
     ) {
       LocalDatabase.#dropHidden();
+      LocalDatabase.#logSeqs = {};
     } else {
       LocalDatabase.forgetFinal();
     }
@@ -792,17 +822,18 @@ export default class LocalDatabase {
   }
 
   // Forgets the digest of the sync tokens, how far the numbers are final, the numbers waiting for
-  // it and the numbers the rows hold: the digest they were taken under is no longer the server's,
-  // and under another one the server may give the same numbers to other saves, so none of them says
-  // anything about the numbers that follow. A row kept its number in place of one that waits, and a
-  // stored waiting number is taken up only over an older one, so a number taken under the old
-  // digest left in a row would stay there past the refill. A wrong number or point would stay the
-  // same way, so a rebuild forgets them too. Each row goes on a copy, since readers hold the rows
-  // they were handed.
+  // it, the numbers the rows hold and the seqs of the log kept with them: the digest they were
+  // taken under is no longer the server's, and under another one the server may give the same
+  // numbers to other saves, so none of them says anything about the numbers that follow. A row kept
+  // its number in place of one that waits, and a stored waiting number is taken up only over an
+  // older one, so a number taken under the old digest left in a row would stay there past the
+  // refill. A wrong number or point would stay the same way, so a rebuild forgets them too. Each
+  // row goes on a copy, since readers hold the rows they were handed.
   static forgetFinal() {
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#syncTokensDigest = null;
     LocalDatabase.#dropTypeFinals();
+    LocalDatabase.#logSeqs = {};
     LocalDatabase.#waiting = {};
 
     for (const [type, table] of Object.entries(LocalDatabase.#tables)) {
@@ -977,6 +1008,79 @@ export default class LocalDatabase {
   // `shown`, or null when it waits for none.
   static waitingNumbers(type, id) {
     return LocalDatabase.#waiting[type]?.[id] ?? null;
+  }
+
+  // How far the log went when what the given row holds was read, as the wire spelled it, or null when
+  // it isn't known (see #logSeqs).
+  static logSeq(type, id) {
+    return LocalDatabase.#logSeqs[type]?.[id] ?? null;
+  }
+
+  // Keeps the given seq with the given row, or none for null or undefined (see #logSeqs). It has to
+  // cover all the row holds. Called once the row and its sets are filed, since filing them forgets it,
+  // and once a page's row is marked carried, which keeps it among the answered ones (see
+  // #answeredRows).
+  static noteLogSeq(type, id, logSeq) {
+    if (logSeq === null || logSeq === undefined) {
+      LocalDatabase.#forgetLogSeq(type, id);
+      return;
+    }
+
+    (LocalDatabase.#logSeqs[type] ??= {})[id] = logSeq;
+
+    if (!LocalDatabase.isCarried(type, id)) {
+      LocalDatabase.#answeredRows.delete(`${type}${SEPARATOR}${id}`);
+    }
+  }
+
+  // The higher of the two given seqs of the log, as it came, which covers all that either covers, or
+  // null when one of them isn't known.
+  static higherLogSeq(logSeq1, logSeq2) {
+    if ((logSeq1 ?? null) === null || (logSeq2 ?? null) === null) {
+      return null;
+    }
+
+    return BigInt(logSeq1) > BigInt(logSeq2) ? logSeq1 : logSeq2;
+  }
+
+  // Keeps the given seq with a row just filed whole, with the sets that are keys of `stated`. When the
+  // row has a set besides those, it stayed from another copy, which the seq says nothing of, so the
+  // row gets `mixedLogSeq` instead, the one covering both copies, none by default. A fill's row
+  // states no set of a lazy type, for one.
+  static noteFiledLogSeq(type, id, logSeq, stated, mixedLogSeq = null) {
+    const isWhole = Object.entries(LocalDatabase.#facts[type] ?? {}).every(
+      ([relationship, targetIdsById]) =>
+        targetIdsById[id] === undefined || Object.hasOwn(stated, relationship),
+    );
+
+    LocalDatabase.noteLogSeq(type, id, isWhole ? logSeq : mixedLogSeq);
+  }
+
+  // Keeps the seq the session read the given row at when it found the row readable, or none when it
+  // named none. A higher one held stays, since a page rendered after that read can have brought the row
+  // back. A row an answer changed since is left as it is: the read can be from before the change
+  // (see #answeredRows). `held` is the seq the row had before the links told with it were filed.
+  static noteHeldLogSeq(
+    type,
+    id,
+    logSeq,
+    held = LocalDatabase.logSeq(type, id),
+  ) {
+    if (LocalDatabase.#answeredRows.has(`${type}${SEPARATOR}${id}`)) {
+      return;
+    }
+
+    LocalDatabase.noteLogSeq(
+      type,
+      id,
+      held === null ? logSeq : LocalDatabase.higherLogSeq(held, logSeq),
+    );
+  }
+
+  // Notes that an answer to one of this client's own batches is about to change the given row, or a
+  // set of it (see #answeredRows).
+  static markAnswered(type, id) {
+    LocalDatabase.#answeredRows.add(`${type}${SEPARATOR}${id}`);
   }
 
   // Answers a number that moves whenever a row or a pair is filed, so a caller holding what it read
@@ -1160,24 +1264,12 @@ export default class LocalDatabase {
       return null;
     }
 
-    const row = LocalDatabase.baseRow(type, id);
-    const entry = LocalDatabase.#waiting[type]?.[id];
+    const number = LocalDatabase.#versionNumber(
+      LocalDatabase.baseRow(type, id),
+      LocalDatabase.#waiting[type]?.[id],
+    );
 
-    for (const field of ["server_updated_seq", "server_created_seq"]) {
-      const numbers = [
-        row?.[field],
-        entry?.numbers[field],
-        entry?.shown?.[field],
-      ]
-        .filter((number) => number !== null && number !== undefined)
-        .map((number) => BigInt(number));
-
-      if (numbers.length > 0) {
-        return String(numbers.reduce((a, b) => (a > b ? a : b)));
-      }
-    }
-
-    return null;
+    return number === null ? null : String(number);
   }
 
   static markCarried(type, id) {
@@ -1319,6 +1411,7 @@ export default class LocalDatabase {
 
   static putRow(type, row) {
     LocalDatabase.#filings += 1;
+    LocalDatabase.#forgetLogSeq(type, row.id);
 
     let table = LocalDatabase.#tables[type];
 
@@ -1343,7 +1436,8 @@ export default class LocalDatabase {
   // deleted or unsynced one leaves behind. Deciding what to do about that is the reader's.
   //
   // The numbers a row waits for ride beside it as `waiting`, so the next page load holds them back
-  // the way this one does (see `restore`).
+  // the way this one does (see `restore`). So does how far the log went when what the row holds was
+  // read, as `logSeq`, when it's known (see #logSeqs).
   static records(rowKeys) {
     return Array.from(rowKeys, (rowKey) => {
       const separator = rowKey.indexOf(" ");
@@ -1361,11 +1455,18 @@ export default class LocalDatabase {
         row,
         type,
       };
+      const logSeq = LocalDatabase.logSeq(type, id);
       const waiting = LocalDatabase.waitingNumbers(type, id);
 
-      return waiting === null
-        ? record
-        : {...record, waiting: LocalDatabase.#copyEntry(waiting)};
+      if (logSeq !== null) {
+        record.logSeq = logSeq;
+      }
+
+      if (waiting !== null) {
+        record.waiting = LocalDatabase.#copyEntry(waiting);
+      }
+
+      return record;
     });
   }
 
@@ -1405,6 +1506,7 @@ export default class LocalDatabase {
   // id list carries, replacing whatever pairs were held before.
   static replaceFacts(type, relationship, sourceId, targetIds) {
     LocalDatabase.#filings += 1;
+    LocalDatabase.#forgetLogSeq(type, sourceId);
 
     delete LocalDatabase.#storedOnlyFacts[type]?.[relationship]?.[sourceId];
 
@@ -1419,10 +1521,16 @@ export default class LocalDatabase {
 
   // Notes the point a page's render read at, as the server sent it: a string of digits, which can
   // be past what a JavaScript Number holds, the digest of the sync tokens it was worked out under,
-  // and the rebuild seq of the node that rendered it, 0 for a page naming none. Any other point or
-  // digest, none included, leaves the point unknown until the next restore or reset, and so does a
-  // page naming another digest than one noted before it.
-  static noteCarriedPoint(point, syncTokensDigest, rebuildSeq = 0) {
+  // the rebuild seq of the node that rendered it, 0 for a page naming none, and the digest of the
+  // rules its rows were judged by. Any other point or digest of the sync tokens, none included,
+  // leaves the point unknown until the next restore or reset, and so does a page naming another
+  // digest than one noted before it. With the rules the same goes for them alone.
+  static noteCarriedPoint(
+    point,
+    syncTokensDigest,
+    rebuildSeq = 0,
+    policyDigest = null,
+  ) {
     if (LocalDatabase.#carriedPoint === UNKNOWN) {
       return;
     }
@@ -1449,6 +1557,12 @@ export default class LocalDatabase {
     if (isFirst || rebuildSeq < LocalDatabase.#carriedRebuildSeq) {
       LocalDatabase.#carriedRebuildSeq = rebuildSeq;
     }
+
+    if (isFirst) {
+      LocalDatabase.#carriedPolicyDigest = policyDigest ?? UNKNOWN;
+    } else if (policyDigest !== LocalDatabase.#carriedPolicyDigest) {
+      LocalDatabase.#carriedPolicyDigest = UNKNOWN;
+    }
   }
 
   // The number of the last rebuild done by a client standing at the given place, the cursor's
@@ -1461,7 +1575,8 @@ export default class LocalDatabase {
 
   // Fills the database with what a previous page load left in durable storage, given with the final
   // point and the place written down with it, whether this tab leads from that place (see
-  // Tabs.leadsFromStore), and the digest of the sync tokens the stored numbers were taken under.
+  // Tabs.leadsFromStore), the digest of the sync tokens the stored numbers were taken under, and the
+  // records of the batches still queued.
   //
   // That digest is adopted before any stored row or point is taken, so the stored numbers are read
   // by the point taken under their own digest, and those of rows a page naming another digest
@@ -1485,17 +1600,42 @@ export default class LocalDatabase {
   //   Nothing has to bring back what the page lacks then. The same goes for a tab handed the lead
   //   while it was starting: it replays what it held first, and greets from where that left it.
   //
-  // So a tab that leads from the stored place takes the stored record of a held row whole - values,
-  // numbers and every stored set - when the store is past the page: the place's seq, which leads
-  // the cursor (see Hologram.Sync.Cursor), is above the lowest noted point, either side can't be
-  // read, nothing was noted, or the two aren't known to be taken under the same digest of the sync
-  // tokens. Any other tab always does. A set the page stated and the store has none for stays. The
-  // user row a follow files is read outside any render, so the follow notes it as unknown (see
-  // DataLayer.followIdentity). Keeping the store is always safe, keeping the page isn't. The stored
-  // copy can be older than the page's when the render also saw saves the store doesn't hold yet,
-  // and the screen shows its values until the stream or the leader's frames bring them.
+  // So a tab that leads from the stored place starts from the stored record of a held row when the
+  // store is past the page: the place's seq, which leads the cursor (see Hologram.Sync.Cursor), is
+  // above the lowest noted point, or can't be read. Any other tab always does. The record's sets and
+  // verdicts go over the page's, and one the record has none of stays as the page filed it.
   //
-  // It also takes the stored record when the place's rebuild seq is above the lowest one noted (see
+  // The record can be older than the page's row too, when the render saw saves the store doesn't
+  // hold yet. When its `logSeq` is known and not above the lowest noted point, the page's row has
+  // every change the record has, so it stays the way one the store isn't past does, in any tab, with
+  // its values, sets and verdicts. What it lacks is numbered above the point, and so above the
+  // `logSeq`. A tab that had heard such a change would have stored a higher one or none, so the
+  // change is still to come. The exception is a verdict that changed and changed back, or a set
+  // member that left and came back, before the session read. The session tells nothing then, so a page
+  // rendered in between keeps what it read until the row changes again.
+  //
+  // That needs the page and the store to be judged by the same rules, the ones the place names (see
+  // #isJudgedAsStored). A change of rules is not in the log, so a record judged by newer rules can
+  // have a `logSeq` at the page's point, and its verdicts and sets were told already.
+  //
+  // Otherwise the values the page has newer stay over the stored ones, told by the revision of each
+  // (see #mergeStored). A page's row made again since the stored one, by a restore or under the
+  // same id, stays the way one the store isn't past does, and in any tab takes neither a stored set
+  // nor the stored own flag, which are the earlier row's (see #isMadeAgain). Nothing the
+  // server sends has to correct such a set.
+  //
+  // That needs copies that compare. When there is no stored place, the noted point can't be read,
+  // nothing was noted, or the two aren't known to be taken under the same digest of the sync tokens,
+  // the record goes in whole - values, numbers and every stored set - and the screen can show older
+  // values until the stream or the leader's frames bring the newer ones. The user row a follow files
+  // is read outside any render, so the follow notes it as unknown (see DataLayer.followIdentity).
+  //
+  // So does the record of a row one of the given queued batches moves a counter of, in any tab, also
+  // one leading from a store that isn't past the page. The page can have been rendered after the
+  // server applied the batch, while its move is still added to whatever is held here, and would
+  // count twice over the page's value.
+  //
+  // The record goes in whole as well when the place's rebuild seq is above the lowest one noted (see
   // rebuildSeqOf), whatever the points say. The page can have been rendered by the code the rebuild
   // repairs, which can have got a row wrong that no change after the place will bring again.
   //
@@ -1525,18 +1665,31 @@ export default class LocalDatabase {
   //
   // A stored row can hold a number the stored point doesn't reach, which goes back beside it (see
   // #holdStoredAbove). The noted point is used up: the rows filed from here on aren't judged by it.
+  //
+  // A row that is the stored record whole keeps the record's `logSeq`. One holding anything of a
+  // page's gets the higher of the record's and the page's, which covers what both read, and none when
+  // either isn't known or the copies don't compare (see #logSeqs).
   static restore(
     records,
     finalSeq = null,
     cursor = null,
     leadsFromStore = false,
     syncTokensDigest = null,
+    queued = [],
   ) {
+    const comparable = LocalDatabase.#isStoreComparable(
+      cursor,
+      syncTokensDigest,
+    );
     const ahead =
-      !leadsFromStore || LocalDatabase.#isStoreAhead(cursor, syncTokensDigest);
+      !leadsFromStore || !comparable || LocalDatabase.#isStoreAhead(cursor);
+    const moved = LocalDatabase.#movedRowKeys(queued);
     const rebuiltSince = LocalDatabase.#isRebuiltSincePages(cursor);
+    const point = LocalDatabase.#carriedPoint;
+    const judgedAsStored = LocalDatabase.#isJudgedAsStored(cursor);
 
     LocalDatabase.#carriedPoint = null;
+    LocalDatabase.#carriedPolicyDigest = null;
     LocalDatabase.#carriedRebuildSeq = null;
     LocalDatabase.#carriedSyncTokensDigest = null;
     LocalDatabase.adoptSyncTokensDigest(syncTokensDigest);
@@ -1549,24 +1702,63 @@ export default class LocalDatabase {
         continue;
       }
 
-      const {facts, id, row, type} = record;
+      const {facts, id, logSeq = null, row, type} = record;
 
       const held = LocalDatabase.baseRow(type, id) !== null;
 
-      if (held && ahead) {
-        LocalDatabase.putStored(type, row, record.waiting);
+      // Read before the row is written, which forgets it.
+      const pageLogSeq = LocalDatabase.logSeq(type, id);
+
+      const isMoved = moved.has(`${type} ${id}`);
+      const merges = comparable && !isMoved;
+
+      const madeAgain =
+        held && merges && LocalDatabase.#isMadeAgain(type, row, record.waiting);
+
+      // What covers the row when it ends up with something of both copies.
+      const mixedLogSeq = merges
+        ? LocalDatabase.higherLogSeq(logSeq, pageLogSeq)
+        : null;
+
+      // Whether the page's render read everything the record holds, under the same rules. The point is
+      // a BigInt when the copies compare.
+      const isReadBefore =
+        merges && judgedAsStored && logSeq !== null && BigInt(logSeq) <= point;
+
+      // Whether the row ends up as the record has it, with nothing of another copy.
+      let isWhole = !held;
+
+      if (held && (ahead || isMoved) && !madeAgain && !isReadBefore) {
+        if (merges) {
+          isWhole = LocalDatabase.#mergeStored(type, row, record.waiting);
+        } else {
+          LocalDatabase.putStored(type, row, record.waiting);
+          isWhole = true;
+        }
+
         LocalDatabase.unmarkCarried(type, id);
 
         for (const [relationship, targetIds] of Object.entries(facts)) {
           LocalDatabase.replaceFacts(type, relationship, id, targetIds);
         }
 
+        LocalDatabase.noteFiledLogSeq(
+          type,
+          id,
+          isWhole ? logSeq : mixedLogSeq,
+          facts,
+          mixedLogSeq,
+        );
+
         continue;
       }
 
       if (held) {
         LocalDatabase.unmarkCarried(type, id);
-        LocalDatabase.#takeOwn(type, id, record.waiting);
+
+        if (!madeAgain) {
+          LocalDatabase.#takeOwn(type, id, record.waiting);
+        }
       } else {
         LocalDatabase.putRow(type, row);
         LocalDatabase.#takeWaiting(type, id, record.waiting);
@@ -1574,12 +1766,21 @@ export default class LocalDatabase {
       }
 
       for (const [relationship, targetIds] of Object.entries(facts)) {
-        if (!LocalDatabase.hasFacts(type, relationship, id)) {
+        if (!madeAgain && !LocalDatabase.hasFacts(type, relationship, id)) {
           LocalDatabase.replaceFacts(type, relationship, id, targetIds);
         } else {
           LocalDatabase.#noteStoredOnly(type, relationship, id, targetIds);
+          isWhole = false;
         }
       }
+
+      LocalDatabase.noteFiledLogSeq(
+        type,
+        id,
+        isWhole ? logSeq : mixedLogSeq,
+        facts,
+        mixedLogSeq,
+      );
     }
 
     if (rebuiltSince) {
@@ -1652,13 +1853,14 @@ export default class LocalDatabase {
   // Files a row the store holds as the store holds it, over anything held under its id, with the
   // numbers the store says it waits for - what a tab taking up the store's place does with each of
   // its rows (see Tabs.#takeStore), after `takeStoredFinal`, and `restore` with each one that goes
-  // over a held row, after `raiseFinal`. A number this tab's page showed stays when the store's
-  // version has it too, in the row or waiting: it is final on the server, so a list keeps ordering
-  // the row by it. Any other is another version's, and goes. They are the ones held beside the row
-  // now, and the given ones, which `shownNumbers` took before the row was dropped. The numbers the
-  // page's render hid go with the page's row, since they are its version's, and the store's row
-  // brings its own. A number the store's point doesn't reach goes back beside the row, as `restore`
-  // does with it.
+  // over a held row (see #mergeStored for one the page has newer values of), after `raiseFinal`. A
+  // number this tab's page showed stays when the store's version has it too, in the row or waiting:
+  // it is final on the server, so a list keeps ordering the row by it. Any other is another
+  // version's, and goes. They are the ones held beside the row now, and the given ones, which
+  // `shownNumbers` took before the row was dropped. The numbers the page's render hid go with the
+  // page's row, since they are its version's, and the store's row brings its own. A number the
+  // store's point doesn't reach goes back beside the row, as `restore` does with it. The caller notes
+  // the record's `logSeq` once it has filed the record's sets too (see noteFiledLogSeq).
   static putStored(type, row, waiting, shown = {}) {
     const kept = Object.entries(
       Object.assign({}, LocalDatabase.#waiting[type]?.[row.id]?.shown),
@@ -1757,14 +1959,17 @@ export default class LocalDatabase {
     LocalDatabase.syncCountsPeriod = null;
     LocalDatabase.#everSyncedAll = false;
     LocalDatabase.#everSyncedTypes = new Set();
+    LocalDatabase.#answeredRows = new Set();
     LocalDatabase.#carried = new Set();
     LocalDatabase.#answers = new Map();
     LocalDatabase.#carriedPoint = null;
+    LocalDatabase.#carriedPolicyDigest = null;
     LocalDatabase.#carriedRebuildSeq = null;
     LocalDatabase.#carriedSyncTokensDigest = null;
     LocalDatabase.#facts = {};
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#liveCounts = new Map();
+    LocalDatabase.#logSeqs = {};
     LocalDatabase.#promotedSeqs = new Map();
     LocalDatabase.#queries = new Map();
     LocalDatabase.#refilled = new Set();
@@ -1789,29 +1994,40 @@ export default class LocalDatabase {
     );
   }
 
-  // Whether the given stored place, taken under the given digest of the sync tokens, can be past
-  // the point the held rows were rendered at, which it is unless both read, both were taken under
-  // one digest, the place's rebuild seq isn't above the one the rows were rendered under and its
-  // seq is at or below the point. A seq that isn't all digits, an empty one included, reads as
-  // unknown rather than as a number, and a store naming no digest matches none.
-  static #isStoreAhead(cursor, syncTokensDigest) {
-    const point = LocalDatabase.#carriedPoint;
+  // Whether the given stored place, taken under the given digest of the sync tokens, compares with
+  // the point the held rows were rendered at, and so the stored rows with the held ones: both known,
+  // both were taken under one digest, and the place's rebuild seq isn't above the one the rows were
+  // rendered under. A store naming no digest matches none. The place's seq isn't asked here, since
+  // the rows compare by their own numbers (see #mergeStored).
+  static #isStoreComparable(cursor, syncTokensDigest) {
+    return (
+      typeof LocalDatabase.#carriedPoint === "bigint" &&
+      typeof cursor === "string" &&
+      syncTokensDigest === LocalDatabase.#carriedSyncTokensDigest &&
+      !LocalDatabase.#isRebuiltSincePages(cursor)
+    );
+  }
 
-    if (
-      typeof point !== "bigint" ||
-      typeof cursor !== "string" ||
-      syncTokensDigest !== LocalDatabase.#carriedSyncTokensDigest
-    ) {
-      return true;
-    }
-
-    if (LocalDatabase.#isRebuiltSincePages(cursor)) {
-      return true;
-    }
-
+  // Whether the given stored place, one that compares with the point the held rows were rendered at
+  // (see #isStoreComparable), can be past it, which it is unless its seq is at or below the point. A
+  // seq that isn't all digits, an empty one included, reads as unknown rather than as a number.
+  static #isStoreAhead(cursor) {
     const seq = cursor.split(".", 1)[0];
 
-    return !/^\d+$/.test(seq) || BigInt(seq) > point;
+    return !/^\d+$/.test(seq) || BigInt(seq) > LocalDatabase.#carriedPoint;
+  }
+
+  // Whether the rows of the noted pages were judged by the rules the given stored place names, the
+  // cursor's fifth field (see Hologram.Sync.Cursor). A store is cleared before a refill under other
+  // rules, and names no place until the refill ends, so what the server told of its rows was judged by
+  // the rules it names. A page's row judged by other rules can be among them, kept in a tab leading
+  // from the store and stored by a later frame. So a stored set or verdict can still go over a page's
+  // judged by the rules named, when the stored row was read after the page.
+  static #isJudgedAsStored(cursor) {
+    return (
+      typeof cursor === "string" &&
+      cursor.split(".")[4] === LocalDatabase.#carriedPolicyDigest
+    );
   }
 
   // Whether a client standing at the given place did a rebuild since the oldest of the held pages was
@@ -1925,6 +2141,10 @@ export default class LocalDatabase {
     delete LocalDatabase.syncCountTypes[key];
   }
 
+  static #forgetLogSeq(type, id) {
+    delete LocalDatabase.#logSeqs[type]?.[id];
+  }
+
   // A count reading a lazy type is never countable: the client holds only part of the type.
   static #isCountable(types) {
     return (
@@ -2028,6 +2248,129 @@ export default class LocalDatabase {
       targetIds,
       type,
     });
+  }
+
+  // Whether the row a page brought was made again since the version the store holds under its id, by
+  // a restore of the deleted row or by another create, for copies whose numbers compare (see
+  // #isStoreComparable). It was when its created number is above the stored version's number, which
+  // is never below the number its own row was created with. The revisions start over then, so they
+  // don't tell which copy is newer, and nothing the store holds is of the page's row.
+  static #isMadeAgain(type, row, waiting) {
+    const created = LocalDatabase.#highestNumber(
+      LocalDatabase.baseRow(type, row.id),
+      LocalDatabase.#waiting[type]?.[row.id],
+      "server_created_seq",
+    );
+
+    const stored = LocalDatabase.#versionNumber(row, waiting);
+
+    return created !== null && stored !== null && created > stored;
+  }
+
+  // The rows the given stored records of batches move a counter of, keyed "<type> <id>". A write
+  // whose frame has come is left out, since it isn't added to anything any more.
+  static #movedRowKeys(records) {
+    return new Set(
+      records.flatMap(({syncedWriteIndexes = [], writes = []}) =>
+        writes
+          .filter(
+            (write, index) =>
+              Object.keys(write.attribute_ops ?? {}).length > 0 &&
+              !syncedWriteIndexes.includes(index),
+          )
+          .map((write) => `${write.entity_type} ${write.entity_id}`),
+      ),
+    );
+  }
+
+  // Files a row the store holds over the one a page brought under its id, less what the page has
+  // newer, for copies whose numbers compare (see #isStoreComparable), and of a row not made again
+  // between them (see #isMadeAgain).
+  //
+  // The stored row goes in whole when its version's number is the higher one, or either isn't known.
+  // The revisions can't be trusted there: they start over when a row is deleted and restored.
+  //
+  // Otherwise each value with a revision is the page's where its revision is higher, since the
+  // server raises a column's revision on every update of the row that sets it. On a tie the stored
+  // value stays: it can hold this browser's own confirmed counter move, which takes no revision
+  // until its frame comes. When the page's number is above the stored one, the row's numbers, the
+  // ones waiting beside it and server_updated_at are the page's too, and only the stored own flag
+  // comes across (see `restore`). So is updated_at, unless the stored one is later, as it can be
+  // with this browser's own confirmed edit: updated_at never goes back, as on the server.
+  //
+  // The stored verdicts stay, and the page's do when the store has none. The merged row is a copy,
+  // since readers hold the rows they were handed.
+  //
+  // Answers whether the row is the stored one whole, with nothing of the page's in it.
+  static #mergeStored(type, row, waiting) {
+    const held = LocalDatabase.baseRow(type, row.id);
+    const storedNumber = LocalDatabase.#versionNumber(row, waiting);
+
+    const heldNumber = LocalDatabase.#versionNumber(
+      held,
+      LocalDatabase.#waiting[type]?.[row.id],
+    );
+
+    if (
+      heldNumber === null ||
+      storedNumber === null ||
+      storedNumber > heldNumber
+    ) {
+      LocalDatabase.putStored(type, row, waiting);
+      return true;
+    }
+
+    const merged = Object.assign({}, row);
+
+    const takesVerdicts =
+      !Object.hasOwn(row, "$verdicts") && Object.hasOwn(held, "$verdicts");
+
+    if (takesVerdicts) {
+      merged.$verdicts = held.$verdicts;
+    }
+
+    const newer = Object.keys(held.$revisions ?? {}).filter(
+      (field) =>
+        Overlay.revision(held.$revisions, field) >
+        Overlay.revision(row.$revisions, field),
+    );
+
+    if (newer.length > 0) {
+      merged.$revisions = Object.assign({}, row.$revisions ?? {});
+
+      for (const field of newer) {
+        merged[field] = held[field];
+        merged.$revisions[field] = held.$revisions[field];
+      }
+
+      Model.computeSortKeys(type, merged);
+    }
+
+    if (heldNumber === storedNumber) {
+      LocalDatabase.putStored(type, merged, waiting);
+      return newer.length === 0 && !takesVerdicts;
+    }
+
+    for (const field of [...SEQUENCE_FIELDS, "server_updated_at"]) {
+      if (Object.hasOwn(held, field)) {
+        merged[field] = held[field];
+      }
+    }
+
+    const heldAt = held.updated_at ?? null;
+    const storedAt = row.updated_at ?? null;
+
+    if (
+      heldAt !== null &&
+      (storedAt === null || Model.compareTemporal(heldAt, storedAt) > 0)
+    ) {
+      merged.updated_at = heldAt;
+    }
+
+    LocalDatabase.putRow(type, merged);
+    LocalDatabase.#takeOwn(type, row.id, waiting);
+
+    return false;
   }
 
   static #noteStoredOnly(type, relationship, sourceId, storedIds) {
@@ -2169,8 +2512,12 @@ export default class LocalDatabase {
       }
     }
 
+    // Filing a number changes nothing else the row holds, so the seq still covers it.
     if (row !== null) {
+      const logSeq = LocalDatabase.logSeq(type, id);
+
       LocalDatabase.putRow(type, Model.readIntegers(type, row));
+      LocalDatabase.noteLogSeq(type, id, logSeq);
     }
 
     LocalDatabase.#settleEntry(type, id);
@@ -2234,6 +2581,24 @@ export default class LocalDatabase {
   // A waiting number as the wire spelled it, which is a string past 2^53.
   static #readNumber(number) {
     return typeof number === "string" ? BigInt(number) : (number ?? null);
+  }
+
+  // The highest number known for the given field of the given copy of a row, in the row or among the
+  // ones it waits for or a page showed for it, as a BigInt, or null when none is.
+  static #highestNumber(row, entry, field) {
+    return [row?.[field], entry?.numbers?.[field], entry?.shown?.[field]]
+      .filter((number) => number !== null && number !== undefined)
+      .map((number) => BigInt(number))
+      .reduce((a, b) => (a === null || b > a ? b : a), null);
+  }
+
+  // The number of the version the given copy of a row is, with the numbers it waits for: the one its
+  // last update was given, or its creation for a row never updated. Null when it isn't known.
+  static #versionNumber(row, entry) {
+    return (
+      LocalDatabase.#highestNumber(row, entry, "server_updated_seq") ??
+      LocalDatabase.#highestNumber(row, entry, "server_created_seq")
+    );
   }
 
   // Whether two numbers are the same one, either as the wire spelled it, and neither missing.

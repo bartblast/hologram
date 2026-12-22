@@ -21,6 +21,9 @@ defmodule Hologram.Page do
 
   @doc """
   Initializes the component and server structs on the server.
+
+  Runs once per request, unless a layout's or component's `init/3` changes the logged-in user.
+  Hologram may then render the page again for the new user, which runs it a second time.
   """
   @callback init(%{atom => any}, Component.t(), Server.t()) ::
               {Component.t(), Server.t()} | Component.t() | Server.t()

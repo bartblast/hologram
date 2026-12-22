@@ -23,6 +23,8 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page25
   alias HologramFeatureTests.Realtime.Page26
   alias HologramFeatureTests.Realtime.Page27
+  alias HologramFeatureTests.Realtime.Page28
+  alias HologramFeatureTests.Realtime.Page29
   alias HologramFeatureTests.Realtime.Page3
   alias HologramFeatureTests.Realtime.Page4
   alias HologramFeatureTests.Realtime.Page5
@@ -38,7 +40,36 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_26 {:room, 26}
   @channel_27 {:room, 27}
   @channel_28 {:room, 28}
+  @channel_30 {:room, 30}
+  @channel_31 {:room, 31}
+  @channel_32 {:room, 32}
+  @channel_33 {:room, 33}
   @channel_9 {:room, 9}
+
+  # Counts the page requests that were answered, since a request is listed once its response is in.
+  @page_fetches_script """
+  return performance
+    .getEntriesByType("resource")
+    .filter((entry) => new URL(entry.name).pathname.startsWith("/hologram/page/"))
+    .length;
+  """
+
+  # Presses the link to Page 29, which prefetches it, and waits until the prefetch is answered. The
+  # button stays down.
+  defp press_page_29_link(session) do
+    session
+    |> hover(link("Go to Page 29"))
+    |> button_down(:left)
+    |> await_script_result(@page_fetches_script, 1)
+  end
+
+  # Drags off the pressed link before the button is released, so there is no click.
+  defp release_off_link(session) do
+    session
+    |> hover(css("h1"))
+    |> button_up(:left)
+    |> assert_page(Page28)
+  end
 
   describe "broadcasting" do
     @sessions 2
@@ -604,6 +635,94 @@ defmodule HologramFeatureTests.RealtimeTest do
       Realtime.broadcast_action(@channel_1, :show, message: "delivered after back navigation")
 
       assert_text(session, css("#received"), "delivered after back navigation")
+    end
+
+    feature "kept when a link is pressed but not clicked", %{session: session} do
+      session
+      |> visit(Page28)
+      |> wait_for_own_subscription(@channel_30)
+      |> press_page_29_link()
+      |> release_off_link()
+
+      Realtime.broadcast_action(@channel_30, :show, message: "delivered after the press")
+
+      assert_text(session, css("#received"), "delivered after the press")
+    end
+
+    feature "of a page whose link is pressed but not clicked don't reach the page on screen",
+            %{session: session} do
+      session
+      |> visit(Page28)
+      |> wait_for_own_subscription(@channel_30)
+      |> press_page_29_link()
+      |> release_off_link()
+
+      Realtime.broadcast_action(@channel_32, :show, message: "for the next page")
+
+      refute_text(session, css("#received"), "for the next page", wait_time: 1_000)
+
+      # The refute above would also pass on a stream that delivers nothing.
+      Realtime.broadcast_action(@channel_30, :show, message: "for the page on screen")
+
+      assert_text(session, css("#received"), "for the page on screen")
+    end
+
+    # Page 29 subscribes to the channel too, so a press that switched the tab to its subscriptions
+    # would leave the channel bound and have the command's unsubscribe refused.
+    feature "dropped by a command that was running when a link was pressed but not clicked",
+            %{session: session} do
+      session
+      |> visit(Page28)
+      |> wait_for_own_subscription(@channel_31)
+      |> click(button("Unsubscribe slowly"))
+      |> press_page_29_link()
+      |> assert_text(css("#result"), "none")
+      |> release_off_link()
+      |> assert_text(css("#result"), "unsubscribed")
+      |> wait_for_no_subscription(@channel_31)
+
+      Realtime.broadcast_action(@channel_31, :show, message: "blocked")
+
+      refute_text(session, css("#received"), "blocked", wait_time: 1_000)
+    end
+
+    feature "switched when a prefetched page is shown", %{session: session} do
+      session
+      |> visit(Page28)
+      |> wait_for_own_subscription(@channel_30)
+      |> press_page_29_link()
+      |> button_up(:left)
+      |> assert_page(Page29)
+      |> wait_for_own_subscription(@channel_32)
+      |> wait_for_no_subscription(@channel_30)
+      |> assert_script_result(@page_fetches_script, 1)
+
+      Realtime.broadcast_action(@channel_32, :show, message: "for the new page")
+
+      assert_text(session, css("#received"), "for the new page")
+
+      Realtime.broadcast_action(@channel_30, :show, message: "for the left page")
+
+      refute_text(session, css("#received"), "for the left page", wait_time: 1_000)
+    end
+
+    # The page's own subscription shows that the switch to its subscriptions is over, so one the
+    # command added before the switch would be gone by then.
+    feature "added by a command a prefetched page sends as it mounts", %{session: session} do
+      session
+      |> visit(Page28)
+      |> wait_for_own_subscription(@channel_30)
+      |> press_page_29_link()
+      |> button_up(:left)
+      |> assert_page(Page29)
+      |> wait_for_own_subscription(@channel_32)
+      |> wait_for_own_subscription(@channel_33)
+
+      Realtime.broadcast_action(@channel_33, :show,
+        message: "delivered on the added subscription"
+      )
+
+      assert_text(session, css("#received"), "delivered on the added subscription")
     end
   end
 
