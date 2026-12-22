@@ -6,7 +6,8 @@ defmodule Hologram.Stdlib.OTP.StringSuiteTest do
       called: [:string],
       failing:
         [
-          {"spawns a process, which the client can't do yet (#2304)", [:meas]}
+          {"spawns a process, which the client can't do yet (#2304), and past that reads a file, " <>
+             "which the client can't do yet either (#1532)", [:meas]}
         ] ++
           from_otp(29, [
             {"asks the code server, which the client doesn't have (#2318), for the module's docs, " <>
