@@ -85,7 +85,7 @@ For additional details beyond these rules, see deps/hologram/llms-full.txt or ht
 - The only state option is `default:`. Any other option is a compile error.
 - A nested update like `put_state(component, [:form, :email], value)` needs only `:form` declared.
 - Stateful components require a `cid` attribute: `<MyComponent cid="my_id" />`. Without `cid`, the component is stateless.
-- Each stateful instance is initialized exactly once: `init/3` (props, component, server) runs when its lifecycle starts during server-side page rendering, `init/2` (props, component) when it is dynamically added to an already-loaded page. The one exception: when a layout's or component's `init/3` logs the user in or out, Hologram can render the page again, and every `init/3` that ran by then runs twice.
+- Each stateful instance is initialized exactly once: `init/3` (props, component, server) runs when its lifecycle starts during server-side page rendering, `init/2` (props, component) when it is dynamically added to an already-loaded page. The one exception: when a layout's or component's `init/3` logs the user in or out, Hologram can render the page again, and each `init/3` that the second render reaches runs again.
 - `init/3` can return a `Component` struct, a `Server` struct, or a `{component, server}` tuple.
 - Both `init/3` and `init/2` are optional.
 - Use `<slot />` for child content. **Not** `<:slot>` or `inner_block`.

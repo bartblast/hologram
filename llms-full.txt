@@ -1287,7 +1287,7 @@ The `cid` is used to target actions and commands at specific components using th
 - `init/3`: When the component's lifecycle starts as part of server-side page rendering (pages are always first rendered on the server when you navigate to them)
 - `init/2`: When the component's lifecycle starts by being dynamically added to an already-loaded page
 
-There is one exception. When a layout's or component's `init/3` logs the user in or out, Hologram can render the page again, and `init/3` then runs twice. See "When `init/3` Runs Twice" in the Pages documentation.
+There is one exception. When a layout's or component's `init/3` logs the user in or out, Hologram can render the page again, and `init/3` can then run twice. See "When `init/3` Runs Twice" in the Pages documentation.
 
 A component module can define both functions since you may have multiple instances - some starting on the server and others starting directly on the client. Each instance has its own unique `cid` and separate state.
 
@@ -1526,9 +1526,9 @@ Server-side middleware attached to the page runs before `init/3`, so you can aut
 
 ##### When `init/3` Runs Twice
 
-A page's `init/3` normally runs once per request. It can run twice when a layout's or component's `init/3` logs the user in or out. If the app has a user entity, or the page has read entities by then, Hologram renders the page again for the new user. Every `init/3` that ran by then runs again, the page's own included.
+A page's `init/3` normally runs once per request. It can run twice when a layout's or component's `init/3` logs the user in or out. If the app has a user entity, or the page has read entities by then, Hologram renders the page again for the new user. The page's own `init/3` runs again first. The others that ran by then run again too, unless the second render doesn't reach them, like when the page's `init/3` ends the request for the new user.
 
-The second render builds the state from scratch, and the broadcasts and subscriptions the first one queued aren't sent twice. Anything else an `init/3` did is repeated: it writes a row again, sends an email again, or finds a one-time token already used up.
+The second render builds the state from scratch, and the broadcasts and subscriptions the first one queued aren't sent twice. Anything else an `init/3` did is repeated when it runs again: it writes a row again, sends an email again, or finds a one-time token already used up.
 
 To avoid this, change the user in middleware, which runs before any `init/3`, or in a command. See "Logging In Before the Page Renders" in the Middleware documentation. Hologram logs a warning when a layout's or component's `init/3` changes the user while a page renders. A later version will raise an error there.
 
