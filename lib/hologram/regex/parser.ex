@@ -18,6 +18,7 @@ defmodule Hologram.Regex.Parser do
     defstruct extended: false,
               extended_more: false,
               group_count: 0,
+              newline: :lf,
               no_auto_capture: false,
               total_groups: nil,
               unicode: false
@@ -26,6 +27,7 @@ defmodule Hologram.Regex.Parser do
             extended: boolean,
             extended_more: boolean,
             group_count: non_neg_integer,
+            newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
             total_groups: non_neg_integer | nil,
             unicode: boolean
@@ -71,8 +73,44 @@ defmodule Hologram.Regex.Parser do
   # Escape letters of shorthand classes, both in and outside character classes.
   @shorthand_letters ~c"DHSVWdhsvw"
 
-  # Whitespace chars ignored in extended mode outside character classes.
-  @extended_whitespace [?\s, ?\t, ?\n, ?\v, ?\f, ?\r]
+  # Whitespace chars ignored in extended mode outside character classes, which are the ones with
+  # the Unicode Pattern_White_Space property.
+  @extended_whitespace [
+    ?\s,
+    ?\t,
+    ?\n,
+    ?\v,
+    ?\f,
+    ?\r,
+    0x85,
+    0x200E,
+    0x200F,
+    0x2028,
+    0x2029
+  ]
+
+  # Newline conventions with a two-char CR LF sequence.
+  @newline_pair_conventions [:any, :anycrlf, :crlf]
+
+  # Single chars that alone form a complete newline, per convention.
+  @newline_singles %{
+    any: [?\n, ?\v, ?\f, ?\r, 0x85, 0x2028, 0x2029],
+    anycrlf: [?\n, ?\r],
+    cr: [?\r],
+    crlf: [],
+    lf: [?\n],
+    nul: [0]
+  }
+
+  # Start-of-pattern verbs that select a newline convention.
+  @newline_verbs %{
+    "ANY" => :any,
+    "ANYCRLF" => :anycrlf,
+    "CR" => :cr,
+    "CRLF" => :crlf,
+    "LF" => :lf,
+    "NUL" => :nul
+  }
 
   # Option verbs recognized at the start of a pattern. The LIMIT_ verbs take an =number value.
   @start_option_verbs [
@@ -114,8 +152,9 @@ defmodule Hologram.Regex.Parser do
   @doc """
   Parses the given pattern with the given `:re.compile/2` options.
 
-  Reads the `:unicode`, `:never_utf`, `:extended` and `:no_auto_capture` options and ignores
-  the others. Returns `:error` when the pattern uses a construct the parser doesn't handle.
+  Reads the `:unicode`, `:never_utf`, `:extended`, `:no_auto_capture` and `{:newline, type}`
+  options and ignores the others. Returns `:error` when the pattern uses a construct the parser
+  doesn't handle.
   """
   @spec parse(binary, list) :: {:ok, tuple} | :error
   def parse(source, opts) do
@@ -123,6 +162,7 @@ defmodule Hologram.Regex.Parser do
          {:ok, chars} <- chars(source, unicode?) do
       state = %State{
         extended: :extended in opts,
+        newline: newline_option(opts),
         no_auto_capture: :no_auto_capture in opts,
         unicode: unicode?
       }
@@ -167,6 +207,21 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp chars(source, false), do: {:ok, :binary.bin_to_list(source)}
+
+  # The last newline option wins, matching :re behavior.
+  defp newline_option(opts) do
+    Enum.reduce(opts, :lf, fn
+      {:newline, type}, _newline -> type
+      _opt, newline -> newline
+    end)
+  end
+
+  # The last newline verb wins, also over the compile option.
+  defp newline_start_option(start_options, newline) do
+    Enum.reduce(start_options, newline, fn {:start_option, name, _value}, newline ->
+      Map.get(@newline_verbs, name, newline)
+    end)
+  end
 
   # Parses the content of a (*name:...) alpha assertion, with the chars past the colon.
   defp parse_alpha_assertion(word, chars, state) do
@@ -781,7 +836,8 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_pattern(chars, state) do
     {start_options, chars} = scan_start_options(chars, [])
-    {node, rest, state} = parse_alternation(chars, state)
+    newline = newline_start_option(start_options, state.newline)
+    {node, rest, state} = parse_alternation(chars, %{state | newline: newline})
 
     # Only an unmatched ) can stop the top-level alternation before the end
     if rest != [], do: unsupported()
@@ -1040,22 +1096,24 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
-  defp skip_extended_whitespace([char | rest]) when char in @extended_whitespace do
-    skip_extended_whitespace(rest)
+  # Skips whitespace and # comments in extended mode, outside character classes. A comment ends
+  # after the pattern's newline.
+  defp skip_extended_whitespace([char | rest], newline) when char in @extended_whitespace do
+    skip_extended_whitespace(rest, newline)
   end
 
-  defp skip_extended_whitespace([?# | rest]) do
+  defp skip_extended_whitespace([?# | rest], newline) do
     rest
-    |> Enum.drop_while(&(&1 != ?\n))
-    |> skip_extended_whitespace()
+    |> skip_line_comment(newline)
+    |> skip_extended_whitespace(newline)
   end
 
-  defp skip_extended_whitespace(chars), do: chars
+  defp skip_extended_whitespace(chars, _newline), do: chars
 
   # Skips everything PCRE2 ignores between items: \E without a preceding \Q, empty \Q\E quotes,
   # (?#...) comments, and whitespace and # comments in extended mode.
   defp skip_ignored(chars, state) do
-    case if(state.extended, do: skip_extended_whitespace(chars), else: chars) do
+    case if(state.extended, do: skip_extended_whitespace(chars, state.newline), else: chars) do
       [?\\, ?E | rest] ->
         skip_ignored(rest, state)
 
@@ -1071,6 +1129,18 @@ defmodule Hologram.Regex.Parser do
         chars
     end
   end
+
+  # Skips a # comment with the newline that ends it, with the chars past the #. Without a newline
+  # the comment runs to the end of the pattern.
+  defp skip_line_comment([?\r, ?\n | rest], newline) when newline in @newline_pair_conventions do
+    rest
+  end
+
+  defp skip_line_comment([char | rest], newline) do
+    if char in @newline_singles[newline], do: rest, else: skip_line_comment(rest, newline)
+  end
+
+  defp skip_line_comment([], _newline), do: []
 
   # Scans a {n}, {n,}, {n,m} or {,m} bounds spec, with the chars past the {. Spaces and tabs
   # around the numbers are allowed, matching PCRE2 behavior. Returns nil when the braces don't

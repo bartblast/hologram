@@ -144,6 +144,35 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("a b # c\nd", [:extended]) == {:ok, concat([lit(?a), lit(?b), lit(?d)])}
     end
 
+    test "Unicode pattern whitespace" do
+      assert parse("a\u0085\u200E\u200F\u2028\u2029b", [:extended, :unicode]) ==
+               {:ok, concat([lit(?a), lit(?b)])}
+    end
+
+    test "byte 0x85 without unicode" do
+      assert parse(<<?a, 0x85, ?b>>, [:extended]) == {:ok, concat([lit(?a), lit(?b)])}
+    end
+
+    test "a # comment with a newline option" do
+      assert parse("a #c\nb\rd", [:extended, newline: :cr]) == {:ok, concat([lit(?a), lit(?d)])}
+    end
+
+    test "a # comment with several newline options" do
+      assert parse("a #c\nb\rd", [:extended, newline: :lf, newline: :cr]) ==
+               {:ok, concat([lit(?a), lit(?d)])}
+    end
+
+    test "a # comment with newline start options" do
+      assert parse("(*CR)(*NUL)a #c\nb\rd\0e", [:extended, newline: :crlf]) ==
+               {:ok,
+                concat([
+                  {:start_option, "CR", nil},
+                  {:start_option, "NUL", nil},
+                  lit(?a),
+                  lit(?e)
+                ])}
+    end
+
     test "whitespace between a quantifier and its mode" do
       assert parse("a+ ?", [:extended]) == {:ok, quantifier(1, nil, "lazy", lit(?a))}
     end

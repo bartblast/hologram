@@ -75,8 +75,21 @@ const ESCAPE_ANCHOR_KINDS = {
   z: "subjectEnd",
 };
 
-// Whitespace chars ignored in extended mode outside character classes.
-const EXTENDED_WHITESPACE = new Set([" ", "\t", "\n", "\v", "\f", "\r"]);
+// Whitespace chars ignored in extended mode outside character classes, which
+// are the ones with the Unicode Pattern_White_Space property.
+const EXTENDED_WHITESPACE = new Set([
+  " ",
+  "\t",
+  "\n",
+  "\v",
+  "\f",
+  "\r",
+  "\u0085",
+  "\u200e",
+  "\u200f",
+  "\u2028",
+  "\u2029",
+]);
 
 // Unicode general category names and PCRE2 special property names,
 // used to validate one- and two-letter property names.
@@ -259,6 +272,7 @@ export default class RegexParser {
   #lookbehinds = [];
   #namedGroupContents = new Map();
   #neverUtf;
+  #newlineType;
   #noAutoCapture;
   #position = 0;
   #source;
@@ -287,6 +301,7 @@ export default class RegexParser {
     this.#dupnames = opts.dupnames === true;
     this.#extended = opts.extended === true;
     this.#neverUtf = opts.never_utf === true;
+    this.#newlineType = opts.newline ?? "lf";
     this.#noAutoCapture = opts.no_auto_capture === true;
     this.#source = source;
     this.#unicode = opts.unicode === true;
@@ -1999,6 +2014,9 @@ export default class RegexParser {
         this.#unicode = true;
       }
 
+      // The last newline verb wins, also over the compile option
+      this.#newlineType = ERTS.regex.newlineVerbs[name] ?? this.#newlineType;
+
       options.push({type: "startOption", name: name, value: value});
     }
 
@@ -2427,8 +2445,8 @@ export default class RegexParser {
     this.#position++;
   }
 
-  // Skips whitespace and # end-of-line comments in extended mode,
-  // outside character classes.
+  // Skips whitespace and # comments in extended mode, outside character
+  // classes. A comment ends after the pattern's newline.
   #skipExtendedWhitespace() {
     while (!this.#atEnd()) {
       const char = this.#peek();
@@ -2439,7 +2457,7 @@ export default class RegexParser {
       }
 
       if (char === "#") {
-        while (!this.#atEnd() && this.#peek() !== "\n") this.#position++;
+        this.#skipLineComment();
         continue;
       }
 
@@ -2463,6 +2481,25 @@ export default class RegexParser {
       } else {
         break;
       }
+    }
+  }
+
+  // Skips a # comment with the newline that ends it, with the position at
+  // the #. Without a newline the comment runs to the end of the pattern.
+  #skipLineComment() {
+    while (!this.#atEnd()) {
+      const newlineLength = ERTS.regex.newlineLengthAt(
+        this.#newlineType,
+        this.#source,
+        this.#position,
+      );
+
+      if (newlineLength > 0) {
+        this.#position += newlineLength;
+        return;
+      }
+
+      this.#position++;
     }
   }
 

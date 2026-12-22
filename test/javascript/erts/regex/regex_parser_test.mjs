@@ -1761,6 +1761,45 @@ describe("RegexParser", () => {
         );
       });
 
+      it("ignores Unicode pattern whitespace", () => {
+        assert.deepEqual(
+          RegexParser.parse("a\u0085\u200e\u200f\u2028\u2029b", {
+            extended: true,
+            unicode: true,
+          }),
+          concat(lit("a"), lit("b")),
+        );
+      });
+
+      it("keeps no-break space literal", () => {
+        assert.deepEqual(
+          RegexParser.parse("a\u00a0b", {extended: true}),
+          concat(lit("a"), lit("\u00a0"), lit("b")),
+        );
+      });
+
+      it("ends # comment at the newline of the newline option", () => {
+        assert.deepEqual(
+          RegexParser.parse("a #c\nb\rd", {extended: true, newline: "cr"}),
+          concat(lit("a"), lit("d")),
+        );
+      });
+
+      it("ends # comment at the newline of the last newline verb", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*CR)(*NUL)a #c\nb\rd\0e", {
+            extended: true,
+            newline: "crlf",
+          }),
+          concat(
+            {type: "startOption", name: "CR", value: null},
+            {type: "startOption", name: "NUL", value: null},
+            lit("a"),
+            lit("e"),
+          ),
+        );
+      });
+
       it("keeps escaped space literal", () => {
         assert.deepEqual(
           RegexParser.parse("a\\ b", {extended: true}),
