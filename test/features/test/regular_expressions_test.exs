@@ -2,6 +2,16 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
   use HologramFeatureTests.TestCase, async: true
   alias HologramFeatureTests.RegularExpressionsPage
 
+  feature "character classes", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='character classes']"))
+    |> assert_text(
+      css("#result"),
+      inspect([["b"], ["b"], ["b"], ["b"], [{3, 1}], [{3, 1}]])
+    )
+  end
+
   feature "client-sent regex", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
