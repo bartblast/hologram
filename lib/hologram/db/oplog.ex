@@ -1020,7 +1020,8 @@ defmodule Hologram.DB.Oplog do
   Each reference says what the pointing type and the reference field are called under one data model digest,
   and an entry is read by the one of its own digest. The file's first entry is found by the digests of the
   model before it, which what it removed is logged under, and those of the model it leaves, which its other
-  writes are. A file that logged nothing bounds nothing.
+  writes are. An earlier file can have logged under the same digests, so only entries later than the time the
+  file before it was applied are looked at. A file that logged nothing bounds nothing.
 
   Reads the log from the seq up, as no index finds an entry by what its old data names.
   """
@@ -1029,12 +1030,15 @@ defmodule Hologram.DB.Oplog do
           String.t(),
           DateTime.t(),
           non_neg_integer,
-          list(String.t()),
-          list(String.t())
+          %{
+            digests_after: list(String.t()),
+            digests_before: list(String.t()),
+            previous_applied_at: DateTime.t() | nil
+          }
         ) :: boolean
-  def left_after?([], _id, _written_at, _seq, _digests_before, _digests_after), do: false
+  def left_after?([], _id, _written_at, _seq, _file), do: false
 
-  def left_after?(references, id, written_at, seq, digests_before, digests_after) do
+  def left_after?(references, id, written_at, seq, file) do
     system_schema = Mapper.system_schema()
 
     # The type is compared as text, so one the column's enum doesn't have matches nothing instead of raising.
@@ -1044,6 +1048,7 @@ defmodule Hologram.DB.Oplog do
       FROM "#{system_schema}"."oplog" AS "entry"
       JOIN "#{system_schema}"."data_model" AS "model" ON "model"."id" = "entry"."data_model_id"
       WHERE "entry"."seq" > $6 AND "entry"."authority" = 'migration'
+        AND "entry"."server_written_at" > $9
         AND ("model"."digest" = ANY($8::bytea[])
           OR ("model"."digest" = ANY($7::bytea[])
             AND ("entry"."op" IN ('delete', 'delete_relationship') OR "entry"."new_data" = '{}'::jsonb)))
@@ -1070,8 +1075,9 @@ defmodule Hologram.DB.Oplog do
       Codec.encode_json(id, :id),
       Codec.encode(written_at, :datetime),
       seq,
-      Enum.map(digests_before, &ModelHistory.encode_digest/1),
-      Enum.map(digests_after, &ModelHistory.encode_digest/1)
+      Enum.map(file.digests_before, &ModelHistory.encode_digest/1),
+      Enum.map(file.digests_after, &ModelHistory.encode_digest/1),
+      Codec.encode(file.previous_applied_at, :datetime)
     ]
 
     %Postgrex.Result{rows: [[left?]]} = Connection.query!(statement, params)

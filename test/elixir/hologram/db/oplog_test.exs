@@ -1399,7 +1399,7 @@ defmodule Hologram.DB.OplogTest do
     end
   end
 
-  describe "left_after?/6" do
+  describe "left_after?/5" do
     @before_digest "00000000000000000000000000000001"
     @after_digest "00000000000000000000000000000002"
     @type_label "Hologram.Test.Fixtures.Entity.Module2"
@@ -1421,9 +1421,16 @@ defmodule Hologram.DB.OplogTest do
         id,
         @written_at,
         start,
-        [@before_digest],
-        [@after_digest]
+        left_file()
       )
+    end
+
+    defp left_file do
+      %{
+        digests_after: [@after_digest],
+        digests_before: [@before_digest],
+        previous_applied_at: DateTime.add(@written_at, -1, :hour)
+      }
     end
 
     defp seed_left(ids, op, columns \\ %{}) do
@@ -1477,12 +1484,40 @@ defmodule Hologram.DB.OplogTest do
             {@before_digest, "delete", %{old_data: %{b: 1}}}
           ] do
         start = last_serial()
-        migration = %{authority: "migration", data_model_id: ids[digest]}
+
+        migration = %{
+          authority: "migration",
+          data_model_id: ids[digest],
+          server_written_at: @written_at
+        }
 
         seed(200, op, @type_label, @target_id, Map.merge(migration, data))
         seed_left(ids, "delete")
 
         refute left?(start)
+      end
+    end
+
+    test "takes what was logged by the time the file before was applied for an earlier file's", %{
+      ids: ids
+    } do
+      for {digest, op, data} <- [
+            {@after_digest, "update", %{new_data: %{a: "filled"}}},
+            {@before_digest, "update", %{new_data: %{}, old_data: %{b: 1}}},
+            {@before_digest, "delete", %{old_data: %{b: 1}}}
+          ] do
+        start = last_serial()
+
+        migration = %{
+          authority: "migration",
+          data_model_id: ids[digest],
+          server_written_at: left_file().previous_applied_at
+        }
+
+        seed(200, op, @type_label, @target_id, Map.merge(migration, data))
+        seed_left(ids, "delete")
+
+        assert left?(start)
       end
     end
 
@@ -1504,7 +1539,7 @@ defmodule Hologram.DB.OplogTest do
     test "is false for no references", %{ids: ids, start: start} do
       seed_left(ids, "delete")
 
-      refute left_after?([], @target_id, @written_at, start, [@before_digest], [@after_digest])
+      refute left_after?([], @target_id, @written_at, start, left_file())
     end
   end
 

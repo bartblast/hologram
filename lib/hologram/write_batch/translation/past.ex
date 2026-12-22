@@ -409,16 +409,15 @@ defmodule Hologram.WriteBatch.Translation.Past do
          {:ok, written_at} <- DateTime.from_unix(stamp, :microsecond),
          {copy_seq, _transaction_id, _copy_at} <- Cursor.held_place(log.batch[:copy]) do
       file = file_of(place, log)
+      previous = Enum.at(log.points, file - 1)
 
       reference
       |> references_before(place, file, log)
-      |> Oplog.left_after?(
-        id,
-        written_at,
-        copy_seq,
-        Enum.at(log.points, file - 1).digests,
-        Enum.at(log.points, file).digests
-      )
+      |> Oplog.left_after?(id, written_at, copy_seq, %{
+        digests_after: Enum.at(log.points, file).digests,
+        digests_before: previous.digests,
+        previous_applied_at: previous.applied_at
+      })
     else
       _not_known -> false
     end

@@ -1076,11 +1076,13 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
     end
 
     # Of an edit made half an hour after the first file. The address's fill is the last step.
-    defp left_since?(stood, id, copy) do
+    defp left_since?(stood, id, copy), do: left_by?(stood, id, copy, {Visit, :address})
+
+    defp left_by?(stood, id, copy, reference) do
       stood.points
       |> log(stood.steps, Map.put(@batch, :copy, copy))
       |> left_since?(
-        %{place: length(stood.steps) - 1, reference: {Visit, :address}},
+        %{place: length(stood.steps) - 1, reference: reference},
         id,
         stamp(1.5)
       )
@@ -1117,6 +1119,27 @@ defmodule Hologram.WriteBatch.Translation.PastTest do
       leaving(stood, id, 1, 3.5, Visit, "address_id")
 
       refute left_since?(stood, id, copy)
+    end
+
+    test "reads on past what an earlier file logged under a model a later one leaves again", %{
+      id: id
+    } do
+      create = Enum.concat(@old_visit, [%{@add_note | entity_type: OldVisit}])
+      delete_note = %{@delete_note | entity_type: OldVisit}
+      delete_town = %{op: :delete_attribute, entity_type: Address, name: :town}
+
+      for {files, removed_by} <- [
+            {[create, [delete_note], [%{@add_note | entity_type: OldVisit}], [@fill_town]], 1},
+            {[@old_visit, [@fill_town], [delete_town], [@fill_town]], 2}
+          ] do
+        stood = stand(files)
+        copy = copy()
+        removal(stood, Entity.generate_id(), removed_by, %{note: "gone"})
+        refute left_by?(stood, id, copy, {OldVisit, :place})
+
+        leaving(stood, id, 2, 3.5, OldVisit, "place_id")
+        assert left_by?(stood, id, copy, {OldVisit, :place})
+      end
     end
 
     test "is false for a to-one that pointed at another type then", %{id: id} do
