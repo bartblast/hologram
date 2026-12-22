@@ -7198,6 +7198,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "exit/2" do
     # The client-only tests have no counterpart here:
     # "throws a ProcessExit outside the loop when the caller sends itself a reason that ends it"
+    # "is in the trace once, above its caller"
     # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     # Spawns a process that sets trap_exit, tells the caller it's ready, then sends the caller each
@@ -7535,6 +7536,261 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :exit, [:a, :my_reason], @erts_info}
+    end
+  end
+
+  # Sends the exit signal with each reason to the PID and to an alias of a process, or of the caller
+  # itself, trapping exits and not, and checks what the process gets or ends with. The function is
+  # exit/3 or exit_signal/2,3, called with the given args after the reason. A normal reason a process
+  # sends to its own PID ends it when ended_by_own_normal? is true.
+  defp assert_exit_signals(function, extra_args, ended_by_own_normal?) do
+    for own? <- [true, false],
+        alias? <- [true, false],
+        trap_exit <- [true, false],
+        reason <- [:normal, :kill, :my_reason] do
+      expected =
+        cond do
+          reason == :kill -> :killed
+          trap_exit -> {:shutdown, {:message, reason}}
+          reason != :normal -> reason
+          own? and not alias? and ended_by_own_normal? -> :normal
+          true -> {:shutdown, :no_message}
+        end
+
+      result = exit_signal_result(function, extra_args, own?, alias?, trap_exit, reason)
+
+      assert {{own?, alias?, trap_exit, reason}, result} ==
+               {{own?, alias?, trap_exit, reason}, expected}
+    end
+  end
+
+  # Gives the reason the process ends with. One that lives on after the signal ends with a shutdown
+  # reason that has the EXIT message it got, once it's told to go on.
+  defp exit_signal_result(function, extra_args, own?, alias?, trap_exit, reason) do
+    test_pid = self()
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        Process.flag(:trap_exit, trap_exit)
+        dest = if alias?, do: :erlang.alias([]), else: self()
+        sender = if own?, do: self(), else: test_pid
+
+        if own?, do: true = apply(:erlang, function, [dest, reason | extra_args])
+
+        send(test_pid, {:dest, self(), dest})
+
+        receive do
+          {:go_on, ^test_pid} -> :ok
+        end
+
+        receive do
+          {:EXIT, ^sender, exit_reason} -> exit({:shutdown, {:message, exit_reason}})
+        after
+          0 -> exit({:shutdown, :no_message})
+        end
+      end)
+
+    # The process of an own signal can end before it sends its destination.
+    receive do
+      {:dest, ^pid, dest} ->
+        if not own? do
+          assert apply(:erlang, function, [dest, reason | extra_args]) === true
+        end
+
+        # Signals from one process to another come in order, so the exit signal is there first.
+        send(pid, {:go_on, test_pid})
+        assert_receive {:DOWN, ^monitor, :process, ^pid, down_reason}, 5_000
+        down_reason
+
+      {:DOWN, ^monitor, :process, ^pid, down_reason} ->
+        down_reason
+    after
+      5_000 -> flunk("the process neither ended nor went on")
+    end
+  end
+
+  defp assert_exit_signal_goes_nowhere(function, extra_args) do
+    {pid, monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+    dests = [
+      pid,
+      remote_pid(node(), 7),
+      remote_pid(),
+      closed_port(),
+      other_creation_port(),
+      make_ref(),
+      remote_ref()
+    ]
+
+    for dest <- dests do
+      assert apply(:erlang, function, [dest, :kill | extra_args]) === true
+    end
+
+    assert Process.info(self(), :messages) == {:messages, []}
+  end
+
+  defp exit_error_frame(function, args) do
+    apply(:erlang, function, args)
+  rescue
+    _error -> hd(wrap_term(__STACKTRACE__))
+  end
+
+  describe "exit/3" do
+    @valid_options [[], [:priority], [:priority, :priority]]
+
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends each reason to the caller and to another process, by PID and alias, with each option" do
+      for options <- @valid_options do
+        assert_exit_signals(:exit, [options], true)
+      end
+    end
+
+    # The BEAM logs an error for each signal to a PID, reference or port of another creation.
+    @tag :capture_log
+    test "does nothing for a destination that is gone or of another node, with each option" do
+      for options <- @valid_options do
+        assert_exit_signal_goes_nowhere(:exit, [options])
+      end
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      for dest <- [:a, remote_port()], options <- @valid_options do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid destination"),
+                     {:erlang, :exit, [dest, :my_reason, options]}
+      end
+    end
+
+    test "raises ArgumentError if an option is invalid, and sends nothing" do
+      for option <- [:a, 1, {:priority, true}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "invalid option in list"),
+                     {:erlang, :exit, [self(), :kill, [:priority, option]]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      for {options, text} <- [
+            {:priority, "not a list"},
+            {[:priority | :priority], "not a proper list"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, text),
+                     {:erlang, :exit, [self(), :kill, options]}
+      end
+    end
+
+    test "checks the options before the destination" do
+      args = [:a, :my_reason, [:a]]
+
+      assert exit_error_frame(:exit, args) ==
+               {:erlang, :exit, args, [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries the options for an invalid destination" do
+      args = [:a, :my_reason, []]
+
+      assert exit_error_frame(:exit, args) == {:erlang, :exit, args, @erts_info}
+    end
+  end
+
+  describe "exit_signal/2" do
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends each reason to the caller and to another process, by PID and alias" do
+      assert_exit_signals(:exit_signal, [], false)
+    end
+
+    # The BEAM logs an error for each signal to a PID, reference or port of another creation.
+    @tag :capture_log
+    test "does nothing for a destination that is gone or of another node" do
+      assert_exit_signal_goes_nowhere(:exit_signal, [])
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      for dest <- [:a, remote_port()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid destination"),
+                     {:erlang, :exit_signal, [dest, :my_reason]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      args = [:a, :my_reason]
+
+      assert exit_error_frame(:exit_signal, args) == {:erlang, :exit_signal, args, @erts_info}
+    end
+  end
+
+  # exit_signal/3 is new in OTP 29.
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "exit_signal/3" do
+      @valid_options [[], [:priority], [:priority, :priority]]
+
+      # The client-only tests have no counterpart here:
+      # "is in the trace once, above its caller"
+      # "throws when the build doesn't ship the scheduler"
+
+      test "sends each reason to the caller and to another process, by PID and alias, with each option" do
+        for options <- @valid_options do
+          assert_exit_signals(:exit_signal, [options], false)
+        end
+      end
+
+      # The BEAM logs an error for each signal to a PID, reference or port of another creation.
+      @tag :capture_log
+      test "does nothing for a destination that is gone or of another node, with each option" do
+        for options <- @valid_options do
+          assert_exit_signal_goes_nowhere(:exit_signal, [options])
+        end
+      end
+
+      test "raises ArgumentError if the destination is invalid" do
+        for dest <- [:a, remote_port()], options <- @valid_options do
+          assert_error ArgumentError,
+                       build_argument_error_msg(1, "invalid destination"),
+                       {:erlang, :exit_signal, [dest, :my_reason, options]}
+        end
+      end
+
+      test "raises ArgumentError if an option is invalid, and sends nothing" do
+        for option <- [:a, 1, {:priority, true}] do
+          assert_error ArgumentError,
+                       build_argument_error_msg(3, "invalid option in list"),
+                       {:erlang, :exit_signal, [self(), :kill, [:priority, option]]}
+        end
+      end
+
+      test "raises ArgumentError if the options are not a proper list" do
+        for {options, text} <- [
+              {:priority, "not a list"},
+              {[:priority | :priority], "not a proper list"}
+            ] do
+          assert_error ArgumentError,
+                       build_argument_error_msg(3, text),
+                       {:erlang, :exit_signal, [self(), :kill, options]}
+        end
+      end
+
+      test "checks the options before the destination" do
+        args = [:a, :my_reason, [:a]]
+
+        assert exit_error_frame(:exit_signal, args) ==
+                 {:erlang, :exit_signal, args,
+                  [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      end
+
+      test "error frame carries the options for an invalid destination" do
+        args = [:a, :my_reason, []]
+
+        assert exit_error_frame(:exit_signal, args) == {:erlang, :exit_signal, args, @erts_info}
+      end
     end
   end
 

@@ -667,6 +667,62 @@ const Erlang = {
   // End _encode_external_term/2
   // Deps: [:erlang._fun_identity/1, :erlang._local_term_hash/1, :erlang.float_to_binary/2]
 
+  // Sends an exit signal for the public function with the given name (a JS string). options is a boxed
+  // list, or JS null for exit/2 and exit_signal/2. The client has no distribution and no live ports,
+  // so a signal to a PID of another node or to a port goes nowhere, as one to a process that has ended
+  // or to a reference that is no alias. The priority option is checked, but it changes nothing yet.
+  // Start _exit/4
+  "_exit/4": (functionName, dest, reason, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raise = (cause) => {
+      const args = options === null ? [dest, reason] : [dest, reason, options];
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        functionName,
+        args,
+        undefined,
+        cause,
+      );
+    };
+
+    const isPriority = (option) =>
+      Type.isAtom(option) && Type.atomToString(option) === "priority";
+
+    if (
+      options !== null &&
+      !(
+        Type.isProperList(options) &&
+        Type.listToArray(options).every(isPriority)
+      )
+    ) {
+      raise("badopt");
+    }
+
+    let process = null;
+
+    if (Type.isPid(dest)) {
+      process = scheduler.lookup(dest);
+    } else if (Type.isReference(dest)) {
+      process = scheduler.lookupAlias(dest)?.process ?? null;
+    } else if (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE) {
+      raise();
+    }
+
+    if (process !== null) {
+      const kind =
+        functionName === "exit" && Type.isPid(dest) ? "exit" : "signal";
+
+      scheduler.exitSignal(scheduler.current().pid, process, reason, kind);
+    }
+
+    return Type.boolean(true);
+  },
+  // End _exit/4
+  // Deps: []
+
   // Returns what identifies a local fun besides its arity: the module as an atom term, index,
   // oldIndex and oldUniq as numbers, newUniq as the 16 bytes of a Uint8Array, and env as an array of
   // terms. oldIndex is the index unless the fun was decoded with another old index.
@@ -4702,37 +4758,33 @@ const Erlang = {
   // End exit/1
   // Deps: []
 
-  // The client has no distribution and no live ports, so a signal to a PID of another node or to a
-  // port goes nowhere, as one to a process that has ended or to a reference that is no alias.
   // Start exit/2
   "exit/2": (dest, reason) => {
-    const scheduler = Interpreter.scheduler();
-
-    if (Type.isPid(dest)) {
-      const process = scheduler.lookup(dest);
-
-      if (process !== null) {
-        scheduler.exitSignal(scheduler.current().pid, process, reason, "exit");
-      }
-    } else if (Type.isReference(dest)) {
-      const alias = scheduler.lookupAlias(dest);
-
-      if (alias !== null) {
-        scheduler.exitSignal(
-          scheduler.current().pid,
-          alias.process,
-          reason,
-          "signal",
-        );
-      }
-    } else if (!Type.isPort(dest) || dest.node !== ERTS.nodeTable.CLIENT_NODE) {
-      Interpreter.raiseBifError("badarg", "erlang", "exit", [dest, reason]);
-    }
-
-    return Type.boolean(true);
+    return Erlang["_exit/4"]("exit", dest, reason, null);
   },
   // End exit/2
-  // Deps: []
+  // Deps: [:erlang._exit/4]
+
+  // Start exit/3
+  "exit/3": (dest, reason, options) => {
+    return Erlang["_exit/4"]("exit", dest, reason, options);
+  },
+  // End exit/3
+  // Deps: [:erlang._exit/4]
+
+  // Start exit_signal/2
+  "exit_signal/2": (dest, reason) => {
+    return Erlang["_exit/4"]("exit_signal", dest, reason, null);
+  },
+  // End exit_signal/2
+  // Deps: [:erlang._exit/4]
+
+  // Start exit_signal/3
+  "exit_signal/3": (dest, reason, options) => {
+    return Erlang["_exit/4"]("exit_signal", dest, reason, options);
+  },
+  // End exit_signal/3
+  // Deps: [:erlang._exit/4]
 
   // Start float/1
   "float/1": (number) => {

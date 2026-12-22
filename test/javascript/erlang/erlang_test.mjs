@@ -238,6 +238,75 @@ function defineLambdaFixture(module, oldUniq) {
   );
 }
 
+// Sends the exit signal with each reason to the PID and to an alias of a process, or of the caller
+// itself, trapping exits and not, and checks what the process gets or ends with. The port is
+// exit/3 or exit_signal/2,3, called with the given args after the reason. A normal reason a process
+// sends to its own PID ends it when isEndedByOwnNormal is true.
+function assertExitSignals(functionName, extraArgs, isEndedByOwnNormal) {
+  const port = Erlang[`${functionName}/${2 + extraArgs.length}`];
+
+  for (const isOwn of [true, false]) {
+    for (const isAlias of [true, false]) {
+      for (const trapExit of [true, false]) {
+        for (const reasonName of ["normal", "kill", "my_reason"]) {
+          const label = JSON.stringify({isOwn, isAlias, trapExit, reasonName});
+          const reason = Type.atom(reasonName);
+
+          const process = Scheduler.spawn(() => {
+            if (isOwn) {
+              send();
+            }
+
+            return Scheduler.pause(() => null);
+          }, []);
+
+          process.trapExit = trapExit;
+
+          let dest = process.pid;
+
+          if (isAlias) {
+            dest = ERTS.uniqueReference();
+            Scheduler.alias(process, dest, "explicit_unalias", false);
+          }
+
+          const send = () => assertBoxedTrue(port(dest, reason, ...extraArgs));
+
+          Scheduler.run();
+
+          if (!isOwn) {
+            send();
+          }
+
+          const from = isOwn ? process.pid : ERTS.INIT_PID;
+          let exitReason = null;
+
+          if (reasonName === "kill") {
+            exitReason = Type.atom("killed");
+          } else if (
+            !trapExit &&
+            (reasonName !== "normal" ||
+              (isOwn && !isAlias && isEndedByOwnNormal))
+          ) {
+            exitReason = reason;
+          }
+
+          assert.deepStrictEqual(process.exitReason, exitReason, label);
+
+          if (exitReason === null) {
+            assert.strictEqual(process.status, "waiting", label);
+
+            assert.deepStrictEqual(
+              process.mailbox,
+              trapExit ? [Type.tuple([Type.atom("EXIT"), from, reason])] : [],
+              label,
+            );
+          }
+        }
+      }
+    }
+  }
+}
+
 // Runs the function from an empty call stack with frame tracking on, and
 // returns what it raised.
 function raiseWithFrames(fun) {
@@ -14025,6 +14094,11 @@ describe("Erlang", () => {
     });
 
     // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace("exit", [atomA, reason], "_exit", 4);
+    });
+
+    // Client-only
     it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
       ERTS.scheduler = null;
 
@@ -14035,6 +14109,326 @@ describe("Erlang", () => {
           "client processes need pausable execution, which is off",
         );
       }
+    });
+  });
+
+  describe("exit/3", () => {
+    const port = Erlang["exit/3"];
+
+    const kill = Type.atom("kill");
+    const priority = Type.atom("priority");
+    const reason = Type.atom("my_reason");
+
+    const validOptions = [
+      Type.list(),
+      Type.list([priority]),
+      Type.list([priority, priority]),
+    ];
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sends each reason to the caller and to another process, by PID and alias, with each option", () => {
+      for (const options of validOptions) {
+        assertExitSignals("exit", [options], true);
+      }
+    });
+
+    it("does nothing for a destination that is gone or of another node, with each option", () => {
+      const ended = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      for (const options of validOptions) {
+        for (const dest of [
+          ended.pid,
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]),
+          Type.pid("a@host", [5, 0, 7]),
+          closedPort,
+          otherCreationPort,
+          ERTS.uniqueReference(),
+          Type.reference("a@host", 5, [3, 2, 1]),
+        ]) {
+          assertBoxedTrue(port(dest, kill, options));
+        }
+      }
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("raises ArgumentError if the destination is invalid", () => {
+      for (const dest of [atomA, remotePort]) {
+        for (const options of validOptions) {
+          assertBoxedError(
+            () => port(dest, reason, options),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, "invalid destination"),
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if an option is invalid, and sends nothing", () => {
+      for (const option of [
+        atomA,
+        integer1,
+        Type.tuple([priority, Type.boolean(true)]),
+      ]) {
+        assertBoxedError(
+          () => port(ERTS.INIT_PID, kill, Type.list([priority, option])),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, "invalid option in list"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the options are not a proper list", () => {
+      for (const [options, text] of [
+        [priority, "not a list"],
+        [Type.improperList([priority, priority]), "not a proper list"],
+      ]) {
+        assertBoxedError(
+          () => port(ERTS.INIT_PID, kill, options),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, text),
+        );
+      }
+    });
+
+    it("checks the options before the destination", () => {
+      const args = [atomA, reason, Type.list([atomA])];
+
+      assert.deepStrictEqual(catchError(() => port(...args)).stacktrace, [
+        ertsErrorFrame("exit", Type.list(args), "badopt"),
+      ]);
+    });
+
+    it("error frame carries the options for an invalid destination", () => {
+      const args = [atomA, reason, Type.list()];
+
+      assert.deepStrictEqual(catchError(() => port(...args)).stacktrace, [
+        ertsErrorFrame("exit", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace("exit", [atomA, reason, Type.list()], "_exit", 4);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => port(ERTS.INIT_PID, reason, Type.list()),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+    });
+  });
+
+  describe("exit_signal/2", () => {
+    const port = Erlang["exit_signal/2"];
+
+    const kill = Type.atom("kill");
+    const reason = Type.atom("my_reason");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sends each reason to the caller and to another process, by PID and alias", () => {
+      assertExitSignals("exit_signal", [], false);
+    });
+
+    it("does nothing for a destination that is gone or of another node", () => {
+      const ended = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      for (const dest of [
+        ended.pid,
+        Type.pid("a@host", [5, 0, 7]),
+        closedPort,
+        ERTS.uniqueReference(),
+      ]) {
+        assertBoxedTrue(port(dest, kill));
+      }
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("raises ArgumentError if the destination is invalid", () => {
+      for (const dest of [atomA, remotePort]) {
+        assertBoxedError(
+          () => port(dest, reason),
+          "ArgumentError",
+          buildArgumentErrorMsg(1, "invalid destination"),
+        );
+      }
+    });
+
+    it("error frame carries args and error_info", () => {
+      const args = [atomA, reason];
+
+      assert.deepStrictEqual(catchError(() => port(...args)).stacktrace, [
+        ertsErrorFrame("exit_signal", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace("exit_signal", [atomA, reason], "_exit", 4);
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => port(ERTS.INIT_PID, reason),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
+    });
+  });
+
+  describe("exit_signal/3", () => {
+    const port = Erlang["exit_signal/3"];
+
+    const kill = Type.atom("kill");
+    const priority = Type.atom("priority");
+    const reason = Type.atom("my_reason");
+
+    const validOptions = [
+      Type.list(),
+      Type.list([priority]),
+      Type.list([priority, priority]),
+    ];
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("sends each reason to the caller and to another process, by PID and alias, with each option", () => {
+      for (const options of validOptions) {
+        assertExitSignals("exit_signal", [options], false);
+      }
+    });
+
+    it("does nothing for a destination that is gone or of another node, with each option", () => {
+      const ended = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      for (const options of validOptions) {
+        for (const dest of [
+          ended.pid,
+          Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]),
+          Type.pid("a@host", [5, 0, 7]),
+          closedPort,
+          otherCreationPort,
+          ERTS.uniqueReference(),
+          Type.reference("a@host", 5, [3, 2, 1]),
+        ]) {
+          assertBoxedTrue(port(dest, kill, options));
+        }
+      }
+
+      assert.deepStrictEqual(Scheduler.current().mailbox, []);
+    });
+
+    it("raises ArgumentError if the destination is invalid", () => {
+      for (const dest of [atomA, remotePort]) {
+        for (const options of validOptions) {
+          assertBoxedError(
+            () => port(dest, reason, options),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, "invalid destination"),
+          );
+        }
+      }
+    });
+
+    it("raises ArgumentError if an option is invalid, and sends nothing", () => {
+      for (const option of [
+        atomA,
+        integer1,
+        Type.tuple([priority, Type.boolean(true)]),
+      ]) {
+        assertBoxedError(
+          () => port(ERTS.INIT_PID, kill, Type.list([priority, option])),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, "invalid option in list"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the options are not a proper list", () => {
+      for (const [options, text] of [
+        [priority, "not a list"],
+        [Type.improperList([priority, priority]), "not a proper list"],
+      ]) {
+        assertBoxedError(
+          () => port(ERTS.INIT_PID, kill, options),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, text),
+        );
+      }
+    });
+
+    it("checks the options before the destination", () => {
+      const args = [atomA, reason, Type.list([atomA])];
+
+      assert.deepStrictEqual(catchError(() => port(...args)).stacktrace, [
+        ertsErrorFrame("exit_signal", Type.list(args), "badopt"),
+      ]);
+    });
+
+    it("error frame carries the options for an invalid destination", () => {
+      const args = [atomA, reason, Type.list()];
+
+      assert.deepStrictEqual(catchError(() => port(...args)).stacktrace, [
+        ertsErrorFrame("exit_signal", Type.list(args)),
+      ]);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "exit_signal",
+        [atomA, reason, Type.list()],
+        "_exit",
+        4,
+      );
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assert.throw(
+        () => port(ERTS.INIT_PID, reason, Type.list()),
+        HologramInterpreterError,
+        "client processes need pausable execution, which is off",
+      );
     });
   });
 

@@ -623,6 +623,152 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
     end
   end
 
+  describe "exit/3 and exit_signal/2,3" do
+    # exit_signal/3 is new in OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      @exit_functions [
+        exit: [[]],
+        exit: [[:priority]],
+        exit_signal: [],
+        exit_signal: [[:priority]]
+      ]
+      @functions_with_options [:exit, :exit_signal]
+    else
+      @exit_functions [exit: [[]], exit: [[:priority]], exit_signal: []]
+      @functions_with_options [:exit]
+    end
+
+    # The process gets the signal from itself or from its parent, by its PID or an alias. When it
+    # lives on, it ends with what the function returned and the message it got as the reason.
+    test "each reason, to itself and to another process, trapping exits and not", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:links_test_exit_signals, "f/6", """
+        f(Function, Opts, Sender, Kind, Trap, Reason) ->
+          Parent = self(),
+          Pid = spawn(fun() ->
+            process_flag(trap_exit, Trap),
+            Dest = case Kind of pid -> self(); alias -> alias([]) end,
+            receive go -> ok end,
+            Result = case Sender of
+              own -> apply(erlang, Function, [Dest, Reason | Opts]);
+              parent -> Parent ! {dest, Dest}, true
+            end,
+            Parent ! {sent, self()},
+            receive go_on -> ok end,
+            Self = self(),
+            Message = receive
+              {'EXIT', Self, R} -> {own, R};
+              {'EXIT', Parent, R} -> {parent, R}
+            after 0 -> none
+            end,
+            exit({lived, Result, Message})
+          end),
+          Ref = monitor(process, Pid),
+          Pid ! go,
+          Sent = case Sender of
+            own -> true;
+            parent -> receive {dest, D} -> apply(erlang, Function, [D, Reason | Opts]) end
+          end,
+          receive
+            {sent, Pid} -> Pid ! go_on;
+            {'DOWN', Ref, process, Pid, _} = Down -> self() ! Down
+          end,
+          receive {'DOWN', Ref, process, Pid, DownReason} -> {Sent, DownReason} end.
+        """)
+
+      calls_with_results =
+        for {function, opts} <- @exit_functions,
+            sender <- [:own, :parent],
+            kind <- [:pid, :alias],
+            trap <- [true, false],
+            reason <- [:normal, :boom, :kill] do
+          down =
+            cond do
+              reason == :kill -> :killed
+              trap -> {:lived, true, {sender, reason}}
+              reason == :boom -> :boom
+              {function, sender, kind} == {:exit, :own, :pid} -> :normal
+              true -> {:lived, true, :none}
+            end
+
+          {{:f, [function, opts, sender, kind, trap, reason]}, {:ok, {true, down}}}
+        end
+
+      {calls, results} = Enum.unzip(calls_with_results)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+
+    test "to a process that has ended, a port, a process of another node and a reference", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:links_test_exit_signals_nowhere, "f/3", """
+        f(Function, Opts, Kind) ->
+          {apply(erlang, Function, [dest(Kind), kill | Opts]), receive M -> M after 0 -> none end}.
+        dest(dead) -> dead_pid();
+        dest(port) -> closed_port();
+        dest(remote) -> remote_pid();
+        dest(ref) -> make_ref().
+        """)
+
+      calls =
+        for {function, opts} <- @exit_functions, kind <- [:dead, :port, :remote, :ref] do
+          {:f, [function, opts, kind]}
+        end
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) ==
+               List.duplicate({:ok, {true, :none}}, length(calls))
+    end
+
+    test "with a bad argument", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_signals_badarg, "f/3", """
+        f(Function, Opts, Kind) -> apply(erlang, Function, [dest(Kind), kill | Opts]).
+        dest(self) -> self();
+        dest(atom) -> a;
+        dest(remote_port) -> remote_port().
+        """)
+
+      bad_dest_calls =
+        for {function, opts} <- @exit_functions, kind <- [:atom, :remote_port] do
+          {:f, [function, opts, kind]}
+        end
+
+      bad_option_calls =
+        for function <- @functions_with_options,
+            opts <- [:priority, [:a], [:priority | :priority], [{:priority, true}]],
+            kind <- [:self, :atom] do
+          {:f, [function, [opts], kind]}
+        end
+
+      calls = bad_dest_calls ++ bad_option_calls
+
+      assert run_beam(compile_erlang(source), calls) ==
+               List.duplicate({:error, :error, :badarg}, length(calls))
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "called directly", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_signals_direct, "f/0", """
+        f() ->
+          process_flag(trap_exit, true),
+          Self = self(),
+          Results = {erlang:exit(self(), one, [priority]), erlang:exit_signal(self(), two)},
+          {Results,
+           receive {'EXIT', Self, R1} -> R1 end,
+           receive {'EXIT', Self, R2} -> R2 end}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) ==
+               [{:ok, {{true, true}, :one, :two}}]
+    end
+  end
+
   describe "monitor/2" do
     # Client stacktraces are off, so summary/1 leaves the stacktrace out.
     @tag :capture_log

@@ -1619,6 +1619,170 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang exit: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("exit", Type.integer(3));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang exit/3: invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "exit",
+        Type.list([Type.atom("a"), Type.atom("a"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid destination")]]),
+      );
+    });
+
+    it("erlang exit/3: bad option next to an invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "exit",
+        Type.list([
+          Type.atom("a"),
+          Type.atom("a"),
+          Type.list([Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang exit/3: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "exit",
+        Type.list([Type.atom("a"), Type.atom("a"), Type.atom("a")]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang exit/3: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "exit",
+        Type.list([
+          Type.atom("a"),
+          Type.atom("a"),
+          Type.improperList([Type.atom("a"), Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang exit_signal: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("exit_signal", Type.integer(3));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang exit_signal/2: invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "exit_signal",
+        Type.list([Type.atom("a"), Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid destination")]]),
+      );
+    });
+
+    it("erlang exit_signal/3: invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "exit_signal",
+        Type.list([Type.atom("a"), Type.atom("a"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid destination")]]),
+      );
+    });
+
+    it("erlang exit_signal/3: bad option next to an invalid destination", () => {
+      const stacktrace = erlangStacktrace(
+        "exit_signal",
+        Type.list([
+          Type.atom("a"),
+          Type.atom("a"),
+          Type.list([Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang exit_signal/3: options not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "exit_signal",
+        Type.list([Type.atom("a"), Type.atom("a"), Type.atom("a")]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang exit_signal/3: options not a proper list", () => {
+      const stacktrace = erlangStacktrace(
+        "exit_signal",
+        Type.list([
+          Type.atom("a"),
+          Type.atom("a"),
+          Type.improperList([Type.atom("a"), Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
     it("erlang is_function/2: non-integer arity", () => {
       const stacktrace = erlangStacktrace(
         "is_function",

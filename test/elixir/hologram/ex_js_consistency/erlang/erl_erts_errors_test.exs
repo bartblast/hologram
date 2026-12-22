@@ -710,6 +710,96 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
     end
 
+    test "erlang exit: arity instead of args" do
+      stacktrace = [{:erlang, :exit, 3, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang exit/3: invalid destination" do
+      stacktrace = [{:erlang, :exit, [:a, :a, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
+    end
+
+    test "erlang exit/3: bad option next to an invalid destination" do
+      stacktrace = [
+        {:erlang, :exit, [:a, :a, [:a]],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang exit/3: options not a list" do
+      stacktrace = [
+        {:erlang, :exit, [:a, :a, :a], [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang exit/3: options not a proper list" do
+      stacktrace = [
+        {:erlang, :exit, [:a, :a, [:a | :a]],
+         [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      ]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
+    test "erlang exit_signal: arity instead of args" do
+      stacktrace = [{:erlang, :exit_signal, 3, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang exit_signal/2: invalid destination" do
+      stacktrace = [{:erlang, :exit_signal, [:a, :a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
+    end
+
+    # exit_signal/3 is new in OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "erlang exit_signal/3: invalid destination" do
+        stacktrace = [{:erlang, :exit_signal, [:a, :a, []], @error_info}]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid destination"}
+      end
+
+      test "erlang exit_signal/3: bad option next to an invalid destination" do
+        stacktrace = [
+          {:erlang, :exit_signal, [:a, :a, [:a]],
+           [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+        ]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+                 3 => "invalid option in list"
+               }
+      end
+
+      test "erlang exit_signal/3: options not a list" do
+        stacktrace = [
+          {:erlang, :exit_signal, [:a, :a, :a],
+           [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+        ]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+      end
+
+      test "erlang exit_signal/3: options not a proper list" do
+        stacktrace = [
+          {:erlang, :exit_signal, [:a, :a, [:a | :a]],
+           [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+        ]
+
+        assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+      end
+    end
+
     test "erlang is_function/2: non-integer arity" do
       stacktrace = [{:erlang, :is_function, [:f, :x], @error_info}]
 

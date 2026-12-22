@@ -513,7 +513,14 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "exit":
-        return args?.length === 2 ? ["bad_destination"] : [];
+      case "exit_signal":
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        return args.length === 3 && isCause("badopt")
+          ? ["", "", mustBeOptionList(args[2])]
+          : ["bad_destination"];
 
       case "fun_info": {
         if (args?.length === 1) {
