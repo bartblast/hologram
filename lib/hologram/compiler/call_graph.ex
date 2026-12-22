@@ -492,6 +492,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:ets, :_ms_compile, 1}, {:erlang, :not, 1}},
     {{:ets, :_ms_compile, 1}, {:erlang, :rem, 2}},
     {{:ets, :_ms_compile, 1}, {:erlang, :round, 1}},
+    {{:ets, :_ms_compile, 1}, {:erlang, :self, 0}},
     {{:ets, :_ms_compile, 1}, {:erlang, :size, 1}},
     {{:ets, :_ms_compile, 1}, {:erlang, :tl, 1}},
     {{:ets, :_ms_compile, 1}, {:erlang, :trunc, 1}},

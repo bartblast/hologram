@@ -13049,6 +13049,298 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "gives the values of and, or and self in a body" do
+      and_false = {:and, true, false}
+      or_true = {:or, false, true}
+
+      rows = [
+        {{:and, true}, true},
+        {{:and, true, true, false}, false},
+        {{:or, false, false, true}, true},
+        {{:or, false}, false},
+        {{{and_false, :"$1"}}, {false, 1}},
+        {[:"$1", or_true], [1, true]},
+        {%{a: and_false}, %{a: false}},
+        {{:and, {:<, :"$1", :"$2"}, {:is_list, :"$$"}}, true},
+        {{:or, and_false, {:not, or_true}}, false},
+        {{:self}, self()},
+        {{{{:self}, :"$1"}}, {self(), 1}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "gives 'EXIT' for an and or an or that fails in a body, and goes on with the rest" do
+      rows = [
+        {{:and, 5}, :EXIT},
+        {{:and, false, {:hd, :"$1"}}, :EXIT},
+        {{:or, true, {:hd, :"$1"}}, :EXIT},
+        {{:and, false, 5}, :EXIT},
+        {{{:"$1", {:or, 5}, :"$2"}}, {1, :EXIT, 2}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "tries the next clause when a special form in a guard fails or doesn't give true" do
+      rows = [
+        {{:and, true}, :a},
+        {{:and, true, true, false}, :b},
+        {{:or, false, false, true}, :a},
+        {{:or, false}, :b},
+        {{:and, {:<, :"$1", :"$2"}, {:is_list, :"$$"}}, :a},
+        {{:is_pid, {:self}}, :a},
+        {{:self}, :b},
+        {{:and, 5}, :b},
+        {{:and, false, {:hd, :"$1"}}, :b},
+        {{:or, true, {:hd, :"$1"}}, :b},
+        {{:or, true, 5}, :b},
+        # This would be true with :EXIT in place of the failing form.
+        {{:is_atom, {:and, 5}}, :b}
+      ]
+
+      for {guard, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [guard], [:a]}, {:_, [], [:b]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "returns the errors for and, or and self" do
+      rows = [
+        {{:and}, ["Special form 'and' called without arguments in {and}."]},
+        {{:or}, ["Special form 'or' called without arguments in {or}."]},
+        {{:self, 1}, ["Special form 'self' called with arguments in {self,1}."]},
+        # The arguments aren't compiled, so the unbound variable gives no error.
+        {{:self, :"$3"}, ["Special form 'self' called with arguments in {self,'$3'}."]},
+        {{:and, :"$3", :"$4"}, ["Variable $4 is unbound.", "Variable $3 is unbound."]}
+      ]
+
+      for {expression, errors} <- rows do
+        expected = term_error_result(errors)
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, [expression], [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
+      end
+    end
+
+    test "gives the values of andalso, andthen and orelse in a body" do
+      andalso_false = {:andalso, false, {:hd, :"$1"}}
+      orelse_true = {:orelse, true, {:hd, :"$1"}}
+
+      rows = [
+        {{:andalso, true, 5}, 5},
+        {{:andalso, 5}, 5},
+        {andalso_false, false},
+        {{:andthen, true, true, 7}, 7},
+        {{:andthen, true, false, {:hd, :"$1"}}, false},
+        {{:orelse, false, 5}, 5},
+        {{:orelse, 5}, 5},
+        {orelse_true, true},
+        {{:orelse, false, true, {:hd, :"$1"}}, true},
+        {{:orelse, andalso_false, :"$1"}, 1},
+        {{:andalso, orelse_true, :"$1"}, 1},
+        {{:andalso, true, orelse_true}, true},
+        {{:orelse, false, andalso_false}, false},
+        {{:andalso, {:<, :"$1", :"$2"}, {{:"$2", :"$1"}}}, {2, 1}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "builds a container around an andalso or an orelse from the form's value" do
+      andalso_false = {:andalso, false, :x}
+      orelse_true = {:orelse, true, :x}
+
+      rows = [
+        {{{andalso_false}}, {false}},
+        {[andalso_false], [false]},
+        {%{a: orelse_true}, %{a: true}},
+        {{{andalso_false, :a}}, {false, :a}},
+        {{{:a, orelse_true}}, {:a, true}},
+        # The tuple of constants is built when the spec is compiled, after a form and as an operand
+        # that is skipped.
+        {{{{{:a, :b}}, andalso_false}}, {{:a, :b}, false}},
+        {{{{:orelse, true, {{:a, :b}}}, :"$1"}}, {true, 1}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "gives 'EXIT' for an andalso or an orelse that fails in a body, and goes on with the rest" do
+      rows = [
+        {{:andalso, 5, true}, :EXIT},
+        {{:andthen, true, 5, true}, :EXIT},
+        {{:orelse, {:hd, :"$1"}, true}, :EXIT},
+        {{:andalso, true, {:hd, :"$1"}}, :EXIT},
+        {{:orelse, {:andalso, 5, true}, true}, :EXIT},
+        {{{:"$1", {:orelse, 5, true}, :"$2"}}, {1, :EXIT, 2}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "tries the next clause when an andalso or an orelse in a guard fails or doesn't give true" do
+      rows = [
+        {{:andalso, true, {:<, :"$1", :"$2"}}, :a},
+        {{:andthen, true, true}, :a},
+        {{:orelse, true, {:hd, :"$1"}}, :a},
+        {{:not, {:andalso, false, {:hd, :"$1"}}}, :a},
+        {{:andalso, false, {:hd, :"$1"}}, :b},
+        {{:orelse, false, false}, :b},
+        {{:andalso, true, 5}, :b},
+        {{:andalso, 5, true}, :b},
+        {{:orelse, {:hd, :"$1"}, true}, :b},
+        # This would be true with :EXIT in place of the failing form.
+        {{:is_atom, {:andalso, 5, true}}, :b}
+      ]
+
+      for {guard, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [guard], [:a]}, {:_, [], [:b]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "returns the errors for andalso, andthen and orelse" do
+      unbound_errors = ["Variable $3 is unbound.", "Variable $4 is unbound."]
+
+      rows = [
+        {{:andalso}, ["Special form 'andalso' called without arguments in {andalso}."]},
+        {{:andthen}, ["Special form 'andalso' called without arguments in {andthen}."]},
+        {{:orelse}, ["Special form 'orelse' called without arguments in {orelse}."]},
+        {{:andalso, :"$3", :"$4"}, unbound_errors},
+        {{:andthen, :"$3", :"$4"}, unbound_errors},
+        {{:orelse, :"$3", :"$4"}, unbound_errors}
+      ]
+
+      for {expression, errors} <- rows do
+        expected = term_error_result(errors)
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, [expression], [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
+      end
+    end
+
+    test "returns the errors for the forms of the trace dialect, whatever their arity" do
+      wrong_dialect = &"Special form '#{&1}' used in wrong dialect."
+
+      names =
+        ~w(caller caller_line current_stacktrace disable_trace display enable_trace exception_trace get_seq_token is_seq_trace message process_dump return_trace set_seq_token silent trace)a
+
+      form_rows =
+        Enum.flat_map(names, fn name ->
+          printed_name = if name == :set_seq_token, do: :set_seq_trace, else: name
+          errors = [wrong_dialect.(printed_name)]
+
+          # The arguments aren't compiled, so the unbound variable gives no error.
+          [{{name}, errors}, {{name, :"$3", :a, :b, 1}, errors}]
+        end)
+
+      # The operands are compiled last to first.
+      nested_row =
+        {{:and, {:message}, {:caller}}, [wrong_dialect.("caller"), wrong_dialect.("message")]}
+
+      for {expression, errors} <- [nested_row | form_rows] do
+        expected = term_error_result(errors)
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, [expression], [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
+      end
+    end
+
+    test "renumbers the variables in the error for self when a head has $25" do
+      assert :erlang.match_spec_test(:a, [{{:"$25"}, [], [{:self, :"$25"}]}], :table) ==
+               term_error_result(["Special form 'self' called with arguments in {self,'$0'}."])
+    end
+
+    # The specs are what ets:fun2ms/1 makes of the funs in the comments.
+    test "runs specs made by ets:fun2ms/1 that use special forms" do
+      head = {:"$1", :"$2"}
+      is_none = {:"=:=", :"$2", :none}
+      starts_with_1 = {:"=:=", {:hd, :"$2"}, 1}
+
+      # fun({K, V}) when is_list(V) andalso hd(V) =:= 1 -> K end
+      andalso_guard = [{head, [{:andalso, {:is_list, :"$2"}, starts_with_1}], [:"$1"]}]
+
+      # fun({K, V}) when V =:= none orelse hd(V) =:= 1 -> K end
+      orelse_guard = [{head, [{:orelse, is_none, starts_with_1}], [:"$1"]}]
+
+      # fun({K, V}) when V =:= none orelse (hd(V) =:= 1 andalso length(V) > 1) -> K end
+      nested_guard = [
+        {head, [{:orelse, is_none, {:andalso, starts_with_1, {:>, {:length, :"$2"}, 1}}}],
+         [:"$1"]}
+      ]
+
+      # fun({K, V}) when is_list(V) and (hd(V) =:= 1) -> K end
+      and_guard = [{head, [{:and, {:is_list, :"$2"}, starts_with_1}], [:"$1"]}]
+
+      # fun({K, V}) when (V =:= none) or (hd(V) =:= 1) -> K end
+      or_guard = [{head, [{:or, is_none, starts_with_1}], [:"$1"]}]
+
+      # fun({K, V}) when V =:= self() -> {K, self()} end
+      own_pid = [{head, [{:"=:=", :"$2", {:self}}], [{{:"$1", {:self}}}]}]
+
+      # fun({K, V}) -> {K, V andalso K} end
+      andalso_body = [{head, [], [{{:"$1", {:andalso, :"$2", :"$1"}}}]}]
+
+      rows = [
+        {andalso_guard, {7, [1]}, 7},
+        {andalso_guard, {7, [2]}, false},
+        {andalso_guard, {7, :none}, false},
+        {andalso_guard, {7, []}, false},
+        {orelse_guard, {7, :none}, 7},
+        {orelse_guard, {7, [1]}, 7},
+        {orelse_guard, {7, [2]}, false},
+        {orelse_guard, {7, []}, false},
+        {nested_guard, {7, :none}, 7},
+        {nested_guard, {7, [1, 2]}, 7},
+        {nested_guard, {7, [1]}, false},
+        {nested_guard, {7, [2, 1]}, false},
+        {nested_guard, {7, []}, false},
+        {nested_guard, {7, [1 | 2]}, false},
+        {and_guard, {7, [1]}, 7},
+        {and_guard, {7, [2]}, false},
+        {and_guard, {7, :none}, false},
+        {or_guard, {7, [1]}, 7},
+        {or_guard, {7, [2]}, false},
+        # The first operand is true, but the second one fails.
+        {or_guard, {7, :none}, false},
+        {own_pid, {7, self()}, {7, self()}},
+        {own_pid, {7, :none}, false},
+        {andalso_body, {7, true}, {7, 7}},
+        {andalso_body, {7, false}, {7, false}},
+        {andalso_body, {7, :none}, {7, :EXIT}}
+      ]
+
+      for {spec, term, expected} <- rows do
+        assert :erlang.match_spec_test(term, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
     test "builds nested tuples and lists" do
       rows = [
         {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
@@ -13131,6 +13423,22 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert :erlang.match_spec_test({1, 2}, [{{:"$1", :"$2"}, [], [body]}], :table) ==
                term_error_result([nesting_error(String.duplicate("{", 99))])
+    end
+
+    test "returns the error for a special form nested too deep" do
+      rows = [
+        # The form has an error of its own, but it isn't compiled.
+        {nest_deeply({:and}, &{{&1}}, 100_000), String.duplicate("{", 99)},
+        {nest_deeply(:"$1", &{:and, &1}, 100_000), String.duplicate("{and,", 99)},
+        {nest_deeply(:"$1", &{:andalso, &1}, 100_000), String.duplicate("{andalso,", 99)}
+      ]
+
+      for {expression, printed_term} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) ==
+                 term_error_result([nesting_error(printed_term)])
+      end
     end
 
     test "doesn't limit how deep a constant is" do
