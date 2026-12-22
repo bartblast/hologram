@@ -6,6 +6,7 @@ import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import BackForward from "./back_forward.mjs";
 import Bitstring from "./bitstring.mjs";
+import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
@@ -137,15 +138,6 @@ export default class Hologram {
   // Emptied when the page is left: what was awaiting belongs to the page being left, and the
   // destination may hold the same cids.
   static #awaitingTargets = new Map();
-
-  // The first page's boot data as parsed from the block the server wrote, held for the mount, which
-  // reads its terms, and for a restore from a snapshot, which reads its data-layer fields. Null in a
-  // document with no block.
-  static bootData = null;
-
-  // The boot data block the boot data was read from, held until the first render takes it out of
-  // the page (see #removeBootNodes). Null in a document with no block, and once it is removed.
-  static #bootDataBlock = null;
 
   // The snapshot of the history entry this document was loaded for, found while the runtime was
   // starting and handed by run() to the restore, which can still pass it over (see
@@ -943,64 +935,6 @@ export default class Hologram {
     }
   }
 
-  // Reads the boot data block the server wrote into the first page: a script element of type
-  // application/json, which the browser never runs, so the policy never checks it. The runtime
-  // checks it instead. In a document with a nonce it takes only the block carrying that nonce, read
-  // through the property, since a policy sent in a header blanks the attribute. An element injected
-  // into the page cannot carry the nonce, so a forged block is passed over rather than read. A
-  // document without a nonce has no policy, and takes the one block there is.
-  //
-  // The plain fields go on globalThis.Hologram, under the names the rest of the runtime reads them
-  // by. A document with no block, which a test document is, sets nothing and holds no boot data.
-  //
-  // Made public to make tests easier
-  static readBootData() {
-    $.bootData = null;
-    $.#bootDataBlock = null;
-    MountData.holdServerError(null);
-
-    const blocks = Array.from(
-      document.querySelectorAll(
-        'script[type="application/json"]#hologram-boot-data',
-      ),
-    );
-
-    if (blocks.length === 0) {
-      return;
-    }
-
-    const block =
-      App.cspNonce === null
-        ? blocks[0]
-        : blocks.find(
-            (element) =>
-              element.nonce === App.cspNonce && $.#isNonceable(element),
-          );
-
-    if (block === undefined) {
-      throw new HologramRuntimeError(
-        "The page's boot data could not be read: no boot data block carries the document's nonce",
-      );
-    }
-
-    const bootData = JSON.parse(block.textContent);
-
-    globalThis.Hologram.assetManifest = bootData.assetManifest;
-    globalThis.Hologram.chunksDigest = bootData.chunksDigest;
-    globalThis.Hologram.csrfToken = bootData.csrfToken;
-    globalThis.Hologram.identityTag = bootData.identityTag;
-    globalThis.Hologram.initialChunkDigests = bootData.chunks;
-    globalThis.Hologram.initialPageDigest = bootData.pageDigest;
-    globalThis.Hologram.instanceId = bootData.instanceId;
-    globalThis.Hologram.replicaId = bootData.replicaId;
-    globalThis.Hologram.replicaToken = bootData.replicaToken;
-    globalThis.Hologram.userSeal = bootData.userSeal;
-
-    $.bootData = bootData;
-    $.#bootDataBlock = block;
-    MountData.holdServerError(bootData.serverError ?? null);
-  }
-
   // Made public to make tests easier
   static render() {
     const startTime = performance.now();
@@ -1028,7 +962,7 @@ export default class Hologram {
       // goes from there to the mounted state's render. Rendered before the page's own render,
       // since each render resets the bindings it collects.
       const servedVirtualDocument =
-        isBootRender && !$.isServedStateMounted && $.bootData !== null
+        isBootRender && !$.isServedStateMounted && BootData.data !== null
           ? $.#renderServedPage()
           : null;
 
@@ -1694,7 +1628,7 @@ export default class Hologram {
 
     // Then, since the identity, the data layer's boot and the document's own scripts below are read
     // from it.
-    $.readBootData();
+    BootData.read();
 
     window.addEventListener("error", (event) => {
       UncaughtErrors.handle(event.error);
@@ -1765,7 +1699,7 @@ export default class Hologram {
     // The actor is read only when the group is named by it - the mount finds it already read, as it
     // has always taken what is held over what the page defines.
     await Hologram.dataLayer?.boot({
-      readActorKey: () => MountData.holdBootData($.bootData).actorKey,
+      readActorKey: () => MountData.holdBootData(BootData.data).actorKey,
       replica: {
         id: globalThis.Hologram.replicaId,
         token: globalThis.Hologram.replicaToken,
@@ -1865,7 +1799,7 @@ export default class Hologram {
 
     if (pageDigest !== undefined) {
       LiveReload.recordPageBundleRequest(
-        Deserializer.deserialize($.bootData.pageModule),
+        Deserializer.deserialize(BootData.data.pageModule),
         pageDigest,
       );
     }
@@ -1884,7 +1818,7 @@ export default class Hologram {
       return chunkScripts;
     }
 
-    const pageModule = Deserializer.deserialize($.bootData.pageModule);
+    const pageModule = Deserializer.deserialize(BootData.data.pageModule);
 
     return [
       {
@@ -1893,16 +1827,6 @@ export default class Hologram {
       },
       ...chunkScripts,
     ];
-  }
-
-  // Whether the element can be the one the server wrote, as the CSP specification decides whether an
-  // element is nonceable: an attribute holding "<script" or "<style" is the trace of an injected
-  // unclosed tag that has absorbed the real element's attributes, its nonce among them.
-  static #isNonceable(element) {
-    return Array.from(element.attributes).every(({name, value}) => {
-      const text = `${name} ${value}`.toLowerCase();
-      return !text.includes("<script") && !text.includes("<style");
-    });
   }
 
   // A fetched page that won't be mounted lets go of the receipts its request claimed, which the
@@ -1954,44 +1878,11 @@ export default class Hologram {
     );
   }
 
-  // The data layer's part of the mount data, for a document whose first mount restores a snapshot
-  // and so reads no mount data. It belongs to the document rather than to the state: who the
-  // document was rendered for, the rows its render read, the point it read them at with the digest
-  // of the sync tokens the point was worked out under, and the rebuild its node knew. A new
-  // document's database starts with none of them, so without them the restored page would act as
-  // nobody - its queries and checks answered for an anonymous session, its writes made by nobody,
-  // and its stored rows cleared as somebody else's - and read none of the rows the server just
-  // sent.
-  static ingestBootData() {
-    Hologram.dataLayer?.ingestMountData({
-      actorEntityId: $.bootData.actorEntityId,
-      actorKey: $.bootData.actorKey,
-      identityPeriod: IdentityTracker.documentPeriod,
-      syncCountTypes: $.bootData.syncCountTypes,
-      syncCounts: $.bootData.syncCounts,
-      syncLazyKeys: $.bootData.syncLazyKeys,
-      syncPoint: $.bootData.syncPoint,
-      syncRebuildSeq: $.bootData.syncRebuildSeq,
-      syncRows: $.bootData.syncRows,
-      syncTokensDigest: $.bootData.syncTokensDigest,
-    });
-
-    // The data layer's boot may have read the actor through the whole mount data, which the mount
-    // of a restored page doesn't read.
-    MountData.drop();
-  }
-
-  // Whether this document's data layer is still waiting for its first mount, which is what reads
-  // the store. Only a document with a boot data block has one to take in.
-  static isFirstMountPending() {
-    return $.bootData !== null && Hologram.dataLayer?.isStoreRestored === false;
-  }
-
   // Takes in what the page is mounted with. A navigation carries the mount data as payload fields,
   // which #showNewPage decodes and holds. A loaded document has no payload, so it carries the same
   // values in its boot data block.
   static #loadMountData(isPageModuleRegistered) {
-    const mountData = MountData.take($.bootData);
+    const mountData = MountData.take(BootData.data);
 
     Hologram.#pageModule = mountData.pageModule;
     Hologram.loadingPageModule = null;
@@ -2646,19 +2537,16 @@ export default class Hologram {
   }
 
   // Takes out of the page the nodes Hologram.UI.Runtime renders for the first load only, which the
-  // client render leaves out: the boot data block the boot data was read from, and the scripts
-  // that loaded the runtime bundle, the data model bundle, the document's chunks and its page
-  // bundle. Its inline script
-  // has removed itself already. The block taken is the very one that was read, since another
-  // block, one without the document's nonce, is some other tool's node. The page bundle is found
-  // by the digest, not the page module, since a snapshot restore mounts the snapshot's page.
+  // client render leaves out: the boot data block (see BootData.removeBlock), and the scripts that
+  // loaded the runtime bundle, the data model bundle, the document's chunks and its page bundle.
+  // Its inline script has removed itself already. The page bundle is found by the digest, not the
+  // page module, since a snapshot restore mounts the snapshot's page.
   //
   // A script still loading keeps loading when its element is removed. The scripts the runtime
   // requested since the document loaded are not taken out, as the element of a loaded script holds
   // nothing the page needs.
   static #removeBootNodes() {
-    $.#bootDataBlock?.remove();
-    $.#bootDataBlock = null;
+    BootData.removeBlock();
 
     const paths = new Set(
       (globalThis.Hologram.initialChunkDigests ?? []).map((digest) =>
@@ -2712,7 +2600,7 @@ export default class Hologram {
   // the served state. The mounted registry is put back afterwards, whether the render finished or
   // raised.
   static #renderServedPage() {
-    const mountData = MountData.fromBootData($.bootData);
+    const mountData = MountData.fromBootData(BootData.data);
     const mountedEntries = ComponentRegistry.entries;
 
     ComponentRegistry.populate(mountData.componentRegistry);

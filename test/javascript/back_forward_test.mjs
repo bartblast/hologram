@@ -16,6 +16,7 @@ import {
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
+import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -102,7 +103,7 @@ describe("BackForward", () => {
     block.textContent = JSON.stringify({pageDigest: "page-1", ...pageFields});
     document.body.appendChild(block);
 
-    Hologram.readBootData();
+    BootData.read();
   };
 
   // Both ways a snapshot is restored: into the document on screen, on a popstate, and into a
@@ -285,7 +286,7 @@ describe("BackForward", () => {
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
       removeBlock();
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of documentFieldNames) {
         globalThis.Hologram[name] = originalFields[name];
@@ -5279,7 +5280,7 @@ describe("BackForward", () => {
       });
 
       document.body.appendChild(block);
-      Hologram.readBootData();
+      BootData.read();
 
       ingestMountDataSpy = sinon.spy();
       restoreAnswersSpy = sinon.spy();
@@ -5302,7 +5303,7 @@ describe("BackForward", () => {
         .forEach((block) => block.remove());
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of bootFieldNames) {
         globalThis.Hologram[name] = originalBootFields[name];
@@ -5484,7 +5485,7 @@ describe("BackForward", () => {
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
       removeBlock();
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of documentFieldNames) {
         globalThis.Hologram[name] = originalFields[name];
@@ -5609,7 +5610,7 @@ describe("BackForward", () => {
 
     it("passes over a snapshot in a document with no boot data", async () => {
       removeBlock();
-      Hologram.readBootData();
+      BootData.read();
 
       await assertPassedOver(snapshot());
     });

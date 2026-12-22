@@ -25,6 +25,7 @@ import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
 import Batches from "../../assets/js/batches.mjs";
+import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -5773,7 +5774,7 @@ describe("Hologram", () => {
         document.body.appendChild(block);
 
         try {
-          Hologram.readBootData();
+          BootData.read();
 
           Hologram.mountDocument();
 
@@ -5784,7 +5785,7 @@ describe("Hologram", () => {
           assert.equal(LiveReload.heldPageDigest(pageModule), "document");
         } finally {
           block.remove();
-          Hologram.readBootData();
+          BootData.read();
 
           for (const name of bootFieldNames) {
             globalThis.Hologram[name] = bootFields[name];
@@ -9713,7 +9714,7 @@ describe("Hologram", () => {
       });
 
       document.body.appendChild(block);
-      Hologram.readBootData();
+      BootData.read();
 
       // Stopped right after the ingest, before the page is registered for the tests after.
       const ingestMountData = sinon.stub().throws(new Error("mount failed"));
@@ -9747,7 +9748,7 @@ describe("Hologram", () => {
         Hologram.isMounting = false;
         Hologram.dataLayer = null;
         block.remove();
-        Hologram.readBootData();
+        BootData.read();
         ComponentRegistry.clear();
         LiveReload.pageBundleDigests.delete(pageModule.value);
       }
@@ -10073,153 +10074,6 @@ describe("Hologram", () => {
     });
   });
 
-  describe("readBootData()", () => {
-    const fieldNames = [
-      "assetManifest",
-      "chunksDigest",
-      "csrfToken",
-      "identityTag",
-      "initialChunkDigests",
-      "initialPageDigest",
-      "instanceId",
-      "userSeal",
-    ];
-
-    let originalFields;
-
-    const bootDataJson = (instanceId) =>
-      JSON.stringify({
-        assetManifest: {"hologram/runtime.js": "/hologram/runtime-AAAA.js"},
-        chunks: ["CCCCCCCC"],
-        chunksDigest: "my_chunks_digest",
-        csrfToken: "my_csrf_token",
-        identityTag: "my_identity_tag",
-        instanceId: instanceId,
-        pageDigest: "my_page_digest",
-        userSeal: "my_user_seal",
-      });
-
-    const appendBlock = (instanceId, nonce = null, extraAttrs = {}) => {
-      const block = document.createElement("script");
-      block.type = "application/json";
-      block.id = "hologram-boot-data";
-
-      if (nonce !== null) {
-        block.nonce = nonce;
-      }
-
-      for (const [name, value] of Object.entries(extraAttrs)) {
-        block.setAttribute(name, value);
-      }
-
-      block.textContent = bootDataJson(instanceId);
-      document.body.appendChild(block);
-    };
-
-    beforeEach(() => {
-      originalFields = Object.fromEntries(
-        fieldNames.map((name) => [name, globalThis.Hologram[name]]),
-      );
-    });
-
-    afterEach(() => {
-      document
-        .querySelectorAll("#hologram-boot-data")
-        .forEach((block) => block.remove());
-
-      // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
-
-      for (const name of fieldNames) {
-        globalThis.Hologram[name] = originalFields[name];
-      }
-
-      App.cspNonce = null;
-    });
-
-    it("puts the block's plain fields where the runtime reads them", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.deepStrictEqual(globalThis.Hologram.assetManifest, {
-        "hologram/runtime.js": "/hologram/runtime-AAAA.js",
-      });
-
-      assert.equal(globalThis.Hologram.chunksDigest, "my_chunks_digest");
-      assert.equal(globalThis.Hologram.csrfToken, "my_csrf_token");
-      assert.equal(globalThis.Hologram.identityTag, "my_identity_tag");
-
-      assert.deepStrictEqual(globalThis.Hologram.initialChunkDigests, [
-        "CCCCCCCC",
-      ]);
-
-      assert.equal(globalThis.Hologram.initialPageDigest, "my_page_digest");
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-      assert.equal(globalThis.Hologram.userSeal, "my_user_seal");
-    });
-
-    it("passes over a block without the document's nonce in favor of the one with it", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "other_nonce");
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("passes over a block whose attributes hold an absorbed script tag", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "my_nonce", {
-        "data-x": '<script id="a"',
-      });
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("passes over a block whose attributes hold an absorbed style tag, whatever its case", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "my_nonce", {"data-x": "<STYLE>"});
-      appendBlock("my_instance_id", "my_nonce");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("throws when no block carries the document's nonce", () => {
-      App.cspNonce = "my_nonce";
-      appendBlock("forged_instance_id", "other_nonce");
-
-      assert.throws(
-        () => Hologram.readBootData(),
-        HologramRuntimeError,
-        "The page's boot data could not be read: no boot data block carries the document's nonce",
-      );
-    });
-
-    it("takes the one block there is in a document without a nonce", () => {
-      appendBlock("my_instance_id");
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "my_instance_id");
-    });
-
-    it("sets nothing in a document with no block", () => {
-      globalThis.Hologram.instanceId = "untouched";
-
-      Hologram.readBootData();
-
-      assert.equal(globalThis.Hologram.instanceId, "untouched");
-    });
-  });
-
   describe("render()", () => {
     let clock = null;
 
@@ -10495,7 +10349,7 @@ describe("Hologram", () => {
           .forEach((element) => element.remove());
 
         // With no block left, a read holds no boot data, so none leaks into a later test.
-        Hologram.readBootData();
+        BootData.read();
 
         for (const name of fieldNames) {
           globalThis.Hologram[name] = originalFields[name];
@@ -10557,7 +10411,7 @@ describe("Hologram", () => {
         const forgedBlock = appendBlock("forged_instance_id", "other_nonce");
         const block = appendBlock("my_instance_id", "my_nonce");
 
-        Hologram.readBootData();
+        BootData.read();
         // The block carries no mount data, so the page mounted with the state it was served with.
         Hologram.isServedStateMounted = true;
         stubFirstRender();
@@ -10589,7 +10443,7 @@ describe("Hologram", () => {
         App.cspNonce = "my_nonce";
         const block = appendBlock("my_instance_id", "my_nonce");
 
-        Hologram.readBootData();
+        BootData.read();
         nameInitialScripts();
 
         const scripts = [
@@ -10725,7 +10579,7 @@ describe("Hologram", () => {
 
         document.body.appendChild(block);
 
-        Hologram.readBootData();
+        BootData.read();
 
         ComponentRegistry.entries = mountedRegistry;
         Hologram.isServedStateMounted = false;
@@ -10736,7 +10590,7 @@ describe("Hologram", () => {
         block.remove();
 
         // With no block left, a read holds no boot data, so none leaks into a later test.
-        Hologram.readBootData();
+        BootData.read();
 
         for (const name of fieldNames) {
           globalThis.Hologram[name] = originalFields[name];
@@ -10803,7 +10657,7 @@ describe("Hologram", () => {
 
       it("is not rendered when the document has no boot data", () => {
         block.remove();
-        Hologram.readBootData();
+        BootData.read();
 
         const {mirrorStub, renderPageStub} = stubFirstRender();
 
@@ -11313,7 +11167,7 @@ describe("Hologram", () => {
     const runDocument = async () => {
       IdentityTracker.init(bootData.identityTag, bootData.userSeal);
       ScriptRegistry.defineLoaded({});
-      Hologram.readBootData();
+      BootData.read();
       Hologram.run();
       await waitForEventLoop();
     };
@@ -11364,7 +11218,7 @@ describe("Hologram", () => {
       block.remove();
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of globalFieldNames) {
         globalThis.Hologram[name] = originalGlobalFields[name];
@@ -11986,7 +11840,7 @@ describe("Hologram", () => {
       });
 
       document.body.appendChild(block);
-      Hologram.readBootData();
+      BootData.read();
 
       ScriptRegistry.statuses.set("CCCCCCCC", "requested");
       ScriptRegistry.statuses.set("my_page_digest", "requested");
@@ -12001,7 +11855,7 @@ describe("Hologram", () => {
       block.remove();
 
       // With no block left, a read holds no boot data, so none leaks into a later test.
-      Hologram.readBootData();
+      BootData.read();
 
       for (const name of globalFieldNames) {
         globalThis.Hologram[name] = originalGlobalFields[name];

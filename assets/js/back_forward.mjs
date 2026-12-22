@@ -1,6 +1,7 @@
 "use strict";
 
 import App from "./app.mjs";
+import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
 import BrowserLocation from "./browser_location.mjs";
 import Client from "./client.mjs";
@@ -1272,7 +1273,7 @@ export default class BackForward {
   // page's bundle. An error page for several statuses is another page under another status, its
   // only param. A document with no boot data has no page.
   static #isSnapshotOfDocumentPage(pageSnapshot) {
-    const bootData = Hologram.bootData;
+    const bootData = BootData.data;
 
     if (bootData === null) {
       return false;
@@ -1505,8 +1506,8 @@ export default class BackForward {
     // still lasts: no snapshot is found restorable once that period has ended, before this document
     // has saved one of its own. Before the answers and the counts, which the ingest would otherwise
     // let go of.
-    if (Hologram.isFirstMountPending()) {
-      Hologram.ingestBootData();
+    if (BootData.isIngestPending()) {
+      BootData.ingest();
     }
 
     $.#restoreAnswers(pageSnapshot);
