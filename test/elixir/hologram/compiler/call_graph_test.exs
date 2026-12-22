@@ -670,6 +670,16 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "adds edges to the normal form functions string:equal/4 calls by the name it's given", %{
+      empty_call_graph: call_graph
+    } do
+      add_non_discoverable_edges(call_graph)
+
+      for caller <- [:equal_norm, :equal_norm_nocase], form <- [:nfc, :nfd, :nfkc, :nfkd] do
+        assert has_edge?(call_graph, {:string, caller, 3}, {:unicode_util, form, 1})
+      end
+    end
+
     test "adds an edge from each async ported Erlang function to the callback call vertex", %{
       empty_call_graph: call_graph
     } do

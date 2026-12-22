@@ -157,6 +157,8 @@ defmodule Hologram.Compiler.CallGraph do
   # :io.request/1,2 and :io.requests/1,2 have no edges, since the app gives the
   # whole request, and edges would put :io_lib in the bundles of all their
   # callers.
+  # For string:equal/4 the module is known, but the name of the normal form
+  # function comes from the argument.
   @dynamic_dispatch_edges [
     {{Date, :day_of_era, 1}, {Calendar.ISO, :day_of_era, 3}},
     {{Date, :day_of_week, 2}, {Calendar.ISO, :day_of_week, 4}},
@@ -212,7 +214,15 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :fwrite, 2}, {:io_lib, :format, 2}},
     {{:io, :fwrite, 3}, {:io_lib, :format, 2}},
     {{:io, :write, 1}, {:io_lib, :write, 1}},
-    {{:io, :write, 2}, {:io_lib, :write, 1}}
+    {{:io, :write, 2}, {:io_lib, :write, 1}},
+    {{:string, :equal_norm, 3}, {:unicode_util, :nfc, 1}},
+    {{:string, :equal_norm, 3}, {:unicode_util, :nfd, 1}},
+    {{:string, :equal_norm, 3}, {:unicode_util, :nfkc, 1}},
+    {{:string, :equal_norm, 3}, {:unicode_util, :nfkd, 1}},
+    {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfc, 1}},
+    {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfd, 1}},
+    {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfkc, 1}},
+    {{:string, :equal_norm_nocase, 3}, {:unicode_util, :nfkd, 1}}
   ]
 
   # Each group names the client-runtime mechanism that needs its edges.
