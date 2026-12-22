@@ -271,7 +271,6 @@ export default class RegexParser {
   #groupCount = 0;
   #groupNames = new Set();
   #hasBranchReset = false;
-  #inClassQuote = false;
   #kViolationPosition = null;
   #lookbehinds = [];
   #namedGroupContents = new Map();
@@ -811,24 +810,66 @@ export default class RegexParser {
     this.#raiseIfPosixClassOutsideClass();
 
     const negated = this.#parseClassStart();
+    const items = this.#parseClassItems();
+
+    return {type: "class", negated: negated, items: items};
+  }
+
+  // Parses the class members up to the closing ], one char or set (a shorthand,
+  // a property or a POSIX class) at a time. Like in PCRE2, the range state
+  // tells what a - or a char means after what was read so far:
+  // - none: at the class start or after a finished range, a - is a plain char
+  // - char: after a char that can start a range
+  // - started: after a char and a -, the next char ends the range
+  // - set: after a set
+  // - setDash: after a set and a -, where only the closing ] is valid
+  // Quote markers and ignored chars don't change it. The - is added as
+  // a literal, which it stays when the class ends right after it.
+  #parseClassItems() {
     const items = [];
-    let isFirstItem = true;
+    let dashEnd = null;
+    let inQuote = false;
+    let rangeState = "none";
 
-    this.#inClassQuote = false;
+    const raiseInvalidRange = (position) => {
+      throw new RegexParseError("invalid range in character class", position);
+    };
 
-    while (true) {
-      this.#skipClassQuoteMarkers();
+    const addChar = (codePoint) => {
+      if (rangeState === "setDash") raiseInvalidRange(dashEnd);
 
-      // Extended-more mode ignores unescaped spaces and tabs in classes
-      if (
-        !this.#inClassQuote &&
-        this.#extendedMore &&
-        (this.#peek() === " " || this.#peek() === "\t")
-      ) {
-        this.#position++;
-        continue;
+      if (rangeState !== "started") {
+        items.push({type: "literal", codePoint: codePoint});
+        rangeState = "char";
+        return;
       }
 
+      const from = items.at(-2).codePoint;
+
+      if (codePoint < from) {
+        throw new RegexParseError(
+          "range out of order in character class",
+          this.#position,
+        );
+      }
+
+      // The range replaces its start and the -
+      items.splice(-2, 2, {type: "range", from: from, to: codePoint});
+      rangeState = "none";
+    };
+
+    const addSet = (set) => {
+      if (rangeState === "started") raiseInvalidRange(this.#position);
+      if (rangeState === "setDash") raiseInvalidRange(dashEnd);
+
+      items.push(set);
+      rangeState = "set";
+    };
+
+    // ] is a literal member when it's the first item, matching PCRE2 behavior
+    if (this.#peek() === "]") addChar(this.#takeCodePoint());
+
+    while (true) {
       if (this.#atEnd()) {
         throw new RegexParseError(
           "missing terminating ] for character class",
@@ -836,167 +877,74 @@ export default class RegexParser {
         );
       }
 
-      if (this.#inClassQuote) {
-        isFirstItem = false;
-        items.push(this.#parseClassCharOrRange());
-        continue;
-      }
-
       const char = this.#peek();
+      const nextChar = this.#source[this.#position + 1];
 
-      // ] is a literal member when it's the first item, matching PCRE2 behavior
-      if (char === "]" && !isFirstItem) {
-        this.#position++;
-        break;
-      }
-
-      isFirstItem = false;
-
-      if (
-        char === "\\" &&
-        SHORTHAND_CLASS_LETTERS.has(this.#source[this.#position + 1])
-      ) {
-        items.push(this.#parseClassShorthand());
+      if (char === "\\" && nextChar === "E") {
+        this.#position += 2;
+        inQuote = false;
         continue;
       }
 
-      if (
-        char === "\\" &&
-        (this.#source[this.#position + 1] === "p" ||
-          this.#source[this.#position + 1] === "P")
-      ) {
-        this.#position++;
-        items.push(this.#parseUnicodeProperty(this.#peek()));
-
-        // A - after a property forms an invalid range unless it's a literal
-        // before ], matching PCRE2 behavior
-        if (
-          this.#peek() === "-" &&
-          this.#source[this.#position + 1] !== "]" &&
-          this.#position + 1 < this.#source.length
-        ) {
-          this.#position++;
-          throw new RegexParseError(
-            "invalid range in character class",
-            this.#position,
-          );
-        }
-
+      if (inQuote) {
+        addChar(this.#takeCodePoint());
         continue;
       }
 
-      if (char === "[" && this.#source[this.#position + 1] === ":") {
+      if (char === "\\" && nextChar === "Q") {
+        this.#position += 2;
+        inQuote = true;
+        continue;
+      }
+
+      // Extended-more mode ignores unescaped spaces and tabs in classes
+      if (this.#extendedMore && (char === " " || char === "\t")) {
+        this.#position++;
+        continue;
+      }
+
+      if (char === "]") {
+        this.#position++;
+        return items;
+      }
+
+      if (char === "-" && (rangeState === "char" || rangeState === "set")) {
+        this.#position++;
+        items.push({type: "literal", codePoint: 45});
+        dashEnd = this.#position;
+        rangeState = rangeState === "char" ? "started" : "setDash";
+        continue;
+      }
+
+      if (char === "\\" && SHORTHAND_CLASS_LETTERS.has(nextChar)) {
+        this.#position += 2;
+        addSet(this.#buildShorthand(nextChar));
+        continue;
+      }
+
+      if (char === "\\" && (nextChar === "p" || nextChar === "P")) {
+        this.#position++;
+        addSet(this.#parseUnicodeProperty(nextChar));
+        continue;
+      }
+
+      if (char === "[" && nextChar === ":") {
         const posixClass = this.#tryParsePosixClass();
 
         if (posixClass !== null) {
-          items.push(posixClass);
+          addSet(posixClass);
           continue;
         }
       }
 
-      items.push(this.#parseClassCharOrRange());
+      addChar(this.#parseClassSingleCodePoint());
     }
-
-    return {type: "class", negated: negated, items: items};
   }
 
-  #parseClassCharOrRange() {
-    const from = this.#parseClassSingleCodePoint();
-
-    this.#skipClassQuoteMarkers();
-
-    // - forms a range only outside quoting and between two members;
-    // before ] or at pattern end it's a literal
-    if (
-      this.#inClassQuote ||
-      this.#peek() !== "-" ||
-      this.#source[this.#position + 1] === "]" ||
-      this.#position + 1 >= this.#source.length
-    ) {
-      return {type: "literal", codePoint: from};
-    }
-
-    this.#position++;
-
-    this.#skipClassQuoteMarkers();
-
-    if (!this.#inClassQuote) {
-      if (
-        this.#peek() === "\\" &&
-        SHORTHAND_CLASS_LETTERS.has(this.#source[this.#position + 1])
-      ) {
-        this.#position += 2;
-        throw new RegexParseError(
-          "invalid range in character class",
-          this.#position,
-        );
-      }
-
-      if (
-        this.#peek() === "\\" &&
-        (this.#source[this.#position + 1] === "p" ||
-          this.#source[this.#position + 1] === "P")
-      ) {
-        this.#position++;
-        this.#parseUnicodeProperty(this.#peek());
-        throw new RegexParseError(
-          "invalid range in character class",
-          this.#position,
-        );
-      }
-
-      if (
-        this.#peek() === "[" &&
-        this.#source[this.#position + 1] === ":" &&
-        this.#tryParsePosixClass() !== null
-      ) {
-        throw new RegexParseError(
-          "invalid range in character class",
-          this.#position,
-        );
-      }
-    }
-
-    const to = this.#parseClassSingleCodePoint();
-
-    if (to < from) {
-      throw new RegexParseError(
-        "range out of order in character class",
-        this.#position,
-      );
-    }
-
-    return {type: "range", from: from, to: to};
-  }
-
-  // Parses a shorthand class escape used as a class member, with the position
-  // at the backslash. A - following it forms an invalid range unless it's a
-  // literal before ], matching PCRE2 behavior.
-  #parseClassShorthand() {
-    const letter = this.#source[this.#position + 1];
-    this.#position += 2;
-
-    if (
-      this.#peek() === "-" &&
-      this.#source[this.#position + 1] !== "]" &&
-      this.#position + 1 < this.#source.length
-    ) {
-      this.#position++;
-      throw new RegexParseError(
-        "invalid range in character class",
-        this.#position,
-      );
-    }
-
-    return this.#buildShorthand(letter);
-  }
-
-  // Parses a single class member char, either plain or produced by an escape.
-  // Inside \Q...\E quoting every char is taken literally.
+  // Parses a single unquoted class member char, either plain or produced by
+  // an escape.
   #parseClassSingleCodePoint() {
-    if (this.#inClassQuote || this.#peek() !== "\\") {
-      return this.#takeCodePoint();
-    }
+    if (this.#peek() !== "\\") return this.#takeCodePoint();
 
     this.#position++;
 
@@ -2440,29 +2388,6 @@ export default class RegexParser {
     }
 
     return this.#source.slice(start, this.#position);
-  }
-
-  // Consumes \Q and \E markers inside a class, toggling the quoting state.
-  // \Q inside an active quote is not a marker, because the backslash is
-  // literal there.
-  #skipClassQuoteMarkers() {
-    while (this.#peek() === "\\") {
-      const next = this.#source[this.#position + 1];
-
-      if (next === "Q" && !this.#inClassQuote) {
-        this.#position += 2;
-        this.#inClassQuote = true;
-        continue;
-      }
-
-      if (next === "E") {
-        this.#position += 2;
-        this.#inClassQuote = false;
-        continue;
-      }
-
-      break;
-    }
   }
 
   // Skips a (?#...) comment, with the position at the (.

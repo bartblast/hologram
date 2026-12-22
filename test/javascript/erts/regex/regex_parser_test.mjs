@@ -979,6 +979,175 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses range over \\E before the dash", () => {
+        assert.deepEqual(RegexParser.parse("[a\\E-c]"), {
+          type: "class",
+          negated: false,
+          items: [range("a", "c")],
+        });
+      });
+
+      it("parses range over \\E after the dash", () => {
+        assert.deepEqual(RegexParser.parse("[a-\\Ec]"), {
+          type: "class",
+          negated: false,
+          items: [range("a", "c")],
+        });
+      });
+
+      it("parses range of one character", () => {
+        assert.deepEqual(RegexParser.parse("[a-a]"), {
+          type: "class",
+          negated: false,
+          items: [range("a", "a")],
+        });
+      });
+
+      it("parses range to quoted ]", () => {
+        assert.deepEqual(RegexParser.parse("[!-\\Q]\\E]"), {
+          type: "class",
+          negated: false,
+          items: [range("!", "]")],
+        });
+      });
+
+      it("parses range to quoted -", () => {
+        assert.deepEqual(RegexParser.parse("[+-\\Q-\\E]"), {
+          type: "class",
+          negated: false,
+          items: [range("+", "-")],
+        });
+      });
+
+      it("parses range from -", () => {
+        assert.deepEqual(RegexParser.parse("[--a]"), {
+          type: "class",
+          negated: false,
+          items: [range("-", "a")],
+        });
+      });
+
+      it("parses - before \\E and ] as literal", () => {
+        assert.deepEqual(RegexParser.parse("[a-\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("a"), lit("-")],
+        });
+      });
+
+      it("ends class at ] after - and \\E", () => {
+        assert.deepEqual(
+          RegexParser.parse("[!-\\E]]"),
+          concat(
+            {type: "class", negated: false, items: [lit("!"), lit("-")]},
+            lit("]"),
+          ),
+        );
+      });
+
+      it("parses - before empty quote and ] as literal", () => {
+        assert.deepEqual(RegexParser.parse("[a-\\Q\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("a"), lit("-")],
+        });
+      });
+
+      it("parses - between two \\E as literal", () => {
+        assert.deepEqual(RegexParser.parse("[a\\E-\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("a"), lit("-")],
+        });
+      });
+
+      it("parses - after shorthand and before \\E as literal", () => {
+        assert.deepEqual(RegexParser.parse("[\\d-\\E]"), {
+          type: "class",
+          negated: false,
+          items: [{type: "shorthand", letter: "d", negated: false}, lit("-")],
+        });
+      });
+
+      it("parses - after POSIX class before ] as literal", () => {
+        assert.deepEqual(RegexParser.parse("[[:digit:]-]"), {
+          type: "class",
+          negated: false,
+          items: [
+            {type: "posixClass", name: "digit", negated: false},
+            lit("-"),
+          ],
+        });
+      });
+
+      it("parses two - before \\E as literals", () => {
+        assert.deepEqual(RegexParser.parse("[--\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("-"), lit("-")],
+        });
+      });
+
+      it("parses range over space before the dash in extended-more mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[a -c]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [range("a", "c")]},
+          ),
+        );
+      });
+
+      it("parses range over space after the dash in extended-more mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[a- b]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [range("a", "b")]},
+          ),
+        );
+      });
+
+      it("parses range from escaped tab in extended-more mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[\\t- b]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [range("\t", "b")]},
+          ),
+        );
+      });
+
+      it("parses - after ignored tab in extended-more mode as literal", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[\t- b]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [lit("-"), lit("b")]},
+          ),
+        );
+      });
+
+      it("parses range from - over spaces in extended-more mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[ - -a]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [range("-", "a")]},
+          ),
+        );
+      });
+
+      it("parses - before \\E, space and ] in extended-more mode as literal", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[a-\\E ]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [lit("a"), lit("-")]},
+          ),
+        );
+      });
+
       it("raises on unterminated class", () => {
         assertRegexParseError(
           "[abc",
@@ -1087,6 +1256,102 @@ describe("RegexParser", () => {
 
       it("raises on shorthand as range endpoint", () => {
         assertRegexParseError("[a-\\d]", "invalid range in character class", 5);
+      });
+
+      it("raises on POSIX class as range start", () => {
+        assertRegexParseError(
+          "[[:digit:]-a]",
+          "invalid range in character class",
+          11,
+        );
+      });
+
+      it("raises on property as range start", () => {
+        assertRegexParseError(
+          "[\\p{L}-a]",
+          "invalid range in character class",
+          7,
+        );
+      });
+
+      it("raises on shorthand and - separated by \\E", () => {
+        assertRegexParseError(
+          "[\\d\\E-a]",
+          "invalid range in character class",
+          6,
+        );
+      });
+
+      it("raises on shorthand and - separated by space in extended-more mode", () => {
+        assertRegexParseError(
+          "(?xx)[\\d -a]",
+          "invalid range in character class",
+          10,
+        );
+      });
+
+      it("raises right after the dash when skipped characters follow it", () => {
+        assertRegexParseError(
+          "[\\d-\\E\\Ea]",
+          "invalid range in character class",
+          4,
+        );
+      });
+
+      it("raises on shorthand after shorthand and -", () => {
+        assertRegexParseError(
+          "[\\d-\\w]",
+          "invalid range in character class",
+          4,
+        );
+      });
+
+      it("raises on \\N after shorthand and - before the range error", () => {
+        assertRegexParseError(
+          "[\\d-\\N]",
+          "\\N is not supported in a class",
+          6,
+        );
+      });
+
+      it("raises on \\Z after shorthand and - before the range error", () => {
+        assertRegexParseError(
+          "[\\d-\\Z]",
+          "escape sequence is invalid in character class",
+          6,
+        );
+      });
+
+      it("raises on range out of order over skipped characters", () => {
+        assertRegexParseError(
+          "[z\\E-\\Ea]",
+          "range out of order in character class",
+          8,
+        );
+      });
+
+      it("raises on class unterminated after shorthand and -", () => {
+        assertRegexParseError(
+          "[\\d-",
+          "missing terminating ] for character class",
+          4,
+        );
+      });
+
+      it("raises on class unterminated after - and quote start", () => {
+        assertRegexParseError(
+          "[a-\\Q",
+          "missing terminating ] for character class",
+          5,
+        );
+      });
+
+      it("raises on class unterminated after - and space in extended-more mode", () => {
+        assertRegexParseError(
+          "(?xx)[a- ",
+          "missing terminating ] for character class",
+          9,
+        );
       });
     });
 
