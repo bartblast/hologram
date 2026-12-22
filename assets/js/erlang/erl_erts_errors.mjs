@@ -610,6 +610,9 @@ const Erlang_Erl_Erts_Errors = {
       case "is_map_key":
         return ["", "not_map"];
 
+      case "is_process_alive":
+        return args?.length === 1 ? [mustBeLocalPid(args[0])] : [];
+
       case "is_record":
         if (args?.length === 2) {
           return ["not_atom"];

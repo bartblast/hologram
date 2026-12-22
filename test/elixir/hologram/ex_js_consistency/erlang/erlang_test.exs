@@ -9587,6 +9587,65 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "is_process_alive/1" do
+    # The client-only test "throws when the build doesn't ship the scheduler, also for an invalid
+    # argument" has no counterpart here.
+
+    test "the process itself" do
+      assert :erlang.is_process_alive(self()) == true
+    end
+
+    test "process that waits" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.is_process_alive(pid) == true
+    end
+
+    test "process that hasn't run yet" do
+      pid = :erlang.spawn_opt(fn -> Process.sleep(:infinity) end, [:link])
+
+      assert :erlang.is_process_alive(pid) == true
+    end
+
+    test "process that has ended" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      assert :erlang.is_process_alive(pid) == false
+    end
+
+    test "process of another creation of the local node" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert :erlang.is_process_alive(pid) == false
+    end
+
+    test "raises ArgumentError if the process is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local pid"),
+                   {:erlang, :is_process_alive, [remote_pid()]}
+    end
+
+    test "raises ArgumentError if the argument is not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :is_process_alive, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.is_process_alive(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_process_alive, [:abc], @erts_info}
+    end
+  end
+
   # OTP 28 has no native records and no is_record/1.
   if String.to_integer(System.otp_release()) >= 29 do
     describe "is_record/1" do

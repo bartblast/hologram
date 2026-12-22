@@ -689,6 +689,18 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a map"}
     end
 
+    test "erlang is_process_alive/1: not a pid" do
+      stacktrace = [{:erlang, :is_process_alive, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a pid"}
+    end
+
+    test "erlang is_process_alive/1: process of another node" do
+      stacktrace = [{:erlang, :is_process_alive, [remote_pid()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a local pid"}
+    end
+
     test "erlang is_record/2: not an atom" do
       stacktrace = [{:erlang, :is_record, [{}, 1], @error_info}]
 

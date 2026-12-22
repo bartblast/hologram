@@ -1271,4 +1271,52 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
                List.duplicate({:error, :error, :badarg}, length(calls))
     end
   end
+
+  describe "is_process_alive/1" do
+    test "of a process of the client's node", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_alive, "itself/0, waits/0, dead/0", """
+        itself() -> is_process_alive(self()).
+        waits() ->
+          Parent = self(),
+          Pid = spawn(fun() -> Parent ! ready, receive go -> ok end end),
+          NotRun = is_process_alive(Pid),
+          receive ready -> ok end,
+          {NotRun, is_process_alive(Pid)}.
+        dead() -> is_process_alive(dead_pid()).
+        """)
+
+      assert assert_waits_like_beam(source, [{:itself, []}, {:waits, []}, {:dead, []}], tmp_dir) ==
+               [{:ok, true}, {:ok, {true, true}}, {:ok, false}]
+    end
+
+    test "with a bad argument", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_alive_badarg, "f/1", """
+        f(remote) -> is_process_alive(remote_pid());
+        f(Term) -> is_process_alive(Term).
+        """)
+
+      calls = [{:f, [:remote]}, {:f, [:a]}]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               List.duplicate({:error, :error, :badarg}, 2)
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "Process.alive?/1", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_alive, "f/0", """
+        f() ->
+          Pid = waiting(fun() -> ok end),
+          {'Elixir.Process':'alive?'(Pid), 'Elixir.Process':'alive?'(dead_pid())}.
+        """)
+
+      {Process, process_binary, _file} = :code.get_object_code(Process)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir, other_modules: [process_binary]) ==
+               [{:ok, {true, false}}]
+    end
+  end
 end

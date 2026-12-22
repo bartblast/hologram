@@ -17503,6 +17503,98 @@ describe("Erlang", () => {
     });
   });
 
+  describe("is_process_alive/1", () => {
+    const is_process_alive = Erlang["is_process_alive/1"];
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("the process itself", () => {
+      assertBoxedTrue(is_process_alive(Scheduler.current().pid));
+    });
+
+    it("process that waits", () => {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      assertBoxedTrue(is_process_alive(process.pid));
+    });
+
+    it("process that hasn't run yet", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+      assertBoxedTrue(is_process_alive(process.pid));
+    });
+
+    it("process that has ended", () => {
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+      Scheduler.run();
+
+      assertBoxedFalse(is_process_alive(process.pid));
+    });
+
+    it("process of another creation of the local node", () => {
+      const pid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+        0,
+        0,
+        ERTS.nodeTable.clientCreation + 1,
+      ]);
+
+      assertBoxedFalse(is_process_alive(pid));
+    });
+
+    it("raises ArgumentError if the process is of another node", () => {
+      assertBoxedError(
+        () => is_process_alive(Type.pid("a@host", [5, 0, 7])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a local pid"),
+      );
+    });
+
+    it("raises ArgumentError if the argument is not a PID", () => {
+      assertBoxedError(
+        () => is_process_alive(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      let caught;
+
+      try {
+        is_process_alive(Type.atom("abc"));
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        ertsErrorFrame("is_process_alive", Type.list([Type.atom("abc")])),
+      ]);
+    });
+
+    // Client-only, with no Elixir consistency twin - the server always has a scheduler.
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      const pid = Scheduler.current().pid;
+      ERTS.scheduler = null;
+
+      for (const arg of [pid, Type.atom("abc")]) {
+        assert.throw(
+          () => is_process_alive(arg),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   describe("is_record/1", () => {
     const is_record = Erlang["is_record/1"];
 

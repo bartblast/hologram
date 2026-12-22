@@ -5284,6 +5284,20 @@ const Erlang = {
   // End is_port/1
   // Deps: []
 
+  // Start is_process_alive/1
+  "is_process_alive/1": (pid) => {
+    const scheduler = Interpreter.scheduler();
+
+    // A PID of the client's node from another creation is fine, its process has ended.
+    if (!Type.isPid(pid) || pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+      Interpreter.raiseBifError("badarg", "erlang", "is_process_alive", [pid]);
+    }
+
+    return Type.boolean(scheduler.lookup(pid) !== null);
+  },
+  // End is_process_alive/1
+  // Deps: []
+
   // Start is_record/1
   "is_record/1": (term) => {
     return Type.boolean(Type.isNativeRecord(term));

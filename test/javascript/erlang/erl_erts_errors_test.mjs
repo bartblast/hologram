@@ -1605,6 +1605,34 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang is_process_alive/1: not a pid", () => {
+      const stacktrace = erlangStacktrace(
+        "is_process_alive",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a pid")]]),
+      );
+    });
+
+    it("erlang is_process_alive/1: process of another node", () => {
+      const stacktrace = erlangStacktrace(
+        "is_process_alive",
+        Type.list([remotePid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a local pid")]]),
+      );
+    });
+
     it("erlang is_record/2: not an atom", () => {
       const stacktrace = erlangStacktrace(
         "is_record",
