@@ -23,6 +23,7 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
   def template do
     ~HOLO"""
     <p>
+      <button id="character classes" $click="character classes"> character classes </button>
       <button id="client-sent regex" $click="client-sent regex"> client-sent regex </button>
       <button id="dynamic compilation" $click="dynamic compilation"> dynamic compilation </button>
       <button id="initial state regex" $click="initial state regex"> initial state regex </button>
@@ -42,6 +43,35 @@ defmodule HologramFeatureTests.RegularExpressionsPage do
       Result: <strong id="result"><code>{inspect(@result)}</code></strong>
     </p>
     """
+  end
+
+  # The page's compiler parses the literals, the client parses the patterns made at runtime.
+  def action(:"character classes", _params, component) do
+    runtime_class_start =
+      "[\\E^a]"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_range =
+      "(?xx)[a -c]"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    runtime_word_start =
+      "[[:<:]]b"
+      |> wrap_term()
+      |> Regex.compile!()
+
+    result = [
+      Regex.run(~r/[\E^a]/, "ab"),
+      Regex.run(runtime_class_start, "ab"),
+      Regex.run(~r/(?xx)[a -c]/, "b"),
+      Regex.run(runtime_range, "b"),
+      Regex.run(~r/[[:<:]]b/, "ab b", return: :index),
+      Regex.run(runtime_word_start, "ab b", return: :index)
+    ]
+
+    put_state(component, :result, result)
   end
 
   def action(:"client-sent regex", _params, component) do
