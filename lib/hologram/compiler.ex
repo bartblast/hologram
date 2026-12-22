@@ -2232,12 +2232,12 @@ defmodule Hologram.Compiler do
     * a pattern that spells every field of an entity type's struct, like a module attribute in a
       clause head, holds `%ServerOnly{}` in place of the defaults. A pattern of some of the fields stays
       as it is, with the values the code spells.
-    * a literal list of options with `server_only: true`, like the ones in an entity type's
-      `__attributes__/0` or in a copy of that list in a module attribute, holds `%ServerOnly{}` as its
-      `:default`, when it has one, and is left without the validation options. An app's own list can't be
-      told apart from a copy, so it is changed too, also when its values are calls, since a copy can hold
-      calls. A list that holds a variable, a pin or `_` is no copy, so it stays as it is, in code and in
-      patterns.
+    * a literal list or map of options with `server_only: true`, like the lists in an entity type's
+      `__attributes__/0` or a copy of one in a module attribute, holds `%ServerOnly{}` as its
+      `:default`, when it has one, and is left without the validation options. An app's own options can't
+      be told apart from a copy, so they are changed too, also when their values are calls, since a copy
+      can hold calls. Options that hold a variable, a pin or `_` are no copy, so they stay as they are, in
+      code and in patterns.
     * a function clause changed in its head or its guards loses its blame, whose texts spell the
       defaults.
 
@@ -4505,10 +4505,11 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # The given items of a literal list as the client may have them. The options of a server-only attribute
+  # The given items of a literal list, or a map literal's pairs as such items (see
+  # hide_attribute_opts_map/1), as the client may have them. The options of a server-only attribute
   # get the sentinel with the given meta as their default, when they declare one, and lose the
   # validation options. Any other items stay as they are, and so do options that hold a variable, a pin or
-  # a placeholder: a list copied from a declaration never does, so the developer wrote them.
+  # a placeholder: options copied from a declaration never do, so the developer wrote them.
   defp hide_attribute_opts(items, sentinel_meta) do
     if server_only_opts?(items) and literal?(items) do
       sentinel = IR.for_term!(%ServerOnly{__meta__: sentinel_meta})
@@ -4526,6 +4527,19 @@ defmodule Hologram.Compiler do
       end)
     else
       items
+    end
+  end
+
+  # The given pairs of a map literal as the client may have them, see hide_attribute_opts/2. The pairs of
+  # a struct are its fields, not options, so they stay as they are.
+  defp hide_attribute_opts_map(data) do
+    if List.keymember?(data, @struct_key_ir, 0) do
+      data
+    else
+      data
+      |> Enum.map(fn {key, value} -> %IR.TupleType{data: [key, value]} end)
+      |> hide_attribute_opts(%{})
+      |> Enum.map(fn %IR.TupleType{data: [key, value]} -> {key, value} end)
     end
   end
 
@@ -4601,7 +4615,12 @@ defmodule Hologram.Compiler do
         plt
       )
     else
-      %{map_type | data: hide_struct_literal_defaults(new_data, plt)}
+      visible_data =
+        new_data
+        |> hide_attribute_opts_map()
+        |> hide_struct_literal_defaults(plt)
+
+      %{map_type | data: visible_data}
     end
   end
 
@@ -4705,15 +4724,21 @@ defmodule Hologram.Compiler do
   defp hide_struct_literal_defaults(ir, _plt), do: ir
 
   # A pattern can't hold a call, and the browser's structs hold the sentinels, so a pattern of a whole
-  # struct gets them. One that spells some of the fields is what the developer wrote.
+  # struct gets them. One that spells some of the fields is what the developer wrote. A pattern of an
+  # attribute's options is changed like the options themselves, see hide_attribute_opts/2.
   defp hide_struct_pattern_defaults(%IR.MapType{data: data} = map_type, plt) do
     {module, hidden_values} = struct_hidden_values(data, plt)
     new_data = put_hidden_values(data, hidden_values)
 
-    visible_data =
+    struct_data =
       if new_data != data and whole_struct?(data, module), do: new_data, else: data
 
-    %{map_type | data: hide_struct_pattern_defaults(visible_data, plt)}
+    visible_data =
+      struct_data
+      |> hide_attribute_opts_map()
+      |> hide_struct_pattern_defaults(plt)
+
+    %{map_type | data: visible_data}
   end
 
   defp hide_struct_pattern_defaults(
@@ -5547,7 +5572,8 @@ defmodule Hologram.Compiler do
     end
   end
 
-  # Whether the given items of a literal list are options that hold server_only: true.
+  # Whether the given items, of a literal list or made of a map literal's pairs, are options that hold
+  # server_only: true.
   defp server_only_opts?(items) do
     Enum.any?(
       items,

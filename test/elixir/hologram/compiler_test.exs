@@ -8885,6 +8885,7 @@ defmodule Hologram.CompilerTest do
       defmodule #{inspect(caller)} do
         @attributes #{module}.__attributes__()
         @opts_by_name Map.new(@attributes, fn {name, _type, opts} -> {name, opts} end)
+        @opts_maps_by_name Map.new(@opts_by_name, fn {name, opts} -> {name, Map.new(opts)} end)
 
         #{functions}
       end
@@ -8910,6 +8911,10 @@ defmodule Hologram.CompilerTest do
       |> Map.new(fn {name, _type, opts} -> {name, opts} end)
     end
 
+    defp hidden_opts_maps_by_name do
+      Map.new(hidden_opts_by_name(), fn {name, opts} -> {name, Map.new(opts)} end)
+    end
+
     # The given literal's IR with the pairs of each map in it sorted, since their order differs between
     # the beam and the IR of the same term.
     defp sort_map_pairs(%IR.MapType{data: data}) do
@@ -8933,6 +8938,10 @@ defmodule Hologram.CompilerTest do
 
       def opts_by_name, do: @opts_by_name
 
+      def opts_maps_by_name, do: @opts_maps_by_name
+
+      def variable_map(limit), do: %{default: 1, max: limit, server_only: true}
+
       def variable_opts(limit), do: [default: limit + 1, max: limit, server_only: true]
 
       def variable_tuple(limit), do: {:code, :integer, [default: 1, max: limit, server_only: true]}
@@ -8949,8 +8958,11 @@ defmodule Hologram.CompilerTest do
       assert sort_map_pairs(body_ir(result, :opts_by_name)) ==
                sort_map_pairs(IR.for_term!(hidden_opts_by_name()))
 
+      assert sort_map_pairs(body_ir(result, :opts_maps_by_name)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_maps_by_name()))
+
       # A copy never holds a variable, so the developer wrote these.
-      for name <- [:variable_opts, :variable_tuple] do
+      for name <- [:variable_map, :variable_opts, :variable_tuple] do
         assert function_clause_ir(result, name) == function_clause_ir(module_def, name)
       end
     end
@@ -8982,11 +8994,17 @@ defmodule Hologram.CompilerTest do
 
     test "puts the placeholder in the copies of an attribute list in a clause head" do
       functions = """
+      defstruct [:default, :max, :server_only]
+
       def list(@attributes), do: 1
 
       def opts_by_name(@opts_by_name), do: 1
 
+      def opts_maps_by_name(@opts_maps_by_name), do: 1
+
       def partial_bind({:code, :string, [default: default, server_only: true]}), do: default
+
+      def partial_map(%{default: default, server_only: true}), do: default
 
       def partial_pin(x, y) do
         case x do
@@ -8995,6 +9013,8 @@ defmodule Hologram.CompilerTest do
       end
 
       def partial_skip(default: "code-default", max_length: _, server_only: true), do: 1
+
+      def struct_fields(%__MODULE__{default: 1, max: 2, server_only: true}), do: 1
       """
 
       module_def = attribute_list_copies_ir(__MODULE__.AttributeListPatterns, functions)
@@ -9002,7 +9022,13 @@ defmodule Hologram.CompilerTest do
 
       expected_list = hidden_attribute_list(&%ServerOnly{__meta__: %{field: &1}})
 
-      for {name, expected} <- [list: expected_list, opts_by_name: hidden_opts_by_name()] do
+      expected_by_function = [
+        list: expected_list,
+        opts_by_name: hidden_opts_by_name(),
+        opts_maps_by_name: hidden_opts_maps_by_name()
+      ]
+
+      for {name, expected} <- expected_by_function do
         assert function_clause_ir(module_def, name).blame
 
         clause = function_clause_ir(result, name)
@@ -9012,8 +9038,8 @@ defmodule Hologram.CompilerTest do
         assert clause.blame == nil
       end
 
-      # A pattern that binds or skips a part of the options is what the developer wrote.
-      for name <- [:partial_bind, :partial_pin, :partial_skip] do
+      # A pattern of a struct, or one that binds or skips a part of the options, is what the developer wrote.
+      for name <- [:partial_bind, :partial_map, :partial_pin, :partial_skip, :struct_fields] do
         assert function_clause_ir(result, name) == function_clause_ir(module_def, name)
       end
     end
