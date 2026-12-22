@@ -131,12 +131,9 @@ defmodule Hologram.FrameworkTest do
     end
 
     test "uses the hand-written labels", %{client_runtime_status: {status, _warnings}} do
-      # Without the overrides they would be done, as macros have no Erlang dependencies.
+      # Without the override it would be done, as macros have no Erlang dependencies.
       assert %{status: :todo, progress: 0, dependencies: []} =
                status.elixir_funs_info[{Kernel.SpecialForms, :receive, 1}]
-
-      assert %{status: :todo, progress: 0, dependencies: []} =
-               status.elixir_funs_info[{Kernel, :dbg, 2}]
 
       # Without the override it would be done, as :erlang.hibernate/3 is ported.
       assert %{status: :todo, progress: 0} = status.elixir_funs_info[{Process, :hibernate, 3}]

@@ -159,11 +159,6 @@ defmodule Hologram.Framework do
   @stdlib_status_opts [
     in_progress_erlang_funs: [],
     overrides: %{
-      # The dbg overrides go when a feature test runs dbg in the browser. The code it expands to
-      # turns code into text at runtime, and it isn't checked yet that all of that runs there.
-      {Kernel, :dbg, 0} => {:todo, 0},
-      {Kernel, :dbg, 1} => {:todo, 0},
-      {Kernel, :dbg, 2} => {:todo, 0},
       # Goes when Process is compiled from bytecode (#2298). Until then it's compiled from IR, as code
       # that can't pause, where :erlang.hibernate/3 always raises.
       {Process, :hibernate, 3} => {:todo, 0},
