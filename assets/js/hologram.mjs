@@ -586,8 +586,9 @@ export default class Hologram {
     // A click that no pointer press came before - Enter on a focused link, a screen reader,
     // element.click() - finds nothing prefetched, and one whose press came long ago finds a stale
     // page, so the click fetches the page itself then. Its fetch is still on its way below, so the
-    // click confirms the navigation and the fetch finishes it.
-    Hologram.executePrefetchPageAction(action, eventTargetNode);
+    // click confirms the navigation and the fetch finishes it. Being a navigation's, the fetch
+    // binds the page's subscriptions with its request.
+    Hologram.executePrefetchPageAction(action, eventTargetNode, false);
 
     const mapKey = Hologram.#buildPrefetchedPagesMapKey(
       eventTargetNode,
@@ -614,7 +615,10 @@ export default class Hologram {
   }
 
   // Made public to make tests easier
-  static executePrefetchPageAction(action, eventTargetNode) {
+  //
+  // With isPrefetch false the fetch is the one of a click that found nothing prefetched (see
+  // executeLoadPrefetchedPageAction).
+  static executePrefetchPageAction(action, eventTargetNode, isPrefetch = true) {
     // The page will be loaded afresh rather than from what a prefetch would bring.
     if ($.isStopped()) {
       return;
@@ -638,13 +642,20 @@ export default class Hologram {
       // until the next mount.
       Hologram.#releasePrefetchClaim(Hologram.prefetchedPages.get(mapKey));
 
-      Hologram.prefetchedPages.set(mapKey, {
+      const mapValue = {
         isNavigateConfirmed: false,
         isPage: true,
         pagePath: pagePath,
         payload: null,
         timestamp: Date.now(),
-      });
+      };
+
+      Hologram.prefetchedPages.set(mapKey, mapValue);
+
+      // The click sets its navigation after the fetch starts, so it is read when asked for.
+      const fetchOpts = isPrefetch
+        ? {isPrefetch: true}
+        : {isTakenOver: () => $.navigationCount !== mapValue.navigation};
 
       // A prefetch keeps whatever the server described, a page or a redirect, and acts on it only
       // once the user commits to going there - following a redirect on hover would fetch pages
@@ -652,7 +663,14 @@ export default class Hologram {
       Client.fetchPage(
         toParam,
         (payload) => Hologram.handlePrefetchPageSuccess(mapKey, payload),
-        () => Hologram.handlePrefetchPageNotPage(mapKey),
+        () => {
+          // The entry can have timed out and been replaced by one of the same link, which is
+          // answered by a fetch of its own.
+          if (Hologram.prefetchedPages.get(mapKey) === mapValue) {
+            Hologram.handlePrefetchPageNotPage(mapKey);
+          }
+        },
+        fetchOpts,
       );
     }
   }
@@ -2895,6 +2913,12 @@ export default class Hologram {
         mountData.subReceiptAdds,
         mountData.subReceiptDrops,
       );
+
+      // The request of a prefetched page left the tab's subscriptions as they were. Before any
+      // action of the page runs, so that the commands they send wait for it.
+      if (mountData.isPrefetched) {
+        Client.bindSubscriptions(epoch);
+      }
     }
 
     Hologram.#enqueuePendingJsInteropActions();
@@ -3293,6 +3317,7 @@ export default class Hologram {
       claimedSubReceipts: payload.claimedSubReceipts ?? null,
       componentRegistry: Deserializer.deserialize(payload.componentRegistry),
       identityPeriod: payload.identityPeriod ?? null,
+      isPrefetched: payload.isPrefetched ?? false,
       pageDigest: payload.pageDigest,
       pageModule: pageModule,
       pageParams: Deserializer.deserialize(payload.pageParams),

@@ -934,6 +934,20 @@ describe("Client", () => {
 
       assert.deepStrictEqual(result, expected);
     });
+
+    it("says that it is a prefetch's when it is one", () => {
+      globalThis.Hologram.sync = null;
+
+      const result = Client.buildPageRequestPayload(true);
+
+      const expected = Type.map([
+        [Type.atom("client_claimed_sub_keys"), Type.list([])],
+        [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
+        [Type.atom("prefetch?"), Type.boolean(true)],
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+    });
   });
 
   describe("connect()", () => {
@@ -1247,6 +1261,40 @@ describe("Client", () => {
       // Redirects are for the browser to follow, not this fetch: one followed here would be
       // consumed out of sight.
       assert.equal(opts.redirect, "manual");
+    });
+
+    it("marks a prefetch in the request and in the payload it answers with", async () => {
+      fetchStub = sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      const expectedBody = Serializer.serialize(
+        Client.buildPageRequestPayload(true),
+        "server",
+      );
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub, {
+        isPrefetch: true,
+      });
+
+      assert.equal(fetchStub.firstCall.args[1].body, expectedBody);
+      assert.isTrue(onSuccessStub.firstCall.args[0].isPrefetched);
+    });
+
+    it("marks neither for a navigation", async () => {
+      fetchStub = sinon
+        .stub(globalThis, "fetch")
+        .resolves(pageDataResponse({type: "page"}));
+
+      const expectedBody = Serializer.serialize(
+        Client.buildPageRequestPayload(),
+        "server",
+      );
+
+      await Client.fetchPage(pageModule, onSuccessStub, onNotPageStub);
+
+      assert.equal(fetchStub.firstCall.args[1].body, expectedBody);
+      assert.notProperty(onSuccessStub.firstCall.args[0], "isPrefetched");
     });
 
     // A redirect answers by fetching the next page, so whatever the callback goes on to do is part

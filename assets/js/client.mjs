@@ -178,7 +178,9 @@ export default class Client {
   // The build values are the stream greeting's (see SyncStream.buildGreeting): a server of another
   // build turns the page down rather than hand this tab rows it would file under its own model. A
   // build without a data model sends neither, having no rows to file.
-  static buildPageRequestPayload() {
+  //
+  // A prefetch says that it is one, so that the server leaves the tab's subscriptions as they are.
+  static buildPageRequestPayload(isPrefetch = false) {
     const clientClaimedSubKeys = Array.from(
       App.subscriptionReceiptRegistry.entries.values(),
     ).map((triple) => Type.tuple([triple.data[0], triple.data[1]]));
@@ -195,6 +197,10 @@ export default class Client {
         [Type.atom("data_model_digest"), Type.bitstring(sync.dataModelDigest)],
         [Type.atom("protocol_version"), Type.integer(sync.protocolVersion)],
       );
+    }
+
+    if (isPrefetch) {
+      entries.push([Type.atom("prefetch?"), Type.boolean(true)]);
     }
 
     return Type.map(entries);
@@ -325,7 +331,10 @@ export default class Client {
       const response = await fetch(url, {
         method: "POST",
         headers: {"Content-Type": "application/json"},
-        body: Serializer.serialize($.buildPageRequestPayload(), "server"),
+        body: Serializer.serialize(
+          $.buildPageRequestPayload(isPrefetch),
+          "server",
+        ),
         redirect: "manual",
       });
 
@@ -349,6 +358,12 @@ export default class Client {
 
         // The mount starts the registry from these (see Hologram.#mountPage).
         payload.claimedSubReceipts = claimedSubReceipts;
+
+        // The server left the tab's subscriptions as they are, so the page's mount binds its own
+        // (see Hologram.#mountPage).
+        if (isPrefetch) {
+          payload.isPrefetched = true;
+        }
 
         await onSuccess(payload);
       } else {
