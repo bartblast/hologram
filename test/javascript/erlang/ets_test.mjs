@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertBoxedFalse,
   assertBoxedTrue,
+  assertPortOnceInTrace,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
   defineRuntimeGlobals,
@@ -2629,6 +2630,23 @@ describe("Erlang_Ets", () => {
         }
       }
     });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      for (const args of [
+        [tableName, a, integer(1)],
+        [tableName, a, integer(1), b],
+      ]) {
+        assertPortOnceInTrace(
+          "ets",
+          Erlang_Ets,
+          "lookup_element",
+          args,
+          "_lookup_element",
+          1,
+        );
+      }
+    });
   });
 
   describe("member/2", () => {
@@ -4584,6 +4602,23 @@ describe("Erlang_Ets", () => {
         }
       }
     });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      for (const args of [
+        [tableName, a, integer(1)],
+        [tableName, a, integer(1), tuple([a, integer(1)])],
+      ]) {
+        assertPortOnceInTrace(
+          "ets",
+          Erlang_Ets,
+          "update_counter",
+          args,
+          "_update_counter",
+          1,
+        );
+      }
+    });
   });
 
   // Most cases run with 3 and with 4 args, since the functions differ only for a missing key and for
@@ -4846,6 +4881,23 @@ describe("Erlang_Ets", () => {
             buildMultiArgumentErrorMsg([[1, message], ...otherErrors]),
           );
         }
+      }
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      for (const args of [
+        [tableName, a, pair(2, x)],
+        [tableName, a, pair(2, x), tuple([a, one])],
+      ]) {
+        assertPortOnceInTrace(
+          "ets",
+          Erlang_Ets,
+          "update_element",
+          args,
+          "_update_element",
+          1,
+        );
       }
     });
   });

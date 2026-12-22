@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   assertBoxedStrictEqual,
+  assertPortOnceInTrace,
   buildArgumentErrorMsg,
   defineRuntimeGlobals,
 } from "../support/helpers.mjs";
@@ -1045,6 +1046,18 @@ describe("Erlang_Unicode", () => {
         unicodeErrorFrame("characters_to_nfc_binary", Type.list([input])),
       ]);
     });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "unicode",
+        Erlang_Unicode,
+        "characters_to_nfc_binary",
+        [Type.atom("abc")],
+        "_normalize_to_binary",
+        3,
+      );
+    });
   });
 
   describe("characters_to_nfc_list/1", () => {
@@ -1934,6 +1947,18 @@ describe("Erlang_Unicode", () => {
         ),
       ]);
     });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "unicode",
+        Erlang_Unicode,
+        "characters_to_nfd_binary",
+        [Type.atom("abc")],
+        "_normalize_to_binary",
+        3,
+      );
+    });
   });
 
   describe("characters_to_nfkc_binary/1", () => {
@@ -2293,6 +2318,18 @@ describe("Erlang_Unicode", () => {
           Type.list([Type.atom("abc")]),
         ),
       ]);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "unicode",
+        Erlang_Unicode,
+        "characters_to_nfkc_binary",
+        [Type.atom("abc")],
+        "_normalize_to_binary",
+        3,
+      );
     });
   });
 
@@ -2709,6 +2746,18 @@ describe("Erlang_Unicode", () => {
           Type.list([Type.atom("abc")]),
         ),
       ]);
+    });
+
+    // Client-only
+    it("is in the trace once, above its caller", () => {
+      assertPortOnceInTrace(
+        "unicode",
+        Erlang_Unicode,
+        "characters_to_nfkd_binary",
+        [Type.atom("abc")],
+        "_normalize_to_binary",
+        3,
+      );
     });
   });
 });

@@ -169,12 +169,13 @@ const Erlang_Erl_Erts_Errors = {
     const isLocal = (term) =>
       ERTS.nodeTable.isLocal(term.node, term.segments.at(-1));
 
-    const mustBeLocalPid = (term) => {
+    // localError is the error for a local PID.
+    const mustBeLocalPid = (term, localError = "") => {
       if (!Type.isPid(term)) {
         return "not_pid";
       }
 
-      return isLocal(term) ? "" : "not_local_pid";
+      return isLocal(term) ? localError : "not_local_pid";
     };
 
     const mustBeLocalPort = (term) => {
@@ -327,6 +328,9 @@ const Erlang_Erl_Erts_Errors = {
       case "round":
       case "trunc":
         return ["not_number"];
+
+      case "alias":
+        return args?.length === 1 ? [mustBeOptionList(args[0])] : [];
 
       case "append_element":
         return ["not_tuple"];
@@ -558,7 +562,14 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "exit":
-        return args?.length === 2 ? ["bad_destination"] : [];
+      case "exit_signal":
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        return args.length === 3 && isCause("badopt")
+          ? ["", "", mustBeOptionList(args[2])]
+          : ["bad_destination"];
 
       case "fun_info": {
         if (args?.length === 1) {
@@ -658,6 +669,9 @@ const Erlang_Erl_Erts_Errors = {
       case "is_map_key":
         return ["", "not_map"];
 
+      case "is_process_alive":
+        return args?.length === 1 ? [mustBeLocalPid(args[0])] : [];
+
       case "is_record":
         if (args?.length === 2) {
           return ["not_atom"];
@@ -670,8 +684,12 @@ const Erlang_Erl_Erts_Errors = {
         return [];
 
       case "link": {
-        if (args?.length !== 1) {
+        if (args?.length !== 1 && args?.length !== 2) {
           return [];
+        }
+
+        if (args.length === 2 && isCause("badopt")) {
+          return ["", mustBeOptionList(args[1])];
         }
 
         if (Type.isPid(args[0])) {
@@ -775,9 +793,9 @@ const Erlang_Erl_Erts_Errors = {
         return ["range"];
       }
 
-      // OTP gives no text for a bad time_offset item, since its formatter has no clause for it.
+      // OTP gives no text for a bad time_offset item. For monitor/2 its formatter has no clause for it.
       case "monitor": {
-        if (args?.length !== 2) {
+        if (args?.length !== 2 && args?.length !== 3) {
           return [];
         }
 
@@ -785,18 +803,22 @@ const Erlang_Erl_Erts_Errors = {
           return ["invalid monitor type"];
         }
 
-        const [type, item] = args;
+        const [type, item, options] = args;
+        let itemError = "";
 
         switch (Type.isAtom(type) ? Type.atomToString(type) : null) {
           case "port":
-            return ["", mustBeLocalPort(item)];
+            itemError = mustBeLocalPort(item);
+            break;
 
           case "process":
-            return ["", Type.isPid(item) ? "" : "not_pid"];
-
-          default:
-            return [];
+            itemError = Type.isPid(item) ? "" : "not_pid";
+            break;
         }
+
+        return args.length === 3 && isCause("badopt")
+          ? ["", itemError, mustBeOptionList(options)]
+          : ["", itemError];
       }
 
       case "monitor_node": {
@@ -993,13 +1015,30 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "process_flag": {
-        if (args?.length !== 2) {
+        if (args?.length === 2) {
+          return isCause("badopt")
+            ? ["invalid process flag"]
+            : ["", "invalid value for this process flag"];
+        }
+
+        if (args?.length !== 3) {
           return [];
         }
 
-        return isCause("badopt")
-          ? ["invalid process flag"]
-          : ["", "invalid value for this process flag"];
+        const optionError =
+          Type.isAtom(args[1]) && Type.atomToString(args[1]) === "save_calls"
+            ? ""
+            : "invalid process flag";
+
+        if (isCause("badtype")) {
+          return [mustBeLocalPid(args[0], "dead_process"), optionError];
+        }
+
+        const pidError = mustBeLocalPid(args[0]);
+
+        return pidError === "" && optionError === ""
+          ? ["", "", "invalid value for process flag 'save_calls'"]
+          : [pidError, optionError];
       }
 
       case "ref_to_list":
@@ -1029,7 +1068,13 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "send":
-        return args?.length === 2 ? ["bad_destination"] : [];
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        return args.length === 3 && isCause("badopt")
+          ? ["", "", mustBeOptionList(args[2])]
+          : ["bad_destination"];
 
       case "send_after":
       case "start_timer": {
@@ -1149,6 +1194,9 @@ const Erlang_Erl_Erts_Errors = {
 
         return ["bad_universaltime"];
       }
+
+      case "unalias":
+        return args?.length === 1 ? ["not_ref"] : [];
 
       case "unlink":
         return args?.length === 1 ? ["not_pid"] : [];

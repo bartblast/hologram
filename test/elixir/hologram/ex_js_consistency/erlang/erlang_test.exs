@@ -16,7 +16,54 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   # The depth the tests of deeply nested terms use, the same as in the JavaScript tests.
   @deep_nesting 50_000
 
+  # The process flags with another value and the default for each. The default of a monitor_nodes flag
+  # is its count, which false gives and sets to 0.
+  @process_flags [
+    {:async_dist, true, false},
+    {:error_handler, :my_handler, :error_handler},
+    {:fullsweep_after, 3, 65_535},
+    {:max_heap_size, 9_000_000,
+     %{size: 0, kill: true, error_logger: true, include_shared_binaries: false}},
+    {:message_queue_data, :off_heap, :on_heap},
+    {:min_bin_vheap_size, 100_000, 46_422},
+    {:min_heap_size, 5_000, 233},
+    {:monitor_nodes, true, 0},
+    {{:monitor_nodes, %{node_type: :all}}, true, 0},
+    {:priority, :high, :normal},
+    {:save_calls, 10, 0},
+    {:scheduler, 1, 0},
+    {:sensitive, true, false},
+    {:trap_exit, true, false}
+  ]
+
   @erts_info [error_info: %{module: :erl_erts_errors}]
+
+  # Gives each flag of the caller a value other than its default, then checks that a process the
+  # spawner makes to run the function it gets has the default of each.
+  defp assert_default_process_flags(spawner) do
+    parent = self()
+    ref = make_ref()
+
+    read = fn ->
+      flags =
+        for {flag, _other, default} <- @process_flags do
+          {flag,
+           :erlang.process_flag(flag, if(default == 0, do: reset_value(flag), else: default))}
+        end
+
+      send(parent, {ref, flags})
+    end
+
+    for {flag, other, _default} <- @process_flags, do: :erlang.process_flag(flag, other)
+    spawner.(read)
+
+    assert_receive {^ref, flags}
+
+    # The test process may still have to load a module.
+    :erlang.process_flag(:error_handler, :error_handler)
+
+    assert flags == for({flag, _other, default} <- @process_flags, do: {flag, default})
+  end
 
   # Gives the start_time or end_time of the BEAM's clock in milliseconds.
   defp clock_limit(item) do
@@ -85,6 +132,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     :sys.get_state(:logger_proxy)
 
     reason
+  end
+
+  # The full map the BEAM keeps for the max_heap_size process flag.
+  defp max_heap_size(size) do
+    %{error_logger: true, include_shared_binaries: false, kill: true, size: size}
   end
 
   # The largest integer below the BEAM's integer size limit. The shift is wrapped, since the compiler
@@ -157,6 +209,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   defp remote_port do
     :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
   end
+
+  # The value that gives the old value of a flag whose default reads as 0.
+  defp reset_value(:monitor_nodes), do: false
+  defp reset_value({:monitor_nodes, _options}), do: false
+  defp reset_value(_flag), do: 0
 
   # Gives the fun's result. The new process starts with an empty process dictionary.
   defp run_in_new_process(fun) do
@@ -2438,6 +2495,94 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :abs, [:abc], @erts_info}
+    end
+  end
+
+  describe "alias/1" do
+    # The client-only tests have no counterparts here:
+    # "keeps whether priority was given"
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    # Sends two messages to an alias made with the options, and returns how many of them came.
+    defp count_delivered(opts) do
+      ref = :erlang.alias(opts)
+      send(ref, {ref, 1})
+      send(ref, {ref, 2})
+
+      # A process's signals to itself keep their order, so the ones to the alias are handled by now.
+      send(self(), {ref, :done})
+
+      count_until_done(ref, 0)
+    end
+
+    defp count_until_done(ref, count) do
+      receive do
+        {^ref, :done} -> count
+        {^ref, _number} -> count_until_done(ref, count + 1)
+      end
+    end
+
+    test "returns a new reference each time" do
+      ref_1 = :erlang.alias([])
+      ref_2 = :erlang.alias([])
+
+      assert is_reference(ref_1)
+      refute ref_1 == ref_2
+    end
+
+    test "makes an alias that takes any number of messages by default" do
+      assert count_delivered([]) == 2
+    end
+
+    test "explicit_unalias" do
+      assert count_delivered([:explicit_unalias]) == 2
+    end
+
+    test "reply makes an alias that takes one message" do
+      assert count_delivered([:reply]) == 1
+    end
+
+    test "the last one of explicit_unalias and reply wins" do
+      assert count_delivered([:reply, :explicit_unalias]) == 2
+      assert count_delivered([:explicit_unalias, :reply]) == 1
+    end
+
+    test "priority goes with either mode" do
+      assert count_delivered([:priority]) == 2
+      assert count_delivered([:reply, :priority]) == 1
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      for option <- [:a, :demonitor, {:alias, :reply}, 1] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid option in list"),
+                     {:erlang, :alias, [[:reply, option]]}
+      end
+    end
+
+    test "raises ArgumentError if the argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a list"),
+                   {:erlang, :alias, [:a]}
+    end
+
+    test "raises ArgumentError if the argument is an improper list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a proper list"),
+                   {:erlang, :alias, [[:reply | :a]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.alias(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :alias, [:a], @erts_info}
     end
   end
 
@@ -7267,6 +7412,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "exit/2" do
     # The client-only tests have no counterpart here:
     # "throws a ProcessExit outside the loop when the caller sends itself a reason that ends it"
+    # "is in the trace once, above its caller"
     # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     # Spawns a process that sets trap_exit, tells the caller it's ready, then sends the caller each
@@ -7449,7 +7595,119 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert is_pid(pid)
     end
 
-    test "does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference" do
+    # Spawns a process that sets trap_exit, makes an alias with the options, and then sends the
+    # caller each message it gets. Gives the process, a monitor on it and the alias.
+    defp spawn_with_alias(trap_exit, opts \\ []) do
+      test_pid = self()
+
+      {pid, monitor} =
+        spawn_monitor(fn ->
+          Process.flag(:trap_exit, trap_exit)
+          send(test_pid, {:alias, :erlang.alias(opts)})
+          forward_messages(test_pid)
+        end)
+
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert_receive {:alias, ref}
+      {pid, monitor, ref}
+    end
+
+    test "to an alias, ends a process that doesn't trap exits with the reason, and with killed for kill" do
+      {pid1, monitor1, ref1} = spawn_with_alias(false)
+      {pid2, monitor2, ref2} = spawn_with_alias(false)
+
+      assert :erlang.exit(ref1, :my_reason) === true
+      assert :erlang.exit(ref2, :kill) === true
+
+      assert_receive {:DOWN, ^monitor1, :process, ^pid1, :my_reason}
+      assert_receive {:DOWN, ^monitor2, :process, ^pid2, :killed}
+    end
+
+    test "to an alias, does nothing to a process that doesn't trap exits for normal" do
+      {pid, _monitor, ref} = spawn_with_alias(false)
+
+      assert :erlang.exit(ref, :normal) === true
+      send(pid, :alive)
+      assert_receive {:forwarded, :alive}
+    end
+
+    test "to an alias, gives a process that traps exits an EXIT message from the caller, but for kill" do
+      {pid, monitor, ref} = spawn_with_alias(true)
+      test_pid = self()
+
+      assert :erlang.exit(ref, :my_reason) === true
+      assert :erlang.exit(ref, :normal) === true
+
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :my_reason}}
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :normal}}
+
+      assert :erlang.exit(ref, :kill) === true
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :killed}
+    end
+
+    test "to an alias, ends the caller that sends its own alias a reason or kill" do
+      for {sent, expected} <- [my_reason: :my_reason, kill: :killed] do
+        {reason, _reached} =
+          run_in_process(fn _self ->
+            ref = :erlang.alias([])
+            :erlang.exit(ref, sent)
+          end)
+
+        assert reason == expected
+      end
+    end
+
+    test "to an alias, does nothing to the caller that sends its own alias normal when it doesn't trap exits" do
+      result =
+        run_in_process(fn _self ->
+          ref = :erlang.alias([])
+          assert :erlang.exit(ref, :normal) === true
+        end)
+
+      assert result == {:normal, true}
+    end
+
+    test "to an alias, gives the caller that traps exits an EXIT message for what it sends its own alias" do
+      test_pid = self()
+
+      {_reason, reached} =
+        run_in_process(fn self ->
+          Process.flag(:trap_exit, true)
+          ref = :erlang.alias([])
+          :erlang.exit(ref, :normal)
+          :erlang.exit(ref, :my_reason)
+
+          assert_receive {:EXIT, ^self, :normal}
+          assert_receive {:EXIT, ^self, :my_reason}
+          send(test_pid, :received)
+        end)
+
+      assert reached
+      assert_receive :received
+    end
+
+    test "to an alias, leaves a reply alias, which still takes one message" do
+      {_pid, _monitor, ref} = spawn_with_alias(true, [:reply])
+      test_pid = self()
+
+      assert :erlang.exit(ref, :my_reason) === true
+      send(ref, :a)
+      send(ref, :b)
+
+      assert_receive {:forwarded, {:EXIT, ^test_pid, :my_reason}}
+      assert_receive {:forwarded, :a}
+      refute_receive {:forwarded, :b}
+    end
+
+    test "to an alias, does nothing for an alias that was taken away" do
+      ref = :erlang.alias([])
+      :erlang.unalias(ref)
+
+      assert :erlang.exit(ref, :kill) === true
+    end
+
+    test "does nothing for a process that has ended, a PID or a port of the client's node from another creation, a process of another node, a port or a reference that is no alias" do
       {pid, monitor} = spawn_monitor(fn -> :ok end)
       assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
 
@@ -7492,6 +7750,320 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :exit, [:a, :my_reason], @erts_info}
+    end
+  end
+
+  # Sends the exit signal with each reason to the PID and to an alias of a process, or of the caller
+  # itself, trapping exits and not, and checks what the process gets or ends with. The function is
+  # exit/3 or exit_signal/2,3, called with the given args after the reason. A normal reason a process
+  # sends to its own PID ends it when ended_by_own_normal? is true.
+  defp assert_exit_signals(function, extra_args, ended_by_own_normal?) do
+    for own? <- [true, false],
+        alias? <- [true, false],
+        trap_exit <- [true, false],
+        reason <- [:normal, :kill, :my_reason] do
+      expected =
+        cond do
+          reason == :kill -> :killed
+          trap_exit -> {:shutdown, {:message, reason}}
+          reason != :normal -> reason
+          own? and not alias? and ended_by_own_normal? -> :normal
+          true -> {:shutdown, :no_message}
+        end
+
+      result = exit_signal_result(function, extra_args, own?, alias?, trap_exit, reason)
+
+      assert {{own?, alias?, trap_exit, reason}, result} ==
+               {{own?, alias?, trap_exit, reason}, expected}
+    end
+  end
+
+  # Gives the reason the process ends with. One that lives on after the signal ends with a shutdown
+  # reason that has the EXIT message it got, once it's told to go on.
+  defp exit_signal_result(function, extra_args, own?, alias?, trap_exit, reason) do
+    test_pid = self()
+
+    {pid, monitor} =
+      spawn_monitor(fn ->
+        Process.flag(:trap_exit, trap_exit)
+        dest = if alias?, do: :erlang.alias([]), else: self()
+        sender = if own?, do: self(), else: test_pid
+
+        if own?, do: true = apply(:erlang, function, [dest, reason | extra_args])
+
+        send(test_pid, {:dest, self(), dest})
+
+        receive do
+          {:go_on, ^test_pid} -> :ok
+        end
+
+        receive do
+          {:EXIT, ^sender, exit_reason} -> exit({:shutdown, {:message, exit_reason}})
+        after
+          0 -> exit({:shutdown, :no_message})
+        end
+      end)
+
+    # The process of an own signal can end before it sends its destination.
+    receive do
+      {:dest, ^pid, dest} ->
+        if not own? do
+          assert apply(:erlang, function, [dest, reason | extra_args]) === true
+        end
+
+        # Signals from one process to another come in order, so the exit signal is there first.
+        send(pid, {:go_on, test_pid})
+        assert_receive {:DOWN, ^monitor, :process, ^pid, down_reason}, 5_000
+        down_reason
+
+      {:DOWN, ^monitor, :process, ^pid, down_reason} ->
+        down_reason
+    after
+      5_000 -> flunk("the process neither ended nor went on")
+    end
+  end
+
+  # Sends exit signals with exit/3 or exit_signal/3 to the calling process, which traps exits and has an
+  # ordinary message, and checks that the EXIT message goes ahead of that one only when both the alias
+  # and the signal have the priority option.
+  defp assert_priority_exits(function) do
+    Process.flag(:trap_exit, true)
+    message = {:EXIT, self(), :my_reason}
+
+    for {dest, options, ahead?} <- [
+          {:erlang.alias([:priority]), [:priority], true},
+          {:erlang.alias([:priority]), [], false},
+          {:erlang.alias([]), [:priority], false},
+          {self(), [:priority], false}
+        ] do
+      send(self(), :ordinary)
+      assert apply(:erlang, function, [dest, :my_reason, options]) === true
+
+      assert_priority_order(message, :ordinary, ahead?)
+    end
+  end
+
+  # Checks which of the two messages in the mailbox is first, and takes them both out.
+  defp assert_priority_order(message, ordinary, ahead?) do
+    expected = if ahead?, do: [message, ordinary], else: [ordinary, message]
+
+    assert Process.info(self(), :messages) == {:messages, expected}
+    assert_received ^message
+    assert_received ^ordinary
+  end
+
+  # Like assert_priority_order/3 for a DOWN message and :ordinary, but waits for the DOWN first.
+  defp assert_down_order(down, ahead?) do
+    wait_for_message_count(2)
+    assert_priority_order(down, :ordinary, ahead?)
+  end
+
+  defp wait_for_message_count(count, attempts \\ 500) do
+    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
+
+    cond do
+      length >= count ->
+        :ok
+
+      attempts == 0 ->
+        flunk("expected #{count} messages, got #{length}")
+
+      true ->
+        Process.sleep(10)
+        wait_for_message_count(count, attempts - 1)
+    end
+  end
+
+  defp assert_exit_signal_goes_nowhere(function, extra_args) do
+    {pid, monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+    dests = [
+      pid,
+      remote_pid(node(), 7),
+      remote_pid(),
+      closed_port(),
+      other_creation_port(),
+      make_ref(),
+      remote_ref()
+    ]
+
+    for dest <- dests do
+      assert apply(:erlang, function, [dest, :kill | extra_args]) === true
+    end
+
+    assert Process.info(self(), :messages) == {:messages, []}
+  end
+
+  defp exit_error_frame(function, args) do
+    apply(:erlang, function, args)
+  rescue
+    _error -> hd(wrap_term(__STACKTRACE__))
+  end
+
+  describe "exit/3" do
+    @valid_options [[], [:priority], [:priority, :priority]]
+
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends each reason to the caller and to another process, by PID and alias, with each option" do
+      for options <- @valid_options do
+        assert_exit_signals(:exit, [options], true)
+      end
+    end
+
+    # The BEAM logs an error for each signal to a PID, reference or port of another creation.
+    @tag :capture_log
+    test "does nothing for a destination that is gone or of another node, with each option" do
+      for options <- @valid_options do
+        assert_exit_signal_goes_nowhere(:exit, [options])
+      end
+    end
+
+    test "priority puts the message ahead only through a priority alias" do
+      assert_priority_exits(:exit)
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      for dest <- [:a, remote_port()], options <- @valid_options do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid destination"),
+                     {:erlang, :exit, [dest, :my_reason, options]}
+      end
+    end
+
+    test "raises ArgumentError if an option is invalid, and sends nothing" do
+      for option <- [:a, 1, {:priority, true}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "invalid option in list"),
+                     {:erlang, :exit, [self(), :kill, [:priority, option]]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      for {options, text} <- [
+            {:priority, "not a list"},
+            {[:priority | :priority], "not a proper list"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, text),
+                     {:erlang, :exit, [self(), :kill, options]}
+      end
+    end
+
+    test "checks the options before the destination" do
+      args = [:a, :my_reason, [:a]]
+
+      assert exit_error_frame(:exit, args) ==
+               {:erlang, :exit, args, [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries the options for an invalid destination" do
+      args = [:a, :my_reason, []]
+
+      assert exit_error_frame(:exit, args) == {:erlang, :exit, args, @erts_info}
+    end
+  end
+
+  describe "exit_signal/2" do
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends each reason to the caller and to another process, by PID and alias" do
+      assert_exit_signals(:exit_signal, [], false)
+    end
+
+    # The BEAM logs an error for each signal to a PID, reference or port of another creation.
+    @tag :capture_log
+    test "does nothing for a destination that is gone or of another node" do
+      assert_exit_signal_goes_nowhere(:exit_signal, [])
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      for dest <- [:a, remote_port()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid destination"),
+                     {:erlang, :exit_signal, [dest, :my_reason]}
+      end
+    end
+
+    test "error frame carries args and error_info" do
+      args = [:a, :my_reason]
+
+      assert exit_error_frame(:exit_signal, args) == {:erlang, :exit_signal, args, @erts_info}
+    end
+  end
+
+  # exit_signal/3 is new in OTP 29.
+  if String.to_integer(System.otp_release()) >= 29 do
+    describe "exit_signal/3" do
+      @valid_options [[], [:priority], [:priority, :priority]]
+
+      # The client-only tests have no counterpart here:
+      # "is in the trace once, above its caller"
+      # "throws when the build doesn't ship the scheduler"
+
+      test "sends each reason to the caller and to another process, by PID and alias, with each option" do
+        for options <- @valid_options do
+          assert_exit_signals(:exit_signal, [options], false)
+        end
+      end
+
+      # The BEAM logs an error for each signal to a PID, reference or port of another creation.
+      @tag :capture_log
+      test "does nothing for a destination that is gone or of another node, with each option" do
+        for options <- @valid_options do
+          assert_exit_signal_goes_nowhere(:exit_signal, [options])
+        end
+      end
+
+      test "priority puts the message ahead only through a priority alias" do
+        assert_priority_exits(:exit_signal)
+      end
+
+      test "raises ArgumentError if the destination is invalid" do
+        for dest <- [:a, remote_port()], options <- @valid_options do
+          assert_error ArgumentError,
+                       build_argument_error_msg(1, "invalid destination"),
+                       {:erlang, :exit_signal, [dest, :my_reason, options]}
+        end
+      end
+
+      test "raises ArgumentError if an option is invalid, and sends nothing" do
+        for option <- [:a, 1, {:priority, true}] do
+          assert_error ArgumentError,
+                       build_argument_error_msg(3, "invalid option in list"),
+                       {:erlang, :exit_signal, [self(), :kill, [:priority, option]]}
+        end
+      end
+
+      test "raises ArgumentError if the options are not a proper list" do
+        for {options, text} <- [
+              {:priority, "not a list"},
+              {[:priority | :priority], "not a proper list"}
+            ] do
+          assert_error ArgumentError,
+                       build_argument_error_msg(3, text),
+                       {:erlang, :exit_signal, [self(), :kill, options]}
+        end
+      end
+
+      test "checks the options before the destination" do
+        args = [:a, :my_reason, [:a]]
+
+        assert exit_error_frame(:exit_signal, args) ==
+                 {:erlang, :exit_signal, args,
+                  [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      end
+
+      test "error frame carries the options for an invalid destination" do
+        args = [:a, :my_reason, []]
+
+        assert exit_error_frame(:exit_signal, args) == {:erlang, :exit_signal, args, @erts_info}
+      end
     end
   end
 
@@ -9754,6 +10326,65 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "is_process_alive/1" do
+    # The client-only test "throws when the build doesn't ship the scheduler, also for an invalid
+    # argument" has no counterpart here.
+
+    test "the process itself" do
+      assert :erlang.is_process_alive(self()) == true
+    end
+
+    test "process that waits" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.is_process_alive(pid) == true
+    end
+
+    test "process that hasn't run yet" do
+      pid = :erlang.spawn_opt(fn -> Process.sleep(:infinity) end, [:link])
+
+      assert :erlang.is_process_alive(pid) == true
+    end
+
+    test "process that has ended" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      assert :erlang.is_process_alive(pid) == false
+    end
+
+    test "process of another creation of the local node" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert :erlang.is_process_alive(pid) == false
+    end
+
+    test "raises ArgumentError if the process is of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a local pid"),
+                   {:erlang, :is_process_alive, [remote_pid()]}
+    end
+
+    test "raises ArgumentError if the argument is not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :is_process_alive, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.is_process_alive(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :is_process_alive, [:abc], @erts_info}
+    end
+  end
+
   # OTP 28 has no native records and no is_record/1.
   if String.to_integer(System.otp_release()) >= 29 do
     describe "is_record/1" do
@@ -10003,6 +10634,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "link/1" do
     # The client-only tests have no counterpart here:
     # "throws a ProcessExit outside the loop for a process of another node when the caller doesn't trap exits"
+    # "is in the trace once, above its caller"
     # "throws when the build doesn't ship the scheduler, also for an invalid argument"
 
     test "links the caller and the process with the PID" do
@@ -10132,6 +10764,166 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert noproc_frame == {:erlang, :link, [closed_port()], @erts_info}
+    end
+  end
+
+  describe "link/2" do
+    @valid_options [[], [:priority], [:priority, :priority]]
+
+    # The client-only tests have no counterpart here:
+    # "is in the trace once, above its caller"
+    # "throws when the build doesn't ship the scheduler"
+
+    test "links the caller and the process with the PID, with each option" do
+      for options <- @valid_options do
+        pid = spawn(fn -> Process.sleep(:infinity) end)
+
+        assert :erlang.link(pid, options) === true
+        assert {:links, [pid]} == Process.info(self(), :links)
+        assert {:links, [self()]} == Process.info(pid, :links)
+
+        Process.unlink(pid)
+      end
+    end
+
+    test "does nothing for the caller itself" do
+      for options <- @valid_options do
+        assert :erlang.link(self(), options) === true
+      end
+
+      assert {:links, []} == Process.info(self(), :links)
+    end
+
+    test "raises ErlangError for a process that has ended and a port" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      for target <- [pid, closed_port()], options <- @valid_options do
+        assert_error ErlangError,
+                     build_erlang_error_msg(":noproc"),
+                     {:erlang, :link, [target, options]}
+      end
+    end
+
+    test "gives a caller that traps exits an EXIT message for a process that has ended, a port and a process of another node" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      Process.flag(:trap_exit, true)
+
+      for {target, reason} <- [
+            {pid, :noproc},
+            {closed_port(), :noproc},
+            {remote_pid(), :noconnection}
+          ],
+          options <- @valid_options do
+        assert :erlang.link(target, options) === true
+        assert_receive {:EXIT, ^target, ^reason}
+      end
+    end
+
+    test "priority puts the EXIT message of the caller's side ahead" do
+      Process.flag(:trap_exit, true)
+
+      # Each has the options of the caller's links, in order.
+      for {option_lists, ahead?} <- [
+            {[[:priority]], true},
+            {[[]], false},
+            {[[], [:priority]], true},
+            {[[:priority], []], false},
+            {[[:priority], nil], false}
+          ] do
+        pid = spawn(fn -> Process.sleep(:infinity) end)
+        monitor = Process.monitor(pid)
+        send(self(), :ordinary)
+
+        for options <- option_lists do
+          if options, do: :erlang.link(pid, options), else: :erlang.link(pid)
+        end
+
+        # The DOWN comes after the EXIT.
+        Process.exit(pid, :b)
+        assert_receive {:DOWN, ^monitor, :process, ^pid, :b}
+
+        assert_priority_order({:EXIT, pid, :b}, :ordinary, ahead?)
+      end
+    end
+
+    test "priority puts an immediate EXIT message ahead" do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+      Process.flag(:trap_exit, true)
+
+      for {target, reason} <- [
+            {pid, :noproc},
+            {closed_port(), :noproc},
+            {remote_pid(), :noconnection}
+          ],
+          {options, ahead?} <- [{[], false}, {[:priority], true}] do
+        send(self(), :ordinary)
+        :erlang.link(target, options)
+
+        # The EXIT can take a moment, and the DOWN comes after it.
+        type = if is_port(target), do: :port, else: :process
+        monitor = :erlang.monitor(type, target)
+        assert_receive {:DOWN, ^monitor, ^type, _item, ^reason}
+
+        assert_priority_order({:EXIT, target, reason}, :ordinary, ahead?)
+      end
+    end
+
+    test "raises ArgumentError if the first argument is not a pid or a port" do
+      for options <- @valid_options do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "not a pid or a port"),
+                     {:erlang, :link, [:a, options]}
+      end
+    end
+
+    test "raises ArgumentError if the first argument is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(
+                     1,
+                     "the port identifier does not refer to an existing port"
+                   ),
+                   {:erlang, :link, [remote_port(), []]}
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      for option <- [:a, 1, {:priority, true}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid option in list"),
+                     {:erlang, :link, [self(), [:priority, option]]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      for {options, text} <- [
+            {:priority, "not a list"},
+            {[:priority | :priority], "not a proper list"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, text),
+                     {:erlang, :link, [self(), options]}
+      end
+    end
+
+    test "checks the options before the first argument" do
+      args = [:a, [:a]]
+
+      assert link_error_frame(args) ==
+               {:erlang, :link, args, [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries the options for an invalid first argument and noproc" do
+      for target <- [:a, closed_port()] do
+        assert link_error_frame([target, []]) == {:erlang, :link, [target, []], @erts_info}
+      end
+    end
+
+    defp link_error_frame(args) do
+      apply(:erlang, :link, args)
+    rescue
+      _error -> hd(wrap_term(__STACKTRACE__))
     end
   end
 
@@ -13037,6 +13829,256 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "monitor/3" do
+    # The client-only tests have no counterparts here:
+    # "keeps whether priority was given, on the monitor and not on its alias"
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    @monitor_alias_modes [:explicit_unalias, :demonitor, :reply_demonitor]
+
+    # Sends the messages to the reference, and returns the ones that came through.
+    defp deliver_through(ref, messages) do
+      Enum.each(messages, &send(ref, {ref, &1}))
+
+      # A process's signals to itself keep their order, so the ones to the alias are handled by now.
+      send(self(), {ref, :done})
+
+      collect_until_done(ref)
+    end
+
+    defp collect_until_done(ref) do
+      receive do
+        {^ref, :done} -> []
+        {^ref, message} -> [message | collect_until_done(ref)]
+      end
+    end
+
+    test "with no options is like monitor/2" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref = :erlang.monitor(:process, pid, [])
+      assert deliver_through(ref, [1]) == []
+
+      Process.exit(pid, :my_reason)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "the tag takes the place of DOWN when the process ends" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref = :erlang.monitor(:process, pid, tag: {:my_tag, 1})
+      Process.exit(pid, :my_reason)
+
+      assert_receive {{:my_tag, 1}, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "the tag takes the place of DOWN in the messages sent at once" do
+      dead_pid = remote_pid(node(), 7)
+      remote_pid = remote_pid()
+      port = closed_port()
+
+      for {type, item, down_item, reason} <- [
+            {:process, dead_pid, dead_pid, :noproc},
+            {:process, :my_name, {:my_name, node()}, :noproc},
+            {:process, remote_pid, remote_pid, :noconnection},
+            {:port, port, port, :noproc}
+          ] do
+        ref = :erlang.monitor(type, item, tag: {:my_tag, 1})
+        assert_receive {{:my_tag, 1}, ^ref, ^type, ^down_item, ^reason}
+      end
+    end
+
+    test "takes the options for a monitor of a live process by its name" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_monitor_6, pid)
+
+      ref =
+        :erlang.monitor(:process, :my_name_to_monitor_6, alias: :demonitor, tag: {:my_tag, 1})
+
+      assert deliver_through(ref, [1]) == [1]
+      Process.exit(pid, :my_reason)
+
+      assert_receive {{:my_tag, 1}, ^ref, :process, {:my_name_to_monitor_6, node}, :my_reason}
+                     when node == node()
+
+      assert :erlang.unalias(ref) == false
+    end
+
+    test "each alias mode takes messages until its monitor is taken away" do
+      for {mode, received, active?, received_afterwards} <- [
+            {:explicit_unalias, [1, 2], true, [3]},
+            {:demonitor, [1, 2], true, []},
+            {:reply_demonitor, [1], false, []}
+          ] do
+        pid = spawn_link(fn -> Process.sleep(:infinity) end)
+        ref = :erlang.monitor(:process, pid, alias: mode)
+
+        assert deliver_through(ref, [1, 2]) == received
+        assert :erlang.demonitor(ref, [:info]) == active?
+        assert deliver_through(ref, [3]) == received_afterwards
+      end
+    end
+
+    test "only an explicit_unalias alias stays after the DOWN, also after one sent at once" do
+      for mode <- @monitor_alias_modes do
+        pid = spawn(fn -> Process.sleep(:infinity) end)
+        ref = :erlang.monitor(:process, pid, alias: mode)
+        Process.exit(pid, :my_reason)
+        assert_receive {:DOWN, ^ref, :process, ^pid, :my_reason}
+
+        for {type, item} <- [
+              {:process, pid},
+              {:process, :my_name},
+              {:process, remote_pid()},
+              {:port, closed_port()}
+            ] do
+          immediate_ref = :erlang.monitor(type, item, alias: mode)
+          assert_receive {:DOWN, ^immediate_ref, ^type, _item, _reason}
+          assert_alias_after_down(immediate_ref, mode)
+        end
+
+        assert_alias_after_down(ref, mode)
+      end
+    end
+
+    defp assert_alias_after_down(ref, mode) do
+      kept? = mode == :explicit_unalias
+
+      assert deliver_through(ref, [1]) == if(kept?, do: [1], else: [])
+      assert :erlang.unalias(ref) == kept?
+    end
+
+    test "makes no alias for a monitor of the caller on itself" do
+      :erlang.register(:my_name_to_monitor_5, self())
+
+      for mode <- @monitor_alias_modes, item <- [self(), :my_name_to_monitor_5] do
+        ref = :erlang.monitor(:process, item, alias: mode)
+
+        assert deliver_through(ref, [1]) == []
+        assert :erlang.unalias(ref) == false
+      end
+    end
+
+    test "makes an alias for a monitor of the time offset" do
+      for mode <- @monitor_alias_modes do
+        ref = :erlang.monitor(:time_offset, :clock_service, alias: mode)
+        reply? = mode == :reply_demonitor
+
+        assert deliver_through(ref, [1, 2]) == if(reply?, do: [1], else: [1, 2])
+        assert :erlang.demonitor(ref, [:info]) == not reply?
+      end
+    end
+
+    test "the last one of repeated options wins" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref =
+        :erlang.monitor(:process, pid,
+          tag: :a,
+          alias: :reply_demonitor,
+          tag: :b,
+          alias: :explicit_unalias
+        )
+
+      Process.exit(pid, :my_reason)
+
+      assert_receive {:b, ^ref, :process, ^pid, :my_reason}
+      assert :erlang.unalias(ref) == true
+    end
+
+    test "priority puts the DOWN message ahead when the process ends" do
+      for {options, tag, ahead?} <- [
+            {[], :DOWN, false},
+            {[:priority], :DOWN, true},
+            {[:priority, tag: :my_tag], :my_tag, true},
+            {[:priority, alias: :demonitor], :DOWN, true}
+          ] do
+        pid = spawn(fn -> Process.sleep(:infinity) end)
+        send(self(), :ordinary)
+        ref = :erlang.monitor(:process, pid, options)
+        Process.exit(pid, :my_reason)
+
+        assert_down_order({tag, ref, :process, pid, :my_reason}, ahead?)
+      end
+    end
+
+    test "priority puts a DOWN message sent at once ahead" do
+      {dead_pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^dead_pid, :normal}
+
+      named_item = {:my_name, node()}
+      port = closed_port()
+      remote_pid = remote_pid()
+
+      for {type, item, down_item, reason} <- [
+            {:process, dead_pid, dead_pid, :noproc},
+            {:process, :my_name, named_item, :noproc},
+            {:process, remote_pid, remote_pid, :noconnection},
+            {:port, port, port, :noproc},
+            {:port, :my_name, named_item, :noproc}
+          ],
+          {options, ahead?} <- [
+            {[], false},
+            {[:priority], true},
+            {[:priority, alias: :explicit_unalias], true}
+          ] do
+        send(self(), :ordinary)
+        ref = :erlang.monitor(type, item, options)
+
+        assert_down_order({:DOWN, ref, type, down_item, reason}, ahead?)
+      end
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      for option <- [
+            :a,
+            :alias,
+            :tag,
+            {:alias, :reply},
+            {:alias, 1},
+            {:tag, :a, :b},
+            {:priority, true},
+            {1, :a},
+            1
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "invalid option in list"),
+                     {:erlang, :monitor, [:process, self(), [:priority, option]]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      for {options, message} <- [{:a, "not a list"}, {[:priority | :a], "not a proper list"}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:erlang, :monitor, [:process, self(), options]}
+      end
+    end
+
+    test "checks the options before the type and the item" do
+      for args <- [[:a, self(), [:a]], [:process, 1, [:a]], [:time_offset, :a, [:a]]] do
+        assert monitor_error_frame(args) ==
+                 {:erlang, :monitor, args,
+                  [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      end
+    end
+
+    test "error frame carries the options for a bad type and a bad item" do
+      assert monitor_error_frame([:a, 1, []]) ==
+               {:erlang, :monitor, [:a, 1, []],
+                [error_info: %{cause: :badtype, module: :erl_erts_errors}]}
+
+      assert monitor_error_frame([:process, 1, []]) ==
+               {:erlang, :monitor, [:process, 1, []], @erts_info}
+    end
+
+    defp monitor_error_frame(args) do
+      apply(:erlang, :monitor, args)
+    rescue
+      _error -> hd(wrap_term(__STACKTRACE__))
+    end
+  end
+
   # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
   # always `hologram_client`.
   describe "monitor_node/2" do
@@ -15118,7 +16160,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "process_flag/2" do
     # The client-only tests have no counterpart here:
-    # "throws the error of a function that isn't ported for the other flags"
+    # "raises ArgumentError if a heap size is past the largest one", since the BEAM crashes there
+    # "raises ArgumentError if the flag is the name of a monitor_nodes counter"
     # "throws when the build doesn't ship the scheduler, also for an invalid flag"
 
     test "sets trap_exit and gives its old value" do
@@ -15146,6 +16189,202 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert {:trap_exit, false} == Process.info(self(), :trap_exit)
     end
 
+    test "sets the other flags and gives their old values" do
+      run_in_new_process(fn ->
+        for {flag, default, value} <- [
+              {:async_dist, false, true},
+              {:error_handler, :error_handler, :a},
+              {:fullsweep_after, 65_535, 10},
+              {:max_heap_size, max_heap_size(0), max_heap_size(5_000_000)},
+              {:message_queue_data, :on_heap, :off_heap},
+              {:min_bin_vheap_size, 46_422, 75_113},
+              {:min_heap_size, 233, 376},
+              {:priority, :normal, :max},
+              {:save_calls, 0, 10_000},
+              {:scheduler, 0, 1},
+              {:sensitive, false, true}
+            ] do
+          assert :erlang.process_flag(flag, value) == default
+          assert :erlang.process_flag(flag, default) == value
+          assert :erlang.process_flag(flag, default) == default
+        end
+      end)
+    end
+
+    test "sets the flags of the process that calls it" do
+      old_value = :erlang.process_flag(:priority, :normal)
+
+      result =
+        run_in_new_process(fn ->
+          :erlang.process_flag(:priority, :high)
+          :erlang.process_flag(:priority, :low)
+        end)
+
+      assert result == :high
+      assert :erlang.process_flag(:priority, old_value) == :normal
+    end
+
+    test "keeps some values in another form" do
+      run_in_new_process(fn ->
+        for {flag, value, expected} <- [
+              {:fullsweep_after, 65_536, 0},
+              {:fullsweep_after, 70_000, 4_464},
+              {:fullsweep_after, 2 ** 59 - 1, 65_535},
+              {:min_bin_vheap_size, 0, 46_422},
+              {:min_bin_vheap_size, 46_423, 75_113},
+              {:min_heap_size, 0, 233},
+              {:min_heap_size, 233, 233},
+              {:min_heap_size, 234, 376},
+              {:min_heap_size, 1_000, 1_598},
+              {:min_heap_size, 1_599, 2_586},
+              {:min_heap_size, 100_000, 121_536},
+              {:min_heap_size, 1_000_000, 1_199_557},
+              {:min_heap_size, 5_000_000, 5_157_867}
+            ] do
+          :erlang.process_flag(flag, value)
+          assert :erlang.process_flag(flag, 0) == expected
+        end
+      end)
+    end
+
+    test "keeps max_heap_size as the full map, with defaults for the missing keys" do
+      options = %{
+        size: 5_000_000,
+        kill: false,
+        error_logger: false,
+        include_shared_binaries: true,
+        a: 1
+      }
+
+      run_in_new_process(fn ->
+        :erlang.process_flag(:max_heap_size, options)
+
+        assert :erlang.process_flag(:max_heap_size, 6_000_000) == Map.delete(options, :a)
+        assert :erlang.process_flag(:max_heap_size, 0) == max_heap_size(6_000_000)
+      end)
+    end
+
+    test "takes a max_heap_size from the process's min_heap_size up, or 0" do
+      run_in_new_process(fn ->
+        # Rounded up to 5_157_867
+        :erlang.process_flag(:min_heap_size, 5_000_000)
+
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this process flag"),
+                     {:erlang, :process_flag, [:max_heap_size, 5_157_866]}
+
+        :erlang.process_flag(:max_heap_size, 5_157_867)
+
+        # min_heap_size can go above the limit
+        :erlang.process_flag(:min_heap_size, 5_157_868)
+
+        assert :erlang.process_flag(:max_heap_size, 0) == max_heap_size(5_157_867)
+      end)
+    end
+
+    test "counts how many times monitor_nodes was turned on" do
+      run_in_new_process(fn ->
+        counts =
+          for value <- [true, true, true, false, false] do
+            :erlang.process_flag(:monitor_nodes, value)
+          end
+
+        assert counts == [0, 1, 2, 3, 0]
+      end)
+    end
+
+    test "counts monitor_nodes separately for each set of options" do
+      # The flags in one group share a counter
+      groups = [
+        [:monitor_nodes, {:monitor_nodes, []}],
+        [
+          {:monitor_nodes, %{}},
+          {:monitor_nodes, %{nodedown_reason: false}},
+          {:monitor_nodes, %{connection_id: false, nodedown_reason: false}}
+        ],
+        [{:monitor_nodes, %{node_type: :all}}],
+        [
+          {:monitor_nodes, %{node_type: :visible}},
+          {:monitor_nodes, %{node_type: :visible, connection_id: false}}
+        ],
+        [{:monitor_nodes, %{node_type: :hidden}}],
+        [{:monitor_nodes, %{nodedown_reason: true}}],
+        [{:monitor_nodes, %{connection_id: true}}],
+        [{:monitor_nodes, %{connection_id: true, nodedown_reason: true}}],
+        [{:monitor_nodes, %{node_type: :all, connection_id: true}}]
+      ]
+
+      run_in_new_process(fn ->
+        for group <- groups, {flag, index} <- Enum.with_index(group) do
+          assert :erlang.process_flag(flag, true) == index
+        end
+
+        for [flag | _rest] = group <- groups do
+          assert :erlang.process_flag(flag, false) == length(group)
+        end
+      end)
+    end
+
+    test "raises ArgumentError if the monitor_nodes options are invalid" do
+      for options <- [
+            :a,
+            1,
+            [:nodedown_reason],
+            %{a: 1},
+            %{1 => true},
+            %{node_type: :a},
+            %{node_type: 1},
+            %{connection_id: 1},
+            %{nodedown_reason: :a}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this process flag"),
+                     {:erlang, :process_flag, [{:monitor_nodes, options}, true]}
+      end
+    end
+
+    test "raises ArgumentError if the monitor_nodes value is not a boolean" do
+      for flag <- [:monitor_nodes, {:monitor_nodes, []}, {:monitor_nodes, %{}}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this process flag"),
+                     {:erlang, :process_flag, [flag, 1]}
+      end
+    end
+
+    test "raises ArgumentError if the value of another flag is invalid" do
+      for {flag, value} <- [
+            {:async_dist, 1},
+            {:error_handler, 1},
+            {:fullsweep_after, -1},
+            {:fullsweep_after, 2 ** 59},
+            {:max_heap_size, :a},
+            {:max_heap_size, -1},
+            {:max_heap_size, 2 ** 59},
+            {:max_heap_size, 232},
+            {:max_heap_size, %{}},
+            {:max_heap_size, %{size: :a}},
+            {:max_heap_size, %{size: 5_000_000, kill: 1}},
+            {:message_queue_data, :mixed},
+            {:min_bin_vheap_size, -1},
+            {:min_bin_vheap_size, 2 ** 59},
+            {:min_heap_size, :a},
+            {:min_heap_size, -1},
+            {:min_heap_size, 2 ** 59},
+            {:priority, :a},
+            {:priority, 1},
+            {:save_calls, :a},
+            {:save_calls, -1},
+            {:save_calls, 10_001},
+            {:scheduler, -1},
+            {:scheduler, :a},
+            {:sensitive, 1}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "invalid value for this process flag"),
+                     {:erlang, :process_flag, [flag, value]}
+      end
+    end
+
     test "raises ArgumentError if the trap_exit value is not a boolean" do
       assert_error ArgumentError,
                    build_argument_error_msg(2, "invalid value for this process flag"),
@@ -15159,9 +16398,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
 
     test "raises ArgumentError if the flag is not an atom" do
-      assert_error ArgumentError,
-                   build_argument_error_msg(1, "invalid process flag"),
-                   {:erlang, :process_flag, [1, true]}
+      for flag <- [1, {:a, 1}, {:monitor_nodes, [], 1}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid process flag"),
+                     {:erlang, :process_flag, [flag, true]}
+      end
     end
 
     test "error frame carries args and error_info" do
@@ -15188,6 +16429,17 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert badopt_frame ==
                {:erlang, :process_flag, [:a, 1],
                 [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+
+      save_calls_frame =
+        try do
+          :erlang.process_flag(:save_calls, flag)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert save_calls_frame ==
+               {:erlang, :process_flag, [:save_calls, :a],
+                [error_info: %{cause: :none, module: :erl_erts_errors}]}
     end
   end
 
@@ -16019,7 +17271,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "send/2" do
     @message {:my_message, 1}
 
-    # The client-only test has no counterpart here:
+    # The client-only tests have no counterpart here:
+    # "an error has no frame of the private port"
     # "throws when the build doesn't ship the scheduler, also for an invalid destination"
 
     test "sends to the process itself" do
@@ -16077,6 +17330,25 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       refute_received @message
 
       end_process(pid)
+    end
+
+    test "sends to an alias" do
+      ref = :erlang.alias([])
+
+      assert :erlang.send(ref, @message) === @message
+      assert_receive @message
+    end
+
+    test "drops a message to an alias of an ended process" do
+      parent = self()
+
+      {pid, monitor} = spawn_monitor(fn -> send(parent, {:alias, :erlang.alias([])}) end)
+
+      assert_receive {:alias, ref}
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      assert :erlang.send(ref, @message) === @message
+      refute_received @message
     end
 
     test "drops a message to an ended process" do
@@ -16161,6 +17433,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
                    {:erlang, :send, [1, @message]}
     end
 
+    test "raises ArgumentError if the destination is a port of another node" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "invalid destination"),
+                   {:erlang, :send, [remote_port(), @message]}
+    end
+
     test "raises ArgumentError if the name in a tuple is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "invalid destination"),
@@ -16190,6 +17468,169 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         end
 
       assert top_frame == {:erlang, :send, [1, :a], @erts_info}
+    end
+  end
+
+  describe "send/3" do
+    @message {:my_message, 1}
+
+    @valid_options [
+      [],
+      [:noconnect],
+      [:nosuspend],
+      [:priority],
+      [:noconnect, :nosuspend, :priority, :noconnect]
+    ]
+
+    # The client-only tests have no counterpart here:
+    # "an error has no frame of the private port"
+    # "throws when the build doesn't ship the scheduler"
+
+    test "sends to each kind of local destination, with each option" do
+      :erlang.register(:my_name_to_send_3_to_1, self())
+
+      for options <- @valid_options,
+          dest <- [
+            self(),
+            :my_name_to_send_3_to_1,
+            {:my_name_to_send_3_to_1, node()},
+            :erlang.alias([])
+          ] do
+        assert :erlang.send(dest, @message, options) == :ok
+        assert_receive @message
+        refute_received @message
+      end
+    end
+
+    test "sends to another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      assert :erlang.send(pid, @message, []) == :ok
+      assert Process.info(pid, :messages) == {:messages, [@message]}
+      refute_received @message
+    end
+
+    test "a reply alias takes one message" do
+      ref = :erlang.alias([:reply])
+
+      assert :erlang.send(ref, @message, []) == :ok
+      assert :erlang.send(ref, @message, []) == :ok
+
+      assert_receive @message
+      refute_receive @message, 10
+    end
+
+    test "priority puts the message ahead only through a priority alias" do
+      priority_monitor =
+        :erlang.monitor(:time_offset, :clock_service, [:priority, alias: :explicit_unalias])
+
+      for {dest, options, ahead?} <- [
+            {:erlang.alias([:priority]), [:priority], true},
+            {:erlang.alias([:reply, :priority]), [:nosuspend, :priority, :noconnect], true},
+            {:erlang.alias([:priority]), [], false},
+            {:erlang.alias([:priority]), [:nosuspend], false},
+            {:erlang.alias([]), [:priority], false},
+            {priority_monitor, [:priority], false},
+            {self(), [:priority], false}
+          ] do
+        send(self(), :ordinary)
+        assert :erlang.send(dest, @message, options) == :ok
+
+        assert_priority_order(@message, :ordinary, ahead?)
+      end
+    end
+
+    # The BEAM logs an error for each message to a PID, reference or port of another creation.
+    @tag :capture_log
+    test "drops a message to a destination of the client's node that is gone, with each option" do
+      {ended_pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^ended_pid, :normal}
+
+      for options <- @valid_options,
+          dest <- [
+            ended_pid,
+            remote_pid(node(), 7),
+            make_ref(),
+            remote_ref(node(), 7),
+            closed_port(),
+            other_creation_port(),
+            {:my_unregistered_name, node()},
+            {:undefined, node()}
+          ] do
+        assert :erlang.send(dest, @message, options) == :ok
+      end
+
+      refute_received @message
+    end
+
+    test "drops a message to another node, and returns noconnect with that option" do
+      :erlang.register(:my_name_to_send_3_to_2, self())
+
+      for dest <- [remote_pid(), remote_ref(), {:my_name_to_send_3_to_2, :a@host}] do
+        assert Enum.map(@valid_options, &:erlang.send(dest, @message, &1)) ==
+                 [:ok, :noconnect, :ok, :ok, :noconnect]
+      end
+
+      refute_received @message
+    end
+
+    test "raises ArgumentError if the destination is invalid" do
+      for dest <- [
+            1,
+            :my_unregistered_name,
+            :undefined,
+            remote_port(),
+            {1, node()},
+            {:a, 1},
+            {:a, :b, :c}
+          ],
+          options <- @valid_options do
+        assert_error ArgumentError,
+                     build_argument_error_msg(1, "invalid destination"),
+                     {:erlang, :send, [dest, @message, options]}
+      end
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      for option <- [:a, 1, {:priority, true}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "invalid option in list"),
+                     {:erlang, :send, [self(), @message, [:noconnect, option]]}
+      end
+
+      refute_received @message
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      for {options, text} <- [
+            {:a, "not a list"},
+            {[:noconnect | :nosuspend], "not a proper list"}
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, text),
+                     {:erlang, :send, [self(), @message, options]}
+      end
+
+      refute_received @message
+    end
+
+    test "checks the options before the destination" do
+      args = [1, @message, [:a]]
+
+      assert send_error_frame(args) ==
+               {:erlang, :send, args, [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+    end
+
+    test "error frame carries the options for an invalid destination" do
+      args = [1, @message, []]
+
+      assert send_error_frame(args) == {:erlang, :send, args, @erts_info}
+    end
+
+    defp send_error_frame(args) do
+      apply(:erlang, :send, args)
+    rescue
+      _error -> hd(wrap_term(__STACKTRACE__))
     end
   end
 
@@ -16845,6 +18286,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert_receive {:EXIT, ^pid, :boom}
     end
 
+    test "the new process's flags have the defaults, whatever the parent's flags are" do
+      assert_default_process_flags(&:erlang.spawn_link(:erlang, :apply, [&1, []]))
+    end
+
     test "raises ArgumentError if the first argument is not an atom" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "not an atom"),
@@ -16895,8 +18340,34 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "spawn_opt/4" do
+    @spawn_flag_defaults [
+      async_dist: false,
+      fullsweep_after: 65_535,
+      max_heap_size: %{size: 0, kill: true, error_logger: true, include_shared_binaries: false},
+      message_queue_data: :on_heap,
+      min_bin_vheap_size: 46_422,
+      min_heap_size: 233,
+      priority: :normal,
+      scheduler: 0
+    ]
+
+    # Spawns a process that sets the flag, and returns the old value it got.
+    defp child_flag(name, options) do
+      parent = self()
+      ref = make_ref()
+
+      read = fn ->
+        send(parent, {ref, :erlang.process_flag(name, @spawn_flag_defaults[name])})
+      end
+
+      :erlang.spawn_opt(:erlang, :apply, [read, []], options)
+
+      assert_receive {^ref, value}
+      value
+    end
+
     # The client-only tests have no counterpart here:
-    # "throws for {link, Opts} and {monitor, Opts} with options, after checking the other options and the arguments"
+    # "raises ArgumentError for a min size past the largest heap size"
     # "raises ArgumentError for a scheduler other than 0 and 1"
     # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
@@ -16915,6 +18386,28 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert {:links, [self_pid]} = Process.info(self(), :links)
       assert self_pid == pid
+    end
+
+    test "with priority inside link, the last link option with a list sets the priority of the caller's side" do
+      Process.flag(:trap_exit, true)
+
+      for {options, ahead?} <- [
+            {[link: []], false},
+            {[link: [:priority]], true},
+            {[{:link, [:priority]}, :link], true},
+            {[:link, {:link, [:priority]}], true},
+            {[link: [], link: [:priority]], true},
+            {[link: [:priority], link: []], false},
+            {[{:link, [:priority]}, {:link, []}, :link], false}
+          ] do
+        send(self(), :ordinary)
+        {pid, monitor} = :erlang.spawn_opt(:erlang, :exit, [:boom], [:monitor | options])
+
+        # The DOWN comes after the EXIT.
+        assert_receive {:DOWN, ^monitor, :process, ^pid, :boom}
+
+        assert_priority_order({:EXIT, pid, :boom}, :ordinary, ahead?)
+      end
     end
 
     test "with monitor returns the PID and the monitor's reference, and monitors the new process before it runs" do
@@ -16978,6 +18471,151 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       assert Process.info(self(), :monitors) == {:monitors, []}
     end
 
+    test "the new process's flags are the options" do
+      cases = [
+        {:async_dist, true, true},
+        {:fullsweep_after, 10, 10},
+        {:fullsweep_after, 70_000, 4_464},
+        {:max_heap_size, 5_000, max_heap_size(5_000)},
+        {:max_heap_size, %{size: 233, kill: false, other: 1},
+         %{max_heap_size(233) | kill: false}},
+        {:message_queue_data, :off_heap, :off_heap},
+        {:min_heap_size, 1_000, 1_598},
+        {:priority, :max, :max},
+        {:scheduler, 1, 1}
+      ]
+
+      for {name, value, expected} <- cases do
+        assert child_flag(name, [{name, value}]) == expected
+      end
+    end
+
+    test "the new process's flags keep min_bin_vheap_size only next to some of the other options" do
+      min_bin_vheap_size = {:min_bin_vheap_size, 46_423}
+
+      for others <- [[], [:link], [async_dist: true], [message_queue_data: :off_heap]] do
+        assert child_flag(:min_bin_vheap_size, [min_bin_vheap_size | others]) == 46_422
+      end
+
+      for other <- [
+            fullsweep_after: 65_535,
+            max_heap_size: 0,
+            min_heap_size: 0,
+            priority: :normal,
+            scheduler: 0
+          ],
+          options <- [[min_bin_vheap_size, other], [other, min_bin_vheap_size]] do
+        assert child_flag(:min_bin_vheap_size, options) == 75_113
+      end
+    end
+
+    test "the new process's flags are the last values of repeated options" do
+      options = [
+        max_heap_size: %{size: 5_000, kill: false},
+        priority: :low,
+        max_heap_size: 6_000,
+        priority: :high
+      ]
+
+      assert child_flag(:max_heap_size, options) == max_heap_size(6_000)
+      assert child_flag(:priority, options) == :high
+    end
+
+    test "the new process's flags have the defaults without options, whatever the parent's flags are" do
+      assert_default_process_flags(&:erlang.spawn_opt(:erlang, :apply, [&1, []], []))
+    end
+
+    test "compares max_heap_size with the last min_heap_size, rounded up to a heap size" do
+      for options <- [
+            [min_heap_size: 2_000, max_heap_size: 2_586],
+            [max_heap_size: 2_586, min_heap_size: 2_000],
+            [min_heap_size: 5_000, max_heap_size: 300, min_heap_size: 0],
+            [min_heap_size: 5_000, max_heap_size: 300, max_heap_size: 0]
+          ] do
+        assert is_pid(:erlang.spawn_opt(:erlang, :is_atom, [:a], options))
+      end
+
+      for options <- [
+            [min_heap_size: 2_000, max_heap_size: 2_000],
+            [min_heap_size: 2_000, max_heap_size: 2_585],
+            [max_heap_size: 2_585, min_heap_size: 2_000],
+            [min_heap_size: 234, max_heap_size: 375]
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(4, "invalid spawn option"),
+                     {:erlang, :spawn_opt, [:erlang, :is_atom, [:a], options]}
+      end
+    end
+
+    test "{monitor, Opts} with options puts the tag in the DOWN message" do
+      {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [tag: :my_tag])
+
+      assert_receive {:my_tag, ^ref, :process, ^pid, :normal}
+      refute :erlang.unalias(ref)
+    end
+
+    test "{monitor, Opts} with options makes an alias of the caller with the monitor's reference" do
+      for {mode, kept?} <- [explicit_unalias: true, demonitor: false, reply_demonitor: false] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], monitor: [alias: mode])
+
+        assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
+        assert :erlang.unalias(ref) == kept?
+      end
+    end
+
+    test "{monitor, Opts} with options is replaced whole by a later monitor option" do
+      tag = {:tag, :my_tag}
+      alias_option = {:alias, :explicit_unalias}
+
+      for {options, expected_tag, alias?} <- [
+            {[{:monitor, [tag, alias_option]}, :monitor], :DOWN, false},
+            {[monitor: [tag, alias_option], monitor: []], :DOWN, false},
+            {[monitor: [alias_option], monitor: [tag]], :my_tag, false},
+            {[monitor: [tag], monitor: [alias_option]], :DOWN, true},
+            {[:monitor, {:monitor, [tag, alias_option]}], :my_tag, true}
+          ] do
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], options)
+
+        assert_receive {^expected_tag, ^ref, :process, ^pid, :normal}
+        assert :erlang.unalias(ref) == alias?
+      end
+    end
+
+    test "with priority inside monitor, the last monitor option decides whether the DOWN message goes ahead" do
+      for {options, ahead?} <- [
+            {[:monitor], false},
+            {[monitor: []], false},
+            {[monitor: [:priority]], true},
+            {[:monitor, {:monitor, [:priority]}], true},
+            {[monitor: [], monitor: [:priority]], true},
+            {[{:monitor, [:priority]}, :monitor], false},
+            {[monitor: [:priority], monitor: []], false}
+          ] do
+        send(self(), :ordinary)
+        {pid, ref} = :erlang.spawn_opt(:erlang, :is_atom, [:a], options)
+
+        assert_down_order({:DOWN, ref, :process, pid, :normal}, ahead?)
+      end
+    end
+
+    test "takes priority in {link, Opts} and {monitor, Opts}" do
+      options = [link: [:priority], monitor: [:priority]]
+      {pid, ref} = :erlang.spawn_opt(:timer, :sleep, [:infinity], options)
+      on_exit(fn -> Process.exit(pid, :kill) end)
+
+      assert is_reference(ref)
+      assert Process.info(self(), :links) == {:links, [pid]}
+      assert Process.info(self(), :monitors) == {:monitors, [process: pid]}
+    end
+
+    test "raises ArgumentError for a bad argument next to valid {link, Opts} and {monitor, Opts}" do
+      options = [link: [:priority], monitor: [tag: :a]]
+
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not an atom"),
+                   {:erlang, :spawn_opt, [1, :is_atom, [:a], options]}
+    end
+
     test "raises ArgumentError if an option is invalid" do
       option_lists = [
         [:a],
@@ -16988,7 +18626,10 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         [{:link, [], 1}],
         [monitor: [:a]],
         [monitor: [alias: :a]],
+        [monitor: [alias: :reply]],
         [monitor: [{:tag, :a} | :a]],
+        # A bad option counts also when a later one replaces it.
+        [{:monitor, [:a]}, :monitor],
         [priority: :a],
         [min_heap_size: -1],
         [min_heap_size: 2 ** 59],
@@ -17006,6 +18647,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
         [fullsweep_after: -1],
         [message_queue_data: :a],
         [async_dist: 1],
+        # Flags that aren't options.
+        [error_handler: :a],
+        [monitor_nodes: true],
+        [save_calls: 1],
+        [sensitive: true],
+        [trap_exit: true],
         [scheduler: -1],
         [scheduler: :a]
       ]
@@ -17834,6 +19481,80 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert top_frame ==
                {:erlang, :tuple_to_list, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "unalias/1" do
+    # The client-only test has no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    test "takes the alias away, so messages to it are dropped" do
+      ref = :erlang.alias([])
+      send(ref, 1)
+      assert_receive 1
+
+      assert :erlang.unalias(ref) === true
+
+      send(ref, 2)
+      refute_receive 2, 20
+    end
+
+    test "returns false for an alias that is gone" do
+      ref = :erlang.alias([])
+      :erlang.unalias(ref)
+
+      reply_ref = :erlang.alias([:reply])
+      send(reply_ref, 1)
+      assert_receive 1
+
+      assert :erlang.unalias(ref) === false
+      assert :erlang.unalias(reply_ref) === false
+    end
+
+    test "returns false for an alias of another process, which stays" do
+      parent = self()
+
+      spawn_link(fn ->
+        send(parent, {:alias, :erlang.alias([])})
+
+        receive do
+          message -> send(parent, {:got, message})
+        end
+      end)
+
+      assert_receive {:alias, ref}
+
+      assert :erlang.unalias(ref) === false
+
+      send(ref, 1)
+      assert_receive {:got, 1}
+    end
+
+    test "returns false for a reference of no alias, also of another node" do
+      remote_ref =
+        :erlang.binary_to_term(<<131, 90, 3::16, 119, 6, "a@host", 1::32, 3::32, 2::32, 1::32>>)
+
+      assert :erlang.unalias(make_ref()) === false
+      assert :erlang.unalias(remote_ref) === false
+    end
+
+    test "raises ArgumentError if the argument is not a reference" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a reference"),
+                   {:erlang, :unalias, [:a]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:a)
+
+      top_frame =
+        try do
+          :erlang.unalias(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :unalias, [:a], @erts_info}
     end
   end
 
