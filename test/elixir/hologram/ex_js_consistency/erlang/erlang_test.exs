@@ -12024,6 +12024,124 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "calls functions in a body" do
+      rows = [
+        {{:is_atom, :a}, true},
+        {{:is_atom, :"$1"}, false},
+        {{:>, :"$2", :"$1"}, true},
+        {{:-, :"$1"}, -1},
+        {{:-, :"$2", 3}, -1},
+        {{:element, :"$2", :"$_"}, 2},
+        {{:map_get, :a, %{a: :"$1"}}, 1},
+        {{:size, :"$_"}, 2},
+        {{:binary_part, "abc", {{:"$1", 1}}}, "b"},
+        {{:binary_part, "abc", :"$1", :"$2"}, "bc"},
+        {{:length, :"$$"}, 2},
+        # The client's node is another one.
+        {{:node}, :nonode@nohost},
+        {{:+, {:*, :"$2", 3}, {:hd, :"$$"}}, 7},
+        {{{{:is_atom, :a}, :b}}, {true, :b}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "gives 'EXIT' for a call that fails in a body, and goes on with the rest" do
+      rows = [
+        {{:hd, 1}, :EXIT},
+        {{:+, :a, 1}, :EXIT},
+        {{:/, :"$1", 0}, :EXIT},
+        {{:/, :"$1", -0.0}, :EXIT},
+        {{:*, 1.0e308, 10}, :EXIT},
+        {{:map_size, :"$1"}, :EXIT},
+        {{:map_get, :a, %{}}, :EXIT},
+        {{:element, 3, :"$_"}, :EXIT},
+        {{:bsl, :"$1", 100_000_000}, :EXIT},
+        {{:is_atom, {:hd, 1}}, true},
+        {{{{:hd, 1}, :"$1"}}, {:EXIT, 1}},
+        {[{:hd, 1}, :"$1"], [:EXIT, 1]},
+        {%{a: {:hd, 1}}, %{a: :EXIT}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "tries the next clause when a call in a guard fails or doesn't give true" do
+      rows = [
+        {[{:<, :"$1", :"$2"}], :a},
+        {[{:<, :"$1", :"$2"}, {:is_list, :"$$"}], :a},
+        {[{:>, :"$1", :"$2"}], :b},
+        {[{:+, :"$1", :"$2"}], :b},
+        {[{:hd, 1}], :b},
+        {[{:<, :"$1", :"$2"}, {:hd, 1}], :b},
+        {[{:element, 3, :"$_"}], :b},
+        # These would be true with :EXIT in place of the failing call.
+        {[{:is_atom, {:hd, 1}}], :b},
+        {[{:is_tuple, {{{:hd, 1}}}}], :b},
+        {[{:is_list, [{:hd, 1}]}], :b},
+        {[{:is_map, %{a: {:hd, 1}}}], :b}
+      ]
+
+      for {guards, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, guards, [:a]}, {:_, [], [:b]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    # OTP 28 has no is_integer/3, and its is_record/3 fails for an atom as the last argument.
+    if String.to_integer(System.otp_release()) >= 29 do
+      test "calls is_integer/3, and is_record/3 with an atom as the last argument" do
+        rows = [
+          {{:is_integer, :"$2", :"$1", 3}, true},
+          {{:is_integer, :"$2", 1.0, 3}, :EXIT},
+          {{:is_record, :"$_", :a, :b}, false}
+        ]
+
+        for {expression, expected} <- rows do
+          spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+          assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+        end
+      end
+    end
+
+    test "returns the errors for functions that can't be called and for the arguments" do
+      unknown = &"Function #{&1} does_not_exist."
+      trace_only = &"Function #{&1} cannot be called in this context."
+
+      rows = [
+        {{:foo, :"$3"}, [unknown.("foo/1")]},
+        {{:min, :"$1", :"$2", :"$3"}, [unknown.("min/3")]},
+        {{:get_tcw, 1}, [unknown.("get_tcw/1")]},
+        {{:_}, [unknown.("'_'/0")]},
+        {{:"$_"}, [unknown.("'$_'/0")]},
+        {{:"is a"}, [unknown.("'is a'/0")]},
+        {{:<=, 1, 2}, [unknown.("'<='/2")]},
+        {{:get_tcw}, [trace_only.("get_tcw/0")]},
+        {{:set_tcw, 1}, [trace_only.("set_tcw/1")]},
+        {{:set_tcw_fake, :"$3"}, [trace_only.("set_tcw_fake/1")]},
+        {{:+, :"$3", {:hd, :"$4"}}, ["Variable $4 is unbound.", "Variable $3 is unbound."]},
+        {{{{:foo}, {:hd, {:bar}}}}, [unknown.("bar/0"), unknown.("foo/0")]}
+      ]
+
+      for {expression, errors} <- rows do
+        expected = term_error_result(errors)
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, [expression], [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
+      end
+    end
+
     test "builds nested tuples and lists" do
       rows = [
         {nest_deeply(:"$1", &{{&1}}, 500), nest_deeply(1, &{&1}, 500)},
