@@ -12715,6 +12715,213 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "monitor/3" do
+    # The client-only tests have no counterparts here:
+    # "keeps whether priority was given, on the monitor and not on its alias"
+    # "throws when the build doesn't ship the scheduler, also for an invalid argument"
+
+    @monitor_alias_modes [:explicit_unalias, :demonitor, :reply_demonitor]
+
+    # Sends the messages to the reference, and returns the ones that came through.
+    defp deliver_through(ref, messages) do
+      Enum.each(messages, &send(ref, {ref, &1}))
+
+      # A process's signals to itself keep their order, so the ones to the alias are handled by now.
+      send(self(), {ref, :done})
+
+      collect_until_done(ref)
+    end
+
+    defp collect_until_done(ref) do
+      receive do
+        {^ref, :done} -> []
+        {^ref, message} -> [message | collect_until_done(ref)]
+      end
+    end
+
+    test "with no options is like monitor/2" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref = :erlang.monitor(:process, pid, [])
+      assert deliver_through(ref, [1]) == []
+
+      Process.exit(pid, :my_reason)
+      assert_receive {:DOWN, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "the tag takes the place of DOWN when the process ends" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref = :erlang.monitor(:process, pid, tag: {:my_tag, 1})
+      Process.exit(pid, :my_reason)
+
+      assert_receive {{:my_tag, 1}, ^ref, :process, ^pid, :my_reason}
+    end
+
+    test "the tag takes the place of DOWN in the messages sent at once" do
+      dead_pid = remote_pid(node(), 7)
+      remote_pid = remote_pid()
+      port = closed_port()
+
+      for {type, item, down_item, reason} <- [
+            {:process, dead_pid, dead_pid, :noproc},
+            {:process, :my_name, {:my_name, node()}, :noproc},
+            {:process, remote_pid, remote_pid, :noconnection},
+            {:port, port, port, :noproc}
+          ] do
+        ref = :erlang.monitor(type, item, tag: {:my_tag, 1})
+        assert_receive {{:my_tag, 1}, ^ref, ^type, ^down_item, ^reason}
+      end
+    end
+
+    test "takes the options for a monitor of a live process by its name" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+      :erlang.register(:my_name_to_monitor_6, pid)
+
+      ref =
+        :erlang.monitor(:process, :my_name_to_monitor_6, alias: :demonitor, tag: {:my_tag, 1})
+
+      assert deliver_through(ref, [1]) == [1]
+      Process.exit(pid, :my_reason)
+
+      assert_receive {{:my_tag, 1}, ^ref, :process, {:my_name_to_monitor_6, node}, :my_reason}
+                     when node == node()
+
+      assert :erlang.unalias(ref) == false
+    end
+
+    test "each alias mode takes messages until its monitor is taken away" do
+      for {mode, received, active?, received_afterwards} <- [
+            {:explicit_unalias, [1, 2], true, [3]},
+            {:demonitor, [1, 2], true, []},
+            {:reply_demonitor, [1], false, []}
+          ] do
+        pid = spawn_link(fn -> Process.sleep(:infinity) end)
+        ref = :erlang.monitor(:process, pid, alias: mode)
+
+        assert deliver_through(ref, [1, 2]) == received
+        assert :erlang.demonitor(ref, [:info]) == active?
+        assert deliver_through(ref, [3]) == received_afterwards
+      end
+    end
+
+    test "only an explicit_unalias alias stays after the DOWN, also after one sent at once" do
+      for mode <- @monitor_alias_modes do
+        pid = spawn(fn -> Process.sleep(:infinity) end)
+        ref = :erlang.monitor(:process, pid, alias: mode)
+        Process.exit(pid, :my_reason)
+        assert_receive {:DOWN, ^ref, :process, ^pid, :my_reason}
+
+        for {type, item} <- [
+              {:process, pid},
+              {:process, :my_name},
+              {:process, remote_pid()},
+              {:port, closed_port()}
+            ] do
+          immediate_ref = :erlang.monitor(type, item, alias: mode)
+          assert_receive {:DOWN, ^immediate_ref, ^type, _item, _reason}
+          assert_alias_after_down(immediate_ref, mode)
+        end
+
+        assert_alias_after_down(ref, mode)
+      end
+    end
+
+    defp assert_alias_after_down(ref, mode) do
+      kept? = mode == :explicit_unalias
+
+      assert deliver_through(ref, [1]) == if(kept?, do: [1], else: [])
+      assert :erlang.unalias(ref) == kept?
+    end
+
+    test "makes no alias for a monitor of the caller on itself" do
+      :erlang.register(:my_name_to_monitor_5, self())
+
+      for mode <- @monitor_alias_modes, item <- [self(), :my_name_to_monitor_5] do
+        ref = :erlang.monitor(:process, item, alias: mode)
+
+        assert deliver_through(ref, [1]) == []
+        assert :erlang.unalias(ref) == false
+      end
+    end
+
+    test "makes an alias for a monitor of the time offset" do
+      for mode <- @monitor_alias_modes do
+        ref = :erlang.monitor(:time_offset, :clock_service, alias: mode)
+        reply? = mode == :reply_demonitor
+
+        assert deliver_through(ref, [1, 2]) == if(reply?, do: [1], else: [1, 2])
+        assert :erlang.demonitor(ref, [:info]) == not reply?
+      end
+    end
+
+    test "the last one of repeated options wins" do
+      pid = spawn(fn -> Process.sleep(:infinity) end)
+
+      ref =
+        :erlang.monitor(:process, pid,
+          tag: :a,
+          alias: :reply_demonitor,
+          tag: :b,
+          alias: :explicit_unalias
+        )
+
+      Process.exit(pid, :my_reason)
+
+      assert_receive {:b, ^ref, :process, ^pid, :my_reason}
+      assert :erlang.unalias(ref) == true
+    end
+
+    test "raises ArgumentError if an option is invalid" do
+      for option <- [
+            :a,
+            :alias,
+            :tag,
+            {:alias, :reply},
+            {:alias, 1},
+            {:tag, :a, :b},
+            {:priority, true},
+            {1, :a},
+            1
+          ] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, "invalid option in list"),
+                     {:erlang, :monitor, [:process, self(), [:priority, option]]}
+      end
+    end
+
+    test "raises ArgumentError if the options are not a proper list" do
+      for {options, message} <- [{:a, "not a list"}, {[:priority | :a], "not a proper list"}] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(3, message),
+                     {:erlang, :monitor, [:process, self(), options]}
+      end
+    end
+
+    test "checks the options before the type and the item" do
+      for args <- [[:a, self(), [:a]], [:process, 1, [:a]], [:time_offset, :a, [:a]]] do
+        assert monitor_error_frame(args) ==
+                 {:erlang, :monitor, args,
+                  [error_info: %{cause: :badopt, module: :erl_erts_errors}]}
+      end
+    end
+
+    test "error frame carries the options for a bad type and a bad item" do
+      assert monitor_error_frame([:a, 1, []]) ==
+               {:erlang, :monitor, [:a, 1, []],
+                [error_info: %{cause: :badtype, module: :erl_erts_errors}]}
+
+      assert monitor_error_frame([:process, 1, []]) ==
+               {:erlang, :monitor, [:process, 1, []], @erts_info}
+    end
+
+    defp monitor_error_frame(args) do
+      apply(:erlang, :monitor, args)
+    rescue
+      _error -> hd(wrap_term(__STACKTRACE__))
+    end
+  end
+
   # On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
   # always `hologram_client`.
   describe "monitor_node/2" do

@@ -6,10 +6,18 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
 
   # Erlang functions the sources below share. next() gives the next message, or none when no message
   # comes. The BEAM checks an alias when it handles the signal, not when the message is sent, so the
-  # sources receive the messages sent to an alias before they take the alias away.
+  # sources receive the messages sent to an alias before they take the alias away. A process made by
+  # waiting() ends when it gets go. remote_pid() is of another node, which there is no other way to
+  # make without a second node.
   @helpers """
   next() ->
     receive M -> M after 50 -> none end.
+  waiting() ->
+    spawn(fun() -> receive go -> ok end end).
+  closed_port() ->
+    list_to_port("#Port<0.99999>").
+  remote_pid() ->
+    binary_to_term(<<131, 88, 119, 6, "a@host", 5:32, 0:32, 7:32>>).
   """
 
   defp source(module, exports, functions) do
@@ -253,6 +261,203 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
       assert assert_waits_like_beam(source, [{:f, [:unaliased]}, {:f, [:ended]}], tmp_dir, [
                :erlang
              ]) == [{:ok, {true, :none}}, {:ok, {true, :none}}]
+    end
+  end
+
+  describe "monitor/3" do
+    test "the tag in each kind of DOWN", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_monitor_tag, "f/1", """
+        f(Kind) ->
+          Tag = {my_tag, Kind},
+          {Type, Item} = case Kind of
+            ended -> {process, waiting()};
+            noproc -> {process, my_nosuch_name};
+            noconnection -> {process, remote_pid()};
+            port -> {port, closed_port()}
+          end,
+          Ref = monitor(Type, Item, [{tag, 'DOWN'}, {tag, Tag}]),
+          Kind =:= ended andalso (Item ! go),
+          receive {Tag, Ref, Type, _, Reason} -> {Reason, next()} end.
+        """)
+
+      calls = Enum.map([:ended, :noproc, :noconnection, :port], &{:f, [&1]})
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == [
+               {:ok, {:normal, :none}},
+               {:ok, {:noproc, :none}},
+               {:ok, {:noconnection, :none}},
+               {:ok, {:noproc, :none}}
+             ]
+    end
+
+    # Each scenario ends with whether the alias is still there.
+    test "each alias mode", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_monitor_modes, "f/2", """
+        f(Scenario, Mode) ->
+          process_flag(trap_exit, true),
+          Result = run(Scenario, [{alias, Mode}]),
+          process_flag(trap_exit, false),
+          Result.
+
+        run(two_sends, Opts) ->
+          {Pid, Ref} = live(Opts),
+          Ref ! one,
+          Ref ! two,
+          Messages = {next(), next()},
+          Pid ! go,
+          {Messages, down(Ref), unalias(Ref)};
+        run(demonitor, Opts) ->
+          {_, Ref} = live(Opts),
+          Result = demonitor(Ref, [info]),
+          Ref ! one,
+          {Result, next(), unalias(Ref)};
+        run(down, Opts) ->
+          {Pid, Ref} = live(Opts),
+          Pid ! go,
+          after_down(Ref);
+        run(unalias, Opts) ->
+          {Pid, Ref} = live(Opts),
+          Result = unalias(Ref),
+          Ref ! one,
+          Message = next(),
+          Pid ! go,
+          {Result, Message, down(Ref)};
+        run(exit_then_message, Opts) ->
+          {Pid, Ref} = live(Opts),
+          exit(Ref, boom),
+          {'EXIT', _, Reason} = next(),
+          Ref ! one,
+          Message = next(),
+          Pid ! go,
+          {Reason, Message, down(Ref)};
+        run(named, Opts) ->
+          Pid = waiting(),
+          register(aliases_test_monitored, Pid),
+          Ref = monitor(process, aliases_test_monitored, [{tag, my_tag} | Opts]),
+          Ref ! one,
+          Message = next(),
+          Pid ! go,
+          Down = receive {my_tag, Ref, process, {Name, _}, Reason} -> {Name, Reason} after 50 -> none end,
+          {Message, Down, unalias(Ref)};
+        run(noproc_pid, Opts) ->
+          {Pid, Ref} = live([]),
+          Pid ! go,
+          normal = down(Ref),
+          after_down(monitor(process, Pid, Opts));
+        run(noproc_name, Opts) ->
+          after_down(monitor(process, my_nosuch_name, Opts));
+        run(itself, Opts) ->
+          Ref = monitor(process, self(), Opts),
+          Ref ! one,
+          {next(), unalias(Ref)};
+        run(time_offset, Opts) ->
+          Ref = monitor(time_offset, clock_service, Opts),
+          Ref ! one,
+          Ref ! two,
+          Messages = {next(), next()},
+          {Messages, demonitor(Ref, [info]), unalias(Ref)}.
+
+        live(Opts) ->
+          Pid = waiting(),
+          {Pid, monitor(process, Pid, Opts)}.
+
+        after_down(Ref) ->
+          Down = down(Ref),
+          Ref ! one,
+          {Down, next(), unalias(Ref)}.
+
+        down(Ref) ->
+          receive {'DOWN', Ref, _, _, Reason} -> Reason after 50 -> none end.
+        """)
+
+      # The results of explicit_unalias, demonitor and reply_demonitor.
+      scenarios = [
+        two_sends: [
+          {{:one, :two}, :normal, true},
+          {{:one, :two}, :normal, false},
+          {{:one, :none}, :none, false}
+        ],
+        demonitor: [{true, :one, true}, {true, :none, false}, {true, :none, false}],
+        down: [{:normal, :one, true}, {:normal, :none, false}, {:normal, :none, false}],
+        unalias: List.duplicate({true, :none, :normal}, 3),
+        exit_then_message: [{:boom, :one, :normal}, {:boom, :one, :normal}, {:boom, :one, :none}],
+        named: [
+          {:one, {:aliases_test_monitored, :normal}, true},
+          {:one, {:aliases_test_monitored, :normal}, false},
+          {:one, :none, false}
+        ],
+        noproc_pid: [{:noproc, :one, true}, {:noproc, :none, false}, {:noproc, :none, false}],
+        noproc_name: [{:noproc, :one, true}, {:noproc, :none, false}, {:noproc, :none, false}],
+        itself: List.duplicate({:none, false}, 3),
+        time_offset: [
+          {{:one, :two}, true, true},
+          {{:one, :two}, true, false},
+          {{:one, :none}, false, false}
+        ]
+      ]
+
+      {calls, results} =
+        scenarios
+        |> Enum.flat_map(fn {scenario, results} ->
+          [:explicit_unalias, :demonitor, :reply_demonitor]
+          |> Enum.zip(results)
+          |> Enum.map(fn {mode, result} -> {{:f, [scenario, mode]}, {:ok, result}} end)
+        end)
+        |> Enum.unzip()
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+
+    test "with bad options, also next to a bad type or item", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_monitor_badarg, "f/3", """
+        f(Type, Item, Opts) ->
+          try monitor(Type, Item, Opts)
+          catch error:Reason:Stacktrace ->
+            {erlang, monitor, Args, Info} = hd(Stacktrace),
+            {Reason, Args, Info}
+          end.
+        """)
+
+      calls_with_causes = [
+        {[:process, :my_name, :a], %{cause: :badopt}},
+        {[:process, :my_name, [:priority | :a]], %{cause: :badopt}},
+        {[:process, :my_name, [:alias]], %{cause: :badopt}},
+        {[:process, :my_name, [:tag]], %{cause: :badopt}},
+        {[:process, :my_name, [alias: :reply]], %{cause: :badopt}},
+        {[:my_type, :my_name, [:a]], %{cause: :badopt}},
+        {[:process, 1, [:a]], %{cause: :badopt}},
+        {[:my_type, 1, [:priority]], %{cause: :badtype}},
+        {[:process, 1, [:priority]], %{}}
+      ]
+
+      {calls, results} =
+        calls_with_causes
+        |> Enum.map(fn {args, cause} ->
+          info = [error_info: Map.put(cause, :module, :erl_erts_errors)]
+          {{:f, args}, {:ok, {:badarg, args, info}}}
+        end)
+        |> Enum.unzip()
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+
+    test "Process.monitor/2", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_process_monitor, "f/0", """
+        f() ->
+          Pid = waiting(),
+          Ref = 'Elixir.Process':monitor(Pid, [{alias, explicit_unalias}, {tag, my_tag}]),
+          Ref ! one,
+          Message = next(),
+          Pid ! go,
+          receive {my_tag, Ref, process, Pid, Reason} -> {Message, Reason, unalias(Ref)} end.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir, [Process]) ==
+               [{:ok, {:one, :normal, true}}]
     end
   end
 end

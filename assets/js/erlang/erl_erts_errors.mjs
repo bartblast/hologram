@@ -733,9 +733,9 @@ const Erlang_Erl_Erts_Errors = {
         return ["range"];
       }
 
-      // OTP gives no text for a bad time_offset item, since its formatter has no clause for it.
+      // OTP gives no text for a bad time_offset item. For monitor/2 its formatter has no clause for it.
       case "monitor": {
-        if (args?.length !== 2) {
+        if (args?.length !== 2 && args?.length !== 3) {
           return [];
         }
 
@@ -743,18 +743,22 @@ const Erlang_Erl_Erts_Errors = {
           return ["invalid monitor type"];
         }
 
-        const [type, item] = args;
+        const [type, item, options] = args;
+        let itemError = "";
 
         switch (Type.isAtom(type) ? Type.atomToString(type) : null) {
           case "port":
-            return ["", mustBeLocalPort(item)];
+            itemError = mustBeLocalPort(item);
+            break;
 
           case "process":
-            return ["", Type.isPid(item) ? "" : "not_pid"];
-
-          default:
-            return [];
+            itemError = Type.isPid(item) ? "" : "not_pid";
+            break;
         }
+
+        return args.length === 3 && isCause("badopt")
+          ? ["", itemError, mustBeOptionList(options)]
+          : ["", itemError];
       }
 
       case "monitor_node": {

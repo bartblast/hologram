@@ -1889,9 +1889,17 @@ describe("Scheduler", () => {
 
     describe("monitors", () => {
       // Makes a monitor from owner on target, and returns its reference.
-      function monitor(owner, target) {
+      function monitor(owner, target, options) {
         const ref = ERTS.uniqueReference();
-        Scheduler.monitor(owner, target, ref, Type.atom("process"), target.pid);
+
+        Scheduler.monitor(
+          owner,
+          target,
+          ref,
+          Type.atom("process"),
+          target.pid,
+          options,
+        );
 
         return ref;
       }
@@ -1919,6 +1927,8 @@ describe("Scheduler", () => {
           type: Type.atom("process"),
           item: target.pid,
           key: Type.encodeMapKey(ref),
+          tag: null,
+          priority: false,
         });
 
         assert.strictEqual(owner.monitors.size, 1);
@@ -2199,6 +2209,106 @@ describe("Scheduler", () => {
 
         assert.strictEqual(other.monitors.size, 1);
         assert.strictEqual(target2.monitoredBy.size, 1);
+      });
+
+      it("monitor() keeps the tag and the priority, and the tag takes the place of DOWN", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const tag = Type.tuple([Type.atom("my_tag"), Type.integer(1)]);
+
+        const ref = monitor(owner, target, {tag, priority: true});
+        const entry = owner.monitors.get(Type.encodeMapKey(ref));
+
+        assert.strictEqual(entry.tag, tag);
+        assert.isTrue(entry.priority);
+        assert.isNull(owner.aliases);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          Type.tuple([tag, ref, Type.atom("process"), target.pid, reason]),
+        ]);
+      });
+
+      it("monitor() makes an alias of the owner, without the monitor's priority", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+
+        const ref = monitor(owner, target, {
+          alias: "demonitor",
+          priority: true,
+        });
+
+        assert.deepStrictEqual(Scheduler.lookupAlias(ref), {
+          process: owner,
+          mode: "demonitor",
+          priority: false,
+        });
+      });
+
+      it("monitor() makes no alias for a process and itself", () => {
+        const process = spawnWaiter();
+
+        const ref = monitor(process, process, {alias: "explicit_unalias"});
+
+        assert.isNull(Scheduler.lookupAlias(ref));
+        assert.isNull(process.aliases);
+      });
+
+      it("demonitor() and the DOWN take the alias away, unless its mode is explicit_unalias", () => {
+        for (const [mode, isKept] of [
+          ["explicit_unalias", true],
+          ["demonitor", false],
+          ["reply_demonitor", false],
+        ]) {
+          const owner = spawnWaiter();
+          const target = spawnWaiter();
+          const demonitoredRef = monitor(owner, target, {alias: mode});
+          const firedRef = monitor(owner, target, {alias: mode});
+
+          assert.isTrue(Scheduler.demonitor(owner, demonitoredRef));
+          assert.isNotNull(Scheduler.lookupAlias(firedRef));
+          exit(target, reason);
+
+          for (const ref of [demonitoredRef, firedRef]) {
+            assert.strictEqual(Scheduler.lookupAlias(ref) !== null, isKept);
+          }
+
+          assert.strictEqual(owner.aliases.size, isKept ? 2 : 0);
+        }
+      });
+
+      it("sendToAlias() takes a reply_demonitor alias away with its monitor, and leaves the other modes", () => {
+        for (const [mode, isKept] of [
+          ["explicit_unalias", true],
+          ["demonitor", true],
+          ["reply_demonitor", false],
+        ]) {
+          const owner = spawnWaiter();
+          const target = spawnWaiter();
+          const ref = monitor(owner, target, {alias: mode});
+          const message = Type.atom("my_message");
+
+          Scheduler.sendToAlias(ref, message);
+
+          assert.deepStrictEqual(liveMessages(owner), [message]);
+          assert.strictEqual(Scheduler.lookupAlias(ref) !== null, isKept);
+          assert.strictEqual(owner.monitors.size, isKept ? 1 : 0);
+          assert.strictEqual(target.monitoredBy.size, isKept ? 1 : 0);
+        }
+      });
+
+      it("unalias() leaves the monitor, which still fires", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ref = monitor(owner, target, {alias: "reply_demonitor"});
+
+        assert.isTrue(Scheduler.unalias(owner, ref));
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref, target, reason),
+        ]);
       });
     });
   });

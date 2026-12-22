@@ -2430,6 +2430,113 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(result, Type.map());
     });
 
+    it("erlang monitor/3: bad option", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([
+          Type.atom("process"),
+          localPid,
+          Type.list([Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang monitor/3: bad options next to a bad process item", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("process"), Type.integer(1), Type.atom("a")]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a pid")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
+    it("erlang monitor/3: bad option next to a bad port item", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([
+          Type.atom("port"),
+          Type.integer(1),
+          Type.list([Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(2), Type.bitstring("not a port")],
+          [Type.integer(3), Type.bitstring("invalid option in list")],
+        ]),
+      );
+    });
+
+    it("erlang monitor/3: improper list of options next to a bad type", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([
+          Type.atom("a"),
+          localPid,
+          Type.improperList([Type.atom("a"), Type.atom("a")]),
+        ]),
+        "badopt",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang monitor/3: badtype cause", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("a"), localPid, Type.list()]),
+        "badtype",
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("invalid monitor type")]]),
+      );
+    });
+
+    it("erlang monitor/3: bad item", () => {
+      const stacktrace = erlangStacktrace(
+        "monitor",
+        Type.list([Type.atom("process"), Type.integer(1), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(2), Type.bitstring("not a pid")]]),
+      );
+    });
+
     it("erlang monitor_node: arity instead of args", () => {
       const stacktrace = erlangStacktrace("monitor_node", Type.integer(2));
 

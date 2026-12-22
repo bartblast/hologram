@@ -1435,6 +1435,135 @@ const Erlang = {
   // End _md5_hash_blocks/2
   // Deps: []
 
+  // Shared by monitor/2 and monitor/3, which gives the options, null for monitor/2. The client has
+  // no distribution, so a monitor on a process of another node fires at once with noconnection, and
+  // it has no live ports, so one on a port fires at once with noproc.
+  // Start _monitor/3
+  "_monitor/3": (type, item, options) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = (cause) => {
+      const args = options === null ? [type, item] : [type, item, options];
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        "monitor",
+        args,
+        undefined,
+        cause,
+      );
+    };
+
+    const monitorOptions =
+      options === null
+        ? {tag: null, alias: null, priority: false}
+        : Erlang["_monitor_options/1"](options);
+
+    if (monitorOptions === null) {
+      raiseBadarg("badopt");
+    }
+
+    const typeName = Type.isAtom(type) ? Type.atomToString(type) : null;
+
+    if (!["process", "port", "time_offset"].includes(typeName)) {
+      raiseBadarg("badtype");
+    }
+
+    const current = scheduler.current();
+    const ref = ERTS.uniqueReference();
+    const node = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+
+    const sendDown = (downItem, reason) => {
+      const {tag, alias} = monitorOptions;
+
+      // The DOWN takes an alias of the other modes away, so there's no need to make it.
+      if (alias === "explicit_unalias") {
+        scheduler.alias(current, ref, alias, false);
+      }
+
+      scheduler.send(
+        current.pid,
+        Type.tuple([
+          tag ?? Type.atom("DOWN"),
+          ref,
+          type,
+          downItem,
+          Type.atom(reason),
+        ]),
+      );
+
+      return ref;
+    };
+
+    if (typeName === "time_offset") {
+      if (!Type.isAtom(item) || Type.atomToString(item) !== "clock_service") {
+        raiseBadarg();
+      }
+
+      scheduler.monitor(current, null, ref, type, item, monitorOptions);
+
+      return ref;
+    }
+
+    if (typeName === "process" && Type.isPid(item)) {
+      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
+        return sendDown(item, "noconnection");
+      }
+
+      // A PID of the client's node from another creation has no process, as on the BEAM.
+      const process = scheduler.lookup(item);
+
+      if (process === null) {
+        return sendDown(item, "noproc");
+      }
+
+      scheduler.monitor(current, process, ref, type, item, monitorOptions);
+
+      return ref;
+    }
+
+    // A port of the client's node from another creation counts as a port that has closed, as on
+    // the BEAM.
+    if (typeName === "port" && Type.isPort(item)) {
+      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
+        raiseBadarg();
+      }
+
+      return sendDown(item, "noproc");
+    }
+
+    let name = null;
+
+    if (Type.isAtom(item)) {
+      name = item;
+    } else if (
+      Type.isTuple(item) &&
+      Type.tupleSize(item) === 2 &&
+      Type.isAtom(Type.tupleGet(item, 0)) &&
+      Interpreter.isStrictlyEqual(Type.tupleGet(item, 1), node)
+    ) {
+      name = Type.tupleGet(item, 0);
+    } else {
+      raiseBadarg();
+    }
+
+    const namedItem = Type.tuple([name, node]);
+
+    // No port has a name, since the client has no live ports.
+    const process = typeName === "process" ? scheduler.lookupName(name) : null;
+
+    if (process === null) {
+      return sendDown(namedItem, "noproc");
+    }
+
+    scheduler.monitor(current, process, ref, type, namedItem, monitorOptions);
+
+    return ref;
+  },
+  // End _monitor/3
+  // Deps: [:erlang._monitor_options/1]
+
   // Returns the reason monitor_node/2 and monitor_node/3 raise for the given node and flag, or null
   // when they're valid. The client has no distribution, so any other node is an error. The client's
   // own node never goes down, so there's nothing to monitor.
@@ -1452,6 +1581,59 @@ const Erlang = {
     return Type.isBoolean(flag) ? null : "badarg";
   },
   // End _monitor_node_error/2
+  // Deps: []
+
+  // Returns what the given boxed list of monitor options says, as {tag, alias, priority}: the term
+  // that replaces 'DOWN' or null, the mode of the monitor's alias (a JS string) or null, and
+  // whether priority is given. Returns null when the list or an option is bad.
+  // Start _monitor_options/1
+  "_monitor_options/1": (options) => {
+    if (!Type.isProperList(options)) {
+      return null;
+    }
+
+    let tag = null;
+    let alias = null;
+    let priority = false;
+
+    for (const option of Type.listItems(options)) {
+      if (Type.isAtom(option) && Type.atomToString(option) === "priority") {
+        priority = true;
+        continue;
+      }
+
+      if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+        return null;
+      }
+
+      const [key, value] = Type.tupleToArray(option);
+
+      switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
+        case "alias":
+          alias = Type.isAtom(value) ? Type.atomToString(value) : null;
+
+          if (
+            !["explicit_unalias", "demonitor", "reply_demonitor"].includes(
+              alias,
+            )
+          ) {
+            return null;
+          }
+
+          break;
+
+        case "tag":
+          tag = value;
+          break;
+
+        default:
+          return null;
+      }
+    }
+
+    return {tag, alias, priority};
+  },
+  // End _monitor_options/1
   // Deps: []
 
   // Returns the smallest heap size of the BEAM (erts_next_heap_size in erl_gc.c) that is at least the
@@ -6368,108 +6550,19 @@ const Erlang = {
   // End min/2
   // Deps: []
 
-  // The client has no distribution, so a monitor on a process of another node fires at once with
-  // noconnection, and it has no live ports, so one on a port fires at once with noproc.
   // Start monitor/2
   "monitor/2": (type, item) => {
-    const scheduler = Interpreter.scheduler();
-    const args = [type, item];
-    const typeName = Type.isAtom(type) ? Type.atomToString(type) : null;
-
-    if (!["process", "port", "time_offset"].includes(typeName)) {
-      Interpreter.raiseBifError(
-        "badarg",
-        "erlang",
-        "monitor",
-        args,
-        "erl_erts_errors",
-        "badtype",
-      );
-    }
-
-    const raiseBadarg = () =>
-      Interpreter.raiseBifError("badarg", "erlang", "monitor", args);
-
-    const current = scheduler.current();
-    const ref = ERTS.uniqueReference();
-    const node = Type.atom(ERTS.nodeTable.CLIENT_NODE);
-
-    const sendDown = (downItem, reason) => {
-      scheduler.send(
-        current.pid,
-        Type.tuple([Type.atom("DOWN"), ref, type, downItem, Type.atom(reason)]),
-      );
-
-      return ref;
-    };
-
-    if (typeName === "time_offset") {
-      if (!Type.isAtom(item) || Type.atomToString(item) !== "clock_service") {
-        raiseBadarg();
-      }
-
-      scheduler.monitor(current, null, ref, type, item);
-
-      return ref;
-    }
-
-    if (typeName === "process" && Type.isPid(item)) {
-      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
-        return sendDown(item, "noconnection");
-      }
-
-      // A PID of the client's node from another creation has no process, as on the BEAM.
-      const process = scheduler.lookup(item);
-
-      if (process === null) {
-        return sendDown(item, "noproc");
-      }
-
-      scheduler.monitor(current, process, ref, type, item);
-
-      return ref;
-    }
-
-    // A port of the client's node from another creation counts as a port that has closed, as on
-    // the BEAM.
-    if (typeName === "port" && Type.isPort(item)) {
-      if (item.node !== ERTS.nodeTable.CLIENT_NODE) {
-        raiseBadarg();
-      }
-
-      return sendDown(item, "noproc");
-    }
-
-    let name = null;
-
-    if (Type.isAtom(item)) {
-      name = item;
-    } else if (
-      Type.isTuple(item) &&
-      Type.tupleSize(item) === 2 &&
-      Type.isAtom(Type.tupleGet(item, 0)) &&
-      Interpreter.isStrictlyEqual(Type.tupleGet(item, 1), node)
-    ) {
-      name = Type.tupleGet(item, 0);
-    } else {
-      raiseBadarg();
-    }
-
-    const namedItem = Type.tuple([name, node]);
-
-    // No port has a name, since the client has no live ports.
-    const process = typeName === "process" ? scheduler.lookupName(name) : null;
-
-    if (process === null) {
-      return sendDown(namedItem, "noproc");
-    }
-
-    scheduler.monitor(current, process, ref, type, namedItem);
-
-    return ref;
+    return Erlang["_monitor/3"](type, item, null);
   },
   // End monitor/2
-  // Deps: []
+  // Deps: [:erlang._monitor/3]
+
+  // Start monitor/3
+  "monitor/3": (type, item, options) => {
+    return Erlang["_monitor/3"](type, item, options);
+  },
+  // End monitor/3
+  // Deps: [:erlang._monitor/3]
 
   // Start monitor_node/2
   "monitor_node/2": (node, flag) => {

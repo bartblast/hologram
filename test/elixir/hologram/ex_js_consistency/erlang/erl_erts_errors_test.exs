@@ -1082,6 +1082,50 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
     end
 
+    test "erlang monitor/3: bad option" do
+      stacktrace = [{:erlang, :monitor, [:process, self(), [:a]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang monitor/3: bad options next to a bad process item" do
+      stacktrace = [{:erlang, :monitor, [:process, 1, :a], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a pid",
+               3 => "not a list"
+             }
+    end
+
+    test "erlang monitor/3: bad option next to a bad port item" do
+      stacktrace = [{:erlang, :monitor, [:port, 1, [:a]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               2 => "not a port",
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang monitor/3: improper list of options next to a bad type" do
+      stacktrace = [{:erlang, :monitor, [:a, self(), [:a | :a]], @badopt_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
+    test "erlang monitor/3: badtype cause" do
+      stacktrace = [{:erlang, :monitor, [:a, self(), []], @badtype_error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "invalid monitor type"}
+    end
+
+    test "erlang monitor/3: bad item" do
+      stacktrace = [{:erlang, :monitor, [:process, 1, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{2 => "not a pid"}
+    end
+
     test "erlang monitor_node: arity instead of args" do
       stacktrace = [{:erlang, :monitor_node, 2, @error_info}]
 

@@ -114,13 +114,18 @@ import Type from "../type.mjs";
 // of the links. The monitors on a process fire oldest first, as on the BEAM. A monitor that fired
 // is gone, and so are the monitors a process made when it ends. These signals go on the same list
 // as the exit signals, so a process gets them in the order they were sent. demonitor() takes a
-// monitor away before it fires.
+// monitor away before it fires. A monitor can have a tag, a term that takes the place of 'DOWN' in
+// the message.
 //
 // alias() makes an alias of a process: a reference that messages can be sent to with sendToAlias().
 // Its mode is "explicit_unalias", which keeps it until unalias(), or "reply", which also takes it
-// away when one message has been sent through it. The end of the process takes its aliases away. A
-// message sent to an alias that is gone is dropped. An exit signal can be sent to the process of an
-// alias too, with exitSignal(), which leaves the alias as it is.
+// away when one message has been sent through it. monitor() can make an alias of the monitor's
+// owner too, with the monitor's reference. Its mode is "explicit_unalias", or "demonitor", which
+// also takes it away when the monitor fires or demonitor() takes the monitor away, or
+// "reply_demonitor", which is like "demonitor", and one message sent through it takes both the
+// alias and the monitor away. unalias() leaves the monitor. The end of the process takes its
+// aliases away. A message sent to an alias that is gone is dropped. An exit signal can be sent to
+// the process of an alias too, with exitSignal(), which leaves the alias as it is.
 //
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
@@ -206,7 +211,7 @@ const processNames = new Map();
 
 // The aliases of the live processes by the map key of their reference. An entry is
 // {process, mode, priority}: the process, the alias's mode (see the header) and whether it was made
-// with the priority option.
+// with the priority option of :erlang.alias/1, which is never so for the alias of a monitor.
 const processAliases = new Map();
 
 // The number the next spawned process's PID is made from.
@@ -255,6 +260,16 @@ function deliver(process, message) {
 function dropAlias(process, key) {
   processAliases.delete(key);
   process.aliases.delete(key);
+}
+
+// Takes away the alias of a monitor that fired or was taken away, by the monitor's entry, unless
+// the alias has a mode that outlives the monitor.
+function dropMonitorAlias({owner, key}) {
+  const mode = processAliases.get(key)?.mode;
+
+  if (mode === "demonitor" || mode === "reply_demonitor") {
+    dropAlias(owner, key);
+  }
 }
 
 // Takes a message timer out of the active ones. Its JS timeout keeps running unless it's cancelled.
@@ -362,6 +377,7 @@ function closeProcess(process, status, reason, signals) {
   if (process.monitoredBy !== null) {
     for (const entry of process.monitoredBy) {
       entry.owner.monitors.delete(entry.key);
+      dropMonitorAlias(entry);
       signals.push({
         from: process.pid,
         process: entry.owner,
@@ -396,11 +412,11 @@ function deliverExitSignals(signals) {
 
     if (signal.kind === "down") {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      const {ref, type, item} = signal.entry;
+      const {ref, type, item, tag} = signal.entry;
 
       deliver(
         process,
-        Type.tuple([Type.atom("DOWN"), ref, type, item, signal.reason]),
+        Type.tuple([tag ?? Type.atom("DOWN"), ref, type, item, signal.reason]),
       );
 
       continue;
@@ -1093,7 +1109,7 @@ export default class Scheduler {
 
   // Takes away the monitor that owner made with the reference ref. Returns whether there was one,
   // false for a monitor that already fired or was taken away, and for a reference of no monitor of
-  // owner's.
+  // owner's. The monitor's alias goes with it, unless its mode is explicit_unalias.
   static demonitor(owner, ref) {
     const key = Type.encodeMapKey(ref);
     const entry = owner.monitors?.get(key);
@@ -1104,6 +1120,7 @@ export default class Scheduler {
 
     owner.monitors.delete(key);
     entry.target?.monitoredBy.delete(entry);
+    dropMonitorAlias(entry);
 
     return true;
   }
@@ -1227,12 +1244,21 @@ export default class Scheduler {
   }
 
   // Makes a monitor from owner, a live process, with the reference ref. target is the live process
-  // it watches, or null when there's nothing to watch, so the monitor never fires. type and item are
-  // what the DOWN message names, like the atom process and the target's PID. Does nothing for a
+  // it watches, or null when there's nothing to watch, so the monitor never fires. type and item
+  // are what the DOWN message names, like the atom process and the target's PID. Does nothing for a
   // process and itself, as on the BEAM. Throws when one has ended, since nothing would ever take
-  // that monitor away. The monitor's entry, in the owner's monitors and the target's monitoredBy, is
-  // {ref, owner, target, type, item, key}, with key the map key of ref.
-  static monitor(owner, target, ref, type, item) {
+  // that monitor away. The options are the tag, or null for 'DOWN', the mode of the alias to make
+  // with the reference, or null for none (see the header), and whether the monitor was made with
+  // the priority option. The monitor's entry, in the owner's monitors and the target's monitoredBy,
+  // is {ref, owner, target, type, item, key, tag, priority}, with key the map key of ref.
+  static monitor(
+    owner,
+    target,
+    ref,
+    type,
+    item,
+    {tag = null, alias = null, priority = false} = {},
+  ) {
     if (
       owner.exitReason !== null ||
       (target !== null && target.exitReason !== null)
@@ -1246,7 +1272,16 @@ export default class Scheduler {
       return;
     }
 
-    const entry = {ref, owner, target, type, item, key: Type.encodeMapKey(ref)};
+    const entry = {
+      ref,
+      owner,
+      target,
+      type,
+      item,
+      key: Type.encodeMapKey(ref),
+      tag,
+      priority,
+    };
 
     owner.monitors ??= new Map();
     owner.monitors.set(entry.key, entry);
@@ -1254,6 +1289,11 @@ export default class Scheduler {
     if (target !== null) {
       target.monitoredBy ??= new Set();
       target.monitoredBy.add(entry);
+    }
+
+    // The priority option of a monitor is for its DOWN, not for the messages sent to its alias.
+    if (alias !== null) {
+      Scheduler.alias(owner, ref, alias, false);
     }
   }
 
@@ -1499,8 +1539,9 @@ export default class Scheduler {
     }
   }
 
-  // Sends the message to the process with the alias ref, and takes a reply alias away. The message
-  // is dropped when the reference is of no alias, or of one that is gone.
+  // Sends the message to the process with the alias ref, and takes a reply alias away, or a
+  // reply_demonitor one along with its monitor. The message is dropped when the reference is of no
+  // alias, or of one that is gone.
   static sendToAlias(ref, message) {
     const entry = Scheduler.lookupAlias(ref);
 
@@ -1512,6 +1553,9 @@ export default class Scheduler {
 
     if (mode === "reply") {
       dropAlias(process, Type.encodeMapKey(ref));
+    } else if (mode === "reply_demonitor") {
+      // The alias goes with the monitor.
+      Scheduler.demonitor(process, ref);
     }
 
     deliver(process, message);

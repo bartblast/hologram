@@ -23547,6 +23547,333 @@ describe("Erlang", () => {
     });
   });
 
+  describe("monitor/3", () => {
+    const demonitor = Erlang["demonitor/2"];
+    const monitor = Erlang["monitor/3"];
+    const send = Erlang["send/2"];
+    const unalias = Erlang["unalias/1"];
+
+    const clientNode = Type.atom(ERTS.nodeTable.CLIENT_NODE);
+    const clockService = Type.atom("clock_service");
+    const info = Type.list([Type.atom("info")]);
+    const name = Type.atom("my_name");
+    const noproc = Type.atom("noproc");
+    const port = Type.atom("port");
+    const processAtom = Type.atom("process");
+    const reason = Type.atom("my_reason");
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+    const tag = Type.tuple([Type.atom("my_tag"), integer1]);
+    const timeOffset = Type.atom("time_offset");
+
+    const modes = ["explicit_unalias", "demonitor", "reply_demonitor"];
+    const aliasOption = (mode) =>
+      Type.tuple([Type.atom("alias"), Type.atom(mode)]);
+    const tagOption = (term) => Type.tuple([Type.atom("tag"), term]);
+
+    const mailbox = () => Scheduler.current().mailbox;
+
+    function spawnWaiting() {
+      const process = Scheduler.spawn(() => Scheduler.pause(() => null), []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    const end = (process) =>
+      Scheduler.exitSignal(ERTS.INIT_PID, process, reason, "exit");
+
+    beforeEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+    });
+
+    afterEach(() => {
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    it("with no options is like monitor/2", () => {
+      const process = spawnWaiting();
+
+      const ref = monitor(processAtom, process.pid, Type.list());
+      send(ref, integer1);
+      end(process);
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([Type.atom("DOWN"), ref, processAtom, process.pid, reason]),
+      ]);
+    });
+
+    it("the tag takes the place of DOWN when the process ends", () => {
+      const process = spawnWaiting();
+
+      const ref = monitor(
+        processAtom,
+        process.pid,
+        Type.list([tagOption(tag)]),
+      );
+      end(process);
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([tag, ref, processAtom, process.pid, reason]),
+      ]);
+    });
+
+    it("the tag takes the place of DOWN in the messages sent at once", () => {
+      const deadPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]);
+      const namedItem = Type.tuple([name, clientNode]);
+
+      for (const [type, item, downItem, downReason] of [
+        [processAtom, deadPid, deadPid, noproc],
+        [processAtom, name, namedItem, noproc],
+        [processAtom, remotePid, remotePid, Type.atom("noconnection")],
+        [port, closedPort, closedPort, noproc],
+      ]) {
+        const ref = monitor(type, item, Type.list([tagOption(tag)]));
+
+        assert.deepStrictEqual(
+          mailbox().at(-1),
+          Type.tuple([tag, ref, type, downItem, downReason]),
+        );
+      }
+    });
+
+    it("takes the options for a monitor of a live process by its name", () => {
+      const process = spawnWaiting();
+      Scheduler.register(name, process);
+
+      const ref = monitor(
+        processAtom,
+        name,
+        Type.list([aliasOption("demonitor"), tagOption(tag)]),
+      );
+
+      send(ref, integer1);
+      end(process);
+
+      assert.deepStrictEqual(mailbox(), [
+        integer1,
+        Type.tuple([
+          tag,
+          ref,
+          processAtom,
+          Type.tuple([name, clientNode]),
+          reason,
+        ]),
+      ]);
+
+      assertBoxedFalse(unalias(ref));
+    });
+
+    it("each alias mode takes messages until its monitor is taken away", () => {
+      for (const [mode, received, isActive, receivedAfterwards] of [
+        ["explicit_unalias", 2, true, 1],
+        ["demonitor", 2, true, 0],
+        ["reply_demonitor", 1, false, 0],
+      ]) {
+        const options = Type.list([aliasOption(mode)]);
+        const ref = monitor(processAtom, spawnWaiting().pid, options);
+        const count = mailbox().length;
+
+        send(ref, integer1);
+        send(ref, integer2);
+
+        assert.strictEqual(mailbox().length - count, received);
+        assert.deepStrictEqual(demonitor(ref, info), Type.boolean(isActive));
+
+        send(ref, integer3);
+
+        assert.strictEqual(
+          mailbox().length - count,
+          received + receivedAfterwards,
+        );
+      }
+    });
+
+    it("only an explicit_unalias alias stays after the DOWN, also after one sent at once", () => {
+      for (const mode of modes) {
+        const options = Type.list([aliasOption(mode)]);
+        const process = spawnWaiting();
+        const ref = monitor(processAtom, process.pid, options);
+        end(process);
+
+        for (const goneRef of [
+          ref,
+          monitor(processAtom, process.pid, options),
+          monitor(processAtom, name, options),
+          monitor(processAtom, remotePid, options),
+          monitor(port, closedPort, options),
+        ]) {
+          const count = mailbox().length;
+          const isKept = mode === "explicit_unalias";
+
+          send(goneRef, integer1);
+
+          assert.strictEqual(mailbox().length - count, isKept ? 1 : 0);
+          assert.deepStrictEqual(unalias(goneRef), Type.boolean(isKept));
+        }
+      }
+    });
+
+    it("makes no alias for a monitor of the caller on itself", () => {
+      Scheduler.register(name, Scheduler.current());
+
+      for (const mode of modes) {
+        for (const item of [ERTS.INIT_PID, name]) {
+          const ref = monitor(
+            processAtom,
+            item,
+            Type.list([aliasOption(mode)]),
+          );
+
+          send(ref, integer1);
+
+          assertBoxedFalse(unalias(ref));
+        }
+      }
+
+      assert.deepStrictEqual(mailbox(), []);
+    });
+
+    it("makes an alias for a monitor of the time offset", () => {
+      for (const mode of modes) {
+        const count = mailbox().length;
+
+        const ref = monitor(
+          timeOffset,
+          clockService,
+          Type.list([aliasOption(mode)]),
+        );
+
+        send(ref, integer1);
+        send(ref, integer2);
+
+        const isReply = mode === "reply_demonitor";
+        assert.strictEqual(mailbox().length - count, isReply ? 1 : 2);
+        assert.deepStrictEqual(demonitor(ref, info), Type.boolean(!isReply));
+      }
+    });
+
+    it("the last one of repeated options wins", () => {
+      const process = spawnWaiting();
+
+      const ref = monitor(
+        processAtom,
+        process.pid,
+        Type.list([
+          tagOption(atomA),
+          aliasOption("reply_demonitor"),
+          tagOption(atomB),
+          aliasOption("explicit_unalias"),
+        ]),
+      );
+
+      end(process);
+
+      assert.deepStrictEqual(mailbox(), [
+        Type.tuple([atomB, ref, processAtom, process.pid, reason]),
+      ]);
+
+      assertBoxedTrue(unalias(ref));
+    });
+
+    // Client-only
+    it("keeps whether priority was given, on the monitor and not on its alias", () => {
+      const {pid} = spawnWaiting();
+      const alias = aliasOption("demonitor");
+
+      for (const [options, priority] of [
+        [Type.list([alias]), false],
+        [Type.list([Type.atom("priority"), alias]), true],
+      ]) {
+        const ref = monitor(processAtom, pid, options);
+        const entry = Scheduler.current().monitors.get(Type.encodeMapKey(ref));
+
+        assert.strictEqual(entry.priority, priority);
+        assert.isFalse(Scheduler.lookupAlias(ref).priority);
+      }
+    });
+
+    it("raises ArgumentError if an option is invalid", () => {
+      for (const option of [
+        atomA,
+        Type.atom("alias"),
+        Type.atom("tag"),
+        aliasOption("reply"),
+        Type.tuple([Type.atom("alias"), integer1]),
+        Type.tuple([Type.atom("tag"), atomA, atomB]),
+        Type.tuple([Type.atom("priority"), Type.boolean(true)]),
+        Type.tuple([integer1, atomA]),
+        integer1,
+      ]) {
+        assertBoxedError(
+          () =>
+            monitor(
+              processAtom,
+              ERTS.INIT_PID,
+              Type.list([Type.atom("priority"), option]),
+            ),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, "invalid option in list"),
+        );
+      }
+    });
+
+    it("raises ArgumentError if the options are not a proper list", () => {
+      for (const [options, message] of [
+        [atomA, "not a list"],
+        [
+          Type.improperList([Type.atom("priority"), atomA]),
+          "not a proper list",
+        ],
+      ]) {
+        assertBoxedError(
+          () => monitor(processAtom, ERTS.INIT_PID, options),
+          "ArgumentError",
+          buildArgumentErrorMsg(3, message),
+        );
+      }
+    });
+
+    it("checks the options before the type and the item", () => {
+      const options = Type.list([atomA]);
+
+      for (const args of [
+        [atomA, ERTS.INIT_PID, options],
+        [processAtom, integer1, options],
+        [timeOffset, atomA, options],
+      ]) {
+        assert.deepStrictEqual(catchError(() => monitor(...args)).stacktrace, [
+          ertsErrorFrame("monitor", Type.list(args), "badopt"),
+        ]);
+      }
+    });
+
+    it("error frame carries the options for a bad type and a bad item", () => {
+      for (const [args, cause] of [
+        [[atomA, integer1, Type.list()], "badtype"],
+        [[processAtom, integer1, Type.list()], undefined],
+      ]) {
+        assert.deepStrictEqual(catchError(() => monitor(...args)).stacktrace, [
+          ertsErrorFrame("monitor", Type.list(args), cause),
+        ]);
+      }
+    });
+
+    // Client-only
+    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
+      ERTS.scheduler = null;
+
+      for (const options of [Type.list(), atomA]) {
+        assert.throw(
+          () => monitor(processAtom, ERTS.INIT_PID, options),
+          HologramInterpreterError,
+          "client processes need pausable execution, which is off",
+        );
+      }
+    });
+  });
+
   // On the server, the local node is `nonode@nohost` if the node is not alive. On the client it's
   // always `hologram_client`.
   describe("monitor_node/2", () => {
