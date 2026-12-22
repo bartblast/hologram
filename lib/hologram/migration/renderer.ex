@@ -282,6 +282,38 @@ defmodule Hologram.Migration.Renderer do
 
   defp computed?(_op), do: false
 
+  # The labels of the grants an op deletes, by column, none for a role the chunk added itself, which
+  # no grant can hold yet. An entity type can declare a role under a global role's module name, so a
+  # global role's grants are told apart by holding no entity type.
+  defp deleted_grants(%{op: :delete_role, entity_type: entity_type, name: name}, model, entry) do
+    roles = get_in(model.entity_types, [entity_type, :roles]) || []
+
+    if Keyword.has_key?(roles, name),
+      do: [grant_labels(entry, entity_type: entity_type, role: name)],
+      else: []
+  end
+
+  defp deleted_grants(%{op: :delete_role, role: role}, model, entry) do
+    if Keyword.has_key?(model.roles, role),
+      do: [grant_labels(entry, entity_type: nil, role: role)],
+      else: []
+  end
+
+  defp deleted_grants(_op, _model, _entry), do: []
+
+  # One op for all the grants the chunk deletes. Renames sit in chunks of their own, so the labels
+  # the chunk's ops name are the ones the rows hold at its start.
+  defp deleted_grants_ops(chunk, model, %{RoleGrant => entry}) do
+    grants =
+      chunk
+      |> Enum.flat_map(&deleted_grants(&1, model, entry))
+      |> Enum.uniq()
+
+    if grants == [], do: [], else: [%{op: :delete_grants, table: entry.table, grants: grants}]
+  end
+
+  defp deleted_grants_ops(_chunk, _model, _pre_mapping), do: []
+
   # A member added again under the name is another one, which the deleted add's backfill mustn't
   # reach.
   defp deleted_later?(%{entity_type: entity, name: name, op: kind}, later_ops) do
@@ -425,6 +457,12 @@ defmodule Hologram.Migration.Renderer do
   end
 
   defp enum_value_ops(_op, _pre_mapping, _post_mapping), do: []
+
+  defp grant_labels(entry, values) do
+    Map.new(values, fn {attribute, value} ->
+      {role_grant_column(entry, attribute).name, Codec.encode(value, :enum)}
+    end)
+  end
 
   # The relabel, then the re-derivation of the ids of the grants it moved, which the migrator
   # runs - PostgreSQL has no SHA-1 of its own to derive them in SQL. The rows to look at are the
@@ -724,8 +762,8 @@ defmodule Hologram.Migration.Renderer do
     marked_ops
   end
 
-  # Deleting a role leaves its grants in the store, and they keep the label while another entity
-  # type declares it. A rename to such a label can give a user one role twice, so its rebuild
+  # An older delete_role left the role's grants in the store, where they keep the label while another
+  # entity type declares it. A rename to such a label can give a user one role twice, so its rebuild
   # carries the entity type whose role it renames, in the shape of a remap scope, for the preflight
   # to look for those grants. No grant can hold a label the role type doesn't have yet.
   defp put_renamed_role_of(relabel_ops, pre_mapping, entity_type, to) do
@@ -1270,20 +1308,28 @@ defmodule Hologram.Migration.Renderer do
       |> attach_backfills(chunk, next_model, next_mapping)
       |> Enum.map(&put_declared_default(&1, next_mapping))
       |> Enum.map(&mark_unfilled_add(&1, type_changes, next_mapping, next_model))
-      |> prepend_grant_deletes(chunk)
+      |> prepend_grant_deletes(chunk, model, pre_mapping, grants_deleted?)
 
     {physical_ops, next_model}
   end
 
-  # The op deletes rows, so it folds to nothing and the schema diff cannot see it - the
-  # physical form is added here instead. FIRST, because the user entity type change it
-  # accompanies re-points the store's foreign keys, and the new keys validate against the
-  # rows still standing: emptying the store after them is emptying it too late.
-  defp prepend_grant_deletes(physical_ops, chunk) do
-    if deletes_grants?(chunk) do
-      [%{op: :delete_role_grants, table: Mapper.table_name(RoleGrant)} | physical_ops]
-    else
-      physical_ops
+  # Deleting rows is nothing the schema diff can see, so the physical forms are added here instead.
+  # FIRST, because the user entity type change a delete_role_grants accompanies re-points the
+  # store's foreign keys, and the new keys validate against the rows still standing: emptying the
+  # store after them is emptying it too late. A deleted role's grants have to go before the rebuild
+  # that drops its label too, which is refused over them. A store the file empties holds none.
+  defp prepend_grant_deletes(physical_ops, chunk, model, pre_mapping, grants_deleted?) do
+    cond do
+      deletes_grants?(chunk) ->
+        [%{op: :delete_role_grants, table: Mapper.table_name(RoleGrant)} | physical_ops]
+
+      grants_deleted? ->
+        physical_ops
+
+      true ->
+        chunk
+        |> deleted_grants_ops(model, pre_mapping)
+        |> Enum.concat(physical_ops)
     end
   end
 

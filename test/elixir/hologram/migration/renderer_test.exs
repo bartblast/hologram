@@ -4592,7 +4592,7 @@ defmodule Hologram.Migration.RendererTest do
              ]
     end
 
-    # The label can be on grants a deleted role left behind, which the preflight looks for.
+    # The label can be on grants an older delete_role left behind, which the preflight looks for.
     test "marks the scoped rebuild of a role rename to a label the role type has" do
       pre =
         model(%{
@@ -5127,6 +5127,150 @@ defmodule Hologram.Migration.RendererTest do
       assert add_enum_value.op == :add_enum_value
       assert add_enum_value.enum_type == "hologram_role_grant_role_$enum"
       assert add_enum_value.value == "MyApp.Roles.Admin"
+    end
+
+    test "deletes the grants of a deleted role before the rebuild dropping its label" do
+      pre =
+        model(%{
+          MyApp.Task => %{roles: [{:editor, []}, {:viewer, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [%{op: :delete_role, entity_type: MyApp.Task, name: :viewer, line: 3}]
+
+      assert render(ops, pre).transactional == [
+               %{
+                 op: :delete_grants,
+                 table: "hologram_role_grant",
+                 grants: [%{"entity_type" => "MyApp.Task", "role" => "viewer"}]
+               },
+               rebuild("hologram_role_grant", "role", ["editor"])
+             ]
+    end
+
+    test "deletes the grants of a deleted role whose label another entity type keeps" do
+      pre =
+        model(%{
+          MyApp.Other => %{roles: [{:viewer, []}]},
+          MyApp.Task => %{roles: [{:viewer, []}]},
+          UserEntity => %{}
+        })
+
+      ops = [%{op: :delete_role, entity_type: MyApp.Task, name: :viewer, line: 3}]
+
+      assert render(ops, pre).transactional == [
+               %{
+                 op: :delete_grants,
+                 table: "hologram_role_grant",
+                 grants: [%{"entity_type" => "MyApp.Task", "role" => "viewer"}]
+               }
+             ]
+    end
+
+    test "deletes the grants of all the roles a chunk deletes in one op" do
+      base =
+        model(%{
+          MyApp.Other => %{roles: [{:viewer, []}]},
+          MyApp.Task => %{roles: [{:editor, []}, {:viewer, []}]},
+          UserEntity => %{}
+        })
+
+      pre = %{base | roles: [{MyApp.Roles.Admin, []}]}
+
+      # The role deleted twice gives its labels once.
+      ops = [
+        %{op: :delete_role, entity_type: MyApp.Task, name: :viewer, line: 3},
+        %{op: :delete_role, role: MyApp.Roles.Admin, line: 4},
+        %{op: :delete_role, entity_type: MyApp.Other, name: :viewer, line: 5},
+        %{op: :add_role, entity_type: MyApp.Task, name: :viewer, opts: [], line: 6},
+        %{op: :delete_role, entity_type: MyApp.Task, name: :viewer, line: 7}
+      ]
+
+      assert render(ops, pre).transactional == [
+               %{
+                 op: :delete_grants,
+                 table: "hologram_role_grant",
+                 grants: [
+                   %{"entity_type" => "MyApp.Task", "role" => "viewer"},
+                   %{"entity_type" => nil, "role" => "MyApp.Roles.Admin"},
+                   %{"entity_type" => "MyApp.Other", "role" => "viewer"}
+                 ]
+               },
+               rebuild("hologram_role_grant", "role", ["editor"])
+             ]
+    end
+
+    test "deletes no grants of a deleted role in a file emptying the grant store by then" do
+      pre =
+        model(%{
+          MyApp.Task => %{attributes: [{:title, :string, []}], roles: [{:viewer, []}]},
+          UserEntity => %{}
+        })
+
+      empty = %{op: :delete_role_grants, line: 3}
+      delete = %{op: :delete_role, entity_type: MyApp.Task, name: :viewer, line: 4}
+
+      # A rename starts a chunk of its own.
+      rename = %{
+        op: :rename_attribute,
+        entity_type: MyApp.Task,
+        from: :title,
+        to: :name,
+        line: 5
+      }
+
+      kinds = fn ops -> op_kinds(render(ops, pre).transactional) end
+
+      assert :delete_grants in kinds.([delete])
+      refute :delete_grants in kinds.([empty, delete])
+      refute :delete_grants in kinds.([delete, empty])
+
+      assert :delete_grants in kinds.([rename, delete])
+      refute :delete_grants in kinds.([empty, rename, delete])
+
+      # The store isn't empty yet where the first chunk deletes the role.
+      assert :delete_grants in kinds.([delete, rename, empty])
+    end
+
+    test "deletes no grants of a deleted role without a grant store" do
+      with_store = model(%{MyApp.Task => %{roles: [{:viewer, []}]}, UserEntity => %{}})
+      without_store = Map.put(with_store, :user_entity_type, nil)
+      ops = [%{op: :delete_role, entity_type: MyApp.Task, name: :viewer, line: 3}]
+
+      assert :delete_grants in op_kinds(render(ops, with_store).transactional)
+      assert render(ops, without_store).transactional == []
+    end
+
+    test "deletes no grants of a role added in the same chunk" do
+      without_roles = model(%{MyApp.Task => %{}, UserEntity => %{}})
+
+      with_roles = %{
+        model(%{MyApp.Task => %{roles: [{:viewer, []}]}, UserEntity => %{}})
+        | roles: [{MyApp.Roles.Admin, []}]
+      }
+
+      deletes = [
+        %{op: :delete_role, entity_type: MyApp.Task, name: :viewer, line: 7},
+        %{op: :delete_role, role: MyApp.Roles.Admin, line: 8}
+      ]
+
+      adds = [
+        %{op: :add_role, entity_type: MyApp.Task, name: :viewer, opts: [], line: 3},
+        %{op: :create_role, role: MyApp.Roles.Admin, opts: [], line: 4}
+      ]
+
+      # The role of an entity type the chunk creates is in no model before it.
+      created = [
+        %{op: :create_entity_type, entity_type: MyApp.Other, line: 5},
+        %{op: :add_role, entity_type: MyApp.Other, name: :viewer, opts: [], line: 6},
+        %{op: :delete_role, entity_type: MyApp.Other, name: :viewer, line: 9}
+      ]
+
+      assert :delete_grants in op_kinds(render(deletes, with_roles).transactional)
+
+      added_ops = Enum.concat([adds, created, deletes])
+
+      refute :delete_grants in op_kinds(render(added_ops, without_roles).transactional)
     end
 
     # set_user_entity_type carries no physical form of its own - the grant store is derived,

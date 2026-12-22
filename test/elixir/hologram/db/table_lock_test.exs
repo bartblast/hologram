@@ -245,6 +245,12 @@ defmodule Hologram.DB.TableLockTest do
       assert plan([create_table_op("label")], @schema) == %{}
     end
 
+    test "delete_grants" do
+      ops = [%{op: :delete_grants, table: "tag", grants: [%{"role" => "viewer"}]}]
+
+      assert plan(ops, @schema) == %{"tag" => :exclusive}
+    end
+
     test "delete_role_grants" do
       assert plan([%{op: :delete_role_grants, table: "tag"}], @schema) == %{"tag" => :exclusive}
     end
