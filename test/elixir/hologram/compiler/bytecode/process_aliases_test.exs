@@ -4,12 +4,16 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
 
   @moduletag :tmp_dir
 
-  # Erlang functions the sources below share. next() gives the next message, or none when no message
-  # comes. The BEAM checks an alias when it handles the signal, not when the message is sent, so the
-  # sources receive the messages sent to an alias before they take the alias away. A process made by
-  # waiting() ends when it gets go. remote_pid() is of another node, which there is no other way to
-  # make without a second node.
+  # Erlang functions the sources below share. message() gives the next message, and waits long enough
+  # for one that another process sends on a stalled machine. next() waits only shortly, so it's for
+  # when no message should come, or only one the process sent to itself, which is there already. Both
+  # give none when no message comes. The BEAM checks an alias when it handles the signal, not when
+  # the message is sent, so the sources receive the messages sent to an alias before they take the
+  # alias away. A process made by waiting() ends when it gets go. remote_pid() is of another node,
+  # which there is no other way to make without a second node.
   @helpers """
+  message() ->
+    receive M -> M after 5000 -> none end.
   next() ->
     receive M -> M after 50 -> none end.
   waiting() ->
@@ -108,7 +112,7 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
             Alias ! late,
             Parent ! done
           end),
-          {next(), next(), next()}.
+          {message(), message(), next()}.
         """)
 
       assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) ==
@@ -194,7 +198,11 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
               own -> exit(Alias, Reason);
               parent -> Parent ! {alias, Alias}, true
             end,
-            exit({lived, Result, sender(next(), Parent)})
+            Message = case {Trap, Reason} of
+              {false, normal} -> next();
+              _ -> message()
+            end,
+            exit({lived, Result, sender(Message, Parent)})
           end),
           Sent = case Sender of
             own -> true;
@@ -291,68 +299,72 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
              ]
     end
 
-    # Each scenario ends with whether the alias is still there.
+    # Each scenario ends with whether the alias is still there. After a message through the alias, no
+    # DOWN comes in the reply_demonitor mode, so the wait for it is short.
     test "each alias mode", %{tmp_dir: tmp_dir} do
       source =
         source(:aliases_test_monitor_modes, "f/2", """
         f(Scenario, Mode) ->
           process_flag(trap_exit, true),
-          Result = run(Scenario, [{alias, Mode}]),
+          Result = run(Scenario, Mode, [{alias, Mode}]),
           process_flag(trap_exit, false),
           Result.
 
-        run(two_sends, Opts) ->
+        run(two_sends, Mode, Opts) ->
           {Pid, Ref} = live(Opts),
           Ref ! one,
           Ref ! two,
           Messages = {next(), next()},
           Pid ! go,
-          {Messages, down(Ref), unalias(Ref)};
-        run(demonitor, Opts) ->
+          {Messages, down_after_message(Ref, Mode), unalias(Ref)};
+        run(demonitor, _, Opts) ->
           {_, Ref} = live(Opts),
           Result = demonitor(Ref, [info]),
           Ref ! one,
           {Result, next(), unalias(Ref)};
-        run(down, Opts) ->
+        run(down, _, Opts) ->
           {Pid, Ref} = live(Opts),
           Pid ! go,
           after_down(Ref);
-        run(unalias, Opts) ->
+        run(unalias, _, Opts) ->
           {Pid, Ref} = live(Opts),
           Result = unalias(Ref),
           Ref ! one,
           Message = next(),
           Pid ! go,
           {Result, Message, down(Ref)};
-        run(exit_then_message, Opts) ->
+        run(exit_then_message, Mode, Opts) ->
           {Pid, Ref} = live(Opts),
           exit(Ref, boom),
           {'EXIT', _, Reason} = next(),
           Ref ! one,
           Message = next(),
           Pid ! go,
-          {Reason, Message, down(Ref)};
-        run(named, Opts) ->
+          {Reason, Message, down_after_message(Ref, Mode)};
+        run(named, Mode, Opts) ->
           Pid = waiting(),
           register(aliases_test_monitored, Pid),
           Ref = monitor(process, aliases_test_monitored, [{tag, my_tag} | Opts]),
           Ref ! one,
           Message = next(),
           Pid ! go,
-          Down = receive {my_tag, Ref, process, {Name, _}, Reason} -> {Name, Reason} after 50 -> none end,
+          Down = receive
+            {my_tag, Ref, process, {Name, _}, Reason} -> {Name, Reason}
+          after down_timeout(Mode) -> none
+          end,
           {Message, Down, unalias(Ref)};
-        run(noproc_pid, Opts) ->
+        run(noproc_pid, _, Opts) ->
           {Pid, Ref} = live([]),
           Pid ! go,
           normal = down(Ref),
           after_down(monitor(process, Pid, Opts));
-        run(noproc_name, Opts) ->
+        run(noproc_name, _, Opts) ->
           after_down(monitor(process, my_nosuch_name, Opts));
-        run(itself, Opts) ->
+        run(itself, _, Opts) ->
           Ref = monitor(process, self(), Opts),
           Ref ! one,
           {next(), unalias(Ref)};
-        run(time_offset, Opts) ->
+        run(time_offset, _, Opts) ->
           Ref = monitor(time_offset, clock_service, Opts),
           Ref ! one,
           Ref ! two,
@@ -369,7 +381,16 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
           {Down, next(), unalias(Ref)}.
 
         down(Ref) ->
-          receive {'DOWN', Ref, _, _, Reason} -> Reason after 50 -> none end.
+          down_within(Ref, 5000).
+
+        down_after_message(Ref, Mode) ->
+          down_within(Ref, down_timeout(Mode)).
+
+        down_within(Ref, Timeout) ->
+          receive {'DOWN', Ref, _, _, Reason} -> Reason after Timeout -> none end.
+
+        down_timeout(reply_demonitor) -> 50;
+        down_timeout(_) -> 5000.
         """)
 
       # The results of explicit_unalias, demonitor and reply_demonitor.
@@ -475,7 +496,11 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
           Ref ! two,
           Messages = {next(), next()},
           Pid ! go,
-          Tag = case next() of
+          Down = case Opts of
+            [{monitor, [{alias, reply_demonitor}]}] -> next();
+            _ -> message()
+          end,
+          Tag = case Down of
             {T, Ref, process, Pid, normal} -> T;
             none -> none
           end,
@@ -573,6 +598,48 @@ defmodule Hologram.Compiler.Bytecode.ProcessAliasesTest do
         Enum.unzip(calls_with_results ++ process_calls_with_results ++ bad_calls_with_results)
 
       assert assert_waits_like_beam(source, calls, tmp_dir, [Process]) == results
+    end
+  end
+
+  describe "GenServer.call/2,3 with a timeout" do
+    test "to a hand-written server that replies, replies too late or ends", %{tmp_dir: tmp_dir} do
+      source =
+        source(:aliases_test_gen_server_call, "reply/0, late_reply/0, ended/0", """
+        reply() ->
+          Server = spawn(fun() ->
+            receive {'$gen_call', From, {double, N}} -> 'Elixir.GenServer':reply(From, 2 * N) end
+          end),
+          {'Elixir.GenServer':call(Server, {double, 21}), next()}.
+
+        late_reply() ->
+          Parent = self(),
+          Server = spawn(fun() ->
+            receive {'$gen_call', From, request} -> ok end,
+            receive go -> ok end,
+            'Elixir.GenServer':reply(From, late),
+            Parent ! replied
+          end),
+          Result = failed_call(Server, 50),
+          Server ! go,
+          {Result, message(), next()}.
+
+        ended() ->
+          Server = spawn(fun() -> receive {'$gen_call', _, request} -> exit(boom) end end),
+          {failed_call(Server, 5000), next()}.
+
+        failed_call(Server, Timeout) ->
+          try 'Elixir.GenServer':call(Server, request, Timeout)
+          catch exit:{Reason, {'Elixir.GenServer', call, [Server, request, Timeout]}} -> {exit, Reason}
+          end.
+        """)
+
+      calls = [{:reply, []}, {:late_reply, []}, {:ended, []}]
+
+      assert assert_waits_like_beam(source, calls, tmp_dir, [GenServer, :gen]) == [
+               {:ok, {42, :none}},
+               {:ok, {{:exit, :timeout}, :replied, :none}},
+               {:ok, {{:exit, :boom}, :none}}
+             ]
     end
   end
 end
