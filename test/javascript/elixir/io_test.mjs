@@ -11,6 +11,8 @@ import {
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Elixir_IO from "../../../assets/js/elixir/io.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
+import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
@@ -150,6 +152,36 @@ describe("Elixir_IO", () => {
       const chardata = Type.list([line, Type.integer(10)]);
 
       sinon.assert.calledOnceWithExactly(putChars, device, chardata);
+    });
+
+    // Client-only: on the BEAM it would take the name from the test VM's own device.
+    it("passes the name of a device that another process took over to :io.put_chars/2", () => {
+      const device = Type.atom("user");
+      const putChars = sinon.stub();
+
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+      globalThis.Erlang_Io["put_chars/2"] = putChars;
+
+      try {
+        inspect(device, Type.integer(1), Type.keywordList());
+        sinon.assert.notCalled(putChars);
+        sinon.assert.calledOnceWithExactly(consoleLogStub, "1");
+
+        Scheduler.unregister(device);
+        inspect(device, Type.integer(2), Type.keywordList());
+        sinon.assert.calledOnce(putChars);
+
+        Scheduler.register(device, Scheduler.current());
+        inspect(device, Type.integer(3), Type.keywordList());
+        sinon.assert.calledTwice(putChars);
+
+        sinon.assert.calledOnce(consoleLogStub);
+      } finally {
+        delete globalThis.Erlang_Io["put_chars/2"];
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
     });
 
     it("outputs to a device given by its name or PID", () => {

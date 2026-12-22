@@ -15303,7 +15303,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "register/2" do
-    # The client-only test has no counterpart here:
+    # The client-only tests have no counterpart here:
+    # "registers a process under a standard output device's name once it's unregistered"
     # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     @name_in_use_msg build_argument_error_msg(1, "name is in use")
@@ -15452,6 +15453,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "raises ArgumentError if a standard output device is given a second name" do
+      expected_msg = build_argument_error_msg(2, "this process or port already has a name")
+
+      assert_error ArgumentError,
+                   expected_msg,
+                   {:erlang, :register, [:my_name_to_register_device, Process.whereis(:user)]}
+    end
+
     test "blames the name if it's invalid and the process has ended" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "'undefined' is not a valid name"),
@@ -15514,6 +15523,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "registered/0" do
     # The client-only tests have no counterpart here:
+    # "leaves out the unregistered name of a standard output device"
     # "returns only the standard output devices when no process has a name"
     # "returns only the standard output devices when the build doesn't ship the scheduler"
 

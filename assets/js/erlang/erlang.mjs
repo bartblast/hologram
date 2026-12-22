@@ -7083,10 +7083,7 @@ const Erlang = {
       raiseBadarg("registered_name");
     }
 
-    if (
-      ERTS.standardDevices.lookup(name) !== null ||
-      scheduler.lookupName(name) !== null
-    ) {
+    if (scheduler.lookupName(name) !== null) {
       raiseBadarg("none");
     }
 
@@ -7101,10 +7098,10 @@ const Erlang = {
   // name.
   // Start registered/0
   "registered/0": () => {
-    return Type.list([
-      ...ERTS.standardDevices.registeredNames(),
-      ...(ERTS.scheduler?.registeredNames() ?? []),
-    ]);
+    // The scheduler has the standard output devices too.
+    const names = ERTS.scheduler ?? ERTS.standardDevices;
+
+    return Type.list(names.registeredNames());
   },
   // End registered/0
   // Deps: []
@@ -7888,11 +7885,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "whereis", [name]);
     }
 
-    return (
-      ERTS.standardDevices.lookup(name) ??
-      ERTS.scheduler?.lookupName(name)?.pid ??
-      Type.atom("undefined")
-    );
+    return ERTS.lookupName(name) ?? Type.atom("undefined");
   },
   // End whereis/1
   // Deps: []

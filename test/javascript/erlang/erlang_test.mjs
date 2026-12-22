@@ -27960,6 +27960,25 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only: on the BEAM it would take the name from the test VM's own device.
+    it("registers a process under a standard output device's name once it's unregistered", () => {
+      const pid = waitingPid();
+      const deviceName = Type.atom("user");
+
+      Erlang["unregister/1"](deviceName);
+      assert.deepStrictEqual(whereis(deviceName), Type.atom("undefined"));
+
+      assertBoxedTrue(register(deviceName, pid));
+      assert.strictEqual(whereis(deviceName), pid);
+    });
+
+    it("raises ArgumentError if a standard output device is given a second name", () => {
+      assertInvalid(
+        [name, StandardDevices.userPid],
+        [[2, "this process or port already has a name"]],
+      );
+    });
+
     it("blames the name if it's invalid and the process has ended", () => {
       assertInvalid(
         [Type.atom("undefined"), endedPid()],
@@ -28110,6 +28129,16 @@ describe("Erlang", () => {
     // Client-only: more processes always have a name on the BEAM.
     it("returns only the standard output devices when no process has a name", () => {
       assert.deepStrictEqual(registered(), Type.list(deviceNames));
+    });
+
+    // Client-only: on the BEAM it would take the name from the test VM's own device.
+    it("leaves out the unregistered name of a standard output device", () => {
+      Erlang["unregister/1"](Type.atom("user"));
+
+      assert.deepStrictEqual(
+        registered(),
+        Type.list([Type.atom("standard_error")]),
+      );
     });
 
     // Client-only

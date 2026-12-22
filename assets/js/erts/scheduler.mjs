@@ -132,21 +132,32 @@ import Type from "../type.mjs";
 //
 // Each process has a PID, and the process table maps it to the process while the process lives. A
 // spawned process gets the PID made from the next number of a counter that starts at 3 (see
-// pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the PIDs of the standard
-// output devices (erts/standard_devices.mjs), which aren't in the table. Code that runs outside the
-// loop, like actions and BytecodeRunner calls, runs as the root process: PID ERTS.INIT_PID
-// (#PID<0.0.0>, number 0), never queued and never ending, with a mailbox but no entry. Its stack is
-// used only by the calls from JS, so it's empty outside them. Scheduler.current() is the running
-// process, or the root process outside the loop, also during a call from JS, when state.process
-// stays null. reset() starts the counter and the table over, makes a new root process, frees the
-// registered names and drops the ETS tables. The counter also starts over in each page load, but each
-// has its own creation (see NodeTable.clientCreation), so the PIDs of another page load or tab match
-// no process here.
+// pidFor()), and is the table's entry for that number. Numbers 1 and 2 are the standard output
+// devices (see below). Code that runs outside the loop, like actions and BytecodeRunner calls, runs
+// as the root process: PID ERTS.INIT_PID (#PID<0.0.0>, number 0), never queued and never ending,
+// with a mailbox but no entry. Its stack is used only by the calls from JS, so it's empty outside
+// them. Scheduler.current() is the running process, or the root process outside the loop, also
+// during a call from JS, when state.process stays null. reset() starts the counter and the table
+// over, makes a new root process, frees the registered names and drops the ETS tables. The counter
+// also starts over in each page load, but each has its own creation (see NodeTable.clientCreation),
+// so the PIDs of another page load or tab match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
 // does the end of the process. The rules about which names and processes are valid are up to the
 // callers.
+//
+// The standard output devices (erts/standard_devices.mjs) are in the process table under their names,
+// user and standard_error, from the first time something could look for them (see installDevices()).
+// They are native processes: no Erlang code runs in them, and a message sent to one goes to its
+// handler at once. So the reply to an io_request is in the sender's mailbox when the send returns, and
+// a receive that takes it never waits, also in the root process and in a call from JS. They can be
+// linked and monitored like any other process, but no exit signal ends them or reaches them, since on
+// the BEAM a supervisor would start them again.
+//
+// A function that a request names runs in the process that sends it, not in the device as on the
+// BEAM. So self() and the process dictionary are the sender's, and it can't wait for a message.
+// The sender of a message timer's message is the root process here.
 //
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
@@ -195,11 +206,15 @@ const FIRST_SPAWNED_NUMBER = 3;
 
 const state = {process: null, stack: null, x: []};
 
-// The live spawned processes by their number. The root process isn't in it.
+// The live spawned processes and the standard output devices by their number. The root process isn't
+// in it.
 const processTable = new Map();
 
 // The live processes with a registered name, by the name's string.
 const processNames = new Map();
+
+// Whether the standard output devices are in the two maps above (see installDevices()).
+let hasDevices = false;
 
 // The number the next spawned process's PID is made from.
 let nextProcessNumber = FIRST_SPAWNED_NUMBER;
@@ -234,8 +249,14 @@ function drain() {
 }
 
 // Appends the message to the mailbox of a live process, and wakes the process when it waits for a
-// message. Terms are immutable, so the message isn't copied.
+// message. A native process handles the message at once instead. Terms are immutable, so the message
+// isn't copied.
 function deliver(process, message) {
+  if (process.handler !== null) {
+    process.handler(message);
+    return;
+  }
+
   process.mailbox.push(message);
 
   if (process.waitingForMessage) {
@@ -366,8 +387,8 @@ function deliverExitSignals(signals) {
   for (const signal of signals) {
     const {process, from} = signal;
 
-    // An earlier signal has ended it.
-    if (process.exitReason !== null) {
+    // An earlier signal has ended it, or it's a native process, which can't end.
+    if (process.exitReason !== null || process.handler !== null) {
       continue;
     }
 
@@ -451,6 +472,53 @@ function getRootProcess() {
   }
 
   return rootProcess;
+}
+
+// Answers a message sent to the standard output device with the given PID. The device drops a message
+// that isn't an io_request. As on the BEAM, only user takes a request whose sender isn't given by a
+// PID, and it takes none for input from it.
+function handleDeviceMessage(devicePid, message) {
+  if (
+    !Type.isTuple(message) ||
+    Type.tupleSize(message) !== 4 ||
+    !isAtomNamed(Type.tupleGet(message, 0), "io_request")
+  ) {
+    return;
+  }
+
+  const [_tag, from, replyAs, request] = Type.tupleToArray(message);
+
+  const isFromPid = Type.isPid(from);
+
+  if (!isFromPid && devicePid !== ERTS.standardDevices.userPid) {
+    return;
+  }
+
+  const reply = ERTS.standardDevices.request(devicePid, request, isFromPid);
+  sendReply(from, Type.tuple([Type.atom("io_reply"), replyAs, reply]));
+}
+
+// Puts the standard output devices in the process table and registers their names, unless they are
+// there already. Everything that can find them, or could take their names, calls it first. They aren't
+// put there while the modules load, for the same reason as the root process.
+function installDevices() {
+  if (hasDevices) {
+    return;
+  }
+
+  hasDevices = true;
+
+  for (const name of ERTS.standardDevices.registeredNames()) {
+    const pid = ERTS.standardDevices.lookup(name);
+    const process = new Process(pid, pid.segments[0], null, []);
+    process.x = null;
+    process.status = "waiting";
+    process.frames = null;
+    process.handler = (message) => handleDeviceMessage(pid, message);
+
+    processTable.set(process.id, process);
+    Scheduler.register(name, process);
+  }
 }
 
 // Marks the process done. The loop then ends it.
@@ -781,6 +849,29 @@ function runBlocks(process, block, base) {
         throw error;
       }
     }
+  }
+}
+
+// Sends a device's reply to a PID, a registered name or a {name, node} tuple. The reply is dropped when
+// it can't be sent. On the BEAM the device would crash on some of those, and be started again.
+function sendReply(dest, reply) {
+  if (Type.isPid(dest)) {
+    Scheduler.send(dest, reply);
+    return;
+  }
+
+  if (Type.isAtom(dest)) {
+    Scheduler.sendToName(dest, reply);
+    return;
+  }
+
+  if (
+    Type.isTuple(dest) &&
+    Type.tupleSize(dest) === 2 &&
+    Type.isAtom(Type.tupleGet(dest, 0)) &&
+    isAtomNamed(Type.tupleGet(dest, 1), NodeTable.CLIENT_NODE)
+  ) {
+    Scheduler.sendToName(Type.tupleGet(dest, 0), reply);
   }
 }
 
@@ -1168,11 +1259,17 @@ export default class Scheduler {
       return getRootProcess();
     }
 
+    if (number < FIRST_SPAWNED_NUMBER) {
+      installDevices();
+    }
+
     return processTable.get(number) ?? null;
   }
 
   // The live process registered under the name (an atom), or null when nobody has it.
   static lookupName(name) {
+    installDevices();
+
     return processNames.get(Type.atomToString(name)) ?? null;
   }
 
@@ -1242,12 +1339,16 @@ export default class Scheduler {
   // Registers the live process under the name (an atom). The caller has checked that the process has
   // no name and that the name is free.
   static register(name, process) {
+    installDevices();
+
     processNames.set(Type.atomToString(name), process);
     process.registeredName = name;
   }
 
   // The names of the live processes that have one, as an array of atoms.
   static registeredNames() {
+    installDevices();
+
     return Array.from(
       processNames.values(),
       (process) => process.registeredName,
@@ -1282,6 +1383,7 @@ export default class Scheduler {
     messageTimers.clear();
     processTable.clear();
     processNames.clear();
+    hasDevices = false;
     nextProcessNumber = FIRST_SPAWNED_NUMBER;
     rootProcess = null;
     queue.length = 0;

@@ -46,6 +46,9 @@
 // - dictionary: its dictionary (erts/process_dictionary.mjs) while it's switched out. Null while
 //   it's empty, while the process runs, once it has ended, and always for the root process, whose
 //   dictionary is the one installed outside the scheduler loop.
+// - handler: null, or for a native process, which has no Erlang code, the JS function that is called
+//   at once with each message sent to it. Such a process never runs or ends, and its mailbox stays
+//   empty.
 export default class Process {
   constructor(pid, id, entry, args) {
     this.pid = pid;
@@ -71,5 +74,6 @@ export default class Process {
     this.registeredName = null;
     this.frames = [];
     this.dictionary = null;
+    this.handler = null;
   }
 }

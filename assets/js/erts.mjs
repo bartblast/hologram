@@ -219,6 +219,14 @@ export default class ERTS {
     return $.#regexCompiler !== null && $.#regex !== null;
   }
 
+  // The PID registered under the name (an atom), or null when nobody has it. Without the scheduler only
+  // the standard output devices have names.
+  static lookupName(name) {
+    return $.scheduler === null
+      ? $.standardDevices.lookup(name)
+      : ($.scheduler.lookupName(name)?.pid ?? null);
+  }
+
   // Takes in the modules of one bundle. Each bundle registers its own, so the
   // runtime's modules and every page's modules end up in the same table.
   static registerModuleMetadata(entries) {
