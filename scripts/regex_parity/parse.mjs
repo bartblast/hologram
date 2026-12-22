@@ -66,7 +66,11 @@ function compileOpts(options) {
 
 function matchResult(compiled, subject) {
   try {
-    const match = RegexEngine.match(compiled, subject);
+    // The engine takes these two compile options as run options
+    const match = RegexEngine.match(compiled, subject, {
+      anchored: compiled.opts.anchored === true,
+      firstline: compiled.opts.firstline === true,
+    });
 
     if (match === null) return null;
 

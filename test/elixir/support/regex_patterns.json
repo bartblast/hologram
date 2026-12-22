@@ -181,6 +181,8 @@
   ["^a", []],
   ["^b", []],
   ["^b", ["multiline", "newline:cr"], ["a\rb", "a\nb"]],
+  ["b", ["anchored"], ["ab", "ba"]],
+  ["b", ["firstline"], ["a\nb", "ab"]],
   ["b$", []],
   ["a$", []],
   ["|a", []],
