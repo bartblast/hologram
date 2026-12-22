@@ -673,17 +673,18 @@ defmodule Hologram.ControllerTest do
     :ets.insert(table, {instance_id, Map.put(entry, :replaced_at, replaced_at)})
   end
 
-  # The build is the tab's data model digest and protocol version, which a tab with no data layer
-  # doesn't send.
-  defp page_request_body(instance_id, client_claimed_sub_keys, build \\ []) do
+  # The extra entries are the tab's data model digest and protocol version, which a tab with no data
+  # layer doesn't send, and the prefetch flag, which only a prefetch sends.
+  defp page_request_body(instance_id, client_claimed_sub_keys, extra_entries \\ []) do
     serialized_keys =
       Enum.map(client_claimed_sub_keys, fn {channel, cid} ->
         %{"t" => "t", "d" => ["a#{channel}", "b0#{binary_to_hex(cid)}"]}
       end)
 
-    serialized_build =
-      Enum.map(build, fn
+    serialized_extra_entries =
+      Enum.map(extra_entries, fn
         {:data_model_digest, digest} -> ["adata_model_digest", "b0#{binary_to_hex(digest)}"]
+        {:prefetch?, prefetch?} -> ["b0#{binary_to_hex("prefetch?")}", "a#{prefetch?}"]
         {:protocol_version, version} -> ["aprotocol_version", "i#{version}"]
       end)
 
@@ -695,7 +696,7 @@ defmodule Hologram.ControllerTest do
           [
             ["aclient_claimed_sub_keys", %{"t" => "l", "d" => serialized_keys}],
             ["ainstance_id", "b0#{binary_to_hex(instance_id)}"]
-          ] ++ serialized_build
+          ] ++ serialized_extra_entries
       }
     ]
   end
@@ -730,6 +731,18 @@ defmodule Hologram.ControllerTest do
     |> Plug.Test.init_test_session(session_data)
     |> Map.put(:body_params, %{"_json" => parsed_json})
     |> handle_sse_handshake_request()
+  end
+
+  defp post_subscriptions(instance_id, session_data, receipts) do
+    parsed_json =
+      instance_id
+      |> handshake_request_body(receipts)
+      |> Jason.encode!()
+      |> Jason.decode!()
+
+    :post
+    |> conn_with_parsed_json("/hologram/subscriptions", parsed_json, session_data)
+    |> handle_subscriptions_request()
   end
 
   # Puts the env var back as it was before the test, set or not.
@@ -8994,6 +9007,294 @@ defmodule Hologram.ControllerTest do
       assert log == ""
       refute_received {:error_page_7_middleware_run, _server}
       refute_received {:plug_conn, :sent}
+    end
+  end
+
+  describe "handle_subsequent_page_request/2 prefetch" do
+    setup do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), ErrorPage5, "digest-#{ErrorPage5}")
+      ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage5}, [])
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module14, :dummy_module_14_digest)
+
+      stub_page_module_resolver([Module14], %{403 => ErrorPage5})
+
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic("test-instance-id")
+      )
+
+      :ok
+    end
+
+    defp request_module_14(client_claimed_sub_keys, extra_entries) do
+      body = page_request_body("test-instance-id", client_claimed_sub_keys, extra_entries)
+
+      :post
+      |> conn_with_parsed_json(
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module14",
+        body,
+        %{}
+      )
+      |> handle_subsequent_page_request(Module14)
+    end
+
+    defp request_module_67(extra_entries) do
+      "/hologram/page/Hologram.Test.Fixtures.Controller.Module67?my_param=abc"
+      |> subsequent_page_request_conn(%{}, extra_entries)
+      |> handle_subsequent_page_request(Module67)
+    end
+
+    test "asks for no replacement for a prefetched page" do
+      conn = request_module_14([], prefetch?: true)
+
+      assert conn.status == 200
+      refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "carries the receipt adds and drops of a prefetched page" do
+      conn = request_module_14([{:room_dropped, "page"}], prefetch?: true)
+
+      response = Jason.decode!(conn.resp_body)
+
+      channels =
+        response["subReceiptAdds"]
+        |> Jason.encode!()
+        |> Deserializer.deserialize()
+        |> Enum.map(fn {channel, cid, _receipt_token} -> {channel, cid} end)
+        |> Enum.sort()
+
+      assert channels == [
+               {:room_component, "my_component"},
+               {:room_layout, "layout"},
+               {:room_page, "page"}
+             ]
+
+      assert response["subReceiptDrops"] == serialized_term([{:room_dropped, "page"}])
+    end
+
+    test "carries a receipt for a claimed key too when the run changed the user" do
+      body =
+        page_request_body("test-instance-id", [{:room_error_page, "page"}], prefetch?: true)
+
+      conn =
+        :post
+        |> conn_with_parsed_json(
+          "/hologram/page/Hologram.Test.Fixtures.Controller.Module67?my_param=abc",
+          body,
+          %{}
+        )
+        |> handle_subsequent_page_request(Module67)
+
+      assert [{:room_error_page, "page", receipt_token}] =
+               conn.resp_body
+               |> Jason.decode!()
+               |> Map.fetch!("subReceiptAdds")
+               |> Jason.encode!()
+               |> Deserializer.deserialize()
+
+      assert {:ok, %Receipt{user_id: 7}} = Receipt.verify(receipt_token)
+    end
+
+    test "carries no receipt for a claimed key when the run left the user alone" do
+      conn = request_module_14([{:room_page, "page"}], prefetch?: true)
+
+      channels =
+        conn.resp_body
+        |> Jason.decode!()
+        |> Map.fetch!("subReceiptAdds")
+        |> Jason.encode!()
+        |> Deserializer.deserialize()
+        |> Enum.map(fn {channel, _cid, _receipt_token} -> channel end)
+        |> Enum.sort()
+
+      assert channels == [:room_component, :room_layout]
+    end
+
+    test "asks for no replacement for an error page rendered for a prefetch" do
+      conn = request_module_67(prefetch?: true)
+
+      assert conn.status == 403
+      refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "still fires the broadcasts of a prefetched run" do
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.identity_topic(:instance, "test-instance-id")
+      )
+
+      request_module_67(prefetch?: true)
+
+      assert_received {:broadcast_action, _channel, :init_action, _params, _excluded_identities}
+    end
+
+    test "asks for a replacement without the flag" do
+      request_module_14([], [])
+
+      assert_received {:replace_subscriptions, new_sub_keys, nil}
+
+      assert Enum.sort(new_sub_keys) == [
+               {:room_component, "my_component"},
+               {:room_layout, "layout"},
+               {:room_page, "page"}
+             ]
+    end
+
+    test "asks for a replacement for an error page without the flag" do
+      request_module_67([])
+
+      assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7}
+    end
+
+    test "keeps applying the changes of a command that started before the prefetch" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      :ok = SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_a, "page"}], nil)
+      mark_replaced_at("test-instance-id", System.system_time(:millisecond) - 60_000)
+
+      started_at = System.system_time(:millisecond) - 1_000
+
+      request_module_14([{:room_a, "page"}], prefetch?: true)
+      apply_subscription_replacements("test-instance-id")
+
+      assert SubscriptionRegistry.apply_deltas(
+               "test-instance-id",
+               [{:room_b, "page"}],
+               [{:room_a, "page"}],
+               nil,
+               started_at
+             ) == {[{:room_b, "page"}], [{:room_a, "page"}]}
+
+      assert SubscriptionRegistry.bindings_of("test-instance-id") == %{{:room_b, "page"} => nil}
+    end
+  end
+
+  describe "handle_subscriptions_request/1" do
+    setup do
+      wait_for_process_cleanup(Tombstone)
+      start_supervised!(Tombstone)
+
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic("test-instance-id")
+      )
+
+      [session: %{hologram_session_id: "test-session-id", hologram_user_id: "test-user-id"}]
+    end
+
+    defp register_bound_connection(session_id, user_id) do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+      :ok = SubscriptionRegistry.update_identity("test-instance-id", session_id, user_id)
+
+      :ok =
+        SubscriptionRegistry.replace_bindings("test-instance-id", [{:room_left, "page"}], user_id)
+    end
+
+    test "asks the connection to replace its bindings with the ones the receipts name", %{
+      session: session
+    } do
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      conn = post_subscriptions("test-instance-id", session, [receipt])
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 204
+      assert conn.resp_body == ""
+
+      assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+      refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "leaves the replacement to the connection when it is on this node", %{session: session} do
+      register_bound_connection("test-session-id", "test-user-id")
+
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      conn = post_subscriptions("test-instance-id", session, [receipt])
+
+      assert conn.status == 204
+
+      assert SubscriptionRegistry.bindings_of("test-instance-id") == %{
+               {:room_left, "page"} => "test-user-id"
+             }
+
+      assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+      refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "tags the binding of an anonymous receipt with the current user", %{session: session} do
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", nil)
+      post_subscriptions("test-instance-id", session, [receipt])
+
+      assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+    end
+
+    test "leaves out tampered, other-instance, other-user and tombstoned receipts", %{
+      session: session
+    } do
+      tombstoned = Receipt.issue(:room_tombstoned, "page", "test-instance-id", "test-user-id")
+      {:ok, %Receipt{created_at: created_at}} = Receipt.verify(tombstoned)
+
+      Tombstone.insert(
+        {{:instance, "test-instance-id"}, :room_tombstoned, "page"},
+        created_at + 1
+      )
+
+      receipts = [
+        "forged-token-not-a-valid-signature",
+        Receipt.issue(:room_other_instance, "page", "other-instance-id", "test-user-id"),
+        Receipt.issue(:room_other_user, "page", "test-instance-id", "other-user-id"),
+        tombstoned,
+        Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      ]
+
+      conn = post_subscriptions("test-instance-id", session, receipts)
+
+      assert conn.status == 204
+      assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+    end
+
+    test "asks for an empty set when there are no receipts", %{session: session} do
+      conn = post_subscriptions("test-instance-id", session, [])
+
+      assert conn.status == 204
+      assert_received {:replace_subscriptions, [], "test-user-id"}
+    end
+
+    test "returns 401 when the session has no Hologram session_id" do
+      conn = post_subscriptions("test-instance-id", %{}, [])
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 401
+      assert conn.resp_body == "Unauthorized"
+      refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "returns 403 for an instance of another session and asks for no replacement", %{
+      session: session
+    } do
+      register_bound_connection("other-session-id", "test-user-id")
+
+      {conn, log} =
+        with_log(fn -> post_subscriptions("test-instance-id", session, []) end)
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+      assert log =~ "Subscriptions request instance_id mismatch"
+
+      refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "lets through a change of user the stream hasn't recorded yet", %{session: session} do
+      register_bound_connection("test-session-id", nil)
+
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      conn = post_subscriptions("test-instance-id", session, [receipt])
+
+      assert conn.status == 204
+
+      assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
     end
   end
 

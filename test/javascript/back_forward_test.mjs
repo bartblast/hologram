@@ -531,6 +531,18 @@ describe("BackForward", () => {
       });
     }
 
+    it("tells the fetch of the entry's page when a later navigation takes over", async () => {
+      changeIdentity();
+      await goBackTo(snapshot());
+      await waitForEventLoop();
+
+      const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
+      assert.isFalse(isTakenOver());
+
+      Hologram.beginNavigation();
+      assert.isTrue(isTakenOver());
+    });
+
     // Nothing else says the navigation is over: the tab keeps the page being left.
     it("ends the navigation when the page's bundle fails after the chunks are in, on Back or Forward in a document", async () => {
       ScriptRegistry.failureHandler = (digest) =>
@@ -641,6 +653,46 @@ describe("BackForward", () => {
       BootState.waiters = [];
       PageUser.identityPeriod = null;
       Hologram.virtualDocument = null;
+    });
+
+    describe("the binding of the left page's subscriptions", () => {
+      let abortStub, registryEpochAtAbort, reloadStub;
+
+      beforeEach(() => {
+        registryEpochAtAbort = null;
+
+        abortStub = sinon
+          .stub(Client, "abortBinding")
+          .callsFake(() => (registryEpochAtAbort = PageEpochs.registryEpoch));
+
+        reloadStub = sinon.stub(BrowserLocation, "reload");
+      });
+
+      afterEach(() => {
+        reloadStub.restore();
+        abortStub.restore();
+        sessionStorage.clear();
+        PageEpochs.domEpoch = 0;
+        PageEpochs.registryEpoch = 0;
+      });
+
+      it("is called off once the page is left", async () => {
+        await BackForward.handlePopstateEvent({state: "history-binding-1"});
+
+        sinon.assert.calledOnce(abortStub);
+        assert.equal(registryEpochAtAbort, 1);
+      });
+
+      it("goes on when a navigation takes over before the page is left", async () => {
+        const restoring = BackForward.handlePopstateEvent({
+          state: "history-binding-2",
+        });
+
+        Hologram.navigationCount += 1;
+        await restoring;
+
+        sinon.assert.notCalled(abortStub);
+      });
     });
 
     // A click on a Link, say, while the snapshot is read. What the visitor did last is that.

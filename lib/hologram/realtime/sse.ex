@@ -630,9 +630,9 @@ defmodule Hologram.Realtime.SSE do
           {:error, _reason} -> {:halt, conn}
         end
 
-      # A page render declares the complete subscription set, so the bindings are
-      # replaced rather than folded. Nothing is answered - the renderer computed the
-      # client's diff without the registry.
+      # A page render declares the complete subscription set, and so does a prefetched
+      # page when it mounts, so the bindings are replaced rather than folded. Nothing is
+      # answered - the renderer computed the client's diff without the registry.
       {:replace_subscriptions, new_sub_keys, authorizing_user_id} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]

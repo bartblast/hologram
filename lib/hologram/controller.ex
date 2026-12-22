@@ -829,7 +829,8 @@ defmodule Hologram.Controller do
   def handle_subsequent_page_request(initial_conn, page_module) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    {instance_id, client_claimed_sub_keys, client_build} = extract_page_request_payload(conn)
+    {instance_id, client_claimed_sub_keys, client_build, prefetch?} =
+      extract_page_request_payload(conn)
 
     if other_build?(client_build) do
       refuse_other_build_page_request(conn)
@@ -838,12 +839,19 @@ defmodule Hologram.Controller do
         conn,
         page_module,
         instance_id,
-        client_claimed_sub_keys
+        client_claimed_sub_keys,
+        prefetch?
       )
     end
   end
 
-  defp answer_subsequent_page_request(conn, page_module, instance_id, client_claimed_sub_keys) do
+  defp answer_subsequent_page_request(
+         conn,
+         page_module,
+         instance_id,
+         client_claimed_sub_keys,
+         prefetch?
+       ) do
     # The route params travel in the query string here too, since the client asks for the page by
     # its module, not by its URL.
     params =
@@ -851,7 +859,7 @@ defmodule Hologram.Controller do
       |> URI.decode_query()
       |> Page.resolve_params(page_module)
 
-    renderer_opts = [initial_page?: false, instance_id: instance_id]
+    renderer_opts = [initial_page?: false, instance_id: instance_id, prefetch?: prefetch?]
 
     answer_page_request(
       conn,
@@ -861,6 +869,51 @@ defmodule Hologram.Controller do
       renderer_opts,
       &build_subsequent_page_response/1
     )
+  end
+
+  @doc """
+  Handles the HTTP POST request that binds the tab's connection to the subscriptions of the page it
+  shows, sent when a prefetched page mounts, since a prefetch leaves the bindings alone.
+
+  The payload carries the instance id and the subscription receipts the tab holds, which are verified
+  the way the SSE handshake verifies them. The verified set replaces the bindings as a whole, so an
+  empty one clears them. Answers with 204.
+
+  The connection is asked for the replacement, as a page request asks it, and isn't awaited, so the
+  answer doesn't mean the bindings are replaced already.
+
+  There is no CSRF check, as the SSE handshake and the page request have none: the receipts are signed
+  for the instance, so the request can bind only what they name, and clearing the bindings takes an
+  instance id, which is hard to guess.
+  """
+  @spec handle_subscriptions_request(Plug.Conn.t()) :: Plug.Conn.t()
+  def handle_subscriptions_request(initial_conn) do
+    conn = PlugConnUtils.init_conn(initial_conn)
+
+    case Session.get_session_id(conn) do
+      nil ->
+        conn
+        |> Plug.Conn.send_resp(401, "Unauthorized")
+        |> Plug.Conn.halt()
+
+      session_id ->
+        %{instance_id: instance_id, receipts: receipts} =
+          conn.body_params
+          |> Map.get("_json")
+          |> Deserializer.deserialize()
+
+        # A login or logout the stream hasn't recorded yet is let through, since the receipts are
+        # checked against the user the cookie names.
+        if instance_ownership(conn, instance_id) == :foreign do
+          forbid(conn, "Subscriptions request instance_id mismatch")
+        else
+          replace_subscriptions(instance_id, receipts, session_id, Session.get_user_id(conn))
+
+          conn
+          |> Plug.Conn.send_resp(204, "")
+          |> Plug.Conn.halt()
+        end
+    end
   end
 
   @doc """
@@ -1108,6 +1161,7 @@ defmodule Hologram.Controller do
       build_and_publish(
         {:rendered, rendered_conn, %{result | server_error: server_error}},
         server_struct,
+        renderer_opts,
         build_response
       )
     end
@@ -1231,18 +1285,32 @@ defmodule Hologram.Controller do
     end
   end
 
+  # Addressed to the connection rather than applied here, since another node may hold it, and since the
+  # connection applies the replacements it is asked for in order, so an older one can't land after a
+  # newer one. Nothing is awaited.
+  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id) do
+    topic = Realtime.instance_announce_topic(instance_id)
+
+    Phoenix.PubSub.broadcast(Hologram.PubSub, topic, {:replace_subscriptions, sub_keys, user_id})
+  end
+
   # Builds the response to what a run ended with, a rendered page or a terminal response, then
   # publishes what the run queued for other connections: the page's subscriptions, the identity announce
   # and the broadcasts. They go out last, so an exception in the build drops them with the rest of what
   # the run did. The subscriptions of a page that never reaches the tab would replace those of the page
   # the tab still shows, and an announce of a login that was never saved would switch the user's open
   # tabs to an identity their session doesn't have.
-  defp build_and_publish(run_result, server_struct, build_response) do
+  #
+  # A prefetched page's subscriptions aren't published, since the tab still shows another page, and may
+  # never show this one. The client asks for them when the page mounts (see
+  # handle_subscriptions_request/1).
+  defp build_and_publish(run_result, server_struct, renderer_opts, build_response) do
     built_conn = build_response.(run_result)
 
     case run_result do
       {:rendered, conn, %{server_struct: rendered_server_struct}} ->
-        publish_subscriptions(rendered_server_struct)
+        if !renderer_opts[:prefetch?], do: publish_subscriptions(rendered_server_struct)
+
         publish_identity_change(conn, server_struct, rendered_server_struct)
         Realtime.flush_broadcasts(rendered_server_struct)
 
@@ -1400,7 +1468,7 @@ defmodule Hologram.Controller do
 
   # What follows a page's render: the header checks, the live reload note, the subscription
   # transition and the self echoes, with the decorations applied to the connection. The identity
-  # announce and the broadcasts wait until the response is built (see build_and_publish/3).
+  # announce and the broadcasts wait until the response is built (see build_and_publish/4).
   defp complete_page_lifecycle(
          conn,
          page_module,
@@ -1426,7 +1494,7 @@ defmodule Hologram.Controller do
     )
 
     {sub_receipt_adds, sub_receipt_drops} =
-      diff_subscriptions(rendered_server_struct, client_claimed_sub_keys)
+      diff_subscriptions(server_struct, rendered_server_struct, client_claimed_sub_keys)
 
     # Taken while the broadcasts are still queued. The renderer stays out of the self echoes on
     # purpose, so this Realtime-domain computation lives in the controller, which is also why they are
@@ -1470,7 +1538,13 @@ defmodule Hologram.Controller do
   # is left to the caller to run. Any other response is built as it stands: the broadcasts queued up
   # to then are still sent and the decorations accumulated up to then are still applied, while the
   # subscriptions queued by then are dropped, since the page never mounts.
-  defp end_page_lifecycle(conn, server_struct, terminal_server_struct, build_response) do
+  defp end_page_lifecycle(
+         conn,
+         server_struct,
+         terminal_server_struct,
+         renderer_opts,
+         build_response
+       ) do
     ensure_valid_user_id!(terminal_server_struct)
 
     if error_page = await_error_page(terminal_server_struct) do
@@ -1485,6 +1559,7 @@ defmodule Hologram.Controller do
         build_and_publish(
           {:terminal, decorated_conn, terminal_server_struct},
           server_struct,
+          renderer_opts,
           build_response
         )
 
@@ -1497,6 +1572,9 @@ defmodule Hologram.Controller do
   # holds and the page doesn't declare. `client_claimed_sub_keys` is `[]` for the initial render and the
   # keys the client claims to currently hold for subsequent navigations. It needs no registry read.
   #
+  # A run that changed the user gives receipts for the claimed keys too: the ones the client holds can be
+  # signed for the previous user, and no longer verify when a prefetched page binds with them at its mount.
+  #
   # Drops here are intentionally NOT tombstoned (unlike `apply_subscription_deltas/2`,
   # the explicit-removal path). This is the high-frequency cleanup path (every
   # navigation), and a drop means only "the new page didn't re-declare this
@@ -1505,13 +1583,17 @@ defmodule Hologram.Controller do
   # reject the snapshot-restored receipt a prior page still relies on when the
   # user navigates back. Authoritative removal stays on the explicit-delete
   # path.
-  defp diff_subscriptions(%Server{instance_id: nil}, _client_claimed_sub_keys), do: {[], []}
+  defp diff_subscriptions(_pre_server, %Server{instance_id: nil}, _client_claimed_sub_keys),
+    do: {[], []}
 
-  defp diff_subscriptions(server, client_claimed_sub_keys) do
+  defp diff_subscriptions(pre_server, server, client_claimed_sub_keys) do
     {add_keys, drop_keys} =
       SubscriptionRegistry.diff_sub_keys(server.subscriptions, client_claimed_sub_keys)
 
-    {build_receipts(add_keys, server), drop_keys}
+    receipt_keys =
+      if server.user_id == pre_server.user_id, do: add_keys, else: server.subscriptions
+
+    {build_receipts(receipt_keys, server), drop_keys}
   end
 
   # A page's policy belongs in the config. The policy Hologram sends names the page's nonce, which
@@ -1597,8 +1679,9 @@ defmodule Hologram.Controller do
   # Reads the Hologram-serialized JSON body produced by `Client.fetchPage` and
   # pulls out what the page-render path needs from the client:
   # the stable JS-context `instance_id`, the subscription keys the client claims to
-  # currently hold in its subscription receipt registry, and the build the tab runs,
-  # which a tab with no data layer doesn't send.
+  # currently hold in its subscription receipt registry, the build the tab runs,
+  # which a tab with no data layer doesn't send, and whether the page is only prefetched,
+  # which a client sends just for a prefetch, under a string key (see `Client.buildPageRequestPayload`).
   defp extract_page_request_payload(%Plug.Conn{body_params: %{"_json" => json}}) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} =
       payload = Deserializer.deserialize(json)
@@ -1608,7 +1691,7 @@ defmodule Hologram.Controller do
       protocol_version: Map.get(payload, :protocol_version)
     }
 
-    {instance_id, client_claimed_sub_keys, client_build}
+    {instance_id, client_claimed_sub_keys, client_build, Map.get(payload, "prefetch?", false)}
   end
 
   defp forbid(conn, log_message) do
@@ -2007,17 +2090,13 @@ defmodule Hologram.Controller do
     Realtime.maybe_announce_identity_change(pre_server, post_server, identity_tag)
   end
 
-  # Replaces the instance's whole set of subscriptions with the ones its new page declares. Addressed to
-  # the connection rather than applied here, since another node may hold it. Nothing is awaited, and a
-  # miss is legitimate on an initial render, where no connection exists yet and the receipts ride the
-  # response into the handshake.
+  # Replaces the instance's whole set of subscriptions with the ones its new page declares. Not called
+  # for a prefetched page, which isn't the tab's page yet. A miss is legitimate on an initial render,
+  # where no connection exists yet and the receipts ride the response into the handshake.
   defp publish_subscriptions(%Server{instance_id: nil}), do: :ok
 
   defp publish_subscriptions(server) do
-    topic = Realtime.instance_announce_topic(server.instance_id)
-    envelope = {:replace_subscriptions, server.subscriptions, server.user_id}
-
-    Phoenix.PubSub.broadcast(Hologram.PubSub, topic, envelope)
+    broadcast_subscription_replacement(server.instance_id, server.subscriptions, server.user_id)
   end
 
   # Tells the client which identity this response leaves behind (see Session.identity_tag/1), so it
@@ -2133,6 +2212,17 @@ defmodule Hologram.Controller do
         "error page #{Reflection.module_name(error_page)} set the response status to #{status}, but it's shown for a response that already has the status #{response_status}. Render what the error page should show, or have the requested page's middleware or init/3 end the request with put_redirect or with a body (put_response_body), which is sent without an error page."
   end
 
+  # Every binding is tagged with the current user, the ones of anonymous receipts included, as a page
+  # request tags them.
+  defp replace_subscriptions(instance_id, receipts, session_id, user_id) do
+    {validated_bindings, _refreshed_receipts} =
+      verify_and_refresh_receipts(receipts, instance_id, session_id, user_id)
+
+    sub_keys = Enum.map(validated_bindings, fn {sub_key, _authorizing_user_id} -> sub_key end)
+
+    broadcast_subscription_replacement(instance_id, sub_keys, user_id)
+  end
+
   # A path param wins over a query param of the same name: the route names it, so the path is
   # where it belongs.
   defp resolve_page_params(path, query_string, page_module) do
@@ -2213,7 +2303,13 @@ defmodule Hologram.Controller do
       end)
 
     if middleware_server_struct.status do
-      end_page_lifecycle(conn, server_struct, middleware_server_struct, build_response)
+      end_page_lifecycle(
+        conn,
+        server_struct,
+        middleware_server_struct,
+        renderer_opts,
+        build_response
+      )
     else
       case Renderer.render_page(
              page_module,
@@ -2222,7 +2318,13 @@ defmodule Hologram.Controller do
              renderer_opts
            ) do
         {:terminal, init_server_struct} ->
-          end_page_lifecycle(conn, server_struct, init_server_struct, build_response)
+          end_page_lifecycle(
+            conn,
+            server_struct,
+            init_server_struct,
+            renderer_opts,
+            build_response
+          )
 
         rendered_page ->
           rendered =
@@ -2235,7 +2337,7 @@ defmodule Hologram.Controller do
               renderer_opts
             )
 
-          {:built, build_and_publish(rendered, server_struct, build_response)}
+          {:built, build_and_publish(rendered, server_struct, renderer_opts, build_response)}
       end
     end
   end
