@@ -274,6 +274,11 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_kernel_errors, :_format_error_map, 3}, {:erl_kernel_errors, :_expand_error, 1}},
     {{:erl_kernel_errors, :format_error, 2}, {:erl_kernel_errors, :_format_error_map, 3}},
     {{:erl_kernel_errors, :format_error, 2}, {:erl_kernel_errors, :_format_os_error, 3}},
+    {{:erl_stdlib_errors, :_check_io_arguments, 2}, {:erl_stdlib_errors, :_must_be_fun, 2}},
+    {{:erl_stdlib_errors, :_check_io_arguments, 2}, {:unicode, :_utf8_need, 1}},
+    {{:erl_stdlib_errors, :_check_io_format, 3}, {:erl_stdlib_errors, :_check_format_string, 1}},
+    {{:erl_stdlib_errors, :_check_io_format, 3}, {:erl_stdlib_errors, :_check_io_arguments, 2}},
+    {{:erl_stdlib_errors, :_check_io_format, 3}, {:erl_stdlib_errors, :_must_be_list, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3}, {:erl_stdlib_errors, :_must_be_binary, 1}},
     {{:erl_stdlib_errors, :_format_binary_error, 3},
      {:erl_stdlib_errors, :_must_be_binary_replacement, 1}},
@@ -552,6 +557,14 @@ defmodule Hologram.Compiler.CallGraph do
     {{:zlib, :_deflate_writer, 0}, {:zlib, :_huffman_code_lengths, 2}},
     {{:zlib, :_inflate, 2}, {:zlib, :_adler32, 1}}
   ]
+
+  # The private port that explains why a call of a function of :io that takes a format failed. The
+  # formatting of its errors in the client runtime calls it when it's in a bundle, and gives only the
+  # bare "argument error" otherwise. So it ships only in apps whose code reaches one of these
+  # functions.
+  @io_format_edges for function <- [:format, :fwrite],
+                       arity <- 1..3,
+                       do: {{:io, function, arity}, {:erl_stdlib_errors, :_check_io_format, 3}}
 
   # Ported Erlang functions that call callbacks. Each has an async version in its JS file, between
   # "// Start async <fun>/<arity>" and "// End async <fun>/<arity>" markers, which awaits the
@@ -927,8 +940,9 @@ defmodule Hologram.Compiler.CallGraph do
   where the callee module is read from data (e.g. a struct's calendar field),
   edges needed by client-runtime mechanisms (e.g. error message derivation),
   edges from the functions of IO.ANSI that return escape codes to the port that
-  shows them in the browser's console, and an edge from each ported Erlang
-  function that calls callbacks to the callback call vertex (see
+  shows them in the browser's console, edges from the functions of :io that take
+  a format to the port that explains their errors, and an edge from each ported
+  Erlang function that calls callbacks to the callback call vertex (see
   `callback_call_vertex/0`).
   """
   @spec add_non_discoverable_edges(t) :: t
@@ -944,6 +958,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Digraph.add_edges(client_runtime_edges)
       |> Digraph.add_edges(@dynamic_dispatch_edges)
       |> Digraph.add_edges(@erlang_mfa_edges)
+      |> Digraph.add_edges(@io_format_edges)
       |> Digraph.add_edges(callback_call_edges)
     end)
 

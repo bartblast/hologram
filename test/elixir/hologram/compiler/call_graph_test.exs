@@ -631,6 +631,20 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "adds an edge to the port that explains format errors from the :io functions that take a format",
+         %{empty_call_graph: call_graph} do
+      add_non_discoverable_edges(call_graph)
+
+      port = {:erl_stdlib_errors, :_check_io_format, 3}
+
+      for name <- [:format, :fwrite], arity <- 1..3 do
+        assert has_edge?(call_graph, {:io, name, arity}, port)
+      end
+
+      # It would put the port in every app.
+      refute has_edge?(call_graph, {:erl_stdlib_errors, :_format_io_error, 3}, port)
+    end
+
     test "adds edges to the :io_lib functions the printing functions of :io name in their requests",
          %{empty_call_graph: call_graph} do
       add_non_discoverable_edges(call_graph)
@@ -6084,6 +6098,17 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    # Only an app whose code reaches a function of :io that takes a format pays for it.
+    test "excludes the ports that explain format errors", %{runtime_mfas: result} do
+      for port <- [
+            {:erl_stdlib_errors, :_check_format_string, 1},
+            {:erl_stdlib_errors, :_check_io_arguments, 2},
+            {:erl_stdlib_errors, :_check_io_format, 3}
+          ] do
+        refute port in result
+      end
+    end
+
     test "excludes MFAs with non-existing modules", %{full_call_graph: call_graph} do
       call_graph_clone = CallGraph.clone(call_graph)
 
@@ -7818,6 +7843,30 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       refute port in reachable_mfas(graph, [{IO, :puts, 1}], MapSet.new(), module_info_plt)
+    end
+
+    test "reaches the port that explains format errors from the :io functions that take a format, but not from other printing functions",
+         %{
+           full_call_graph: full_call_graph,
+           module_info_plt: module_info_plt
+         } do
+      # As in the graph the bundles are built from: the Elixir code of functions that are ported could
+      # reach :io.format/2.
+      graph =
+        full_call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      port = {:erl_stdlib_errors, :_check_io_format, 3}
+
+      for mfa <- [{:io, :format, 2}, {:io, :fwrite, 3}] do
+        assert port in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      for mfa <- [{Enum, :map, 2}, {IO, :inspect, 2}, {IO, :puts, 1}] do
+        refute port in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
     end
 
     test "reaches :io.put_chars/2 from the callers of IO.inspect/3, but not of IO.inspect/1,2", %{
