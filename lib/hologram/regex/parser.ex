@@ -479,9 +479,6 @@ defmodule Hologram.Regex.Parser do
     {property, rest}
   end
 
-  # \N, \C, \R and \X are invalid in a class
-  defp parse_class_member([?\\, char | _rest], _state) when char in ~c"NCRX", do: unsupported()
-
   defp parse_class_member([?\\ | rest], _state) do
     {code_point, rest} = parse_class_char_escape(rest)
     {{:literal, code_point}, rest}

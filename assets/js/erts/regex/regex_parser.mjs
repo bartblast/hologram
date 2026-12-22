@@ -1017,6 +1017,7 @@ export default class RegexParser {
 
     if (char === "N") {
       this.#position++;
+      this.#raiseIfNamedChar();
       throw new RegexParseError(
         "\\N is not supported in a class",
         this.#position,
@@ -1867,16 +1868,9 @@ export default class RegexParser {
 
     if (this.#peek() !== "{") return {type: "notNewline"};
 
-    this.#position++;
+    this.#raiseIfNamedChar();
 
-    if (this.#peek() !== "U" || this.#source[this.#position + 1] !== "+") {
-      throw new RegexParseError(
-        "PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u",
-        this.#position,
-      );
-    }
-
-    this.#position += 2;
+    this.#position += 3;
 
     const value = this.#parseBracedDigits(
       (char) => this.#isHexDigit(char),
@@ -2163,8 +2157,14 @@ export default class RegexParser {
         );
       }
 
-      const name = this.#peek();
-      this.#position++;
+      const name = String.fromCodePoint(this.#takeCodePoint());
+
+      if (!/^[A-Za-z]$/.test(name)) {
+        throw new RegexParseError(
+          "malformed \\P or \\p sequence",
+          this.#position,
+        );
+      }
 
       if (!GENERAL_CATEGORIES.has(name)) {
         throw new RegexParseError(
@@ -2363,6 +2363,20 @@ export default class RegexParser {
       "unrecognized character follows \\",
       this.#position,
     );
+  }
+
+  // Raises on the \N{name} form, with the position past the N. The \N{U+hhhh}
+  // form is left to the caller.
+  #raiseIfNamedChar() {
+    if (
+      this.#peek() === "{" &&
+      !this.#source.startsWith("{U+", this.#position)
+    ) {
+      throw new RegexParseError(
+        "PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u",
+        this.#position + 1,
+      );
+    }
   }
 
   // Detects the common mistake of using [:name:] as a whole class,

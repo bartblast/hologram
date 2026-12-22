@@ -1317,6 +1317,16 @@ describe("RegexParser", () => {
         assertRegexParseError("[\\N]", "\\N is not supported in a class", 3);
       });
 
+      it("raises on \\N{name} form in class", () => {
+        for (const source of ["[\\N{foo}]", "[\\N{2}]", "[\\N{}]", "[\\N{"]) {
+          assertRegexParseError(
+            source,
+            "PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u",
+            4,
+          );
+        }
+      });
+
       it("raises on \\R in class", () => {
         assertRegexParseError(
           "[\\R]",
@@ -3739,6 +3749,18 @@ describe("RegexParser", () => {
 
       it("raises on bare \\p", () => {
         assertRegexParseError("\\p", "malformed \\P or \\p sequence", 2);
+      });
+
+      it("raises on \\p followed by a char that isn't a letter", () => {
+        for (const source of ["\\p1", "\\P1", "\\p-", "\\pé"]) {
+          assertRegexParseError(source, "malformed \\P or \\p sequence", 3);
+        }
+      });
+
+      it("raises on \\p followed by a char that isn't a letter in class", () => {
+        for (const source of ["[\\p]", "[\\p1]", "[\\p-a]"]) {
+          assertRegexParseError(source, "malformed \\P or \\p sequence", 4);
+        }
       });
 
       it("raises on unterminated property braces", () => {
