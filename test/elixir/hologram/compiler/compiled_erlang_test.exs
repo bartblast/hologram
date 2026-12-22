@@ -419,6 +419,9 @@ defmodule Hologram.Compiler.CompiledErlangTest do
              Enum.sort([
                CompiledErlang,
                NativeRecord,
+               Hologram.Regex,
+               Hologram.Regex.AstFormat,
+               Hologram.Regex.Parser,
                StringUnicode,
                UnicodeDifferences,
                UnicodeRuns

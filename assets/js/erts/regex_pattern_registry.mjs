@@ -16,15 +16,15 @@ export default class RegexPatternRegistry {
     $.patterns = new Map();
   }
 
-  // Returns the pattern stored under the ref, or null. A pattern put as a
-  // function is built by the first call, and the result replaces the function.
+  // Returns the pattern stored under the ref, or null. A pattern put with
+  // putUnbuilt() is built by the first call, and the result replaces it.
   static get(ref) {
     const key = Type.encodeMapKey(ref);
     const pattern = $.patterns.get(key) || null;
 
-    if (typeof pattern !== "function") return pattern;
+    if (pattern === null || pattern.build === undefined) return pattern;
 
-    const built = pattern();
+    const built = pattern.build();
     $.patterns.set(key, built);
 
     return built;
@@ -53,10 +53,29 @@ export default class RegexPatternRegistry {
     return $.get(Type.tupleGet(term, 4));
   }
 
-  // The pattern can be a function that builds it, see get().
+  // Returns what is stored under the ref, or null, without building a pattern
+  // that isn't built yet. Such a pattern has at most its parsed form.
+  static peek(ref) {
+    return $.patterns.get(Type.encodeMapKey(ref)) || null;
+  }
+
+  // Returns what peek() does for the ref of a compiled {:re_pattern, _, _, _, ref}
+  // tuple, or null when the term has another shape.
+  static peekByTerm(term) {
+    if (!Type.isRecordTuple(term, "re_pattern", 5)) return null;
+
+    return $.peek(Type.tupleGet(term, 4));
+  }
+
   static put(ref, pattern) {
     const key = Type.encodeMapKey(ref);
     $.patterns.set(key, pattern);
+  }
+
+  // Stores the function that builds a pattern, see get(), with the parsed form
+  // of the pattern when there is one.
+  static putUnbuilt(ref, build, parsed) {
+    $.put(ref, {build: build, parsed: parsed});
   }
 
   static putImport(key, imported) {

@@ -139,14 +139,20 @@ describe("Elixir_Protocol_UndefinedError", () => {
 
     it("PID", () => {
       assert.equal(
-        message("MyProtocol1", Type.pid(NodeTable.CLIENT_NODE, [11, 222, 0])),
+        message(
+          "MyProtocol1",
+          Type.pid(NodeTable.CLIENT_NODE, [11, 222, NodeTable.clientCreation]),
+        ),
         expectedMessage("PID", "#PID<0.11.222>"),
       );
     });
 
     it("port", () => {
       assert.equal(
-        message("MyProtocol1", Type.port(NodeTable.CLIENT_NODE, [11, 0])),
+        message(
+          "MyProtocol1",
+          Type.port(NodeTable.CLIENT_NODE, [11, NodeTable.clientCreation]),
+        ),
         expectedMessage("Port", "#Port<0.11>"),
       );
     });
@@ -155,7 +161,11 @@ describe("Elixir_Protocol_UndefinedError", () => {
       assert.equal(
         message(
           "MyProtocol1",
-          Type.reference(NodeTable.CLIENT_NODE, 0, [3, 2, 1]),
+          Type.reference(
+            NodeTable.CLIENT_NODE,
+            NodeTable.clientCreation,
+            [3, 2, 1],
+          ),
         ),
         expectedMessage("Reference", "#Reference<0.1.2.3>"),
       );

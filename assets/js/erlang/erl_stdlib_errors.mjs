@@ -38,15 +38,21 @@ const Erlang_Erl_Stdlib_Errors = {
     const texts = {
       bad_binary_list: "not a flat list of binaries",
       bad_binary_pattern: "not a valid pattern",
+      bad_boolean: "not a boolean value",
       bad_char: "not a valid character",
       bad_char_data: "not valid character data (an iodata term)",
       bad_encoding: "not a valid encoding",
       bad_endianness: "must be 'big' or 'little'",
       bad_hex_case: "not 'uppercase' or 'lowercase'",
       bad_iterator: "not a valid iterator",
+      bad_key: "not a key that exists in the table",
       bad_options: "invalid options",
       bad_replacement: "not a valid replacement",
+      bad_table_name: "invalid table name (must be an atom)",
+      bad_update_op: "not a valid update operation",
       bitstring: "is a bitstring (expected a binary)",
+      counter_not_integer:
+        "the value in the given position, in the object, is not an integer",
       domain_error: "is outside the domain for this function",
       empty_binary: "a zero-sized binary is not allowed",
       empty_tuple: "is an empty tuple",
@@ -70,6 +76,8 @@ const Erlang_Erl_Stdlib_Errors = {
       not_tuple: "not a tuple",
       not_tuple_or_list: "not a non-empty tuple or a list of non-empty tuples",
       range: "out of range",
+      same_as_keypos: "the position is the same as the key position",
+      update_op_range: "the position in the update operation is out of range",
     };
 
     return Type.bitstring(texts[fragment] ?? fragment);
@@ -427,8 +435,10 @@ const Erlang_Erl_Stdlib_Errors = {
   // End _format_error_map/3
   // Deps: [:erl_stdlib_errors._expand_error/1]
 
-  // Mirrors OTP's private format_ets_error/3 and its format_cause/2 and
-  // format_objects/2 helpers.
+  // Mirrors OTP's private format_ets_error/3 and its format_cause/2,
+  // format_default_tuple/2, format_non_negative_integer/1, format_object/2,
+  // format_objects/2, format_tuple/1, format_update_op/1, is_element_spec_top/1
+  // and is_update_op_top/1 helpers.
   // The cause is the boxed atom from the frame's error_info map (:none when
   // absent). A function without a clause of its own here is formatted by its
   // cause alone, like in OTP's catch-all clause. The clauses for functions
@@ -474,19 +484,26 @@ const Erlang_Erl_Stdlib_Errors = {
       }
     };
 
-    // Mirrors OTP's format_objects/2 after its clause head.
-    const formatObjects = (objects) => {
-      const isNonEmptyTuple = (term) =>
-        Type.isTuple(term) && Type.tupleSize(term) > 0;
+    const isNonEmptyTuple = (term) =>
+      Type.isTuple(term) && Type.tupleSize(term) > 0;
 
-      if (isNonEmptyTuple(objects)) {
+    // Mirrors OTP's format_tuple/1, but returns the only element of its list.
+    const formatTuple = (term) => {
+      if (isNonEmptyTuple(term)) {
         return "";
       }
 
-      if (Type.isTuple(objects)) {
-        return "empty_tuple";
-      }
+      return Type.isTuple(term) ? "empty_tuple" : "not_tuple";
+    };
 
+    // Mirrors OTP's format_default_tuple/2, but returns the only element of its list.
+    const formatDefaultTuple = (term) =>
+      causeName === "default" && Type.isTuple(term)
+        ? "default tuple too small"
+        : formatTuple(term);
+
+    // Mirrors OTP's format_objects/2 after its clause head.
+    const formatObjects = (objects) => {
       if (Type.isList(objects)) {
         return Type.isProperList(objects) &&
           Type.listToArray(objects).every(isNonEmptyTuple)
@@ -494,24 +511,107 @@ const Erlang_Erl_Stdlib_Errors = {
           : "not_tuple_or_list";
       }
 
-      return "not_tuple";
+      return formatTuple(objects);
     };
 
-    if (funName === "insert") {
-      // OTP's clause head is [_, Term | _], and the last of the args of an improper list is its
-      // tail.
+    // Mirrors OTP's format_non_negative_integer/1, which takes no 0 despite its name.
+    const formatPosition = (term) => {
+      if (!Type.isInteger(term)) {
+        return "not_integer";
+      }
+
+      return Type.integerToBigInt(term) < 1n ? "range" : "";
+    };
+
+    const isElementSpec = (term) =>
+      Type.isTuple(term) &&
+      Type.tupleSize(term) === 2 &&
+      Type.isInteger(Type.tupleGet(term, 0)) &&
+      Type.tupleGet(term, 0) > 0;
+
+    // Mirrors lists:all/2, which OTP checks a list of element specs or update operations with. It
+    // raises for an improper list when all of the items before the tail pass. The error has no args,
+    // because one of them is OTP's own fun, which has no term here.
+    const isEvery = (list, predicate) => {
+      const items = Type.listToArray(list);
+
+      if (Type.isProperList(list)) {
+        return items.every(predicate);
+      }
+
+      if (items.slice(0, -1).every(predicate)) {
+        Interpreter.raiseFunctionClauseError("lists", "all_1", 2);
+      }
+
+      return false;
+    };
+
+    const isUpdateOp = (term) => {
+      if (!Type.isTuple(term)) {
+        return Type.isInteger(term);
+      }
+
+      const size = Type.tupleSize(term);
+
+      return (
+        (size === 2 || size === 4) &&
+        Type.tupleToArray(term).every((element) => Type.isInteger(element))
+      );
+    };
+
+    // Mirrors OTP's format_update_op/1.
+    const formatUpdateOp = (term) => {
+      const isValid = Type.isList(term)
+        ? isEvery(term, isUpdateOp)
+        : isUpdateOp(term);
+
+      return isValid ? "" : "bad_update_op";
+    };
+
+    // Raises unless the args match [_, Term | _], the clause head of OTP's format_object/2 and
+    // format_objects/2.
+    const requireSecondArg = (helperName) => {
+      // The last of the args of an improper list is its tail.
       const minLength = Type.isProperList(argsOrArity) ? 2 : 3;
 
       if (args === null || args.length < minLength) {
         Interpreter.raiseFunctionClauseError(
           "erl_stdlib_errors",
-          "format_objects",
+          helperName,
           2,
           [argsOrArity, cause],
         );
       }
+    };
+
+    if (funName === "delete_object") {
+      requireSecondArg("format_object");
+
+      return [formatCause(), formatTuple(args[1])];
+    }
+
+    if (funName === "insert" || funName === "insert_new") {
+      requireSecondArg("format_objects");
 
       return [formatCause(), formatObjects(args[1])];
+    }
+
+    // With 4 args the last one is the default, which OTP leaves out.
+    if (
+      funName === "lookup_element" &&
+      (args?.length === 3 || args?.length === 4) &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+      const positionError = formatPosition(args[2]);
+
+      if (causeName === "badkey") {
+        return [tableError, "bad_key", positionError];
+      }
+
+      return tableError === "" && positionError === ""
+        ? ["", "", "position is greater than the size of the object"]
+        : [tableError, "", positionError];
     }
 
     if (
@@ -529,6 +629,116 @@ const Erlang_Erl_Stdlib_Errors = {
       return causeName === "already_exists"
         ? ["name_already_exists", ""]
         : ["", "bad_options"];
+    }
+
+    if (["next", "next_lookup", "prev", "prev_lookup"].includes(funName)) {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_key"] : [tableError];
+    }
+
+    if (
+      funName === "rename" &&
+      args?.length === 2 &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+      const nameError = Type.isAtom(args[1]) ? "" : "bad_table_name";
+
+      return tableError === "" && nameError === ""
+        ? ["", "name_already_exists"]
+        : [tableError, nameError];
+    }
+
+    if (funName === "safe_fixtable") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "bad_boolean"] : [tableError];
+    }
+
+    if (funName === "slot") {
+      const tableError = formatCause();
+
+      return tableError === "" ? ["", "range"] : [tableError];
+    }
+
+    if (
+      funName === "update_counter" &&
+      (args?.length === 3 || args?.length === 4) &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      // With 4 args OTP looks at the other ones only when the table is fine.
+      if (args.length === 4 && tableError !== "") {
+        return [tableError];
+      }
+
+      // OTP leaves the default out when the position is out of range.
+      if (causeName === "position") {
+        return [tableError, "", "update_op_range"];
+      }
+
+      const defaultErrors =
+        args.length === 4 ? [formatDefaultTuple(args[3])] : [];
+
+      if (causeName === "keypos") {
+        return [tableError, "", "same_as_keypos", ...defaultErrors];
+      }
+
+      const updateOpError = formatUpdateOp(args[2]);
+
+      if (causeName === "badkey") {
+        return [tableError, "bad_key", updateOpError, ...defaultErrors];
+      }
+
+      const hasOtherError = [tableError, updateOpError, ...defaultErrors].some(
+        (error) => error !== "",
+      );
+
+      // The counter is to blame when nothing else is. With 3 args OTP also wants no cause for that.
+      return !hasOtherError && (args.length === 4 || causeName === "none")
+        ? ["", "", "counter_not_integer"]
+        : [tableError, "", updateOpError, ...defaultErrors];
+    }
+
+    if (
+      funName === "update_element" &&
+      (args?.length === 3 || args?.length === 4) &&
+      Type.isProperList(argsOrArity)
+    ) {
+      const tableError = formatCause();
+
+      if (causeName === "keypos") {
+        return [tableError, "", "same_as_keypos"];
+      }
+
+      if (causeName === "position") {
+        return [tableError, "", "update_op_range"];
+      }
+
+      const isValidSpec = Type.isList(args[2])
+        ? isEvery(args[2], isElementSpec)
+        : isElementSpec(args[2]);
+
+      const defaultError = args.length === 4 ? formatDefaultTuple(args[3]) : "";
+
+      if (defaultError !== "") {
+        return [tableError, "", "", defaultError];
+      }
+
+      if (!isValidSpec) {
+        return [tableError, "", "is not a valid element specification"];
+      }
+
+      // With 3 args OTP blames the position only when the table is fine.
+      return tableError === "" || args.length === 4
+        ? [tableError, "", "range"]
+        : [tableError, ""];
+    }
+
+    if (funName === "whereis") {
+      return ["bad_table_name"];
     }
 
     return [formatCause()];
@@ -902,9 +1112,9 @@ const Erlang_Erl_Stdlib_Errors = {
         // non-compiled regular expression. The registry lookup is used
         // instead of the raising port - this runs inside message
         // derivation, so a raise here would derive its own message and
-        // recurse.
+        // recurse. It doesn't build the pattern, which can raise too.
         const reError =
-          ERTS.regexPatternRegistry.lookupByTerm(args[0]) === null
+          ERTS.regexPatternRegistry.peekByTerm(args[0]) === null
             ? "not_compiled_regexp"
             : "";
 
@@ -1248,9 +1458,10 @@ const Erlang_Erl_Stdlib_Errors = {
   // compiled regular expressions. The registry lookup covers the compiled
   // case instead of the raising run probe - this runs inside message
   // derivation, so a raise here would derive its own message and recurse.
+  // It doesn't build the pattern, which can raise too.
   // Start _must_be_regexp/1
   "_must_be_regexp/1": (term) => {
-    if (ERTS.regexPatternRegistry.lookupByTerm(term) !== null) {
+    if (ERTS.regexPatternRegistry.peekByTerm(term) !== null) {
       return "";
     }
 
@@ -1265,23 +1476,24 @@ const Erlang_Erl_Stdlib_Errors = {
   // must_be_regexp/1: compiles the pattern in default byte mode and returns
   // the empty fragment on success, the badRegexp composite on a parse
   // error, and the not_iodata tag when the pattern is not an iodata term.
-  // The non-raising engine compile is used instead of the raising port -
+  // The non-raising RegexCompiler is used instead of the raising port -
   // this runs inside message derivation, so a raise here would derive its
   // own message and recurse. For the same reason a pattern that can't be
-  // compiled because the regex engine isn't loaded gives no fragment.
+  // compiled because the regex compiler or the engine isn't loaded gives no
+  // fragment.
   // Start _re_compile_error/1
   "_re_compile_error/1": (pattern) => {
     if (!Erlang_Erl_Stdlib_Errors["_is_iodata/1"](pattern)) {
       return "not_iodata";
     }
 
-    if (!ERTS.isRegexEngineLoaded()) {
+    if (!ERTS.isRegexCompilerLoaded()) {
       return "";
     }
 
     const binary = Erlang["iolist_to_binary/1"](pattern);
 
-    const result = ERTS.regex.compileBinary(binary, {});
+    const result = ERTS.regexCompiler.compileBinary(binary, {});
 
     return result.error ? {badRegexp: result.error} : "";
   },

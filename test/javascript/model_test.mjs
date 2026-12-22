@@ -10,6 +10,7 @@ import {
 
 import Bitstring from "../../assets/js/bitstring.mjs";
 import Erlang_Re from "../../assets/js/erlang/re.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Model from "../../assets/js/model.mjs";
 import Type from "../../assets/js/type.mjs";
@@ -52,6 +53,24 @@ describe("Model", () => {
     };
 
     Model.reset();
+  };
+
+  // Gives the task's title only the given format.
+  const declareFormat = (format) => {
+    globalThis.Hologram.sync.model[TASK].constraints.title = {format};
+
+    Model.reset();
+  };
+
+  // Tells whether the pattern of a boxed Regex struct matches the text.
+  const matches = (regex, text) => {
+    const result = Erlang_Re["run/3"](
+      Type.bitstring(text),
+      Type.mapGet(regex, Type.atom("re_pattern")),
+      Type.list([Type.tuple([Type.atom("capture"), Type.atom("none")])]),
+    );
+
+    return Type.atomToString(result) === "match";
   };
 
   // A derived field's query over a project's tasks, as the build bakes one.
@@ -223,6 +242,14 @@ describe("Model", () => {
                   Type.atom("caseless"),
                   Type.tuple([Type.atom("newline"), Type.atom("anycrlf")]),
                 ]),
+                parsed: [
+                  0,
+                  [
+                    [8, 0],
+                    [2, 1, null, 0, [3, 0, [[4, 97, 122], " "]]],
+                    [8, 1],
+                  ],
+                ],
                 source: "^[a-z ]+$",
               },
               max_length: 32,
@@ -1679,7 +1706,7 @@ describe("Model", () => {
     });
 
     // Compiled here because a pattern exists only inside the runtime that compiled it. The
-    // options travel with the source, so a caseless pattern stays caseless - and they travel as
+    // options travel with the parsed form, so a caseless pattern stays caseless - and they travel as
     // the TERM they are, because not every one of them is a name: ~r/x/s reads back as
     // [:dotall, {:newline, :anycrlf}], which is the shape the second option here stands for.
     it("compiles a declared format into the regex struct a violation carries", () => {
@@ -1699,17 +1726,11 @@ describe("Model", () => {
         ]),
       );
 
-      const matched = Erlang_Re["run/3"](
-        Type.bitstring("ABC"),
-        field(format, "re_pattern"),
-        Type.list([Type.tuple([Type.atom("capture"), Type.atom("none")])]),
-      );
-
-      assert.deepEqual(matched, Type.atom("match"));
+      assert.isTrue(matches(format, "ABC"));
     });
 
     it("compiles a declared format once, when it's first read", () => {
-      const compileSpy = sinon.spy(Erlang_Re, "compile/2");
+      const compileSpy = sinon.spy(ERTS.regex, "entryFromParsed");
 
       try {
         const constraints = Model.entry(TASK).constraints.title;
@@ -1726,6 +1747,50 @@ describe("Model", () => {
       } finally {
         compileSpy.restore();
       }
+    });
+
+    it("compiles a declared format with no regex compiler loaded", () => {
+      const originalCompiler = ERTS.regexCompiler;
+      ERTS.regexCompiler = null;
+
+      try {
+        assert.isTrue(
+          matches(Model.entry(TASK).constraints.title.format, "ABC"),
+        );
+      } finally {
+        ERTS.regexCompiler = originalCompiler;
+      }
+    });
+
+    it("compiles a declared format with the E modifier", () => {
+      declareFormat({
+        opts: Type.list([Type.atom("export")]),
+        parsed: "x",
+        source: "x",
+      });
+
+      const format = Model.entry(TASK).constraints.title.format;
+
+      assertBoxedStrictEqual(
+        field(format, "opts"),
+        Type.list([Type.atom("export")]),
+      );
+
+      assert.isTrue(matches(format, "axb"));
+      assert.isFalse(matches(format, "ab"));
+    });
+
+    // The build leaves out the parsed form of a regex its parser doesn't handle.
+    it("raises when a declared format without its parsed form is read", () => {
+      declareFormat({opts: Type.list([]), source: "a(?C1)b"});
+
+      const constraints = Model.entry(TASK).constraints.title;
+
+      assert.throw(
+        () => constraints.format,
+        HologramRuntimeError,
+        "the client doesn't support the regex of a declared format: a(?C1)b",
+      );
     });
 
     it("keeps bounds, lengths and flags as the build baked them", () => {
@@ -2373,6 +2438,7 @@ describe("Model", () => {
                     d: ["adotall", {t: "t", d: ["anewline", "aanycrlf"]}],
                   },
                 ],
+                parsed: "@",
                 source: "@",
               },
               optional: true,
@@ -2399,6 +2465,7 @@ describe("Model", () => {
               Type.atom("dotall"),
               Type.tuple([Type.atom("newline"), Type.atom("anycrlf")]),
             ]),
+            parsed: "@",
             source: "@",
           },
           optional: true,
@@ -2464,6 +2531,7 @@ describe("Model", () => {
               Type.atom("dotall"),
               Type.tuple([Type.atom("newline"), Type.atom("anycrlf")]),
             ]),
+            parsed: "@",
             source: "@",
           },
           optional: true,

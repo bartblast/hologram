@@ -74,7 +74,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     test "recv_marker_reserve" do
       js = compile([{:recv_marker_reserve, {:y, 0}}])
 
-      assert js =~ "\nconst c0 = Type.integer(0n);\n"
+      assert js =~ "\nconst c0 = 0;\n"
       assert js =~ "\nlet y0;\n"
       assert js =~ "\ny0 = c0;\n"
     end
@@ -128,7 +128,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
     test "wait_timeout with a constant" do
       js = compile([{:wait_timeout, {:f, 3}, {:integer, 5}}])
 
-      assert js =~ "\nconst c0 = Type.integer(5n);\n"
+      assert js =~ "\nconst c0 = 5;\n"
       assert js =~ "\nInterpreter.receiveWaitTimeout(c0);\n"
     end
 
@@ -157,7 +157,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
 
       assert js =~
                normalize_newlines("""
-               const f0 = Interpreter.definePausableFunction("m", "f", 1, function p(S, label = 2) {
+               const f0 = Interpreter.definePausableFunction(m, "f", 1, function p(S, label = 2) {
                let x0 = X[0], y0, y1;
                body: for (;;) {
                switch (label) {
@@ -279,7 +279,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
           :timeout
         ])
 
-      assert js =~ "\nconst c0 = Type.integer(5n);\n"
+      assert js =~ "\nconst c0 = 5;\n"
 
       assert js =~
                normalize_newlines("""
@@ -701,9 +701,10 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ReceivesTest do
       assert js ==
                normalize_newlines("""
                (() => {
+               const m = "erlang";
                const $ = Interpreter.scheduler(), X = $.state.x;
                const c0 = Type.atom("ok");
-               const f0 = Interpreter.definePausableFunction("erlang", "hibernate", 0, function p(S, label = 2) {
+               const f0 = Interpreter.definePausableFunction(m, "hibernate", 0, function p(S, label = 2) {
                let x0 = X[0];
                body: for (;;) {
                switch (label) {

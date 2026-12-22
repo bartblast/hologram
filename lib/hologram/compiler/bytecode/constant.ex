@@ -3,13 +3,18 @@ defmodule Hologram.Compiler.Bytecode.Constant do
 
   require Hologram.NativeRecord
 
+  alias Hologram.Compiler.Bytecode.SmallIntegers
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
   alias Hologram.NativeRecord
+  alias Hologram.Regex, as: HologramRegex
 
   @doc """
   Encodes a BEAM literal as the JavaScript expression that builds it with the client's Type and
   Bitstring classes.
+
+  An exported regex, which a regex literal is compiled to, comes out in the client's form (see
+  `Hologram.Regex.to_client_pattern/1`).
 
   Map pairs are sorted, so the output doesn't depend on the hash order of large maps. An external
   fun (`fun M:F/A`) becomes the capture of that function. A native record becomes a record built
@@ -19,7 +24,7 @@ defmodule Hologram.Compiler.Bytecode.Constant do
   @spec encode(term) :: String.t()
   def encode(term)
 
-  def encode(term) when is_integer(term), do: "Type.integer(#{term}n)"
+  def encode(term) when is_integer(term), do: SmallIntegers.literal(term)
 
   # The short form keeps -0.0 and reads back as the same double.
   def encode(term) when is_float(term) do
@@ -40,9 +45,13 @@ defmodule Hologram.Compiler.Bytecode.Constant do
 
   def encode(term) when is_bitstring(term), do: encode_hex(term)
 
-  def encode(term) when is_tuple(term) do
-    "Type.tuple([#{encode_all(Tuple.to_list(term))}])"
+  def encode({:re_exported_pattern, _header, _source, _opts, _code} = term) do
+    term
+    |> HologramRegex.to_client_pattern()
+    |> encode_tuple()
   end
+
+  def encode(term) when is_tuple(term), do: encode_tuple(term)
 
   def encode(term) when is_list(term) do
     case split_improper(term, []) do
@@ -109,6 +118,8 @@ defmodule Hologram.Compiler.Bytecode.Constant do
 
     ~s/Bitstring.fromHex("#{hex}", #{leftover_bit_count})/
   end
+
+  defp encode_tuple(tuple), do: "Type.tuple([#{encode_all(Tuple.to_list(tuple))}])"
 
   # The heads come back reversed, with the tail apart: [] for a proper list.
   defp split_improper([head | tail], reversed_heads),
