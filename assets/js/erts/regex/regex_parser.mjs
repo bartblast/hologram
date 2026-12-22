@@ -344,6 +344,30 @@ export default class RegexParser {
     return this.#position >= this.#source.length;
   }
 
+  // Builds the node of the [:name:] or [:^name:] element that starts at the given
+  // position and ends at the current one. [.name.] and [=name=] are never valid.
+  #buildPosixClass(elementStart) {
+    if (this.#source[elementStart + 1] !== ":") {
+      throw new RegexParseError(
+        "POSIX collating elements are not supported",
+        this.#position,
+      );
+    }
+
+    const negated = this.#source[elementStart + 2] === "^";
+
+    const name = this.#source.slice(
+      elementStart + (negated ? 3 : 2),
+      this.#position - 2,
+    );
+
+    if (!POSIX_CLASS_NAMES.has(name)) {
+      throw new RegexParseError("unknown POSIX class name", this.#position);
+    }
+
+    return {type: "posixClass", name: name, negated: negated};
+  }
+
   #buildShorthand(letter) {
     const isNegated = letter >= "A" && letter <= "Z";
 
@@ -587,6 +611,36 @@ export default class RegexParser {
     }
   }
 
+  // Finds the end of a [:name:], [.name.] or [=name=] element, given the
+  // position of the char after its [. Returns the position after its closing ],
+  // or null when the syntax doesn't form an element, in which case [ is
+  // a literal, matching PCRE2 behavior. A plain ] or a nested opener with the
+  // same terminator means there's no element. Anything else is a part of the
+  // name, also quote markers, ignored chars and the \] and \\ pairs.
+  #findPosixSyntaxEnd(terminatorPosition) {
+    const source = this.#source;
+    const terminator = source[terminatorPosition];
+
+    if (terminator !== ":" && terminator !== "." && terminator !== "=") {
+      return null;
+    }
+
+    for (let i = terminatorPosition + 1; i < source.length - 1; i++) {
+      const char = source[i];
+      const nextChar = source[i + 1];
+
+      if (char === "\\" && (nextChar === "]" || nextChar === "\\")) {
+        i++;
+      } else if (char === "]" || (char === "[" && nextChar === terminator)) {
+        return null;
+      } else if (char === terminator && nextChar === "]") {
+        return i + 2;
+      }
+    }
+
+    return null;
+  }
+
   #isAlphanumeric(char) {
     return (
       (char >= "a" && char <= "z") ||
@@ -627,10 +681,6 @@ export default class RegexParser {
 
   #isOctalDigit(char) {
     return char >= "0" && char <= "7";
-  }
-
-  #isPosixNameChar(char) {
-    return this.#isAlphanumeric(char);
   }
 
   // Tells whether a quantifier can follow the item, which is undefined when
@@ -809,7 +859,7 @@ export default class RegexParser {
   #parseCharacterClass() {
     this.#position++;
 
-    this.#raiseIfPosixClassOutsideClass();
+    this.#raiseIfPosixSyntaxOutsideClass();
 
     const negated = this.#parseClassStart();
     const items = this.#parseClassItems();
@@ -860,9 +910,13 @@ export default class RegexParser {
       rangeState = "none";
     };
 
-    const addSet = (set) => {
+    const raiseIfSetInRange = () => {
       if (rangeState === "started") raiseInvalidRange(this.#position);
       if (rangeState === "setDash") raiseInvalidRange(dashEnd);
+    };
+
+    const addSet = (set) => {
+      raiseIfSetInRange();
 
       items.push(set);
       rangeState = "set";
@@ -930,11 +984,16 @@ export default class RegexParser {
         continue;
       }
 
-      if (char === "[" && nextChar === ":") {
-        const posixClass = this.#tryParsePosixClass();
+      if (char === "[") {
+        const elementStart = this.#position;
+        const elementEnd = this.#findPosixSyntaxEnd(elementStart + 1);
 
-        if (posixClass !== null) {
-          addSet(posixClass);
+        if (elementEnd !== null) {
+          this.#position = elementEnd;
+
+          // PCRE2 reports a range error before an error in the element
+          raiseIfSetInRange();
+          addSet(this.#buildPosixClass(elementStart));
           continue;
         }
       }
@@ -2307,25 +2366,19 @@ export default class RegexParser {
   }
 
   // Detects the common mistake of using [:name:] as a whole class,
-  // e.g. [:alpha:] instead of [[:alpha:]], matching PCRE2 behavior.
-  #raiseIfPosixClassOutsideClass() {
-    if (this.#peek() !== ":") return;
+  // e.g. [:alpha:] instead of [[:alpha:]], and the unsupported [.name.] and
+  // [=name=], matching PCRE2 behavior.
+  #raiseIfPosixSyntaxOutsideClass() {
+    const end = this.#findPosixSyntaxEnd(this.#position);
 
-    let scanPosition = this.#position + 1;
+    if (end === null) return;
 
-    if (this.#source[scanPosition] === "^") scanPosition++;
-
-    while (this.#isPosixNameChar(this.#source[scanPosition])) scanPosition++;
-
-    if (
-      this.#source[scanPosition] === ":" &&
-      this.#source[scanPosition + 1] === "]"
-    ) {
-      throw new RegexParseError(
-        "POSIX named classes are supported only within a class",
-        scanPosition + 2,
-      );
-    }
+    throw new RegexParseError(
+      this.#peek() === ":"
+        ? "POSIX named classes are supported only within a class"
+        : "POSIX collating elements are not supported",
+      end,
+    );
   }
 
   // Raises the checks PCRE2 runs only after the whole pattern has been
@@ -2614,39 +2667,6 @@ export default class RegexParser {
     if (!this.#isAlphanumeric(char)) return this.#takeCodePoint();
 
     return null;
-  }
-
-  // Scans a [:name:] or [:^name:] POSIX class element.
-  // Returns null (without consuming) when the syntax doesn't form a POSIX
-  // element, in which case [ is a literal class member, matching PCRE2 behavior.
-  #tryParsePosixClass() {
-    let scanPosition = this.#position + 2;
-    let negated = false;
-
-    if (this.#source[scanPosition] === "^") {
-      negated = true;
-      scanPosition++;
-    }
-
-    const nameStart = scanPosition;
-
-    while (this.#isPosixNameChar(this.#source[scanPosition])) scanPosition++;
-
-    if (
-      this.#source[scanPosition] !== ":" ||
-      this.#source[scanPosition + 1] !== "]"
-    ) {
-      return null;
-    }
-
-    const name = this.#source.slice(nameStart, scanPosition);
-    this.#position = scanPosition + 2;
-
-    if (!POSIX_CLASS_NAMES.has(name)) {
-      throw new RegexParseError("unknown POSIX class name", this.#position);
-    }
-
-    return {type: "posixClass", name: name, negated: negated};
   }
 
   // Parses the *, +, ? or {} of a quantifier, without its mode.

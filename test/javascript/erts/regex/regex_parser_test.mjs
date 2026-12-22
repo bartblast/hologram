@@ -835,6 +835,27 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses [: before nested [: as literal", () => {
+        assert.deepEqual(RegexParser.parse("[[:a[:digit:]]"), {
+          type: "class",
+          negated: false,
+          items: [
+            lit("["),
+            lit(":"),
+            lit("a"),
+            {type: "posixClass", name: "digit", negated: false},
+          ],
+        });
+      });
+
+      it("parses POSIX shape after quoted [ as literals", () => {
+        assert.deepEqual(RegexParser.parse("[\\Q[\\E:x:]"), {
+          type: "class",
+          negated: false,
+          items: [lit("["), lit(":"), lit("x"), lit(":")],
+        });
+      });
+
       it("parses escaped characters", () => {
         assert.deepEqual(RegexParser.parse("[\\n\\t]"), {
           type: "class",
@@ -1189,6 +1210,98 @@ describe("RegexParser", () => {
           "[:alpha:]",
           "POSIX named classes are supported only within a class",
           9,
+        );
+      });
+
+      it("raises on POSIX class name with space", () => {
+        assertRegexParseError("[[:al pha:]]", "unknown POSIX class name", 11);
+      });
+
+      it("raises on POSIX class name with non-ASCII letter", () => {
+        assertRegexParseError("[[:é:]]", "unknown POSIX class name", 6);
+      });
+
+      it("raises on POSIX class name with \\E", () => {
+        assertRegexParseError("[[:alpha\\E:]]", "unknown POSIX class name", 12);
+      });
+
+      it("raises on POSIX class name with escaped ]", () => {
+        assertRegexParseError("[[:a\\]b:]]", "unknown POSIX class name", 9);
+      });
+
+      it("raises on POSIX class name with escaped backslash", () => {
+        assertRegexParseError("[[:a\\\\:]]", "unknown POSIX class name", 8);
+      });
+
+      it("raises on POSIX class name with [ before other terminator", () => {
+        assertRegexParseError("[[:a[.b:]]", "unknown POSIX class name", 9);
+      });
+
+      it("raises on word start class with other members", () => {
+        assertRegexParseError("[a[:<:]]", "unknown POSIX class name", 7);
+      });
+
+      it("raises on POSIX class name outside class with non-alphanumeric characters", () => {
+        assertRegexParseError(
+          "[:a-z:]",
+          "POSIX named classes are supported only within a class",
+          7,
+        );
+      });
+
+      it("raises on [.name.] in class", () => {
+        assertRegexParseError(
+          "[[.a.]]",
+          "POSIX collating elements are not supported",
+          6,
+        );
+      });
+
+      it("raises on [=name=] in class", () => {
+        assertRegexParseError(
+          "[[=a=]]",
+          "POSIX collating elements are not supported",
+          6,
+        );
+      });
+
+      it("raises on [.name.] outside class", () => {
+        assertRegexParseError(
+          "[.a-z.]",
+          "POSIX collating elements are not supported",
+          7,
+        );
+      });
+
+      it("raises on [=name=] outside class", () => {
+        assertRegexParseError(
+          "[=a=]",
+          "POSIX collating elements are not supported",
+          5,
+        );
+      });
+
+      it("raises on range ending with [.name.] before the collating error", () => {
+        assertRegexParseError(
+          "[a-[.a.]]",
+          "invalid range in character class",
+          8,
+        );
+      });
+
+      it("raises on range ending with unknown POSIX class before the name error", () => {
+        assertRegexParseError(
+          "[z-[:x:]]",
+          "invalid range in character class",
+          8,
+        );
+      });
+
+      it("raises on [.name.] after shorthand and - before the collating error", () => {
+        assertRegexParseError(
+          "[\\d-[.a.]]",
+          "invalid range in character class",
+          4,
         );
       });
 

@@ -1223,7 +1223,9 @@ defmodule Hologram.Regex.Parser do
   end
 
   # Scans a [:name:] or [:^name:] POSIX class element. Returns nil when the syntax doesn't form
-  # one, in which case [ is a literal class member, matching PCRE2 behavior.
+  # one, in which case [ is a literal class member, matching PCRE2 behavior. The client's parser
+  # also reads names with other chars, the [.name.] and [=name=] elements, and any of them used as
+  # a whole class. They aren't read here, because the server rejects all such patterns.
   defp try_parse_posix_class([?[, ?: | chars]) do
     {negated?, chars} =
       case chars do
