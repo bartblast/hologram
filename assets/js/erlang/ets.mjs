@@ -216,9 +216,7 @@ const Erlang_Ets = {
     // the first clause that matches the term, or undefined when none does. The spec is checked and
     // compiled once, so running the program only matches against what's compiled here: a head
     // becomes a flat list of steps, and a guard or body expression a flat list of instructions,
-    // both run in a loop, so neither compiling nor running recurses. Throws
-    // HologramInterpreterError for a clause with andalso, andthen or orelse in its guards or body,
-    // which Hologram can't compile yet.
+    // both run in a loop, so neither compiling nor running recurses.
     // On the BEAM, ets:select/2 and the other functions that compile a spec raise by its first error:
     // system_limit when it's the one for excessive nesting, badarg when it's any other. The errors
     // given here don't tell the two apart yet.
@@ -339,9 +337,6 @@ const Erlang_Ets = {
 
     // The functions of guard_tab that only the trace dialect can call
     const TRACE_FUNCTIONS = ["get_tcw/0", "set_tcw/1", "set_tcw_fake/1"];
-
-    // The special forms Hologram can't compile yet, whatever their arity
-    const SPECIAL_FORMS = ["andalso", "andthen", "orelse"];
 
     // The special forms that only the trace dialect can use, whatever their arity
     const TRACE_FORMS = [
@@ -841,12 +836,14 @@ const Erlang_Ets = {
       );
     };
 
-    // A function call, an and or an or that fails gives 'EXIT' in a body, and the rest of the
+    // A function call or a special form that fails gives 'EXIT' in a body, and the rest of the
     // expression goes on. In a guard it ends the evaluation, which then gives undefined.
     const evaluate = (instructions, term, bindings, isGuard) => {
       const values = [];
 
-      for (const instruction of instructions) {
+      for (let index = 0; index < instructions.length; ++index) {
+        const instruction = instructions[index];
+
         switch (instruction.op) {
           case "constant":
             values.push(instruction.constant);
@@ -895,6 +892,31 @@ const Erlang_Ets = {
             break;
           }
 
+          // Comes after each operand of an andalso or an orelse but the last. The operand that
+          // decides the result stays as the form's value, and the operands after it are skipped.
+          case "jump": {
+            const operand = values.at(-1);
+
+            if (!Type.isBoolean(operand)) {
+              if (isGuard) {
+                return undefined;
+              }
+
+              values[values.length - 1] = Type.atom("EXIT");
+              index = instruction.end.index;
+            } else if (Type.isTrue(operand) === instruction.decidingValue) {
+              index = instruction.end.index;
+            } else {
+              values.pop();
+            }
+
+            break;
+          }
+
+          // Only marks where the jumps of an andalso or an orelse go.
+          case "end":
+            break;
+
           default:
             buildContainer(instruction, values);
         }
@@ -928,11 +950,6 @@ const Erlang_Ets = {
 
       for (const clause of clauses) {
         const [head, guards, body] = Type.tupleToArray(clause);
-
-        // What the clause holds that Hologram can't compile yet. It's thrown after the clause
-        // compiled, even when the clause has errors, since the part Hologram can't read can hold
-        // errors of its own, or end the clause before the errors found here.
-        let unsupported = null;
 
         const boundNumbers = new Set();
         const compiledHead = compileHead(head, renamed, boundNumbers);
@@ -982,23 +999,24 @@ const Erlang_Ets = {
         // Compiles an expression into instructions that push values on a stack, and build containers
         // and call functions from the values on it. The parts are visited in the order dmc_expr()
         // takes them, which is the order the BEAM lists the errors in: a tuple's elements, a
-        // function call's arguments and the operands of an and or an or last to first, a list
-        // cell's head and then its tail, a flat map's values last to first and then its keys last
-        // to first, a big map's entries first to last, each key before its value. The client can keep
-        // the entries of a map with more than 32 keys, or with several atom keys, in another order
-        // than the BEAM, so the errors of different entries can be listed in another order.
+        // function call's arguments and the operands of an and or an or last to first, the operands
+        // of an andalso or an orelse first to last, a list cell's head and then its tail, a flat
+        // map's values last to first and then its keys last to first, a big map's entries first to
+        // last, each key before its value. The client can keep the entries of a map with more than 32
+        // keys, or with several atom keys, in another order than the BEAM, so the errors of different
+        // entries can be listed in another order.
         const compileExpression = (root) => {
           const instructions = [];
 
-          // What's left to do, the next one last: an expression to visit, with its depth, or the
-          // instruction that builds a container, calls a function or combines the operands of an and
-          // or an or once its parts are visited. A part is one level deeper than what it's a part
-          // of, and so is a list's tail, as in dmc_expr().
+          // What's left to do, the next one last: an expression to visit, with its depth, or an
+          // instruction to add once the parts before it are visited, like the one that builds a
+          // container or calls a function. A part is one level deeper than what it's a part of, and
+          // so is a list's tail, as in dmc_expr().
           const pending = [{expression: root, depth: 0}];
 
           // The placeholder stands for a part that can't be compiled, so a container still finds one
           // instruction for it, and isn't a constant, so the container isn't built from it. It never
-          // runs, since its clause gives an error or throws.
+          // runs, since its clause gives an error.
           const addPlaceholder = () => instructions.push({op: "placeholder"});
 
           while (pending.length > 0) {
@@ -1008,8 +1026,14 @@ const Erlang_Ets = {
             if (instruction?.partCount !== undefined) {
               addBuildInstruction(instructions, instruction);
             } else if (instruction !== undefined) {
-              // Only a container can be a constant. A call, an and or an or never is, even when all
-              // of its arguments are.
+              // Only a container can be a constant. A call or a special form never is, even when all
+              // of its arguments are. An andalso or an orelse ends with a marker, so a container
+              // around it isn't built from its last operand. Building a container right away only
+              // removes the constants at the end, so a marker keeps its index.
+              if (instruction.op === "end") {
+                instruction.index = instructions.length;
+              }
+
               instructions.push(instruction);
             } else if (depth > MAX_NESTING_DEPTH) {
               addTermError(
@@ -1056,12 +1080,11 @@ const Erlang_Ets = {
                 const key = `${name}/${arity}`;
                 const isBooleanForm = name === "and" || name === "or";
 
-                if (SPECIAL_FORMS.includes(name)) {
-                  unsupported =
-                    "andalso, andthen and orelse in match specification guards and bodies are not yet implemented in Hologram";
+                // An andthen is another name for an andalso.
+                const isShortCircuitForm =
+                  name === "andalso" || name === "andthen" || name === "orelse";
 
-                  addPlaceholder();
-                } else if (TRACE_FORMS.includes(name)) {
+                if (TRACE_FORMS.includes(name)) {
                   // The arguments aren't compiled, so they give no errors.
                   const printedName =
                     name === "set_seq_token" ? "set_seq_trace" : name;
@@ -1082,14 +1105,39 @@ const Erlang_Ets = {
                   );
 
                   addPlaceholder();
-                } else if (isBooleanForm && arity === 0) {
+                } else if (
+                  (isBooleanForm || isShortCircuitForm) &&
+                  arity === 0
+                ) {
+                  const printedName = name === "andthen" ? "andalso" : name;
+
                   addTermError(
-                    `Special form '${name}' called without arguments in `,
+                    `Special form '${printedName}' called without arguments in `,
                     expression,
                     ".",
                   );
 
                   addPlaceholder();
+                } else if (isShortCircuitForm) {
+                  const end = {op: "end", index: null};
+                  const jump = {
+                    op: "jump",
+                    decidingValue: name === "orelse",
+                    end,
+                  };
+
+                  pending.push({instruction: end});
+
+                  for (let i = arity; i > 0; --i) {
+                    if (i < arity) {
+                      pending.push({instruction: jump});
+                    }
+
+                    pending.push({
+                      expression: Type.tupleGet(expression, i),
+                      depth: partDepth,
+                    });
+                  }
                 } else if (isBooleanForm || FUNCTIONS[key] !== undefined) {
                   pending.push({
                     instruction: isBooleanForm
@@ -1207,10 +1255,6 @@ const Erlang_Ets = {
           addError("Body clause does not return anything.");
         } else {
           compiledBody = compileExpressions(body);
-        }
-
-        if (unsupported !== null) {
-          throw new HologramInterpreterError(unsupported);
         }
 
         // The BEAM compiles no clause after one with errors.

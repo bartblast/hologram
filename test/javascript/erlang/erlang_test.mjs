@@ -23275,6 +23275,154 @@ describe("Erlang", () => {
           }
         });
 
+        it("gives the values of andalso, andthen and orelse in a body", () => {
+          const failingVarCall = call("hd", var1);
+          const andalsoFalse = call("andalso", atomFalse, failingVarCall);
+          const orelseTrue = call("orelse", atomTrue, failingVarCall);
+
+          const rows = [
+            [call("andalso", atomTrue, integer5), integer5],
+            [call("andalso", integer5), integer5],
+            [andalsoFalse, atomFalse],
+            [
+              call("andthen", atomTrue, atomTrue, Type.integer(7)),
+              Type.integer(7),
+            ],
+            [call("andthen", atomTrue, atomFalse, failingVarCall), atomFalse],
+            [call("orelse", atomFalse, integer5), integer5],
+            [call("orelse", integer5), integer5],
+            [orelseTrue, atomTrue],
+            [call("orelse", atomFalse, atomTrue, failingVarCall), atomTrue],
+            [call("orelse", andalsoFalse, var1), integer1],
+            [call("andalso", orelseTrue, var1), integer1],
+            [call("andalso", atomTrue, orelseTrue), atomTrue],
+            [call("orelse", atomFalse, andalsoFalse), atomFalse],
+            [
+              call("andalso", call("<", var1, var2), tupleExpr(var2, var1)),
+              Type.tuple([integer2, integer1]),
+            ],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("builds a container around an andalso or an orelse from the form's value", () => {
+          const andalsoFalse = call("andalso", atomFalse, atomX);
+          const orelseTrue = call("orelse", atomTrue, atomX);
+
+          const rows = [
+            [tupleExpr(andalsoFalse), Type.tuple([atomFalse])],
+            [Type.list([andalsoFalse]), Type.list([atomFalse])],
+            [Type.map([[atomA, orelseTrue]]), Type.map([[atomA, atomTrue]])],
+            [tupleExpr(andalsoFalse, atomA), Type.tuple([atomFalse, atomA])],
+            [tupleExpr(atomA, orelseTrue), Type.tuple([atomA, atomTrue])],
+            // The tuple of constants is built when the spec is compiled, after a form and as an
+            // operand that is skipped.
+            [
+              tupleExpr(tupleExpr(atomA, atomB), andalsoFalse),
+              Type.tuple([Type.tuple([atomA, atomB]), atomFalse]),
+            ],
+            [
+              tupleExpr(
+                call("orelse", atomTrue, tupleExpr(atomA, atomB)),
+                var1,
+              ),
+              Type.tuple([atomTrue, integer1]),
+            ],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("gives 'EXIT' for an andalso or an orelse that fails in a body, and goes on with the rest", () => {
+          const failingVarCall = call("hd", var1);
+
+          const rows = [
+            [call("andalso", integer5, atomTrue), atomExit],
+            [call("andthen", atomTrue, integer5, atomTrue), atomExit],
+            [call("orelse", failingVarCall, atomTrue), atomExit],
+            [call("andalso", atomTrue, failingVarCall), atomExit],
+            [
+              call("orelse", call("andalso", integer5, atomTrue), atomTrue),
+              atomExit,
+            ],
+            [
+              tupleExpr(var1, call("orelse", integer5, atomTrue), var2),
+              Type.tuple([integer1, atomExit, integer2]),
+            ],
+          ];
+
+          for (const [expression, expected] of rows) {
+            assertBoxedStrictEqual(run([], [expression]), okResult(expected));
+          }
+        });
+
+        it("tries the next clause when an andalso or an orelse in a guard fails or doesn't give true", () => {
+          const failingVarCall = call("hd", var1);
+
+          const rows = [
+            [call("andalso", atomTrue, call("<", var1, var2)), atomA],
+            [call("andthen", atomTrue, atomTrue), atomA],
+            [call("orelse", atomTrue, failingVarCall), atomA],
+            [call("not", call("andalso", atomFalse, failingVarCall)), atomA],
+            [call("andalso", atomFalse, failingVarCall), atomB],
+            [call("orelse", atomFalse, atomFalse), atomB],
+            [call("andalso", atomTrue, integer5), atomB],
+            [call("andalso", integer5, atomTrue), atomB],
+            [call("orelse", failingVarCall, atomTrue), atomB],
+            // This would be true with 'EXIT' in place of the failing form.
+            [call("is_atom", call("andalso", integer5, atomTrue)), atomB],
+          ];
+
+          for (const [guard, expected] of rows) {
+            const spec = Type.list([
+              clause(head, Type.list([guard]), Type.list([atomA])),
+              clause(Type.atom("_"), Type.list(), Type.list([atomB])),
+            ]);
+
+            assertBoxedStrictEqual(
+              match_spec_test(term, spec, atomTable),
+              okResult(expected),
+            );
+          }
+        });
+
+        it("returns the errors for andalso, andthen and orelse", () => {
+          const unboundErrors = [
+            "Variable $3 is unbound.",
+            "Variable $4 is unbound.",
+          ];
+
+          const rows = [
+            [
+              call("andalso"),
+              ["Special form 'andalso' called without arguments in {andalso}."],
+            ],
+            [
+              call("andthen"),
+              ["Special form 'andalso' called without arguments in {andthen}."],
+            ],
+            [
+              call("orelse"),
+              ["Special form 'orelse' called without arguments in {orelse}."],
+            ],
+            [call("andalso", var3, var4), unboundErrors],
+            [call("andthen", var3, var4), unboundErrors],
+            [call("orelse", var3, var4), unboundErrors],
+          ];
+
+          for (const [expression, errors] of rows) {
+            const expected = termErrorResult(...errors);
+
+            assertBoxedStrictEqual(run([expression], [atomOk]), expected);
+            assertBoxedStrictEqual(run([], [expression]), expected);
+          }
+        });
+
         it("returns the errors for the forms of the trace dialect, whatever their arity", () => {
           const wrongDialect = (name) =>
             `Special form '${name}' used in wrong dialect.`;
@@ -23436,11 +23584,16 @@ describe("Erlang", () => {
 
         it("returns the error for a special form nested too deep", () => {
           const wrapAnd = (nested) => call("and", nested);
+          const wrapAndalso = (nested) => call("andalso", nested);
 
           const rows = [
             // The form has an error of its own, but it isn't compiled.
             [nestTerm(call("and"), tupleExpr, depth), tupleError],
             [nestTerm(var1, wrapAnd, depth), nestingError("{and,".repeat(99))],
+            [
+              nestTerm(var1, wrapAndalso, depth),
+              nestingError("{andalso,".repeat(99)),
+            ],
           ];
 
           for (const [expression, error] of rows) {
@@ -23522,7 +23675,7 @@ describe("Erlang", () => {
       );
     });
 
-    // The server answers these, so they can't be mirrored by the consistency tests.
+    // The server answers this, so it can't be mirrored by the consistency tests.
     describe("what Hologram doesn't implement yet", () => {
       it("throws for the trace dialect", () => {
         const spec = Type.list([
@@ -23533,69 +23686,6 @@ describe("Erlang", () => {
           () => match_spec_test(Type.list(), spec, Type.atom("trace")),
           HologramInterpreterError,
           "erlang:match_spec_test/3 with the trace dialect is not yet implemented in Hologram",
-        );
-      });
-
-      const specialForm = Type.tuple([Type.atom("andalso"), atomA]);
-
-      const formsMessage =
-        "andalso, andthen and orelse in match specification guards and bodies are not yet implemented in Hologram";
-
-      const assertThrows = (guards, body, message) => {
-        const spec = Type.list([clause(atomA, guards, body)]);
-
-        assert.throw(
-          () => match_spec_test(atomA, spec, atomTable),
-          HologramInterpreterError,
-          message,
-        );
-      };
-
-      it("throws for a special form in a body", () => {
-        const malformedTuple = Type.tuple([integer1]);
-
-        const expressions = [
-          specialForm,
-          Type.list([atomA, specialForm]),
-          Type.improperList([atomA, specialForm]),
-          // The malformed tuple is compiled first, and its error doesn't end the clause.
-          Type.tuple([Type.tuple([specialForm, malformedTuple])]),
-          Type.map([[atomA, specialForm]]),
-        ];
-
-        for (const expression of expressions) {
-          assertThrows(Type.list(), Type.list([expression]), formsMessage);
-        }
-      });
-
-      it("throws for andalso, andthen and orelse, whatever their arity", () => {
-        for (const name of ["andalso", "andthen", "orelse"]) {
-          const expressions = Type.list([
-            Type.tuple([Type.atom(name), atomA, atomB, atomX, atomY]),
-          ]);
-
-          assertThrows(expressions, Type.list([atomOk]), formsMessage);
-          assertThrows(Type.list(), expressions, formsMessage);
-        }
-      });
-
-      it("throws for a clause that has both an error and a special form", () => {
-        assertThrows(Type.list([specialForm]), atomX, formsMessage);
-      });
-
-      it("returns the error of a clause before the clause with a special form", () => {
-        const body = Type.list([specialForm]);
-
-        const spec = Type.list([
-          clause(atomA, Type.list(), Type.list()),
-          clause(atomB, Type.list(), body),
-        ]);
-
-        const result = match_spec_test(atomA, spec, atomTable);
-
-        assertBoxedStrictEqual(
-          result,
-          errorResult("Body clause does not return anything."),
         );
       });
     });

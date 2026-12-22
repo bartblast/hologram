@@ -12341,6 +12341,117 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "gives the values of andalso, andthen and orelse in a body" do
+      andalso_false = {:andalso, false, {:hd, :"$1"}}
+      orelse_true = {:orelse, true, {:hd, :"$1"}}
+
+      rows = [
+        {{:andalso, true, 5}, 5},
+        {{:andalso, 5}, 5},
+        {andalso_false, false},
+        {{:andthen, true, true, 7}, 7},
+        {{:andthen, true, false, {:hd, :"$1"}}, false},
+        {{:orelse, false, 5}, 5},
+        {{:orelse, 5}, 5},
+        {orelse_true, true},
+        {{:orelse, false, true, {:hd, :"$1"}}, true},
+        {{:orelse, andalso_false, :"$1"}, 1},
+        {{:andalso, orelse_true, :"$1"}, 1},
+        {{:andalso, true, orelse_true}, true},
+        {{:orelse, false, andalso_false}, false},
+        {{:andalso, {:<, :"$1", :"$2"}, {{:"$2", :"$1"}}}, {2, 1}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "builds a container around an andalso or an orelse from the form's value" do
+      andalso_false = {:andalso, false, :x}
+      orelse_true = {:orelse, true, :x}
+
+      rows = [
+        {{{andalso_false}}, {false}},
+        {[andalso_false], [false]},
+        {%{a: orelse_true}, %{a: true}},
+        {{{andalso_false, :a}}, {false, :a}},
+        {{{:a, orelse_true}}, {:a, true}},
+        # The tuple of constants is built when the spec is compiled, after a form and as an operand
+        # that is skipped.
+        {{{{{:a, :b}}, andalso_false}}, {{:a, :b}, false}},
+        {{{{:orelse, true, {{:a, :b}}}, :"$1"}}, {true, 1}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "gives 'EXIT' for an andalso or an orelse that fails in a body, and goes on with the rest" do
+      rows = [
+        {{:andalso, 5, true}, :EXIT},
+        {{:andthen, true, 5, true}, :EXIT},
+        {{:orelse, {:hd, :"$1"}, true}, :EXIT},
+        {{:andalso, true, {:hd, :"$1"}}, :EXIT},
+        {{:orelse, {:andalso, 5, true}, true}, :EXIT},
+        {{{:"$1", {:orelse, 5, true}, :"$2"}}, {1, :EXIT, 2}}
+      ]
+
+      for {expression, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [], [expression]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "tries the next clause when an andalso or an orelse in a guard fails or doesn't give true" do
+      rows = [
+        {{:andalso, true, {:<, :"$1", :"$2"}}, :a},
+        {{:andthen, true, true}, :a},
+        {{:orelse, true, {:hd, :"$1"}}, :a},
+        {{:not, {:andalso, false, {:hd, :"$1"}}}, :a},
+        {{:andalso, false, {:hd, :"$1"}}, :b},
+        {{:orelse, false, false}, :b},
+        {{:andalso, true, 5}, :b},
+        {{:andalso, 5, true}, :b},
+        {{:orelse, {:hd, :"$1"}, true}, :b},
+        # This would be true with :EXIT in place of the failing form.
+        {{:is_atom, {:andalso, 5, true}}, :b}
+      ]
+
+      for {guard, expected} <- rows do
+        spec = [{{:"$1", :"$2"}, [guard], [:a]}, {:_, [], [:b]}]
+
+        assert :erlang.match_spec_test({1, 2}, spec, :table) == {:ok, expected, [], []}
+      end
+    end
+
+    test "returns the errors for andalso, andthen and orelse" do
+      unbound_errors = ["Variable $3 is unbound.", "Variable $4 is unbound."]
+
+      rows = [
+        {{:andalso}, ["Special form 'andalso' called without arguments in {andalso}."]},
+        {{:andthen}, ["Special form 'andalso' called without arguments in {andthen}."]},
+        {{:orelse}, ["Special form 'orelse' called without arguments in {orelse}."]},
+        {{:andalso, :"$3", :"$4"}, unbound_errors},
+        {{:andthen, :"$3", :"$4"}, unbound_errors},
+        {{:orelse, :"$3", :"$4"}, unbound_errors}
+      ]
+
+      for {expression, errors} <- rows do
+        expected = term_error_result(errors)
+        head = {:"$1", :"$2"}
+
+        assert :erlang.match_spec_test({1, 2}, [{head, [expression], [:ok]}], :table) == expected
+        assert :erlang.match_spec_test({1, 2}, [{head, [], [expression]}], :table) == expected
+      end
+    end
+
     test "returns the errors for the forms of the trace dialect, whatever their arity" do
       wrong_dialect = &"Special form '#{&1}' used in wrong dialect."
 
@@ -12462,7 +12573,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       rows = [
         # The form has an error of its own, but it isn't compiled.
         {nest_deeply({:and}, &{{&1}}, 100_000), String.duplicate("{", 99)},
-        {nest_deeply(:"$1", &{:and, &1}, 100_000), String.duplicate("{and,", 99)}
+        {nest_deeply(:"$1", &{:and, &1}, 100_000), String.duplicate("{and,", 99)},
+        {nest_deeply(:"$1", &{:andalso, &1}, 100_000), String.duplicate("{andalso,", 99)}
       ]
 
       for {expression, printed_term} <- rows do

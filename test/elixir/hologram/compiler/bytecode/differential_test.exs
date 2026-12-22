@@ -167,9 +167,10 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
     )
   end
 
-  # Calls every function a match spec can call, and the special forms and, or and self, with each
-  # combination of the terms, in a body, as a guard, and in a guard that is true for any value, so
-  # that it fails only when the call does. With three operands, and and or take only booleans and 1.
+  # Calls every function a match spec can call, and the special forms and, andalso, andthen, or,
+  # orelse and self, with each combination of the terms, in a body, as a guard, and in a guard that is
+  # true for any value, so that it fails only when the call does. With three operands, the forms take
+  # only booleans and 1.
   #
   # Left out are the names of nodes, which differ by design, and what OTP 28 does in another way than
   # OTP 29: is_integer/3, is_record/3 with an atom as the last argument, and integers of 2^64 and more
@@ -218,7 +219,11 @@ defmodule Hologram.Compiler.Bytecode.DifferentialTest do
           {name, arity} not in [is_integer: 3, node: 0],
           do: {:call, [name, arity]}
 
-    form_calls = for name <- [:and, :or], arity <- 1..3, do: {:call, [name, arity]}
+    form_calls =
+      for name <- [:and, :andalso, :andthen, :or, :orelse],
+          arity <- 1..3,
+          do: {:call, [name, arity]}
+
     calls = function_calls ++ form_calls
 
     other_modules =
