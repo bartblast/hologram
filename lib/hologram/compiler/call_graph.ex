@@ -1784,6 +1784,32 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns the modules of what the given gate reads for the given page beyond the page's own reach:
+  the implementations for the struct types the page can hold, the `message/1` of the exceptions
+  among those types when the page asks for it, and what those reach, the protocols they call
+  included. An edit of one of these modules can open or close a reflection function on the page (see
+  list_page_mfas/5), though none of them needs to be in the page's bundle. With no gate there are
+  none.
+
+  The graph and `analyses` are taken as list_page_mfas/5 takes them.
+  """
+  @spec list_page_impl_modules(
+          Digraph.t(),
+          module,
+          PLT.t(),
+          PLT.t() | nil,
+          DynamicCallGate.t() | nil
+        ) :: MapSet.t(module)
+  def list_page_impl_modules(graph, page_module, analyses, module_info_plt, gate) do
+    {page_state, gate_reach} =
+      walk_page_with_gate(graph, page_module, analyses, module_info_plt, gate)
+
+    gate_reach.reached_vertices
+    |> MapSet.difference(page_state.reached_vertices)
+    |> MapSet.new(&vertex_module/1)
+  end
+
+  @doc """
   Returns the sorted list of MFAs that are reachable by the given page.
   Server dispatch types and server-referenced components of
   the page's templatables come from their server callback analyses (see
@@ -1818,16 +1844,8 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec list_page_mfas(Digraph.t(), module, PLT.t(), PLT.t() | nil, T.opts()) :: [mfa]
   def list_page_mfas(graph, page_module, analyses, module_info_plt, opts \\ []) do
-    {expanded_state, templatables} =
-      page_client_state(graph, page_module, analyses, module_info_plt)
-
-    server_types = server_dispatch_types(graph, templatables, analyses, module_info_plt)
-
-    page_state =
-      expand_reachable_state_with_types(graph, expanded_state, server_types, module_info_plt)
-
-    gate_reach =
-      page_gate_reach(graph, page_state, templatables, analyses, module_info_plt, opts[:gate])
+    {page_state, gate_reach} =
+      walk_page_with_gate(graph, page_module, analyses, module_info_plt, opts[:gate])
 
     entries =
       list_page_entry_mfas(page_module, module_info_plt) ++ gate_reach.runtime_entries
@@ -3691,9 +3709,11 @@ defmodule Hologram.Compiler.CallGraph do
     # walk: a page that calls the protocol depends only on the implementations for its own types.
     # Its page state holds the ones for built-in types, and the data layer's kept reach the ones for
     # struct types (see list_page_impl_mfas/5), so the pages an edited implementation affects are
-    # found by that intersection rather than through the dispatch edges. What an implementation
-    # changes in its protocol's callers, which functions wait for a task and which waiting copies a
-    # page holds, is found apart from this walk (see async_changed_modules/3 in the compile task and
+    # found by that intersection rather than through the dispatch edges. The reflection functions an
+    # edited implementation opens or closes are found by one too, with the modules the page state
+    # holds of the gate's walk (see list_page_impl_modules/5). What an implementation changes in its
+    # protocol's callers, which functions wait for a task and which waiting copies a page holds, is
+    # found apart from this walk (see async_changed_modules/3 in the compile task and
     # Hologram.Compiler.partition_pages_to_rebuild/3). Editing a protocol module itself still reaches
     # its callers, since the target modules are unioned back in.
     |> Enum.reject(protocol_function_mfa?)
@@ -4436,6 +4456,23 @@ defmodule Hologram.Compiler.CallGraph do
       )
 
     frontier_modules
+  end
+
+  # The state of the page's own reach, the types its server callbacks name included, and what the
+  # given gate judges the page by (see page_gate_reach/6).
+  defp walk_page_with_gate(graph, page_module, analyses, module_info_plt, gate) do
+    {client_state, templatables} =
+      page_client_state(graph, page_module, analyses, module_info_plt)
+
+    server_types = server_dispatch_types(graph, templatables, analyses, module_info_plt)
+
+    page_state =
+      expand_reachable_state_with_types(graph, client_state, server_types, module_info_plt)
+
+    gate_reach =
+      page_gate_reach(graph, page_state, templatables, analyses, module_info_plt, gate)
+
+    {page_state, gate_reach}
   end
 
   # One round of build_reach/3, run inside the agent: walks from the given entries, and returns the

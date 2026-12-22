@@ -550,6 +550,39 @@ defmodule Hologram.CompilerTest do
     Application.put_env(:hologram, :bytecode_elixir_modules, modules)
   end
 
+  # A dynamic call gate that opens no reflection function of its own.
+  defp closed_gate do
+    %{
+      beam_elixir_modules: MapSet.new(),
+      held_types: MapSet.new(),
+      ir_plt: PLT.start(),
+      runtime: %{
+        exception_message_callers: [],
+        exposed: %{},
+        indirect_calls: [],
+        open: MapSet.new(),
+        page_callers: %{},
+        struct_impls: []
+      }
+    }
+  end
+
+  # Keeps the MFA list and the state of each page as a build with the given gate leaves them.
+  defp put_gated_pages(page_modules, call_graph, gate, pages_plt, page_mfas_plt) do
+    digest = impl_inputs_digest(gate)
+
+    page_modules
+    |> list_mfas_by_page(call_graph, gate: gate)
+    |> Enum.each(fn {page_module, mfas} ->
+      PLT.put(page_mfas_plt, page_module, mfas)
+
+      update_page_state(pages_plt, page_module, %{
+        impl_inputs_digest: digest,
+        reflection_mfas: list_reflection_mfas(mfas)
+      })
+    end)
+  end
+
   # Records an action that waits and the given reached copies in the kept state of each page, and
   # returns a waiting graph where each action reaches a helper of its page.
   defp put_waiting_pages(pages_plt, reached_copies_by_page) do
@@ -737,6 +770,11 @@ defmodule Hologram.CompilerTest do
   # The vertices the walk that grows the graph reached.
   defp reached_vertices(call_graph) do
     Agent.get(call_graph.pid, & &1.reach.reached_vertices)
+  end
+
+  defp update_page_state(pages_plt, page_module, changes) do
+    page_state = PLT.get!(pages_plt, page_module)
+    PLT.put(pages_plt, page_module, Map.merge(page_state, changes))
   end
 
   # Like write_erlang_module/3, for the source of an Elixir module. Code compiled inside the test run
@@ -12226,6 +12264,30 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  describe "impl_inputs_digest/1" do
+    test "is the same for equal gates" do
+      gate_1 = %{closed_gate() | held_types: MapSet.new([Module1, Module2])}
+      gate_2 = %{closed_gate() | held_types: MapSet.new([Module2, Module1])}
+
+      assert impl_inputs_digest(gate_1) == impl_inputs_digest(gate_2)
+    end
+
+    test "differs when the held types do" do
+      gate = closed_gate()
+
+      refute impl_inputs_digest(gate) ==
+               impl_inputs_digest(%{gate | held_types: MapSet.new([Module1])})
+    end
+
+    test "differs when the runtime's struct implementations do" do
+      gate = closed_gate()
+      struct_impls = [{String.Chars.Date, [{String.Chars.Date, :to_string, 1}]}]
+
+      refute impl_inputs_digest(gate) ==
+               impl_inputs_digest(put_in(gate.runtime.struct_impls, struct_impls))
+    end
+  end
+
   describe "js_inputs_changed?/2" do
     test "recorded inputs that match the files now" do
       refute js_inputs_changed?(
@@ -13159,6 +13221,23 @@ defmodule Hologram.CompilerTest do
     end
   end
 
+  test "list_reflection_mfas/1" do
+    mfas = [
+      {Module1, :__changeset__, 0},
+      {Module1, :__changeset__, 1},
+      {Module1, :__schema__, 1},
+      {Module1, :__schema__, 2},
+      {Module1, :__struct__, 0},
+      {Module1, :fun_1, 0}
+    ]
+
+    assert list_reflection_mfas(mfas) == [
+             {Module1, :__changeset__, 0},
+             {Module1, :__schema__, 1},
+             {Module1, :__schema__, 2}
+           ]
+  end
+
   test "list_pages/1" do
     info = fn page?, component? ->
       %{digest: 1, mtime: 1, size: 1, page?: page?, component?: component?}
@@ -13606,8 +13685,11 @@ defmodule Hologram.CompilerTest do
             static_bundle_path: bundle_path,
             static_source_map_path: bundle_path <> ".map"
           },
+          impl_inputs_digest: "",
+          impl_modules: MapSet.new(),
           modules: MapSet.new(mfas, &elem(&1, 0)),
           reached_copies: MapSet.new(),
+          reflection_mfas: list_reflection_mfas(mfas),
           waiting_mfas: []
         })
 
@@ -13742,24 +13824,15 @@ defmodule Hologram.CompilerTest do
       pages_plt: pages_plt,
       static_dir: static_dir
     } do
-      gate = %{
-        beam_elixir_modules: MapSet.new(),
-        held_types: MapSet.new(),
-        ir_plt: PLT.start(),
-        runtime: %{
-          exception_message_callers: [],
-          exposed: %{},
-          indirect_calls: [],
-          open: MapSet.new(),
-          page_callers: %{},
-          struct_impls: []
-        }
-      }
+      gate = closed_gate()
 
-      # The kept lists are the ones the pages are built from with this gate.
-      page_modules
-      |> list_mfas_by_page(call_graph_without_runtime_mfas, gate: gate)
-      |> Enum.each(fn {page_module, mfas} -> PLT.put(page_mfas_plt, page_module, mfas) end)
+      put_gated_pages(
+        page_modules,
+        call_graph_without_runtime_mfas,
+        gate,
+        pages_plt,
+        page_mfas_plt
+      )
 
       opts = [
         page_mfas_plt: page_mfas_plt,
@@ -13779,6 +13852,205 @@ defmodule Hologram.CompilerTest do
       # Listed without it, the pages whose reflection functions the gate leaves out look moved.
       assert {[_moved_page | _more], _kept} =
                partition_pages_to_rebuild(page_modules, call_graph_without_runtime_mfas, opts)
+    end
+
+    # Two pages have recorded reflection functions that differ from the ones listed now, and the edit
+    # reaches what the gate read for one of them.
+    test "rebuilds a page whose impl modules the edit reaches and whose reflection functions moved",
+         context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [reached_page, unreached_page | _rest] = context.page_modules
+      stale = %{reflection_mfas: [{MyImplHelper, :__changeset__, 0}]}
+      reached = Map.put(stale, :impl_modules, MapSet.new([MyImplHelper]))
+      update_page_state(context.pages_plt, reached_page, reached)
+      update_page_state(context.pages_plt, unreached_page, stale)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          impl_reaching_modules: MapSet.new([MyImplHelper]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [reached_page]
+      assert length(kept) == length(context.page_modules) - 1
+    end
+
+    # The page's own modules hold the protocols it dispatches, which a new implementation reaches.
+    test "rebuilds a page whose modules meet the impl reaching modules and whose reflection functions moved",
+         context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      stale = %{reflection_mfas: [{MyImplHelper, :__changeset__, 0}]}
+      update_page_state(context.pages_plt, page_module, stale)
+
+      {rebuilt, _kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          impl_reaching_modules: MapSet.new([page_module]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+    end
+
+    test "keeps a page whose impl modules the edit reaches, with the ones of now, when its reflection functions didn't move",
+         context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      page_state = PLT.get!(context.pages_plt, page_module)
+      stale = %{impl_modules: MapSet.new([MyImplHelper])}
+      update_page_state(context.pages_plt, page_module, stale)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          impl_reaching_modules: MapSet.new([MyImplHelper]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      impl_modules =
+        graph
+        |> CallGraph.get_graph()
+        |> CallGraph.list_page_impl_modules(
+          page_module,
+          PLT.start(),
+          CallGraph.module_info_plt(graph),
+          gate
+        )
+
+      assert rebuilt == []
+      assert {page_module, %{page_state | impl_modules: impl_modules}} in kept
+    end
+
+    test "checks the pages whose impl inputs digest differs", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [moved_page, unmoved_page | _rest] = context.page_modules
+
+      update_page_state(context.pages_plt, moved_page, %{
+        impl_inputs_digest: "old",
+        reflection_mfas: [{MyImplHelper, :__changeset__, 0}]
+      })
+
+      update_page_state(context.pages_plt, unmoved_page, %{impl_inputs_digest: "old"})
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [moved_page]
+      assert Map.new(kept)[unmoved_page].impl_inputs_digest == impl_inputs_digest(gate)
+    end
+
+    # The graph given can't be read: it has no process.
+    test "reads no graph when the edit reaches no page's implementations", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, %{graph | pid: nil},
+          gate: gate,
+          impl_reaching_modules: MapSet.new([MyImplHelper]),
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == []
+      assert length(kept) == length(context.page_modules)
+    end
+
+    test "keeps a page whose impl inputs digest differs as it is with no graph", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      update_page_state(context.pages_plt, page_module, %{impl_inputs_digest: "old"})
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, nil,
+          gate: gate,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == []
+      assert Map.new(kept)[page_module].impl_inputs_digest == "old"
+    end
+
+    # The page's kept MFA list is the one listed now, so only what its state recorded gives it away.
+    test "relisting checks the reflection functions of the pages it keeps", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+
+      update_page_state(context.pages_plt, page_module, %{
+        impl_inputs_digest: "old",
+        reflection_mfas: [{MyImplHelper, :__changeset__, 0}]
+      })
+
+      {rebuilt, _kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          page_mfas_plt: context.page_mfas_plt,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          relist_all?: true,
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == [page_module]
+    end
+
+    # As when a protocol leaves the runtime: the digest and the edit tell nothing of it.
+    test "relisting refreshes the impl modules of the pages it keeps", context do
+      gate = closed_gate()
+      graph = context.call_graph_without_runtime_mfas
+      put_gated_pages(context.page_modules, graph, gate, context.pages_plt, context.page_mfas_plt)
+
+      [page_module | _rest] = context.page_modules
+      stale = %{impl_modules: MapSet.new([MyImplHelper])}
+      update_page_state(context.pages_plt, page_module, stale)
+
+      {rebuilt, kept} =
+        partition_pages_to_rebuild(context.page_modules, graph,
+          gate: gate,
+          page_mfas_plt: context.page_mfas_plt,
+          pages_plt: context.pages_plt,
+          reaching_modules: MapSet.new(),
+          relist_all?: true,
+          static_dir: context.static_dir
+        )
+
+      assert rebuilt == []
+      refute MyImplHelper in Map.new(kept)[page_module].impl_modules
     end
 
     test "relisting rebuilds a page with no MFA list", %{

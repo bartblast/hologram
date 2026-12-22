@@ -336,9 +336,9 @@ defmodule Hologram.Compiler.CallGraphTest do
      }, [{:__impl__, 1, []}, {:fun, 1, callees}]}
   end
 
-  # What the page of reach_modules_with_schema/0 lists with a gate, on the graph with the given edges
-  # added and with the given functions as the runtime's.
-  defp reach_gate_mfas(edges, runtime_mfas, opts \\ []) do
+  # The pages graph of reach_modules_with_schema/0 with the given edges added and with the given
+  # functions as the runtime's, and the gate of its pages.
+  defp reach_gate(edges, runtime_mfas, opts) do
     ir_plt = opts[:ir_plt] || PLT.start()
 
     call_graph =
@@ -350,14 +350,35 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     runtime = runtime_dynamic_calls(call_graph, runtime_mfas, ir_plt)
 
-    call_graph
-    |> remove_runtime_mfas!(runtime_mfas)
-    |> list_page_mfas_with_gate(ReachTest.Page, %{
+    gate = %{
       beam_elixir_modules: MapSet.new(),
       held_types: Keyword.get(opts, :held_types, MapSet.new()),
       ir_plt: ir_plt,
       runtime: runtime
-    })
+    }
+
+    {remove_runtime_mfas!(call_graph, runtime_mfas), gate}
+  end
+
+  # The modules the gate reads for the page of reach_modules_with_schema/0 beyond the page's own
+  # reach (see reach_gate/3).
+  defp reach_gate_impl_modules(edges, runtime_mfas, opts \\ []) do
+    {call_graph, gate} = reach_gate(edges, runtime_mfas, opts)
+
+    call_graph
+    |> CallGraph.get_graph()
+    |> list_page_impl_modules(
+      ReachTest.Page,
+      PLT.start(),
+      CallGraph.module_info_plt(call_graph),
+      gate
+    )
+  end
+
+  # What the page of reach_modules_with_schema/0 lists with a gate (see reach_gate/3).
+  defp reach_gate_mfas(edges, runtime_mfas, opts \\ []) do
+    {call_graph, gate} = reach_gate(edges, runtime_mfas, opts)
+    list_page_mfas_with_gate(call_graph, ReachTest.Page, gate)
   end
 
   # An edge from the function to a call of __changeset__/0 it makes on a module it does not name.
@@ -5288,6 +5309,65 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute {ReachTest.Page, :template, 0} in result
       refute {ReachTest.Proto, :fun, 1} in result
       refute {ReachTest.TypeA, :__struct__, 0} in result
+    end
+  end
+
+  describe "list_page_impl_modules/5" do
+    test "lists the implementation for a type the page holds and what it reaches" do
+      modules = reach_gate_impl_modules([], [])
+
+      assert ReachTest.Proto.TypeA in modules
+      assert ReachTest.ImplHelper in modules
+    end
+
+    test "lists the implementation of a protocol only the runtime dispatches" do
+      refute ReachTest.Proto3.TypeA in reach_gate_impl_modules([], [])
+      assert ReachTest.Proto3.TypeA in reach_gate_impl_modules([], [{ReachTest.Proto3, :fun, 1}])
+    end
+
+    test "lists the implementation for a held type" do
+      refute ReachTest.Proto.TypeB in reach_gate_impl_modules([], [])
+
+      assert ReachTest.Proto.TypeB in reach_gate_impl_modules([], [],
+               held_types: MapSet.new([ReachTest.TypeB])
+             )
+    end
+
+    # A new implementation of that protocol brings no edit the walk of the page's callers finds.
+    test "lists a protocol an implementation calls" do
+      edges = [{{ReachTest.ImplHelper, :fun, 0}, {ReachTest.Proto3, :fun, 1}}]
+
+      refute ReachTest.Proto3 in reach_gate_impl_modules([], [])
+      assert ReachTest.Proto3 in reach_gate_impl_modules(edges, [])
+    end
+
+    test "lists the exception whose message the page asks for" do
+      edges = [{{ReachTest.Page, :template, 0}, {Exception, :message, 1}}]
+      runtime_mfas = [{Exception, :message, 1}]
+      opts = reach_exception_opts()
+
+      refute ReachTest.Error in reach_gate_impl_modules([], runtime_mfas, opts)
+      assert ReachTest.Error in reach_gate_impl_modules(edges, runtime_mfas, opts)
+    end
+
+    test "leaves out what the page's own code reaches" do
+      modules = reach_gate_impl_modules([], [])
+
+      refute ReachTest.Page in modules
+      refute ReachTest.Proto in modules
+    end
+
+    test "lists nothing with no gate" do
+      call_graph = reach_full(reach_modules_with_schema())
+
+      assert call_graph
+             |> CallGraph.get_graph()
+             |> list_page_impl_modules(
+               ReachTest.Page,
+               PLT.start(),
+               CallGraph.module_info_plt(call_graph),
+               nil
+             ) == MapSet.new()
     end
   end
 
