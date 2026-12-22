@@ -40,6 +40,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
@@ -33260,6 +33261,48 @@ describe("Erlang", () => {
           "client processes need pausable execution, which is off",
         );
       }
+    });
+  });
+
+  describe("spawn_request_abandon/1", () => {
+    const spawnRequestAbandon = Erlang["spawn_request_abandon/1"];
+
+    it("returns false for a spawn request, which is answered already", () => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        const ref = Erlang_Erts_Internal["spawn_request/4"](
+          Type.atom("erlang"),
+          Type.atom("node"),
+          Type.list(),
+          Type.list(),
+        );
+
+        assertBoxedFalse(spawnRequestAbandon(ref));
+
+        // The reply stays in the mailbox
+        assert.equal(Scheduler.current().mailbox.length, 1);
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    });
+
+    it("returns false for a reference of no request, also of another node", () => {
+      assertBoxedFalse(spawnRequestAbandon(Erlang["make_ref/0"]()));
+
+      assertBoxedFalse(
+        spawnRequestAbandon(Type.reference("a@host", 1, [3, 2, 1])),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const error = catchError(() => spawnRequestAbandon(atomA));
+
+      assert.deepStrictEqual(error.stacktrace, [
+        ertsErrorFrame("spawn_request_abandon", Type.list([atomA])),
+      ]);
     });
   });
 

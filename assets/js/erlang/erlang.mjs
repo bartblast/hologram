@@ -8020,6 +8020,21 @@ const Erlang = {
   // End spawn_opt/4
   // Deps: [:erlang._spawn_with_options/5]
 
+  // Returns false for every reference, since a spawn request on the client is always answered before
+  // its function returns, so there is never one to abandon.
+  // Start spawn_request_abandon/1
+  "spawn_request_abandon/1": (requestId) => {
+    if (!Type.isReference(requestId)) {
+      Interpreter.raiseBifError("badarg", "erlang", "spawn_request_abandon", [
+        requestId,
+      ]);
+    }
+
+    return Type.boolean(false);
+  },
+  // End spawn_request_abandon/1
+  // Deps: []
+
   // Start split_binary/2
   "split_binary/2": (binary, position) => {
     const raiseBadarg = () => {

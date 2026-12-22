@@ -18726,6 +18726,38 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "spawn_request_abandon/1" do
+    test "returns false for a spawn request, which is answered already" do
+      ref = :erts_internal.spawn_request(:erlang, :node, [], [])
+
+      assert :erlang.spawn_request_abandon(ref) === false
+
+      # The reply stays in the mailbox
+      assert_received {:spawn_reply, ^ref, :ok, _pid}
+    end
+
+    test "returns false for a reference of no request, also of another node" do
+      remote_ref =
+        :erlang.binary_to_term(<<131, 90, 3::16, 119, 6, "a@host", 1::32, 3::32, 2::32, 1::32>>)
+
+      assert :erlang.spawn_request_abandon(make_ref()) === false
+      assert :erlang.spawn_request_abandon(remote_ref) === false
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :a
+          |> wrap_term()
+          |> :erlang.spawn_request_abandon()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :spawn_request_abandon, [:a], @erts_info}
+    end
+  end
+
   describe "split_binary/2" do
     test "splits binary at position 0" do
       binary = "0123456789"

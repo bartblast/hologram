@@ -26,11 +26,12 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
 
   # Runs the calls with the real :erlang module, which has spawn_request/1..5, as pausable code, since
   # only that can wait.
-  defp assert_waits_like_beam(source, calls, tmp_dir) do
+  defp assert_waits_like_beam(source, calls, tmp_dir, other_modules \\ []) do
     binary = compile_erlang(source)
     {:erlang, erlang, _file} = :code.get_object_code(:erlang)
 
-    js_results = run_js(binary, calls, tmp_dir, pausable: :all, other_modules: [erlang])
+    js_results =
+      run_js(binary, calls, tmp_dir, pausable: :all, other_modules: [erlang | other_modules])
 
     assert js_results == run_beam(binary, calls)
 
@@ -233,6 +234,45 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
         |> Enum.unzip()
 
       assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+  end
+
+  describe "spawn_request_abandon/1" do
+    test "gives false for an answered request and for another reference", %{tmp_dir: tmp_dir} do
+      source =
+        source(:requests_test_abandon, "f/1", """
+        f(request) ->
+          Ref = spawn_request(erlang, node, [], []),
+          Result = spawn_request_abandon(Ref),
+          {spawn_reply, Ref, ok, _} = message(),
+          {Result, spawn_request_abandon(Ref), next()};
+        f(other) -> spawn_request_abandon(make_ref()).
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, [:request]}, {:f, [:other]}], tmp_dir) ==
+               [{:ok, {false, false, :none}}, {:ok, false}]
+    end
+  end
+
+  describe ":erpc.call/3" do
+    test "with a timeout, to the own node", %{tmp_dir: tmp_dir} do
+      # The call that runs out of time abandons its request, so nothing may come from it later.
+      source =
+        source(:requests_test_erpc, "returns/0, times_out/0", """
+        returns() -> {erpc:call(node(), fun() -> done end, 5000), next()}.
+        times_out() ->
+          Parent = self(),
+          Fun = fun() -> Parent ! {started, self()}, receive go -> done end end,
+          Error = try erpc:call(node(), Fun, 100) catch Class:Reason -> {Class, Reason} end,
+          {started, Pid} = message(),
+          Pid ! go,
+          {Error, next()}.
+        """)
+
+      {:erpc, erpc, _file} = :code.get_object_code(:erpc)
+
+      assert assert_waits_like_beam(source, [{:returns, []}, {:times_out, []}], tmp_dir, [erpc]) ==
+               [{:ok, {:done, :none}}, {:ok, {{:error, {:erpc, :timeout}}, :none}}]
     end
   end
 end
