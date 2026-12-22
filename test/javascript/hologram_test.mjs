@@ -5174,6 +5174,37 @@ describe("Hologram", () => {
       sinon.assert.notCalled(fetchPageStub);
     });
 
+    // The server reads such a target as a path, which a route with a param can match.
+    it("refuses a disguised javascript: redirect target whose hop finds no page", async () => {
+      fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => onNotPage());
+
+      const unhandledRejections = [];
+      const onUnhandledRejection = (reason) => unhandledRejections.push(reason);
+
+      process.on("unhandledRejection", onUnhandledRejection);
+
+      try {
+        await Hologram.loadNewPage(
+          "/clicked",
+          redirectTo("java\tscript:alert(1)"),
+        );
+
+        await waitForEventLoop();
+      } finally {
+        process.off("unhandledRejection", onUnhandledRejection);
+      }
+
+      sinon.assert.calledOnce(fetchPageStub);
+      assert.deepStrictEqual(assignedUrls, []);
+
+      // Mocha emits a rejection it sees once more, so the same error can come twice.
+      const errors = [...new Set(unhandledRejections)];
+
+      assert.equal(errors.length, 1);
+      assert.instanceOf(errors[0], HologramRuntimeError);
+      assert.equal(errors[0].message, "can't navigate to a javascript: URL");
+    });
+
     // The hop was asked for before the server stopped serving the tab, and answered after.
     it("waits for the store before handing over a redirect hop that names no page in a tab stopped meanwhile", async () => {
       let notPage, record;
