@@ -560,6 +560,16 @@ export default class Client {
       // than the one the client knew, and this reply is where the client learns of it.
       identity = $.observeIdentity(response);
 
+      const takeReply = () =>
+        $.#takeReply(
+          response,
+          command,
+          epoch,
+          sentIdentity,
+          navigation,
+          identity,
+        );
+
       if (!response.ok) {
         const refusal = $.#readRefusal(response, sentToken, sentSeal, identity);
 
@@ -571,17 +581,16 @@ export default class Client {
           return refusal;
         }
 
+        // Middleware that ended the command with this status changed its subscriptions first, and
+        // the body is a reply that carries their receipts. Without the header it can be anything.
+        if (response.headers.get("hologram-command-reply") === "true") {
+          await takeReply();
+        }
+
         $.#failCommand(response.status);
       }
 
-      await $.#takeReply(
-        response,
-        command,
-        epoch,
-        sentIdentity,
-        navigation,
-        identity,
-      );
+      await takeReply();
 
       return null;
     } catch (error) {

@@ -3477,6 +3477,74 @@ describe("Client", () => {
       assert.equal(stored.data[2].text, "token-b");
     });
 
+    describe("refused by middleware", () => {
+      const receiptKey = encodedSubscriptionReceiptKey(
+        Type.atom("room_a"),
+        "page",
+      );
+
+      const refuseWith = (headers) => {
+        const json = sinon.stub().resolves({
+          action: serialized(Type.nil()),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(
+            Type.list([
+              Type.tuple([
+                Type.atom("room_a"),
+                Type.bitstring("page"),
+                Type.bitstring("token-a"),
+              ]),
+            ]),
+          ),
+          subReceiptDrops: serialized(Type.list()),
+        });
+
+        sinon.stub(globalThis, "fetch").resolves({
+          headers: new Headers(headers),
+          json,
+          ok: false,
+          status: 403,
+        });
+
+        return json;
+      };
+
+      const sendAndCatch = async () => {
+        try {
+          await Client.sendCommand(command);
+        } catch (error) {
+          return error;
+        }
+
+        return null;
+      };
+
+      it("merges the receipts of a body marked as a command's reply, then fails", async () => {
+        refuseWith({"hologram-command-reply": "true"});
+
+        const error = await sendAndCatch();
+
+        const stored = App.subscriptionReceiptRegistry.entries.get(receiptKey);
+
+        assert.equal(stored?.data[2].text, "token-a");
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+      });
+
+      it("fails without reading a body that isn't marked", async () => {
+        const json = refuseWith({});
+
+        const error = await sendAndCatch();
+
+        sinon.assert.notCalled(json);
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.equal(error.message, "command failed: 403");
+      });
+    });
+
     describe("with a redirect", () => {
       const redirect = {
         pageModule: serialized(Type.alias("MyPage")),
