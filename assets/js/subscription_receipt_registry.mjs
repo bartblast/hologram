@@ -47,8 +47,8 @@ export default class SubscriptionReceiptRegistry {
   // the server refused, because the tab's page moved on, revoked nothing and stay out of the claims:
   // the page on its way may hold the subscription on the server. An
   // add goes into a claim only for a key the claim held when it was taken: the page's answer adds
-  // no receipt for such a key, counting on the claim to hold a valid one. Other adds were made for
-  // the page that sent the command, and stay out.
+  // no receipt for such a key, unless its run changed the user, counting on the claim to hold a
+  // valid one. Other adds were made for the page that sent the command, and stay out.
   static mergeReply(adds, drops, dropsRefused = false) {
     $.merge(adds, drops);
 
