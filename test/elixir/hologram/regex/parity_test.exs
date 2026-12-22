@@ -13,8 +13,9 @@ defmodule Hologram.Regex.ParityTest do
   # depends on the version.
   @pcre2_10_48? String.starts_with?(:re.version(), "10.48 ")
 
-  # Patterns the server and the client's engine disagree on accepting, on PCRE2 10.48. #2703
-  # fixes the client's parser.
+  # Patterns the server and the client's engine disagree on accepting, on PCRE2 10.48: a match limit
+  # that is too big, a group name with a non-ASCII letter in a condition, and a callout. Each kind
+  # waits for its own fix in the client's engine.
   @known_differences [
     {"(*LIMIT_MATCH=4294967296)a", []},
     {"(?<é>a)(?(é)b)", ["unicode"]},
@@ -32,11 +33,15 @@ defmodule Hologram.Regex.ParityTest do
 
     assert status == 0, output
 
-    patterns =
+    # An entry is [source, options] or [source, options, subjects], see parse.mjs
+    {patterns, subjects} =
       @patterns_path
       |> File.read!()
       |> Jason.decode!()
-      |> Enum.map(&List.to_tuple/1)
+      |> Enum.map(fn [source, options | rest] ->
+        {{source, options}, List.first(rest, [])}
+      end)
+      |> Enum.unzip()
 
     client_results =
       output
@@ -50,7 +55,13 @@ defmodule Hologram.Regex.ParityTest do
         {pattern, server_result(pattern), client_result}
       end)
 
-    [results: results]
+    matches =
+      for {pattern, subjects, %{"matches" => client_matches}} <-
+            Enum.zip([patterns, subjects, client_results]),
+          {subject, client_match} <- Enum.zip(subjects, client_matches),
+          do: {pattern, subject, client_match}
+
+    [matches: matches, results: results]
   end
 
   defp binary(source, options) do
@@ -61,7 +72,22 @@ defmodule Hologram.Regex.ParityTest do
     end
   end
 
-  defp compile_options(options), do: Enum.map(options, &String.to_existing_atom/1)
+  defp compile_options(options) do
+    Enum.map(options, fn
+      "newline:" <> type -> {:newline, String.to_existing_atom(type)}
+      option -> String.to_existing_atom(option)
+    end)
+  end
+
+  # :re leaves out the unset groups after the last set one
+  defp drop_trailing_unset_groups(spans) when is_list(spans) do
+    spans
+    |> Enum.reverse()
+    |> Enum.drop_while(&(&1 == [-1, 0]))
+    |> Enum.reverse()
+  end
+
+  defp drop_trailing_unset_groups(no_spans), do: no_spans
 
   defp parser_text({source, options}) do
     result =
@@ -75,13 +101,29 @@ defmodule Hologram.Regex.ParityTest do
     end
   end
 
-  defp server_result({source, options}) do
-    result =
-      source
-      |> binary(options)
-      |> :re.compile(compile_options(options))
+  defp server_compile({source, options}) do
+    source
+    |> binary(options)
+    |> :re.compile(compile_options(options))
+  end
 
-    case result do
+  # The match in the form parse.mjs prints. A pattern the server rejects has no match to compare.
+  defp server_match({_source, options} = pattern, subject) do
+    with {:ok, compiled} <- server_compile(pattern) do
+      result =
+        subject
+        |> binary(options)
+        |> :re.run(compiled)
+
+      case result do
+        {:match, spans} -> Enum.map(spans, &Tuple.to_list/1)
+        :nomatch -> nil
+      end
+    end
+  end
+
+  defp server_result(pattern) do
+    case server_compile(pattern) do
       {:ok, _compiled} -> :ok
       {:error, {message, position}} -> {:error, [List.to_string(message), position]}
     end
@@ -128,6 +170,18 @@ defmodule Hologram.Regex.ParityTest do
       for {pattern, {:error, server_error}, %{"error" => client_error}} <- results,
           client_error != server_error,
           do: {pattern, server_error, client_error}
+
+    assert differences == []
+  end
+
+  unless @pcre2_10_48?, do: @tag(skip: "the client's engine matches like PCRE2 10.48")
+
+  test "the client's engine matches each subject like the server", %{matches: matches} do
+    differences =
+      for {pattern, subject, client_match} <- matches,
+          server_match <- [server_match(pattern, subject)],
+          drop_trailing_unset_groups(client_match) != drop_trailing_unset_groups(server_match),
+          do: {pattern, subject, server_match, client_match}
 
     assert differences == []
   end
