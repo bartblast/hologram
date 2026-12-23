@@ -13,6 +13,7 @@ defmodule Hologram.Compiler.OtpChildren do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.OtpBehaviours
+  alias Hologram.Compiler.SpawnFunctions
   alias Hologram.Reflection
 
   @restarts OtpBehaviours.restarts()
@@ -33,11 +34,14 @@ defmodule Hologram.Compiler.OtpChildren do
 
   A start function whose args list isn't written out isn't listed, since its arity isn't known. The
   arity is the one of the args in the spec: args that the supervisor adds or changes, like with the
-  `:extra_arguments` of a DynamicSupervisor, aren't counted.
+  `:extra_arguments` of a DynamicSupervisor, aren't counted. When the start function is one that takes
+  the module, the function and the args list to run, like `:proc_lib.start_link/3`, the function it
+  names is listed too (see `Hologram.Compiler.SpawnFunctions`).
 
   A server written in Erlang is the OTP vertex of the Erlang module that a function like
-  `GenServer.start_link/3` takes, in a call or as the start function of a child spec (see `Hologram.Compiler.OtpBehaviours.start_functions/0`). An Elixir
-  module in such a call isn't listed, since the module's own vertex leads to its OTP vertex.
+  `GenServer.start_link/3` takes, in a call or as the start function of a child spec (see
+  `Hologram.Compiler.OtpBehaviours.start_functions/0`). An Elixir module in such a call isn't listed,
+  since the module's own vertex leads to its OTP vertex.
 
   Patterns and guards are skipped, since they can't give a supervisor anything, and so is the value of
   a `:label` key, which names the module a log report is about.
@@ -55,6 +59,18 @@ defmodule Hologram.Compiler.OtpChildren do
   end
 
   defp add_module(vertices, _ir), do: vertices
+
+  # The function that a start function of a child spec runs, when its args name one.
+  defp add_named_function(vertices, {module, function, _arity}, args) do
+    case SpawnFunctions.split(module, function, args, &match?(%IR.AtomType{}, &1)) do
+      {%IR.AtomType{value: named_module}, %IR.AtomType{value: named_function},
+       %IR.ListType{data: named_args}, extra_args_count, _other_args} ->
+        [{named_module, named_function, extra_args_count + length(named_args)} | vertices]
+
+      _no_named_function ->
+        vertices
+    end
+  end
 
   # The key and the value come from a map or a keyword list.
   defp add_option(vertices, %IR.AtomType{value: :child_spec}, value),
@@ -92,7 +108,10 @@ defmodule Hologram.Compiler.OtpChildren do
          ]
        }) do
     mfa = {module, function, length(args)}
-    add_servers([mfa | vertices], mfa, args)
+
+    [mfa | vertices]
+    |> add_named_function(mfa, args)
+    |> add_servers(mfa, args)
   end
 
   defp add_start_function(vertices, _ir), do: vertices

@@ -13,6 +13,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.OtpBehaviours
+  alias Hologram.Compiler.SpawnFunctions
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -424,6 +425,7 @@ defmodule Hologram.Compiler.CompiledErlangTest do
                Hologram.Regex.AstFormat,
                Hologram.Regex.Parser,
                OtpBehaviours,
+               SpawnFunctions,
                StringUnicode,
                UnicodeDifferences,
                UnicodeRuns

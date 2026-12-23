@@ -2567,6 +2567,93 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
     end
 
+    test "remote function call using a function of Agent, Task or proc_lib, all spelled out",
+         %{empty_call_graph: call_graph} do
+      module = %IR.AtomType{value: DateTime}
+      function = %IR.AtomType{value: :my_fun}
+      args = %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+      x = %IR.AtomType{value: Module2}
+
+      calls = [
+        {:proc_lib, :spawn_link, [module, function, args], 1},
+        {:proc_lib, :spawn_opt, [x, module, function, args, x], 1},
+        {:proc_lib, :start_link, [module, function, args, x], 1},
+        {Agent, :start_link, [module, function, args], 1},
+        {Agent, :start_link, [module, function, args, x], 1},
+        {Agent, :update, [x, module, function, args], 2},
+        {Agent, :get, [x, module, function, args, x], 2},
+        {Task, :async, [module, function, args], 1},
+        {Task, :async_stream, [x, module, function, args], 2},
+        {Task.Supervisor, :start_child, [x, module, function, args, x], 1},
+        {Task.Supervisor, :async_stream, [x, x, module, function, args], 2}
+      ]
+
+      for {call, index} <- Enum.with_index(calls), pausable_execution? <- [true, false] do
+        {spawn_module, spawn_function, spawn_args, named_arity} = call
+
+        ir = %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: spawn_module},
+          function: spawn_function,
+          args: spawn_args
+        }
+
+        from_vertex = {Module1, {:my_fun, pausable_execution?}, index}
+        build(%{call_graph | pausable_execution?: pausable_execution?}, ir, from_vertex)
+
+        edges = for {^from_vertex, to_vertex} <- edges(call_graph), do: to_vertex
+
+        named_vertex =
+          if pausable_execution?, do: {DateTime, :my_fun, named_arity}, else: DateTime
+
+        other_arg_vertices = if x in spawn_args, do: [Module2], else: []
+        spawn_vertex = {spawn_module, spawn_function, length(spawn_args)}
+
+        assert Enum.sort(edges) ==
+                 Enum.sort([Calendar.ISO, named_vertex, spawn_vertex | other_arg_vertices])
+      end
+    end
+
+    test "remote function call using a function of Agent, args not spelled out",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Agent},
+        function: :update,
+        args: [
+          %IR.Variable{name: :agent},
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :my_fun},
+          %IR.Variable{name: :args}
+        ]
+      }
+
+      build(%{call_graph | pausable_execution?: true}, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {Agent, :update, 4}}
+             ]
+    end
+
+    test "remote function call using proc_lib:spawn/3, all spelled out, pausable execution off",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :proc_lib},
+        function: :spawn,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.ListType{data: []}
+        ]
+      }
+
+      build(%{call_graph | pausable_execution?: false}, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, {DateTime, :utc_now, 0}},
+               {{Module1, :my_fun_1, 4}, {:proc_lib, :spawn, 3}}
+             ]
+    end
+
     test "remote function call using a spawn function with a node and options, all spelled out",
          %{empty_call_graph: call_graph} do
       ir = %IR.RemoteFunctionCall{

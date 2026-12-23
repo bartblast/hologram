@@ -176,6 +176,61 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
+  describe "list_calls/2, a call that names the function to run by its module, name and args" do
+    setup do
+      source = """
+      -module(#{@module}).
+      -export([agent_start/1, agent_update/2, args/1, proc_lib_spawn/1, proc_lib_start/1]).
+      -export([stream/2, supervisor/2, task/1]).
+      agent_start(X) -> 'Elixir.Agent':start_link(m, w, [X]).
+      agent_update(A, X) -> ['Elixir.Agent':update(A, m, w, [X])].
+      args(Args) -> 'Elixir.Task':async(m, w, Args).
+      proc_lib_spawn(X) -> proc_lib:spawn(m, w, [X]).
+      proc_lib_start(X) -> proc_lib:start_link(m, w, [X], 5000).
+      stream(S, L) -> 'Elixir.Task.Supervisor':async_stream(S, L, m, w, []).
+      supervisor(S, X) -> 'Elixir.Task.Supervisor':start_child(S, m, w, [X]).
+      task(X) -> 'Elixir.Task':async(m, w, [X]).
+      """
+
+      beam_file =
+        source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      [beam_file: beam_file]
+    end
+
+    # The arities of the calls of m:w that each function has.
+    defp named_arities(beam_file) do
+      beam_file
+      |> list_calls()
+      |> Map.new(fn {{name, _arity}, calls} ->
+        {name, for({:m, :w, arity} <- calls, do: arity)}
+      end)
+      |> Map.reject(fn {_name, arities} -> arities == [] end)
+    end
+
+    test "calls the function when pausable execution is on", %{beam_file: beam_file} do
+      enable_pausable_execution()
+
+      assert named_arities(beam_file) == %{
+               agent_start: [1],
+               agent_update: [2],
+               proc_lib_spawn: [1],
+               proc_lib_start: [1],
+               stream: [1],
+               supervisor: [1],
+               task: [1]
+             }
+    end
+
+    test "calls only the one proc_lib:spawn/3 names when pausable execution is off", %{
+      beam_file: beam_file
+    } do
+      assert named_arities(beam_file) == %{proc_lib_spawn: [1]}
+    end
+  end
+
   describe "CallGraph" do
     test "start/1 takes the setting" do
       refute CallGraph.start().pausable_execution?

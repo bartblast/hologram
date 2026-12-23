@@ -79,8 +79,8 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
     ]
   end
 
-  defp module_3_ir_graph do
-    CallGraph.start()
+  defp module_3_ir_graph(pausable_execution? \\ false) do
+    %{CallGraph.start() | pausable_execution?: pausable_execution?}
     |> CallGraph.build(IR.for_module(Module1))
     |> CallGraph.build(IR.for_module(Module3))
     |> CallGraph.get_graph()
@@ -408,6 +408,34 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
 
       assert open_from_ir_and_beam(:spawning_indirectly_with_literal, 1) ==
                [MapSet.new(), MapSet.new()]
+    end
+
+    test "a function that a task or an agent runs is followed to the args it's named with" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:in_task_with_state_value, 1) == [opened, opened]
+      assert open_from_ir_and_beam(:in_task_with_literal, 0) == [MapSet.new(), MapSet.new()]
+
+      assert open_from_ir_and_beam(:in_agent_with_state_value, 2) == [opened, opened]
+      assert open_from_ir_and_beam(:in_agent_with_literal, 1) == [MapSet.new(), MapSet.new()]
+    end
+
+    test "a site on the state an agent gives the function it runs opens" do
+      opened = MapSet.new([{:__changeset__, 0}])
+
+      assert open_from_ir_and_beam(:in_agent_with_unknown_state, 1) == [opened, opened]
+    end
+
+    test "a function that only a task calls is reached and followed with pausable execution on" do
+      graph = module_3_ir_graph(true)
+
+      open = fn function, arity ->
+        entry = {Module3, function, arity}
+        open_functions(graph, Digraph.reachable(graph, [entry]), [entry], gate())
+      end
+
+      assert open.(:in_only_task_with_state_value, 1) == MapSet.new([{:__changeset__, 0}])
+      assert open.(:in_only_task_with_literal, 0) == MapSet.new()
     end
 
     test "a hibernate/3 on a named module is followed, with or without an edge to its function" do

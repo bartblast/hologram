@@ -1267,7 +1267,7 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The function a spawn with the module, the function and the args list written out names runs in
-  # the new process (see Hologram.Compiler.SpawnFunctions). The edge to the spawn function stays,
+  # another process (see Hologram.Compiler.SpawnFunctions). The edge to the spawn function stays,
   # unlike with :erlang.apply/3, because the encoder calls it as a normal function.
   def build(
         call_graph,
@@ -1279,17 +1279,21 @@ defmodule Hologram.Compiler.CallGraph do
         from_vertex
       )
       when is_spawn(spawn_module, spawn_function, length(args)) do
-    add_edge(call_graph, from_vertex, {spawn_module, spawn_function, length(args)})
+    spawn_mfa = {spawn_module, spawn_function, length(args)}
+    add_edge(call_graph, from_vertex, spawn_mfa)
 
-    case SpawnFunctions.split(spawn_module, spawn_function, args, &match?(%IR.AtomType{}, &1)) do
-      {%IR.AtomType{value: module}, %IR.AtomType{value: spawned_function},
-       %IR.ListType{data: spawned_args}, other_args} ->
-        call_graph
-        |> add_edge(from_vertex, {module, spawned_function, length(spawned_args)})
-        |> build([other_args, spawned_args], from_vertex)
-
-      _not_written_out ->
-        build(call_graph, args, from_vertex)
+    with true <- SpawnFunctions.followed?(spawn_mfa, call_graph.pausable_execution?),
+         {%IR.AtomType{value: module}, %IR.AtomType{value: spawned_function},
+          %IR.ListType{data: spawned_args}, extra_args_count, other_args} <-
+           SpawnFunctions.split(spawn_module, spawn_function, args, &match?(%IR.AtomType{}, &1)) do
+      call_graph
+      |> add_edge(
+        from_vertex,
+        {module, spawned_function, extra_args_count + length(spawned_args)}
+      )
+      |> build([other_args, spawned_args], from_vertex)
+    else
+      _not_followed_or_written_out -> build(call_graph, args, from_vertex)
     end
   end
 

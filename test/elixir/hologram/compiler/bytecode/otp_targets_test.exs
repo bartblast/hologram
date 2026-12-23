@@ -103,6 +103,7 @@ defmodule Hologram.Compiler.Bytecode.OtpTargetsTest do
       assert targets("gen_server:call(my_server, A)") == []
       assert targets("gen_server:start(A, B)") == []
       assert targets("my_server:start_link(my_server, A, [])") == []
+      assert targets("proc_lib:start_link(my_server, init, [A])") == []
     end
   end
 
@@ -252,6 +253,34 @@ defmodule Hologram.Compiler.Bytecode.OtpTargetsTest do
 
       assert targets("\#{id => my_id, start => {gen_server, start_link, [A, my_arg, []]}}") ==
                [{:gen_server, :start_link, 3}]
+    end
+
+    test "start function that runs the function its args name" do
+      for {start, function} <- [
+            {"{proc_lib, start_link, [my_server, init, [1, 2]]}", {:my_server, :init, 2}},
+            {"{proc_lib, start_link, [my_server, init, [A, 2]]}", {:my_server, :init, 2}},
+            {"{proc_lib, start_link, [my_server, init, [A], 5000]}", {:my_server, :init, 1}},
+            {"{'Elixir.Agent', update, [A, my_server, init, [B]]}", {:my_server, :init, 2}},
+            {"{'Elixir.Task', start_link, ['Elixir.MyTask', run, []]}", {MyTask, :run, 0}}
+          ] do
+        assert [{_module, _function, _arity}, ^function] =
+                 targets("\#{id => 1, start => #{start}}")
+
+        assert [{_module, _function, _arity}, ^function] =
+                 targets("{1, #{start}, permanent, 5000, worker, []}")
+      end
+    end
+
+    test "start function whose args don't name the function to run" do
+      for args <- [
+            "[A, init, [1]]",
+            "[my_server, A, [1]]",
+            "[my_server, init, A]",
+            "[my_server, init, [1 | A]]"
+          ] do
+        assert targets("\#{id => 1, start => {proc_lib, start_link, #{args}}}") ==
+                 [{:proc_lib, :start_link, 3}]
+      end
     end
 
     test "several child specs built at runtime" do

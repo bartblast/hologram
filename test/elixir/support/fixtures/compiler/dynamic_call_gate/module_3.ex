@@ -17,6 +17,15 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
   # Calls __changeset__/0 on its parameter.
   def build(module), do: module.__changeset__()
 
+  # Like build/1, with an agent's state first.
+  def build_in_agent(_state, module), do: module.__changeset__()
+
+  # Calls __changeset__/0 on the state of an agent.
+  def build_agent_state(module, _arg), do: module.__changeset__()
+
+  # Only a task calls it.
+  def build_in_task(module), do: module.__changeset__()
+
   def calling_inlined_with_param(module), do: {:ok, inlined(module)}
 
   def calling_inlined_with_literal, do: __MODULE__.inlined(Module2)
@@ -28,6 +37,21 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
 
   def hibernating_with_state_value(component) do
     {Module1.with_literal(), :erlang.hibernate(Module1, :build, [component.state.module])}
+  end
+
+  def in_agent_with_literal(agent) do
+    {build_in_agent(nil, Module2), Agent.update(agent, __MODULE__, :build_in_agent, [Module2])}
+  end
+
+  def in_agent_with_state_value(agent, component) do
+    {
+      build_in_agent(nil, Module2),
+      Agent.update(agent, __MODULE__, :build_in_agent, [component.state.module])
+    }
+  end
+
+  def in_agent_with_unknown_state(agent) do
+    {build_agent_state(Module2, 1), Agent.update(agent, __MODULE__, :build_agent_state, [1])}
   end
 
   def in_comprehension_with_literal(list) do
@@ -66,6 +90,18 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3 do
       %{} -> {:ok, result, module}
       _fallback -> {:other, [result, module]}
     end
+  end
+
+  def in_only_task_with_literal, do: Task.async(__MODULE__, :build_in_task, [Module2])
+
+  def in_only_task_with_state_value(component) do
+    Task.async(__MODULE__, :build_in_task, [component.state.module])
+  end
+
+  def in_task_with_literal, do: {build(Module2), Task.async(__MODULE__, :build, [Module2])}
+
+  def in_task_with_state_value(component) do
+    {build(Module2), Task.async(__MODULE__, :build, [component.state.module])}
   end
 
   def spawning_indirectly_with_literal(builder) do

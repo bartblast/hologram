@@ -123,6 +123,39 @@ defmodule Hologram.Compiler.OtpChildrenTest do
       assert children("%{id: 1, start: start}") == []
     end
 
+    test "that runs the function its args name" do
+      for {start, expected} <- [
+            {"{Agent, :start_link, [:my_agent, :init, [x]]}",
+             [{Agent, :start_link, 3}, {:my_agent, :init, 1}]},
+            {"{Agent, :update, [x, :my_agent, :change, [y]]}",
+             [{Agent, :update, 4}, {:my_agent, :change, 2}]},
+            {"{Task, :start_link, [:my_task, :run, []]}",
+             [{Task, :start_link, 3}, {:my_task, :run, 0}]},
+            {"{:proc_lib, :start_link, [:my_server, :init, [x, y], 5_000]}",
+             [{:my_server, :init, 2}, {:proc_lib, :start_link, 4}]}
+          ] do
+        assert children("%{id: 1, start: #{start}}") == expected
+        assert children("{1, #{start}, :permanent, 5_000, :worker, []}") == expected
+      end
+    end
+
+    test "whose args don't name the function to run" do
+      for args <- [
+            "[module, :run, [x]]",
+            "[:my_task, fun, [x]]",
+            "[:my_task, :run, args]",
+            "[:my_task, :run, [x | args]]"
+          ] do
+        assert children("%{id: 1, start: {:proc_lib, :start_link, #{args}}}") == [
+                 {:proc_lib, :start_link, 3}
+               ]
+      end
+    end
+
+    test "call that runs the function its args name" do
+      assert children("Task.start_link(:my_task, :run, [x])") == []
+    end
+
     test "under another key" do
       assert children("%{id: 1, stop: {MyServer, :stop, [x]}}") == []
     end

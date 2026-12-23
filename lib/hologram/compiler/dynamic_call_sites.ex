@@ -55,8 +55,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
   an apply/3, an `:erlang.hibernate/3` or a spawn (see `Hologram.Compiler.SpawnFunctions`) with the
   module, the function and the argument list written out. An argument is `:literal` when it is an
   atom written in the code, `{:param, index}` when it is the clause's parameter at that index, and
-  `:other` otherwise. A call in an anonymous function keeps its arguments' kinds, since a closure
-  sees the value its enclosing function was given.
+  `:other` otherwise, like for an arg the spawn puts before the ones in the list, such as the state
+  of an agent. A call in an anonymous function keeps its arguments' kinds, since a closure sees the
+  value its enclosing function was given.
   """
   @spec call_args(IR.FunctionClause.t(), module, mfa) :: [[{arg_kind, IR.t()}]]
   def call_args(%IR.FunctionClause{params: params, guards: guards, body: body}, module, callee) do
@@ -109,8 +110,10 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   # The call graph has an edge to the function an apply or a spawn with everything written out names.
-  # In a module built from its BEAM file, a spawn's comes from a scan that can miss it (see the TODO
-  # in Hologram.Compiler.Bytecode.NamedTargets).
+  # For some spawn functions it has one only with pausable execution on, since no process can run on
+  # the client without it (see Hologram.Compiler.SpawnFunctions.followed?/2). In a module built from
+  # its BEAM file, a spawn's edge comes from a scan that can miss it (see the TODO in
+  # Hologram.Compiler.Bytecode.NamedTargets).
   defp add_indirect_apply(calls, %IR.AtomType{}, _function, %IR.ListType{}, _params), do: calls
 
   defp add_indirect_apply(calls, module, function, args, params) do
@@ -167,8 +170,6 @@ defmodule Hologram.Compiler.DynamicCallSites do
     end
   end
 
-  defp atom_ir?(ir), do: match?(%IR.AtomType{}, ir)
-
   # The argument lists of the calls of the callee, the last found first.
   defp collect_calls(
          %IR.RemoteFunctionCall{
@@ -205,9 +206,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
         else: calls
 
     new_calls =
-      case SpawnFunctions.split(caller_module, caller, caller_args, &atom_ir?/1) do
-        {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
-         _other_args}
+      case split_spawn(caller_module, caller, caller_args) do
+        {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args}}
         when {module, function, length(args)} == callee ->
           [args | direct_calls]
 
@@ -330,8 +330,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
        )
        when is_spawn(caller_module, caller, length(caller_args)) do
     new_calls =
-      case SpawnFunctions.split(caller_module, caller, caller_args, &atom_ir?/1) do
-        {module, %IR.AtomType{value: function}, args, _other_args} ->
+      case split_spawn(caller_module, caller, caller_args) do
+        {module, %IR.AtomType{value: function}, args} ->
           add_indirect_apply(calls, module, function, args, params)
 
         _no_call ->
@@ -415,8 +415,8 @@ defmodule Hologram.Compiler.DynamicCallSites do
        )
        when is_spawn(caller_module, caller, length(caller_args)) do
     new_sites =
-      case SpawnFunctions.split(caller_module, caller, caller_args, &atom_ir?/1) do
-        {module, %IR.AtomType{value: function}, args, _other_args} when function in @names ->
+      case split_spawn(caller_module, caller, caller_args) do
+        {module, %IR.AtomType{value: function}, args} when function in @names ->
           add_apply_sites(sites, module, function, args, params)
 
         _no_site ->
@@ -487,4 +487,21 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   defp param_index(_expr, _params), do: nil
+
+  # The module, the function and the args list of a spawn call, or nil when it isn't one. The args a
+  # spawn function puts before the ones in the list are added to a list that is written out, each as a
+  # variable without a version, which is taken for anything.
+  defp split_spawn(module, function, args) do
+    case SpawnFunctions.split(module, function, args, &match?(%IR.AtomType{}, &1)) do
+      {named_module, named_function, %IR.ListType{data: data}, extra_args_count, _other_args} ->
+        extra_args = List.duplicate(%IR.Variable{name: :extra_arg}, extra_args_count)
+        {named_module, named_function, %IR.ListType{data: extra_args ++ data}}
+
+      {named_module, named_function, args_list, _extra_args_count, _other_args} ->
+        {named_module, named_function, args_list}
+
+      nil ->
+        nil
+    end
+  end
 end

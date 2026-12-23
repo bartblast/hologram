@@ -267,7 +267,8 @@ defmodule Hologram.Compiler.Bytecode do
   calls a spawn function (see `Hologram.Compiler.SpawnFunctions`) or `hibernate/3` (of `erlang`,
   `proc_lib` or `Process`) with the module, the function and the args list written out also calls
   the function it names, when the instructions show it (see
-  `Hologram.Compiler.Bytecode.NamedTargets`), and one that calls `erlang:error/3` the formatters its
+  `Hologram.Compiler.Bytecode.NamedTargets`), for some spawn functions only with pausable execution
+  on, and one that calls `erlang:error/3` the formatters its
   error_info options name, as literals or in maps built at runtime whose instructions show the
   formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). With pausable execution on, a
   function that names `kernel_sup` also calls the function that starts it on the client (see
@@ -464,12 +465,12 @@ defmodule Hologram.Compiler.Bytecode do
     end
   end
 
-  # The function a spawn names runs in the new process, and the one a hibernate/3 call names
+  # The function a spawn names runs in another process, and the one a hibernate/3 call names
   # runs when the process wakes up.
   defp named_targets(function, context) do
     if Enum.any?(NamedTargets.naming_mfas(), &MapSet.member?(context.calls, &1)) do
       function.body
-      |> NamedTargets.list()
+      |> NamedTargets.list(Hologram.pausable_execution?())
       |> MapSet.new()
     else
       MapSet.new()

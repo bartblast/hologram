@@ -11,7 +11,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
 
   @spawn {:call_ext, 3, {:extfunc, :erlang, :spawn, 3}}
 
-  describe "list/1" do
+  describe "list/2" do
     test "each external call instruction, with spawn/3, hibernate/3 and their wrappers" do
       for {module, function} <- [
             {:erlang, :spawn},
@@ -53,7 +53,38 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
           {:call_ext, arity, {:extfunc, module, function, arity}}
         ]
 
-        assert list(instructions) == [{:m, :w, 1}]
+        assert list(instructions, false) == [{:m, :w, 1}]
+      end
+    end
+
+    test "functions of Agent, Task and proc_lib, only with pausable execution on" do
+      for {module, function, arity, index, named_arity} <- [
+            {:proc_lib, :spawn_link, 3, 0, 1},
+            {:proc_lib, :spawn_opt, 5, 1, 1},
+            {:proc_lib, :start_link, 5, 0, 1},
+            {Agent, :start_link, 4, 0, 1},
+            {Agent, :update, 4, 1, 2},
+            {Task, :async, 3, 0, 1},
+            {Task, :async_stream, 5, 1, 2},
+            {Task.Supervisor, :start_child, 5, 1, 1},
+            {Task.Supervisor, :async_stream_nolink, 6, 2, 2}
+          ] do
+        instructions = [
+          {:put_list, {:integer, 1}, nil, {:x, index + 2}},
+          {:move, {:atom, :w}, {:x, index + 1}},
+          {:move, {:atom, :m}, {:x, index}}
+        ]
+
+        mfa = {:extfunc, module, function, arity}
+
+        for call <- [
+              {:call_ext, arity, mfa},
+              {:call_ext_last, arity, mfa, 0},
+              {:call_ext_only, arity, mfa}
+            ] do
+          assert list(Enum.concat(instructions, [call]), true) == [{:m, :w, named_arity}]
+          assert list(Enum.concat(instructions, [call]), false) == []
+        end
       end
     end
 
@@ -64,7 +95,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
         {:call_ext, 4, {:extfunc, :erlang, :spawn_request, 4}}
       ]
 
-      assert list(instructions) == []
+      assert list(instructions, false) == []
     end
 
     test "call of another function" do
@@ -83,7 +114,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
         @spawn
       ]
 
-      assert list(instructions) == [{:m, :w, 1}]
+      assert list(instructions, false) == [{:m, :w, 1}]
     end
 
     test "literal args" do
@@ -107,10 +138,10 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
 
     test "a record update keeps what the other registers hold" do
       update = {:update_record, {:atom, :copy}, 3, {:x, 5}, {:x, 5}, {:list, [2, {:x, 6}]}}
-      assert list(@setup ++ [update, @spawn]) == [{:m, :w, 1}]
+      assert list(@setup ++ [update, @spawn], false) == [{:m, :w, 1}]
 
       overwrite = put_elem(update, 4, {:x, 0})
-      assert list(@setup ++ [overwrite, @spawn]) == []
+      assert list(@setup ++ [overwrite, @spawn], false) == []
     end
 
     test "registers matched with a value" do
@@ -121,7 +152,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
         @spawn
       ]
 
-      assert list(instructions) == [{:m, :w, 0}]
+      assert list(instructions, false) == [{:m, :w, 0}]
     end
 
     test "a register matched with an unknown value keeps what's known" do
@@ -160,12 +191,38 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       end
     end
 
-    defp list_after_setup(instructions), do: list(@setup ++ instructions)
+    defp list_after_setup(instructions), do: list(@setup ++ instructions, false)
   end
 
   test "naming_mfas/0" do
     assert naming_mfas() == [
+             {Agent, :cast, 4},
+             {Agent, :get, 4},
+             {Agent, :get, 5},
+             {Agent, :get_and_update, 4},
+             {Agent, :get_and_update, 5},
+             {Agent, :start, 3},
+             {Agent, :start, 4},
+             {Agent, :start_link, 3},
+             {Agent, :start_link, 4},
+             {Agent, :update, 4},
+             {Agent, :update, 5},
              {Process, :hibernate, 3},
+             {Task, :async, 3},
+             {Task, :async_stream, 4},
+             {Task, :async_stream, 5},
+             {Task, :start, 3},
+             {Task, :start_link, 3},
+             {Task.Supervisor, :async, 4},
+             {Task.Supervisor, :async, 5},
+             {Task.Supervisor, :async_nolink, 4},
+             {Task.Supervisor, :async_nolink, 5},
+             {Task.Supervisor, :async_stream, 5},
+             {Task.Supervisor, :async_stream, 6},
+             {Task.Supervisor, :async_stream_nolink, 5},
+             {Task.Supervisor, :async_stream_nolink, 6},
+             {Task.Supervisor, :start_child, 4},
+             {Task.Supervisor, :start_child, 5},
              {:erlang, :hibernate, 3},
              {:erlang, :spawn, 3},
              {:erlang, :spawn, 4},
@@ -180,6 +237,20 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
              {:erlang, :spawn_request, 5},
              {:proc_lib, :hibernate, 3},
              {:proc_lib, :spawn, 3},
+             {:proc_lib, :spawn, 4},
+             {:proc_lib, :spawn_link, 3},
+             {:proc_lib, :spawn_link, 4},
+             {:proc_lib, :spawn_opt, 4},
+             {:proc_lib, :spawn_opt, 5},
+             {:proc_lib, :start, 3},
+             {:proc_lib, :start, 4},
+             {:proc_lib, :start, 5},
+             {:proc_lib, :start_link, 3},
+             {:proc_lib, :start_link, 4},
+             {:proc_lib, :start_link, 5},
+             {:proc_lib, :start_monitor, 3},
+             {:proc_lib, :start_monitor, 4},
+             {:proc_lib, :start_monitor, 5},
              {:timer, :apply_after, 4},
              {:timer, :apply_interval, 4},
              {:timer, :apply_repeatedly, 4}
