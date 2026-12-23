@@ -974,6 +974,27 @@ defmodule Hologram.Query.WindowTest do
              }
     end
 
+    test "embeds a set whole for an include through a derived field beside a filter narrowing it" do
+      term =
+        Module37
+        |> filter(any(message <- messages, message.channel.pinned_count > 1))
+        |> include(recent_messages.channel.messages)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               messages: %Query{
+                 entity: Module38,
+                 include: %{
+                   channel: %Query{
+                     entity: Module37,
+                     include: %{messages: %Query{entity: Module38}}
+                   }
+                 }
+               },
+               recent_messages: term.include.recent_messages
+             }
+    end
+
     test "embeds a set whole for a rule beside an included derived field narrowing it" do
       put_derived_definitions([WindowBoard])
 

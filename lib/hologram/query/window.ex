@@ -481,7 +481,7 @@ defmodule Hologram.Query.Window do
   # Includes read from the row a chain leads to: a relationship embedded with what it includes, and
   # a derived field by the rows it is computed from, what it includes read off those rows. The rows
   # an include holds are the ones a template reads, so a client checking permissions gets the rows
-  # their rules read with them.
+  # their rules read with them. A set an include asks for is whole, whatever narrowed it before.
   defp put_included_terms(include, root, chain, included, permission_checking?) do
     entity_type = Entity.path_target(root, chain)
 
@@ -491,7 +491,7 @@ defmodule Hologram.Query.Window do
           name_chain = List.insert_at(chain, -1, name)
 
           acc
-          |> put_path_include(root, name_chain)
+          |> put_quantified_set(root, name_chain, nil)
           |> put_policy_includes(root, name_chain, permission_checking?)
           |> put_included_terms(root, name_chain, sub_term.include, permission_checking?)
 
