@@ -95,25 +95,6 @@ defmodule Hologram.Test.BytecodeRunner do
   def families, do: @families
 
   @doc """
-  Returns the given JS of compiled modules with the names they share declared before it, as a build
-  puts it in a bundle (see `Hologram.Compiler.Bytecode.SharedNames`).
-  """
-  @spec with_shared_names([String.t()]) :: String.t()
-  def with_shared_names(modules_js) do
-    {extracted_js, names} =
-      modules_js
-      |> Enum.map(&SharedNames.extract/1)
-      |> Enum.unzip()
-
-    declarations_js =
-      names
-      |> Enum.reduce(MapSet.new(), &MapSet.union/2)
-      |> SharedNames.declarations_js()
-
-    Enum.join([declarations_js | extracted_js], "\n")
-  end
-
-  @doc """
   Whether the given script, minified by esbuild, defines the given function from its bytecode with the
   given function of the interpreter, like `"defineErlangFunction"`.
 
@@ -925,6 +906,22 @@ defmodule Hologram.Test.BytecodeRunner do
   defp beam_file(%BeamFile{} = beam_file), do: beam_file
 
   defp beam_file(binary) when is_binary(binary), do: BeamFile.read(binary)
+
+  # Returns the given JS of compiled modules with the names they share declared before it, as a build
+  # puts it in a bundle (see Hologram.Compiler.Bytecode.SharedNames).
+  defp with_shared_names(modules_js) do
+    {extracted_js, names} =
+      modules_js
+      |> Enum.map(&SharedNames.extract/1)
+      |> Enum.unzip()
+
+    declarations_js =
+      names
+      |> Enum.reduce(MapSet.new(), &MapSet.union/2)
+      |> SharedNames.declarations_js()
+
+    Enum.join([declarations_js | extracted_js], "\n")
+  end
 
   defp without_module_info(beam_file) do
     module_info? = &(&1 in [{:module_info, 0}, {:module_info, 1}])

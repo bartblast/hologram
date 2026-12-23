@@ -38,9 +38,13 @@ defmodule Hologram.Compiler.CallGraph do
           module_info_plt: PLT.t() | nil,
           erlang_info_plt: PLT.t() | nil,
           erlang_js_dir: Path.t() | nil,
-          beam_elixir_modules: MapSet.t(module),
+          beam_elixir_modules: beam_elixir_modules,
           pausable_execution?: boolean
         }
+
+  # The Elixir modules built from their BEAM files: the given ones, or every one (see
+  # beam_elixir_module?/2).
+  @type beam_elixir_modules :: :all | MapSet.t(module)
 
   @type broadcast_caller_analysis :: %{referenced_components: [module]}
 
@@ -1077,13 +1081,27 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   @doc """
+  Returns true if the given module is one of the Elixir modules built from their BEAM files (see
+  `start/1`). With `:all`, every module with an Elixir name is one. An Erlang module isn't, although
+  it's built from its BEAM file too.
+  """
+  @spec beam_elixir_module?(beam_elixir_modules, module) :: boolean
+  def beam_elixir_module?(beam_elixir_modules, module)
+
+  def beam_elixir_module?(:all, module), do: Reflection.alias?(module)
+
+  def beam_elixir_module?(beam_elixir_modules, module) do
+    MapSet.member?(beam_elixir_modules, module)
+  end
+
+  @doc """
   Returns the definition IR to build the given module from its BEAM file with (see
   `build_beam_module/4`): a BEAM-built Elixir module's (see `start/1`) when the IR PLT holds it,
   otherwise nil, as for an Erlang module.
   """
   @spec beam_module_def(t, PLT.t(), module) :: IR.ModuleDefinition.t() | nil
   def beam_module_def(call_graph, ir_plt, module) do
-    with true <- MapSet.member?(call_graph.beam_elixir_modules, module),
+    with true <- beam_elixir_module?(call_graph.beam_elixir_modules, module),
          {:ok, module_def} <- PLT.get(ir_plt, module) do
       module_def
     else
@@ -2430,7 +2448,7 @@ defmodule Hologram.Compiler.CallGraph do
   """
   @spec patch(t, PLT.t(), map) :: t
   def patch(call_graph, ir_plt, diff) do
-    ir_built? = &(not MapSet.member?(call_graph.beam_elixir_modules, &1))
+    ir_built? = &(not beam_elixir_module?(call_graph.beam_elixir_modules, &1))
     edited_modules = Enum.filter(diff.edited_modules, ir_built?)
 
     # One phase at a time, each over every removed and edited module: building one edited module adds
@@ -2803,8 +2821,9 @@ defmodule Hologram.Compiler.CallGraph do
       `Hologram.Compiler.CompiledErlang.info/3`); defaults to none, under which the graph isn't
       grown by Erlang modules.
     * `:beam_elixir_modules` - the Elixir modules built into the graph from their BEAM files, like
-      Erlang modules, rather than from their IR (see `build_beam_module/4`); defaults to none.
-      Needs `:erlang_info_plt`, where their entries go.
+      Erlang modules, rather than from their IR (see `build_beam_module/4`): a set of them, or
+      `:all`, which the build gives; defaults to none. Needs `:erlang_info_plt`, where their entries
+      go.
     * `:erlang_js_dir` - the dir of the hand-ported Erlang functions the infos are built with;
       needed with `:erlang_info_plt`.
     * `:graph` - the initial `Digraph` to seed the agent with; defaults to an empty graph.
@@ -2819,7 +2838,7 @@ defmodule Hologram.Compiler.CallGraph do
   def start(opts \\ []) do
     beam_elixir_modules = opts[:beam_elixir_modules] || MapSet.new()
 
-    if MapSet.size(beam_elixir_modules) > 0 and opts[:erlang_info_plt] == nil do
+    if beam_elixir_modules != MapSet.new() and opts[:erlang_info_plt] == nil do
       raise ArgumentError, "BEAM-built Elixir modules need an Erlang info PLT"
     end
 
@@ -3646,7 +3665,7 @@ defmodule Hologram.Compiler.CallGraph do
   # given IR PLT holds no IR of the module to tell.
   defp holds_struct?(ir_plt, module, types) do
     case PLT.get(ir_plt, module) do
-      {:ok, module_ir} -> struct_map?(module_ir, types)
+      {:ok, module_ir} -> struct_in_ir?(module_ir, types)
       :error -> true
     end
   end
@@ -4502,28 +4521,39 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp struct_function?(_vertex, _module_info_plt), do: false
 
-  defp struct_map?(%IR.MapType{data: data}, types) do
+  # A struct literal of an entity type becomes a call of its __struct__/1 in the IR (see
+  # Hologram.Compiler.hide_server_only_defaults/2). In a module built from its BEAM file, the literal
+  # gives no edge to that function, only to the type.
+  defp struct_in_ir?(
+         %IR.RemoteFunctionCall{module: %IR.AtomType{value: module}, function: :__struct__} = call,
+         types
+       ) do
+    module in types or struct_in_ir?(call.args, types)
+  end
+
+  defp struct_in_ir?(%IR.MapType{data: data}, types) do
     Enum.any?(data, fn
       {%IR.AtomType{value: :__struct__}, %IR.AtomType{value: type}} -> type in types
       _pair -> false
-    end) or struct_map?(data, types)
+    end) or struct_in_ir?(data, types)
   end
 
-  defp struct_map?(list, types) when is_list(list), do: Enum.any?(list, &struct_map?(&1, types))
+  defp struct_in_ir?(list, types) when is_list(list),
+    do: Enum.any?(list, &struct_in_ir?(&1, types))
 
-  defp struct_map?(tuple, types) when is_tuple(tuple) do
+  defp struct_in_ir?(tuple, types) when is_tuple(tuple) do
     tuple
     |> Tuple.to_list()
-    |> struct_map?(types)
+    |> struct_in_ir?(types)
   end
 
-  defp struct_map?(map, types) when is_map(map) do
+  defp struct_in_ir?(map, types) when is_map(map) do
     map
     |> Map.values()
-    |> struct_map?(types)
+    |> struct_in_ir?(types)
   end
 
-  defp struct_map?(_ir, _types), do: false
+  defp struct_in_ir?(_ir, _types), do: false
 
   # A component's module vertex, which carries the edges to its client functions, and its server
   # callbacks.

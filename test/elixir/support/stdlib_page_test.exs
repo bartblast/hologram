@@ -45,13 +45,21 @@ defmodule Hologram.Test.StdlibPageTest do
       {"runner", runner_js} = List.last(scripts)
 
       for {module, name, arity} <- [{Helper, :value, 0}, {Required, :value, 0} | case_mfas(suite)] do
-        assert defined_in_minified?(runner_js, "defineErlangFunction", module, name, arity)
+        assert defined_in_minified?(functions_js, "defineErlangFunction", module, name, arity)
       end
 
-      # The suite's own modules come from bytecode only, the others from the page script.
-      refute functions_js =~ ~s'Function("Hologram.Test.Fixtures.Stdlib.'
       assert runner_js =~ ~s'defineFunctionClauseHeads("Code","ensure_compiled",1'
-      assert functions_js =~ ~s'defineElixirFunction("ExUnit.Assertions","assert",2'
+
+      # The modules that aren't the suite's come from bytecode too.
+      assert defined_in_minified?(
+               functions_js,
+               "defineErlangFunction",
+               ExUnit.Assertions,
+               :assert,
+               2
+             )
+
+      refute functions_js =~ "defineElixirFunction("
     end
 
     test "defines all the functions the called modules export", %{tmp_dir: tmp_dir} do

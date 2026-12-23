@@ -16,8 +16,10 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
       end)
 
     expected_pattern =
-      normalize_newlines("""
+      normalize_newlines(~S"""
       \[
+        \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
+          :"-template/0-fun-0-", 1\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
           :template, 0\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :template, 0\}, [[:alnum:]]+\},
@@ -29,18 +31,19 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
         \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :__state__, 0\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
           :__route__, 0\}, [[:alnum:]]+\},
+        \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :"-template/0-fun-0-", 1\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
           :__layout_module__, 0\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
           :__layout_props__, 0\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
           :__derived__, 0\}, [[:alnum:]]+\},
-        \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :init, 2\}, [[:alnum:]]+\},
-        \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
-          :fun_1, 0\}, [[:alnum:]]+\},
         \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
           :fun_2, 0\}, [[:alnum:]]+\},
-        \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :__derived__, 0\}, [[:alnum:]]+\}
+        \{\{Hologram\.Test\.Fixtures\.Mix\.Tasks\.Holo\.Compiler\.PageExFunSizes\.Module1,
+          :fun_1, 0\}, [[:alnum:]]+\},
+        \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :__derived__, 0\}, [[:alnum:]]+\},
+        \{\{Hologram\.Test\.Fixtures\.LayoutFixture, :init, 2\}, [[:alnum:]]+\}
       \]
       """)
 
@@ -62,13 +65,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
     refute output =~ "__schema__"
   end
 
-  test "run/1 lists the compiled functions of modules built from bytecode" do
-    on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
-
-    Application.put_env(:hologram, :bytecode_elixir_modules, [
-      Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module3
-    ])
-
+  test "run/1 lists the compiled functions only" do
     arg = "Hologram.Test.Fixtures.Mix.Tasks.Holo.Compiler.PageExFunSizes.Module3"
 
     output =

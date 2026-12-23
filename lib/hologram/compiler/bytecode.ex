@@ -191,12 +191,12 @@ defmodule Hologram.Compiler.Bytecode do
       async JS function that awaits the functions of the set it calls, the waiting versions of
       other functions (see `Hologram.Compiler.Encoder.encode_waiting_remote_call/4`), funs and
       apply. Outside waiting mode, apply raises when the function it calls returns a promise.
-    * `:copy_mfas` - the build's copy set, the functions that also get a waiting version (default:
-      none). Each function of the output in it and not in the async set gets a waiting copy, an
-      async JS function named wN after its plain function fN, compiled in waiting mode. Waiting
-      code calls a local function's copy when it has one, and a fun it makes of a local function
-      carries the function's copy, or its waiting version looked up at run time when the function
-      is left out of the output.
+    * `:copy_mfas` - the functions the bundle holds a waiting version of besides their plain one,
+      from the build's copy set (default: none). Each function of the output in it and not in the
+      async set gets a waiting copy, an async JS function named wN after its plain function fN,
+      compiled in waiting mode. Waiting code calls a local function's copy when it has one, and a
+      fun it makes of a local function carries the function's copy, or its waiting version looked
+      up at run time when the function is left out of the output.
     * `:pausable_mfas` - the build's pausable set, the functions that run as blocks of the
       scheduler loop (default: none). A function of the module in it is compiled in pausable mode
       (see "Pausable functions" in the module docs), with its waiting copy when it's in the copy

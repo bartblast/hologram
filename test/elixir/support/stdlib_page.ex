@@ -6,13 +6,10 @@ defmodule Hologram.Test.StdlibPage do
 
   alias Hologram.Commons.PLT
   alias Hologram.Compiler
-  alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.CallGraph
-  alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Esbuild
   alias Hologram.Compiler.UnicodeLiterals
   alias Hologram.Reflection
-  alias Hologram.Test.BytecodeRunner
   alias Hologram.Test.StdlibSuite
 
   @root Path.expand("../../..", __DIR__)
@@ -85,10 +82,8 @@ defmodule Hologram.Test.StdlibPage do
   end
 
   # Returns the script with the functions the cases reach, the regex scripts they need, by name, and
-  # the script that starts the runtime and holds the suite's own Elixir modules. Those are compiled
-  # from bytecode here, as their BEAM files aren't on the code path. The first script is built like an
-  # app's page, so the standard library in it is compiled from bytecode and other Elixir modules, like
-  # ExUnit's, are rendered from IR.
+  # the script that starts the runtime. The first script is built like an app's page, with every module
+  # in it compiled from its BEAM file, the suite's own ones included.
   defp build_scripts(suite, sup) do
     suite_modules = Enum.filter(suite.modules, &Reflection.alias?/1)
     module_info_plt = build_module_info_plt(suite, suite_modules, sup)
@@ -97,7 +92,7 @@ defmodule Hologram.Test.StdlibPage do
 
     call_graph =
       CallGraph.start(
-        beam_elixir_modules: MapSet.new(suite_modules ++ Hologram.bytecode_elixir_modules()),
+        beam_elixir_modules: :all,
         erlang_info_plt: erlang_info_plt,
         erlang_js_dir: Path.join(@js_dir, "erlang"),
         module_info_plt: module_info_plt,
@@ -142,30 +137,19 @@ defmodule Hologram.Test.StdlibPage do
       |> Compiler.list_regex_scripts(pattern_makers)
       |> Enum.map(&{to_string(&1), regex_script_js(&1)})
 
-    {suite_mfas, other_mfas} =
-      Enum.split_with(mfas, fn {module, _name, _arity} -> module in suite_modules end)
-
-    ir_modules = Compiler.list_ir_modules(other_mfas, module_info_plt)
+    ir_modules = Compiler.list_ir_modules(mfas, module_info_plt)
     Compiler.build_missing_ir!(ir_plt, ir_modules)
 
     functions_js =
-      Compiler.build_page_js(other_mfas, ir_plt, PLT.start(supervisor: sup), mfa_sets,
+      Compiler.build_page_js(mfas, ir_plt, PLT.start(supervisor: sup), mfa_sets,
         erlang_info_plt: erlang_info_plt,
         js_dir: @js_dir,
         module_info_plt: module_info_plt
       )
 
-    suite_js =
-      suite_mfas
-      |> Enum.group_by(&elem(&1, 0), fn {_module, name, arity} -> {name, arity} end)
-      |> Enum.map(fn {module, functions} ->
-        compile_module(PLT.get!(erlang_info_plt, module), functions, mfa_sets)
-      end)
-      |> BytecodeRunner.with_shared_names()
-
     clause_heads_js = Compiler.render_manually_ported_clause_heads(ir_plt, [])
 
-    runner_js = runner_js(suite, clause_heads_js <> "\n\n" <> suite_js, app_versions)
+    runner_js = runner_js(suite, clause_heads_js, app_versions)
 
     {functions_js, regex_scripts, runner_js}
   end
@@ -187,18 +171,6 @@ defmodule Hologram.Test.StdlibPage do
     end
 
     plt
-  end
-
-  defp compile_module(info, functions, mfa_sets) do
-    info.beam_path
-    |> File.read!()
-    |> CompiledErlang.beam_file()
-    |> Bytecode.compile(Bytecode.families(),
-      async_mfas: mfa_sets.async_mfas,
-      copy_mfas: mfa_sets.copy_mfas,
-      functions: MapSet.new(functions),
-      skip: info.skipped
-    )
   end
 
   defp regex_script_js(:regex_compiler), do: Compiler.build_regex_compiler_js(@js_dir)

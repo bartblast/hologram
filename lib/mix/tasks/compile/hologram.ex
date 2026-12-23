@@ -525,15 +525,14 @@ defmodule Mix.Tasks.Compile.Hologram do
       # entity type's struct among them, whether or not the graph holds the module: the IR PLT keeps
       # the templatables' IR between compiles, and an edited component no page reaches is read again
       # by the prop usage validation. The IR this compile reads is built as it is asked for: the
-      # modules the patch rebuilds first, then the ones the walk reaches, then the templatables and
-      # what the entry files read.
+      # modules the patch rebuilds first, once their BEAM files are read, since that is what reports
+      # a module without debug info, then the ones the walk reaches, then the templatables and what
+      # the entry files read.
       ir_plt =
         Compiler.delete_module_ir(
           cache.ir_plt,
           ir_diff.removed_modules ++ ir_diff.edited_modules
         )
-
-      Compiler.build_missing_ir!(ir_plt, graph_diff.edited_modules ++ graph_diff.added_modules)
 
       # The edited and added modules built from their BEAM files (see CallGraph.start/1), which the
       # patch leaves out. Built before the walk, which reads the edges of a broadcast caller to know
@@ -542,7 +541,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       patched_beam_modules =
         Enum.filter(
           graph_diff.edited_modules ++ graph_diff.added_modules,
-          &MapSet.member?(call_graph.beam_elixir_modules, &1)
+          &CallGraph.beam_elixir_module?(call_graph.beam_elixir_modules, &1)
         )
 
       call_graph
@@ -2937,8 +2936,8 @@ defmodule Mix.Tasks.Compile.Hologram do
   # consolidated protocol with a single implementation, still counts as able to pause. Most
   # dispatchers apply the implementation, which counts as pausing by itself (see
   # Hologram.Compiler.Bytecode.PauseTargets). One with a hard-coded callee has no apply, and counts
-  # only because impl_for!/1 calls Protocol.UndefinedError.exception/1, a function with no compiled
-  # Erlang version, which can stop holding when every module compiles from bytecode.
+  # only because impl_for!/1 calls Protocol.UndefinedError.exception/1, which calls Kernel.struct!/2,
+  # and that one calls __struct__/1 of a module known only at run time.
   defp list_pausable_mfas(erlang_info_plt, async_mfas) do
     if Hologram.pausable_execution?(),
       do: PausableFunctions.list(erlang_info_plt, async_mfas),
@@ -3117,32 +3116,26 @@ defmodule Mix.Tasks.Compile.Hologram do
   # info reuse guard takes. The kept module infos are the proof that the kept IR PLT and call graph
   # are exactly in line with them, whatever another VM wrote to the build dir since, and they are
   # trusted only between two finished compiles (the cache keeps the editable modules then). Without
-  # them (the first compile in a VM, or after a failed one), or when the setting that picks the
-  # compiler per module or the pausable execution one is no longer the one the kept graph was built
-  # with, the cache is emptied and the build dir is the before picture: the graph comes from its dump
-  # and the module info dump written next to it says what changed. The compile state dump next to them
-  # is the after picture, what the bundles on disk were built from.
+  # them (the first compile in a VM, or after a failed one), or when the pausable execution setting
+  # is no longer the one the kept graph was built with, the cache is emptied and the build dir is the
+  # before picture: the graph comes from its dump and the module info dump written next to it says
+  # what changed. The compile state dump next to them is the after picture, what the bundles on disk
+  # were built from.
   defp load_before_state(build_dir, paths, sup) do
     kept_cache = Cache.get()
-
-    # TODO: in #2300, remove with Hologram.bytecode_elixir_modules/0.
-    compiler_setting_changed? =
-      kept_cache.call_graph.beam_elixir_modules !=
-        MapSet.new(Hologram.bytecode_elixir_modules())
 
     pausable_setting_changed? =
       kept_cache.call_graph.pausable_execution? != Hologram.pausable_execution?()
 
-    if kept_cache.editable_modules == nil or compiler_setting_changed? or
-         pausable_setting_changed? do
+    if kept_cache.editable_modules == nil or pausable_setting_changed? do
       :ok = Cache.reset_kept_state()
       cache = Cache.get()
 
       # The two dumps are one before picture, and the graph dump is never written without the
       # module info dump, so a module info dump without a graph dump is not a before picture:
       # diffing against it would report no changes and leave the empty graph with nothing to
-      # patch. Neither is a graph dump of another dump version, of another setting of the compiler
-      # per module or of the other pausable execution setting, which the graph does not load (see
+      # patch. Neither is a graph dump of another dump version, of a graph with other BEAM-built
+      # Elixir modules or of the other pausable execution setting, which the graph does not load (see
       # CallGraph.load/2). Without a graph dump every module counts as added, of which the pages and
       # the broadcast callers are patched in, and the graph is grown from them (see
       # Hologram.Compiler.build_reach!/3). Nor are the dumps while a compile that stopped writing

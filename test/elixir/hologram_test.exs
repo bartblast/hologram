@@ -8,31 +8,6 @@ defmodule HologramTest do
 
   @build_env_key {Hologram, :build_env}
 
-  describe "bytecode_elixir_modules/0" do
-    setup do
-      on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
-
-      :ok
-    end
-
-    test "returns the standard library modules when the config key is not set" do
-      Application.delete_env(:hologram, :bytecode_elixir_modules)
-
-      assert bytecode_elixir_modules() == Reflection.list_std_lib_elixir_modules()
-      assert Enum in bytecode_elixir_modules()
-    end
-
-    test "adds the modules the config key is set to, each once" do
-      Application.put_env(:hologram, :bytecode_elixir_modules, [Enum, Hologram.JS, Hologram.JS])
-
-      assert bytecode_elixir_modules() -- Reflection.list_std_lib_elixir_modules() == [
-               Hologram.JS
-             ]
-
-      assert Enum.uniq(bytecode_elixir_modules()) == bytecode_elixir_modules()
-    end
-  end
-
   describe "client_error_overlay?/0" do
     setup do
       on_exit(fn ->

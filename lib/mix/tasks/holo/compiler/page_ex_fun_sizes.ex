@@ -3,10 +3,10 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   Calculates the JavaScript size of each Elixir function that is included in the specified page module bundle.
   The results are sorted by size.
 
-  The size of a function of a module compiled from bytecode is the length of the JavaScript compiled for
-  that function alone, before minification. An anonymous function is listed on its own, under the name
-  the Erlang compiler gave it, like `:"-my_fun/1-fun-0-"`. Functions with no compiled JavaScript, like
-  the ones ported by hand, are left out.
+  The size of a function is the length of the JavaScript compiled for that function alone, before
+  minification. An anonymous function is listed on its own, under the name the Erlang compiler gave it,
+  like `:"-my_fun/1-fun-0-"`. Functions with no compiled JavaScript, like the ones ported by hand, are
+  left out.
 
   The sizes don't add up to the size of the bundle. The constants and the module name are counted for
   each function that uses them, though the functions of one module share them in the bundle, and a
@@ -27,14 +27,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   alias Hologram.Compiler.Bytecode
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
-  alias Hologram.Compiler.Context
-  alias Hologram.Compiler.Encoder
-  alias Hologram.Compiler.IR
   alias Hologram.Reflection
-
-  # See Hologram.Compiler.IR: a `%Context{}` default MapSet reads as concrete and won't unify
-  # with the opaque `MapSet.t()` in the spec.
-  @dialyzer {:no_opaque, {:calculate_encoded_fun_sizes, 2}}
 
   @requirements ["app.config"]
 
@@ -42,7 +35,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   @impl Mix.Task
   def run([page_module_name]) do
     page_module = String.to_existing_atom("Elixir." <> page_module_name)
-    ir_plt = Compiler.build_ir_plt()
+    ir_plt = PLT.start()
 
     {call_graph, gate} = build_call_graph(ir_plt, page_module)
     graph = CallGraph.get_graph(call_graph)
@@ -55,36 +48,13 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
       )
       |> filter_elixir_mfas()
 
-    {bytecode_mfas, ir_mfas} =
-      Enum.split_with(mfas, fn {module, _fun, _arity} ->
-        MapSet.member?(call_graph.beam_elixir_modules, module)
-      end)
-
-    # Aggregated last, and only for the page's modules: a process holding every module's IR can
-    # be slow for the VM to check while erased persistent terms are being freed, which may stall
-    # the builds that run meanwhile.
-    aggregated_funs =
-      aggregate_funs(ir_plt, Enum.map(ir_mfas, fn {module, _fun, _arity} -> module end))
-
-    ir_mfas
-    |> calculate_encoded_fun_sizes(aggregated_funs)
-    |> Enum.concat(calculate_compiled_fun_sizes(bytecode_mfas, call_graph.erlang_info_plt))
+    mfas
+    |> calculate_fun_sizes(call_graph.erlang_info_plt)
     |> sort_by_size_and_mfa()
     # credo:disable-for-next-line Credo.Check.Warning.IoInspect
     |> IO.inspect(limit: :infinity)
 
     :ok
-  end
-
-  defp aggregate_funs(ir_plt, modules) do
-    modules
-    |> Enum.uniq()
-    |> Enum.reduce(%{}, fn module, acc ->
-      case PLT.get(ir_plt, module) do
-        {:ok, module_def_ir} -> put_module_funs(acc, module, module_def_ir)
-        :error -> acc
-      end
-    end)
   end
 
   # The pages graph, with the gate the compile task lists pages with (see
@@ -99,7 +69,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
 
   # Each module's BEAM file is read once. The module's other functions are given as ones another bundle
   # has, so the JS of a function doesn't hold the local functions it calls.
-  defp calculate_compiled_fun_sizes(mfas, erlang_info_plt) do
+  defp calculate_fun_sizes(mfas, erlang_info_plt) do
     mfas
     |> Enum.group_by(
       fn {module, _fun, _arity} -> module end,
@@ -110,25 +80,6 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
       compiled_functions = Enum.filter(functions, &compiled?(info, &1))
 
       calculate_module_fun_sizes(module, compiled_functions, info)
-    end)
-  end
-
-  defp calculate_encoded_fun_sizes(mfas, aggregated_funs) do
-    context = %Context{}
-
-    Enum.reduce(mfas, [], fn {module, fun, arity} = mfa, acc ->
-      case aggregated_funs[mfa] do
-        {visibility, clauses} ->
-          module_name = Reflection.module_name(module)
-
-          output =
-            Encoder.encode_elixir_function(module_name, fun, arity, visibility, clauses, context)
-
-          [{mfa, String.length(output)} | acc]
-
-        _fallback ->
-          acc
-      end
     end)
   end
 
@@ -170,14 +121,6 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
 
   defp filter_elixir_mfas(mfas) do
     Enum.filter(mfas, fn {module, _fun, _arity} -> Reflection.elixir_module?(module) end)
-  end
-
-  defp put_module_funs(aggregated_funs, module, module_def_ir) do
-    module_def_ir
-    |> IR.aggregate_module_funs()
-    |> Enum.reduce(aggregated_funs, fn {{function, arity}, fun_data}, acc ->
-      Map.put(acc, {module, function, arity}, fun_data)
-    end)
   end
 
   defp remove_runtime_mfas(call_graph, ir_plt) do

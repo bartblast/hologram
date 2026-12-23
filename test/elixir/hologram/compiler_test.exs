@@ -546,11 +546,6 @@ defmodule Hologram.CompilerTest do
     }
   end
 
-  defp put_bytecode_elixir_modules(modules) do
-    on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
-    Application.put_env(:hologram, :bytecode_elixir_modules, modules)
-  end
-
   # Records an action that waits and the given reached copies in the kept state of each page, and
   # returns a waiting graph where each action reaches a helper of its page.
   defp put_waiting_pages(pages_plt, reached_copies_by_page) do
@@ -605,7 +600,6 @@ defmodule Hologram.CompilerTest do
   # A copy of Hologram's JavaScript sources, so that a test can edit them.
   defp setup_bundle_inputs_test(test_subdir) do
     on_exit(fn ->
-      Application.delete_env(:hologram, :bytecode_elixir_modules)
       Application.delete_env(:hologram, :client_stacktraces)
       Application.delete_env(:hologram, :pausable_execution)
     end)
@@ -755,6 +749,24 @@ defmodule Hologram.CompilerTest do
       end
 
     # Compiling loads the module too, and only one older version of a module can stay loaded.
+    :code.delete(module)
+    :code.purge(module)
+
+    write_beam(binary, module, dir)
+  end
+
+  # Like write_elixir_module/3, for a module with one function, compiled without debug info.
+  defp write_elixir_module_without_debug_info(module, dir) do
+    debug_info? = Code.get_compiler_option(:debug_info)
+    Code.put_compiler_option(:debug_info, false)
+
+    [{^module, binary}] =
+      try do
+        Code.compile_string("defmodule #{inspect(module)}, do: def(run, do: :ok)")
+      after
+        Code.put_compiler_option(:debug_info, debug_info?)
+      end
+
     :code.delete(module)
     :code.purge(module)
 
@@ -1412,13 +1424,11 @@ defmodule Hologram.CompilerTest do
   end
 
   describe "build_bundle_call_graph!/2" do
-    test "grows the graph of all modules by the Erlang modules the runtime reaches", %{
-      ir_plt: ir_plt
-    } do
+    test "builds the Elixir and Erlang modules the runtime reaches", %{ir_plt: ir_plt} do
       call_graph = build_bundle_call_graph!(ir_plt)
       erlang_info_plt = call_graph.erlang_info_plt
 
-      assert CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
+      assert PLT.member?(erlang_info_plt, Enum)
 
       assert PLT.member?(erlang_info_plt, :code)
 
@@ -1461,35 +1471,63 @@ defmodule Hologram.CompilerTest do
       assert vertex in page_reached_vertices
     end
 
+    test "builds no module that is not reached", %{ir_plt: ir_plt} do
+      call_graph = build_bundle_call_graph!(ir_plt)
+
+      refute CallGraph.has_vertex?(call_graph, {Compiler, :build_call_graph, 1})
+      refute PLT.member?(call_graph.erlang_info_plt, Compiler)
+    end
+
     # erlc inlines inlined/1 into its caller, so only the IR has the call.
-    test "builds a reached module compiled from bytecode from its BEAM file", %{ir_plt: ir_plt} do
+    test "builds a reached module from its BEAM file", %{ir_plt: ir_plt} do
       page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module18
       module = Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module3
 
       caller = {module, :calling_inlined_with_param, 1}
       callee = {module, :inlined, 1}
 
-      call_graph_from_ir = build_bundle_call_graph!(ir_plt, [page])
+      call_graph = build_bundle_call_graph!(ir_plt, [page])
 
-      assert CallGraph.has_edge?(call_graph_from_ir, caller, callee)
-      refute PLT.member?(call_graph_from_ir.erlang_info_plt, module)
-
-      put_bytecode_elixir_modules([module])
-      call_graph_from_beam = build_bundle_call_graph!(ir_plt, [page])
-
-      assert caller in reached_vertices(call_graph_from_beam)
-      refute CallGraph.has_edge?(call_graph_from_beam, caller, callee)
-      assert PLT.member?(call_graph_from_beam.erlang_info_plt, module)
+      assert caller in reached_vertices(call_graph)
+      refute CallGraph.has_edge?(call_graph, caller, callee)
+      assert PLT.member?(call_graph.erlang_info_plt, module)
     end
 
-    test "walks from a broadcast caller compiled from bytecode", %{ir_plt: ir_plt} do
-      broadcast_caller = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module6
-      put_bytecode_elixir_modules([broadcast_caller])
+    test "builds modules of the app, of Hologram and of a dependency from their BEAM files", %{
+      ir_plt: ir_plt
+    } do
+      app_module = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+      modules = [app_module, Hologram.Router.Helpers, Jason]
 
+      call_graph = build_bundle_call_graph!(ir_plt, modules)
+
+      for module <- modules do
+        info = PLT.get!(call_graph.erlang_info_plt, module)
+
+        assert Path.basename(info.beam_path) == "#{module}.beam"
+        assert info.compiled != %{}
+      end
+
+      assert CallGraph.has_vertex?(call_graph, {app_module, :template, 0})
+      assert CallGraph.has_vertex?(call_graph, {Jason, :encode, 1})
+    end
+
+    test "builds a broadcast caller from its BEAM file", %{ir_plt: ir_plt} do
+      broadcast_caller = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module6
       call_graph = build_bundle_call_graph!(ir_plt)
 
       assert {broadcast_caller, :notify, 0} in reached_vertices(call_graph)
       assert PLT.member?(call_graph.erlang_info_plt, broadcast_caller)
+    end
+
+    @tag :tmp_dir
+    test "raises for a module without debug info, naming it", %{ir_plt: ir_plt, tmp_dir: tmp_dir} do
+      module = Hologram.Test.CompilerTest.NoDebugInfo
+      write_elixir_module_without_debug_info(module, tmp_dir)
+
+      assert_raise Hologram.CompileError, ~r/#{inspect(module)} has no debug info/, fn ->
+        build_bundle_call_graph!(ir_plt, [module])
+      end
     end
   end
 
@@ -1546,18 +1584,6 @@ defmodule Hologram.CompilerTest do
       refute opts
              |> build_bundle_inputs()
              |> Map.has_key?(:hologram_modules)
-    end
-
-    test "names the Elixir modules compiled from their BEAM files, sorted, each once", %{
-      opts: opts
-    } do
-      std_lib_modules = Reflection.list_std_lib_elixir_modules()
-      assert build_bundle_inputs(opts).bytecode_elixir_modules == Enum.sort(std_lib_modules)
-
-      Application.put_env(:hologram, :bytecode_elixir_modules, [Module2, Enum, Module1, Module2])
-
-      assert build_bundle_inputs(opts).bytecode_elixir_modules ==
-               Enum.sort([Module1, Module2 | std_lib_modules])
     end
 
     test "names the client stack traces setting", %{opts: opts} do
@@ -5422,8 +5448,8 @@ defmodule Hologram.CompilerTest do
                ~s/$Interpreter_defineErlangFunctionCopy(m, "helper", 1,/
     end
 
-    # The page's copy set leaves helper/1 out, as it does when another bundle owns helper/1, but the
-    # page's copy of run/1 calls helper/1's copy in the page's own output.
+    # The page's MFAs leave helper/1 out, as they do when another bundle owns helper/1, but the page's
+    # copy of run/1 calls helper/1's copy in the page's own output.
     @tag :tmp_dir
     test "holds the waiting copy of a local function another bundle owns in a page script", %{
       ir_plt: ir_plt,
@@ -5432,22 +5458,59 @@ defmodule Hologram.CompilerTest do
     } do
       mfa_sets = %{
         @mfa_sets
-        | copy_mfas: MapSet.new([{module, :helper, 1}, {module, :run, 1}])
+        | async_mfas: MapSet.new([{Module1, :action, 3}]),
+          copy_mfas: MapSet.new([{module, :helper, 1}, {module, :run, 1}])
       }
 
+      waiting_graph =
+        Digraph.add_edges(Digraph.new(), [
+          {{Module1, :action, 3}, {module, :run, 1}},
+          {{module, :run, 1}, {module, :helper, 1}}
+        ])
+
+      page_mfas = List.delete(mfas, {module, :helper, 1})
+
+      copy_mfas =
+        list_page_copy_mfas([{Module1, :action, 3} | page_mfas], mfa_sets, waiting_graph)
+
       opts = [
-        copy_mfas: MapSet.new([{module, :run, 1}]),
+        copy_mfas: copy_mfas,
         erlang_info_plt: erlang_info_plt([module]),
         js_dir: @js_dir
       ]
 
-      js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
+      js = build_page_js(page_mfas, ir_plt, PLT.start(), mfa_sets, opts)
 
       assert compiled_module_js(js, module) =~
                ~s/$Interpreter_defineErlangFunctionCopy(m, "run", 1, async (x0) => {/
 
       assert compiled_module_js(js, module) =~
                ~s/$Interpreter_defineErlangFunctionCopy(m, "helper", 1, async (x0) => {/
+    end
+
+    @tag :tmp_dir
+    test "holds the waiting copies of the given functions only in a page script", %{
+      ir_plt: ir_plt,
+      mfas: mfas,
+      module: module
+    } do
+      mfa_sets = %{@mfa_sets | copy_mfas: MapSet.new([{module, :run, 1}])}
+
+      opts = [
+        # Shared by the pages of a build, whose copies differ.
+        compiled_erlang_plt: PLT.start(),
+        erlang_info_plt: erlang_info_plt([module]),
+        js_dir: @js_dir
+      ]
+
+      copy_js = ~s/$Interpreter_defineErlangFunctionCopy(/
+
+      waiting_js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, opts)
+      assert compiled_module_js(waiting_js, module) =~ copy_js
+
+      not_waiting_opts = [{:copy_mfas, MapSet.new()} | opts]
+      not_waiting_js = build_page_js(mfas, ir_plt, PLT.start(), mfa_sets, not_waiting_opts)
+      refute compiled_module_js(not_waiting_js, module) =~ copy_js
     end
 
     @tag :tmp_dir
@@ -6477,6 +6540,16 @@ defmodule Hologram.CompilerTest do
       end
     end
 
+    @tag :tmp_dir
+    test "raises for a module without debug info, naming it", %{tmp_dir: tmp_dir} do
+      module = Hologram.Test.CompilerTest.NoDebugInfoIR
+      write_elixir_module_without_debug_info(module, tmp_dir)
+
+      assert_raise Hologram.CompileError, ~r/#{inspect(module)} has no debug info/, fn ->
+        build_ir_plt(modules: [module])
+      end
+    end
+
     test "fills the given PLT" do
       plt = PLT.start()
 
@@ -6884,6 +6957,22 @@ defmodule Hologram.CompilerTest do
       ir_plt = PLT.start()
 
       assert build_missing_ir!(ir_plt, [Module1]) == ir_plt
+    end
+
+    test "reads a module recompiled in memory from its BEAM file" do
+      module = Module26
+      {^module, bytecode, _beam_path} = :code.get_object_code(module)
+      {:module, ^module} = :code.load_binary(module, [], bytecode)
+
+      on_exit(fn ->
+        :code.purge(module)
+        {:module, ^module} = :code.load_file(module)
+      end)
+
+      ir_plt = build_missing_ir!(PLT.start(), [module])
+
+      assert {:ok, %IR.ModuleDefinition{module: %IR.AtomType{value: ^module}}} =
+               PLT.get(ir_plt, module)
     end
 
     # Reproduces the state Phoenix's code reloader leaves behind in an umbrella:
@@ -9742,7 +9831,7 @@ defmodule Hologram.CompilerTest do
 
         assert [module_js] = erlang_iifes(js)
         assert defined_erlang_functions(module_js, module) == defined_functions
-        assert {^module_js, _names} = PLT.get!(plt, {:js, module, functions, []})
+        assert {^module_js, _names} = PLT.get!(plt, {:js, module, functions, [], []})
       end
     end
 
@@ -13282,6 +13371,16 @@ defmodule Hologram.CompilerTest do
       assert list_page_copy_mfas(mfas, mfa_sets, waiting_graph) ==
                MapSet.new([{Module3, :mapper, 2}])
     end
+
+    test "a page holds the copy of a function of its modules that another bundle owns", %{
+      mfa_sets: mfa_sets,
+      waiting_graph: waiting_graph
+    } do
+      mfas = [{Module1, :action, 3}, {Module2, :other, 0}]
+
+      assert list_page_copy_mfas(mfas, mfa_sets, waiting_graph) ==
+               MapSet.new([{Module2, :helper, 1}])
+    end
   end
 
   describe "list_page_links/2" do
@@ -14165,6 +14264,22 @@ defmodule Hologram.CompilerTest do
       assert info.beam_path == consolidated_beam_path
     end
 
+    test "builds no IR of an Erlang module when every Elixir module is BEAM-built" do
+      call_graph =
+        CallGraph.start(
+          beam_elixir_modules: :all,
+          erlang_info_plt: PLT.start(),
+          erlang_js_dir: @erlang_js_dir
+        )
+
+      ir_plt = PLT.start()
+
+      patch_erlang_modules!(call_graph, ir_plt, [CallGraphModule47, :lists])
+
+      assert PLT.keys(ir_plt) == [CallGraphModule47]
+      assert PLT.member?(call_graph.erlang_info_plt, :lists)
+    end
+
     test "builds no IR of a BEAM-built Elixir module whose BEAM file is gone" do
       module = Hologram.Test.Fixtures.Compiler.NotExisting
 
@@ -14351,6 +14466,26 @@ defmodule Hologram.CompilerTest do
                 %{Hologram.Reflection => old_info}}
 
       assert PLT.get!(plt, Hologram.Reflection) == Reflection.beam_info(beam_path)
+    end
+
+    test "keeps a module recompiled in memory that left the listing, by its file in the code path",
+         %{empty_diff: empty_diff} do
+      module = Module26
+      {^module, bytecode, beam_path} = :code.get_object_code(module)
+      {:module, ^module} = :code.load_binary(module, [], bytecode)
+
+      on_exit(fn ->
+        :code.purge(module)
+        {:module, ^module} = :code.load_file(module)
+      end)
+
+      old_info = %{Reflection.beam_info(beam_path) | digest: 1}
+      plt = PLT.put(PLT.start(), module, old_info)
+
+      result = patch_module_info_plt!(plt, nil, MapSet.new([module]), [], MapSet.new())
+
+      assert result == {%{empty_diff | edited_modules: [module]}, true, %{module => old_info}}
+      assert PLT.get!(plt, module) == Reflection.beam_info(beam_path)
     end
 
     test "removes a module that left the listing when the path the VM names has no file", %{
