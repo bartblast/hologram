@@ -1,4 +1,4 @@
-defmodule Hologram.Stdlib.OTP.CalendarSuiteTest do
+defmodule Hologram.Conformance.OTP.CalendarSuiteTest do
   use Hologram.Test.StdlibCase, async: false
 
   test "calendar_SUITE", %{tmp_dir: tmp_dir} do

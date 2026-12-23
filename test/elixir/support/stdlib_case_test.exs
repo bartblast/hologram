@@ -1,7 +1,7 @@
 defmodule Hologram.Test.StdlibCaseTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Test.StdlibCase, only: [from_otp: 2, problems: 3, summary: 2]
+  import Hologram.Test.StdlibCase, only: [before_otp: 2, from_otp: 2, problems: 3, summary: 2]
 
   @cases [
     %{module: :my_module, name: :a, groups: []},
@@ -16,6 +16,14 @@ defmodule Hologram.Test.StdlibCaseTest do
     %{module: :my_module, name: :a, groups: [%{id: 1, name: :outer}, %{id: 2, name: :inner}]},
     %{module: :my_module, name: :b, groups: [%{id: 1, name: :outer}]}
   ]
+
+  test "before_otp/2" do
+    release = String.to_integer(System.otp_release())
+    case_list = [{"my reason", [:a]}]
+
+    assert before_otp(release + 1, case_list) == case_list
+    assert before_otp(release, case_list) == []
+  end
 
   test "from_otp/2" do
     release = String.to_integer(System.otp_release())
@@ -72,6 +80,29 @@ defmodule Hologram.Test.StdlibCaseTest do
 
       assert problems(@grouped_cases, results, failing: [{"", [:a]}], not_run: []) ==
                [":a is listed as failing, but it didn't fail"]
+    end
+
+    test "finds a case listed as failing that timed out, also when it failed in another of its groups" do
+      results = [
+        result(:a, {:failed, "my message"}),
+        result(:a, {:failed, {:timeout, 1_000}}, [:outer]),
+        result(:b, {:failed, {:timeout, 1_000}}, [:outer])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [{"", [:a, :b]}], not_run: []) == [
+               ":a in :outer is listed as failing, but it timed out, so list it as not run: " <>
+                 "no answer within 1000 ms",
+               ":b is listed as failing, but it timed out, so list it as not run: " <>
+                 "no answer within 1000 ms"
+             ]
+    end
+
+    test "finds a case that timed out and isn't listed" do
+      results = [result(:a, {:failed, {:timeout, 1_000}})]
+
+      assert problems(@cases, results, failing: [], not_run: []) == [
+               ":a failed: no answer within 1000 ms"
+             ]
     end
 
     test "accepts a case listed as failing that has no result" do

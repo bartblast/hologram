@@ -1,4 +1,4 @@
-defmodule Hologram.Stdlib.OTP.SofsSuiteTest do
+defmodule Hologram.Conformance.OTP.SofsSuiteTest do
   use Hologram.Test.StdlibCase, async: false
 
   test "sofs_SUITE", %{tmp_dir: tmp_dir} do

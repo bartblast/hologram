@@ -1,4 +1,4 @@
-defmodule Hologram.Stdlib.Elixir.TupleTest do
+defmodule Hologram.Conformance.Elixir.TupleTest do
   use Hologram.Test.StdlibCase, async: false
 
   @failing [

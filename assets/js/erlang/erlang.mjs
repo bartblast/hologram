@@ -3142,7 +3142,10 @@ const Erlang = {
 
   // Start append_element/2
   "append_element/2": (tuple, term) => {
-    if (!Type.isTuple(tuple)) {
+    // The max tuple size on the BEAM
+    const MAX_ARITY = 16_777_215;
+
+    if (!Type.isTuple(tuple) || Type.tupleSize(tuple) >= MAX_ARITY) {
       Interpreter.raiseBifError("badarg", "erlang", "append_element", [
         tuple,
         term,
@@ -6508,9 +6511,13 @@ const Erlang = {
 
   // Start list_to_tuple/1
   "list_to_tuple/1": (list) => {
-    if (!Type.isProperList(list)) {
+    // The max tuple size on the BEAM
+    const MAX_ARITY = 16_777_215;
+
+    if (!Type.isProperList(list) || Type.listLength(list) > MAX_ARITY) {
       Interpreter.raiseBifError("badarg", "erlang", "list_to_tuple", [list]);
     }
+
     return Type.tuple(Type.listToArray(list));
   },
   // End list_to_tuple/1
@@ -6761,6 +6768,54 @@ const Erlang = {
     return Type.tuple(data);
   },
   // End make_tuple/2
+  // Deps: []
+
+  // Start make_tuple/3
+  "make_tuple/3": (arity, defaultValue, initList) => {
+    // The max tuple size on the BEAM
+    const MAX_ARITY = 16_777_215n;
+
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "make_tuple", [
+        arity,
+        defaultValue,
+        initList,
+      ]);
+
+    if (
+      !Type.isInteger(arity) ||
+      Type.integerToBigInt(arity) < 0n ||
+      Type.integerToBigInt(arity) > MAX_ARITY ||
+      !Type.isProperList(initList)
+    ) {
+      raiseBadarg();
+    }
+
+    const size = Type.integerToNumber(arity);
+    const data = Array(size).fill(defaultValue);
+
+    for (const item of Type.listItems(initList)) {
+      if (!Type.isTupleOfSize(item, 2)) {
+        raiseBadarg();
+      }
+
+      const position = Type.tupleGet(item, 0);
+
+      if (
+        !Type.isInteger(position) ||
+        Type.integerToBigInt(position) < 1n ||
+        Type.integerToBigInt(position) > BigInt(size)
+      ) {
+        raiseBadarg();
+      }
+
+      // The position is one-based, so we need to compensate
+      data[Type.integerToNumber(position) - 1] = Type.tupleGet(item, 1);
+    }
+
+    return Type.tuple(data);
+  },
+  // End make_tuple/3
   // Deps: []
 
   // Start map_get/2
