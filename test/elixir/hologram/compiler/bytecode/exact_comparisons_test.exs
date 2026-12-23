@@ -89,6 +89,40 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisonsTest do
       assert condition(context, [{:x, 0}, {:literal, {1, 2, 3, 4, 5}}], false) == :error
     end
 
+    test "the name of a node without distribution matches the client's node name too", %{
+      context: context
+    } do
+      operands = [{:x, 0}, {:atom, :nonode@nohost}]
+
+      assert {:ok, "(x0 === c0 || x0 === c1)", new_context} = condition(context, operands, false)
+
+      assert new_context.constants == %{
+               hologram_client: {"c1", ~s/Type.atom("hologram_client")/},
+               nonode@nohost: {"c0", ~s/Type.atom("nonode@nohost")/}
+             }
+
+      assert js(context, operands, true) == "(x0 !== c0 && x0 !== c1)"
+
+      assert js(context, Enum.reverse(operands), false) == "(x0 === c0 || x0 === c1)"
+      assert js(context, Enum.reverse(operands), true) == "(x0 !== c0 && x0 !== c1)"
+    end
+
+    test "the name of a node without distribution in a tuple", %{context: context} do
+      operands = [{:x, 0}, {:literal, {:nonode@nohost, 1}}]
+
+      check =
+        "Type.isTupleOfSize(x0, 2) && " <>
+          "(Type.tupleGet(x0, 0) === c0 || Type.tupleGet(x0, 0) === c1) && " <>
+          "Type.tupleGet(x0, 1) === 1"
+
+      assert js(context, operands, false) == check
+      assert js(context, operands, true) == "!(#{check})"
+    end
+
+    test "the client's node name matches only itself", %{context: context} do
+      assert js(context, [{:x, 0}, {:atom, :hologram_client}], false) == "x0 === c0"
+    end
+
     test "a constant on the left", %{context: context} do
       assert js(context, [{:atom, :a}, {:x, 0}], false) == "x0 === c0"
       assert js(context, [{:integer, 5}, {:x, 0}], true) == "x0 !== 5"
@@ -147,6 +181,17 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisonsTest do
         assert {:ok, _js, new_context} = condition(context, [{:x, 0}, operand], false)
         assert new_context.calls == MapSet.new()
       end
+    end
+  end
+
+  describe "matched_atoms/1" do
+    test "the name of a node without distribution" do
+      assert matched_atoms(:nonode@nohost) == [:nonode@nohost, :hologram_client]
+    end
+
+    test "any other atom" do
+      assert matched_atoms(:a) == [:a]
+      assert matched_atoms(:hologram_client) == [:hologram_client]
     end
   end
 end

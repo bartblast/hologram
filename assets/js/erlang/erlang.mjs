@@ -5779,8 +5779,8 @@ const Erlang = {
   // End iolist_to_binary/1
   // Deps: [:erlang.list_to_binary/1]
 
-  // OTP's version is Erlang code that compares the node name with nonode@nohost, so compiled it would
-  // return true for the client's node name.
+  // OTP's version is Erlang code that gives the same when compiled, but it reaches
+  // erts_internal:dynamic_node_name/0 and persistent_term, which a constant answer doesn't need.
   // Start is_alive/0
   "is_alive/0": () => {
     return Type.boolean(false);
@@ -7876,8 +7876,8 @@ const Erlang = {
   // End send_after/4
   // Deps: [:erlang._start_timer/5]
 
-  // OTP's version is Erlang code whose guard compares the node with nonode@nohost, so compiled it
-  // would accept the client's node name. Both names are refused here.
+  // OTP's version is Erlang code, but compiled it would reach the auth server, which the client doesn't
+  // have. Both nonode@nohost and the client's node name are refused.
   // Start set_cookie/2
   "set_cookie/2": (node, cookie) => {
     if (

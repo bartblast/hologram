@@ -91,7 +91,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
           "Type.atomText(#{selector})",
           pairs,
           fail,
-          &encode_name/1
+          &encode_atom_case(&1, pairs)
         )
 
       # Relies on the form Type.integer gives each integer: a number inside the safe range, a BigInt
@@ -165,6 +165,17 @@ defmodule Hologram.Compiler.Bytecode.Instructions.Moves do
 
     {"Type.isRecordTuple(#{term}, #{encode_name(tag)}, #{size})",
      Context.put_alias(term_context, tag)}
+  end
+
+  # The JS after case for an atom, with a label more for each other atom it matches (see
+  # ExactComparisons.matched_atoms/1), unless the code has a case of its own for that one.
+  defp encode_atom_case(atom, pairs) do
+    atom
+    |> ExactComparisons.matched_atoms()
+    |> Enum.reject(fn matched ->
+      matched != atom and Enum.any?(pairs, &match?([{:atom, ^matched}, _label], &1))
+    end)
+    |> Enum.map_join(": case ", &encode_name/1)
   end
 
   defp encode_name(atom) do

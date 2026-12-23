@@ -426,6 +426,101 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
     end
   end
 
+  describe "server calls, to another node and to the own node" do
+    # Gives the result or what was raised, and the next message, since nothing may be left behind.
+    defp assert_server_calls_like_beam(module, requests, names_with_results, tmp_dir) do
+      source =
+        source(module, "f/1", """
+        f(Name) ->
+          Result = try request(Name) catch Class:Reason -> {Class, Reason} end,
+          {Result, next()}.
+        #{requests}
+        """)
+
+      calls = Enum.map(names_with_results, fn {name, _result} -> {:f, [name]} end)
+      results = Enum.map(names_with_results, fn {_name, result} -> {:ok, {result, :none}} end)
+
+      modules =
+        [GenServer, Node, Process, :erts_internal, :gen, :gen_server, :lists] ++
+          [:net_adm, :net_kernel, :rpc]
+
+      other_modules =
+        Enum.map(modules, fn other_module ->
+          {^other_module, binary, _file} = :code.get_object_code(other_module)
+          binary
+        end)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir, other_modules) == results
+    end
+
+    test "GenServer.call/2,3", %{tmp_dir: tmp_dir} do
+      # The own node's name differs on the two sides, so it's left out of the exit reason.
+      requests = """
+      request(other_node) -> 'Elixir.GenServer':call({n, a@b}, m);
+      request(other_node_infinity) -> 'Elixir.GenServer':call({n, a@b}, m, infinity);
+      request(own_node) ->
+        Server = {requests_test_nobody, node()},
+        try 'Elixir.GenServer':call(Server, m)
+        catch exit:{Reason, {'Elixir.GenServer', call, [Server, m, 5000]}} -> {exit, Reason}
+        end.
+      """
+
+      names_with_results = [
+        other_node: {:exit, {{:nodedown, :a@b}, {GenServer, :call, [{:n, :a@b}, :m, 5000]}}},
+        other_node_infinity:
+          {:exit, {{:nodedown, :a@b}, {GenServer, :call, [{:n, :a@b}, :m, :infinity]}}},
+        own_node: {:exit, :noproc}
+      ]
+
+      assert_server_calls_like_beam(
+        :requests_test_server_call,
+        requests,
+        names_with_results,
+        tmp_dir
+      )
+    end
+
+    test "GenServer.multi_call/4 and Node.ping/1", %{tmp_dir: tmp_dir} do
+      requests = """
+      request(multi_call) -> 'Elixir.GenServer':multi_call([a@b, c@d], n, m, 5000);
+      request(ping_other_node) -> 'Elixir.Node':ping(a@b);
+      request(ping_own_node) -> 'Elixir.Node':ping(node()).
+      """
+
+      names_with_results = [
+        multi_call: {[], [:a@b, :c@d]},
+        ping_other_node: :pang,
+        ping_own_node: :pang
+      ]
+
+      assert_server_calls_like_beam(
+        :requests_test_multi_call,
+        requests,
+        names_with_results,
+        tmp_dir
+      )
+    end
+
+    test ":rpc.server_call/4 and :rpc.multi_server_call/3", %{tmp_dir: tmp_dir} do
+      requests = """
+      request(server_call) -> rpc:server_call(a@b, n, reply, m);
+      request(multi_server_call) -> rpc:multi_server_call([a@b, c@d], n, m).
+      """
+
+      names_with_results = [
+        server_call: {:error, :nodedown},
+        multi_server_call: {[], [:a@b, :c@d]}
+      ]
+
+      assert_server_calls_like_beam(
+        :requests_test_server_call_rpc,
+        requests,
+        names_with_results,
+        tmp_dir
+      )
+    end
+  end
+
   describe "Node.spawn/2,3,4,5, Node.spawn_link/2,4 and Node.spawn_monitor/2,4" do
     # Starts a process on the node in each form. A process on another node must not run anything, so
     # ran would come as one more message.
