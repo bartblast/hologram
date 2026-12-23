@@ -174,10 +174,6 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
       assert erlang_signs(~S|f(X) -> io:format("~p", [X]).|) == @heavy
       assert erlang_signs(~S|f(X) -> io:format(X, []).|) == @heavy
       assert erlang_signs(~S|f(X) -> io_lib:format("~s", [X], []).|) == @heavy
-      assert erlang_signs(~S|f(X) -> 'Elixir.String':capitalize(X, ascii).|) == []
-
-      assert erlang_signs(~S|f(X) -> 'Elixir.String':capitalize(X, greek).|) ==
-               [option: :greek_casing]
     end
 
     test "compiled, with the format picked by a case" do
@@ -376,11 +372,6 @@ defmodule Hologram.Compiler.Bytecode.OptionCallsTest do
     test "file:write/2" do
       # The sign comes from its call of io:request/2.
       assert module_signs(:file)[{:write, 2}] == [option: :pretty_print]
-    end
-
-    test "String" do
-      signs = module_signs(String)
-      assert signs[{:capitalize, 1}] == []
     end
   end
 end

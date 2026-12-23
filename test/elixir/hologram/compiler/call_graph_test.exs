@@ -75,18 +75,16 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   alias String.Chars.Hologram.Test.Fixtures.Compiler.CallGraph.Module12, as: StringCharsModule12
 
-  # A callee of reach_modules_with_capitalize/2's modules that stands for a call of
-  # String.capitalize/2 by its name alone (see reach_callee_ir/1).
-  @capitalize_by_name {:by_name, :capitalize, 2}
+  # The calls of :io_lib.format/2 in reach_modules_with_format/2 (see reach_callee_ir/1): by its name
+  # alone, with a format that can need the pretty printer, and with one that doesn't.
+  @format_by_name {:by_name, :format, 2}
+  @heavy_format {:io_lib, :format, 2}
+  @light_format {:light_format, 2}
 
-  # The functions of String in reach_modules_with_capitalize/2.
-  @capitalize_mfas [
-    {String, :capitalize, 1},
-    {String, :capitalize, 2},
-    {String, :downcase_after_capitalize, 3}
-  ]
+  # The functions of reach_modules_with_format/2 that lead to the pretty printer.
+  @format_mfas [{:io_lib, :format, 2}, {:io_lib_format, :print, 12}]
 
-  @downcase_greek {String.Unicode, :downcase_greek, 3}
+  @pretty_print {:io_lib_pretty, :print, 2}
 
   @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
@@ -321,12 +319,20 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
   end
 
-  # Builds the given modules into the call graph, from reach_ir/2.
+  # Builds the given modules into the call graph: the Elixir ones from reach_ir/2, and the Erlang ones
+  # from reach_erlang_info/2.
   defp reach_build(call_graph, modules, built_modules) do
-    Enum.each(built_modules, &build(call_graph, reach_ir(modules, &1)))
+    {elixir_modules, erlang_modules} = Enum.split_with(built_modules, &Reflection.alias?/1)
+    Enum.each(elixir_modules, &build(call_graph, reach_ir(modules, &1)))
+
+    for module <- erlang_modules do
+      info = reach_erlang_info(modules, module)
+      build_beam_module(call_graph, module, info, nil)
+      PLT.put(call_graph.erlang_info_plt, module, info)
+    end
   end
 
-  # A call by the name alone, like mod.capitalize(0, 0).
+  # A call by the name alone, like mod.format(0, 0).
   defp reach_callee_ir({:by_name, function, arity}) do
     %IR.RemoteFunctionCall{
       module: %IR.Variable{name: :mod, version: 0},
@@ -343,12 +349,12 @@ defmodule Hologram.Compiler.CallGraphTest do
     }
   end
 
-  # A call of String.capitalize/2 with a mode that doesn't need the :greek code.
-  defp reach_callee_ir({:light_capitalize, 2}) do
+  # A call of :io_lib.format/2 with a format that doesn't need the pretty printer.
+  defp reach_callee_ir({:light_format, 2}) do
     %IR.RemoteFunctionCall{
-      module: %IR.AtomType{value: String},
-      function: :capitalize,
-      args: [%IR.IntegerType{value: 0}, %IR.AtomType{value: :default}]
+      module: %IR.AtomType{value: :io_lib},
+      function: :format,
+      args: [%IR.StringType{value: "~s"}, %IR.IntegerType{value: 0}]
     }
   end
 
@@ -358,7 +364,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   # pages and the broadcast callers) first, then the walk. Returns the call graph and the modules
   # the walk built.
   defp reach_cold(modules, roots) do
-    call_graph = start(module_info_plt: reach_module_info_plt(modules))
+    call_graph = reach_start(modules)
     reach_build(call_graph, modules, roots)
 
     built_modules =
@@ -374,7 +380,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   # The graph every module of the given ones builds, which the walk's graph must answer every
   # listing the same as.
   defp reach_full(modules) do
-    call_graph = start(module_info_plt: reach_module_info_plt(modules))
+    call_graph = reach_start(modules)
     reach_build(call_graph, modules, Map.keys(modules))
     call_graph
   end
@@ -398,6 +404,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       records?: Keyword.get(opts, :records?, false),
       skipped: MapSet.new(opts[:skipped] || [])
     }
+  end
+
+  # The info of an Erlang module of the given ones, or of one with no functions, which the runtime's
+  # own entries can reach.
+  defp reach_erlang_info(modules, module) do
+    {_info, functions} = Map.get(modules, module, {%{}, []})
+
+    functions
+    |> Map.new(fn {name, arity, callees} ->
+      calls =
+        Enum.map(callees, fn
+          @format_by_name -> {:option_by_name, :pretty_print}
+          module when is_atom(module) -> {:module, module}
+          mfa -> mfa
+        end)
+
+      {{name, arity}, calls}
+    end)
+    |> erlang_info()
   end
 
   # What list_page_impl_mfas/5 lists for reach_modules/0's page on the graph of the given modules.
@@ -441,9 +466,19 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   defp reach_module_info_plt(modules) do
-    Enum.reduce(modules, PLT.start(), fn {module, {info, _functions}}, plt ->
-      PLT.put(plt, module, info)
-    end)
+    for {module, {info, _functions}} <- modules, Reflection.alias?(module), reduce: PLT.start() do
+      plt -> PLT.put(plt, module, info)
+    end
+  end
+
+  # Starts an empty call graph for the given modules. It has an Erlang info PLT only when some of them
+  # are Erlang modules, since with one the walks ask for every Erlang module they reach.
+  defp reach_start(modules) do
+    module_info_plt = reach_module_info_plt(modules)
+
+    if Enum.all?(modules, fn {module, _definition} -> Reflection.alias?(module) end),
+      do: start(module_info_plt: module_info_plt),
+      else: start(erlang_info_plt: PLT.start(), module_info_plt: module_info_plt)
   end
 
   # A small app for the walk: a page whose template calls a protocol function and creates a TypeA
@@ -551,11 +586,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     })
   end
 
-  # reach_modules/0 with the part of String whose code only the :greek mode needs, and with the page's
-  # template calling the given functions besides its own. String.capitalize/1 stands for a light call,
-  # and String.capitalize/2 for one that can need the :greek code, since reach_callee_ir/1 gives it a
-  # mode the rule doesn't know. The code itself calls the given functions.
-  defp reach_modules_with_capitalize(template_callees, greek_callees \\ []) do
+  # reach_modules/0 with the part of :io_lib's modules that leads to the pretty printer, and with the
+  # page's template calling the given functions besides its own. The pretty printer itself calls the
+  # other given functions.
+  defp reach_modules_with_format(template_callees, pretty_callees \\ []) do
     Map.merge(reach_modules(), %{
       ReachTest.Page =>
         {%{page?: true, layout_module: ReachTest.Layout},
@@ -564,14 +598,9 @@ defmodule Hologram.Compiler.CallGraphTest do
            {:template, 0,
             [{ReachTest.Proto, :fun, 1}, {ReachTest.TypeA, :__struct__, 0} | template_callees]}
          ]},
-      String =>
-        {%{},
-         [
-           {:capitalize, 1, [{String, :downcase_after_capitalize, 3}]},
-           {:capitalize, 2, [{String, :downcase_after_capitalize, 3}]},
-           {:downcase_after_capitalize, 3, [{String.Unicode, :downcase_greek, 3}]}
-         ]},
-      String.Unicode => {%{}, [{:downcase_greek, 3, greek_callees}]}
+      :io_lib => {%{}, [{:format, 2, [{:io_lib_format, :print, 12}]}]},
+      :io_lib_format => {%{}, [{:print, 12, [@pretty_print]}]},
+      :io_lib_pretty => {%{}, [{:print, 2, pretty_callees}]}
     })
   end
 
@@ -908,7 +937,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       add_non_discoverable_edges(call_graph)
 
       assert option_edges(call_graph) == [
-               {option_by_name_vertex(:greek_casing), option_vertex(:greek_casing)},
                {option_by_name_vertex(:pretty_print), option_vertex(:pretty_print)},
                {option_by_name_vertex(:unknown_feature), option_vertex(:unknown_feature)},
                {{:logger, :_format_message, 2}, option_vertex(:pretty_print)}
@@ -1444,15 +1472,15 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "function definition IR, with gated calls", %{empty_call_graph: call_graph} do
-      from = {String, :downcase_after_capitalize, 3}
-      to = {String.Unicode, :downcase_greek, 3}
-      gated_call = gated_call_vertex(:greek_casing, from, to)
+      from = {:io_lib_format, :print, 12}
+      to = {:io_lib_pretty, :print, 2}
+      gated_call = gated_call_vertex(:pretty_print, from, to)
 
-      args = List.duplicate(%IR.IntegerType{value: 0}, 3)
+      args = List.duplicate(%IR.IntegerType{value: 0}, 2)
 
       remote_call = %IR.RemoteFunctionCall{
-        module: %IR.AtomType{value: String.Unicode},
-        function: :downcase_greek,
+        module: %IR.AtomType{value: :io_lib_pretty},
+        function: :print,
         args: args
       }
 
@@ -1461,8 +1489,8 @@ defmodule Hologram.Compiler.CallGraphTest do
           module: %IR.AtomType{value: :erlang},
           function: function,
           args: [
-            %IR.AtomType{value: String.Unicode},
-            %IR.AtomType{value: :downcase_greek},
+            %IR.AtomType{value: :io_lib_pretty},
+            %IR.AtomType{value: :print},
             %IR.ListType{data: args}
           ]
         }
@@ -1483,11 +1511,11 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "function definition IR, with a call of a gated function in another function", %{
       empty_call_graph: call_graph
     } do
-      ir = reach_callee_ir({String.Unicode, :downcase_greek, 3})
+      ir = reach_callee_ir({:io_lib_pretty, :print, 2})
       build(call_graph, ir, {Module1, :my_fun, 1})
 
       assert sorted_edges(call_graph) == [
-               {{Module1, :my_fun, 1}, {String.Unicode, :downcase_greek, 3}}
+               {{Module1, :my_fun, 1}, {:io_lib_pretty, :print, 2}}
              ]
     end
 
@@ -2877,15 +2905,15 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "builds the module of a gated function that only a chunk's code can need" do
       modules =
-        [{String, :capitalize, 1}]
-        |> reach_modules_with_capitalize()
+        [@light_format]
+        |> reach_modules_with_format()
         |> Map.put(
           ReachTest.Proto.TypeB,
-          reach_impl(ReachTest.TypeB, [{String, :capitalize, 2}])
+          reach_impl(ReachTest.TypeB, [@heavy_format])
         )
 
-      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
-      refute String.Unicode in modules(call_graph)
+      {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      refute :io_lib_pretty in built_modules
 
       result =
         build_chunk_reach(
@@ -2895,24 +2923,23 @@ defmodule Hologram.Compiler.CallGraphTest do
           &reach_build(call_graph, modules, &1)
         )
 
-      assert String.Unicode in result.built_modules
-      assert String.Unicode in modules(call_graph)
+      assert :io_lib_pretty in result.built_modules
     end
 
-    # The page calls no function of String itself, so its walk leaves no gated call. The rule its
+    # The page calls no function of :io_lib itself, so its walk leaves no gated call. The rule its
     # call by name turns off for the chunks opens the one of the chunk's own code.
     test "builds the module of a gated function when only a page calls a guarded one by its name" do
       modules =
-        [@capitalize_by_name]
-        |> reach_modules_with_capitalize()
+        [@format_by_name]
+        |> reach_modules_with_format()
         |> Map.put(
           ReachTest.Proto.TypeB,
-          reach_impl(ReachTest.TypeB, [{String, :capitalize, 1}])
+          reach_impl(ReachTest.TypeB, [@light_format])
         )
 
-      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
-      refute String.Unicode in modules(call_graph)
-      add_edge(call_graph, option_by_name_vertex(:greek_casing), option_vertex(:greek_casing))
+      {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      refute :io_lib_pretty in built_modules
+      add_edge(call_graph, option_by_name_vertex(:pretty_print), option_vertex(:pretty_print))
 
       result =
         build_chunk_reach(
@@ -2922,18 +2949,18 @@ defmodule Hologram.Compiler.CallGraphTest do
           &reach_build(call_graph, modules, &1)
         )
 
-      assert String.Unicode in result.built_modules
+      assert :io_lib_pretty in result.built_modules
     end
 
     test "builds the module of a page's gated function when only a chunk calls a guarded one by its name" do
       modules =
-        [{String, :capitalize, 1}]
-        |> reach_modules_with_capitalize()
-        |> Map.put(ReachTest.Proto.TypeB, reach_impl(ReachTest.TypeB, [@capitalize_by_name]))
+        [@light_format]
+        |> reach_modules_with_format()
+        |> Map.put(ReachTest.Proto.TypeB, reach_impl(ReachTest.TypeB, [@format_by_name]))
 
-      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
-      refute String.Unicode in modules(call_graph)
-      add_edge(call_graph, option_by_name_vertex(:greek_casing), option_vertex(:greek_casing))
+      {call_graph, built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
+      refute :io_lib_pretty in built_modules
+      add_edge(call_graph, option_by_name_vertex(:pretty_print), option_vertex(:pretty_print))
 
       result =
         build_chunk_reach(
@@ -2943,7 +2970,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           &reach_build(call_graph, modules, &1)
         )
 
-      assert String.Unicode in result.built_modules
+      assert :io_lib_pretty in result.built_modules
     end
 
     test "builds an exception type no code names and what only its message function calls" do
@@ -3244,7 +3271,6 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       expected = [
         {{Module52, :by_name, 2}, option_by_name_vertex(:pretty_print)},
-        {{Module52, :heavy_capitalize, 2}, option_vertex(:greek_casing)},
         {{Module52, :heavy_format, 1}, option_vertex(:pretty_print)}
       ]
 
@@ -4135,20 +4161,20 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "a gated function is built and reached once some code can need it" do
       light =
-        reach_modules_with_capitalize([{String, :capitalize, 1}], [{ReachTest.Late, :fun, 0}])
+        reach_modules_with_format([@light_format], [{ReachTest.Late, :fun, 0}])
 
       # The page still makes its light call, since a grown reach keeps what an edit stops calling.
       heavy =
-        reach_modules_with_capitalize(
-          [{String, :capitalize, 1}, {String, :capitalize, 2}],
+        reach_modules_with_format(
+          [@light_format, @heavy_format],
           [{ReachTest.Late, :fun, 0}]
         )
 
       roots = [ReachTest.Page, ReachTest.Caller]
 
       {call_graph, built_modules} = reach_cold(light, roots)
-      assert String in built_modules
-      refute String.Unicode in built_modules
+      assert :io_lib_format in built_modules
+      refute :io_lib_pretty in built_modules
       assert MapSet.size(reach_state(call_graph).pending_gated_calls) == 1
 
       ir_plt = PLT.put(PLT.start(), ReachTest.Page, reach_ir(heavy, ReachTest.Page))
@@ -4156,7 +4182,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       patch(call_graph, ir_plt, diff)
 
       grown_modules = build_reach(call_graph, diff, &reach_build(call_graph, heavy, &1))
-      assert Enum.sort(grown_modules) == [ReachTest.Late, String.Unicode]
+      assert Enum.sort(grown_modules) == [ReachTest.Late, :io_lib_pretty]
 
       {cold_call_graph, _built_modules} = reach_cold(heavy, roots)
 
@@ -4229,10 +4255,10 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "a page listing leaves out a gated function no code needs any more" do
       heavy =
-        reach_modules_with_capitalize([{String, :capitalize, 2}], [{ReachTest.Late, :fun, 0}])
+        reach_modules_with_format([@heavy_format], [{ReachTest.Late, :fun, 0}])
 
       light =
-        reach_modules_with_capitalize([{String, :capitalize, 1}], [{ReachTest.Late, :fun, 0}])
+        reach_modules_with_format([@light_format], [{ReachTest.Late, :fun, 0}])
 
       roots = [ReachTest.Page, ReachTest.Caller]
 
@@ -4251,25 +4277,21 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "a pending gated call of an edited module that no longer makes it is forgotten" do
-      modules = reach_modules_with_capitalize([{String, :capitalize, 1}])
+      modules = reach_modules_with_format([@light_format])
       roots = [ReachTest.Page, ReachTest.Caller]
 
       edited_modules =
         Map.put(
           modules,
-          String,
-          {%{},
-           [
-             {:capitalize, 1, [{String, :downcase_after_capitalize, 3}]},
-             {:downcase_after_capitalize, 3, []}
-           ]}
+          :io_lib_format,
+          {%{}, [{:print, 12, []}]}
         )
 
       {call_graph, _built_modules} = reach_cold(modules, roots)
 
-      ir_plt = PLT.put(PLT.start(), String, reach_ir(edited_modules, String))
-      diff = narrow_diff_fixture([], [String], [])
-      patch(call_graph, ir_plt, diff)
+      edited_info = reach_erlang_info(edited_modules, :io_lib_format)
+      patch_erlang_modules(call_graph, PLT.start(), %{io_lib_format: edited_info})
+      diff = narrow_diff_fixture([], [:io_lib_format], [])
       build_reach(call_graph, diff, &reach_build(call_graph, edited_modules, &1))
 
       {cold_call_graph, _built_modules} = reach_cold(edited_modules, roots)
@@ -4279,7 +4301,7 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "the reach survives a dump and a load" do
-      modules = reach_modules_with_capitalize([{String, :capitalize, 1}])
+      modules = reach_modules_with_format([@light_format])
       {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page, ReachTest.Caller])
       assert MapSet.size(reach_state(call_graph).pending_gated_calls) == 1
 
@@ -4333,9 +4355,9 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "leads through gated calls" do
-      from = {String, :downcase_after_capitalize, 3}
-      to = {String.Unicode, :downcase_greek, 3}
-      gated_call = gated_call_vertex(:greek_casing, from, to)
+      from = {OtherModule, :gate, 1}
+      to = {OtherModule, :gated, 1}
+      gated_call = gated_call_vertex(:pretty_print, from, to)
 
       call_graph =
         start()
@@ -4447,7 +4469,7 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> File.read!()
         |> SerializationUtils.deserialize()
 
-      assert {7, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
+      assert {8, %{erlang_infos: erlang_infos, graph: ^graph, modules: modules, reach: reach}} =
                deserialized_state
 
       assert erlang_infos == %{}
@@ -4463,7 +4485,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> build(IR.for_module(Module9))
       |> dump(dump_path)
 
-      {7, %{modules: modules}} =
+      {8, %{modules: modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -4478,7 +4500,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       |> start()
       |> dump(dump_path)
 
-      {7, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
+      {8, %{beam_elixir_modules: dumped_beam_elixir_modules}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -4493,7 +4515,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       dump(start(erlang_info_plt: erlang_info_plt), dump_path)
 
-      {7, %{erlang_infos: erlang_infos}} =
+      {8, %{erlang_infos: erlang_infos}} =
         dump_path
         |> File.read!()
         |> SerializationUtils.deserialize()
@@ -4513,7 +4535,7 @@ defmodule Hologram.Compiler.CallGraphTest do
              |> Path.dirname()
              |> File.ls!() == [Path.basename(dump_path)]
 
-      assert {7, _state} =
+      assert {8, _state} =
                dump_path
                |> File.read!()
                |> SerializationUtils.deserialize()
@@ -4593,11 +4615,11 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   test "gated_call_vertex/3" do
-    from = {String, :downcase_after_capitalize, 3}
-    to = {String.Unicode, :downcase_greek, 3}
+    from = {:io_lib_format, :print, 12}
+    to = {:io_lib_pretty, :print, 2}
 
-    assert gated_call_vertex(:greek_casing, from, to) ==
-             {:gated_call, from, option_vertex(:greek_casing), to}
+    assert gated_call_vertex(:pretty_print, from, to) ==
+             {:gated_call, from, option_vertex(:pretty_print), to}
   end
 
   describe "has_edge?/3" do
@@ -5411,10 +5433,10 @@ defmodule Hologram.Compiler.CallGraphTest do
     } do
       modules =
         []
-        |> reach_modules_with_capitalize()
+        |> reach_modules_with_format()
         |> Map.merge(%{
-          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [{String, :capitalize, 1}]),
-          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [{String, :capitalize, 2}])
+          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [@light_format]),
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [@heavy_format])
         })
 
       call_graph = reach_full(modules)
@@ -5422,11 +5444,11 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       result = list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, [])
 
-      assert {String, :downcase_after_capitalize, 3} in result[ReachTest.TypeA]
-      refute {String.Unicode, :downcase_greek, 3} in result[ReachTest.TypeA]
+      assert {:io_lib_format, :print, 12} in result[ReachTest.TypeA]
+      refute {:io_lib_pretty, :print, 2} in result[ReachTest.TypeA]
 
-      assert {String, :downcase_after_capitalize, 3} in result[ReachTest.TypeB]
-      assert {String.Unicode, :downcase_greek, 3} in result[ReachTest.TypeB]
+      assert {:io_lib_format, :print, 12} in result[ReachTest.TypeB]
+      assert {:io_lib_pretty, :print, 2} in result[ReachTest.TypeB]
     end
 
     test "includes the gated code of a type that can need it when the runtime has the caller only",
@@ -5435,30 +5457,29 @@ defmodule Hologram.Compiler.CallGraphTest do
          } do
       modules =
         []
-        |> reach_modules_with_capitalize()
+        |> reach_modules_with_format()
         |> Map.put(
           ReachTest.Proto.TypeB,
-          reach_impl(ReachTest.TypeB, [{String, :capitalize, 2}])
+          reach_impl(ReachTest.TypeB, [@heavy_format])
         )
 
       call_graph = reach_full(modules)
       entries_by_type = list_chunk_entries([ReachTest.Proto], call_graph.module_info_plt)
-      runtime_mfas = [{String, :capitalize, 2}, {String, :downcase_after_capitalize, 3}]
 
       result =
-        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
+        list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, @format_mfas)
 
-      refute {String, :downcase_after_capitalize, 3} in result[ReachTest.TypeB]
-      assert {String.Unicode, :downcase_greek, 3} in result[ReachTest.TypeB]
+      refute {:io_lib_format, :print, 12} in result[ReachTest.TypeB]
+      assert {:io_lib_pretty, :print, 2} in result[ReachTest.TypeB]
     end
 
     test "includes the gated code of a rule that is off", %{client_protocols: client_protocols} do
       modules =
         []
-        |> reach_modules_with_capitalize()
+        |> reach_modules_with_format()
         |> Map.put(
           ReachTest.Proto.TypeB,
-          reach_impl(ReachTest.TypeB, [{String, :capitalize, 1}])
+          reach_impl(ReachTest.TypeB, [@light_format])
         )
 
       call_graph = reach_full(modules)
@@ -5471,9 +5492,9 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Map.fetch!(ReachTest.TypeB)
       end
 
-      refute @downcase_greek in list_mfas.([])
-      refute @downcase_greek in list_mfas.([:pretty_print])
-      assert @downcase_greek in list_mfas.([:greek_casing])
+      refute @pretty_print in list_mfas.([])
+      refute @pretty_print in list_mfas.([:unknown_feature])
+      assert @pretty_print in list_mfas.([:pretty_print])
 
       assert get_graph(call_graph) == graph
     end
@@ -5483,10 +5504,10 @@ defmodule Hologram.Compiler.CallGraphTest do
          %{client_protocols: client_protocols} do
       modules =
         []
-        |> reach_modules_with_capitalize()
+        |> reach_modules_with_format()
         |> Map.merge(%{
-          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [{String, :capitalize, 1}]),
-          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [@capitalize_by_name])
+          ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [@light_format]),
+          ReachTest.Proto.TypeB => reach_impl(ReachTest.TypeB, [@format_by_name])
         })
 
       call_graph = reach_full(modules)
@@ -5496,11 +5517,11 @@ defmodule Hologram.Compiler.CallGraphTest do
         list_chunk_mfas_by_type(call_graph, entries_by_type, client_protocols, runtime_mfas)
       end
 
-      result = list_mfas.(@capitalize_mfas)
-      refute @downcase_greek in result[ReachTest.TypeA]
-      assert @downcase_greek in result[ReachTest.TypeB]
+      result = list_mfas.(@format_mfas)
+      refute @pretty_print in result[ReachTest.TypeA]
+      assert @pretty_print in result[ReachTest.TypeB]
 
-      refute @downcase_greek in list_mfas.([@downcase_greek | @capitalize_mfas])[ReachTest.TypeB]
+      refute @pretty_print in list_mfas.([@pretty_print | @format_mfas])[ReachTest.TypeB]
     end
 
     test "includes what an exception type's message function calls", %{
@@ -5747,14 +5768,14 @@ defmodule Hologram.Compiler.CallGraphTest do
   end
 
   describe "list_chunk_mfas_with_off_rules/5" do
-    # Lists on the graph of reach_modules_with_capitalize/2 with the given callees of the page's
-    # template, of TypeB's implementation and of the :greek code, and the given modules put in. Returns
-    # the rules that are off, and whether TypeB's chunks and the page have the :greek code.
+    # Lists on the graph of reach_modules_with_format/2 with the given callees of the page's
+    # template, of TypeB's implementation and of the pretty printer, and the given modules put in.
+    # Returns the rules that are off, and whether TypeB's chunks and the page have the pretty printer.
     defp list_with_off_rules(callees, runtime_mfas \\ [], other_modules \\ %{}) do
       call_graph =
         callees
         |> Keyword.get(:page, [])
-        |> reach_modules_with_capitalize(Keyword.get(callees, :greek, []))
+        |> reach_modules_with_format(Keyword.get(callees, :pretty, []))
         |> Map.put(
           ReachTest.Proto.TypeB,
           reach_impl(ReachTest.TypeB, Keyword.get(callees, :chunk, []))
@@ -5778,17 +5799,15 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> list_page_mfas_with_analysis(ReachTest.Page)
 
       %{
-        chunk?: @downcase_greek in mfas_by_type[ReachTest.TypeB],
+        chunk?: @pretty_print in mfas_by_type[ReachTest.TypeB],
         chunk_rules: Enum.to_list(off_rules.chunks),
-        page?: @downcase_greek in page_mfas,
+        page?: @pretty_print in page_mfas,
         page_rules: Enum.to_list(off_rules.pages)
       }
     end
 
-    @light_call {String, :capitalize, 1}
-
     test "no rule is off when no code calls a guarded function by its name" do
-      assert list_with_off_rules(page: [@light_call], chunk: [@light_call]) == %{
+      assert list_with_off_rules(page: [@light_format], chunk: [@light_format]) == %{
                chunk?: false,
                chunk_rules: [],
                page?: false,
@@ -5797,48 +5816,49 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "a call by name in the runtime turns the rule off for the pages and the chunks" do
-      modules = %{ReachTest.Late => {%{}, [{:fun, 0, [@capitalize_by_name]}]}}
+      modules = %{ReachTest.Late => {%{}, [{:fun, 0, [@format_by_name]}]}}
 
       assert list_with_off_rules(
-               [page: [@light_call], chunk: [@light_call]],
+               [page: [@light_format], chunk: [@light_format]],
                [{ReachTest.Late, :fun, 0}],
                modules
              ) == %{
                chunk?: true,
-               chunk_rules: [:greek_casing],
+               chunk_rules: [:pretty_print],
                page?: true,
-               page_rules: [:greek_casing]
+               page_rules: [:pretty_print]
              }
     end
 
     test "a call by name in a chunk turns the rule off for the pages and the other chunks" do
       modules = %{
-        ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [@capitalize_by_name])
+        ReachTest.Proto.TypeA => reach_impl(ReachTest.TypeA, [@format_by_name])
       }
 
-      assert list_with_off_rules([page: [@light_call], chunk: [@light_call]], [], modules) == %{
-               chunk?: true,
-               chunk_rules: [:greek_casing],
-               page?: true,
-               page_rules: [:greek_casing]
-             }
+      assert list_with_off_rules([page: [@light_format], chunk: [@light_format]], [], modules) ==
+               %{
+                 chunk?: true,
+                 chunk_rules: [:pretty_print],
+                 page?: true,
+                 page_rules: [:pretty_print]
+               }
     end
 
     test "a call by name in a page turns the rule off for the chunks only" do
-      result = list_with_off_rules(page: [@capitalize_by_name], chunk: [@light_call])
+      result = list_with_off_rules(page: [@format_by_name], chunk: [@light_format])
 
       assert result.chunk?
-      assert result.chunk_rules == [:greek_casing]
+      assert result.chunk_rules == [:pretty_print]
       assert result.page_rules == []
     end
 
     # The page's init/3 names the component.
     test "a call by name in a component a server callback names counts as the page's" do
-      modules = %{ReachTest.NamedHelper => {%{}, [{:fun, 0, [@capitalize_by_name]}]}}
-      result = list_with_off_rules([chunk: [@light_call]], [], modules)
+      modules = %{ReachTest.NamedHelper => {%{}, [{:fun, 0, [@format_by_name]}]}}
+      result = list_with_off_rules([chunk: [@light_format]], [], modules)
 
       assert result.chunk?
-      assert result.chunk_rules == [:greek_casing]
+      assert result.chunk_rules == [:pretty_print]
       assert result.page_rules == []
     end
 
@@ -5847,35 +5867,34 @@ defmodule Hologram.Compiler.CallGraphTest do
     test "a call by name in the code a rule brings in counts" do
       result =
         list_with_off_rules(
-          page: [@capitalize_by_name],
-          chunk: [@light_call],
-          greek: [@capitalize_by_name]
+          page: [@format_by_name],
+          chunk: [@light_format],
+          pretty: [@format_by_name]
         )
 
-      assert result.chunk_rules == [:greek_casing]
-      assert result.page_rules == [:greek_casing]
+      assert result.chunk_rules == [:pretty_print]
+      assert result.page_rules == [:pretty_print]
     end
 
     test "a guarded function in the runtime and its gated code in no bundle" do
-      result = list_with_off_rules([chunk: [@capitalize_by_name]], @capitalize_mfas)
+      result = list_with_off_rules([chunk: [@format_by_name]], @format_mfas)
 
       assert result.chunk?
-      assert result.page_rules == [:greek_casing]
+      assert result.page_rules == [:pretty_print]
     end
 
     # The page has the guarded function, and the runtime the one that makes the gated call.
     test "a guarded function in a page and the gated call in the runtime" do
       result =
         list_with_off_rules(
-          [page: [{ReachTest.Late, :fun, 0}], chunk: [@capitalize_by_name]],
-          [{String, :downcase_after_capitalize, 3}],
+          [page: [{ReachTest.Late, :fun, 0}], chunk: [@format_by_name]],
+          [{:io_lib_format, :print, 12}],
           %{
-            # The edge a light call of String.capitalize/2 gives.
-            ReachTest.Late => {%{}, [{:fun, 0, [{:light_capitalize, 2}]}]}
+            ReachTest.Late => {%{}, [{:fun, 0, [@light_format]}]}
           }
         )
 
-      assert result.page_rules == [:greek_casing]
+      assert result.page_rules == [:pretty_print]
       assert result.page?
     end
   end
@@ -7888,7 +7907,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
     test "does not load a dump with no BEAM-built Elixir modules written", %{dump_path: dump_path} do
       state = %{erlang_infos: %{}, graph: Digraph.new(), modules: MapSet.new(), reach: nil}
-      File.write!(dump_path, SerializationUtils.serialize({7, state}))
+      File.write!(dump_path, SerializationUtils.serialize({8, state}))
 
       assert load(start(), dump_path) == :error
     end
@@ -8375,26 +8394,26 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "keeps a gated call when either of its modules is edited" do
-      modules = reach_modules_with_capitalize([{String, :capitalize, 2}])
+      modules = reach_modules_with_format([@heavy_format])
 
       expected_graph =
         modules
         |> reach_full()
         |> get_graph()
 
-      for module <- [String, String.Unicode] do
+      for module <- [:io_lib_format, :io_lib_pretty] do
         call_graph = reach_full(modules)
-        ir_plt = PLT.put(PLT.start(), module, reach_ir(modules, module))
-        patch(call_graph, ir_plt, narrow_diff_fixture([], [module], []))
+        info = reach_erlang_info(modules, module)
+        patch_erlang_modules(call_graph, PLT.start(), %{module => info})
 
         assert get_graph(call_graph) == expected_graph
       end
     end
 
     test "removes the gated calls of a removed module" do
-      modules = reach_modules_with_capitalize([])
+      modules = reach_modules_with_format([])
       call_graph = reach_full(modules)
-      patch(call_graph, PLT.start(), narrow_diff_fixture([], [], [String]))
+      patch(call_graph, PLT.start(), narrow_diff_fixture([], [], [:io_lib_format]))
 
       gated_call? = &match?({:gated_call, _from, _option_vertex, _to}, &1)
 
@@ -9281,48 +9300,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert gated_mfas -- reached_mfas == []
     end
 
-    # String has downcase_after_capitalize/3 in Elixir 1.20.5, but not in 1.20.0.
-    if Version.match?(System.version(), ">= 1.20.5") do
-      test "includes the code for Greek only for the functions that can need it", %{
-        module_info_plt: module_info_plt
-      } do
-        build_from_ir = &build(&1, IR.for_module(&2))
-
-        build_from_beam = fn call_graph, module ->
-          build_beam_module(call_graph, module, CompiledErlang.info(module, @erlang_js_dir), nil)
-        end
-
-        for build_module <- [build_from_ir, build_from_beam] do
-          call_graph =
-            [module_info_plt: module_info_plt]
-            |> start()
-            |> add_non_discoverable_edges()
-            |> build(IR.for_module(Module51))
-
-          Enum.each([String, String.Unicode], &build_module.(call_graph, &1))
-          graph = get_graph(call_graph)
-
-          reaches_greek? = fn {function, arity} ->
-            mfas =
-              reachable_mfas(graph, [{Module51, function, arity}], MapSet.new(), module_info_plt)
-
-            assert {String, :downcase_after_capitalize, 3} in mfas
-            {String.Unicode, :downcase_greek, 3} in mfas
-          end
-
-          assert reaches_greek?.({:heavy_capitalize, 1})
-          assert reaches_greek?.({:heavy_capitalize_by_variable, 2})
-          refute reaches_greek?.({:light_capitalize, 1})
-          refute reaches_greek?.({:light_capitalize_with_mode, 1})
-        end
-      end
-    end
-
     test "follows a gated call whichever is reached first, the call or the option vertex" do
       template = {ReachTest.Page, :template, 0}
       impl = {ReachTest.Proto.TypeA, :fun, 1}
-      gate = {String, :downcase_after_capitalize, 3}
-      option = option_vertex(:greek_casing)
+      gate = {:io_lib_format, :print, 12}
+      option = option_vertex(:pretty_print)
 
       # The implementation is reached a round later than the template that dispatches to it.
       for edges <- [
@@ -9332,7 +9314,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           ] do
         call_graph =
           []
-          |> reach_modules_with_capitalize()
+          |> reach_modules_with_format()
           |> reach_full()
           |> add_edges(edges)
 
@@ -9344,7 +9326,7 @@ defmodule Hologram.Compiler.CallGraphTest do
             call_graph.module_info_plt
           )
 
-        assert {String.Unicode, :downcase_greek, 3} in mfas
+        assert {:io_lib_pretty, :print, 2} in mfas
         refute Enum.any?(mfas, &match?({:gated_call, _from, _option_vertex, _to}, &1))
       end
     end
@@ -9354,7 +9336,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       call_graph =
         []
-        |> reach_modules_with_capitalize()
+        |> reach_modules_with_format()
         |> reach_full()
 
       list_mfas = fn ->
@@ -9363,25 +9345,25 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       mfas_before = list_mfas.()
-      add_edge(call_graph, template, option_vertex(:greek_casing))
+      add_edge(call_graph, template, option_vertex(:pretty_print))
 
       assert Enum.sort(list_mfas.()) == Enum.sort(mfas_before)
     end
 
     test "follows the types and components reached only through a gated call" do
-      greek_callees = [{ReachTest.TypeB, :__struct__, 0}, ReachTest.GreekComponent]
+      pretty_callees = [{ReachTest.TypeB, :__struct__, 0}, ReachTest.PrettyComponent]
 
       build_graph = fn callee ->
         [callee]
-        |> reach_modules_with_capitalize(greek_callees)
-        |> Map.put(ReachTest.GreekComponent, {%{component?: true}, [{:template, 0, []}]})
+        |> reach_modules_with_format(pretty_callees)
+        |> Map.put(ReachTest.PrettyComponent, {%{component?: true}, [{:template, 0, []}]})
         |> reach_full()
       end
 
-      light_graph = build_graph.({String, :capitalize, 1})
-      heavy_graph = build_graph.({String, :capitalize, 2})
+      light_graph = build_graph.(@light_format)
+      heavy_graph = build_graph.(@heavy_format)
 
-      component_mfa = {ReachTest.GreekComponent, :template, 0}
+      component_mfa = {ReachTest.PrettyComponent, :template, 0}
       refute component_mfa in list_page_mfas_with_analysis(light_graph, ReachTest.Page)
       assert component_mfa in list_page_mfas_with_analysis(heavy_graph, ReachTest.Page)
 
@@ -9948,31 +9930,30 @@ defmodule Hologram.Compiler.CallGraphTest do
     end
 
     test "a page that can need a gated function the runtime leaves out has it" do
-      from = {String, :downcase_after_capitalize, 3}
-      to = {String.Unicode, :downcase_greek, 3}
-      runtime_mfas = [{String, :capitalize, 1}, {String, :capitalize, 2}, from]
+      from = {:io_lib_format, :print, 12}
+      to = {:io_lib_pretty, :print, 2}
 
       list_mfas = fn callee ->
         [callee]
-        |> reach_modules_with_capitalize()
+        |> reach_modules_with_format()
         |> reach_full()
-        |> remove_runtime_mfas!(runtime_mfas)
+        |> remove_runtime_mfas!(@format_mfas)
         |> list_page_mfas_with_analysis(ReachTest.Page)
       end
 
-      heavy_mfas = list_mfas.({String, :capitalize, 2})
+      heavy_mfas = list_mfas.(@heavy_format)
       assert to in heavy_mfas
       refute from in heavy_mfas
 
-      refute to in list_mfas.({String, :capitalize, 1})
+      refute to in list_mfas.(@light_format)
     end
 
     test "replaces the runtime's gated calls with edges from the option vertex" do
-      from = {String, :downcase_after_capitalize, 3}
-      to = {String.Unicode, :downcase_greek, 3}
+      from = {:io_lib_format, :print, 12}
+      to = {:io_lib_pretty, :print, 2}
 
       build_graph = fn ->
-        gated_call = gated_call_vertex(:greek_casing, from, to)
+        gated_call = gated_call_vertex(:pretty_print, from, to)
 
         start()
         |> add_edge(from, gated_call)
@@ -9983,7 +9964,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       call_graph = remove_runtime_mfas!(build_graph.(), [from])
 
       assert sorted_edges(call_graph) == [
-               {option_vertex(:greek_casing), to},
+               {option_vertex(:pretty_print), to},
                {to, {MyModule, :fun, 0}}
              ]
 
@@ -10381,14 +10362,14 @@ defmodule Hologram.Compiler.CallGraphTest do
 
   describe "turn_off_option_rules/2" do
     setup do
-      from = {String, :downcase_after_capitalize, 3}
-      gated_call = gated_call_vertex(:greek_casing, from, @downcase_greek)
+      from = {:io_lib_format, :print, 12}
+      gated_call = gated_call_vertex(:pretty_print, from, @pretty_print)
 
       call_graph =
         start()
-        |> add_edge({String, :capitalize, 2}, from)
+        |> add_edge({:io_lib, :format, 2}, from)
         |> add_edge(from, gated_call)
-        |> add_edge(gated_call, @downcase_greek)
+        |> add_edge(gated_call, @pretty_print)
 
       [call_graph: call_graph, from: from]
     end
@@ -10402,11 +10383,11 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert turn_off_option_rules(call_graph, []) == call_graph
       assert sorted_edges(call_graph) == edges
 
-      turn_off_option_rules(call_graph, [:pretty_print])
+      turn_off_option_rules(call_graph, [:unknown_feature])
       assert sorted_edges(call_graph) == edges
 
-      turn_off_option_rules(call_graph, MapSet.new([:greek_casing]))
-      assert sorted_edges(call_graph) == Enum.sort([{from, @downcase_greek} | edges])
+      turn_off_option_rules(call_graph, MapSet.new([:pretty_print]))
+      assert sorted_edges(call_graph) == Enum.sort([{from, @pretty_print} | edges])
     end
 
     test "gives a guarded function the edge of the gated call the runtime makes", %{
@@ -10415,11 +10396,11 @@ defmodule Hologram.Compiler.CallGraphTest do
     } do
       call_graph
       |> remove_runtime_mfas!([from])
-      |> turn_off_option_rules([:greek_casing])
+      |> turn_off_option_rules([:pretty_print])
 
       assert sorted_edges(call_graph) == [
-               {option_vertex(:greek_casing), @downcase_greek},
-               {{String, :capitalize, 2}, @downcase_greek}
+               {option_vertex(:pretty_print), @pretty_print},
+               {{:io_lib, :format, 2}, @pretty_print}
              ]
     end
 
@@ -10428,8 +10409,8 @@ defmodule Hologram.Compiler.CallGraphTest do
       from: from
     } do
       call_graph
-      |> remove_runtime_mfas!([from, @downcase_greek])
-      |> turn_off_option_rules([:greek_casing])
+      |> remove_runtime_mfas!([from, @pretty_print])
+      |> turn_off_option_rules([:pretty_print])
 
       assert sorted_edges(call_graph) == []
     end

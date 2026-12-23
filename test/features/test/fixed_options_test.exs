@@ -2,10 +2,8 @@ defmodule HologramFeatureTests.FixedOptionsTest do
   use HologramFeatureTests.TestCase, async: true
 
   alias HologramFeatureTests.FixedOptions.AwaitedFormatPage
-  alias HologramFeatureTests.FixedOptions.CapitalizePage
   alias HologramFeatureTests.FixedOptions.FixedFormatPage
   alias HologramFeatureTests.FixedOptions.FixedPrettyFormatPage
-  alias HologramFeatureTests.FixedOptions.StateCapitalizeModePage
   alias HologramFeatureTests.FixedOptions.StateFormatPage
 
   # A page gets the code that only some option values or format strings need when its own code can
@@ -29,14 +27,6 @@ defmodule HologramFeatureTests.FixedOptionsTest do
     page_module
     |> read_page_bundle()
     |> String.contains?(~s/"io_lib_pretty.erl"/)
-  end
-
-  # The definition of String.Unicode.downcase_greek/3 as built from the module's BEAM file. The code
-  # that calls the function names it as "downcase_greek/3".
-  defp has_greek_casing?(page_module) do
-    page_module
-    |> read_page_bundle()
-    |> String.contains?(~s/"downcase_greek",3,(/)
   end
 
   describe ":io_lib.format/2" do
@@ -72,36 +62,11 @@ defmodule HologramFeatureTests.FixedOptionsTest do
     end
   end
 
-  describe "String.capitalize/1" do
-    feature "capitalizes with the default mode", %{session: session} do
-      session
-      |> visit(CapitalizePage)
-      |> click(button("Capitalize"))
-      |> assert_text(css("#result"), String.capitalize("ΣΟΦΙΑ"))
-    end
-  end
-
-  describe "String.capitalize/2" do
-    feature "capitalizes with the :greek mode from the state", %{session: session} do
-      expected = String.capitalize("ΟΔΥΣΣΕΥΣ", :greek)
-
-      session
-      |> visit(StateCapitalizeModePage)
-      |> click(button("Capitalize"))
-      |> assert_text(css("#result"), expected)
-    end
-  end
-
   test "only the pages that can need the pretty printer have it" do
     refute has_pretty_printer?(FixedFormatPage)
 
     assert has_pretty_printer?(AwaitedFormatPage)
     assert has_pretty_printer?(FixedPrettyFormatPage)
     assert has_pretty_printer?(StateFormatPage)
-  end
-
-  test "only the page that can need the Greek casing code has it" do
-    refute has_greek_casing?(CapitalizePage)
-    assert has_greek_casing?(StateCapitalizeModePage)
   end
 end

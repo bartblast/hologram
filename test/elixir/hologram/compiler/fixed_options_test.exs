@@ -171,18 +171,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert fixed_call_signs(mfa, [:unknown, :unknown]) == [option: :pretty_print]
     end
 
-    test "String.capitalize/2" do
-      mfa = {String, :capitalize, 2}
-
-      assert fixed_call_signs(mfa, [:unknown, {:fixed, :default}]) == []
-      assert fixed_call_signs(mfa, [:unknown, {:fixed, :turkic}]) == []
-      assert fixed_call_signs(mfa, [:unknown, {:fixed, :greek}]) == [option: :greek_casing]
-      assert fixed_call_signs(mfa, [:unknown, {:fixed, "default"}]) == [option: :greek_casing]
-      assert fixed_call_signs(mfa, [:unknown, :unknown]) == [option: :greek_casing]
-    end
-
     test "a function that isn't guarded" do
-      assert fixed_call_signs({String, :capitalize, 1}, [:unknown]) == []
       assert fixed_call_signs({:io_lib, :write, 1}, [:unknown]) == []
       assert fixed_call_signs({:io_lib_format, :fwrite_g, 1}, [:unknown]) == []
       assert fixed_call_signs({:io_lib_format, :indentation, 2}, [:unknown, :unknown]) == []
@@ -324,8 +313,8 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
       assert call_signs(@caller, :unknown, name, :unknown) == [option_by_name: :pretty_print]
 
-      assert call_signs(@caller, :unknown, {:fixed, :capitalize}, [:unknown, :unknown]) ==
-               [option_by_name: :greek_casing]
+      assert call_signs(@caller, :unknown, {:fixed, :info}, [:unknown]) ==
+               [option_by_name: :unknown_feature]
     end
 
     test "with another arity or name" do
@@ -350,13 +339,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   describe "gated_calls/0" do
     # A caller or callee that a new OTP or Elixir version renames is no longer gated.
     test "each one exists in the running OTP and Elixir version" do
-      # String has downcase_after_capitalize/3 in Elixir 1.20.5, but not in 1.20.0.
-      modules =
-        if Version.match?(System.version(), ">= 1.20.5"),
-          do: [String, :erl_features, :io_lib, :io_lib_format],
-          else: [:erl_features, :io_lib, :io_lib_format]
-
-      for {{module, function, arity} = from, to} <- gated_calls(), module in modules do
+      for {{module, function, arity} = from, to} <- gated_calls() do
         {^module, binary, _path} = :code.get_object_code(module)
 
         calls =
@@ -371,7 +354,18 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   end
 
   test "guarded_functions/1" do
-    assert guarded_functions(:greek_casing) == [{String, :capitalize, 2}]
+    unknown_feature_mfas =
+      :unknown_feature
+      |> guarded_functions()
+      |> Enum.sort()
+
+    assert unknown_feature_mfas == [
+             {:erl_features, :info, 1},
+             {:erl_features, :keywords, 1},
+             {:erl_features, :long, 1},
+             {:erl_features, :short, 1}
+           ]
+
     assert {:io_lib, :format, 2} in guarded_functions(:pretty_print)
   end
 
@@ -379,13 +373,13 @@ defmodule Hologram.Compiler.FixedOptionsTest do
     test "names of guarded functions at any depth" do
       code = """
       fn x, :format = name ->
-        y = if x, do: :capitalize, else: [a: {%{"b" => :info}, :my_name}]
+        y = if x, do: :keywords, else: [a: {%{"b" => :info}, :my_name}]
         apply(x, name, y)
       end
       """
 
       ir = IR.for_code(code, %Context{})
-      assert ir_names(ir) == MapSet.new([:capitalize, :format, :info])
+      assert ir_names(ir) == MapSet.new([:format, :info, :keywords])
     end
 
     test "names of called functions aren't atoms of the code" do
@@ -403,8 +397,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
       assert code_signs(~s|:io.format(:"~s", [x])|) == []
       assert code_signs(~s|:io.format(:"~p", [x])|) == [option: :pretty_print]
       assert code_signs(~s|:io_lib.write(x, 10)|) == []
-      assert code_signs(~s|String.capitalize(x, :ascii)|) == []
-      assert code_signs(~s|String.capitalize(x, :greek)|) == [option: :greek_casing]
+      assert code_signs(~s|:erl_features.info(x)|) == [option: :unknown_feature]
     end
 
     test "remote call with an arg that isn't fixed" do
@@ -416,15 +409,15 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
     test "local call in the guarded function's own module" do
       ir = %IR.LocalFunctionCall{
-        function: :capitalize,
-        args: [%IR.Variable{name: :x}, %IR.AtomType{value: :greek}]
+        function: :format,
+        args: [%IR.StringType{value: "~p"}, %IR.Variable{name: :x}]
       }
 
-      assert ir_signs(ir, {String, :my_fun, 1}, []) == [option: :greek_casing]
+      assert ir_signs(ir, {:io_lib, :my_fun, 1}, []) == [option: :pretty_print]
       assert ir_signs(ir, @caller, []) == []
 
-      light_ir = %{ir | args: [%IR.Variable{name: :x}, %IR.AtomType{value: :default}]}
-      assert ir_signs(light_ir, {String, :capitalize, 1}, []) == []
+      light_ir = %{ir | args: [%IR.StringType{value: "~s"}, %IR.Variable{name: :x}]}
+      assert ir_signs(light_ir, {:io_lib, :my_fun, 1}, []) == []
     end
 
     test "capture" do
@@ -551,7 +544,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
     test "module atom" do
       assert code_signs(":io") == [option_by_name: :pretty_print]
-      assert code_signs("String") == [option_by_name: :greek_casing]
+      assert code_signs(":erl_features") == [option_by_name: :unknown_feature]
       assert code_signs(":format") == []
     end
 
@@ -567,8 +560,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
             {:erl_features, :unknown_feature},
             {:io, :pretty_print},
             {:io_lib, :pretty_print},
-            {:io_lib_format, :pretty_print},
-            {String, :greek_casing}
+            {:io_lib_format, :pretty_print}
           ] do
         assert {module, module_signs(@caller, module)} == {module, [option_by_name: rule]}
       end
@@ -603,7 +595,7 @@ defmodule Hologram.Compiler.FixedOptionsTest do
   end
 
   test "rules/0" do
-    assert Enum.sort(rules()) == [:greek_casing, :pretty_print, :unknown_feature]
+    assert Enum.sort(rules()) == [:pretty_print, :unknown_feature]
   end
 
   test "source_function/2" do

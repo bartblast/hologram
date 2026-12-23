@@ -27,24 +27,20 @@ defmodule Hologram.Compiler.FixedOptions do
   # atom. A call is not seen when the definition holds no such atom, even if it makes the name from
   # a string, and no code names the module.
   #
+  # A rule must save at least 10 KB gzipped on a page, since it names internal functions of Elixir or
+  # Erlang, which any release can change.
+  #
   # Two kinds of calls by name don't count, since they never call a guarded function: the dispatch of
   # a protocol's function to the implementation, and the calls of @safe_by_name_callers.
 
   import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 3]
 
   alias Hologram.Compiler.Bytecode.NamedTargets
+  alias Hologram.Compiler.Helpers
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.SpawnFunctions
 
   @rules %{
-    greek_casing: %{
-      gated: [
-        {{String, :downcase_after_capitalize, 3}, {String.Unicode, :downcase_greek, 3}}
-      ],
-      guarded: %{{String, :capitalize, 2} => {1, :not_greek}},
-      forwarders: [],
-      modules: [String]
-    },
     # The pretty printer runs for ~p and ~P, and for the chars_limit option.
     pretty_print: %{
       gated: [
@@ -181,7 +177,7 @@ defmodule Hologram.Compiler.FixedOptions do
   # The control chars of a format that don't print with the pretty printer.
   @light_control_chars ~c"wWsefgbBxX+#c~ni"
 
-  @type rule :: :greek_casing | :pretty_print | :unknown_feature
+  @type rule :: :pretty_print | :unknown_feature
 
   # What a call's args, its module or its function name are known to be: a term written in the code,
   # a list with a known number of elements, the module a protocol's impl_for!/1 returned, or anything
@@ -344,11 +340,9 @@ defmodule Hologram.Compiler.FixedOptions do
   """
   @spec source_function(atom, arity) :: String.t()
   def source_function(function, arity) do
-    name = Atom.to_string(function)
-
-    case Regex.run(~r"^-(.+?/\d+)-", name) do
-      [_match, source] -> source
-      nil -> "#{name}/#{arity}"
+    case Helpers.split_nested_function_name(function) do
+      {source_name, source_arity} -> "#{source_name}/#{source_arity}"
+      nil -> "#{function}/#{arity}"
     end
   end
 
@@ -497,8 +491,6 @@ defmodule Hologram.Compiler.FixedOptions do
     do: not List.improper?(value) and light_format?(value)
 
   defp light_value?(:light_format, _value), do: false
-
-  defp light_value?(:not_greek, value), do: is_atom(value) and value != :greek
 
   defp list_values({:fixed, list}) when is_list(list) do
     if List.improper?(list), do: :unknown, else: Enum.map(list, &{:fixed, &1})

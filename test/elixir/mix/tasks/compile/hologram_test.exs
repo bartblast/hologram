@@ -9659,8 +9659,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.reject(differences, fn {_name, items} -> items == [] end) == []
     end
 
-    # LightPage and Struct1's chunk call String.capitalize/1, which doesn't need the :greek code. Any
-    # other code that calls capitalize/2 by its name alone may call the String of their bundles.
+    # LightPage and Struct1's chunks write a term, which reaches :erl_features, but not the code for
+    # the errors of unknown features. Any other code that calls info/1 by its name alone may call the
+    # :erl_features of their bundles.
     @tag timeout: 600_000
     test "have the bundles of a build from scratch after a call by name turns an option rule off or on again",
          %{opts: opts} do
@@ -9674,39 +9675,50 @@ defmodule Mix.Tasks.Compile.HologramTest do
         |> edit_incremental_source(waiting_page_source(name, "page", text_code))
       end
 
-      call_by_name = "Process.get(:my_module).capitalize(<<97>>, Process.get(:my_mode))"
+      call_by_name = "Process.get(:my_module).info(Process.get(:my_feature))"
+      write_term = ~s|IO.iodata_to_binary(:io_lib.format("~w", [1]))|
 
-      light_page = {:page, IncrementalBuild.LightPage}
-      chunk = {:chunk, [IncrementalBuild.Struct1]}
-      greek_mfa = {String.Unicode, :downcase_greek, 3}
-
-      list_greek_bundles = fn record ->
-        Enum.filter([light_page, chunk], &(greek_mfa in record.mfas_by_bundle[&1]))
+      struct1_chunk? = fn bundle ->
+        match?({:chunk, _types}, bundle) and IncrementalBuild.Struct1 in elem(bundle, 1)
       end
 
-      edit_page.("LightPage", "String.capitalize(params.value)")
+      # Whether LightPage and Struct1's chunks have the code for the errors. Code that other struct
+      # types need too is in a chunk they share with Struct1.
+      find_error_code = fn record ->
+        error_bundles =
+          for {bundle, mfas} <- record.mfas_by_bundle,
+              {:erl_features, :format_error, 2} in mfas,
+              do: bundle
+
+        %{
+          chunk?: Enum.any?(error_bundles, struct1_chunk?),
+          page?: {:page, IncrementalBuild.LightPage} in error_bundles
+        }
+      end
+
+      edit_page.("LightPage", "{params.value, #{write_term}}")
       edit_page.("OtherPage", "params.value")
-      edit_struct_impl("String.capitalize(<<97>>)")
+      edit_struct_impl(write_term)
 
       initial_record = build_from_scratch(opts)
-      assert list_greek_bundles.(initial_record) == []
+      assert find_error_code.(initial_record) == %{chunk?: false, page?: false}
 
       # Each edit that adds a call by name, the edit that removes it, and the bundles that get the
       # code meanwhile.
       steps = [
-        {fn -> edit_struct_impl(call_by_name <> " <> String.capitalize(<<97>>)") end,
-         fn -> edit_struct_impl("String.capitalize(<<97>>)") end, [light_page, chunk]},
+        {fn -> edit_struct_impl(call_by_name <> " <> " <> write_term) end,
+         fn -> edit_struct_impl(write_term) end, %{chunk?: true, page?: true}},
         {fn -> edit_page.("OtherPage", "{params.value, #{call_by_name}}") end,
-         fn -> edit_page.("OtherPage", "params.value") end, [chunk]}
+         fn -> edit_page.("OtherPage", "params.value") end, %{chunk?: true, page?: false}}
       ]
 
-      for {add_call, remove_call, greek_bundles} <- steps do
+      for {add_call, remove_call, expected} <- steps do
         add_call.()
         added_record = build_incrementally(opts)
         added_scratch_record = build_from_scratch(opts)
 
         # A build from scratch lists every page, and an incremental one only the pages it built.
-        assert list_greek_bundles.(added_scratch_record) == greek_bundles
+        assert find_error_code.(added_scratch_record) == expected
         assert list_changed_bundles(added_record, added_scratch_record) == []
 
         remove_call.()

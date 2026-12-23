@@ -15,6 +15,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Compiler.DynamicCallGate
   alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.FixedOptions
+  alias Hologram.Compiler.Helpers
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.SpawnFunctions
   alias Hologram.Reflection
@@ -157,7 +158,7 @@ defmodule Hologram.Compiler.CallGraph do
   # One bump per release is enough: if the value already differs from the one at the last release
   # tag, leave it (`git show <tag>:lib/hologram/compiler/call_graph.ex | grep "@dump_version"`,
   # nothing printed meaning 0).
-  @dump_version 7
+  @dump_version 8
 
   # The private port that turns ANSI escape codes into styles of the browser's console. The standard
   # output devices of the client runtime call it when it's in a bundle, and print the codes as they
@@ -986,10 +987,6 @@ defmodule Hologram.Compiler.CallGraph do
   # when it has one of them: otherwise building it would add no edge to that vertex.
   @module_vertex_edge_flags [:component?, :ecto_schema?, :exception?, :page?, :struct?]
 
-  # The name erlc gives an anonymous function or a comprehension: the name and arity of the function
-  # it was written in, then what it is, like -my_fun/1-fun-0- or -my_fun/1-lc$^0/1-0-.
-  @nested_function_regex ~r"^-(.+?)/(\d+)-.+-$"s
-
   # The functions of :re that compile a pattern given as a string. :re.import/1 makes a pattern too,
   # but from one that is parsed already.
   @pattern_compiling_mfas [
@@ -1630,11 +1627,11 @@ defmodule Hologram.Compiler.CallGraph do
   @spec enclosing_function(mfa) :: mfa
   # sobelow_skip ["DOS.StringToAtom"]
   def enclosing_function({module, name, _arity} = function) do
-    case Regex.run(@nested_function_regex, Atom.to_string(name)) do
-      [_name, enclosing_name, enclosing_arity] ->
+    case Helpers.split_nested_function_name(name) do
+      {enclosing_name, enclosing_arity} ->
         # The name comes from the module's own code, so this makes no more atoms than the code has.
         # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-        {module, String.to_atom(enclosing_name), String.to_integer(enclosing_arity)}
+        {module, String.to_atom(enclosing_name), enclosing_arity}
 
       nil ->
         function
