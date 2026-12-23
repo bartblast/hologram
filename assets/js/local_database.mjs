@@ -274,7 +274,13 @@ export default class LocalDatabase {
   // its created number waits: until then it is this client's own unnumbered row.
   static #waiting = {};
 
+  // Files nothing under a name the type has no set by (see knowsSet), and neither do deleteFact and
+  // replaceFacts.
   static addFact(type, relationship, sourceId, targetId) {
+    if (!LocalDatabase.knowsSet(type, relationship)) {
+      return;
+    }
+
     LocalDatabase.#filings += 1;
     LocalDatabase.#forgetLogSeq(type, sourceId);
     LocalDatabase.#targetIds(type, relationship, sourceId).add(targetId);
@@ -554,6 +560,10 @@ export default class LocalDatabase {
   }
 
   static deleteFact(type, relationship, sourceId, targetId) {
+    if (!LocalDatabase.knowsSet(type, relationship)) {
+      return;
+    }
+
     LocalDatabase.#removals += 1;
 
     if (
@@ -1156,6 +1166,26 @@ export default class LocalDatabase {
     return ids;
   }
 
+  // Whether the given name is one the model files a set of the given type under: a to-many, or an
+  // inverse of a to-many. An inverse isn't in the model digest, so a server of another build can name
+  // one this bundle doesn't have, and so can a store another build's bundle wrote. Nothing here would
+  // read such a set. A type outside the model says nothing of its names, so any of them passes.
+  static knowsSet(type, name) {
+    if (!Model.isEntityType(type)) {
+      return true;
+    }
+
+    const relationship = Model.own(Model.relationships(type) ?? {}, name);
+
+    if (relationship !== undefined) {
+      return Boolean(relationship.toMany);
+    }
+
+    const inverse = Model.own(Model.inverses(type), name);
+
+    return inverse !== undefined && !inverse.reference;
+  }
+
   // The types the bundle declares lazy.
   static lazyTypes() {
     return [...LocalDatabase.#lazyTypes()];
@@ -1505,6 +1535,10 @@ export default class LocalDatabase {
   // The whole current target set for one (source, relationship) - the snapshot statement a row's
   // id list carries, replacing whatever pairs were held before.
   static replaceFacts(type, relationship, sourceId, targetIds) {
+    if (!LocalDatabase.knowsSet(type, relationship)) {
+      return;
+    }
+
     LocalDatabase.#filings += 1;
     LocalDatabase.#forgetLogSeq(type, sourceId);
 

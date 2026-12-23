@@ -142,6 +142,32 @@ describe("Deltas", () => {
       });
     });
 
+    // A server of a later build can name an inverse this bundle doesn't have.
+    it("passes over a set under a name the model doesn't have", () => {
+      Deltas.apply({
+        put_entity: {[TASK]: [{holders: ["p1"], id: "t1", owners: ["p2"]}]},
+      });
+
+      assert.notProperty(LocalDatabase.baseRow(TASK, "t1"), "holders");
+      assert.isFalse(LocalDatabase.hasFacts(TASK, "holders", "t1"));
+
+      assert.deepStrictEqual(
+        LocalDatabase.baseTargetIds(TASK, "owners", "t1"),
+        new Set(["p2"]),
+      );
+    });
+
+    it("keeps a list the framework sends and a field of no known name that isn't a list", () => {
+      Deltas.apply({
+        put_entity: {[TASK]: [{$list: ["a"], id: "t1", other: "b"}]},
+      });
+
+      const row = LocalDatabase.baseRow(TASK, "t1");
+
+      assert.deepStrictEqual(row.$list, ["a"]);
+      assert.equal(row.other, "b");
+    });
+
     it("replaces the target set a repeated row states", () => {
       Deltas.apply({
         put_entity: {
@@ -449,6 +475,20 @@ describe("Deltas", () => {
         done: 1,
         title: 1,
       });
+    });
+
+    it("passes over a set under a name the model doesn't have", () => {
+      Deltas.apply({
+        patch_entity: {
+          [TASK]: [{holders: ["p1"], id: "t1", title: "Ship it"}],
+        },
+      });
+
+      const row = LocalDatabase.baseRow(TASK, "t1");
+
+      assert.equal(row.title, "Ship it");
+      assert.notProperty(row, "holders");
+      assert.isFalse(LocalDatabase.hasFacts(TASK, "holders", "t1"));
     });
 
     // A patch names a row the client was told about, so one it does not hold is one it has been
@@ -1364,6 +1404,25 @@ describe("Deltas", () => {
 
       assert.deepStrictEqual(written, new Set([`${PROJECT} p1`]));
     });
+
+    for (const op of ["put_relationship", "unsync_relationship"]) {
+      it(`names nothing for a ${op} under a name the model doesn't have, and files nothing`, () => {
+        Deltas.apply({put_entity: {[TASK]: [{id: "t1"}]}}, {logSeq: 5});
+
+        const written = Deltas.apply(
+          {
+            [op]: {
+              [TASK]: [{id: "t1", relationship: "holders", target_id: "p1"}],
+            },
+          },
+          {logSeq: 8},
+        );
+
+        assert.deepStrictEqual(written, new Set());
+        assert.isFalse(LocalDatabase.hasFacts(TASK, "holders", "t1"));
+        assert.equal(LocalDatabase.logSeq(TASK, "t1"), 5);
+      });
+    }
 
     it("names every row of a frame carrying several", () => {
       const written = Deltas.apply({

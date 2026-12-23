@@ -2087,6 +2087,30 @@ describe("SyncStream", () => {
         assert.deepStrictEqual(record.facts, {tasks: ["t1"]});
       });
 
+      // A server of a later build can name an inverse this bundle doesn't have.
+      it("passes over a link under a name the model doesn't have", () => {
+        query({
+          ids: {[TASK]: ["t1"]},
+          links: {
+            [PROJECT]: {tasks: {p1: ["t1"]}},
+            [TASK]: {holders: {t1: ["p1"]}},
+          },
+          log_seq: 7,
+          scope: "held",
+        });
+
+        assert.isFalse(LocalDatabase.hasFacts(TASK, "holders", "t1"));
+
+        assert.deepStrictEqual(
+          LocalDatabase.baseTargetIds(PROJECT, "tasks", "p1"),
+          new Set(["t1", "t2"]),
+        );
+
+        assert.deepStrictEqual(persisting.firstCall.args[0], [
+          {facts: {}, id: "t1", logSeq: 7, row: {id: "t1"}, type: TASK},
+        ]);
+      });
+
       it("keeps the pairs that stand both ways among rows of two types", () => {
         globalThis.Hologram.sync.model[TASK].relationships = {
           projects: {toMany: true, type: PROJECT},

@@ -118,17 +118,26 @@ export default class Deltas {
     return written;
   }
 
-  // Answers the id of the row it wrote, or null when it wrote none.
+  // Answers the id of the row it wrote, or null when it wrote none, as for an edge under a name this
+  // bundle's model has no set by (see LocalDatabase.knowsSet).
   static #applyOne(op, type, item, opts) {
     switch (op) {
       // An edge names its SOURCE row, which is the row whose relationships changed - the same row
       // a batch's edge write names.
       case "put_relationship":
+        if (!LocalDatabase.knowsSet(type, item.relationship)) {
+          return null;
+        }
+
         LocalDatabase.addFact(type, item.relationship, item.id, item.target_id);
 
         return item.id;
 
       case "unsync_relationship":
+        if (!LocalDatabase.knowsSet(type, item.relationship)) {
+          return null;
+        }
+
         LocalDatabase.deleteFact(
           type,
           item.relationship,
@@ -380,7 +389,8 @@ export default class Deltas {
   }
 
   // A to-many's ids and an inverse of a to-many's ids are facts - the second read off the related
-  // rows' edges by the server, and kept current by the edges it reports for them.
+  // rows' edges by the server, and kept current by the edges it reports for them. A set under a name
+  // this bundle's model doesn't have is left out of the row (see #isUnknownSet).
   static #fileRow(type, row) {
     const relationships = Model.relationships(type);
     const inverses = Model.inverses(type);
@@ -394,7 +404,7 @@ export default class Deltas {
 
       if (factKey) {
         facts.push([key, value]);
-      } else {
+      } else if (!Deltas.#isUnknownSet(type, key, value)) {
         attributes[key] = value;
       }
     }
@@ -407,6 +417,21 @@ export default class Deltas {
     for (const [name, targetIds] of facts) {
       LocalDatabase.replaceFacts(type, name, row.id, targetIds);
     }
+  }
+
+  // Whether the given field of a row is a set under a name this bundle's model doesn't have, like an
+  // inverse a later build renamed (see LocalDatabase.knowsSet). No attribute travels as a list, so a
+  // list under such a name can only be a set's ids.
+  static #isUnknownSet(type, key, value) {
+    if (!Array.isArray(value) || key.startsWith("$")) {
+      return false;
+    }
+
+    const {attributes, inverses, relationships} = Model.entry(type);
+
+    return ![attributes, inverses, relationships].some((names) =>
+      Object.hasOwn(names, key),
+    );
   }
 
   // The clock's receive rule: every revision that ARRIVES lifts the clock past it, so a stamp this

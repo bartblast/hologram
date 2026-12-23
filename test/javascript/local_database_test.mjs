@@ -2305,6 +2305,52 @@ describe("LocalDatabase", () => {
     });
   });
 
+  describe("knowsSet()", () => {
+    const TASK = "MyApp.Task";
+
+    beforeEach(() => {
+      globalThis.Hologram.sync = {
+        model: {
+          [TASK]: {
+            attributes: {id: "id", title: "string"},
+            inverses: {
+              notes: {forward: "task", reference: true, type: "MyApp.Note"},
+              projects: {
+                forward: "tasks",
+                reference: false,
+                type: "MyApp.Project",
+              },
+            },
+            relationships: {
+              owner: {toMany: false, type: "MyApp.User"},
+              tags: {toMany: true, type: "MyApp.Tag"},
+            },
+            serverOnly: [],
+          },
+        },
+      };
+
+      Model.reset();
+    });
+
+    afterEach(() => Model.reset());
+
+    it("knows a to-many and an inverse of one", () => {
+      assert.isTrue(LocalDatabase.knowsSet(TASK, "tags"));
+      assert.isTrue(LocalDatabase.knowsSet(TASK, "projects"));
+    });
+
+    for (const name of ["constructor", "notes", "other", "owner", "title"]) {
+      it(`doesn't know ${name}`, () => {
+        assert.isFalse(LocalDatabase.knowsSet(TASK, name));
+      });
+    }
+
+    it("knows any name of a type outside the model", () => {
+      assert.isTrue(LocalDatabase.knowsSet("MyApp.Other", "tags"));
+    });
+  });
+
   describe("isAllSynced()", () => {
     it("answers false before the marker arrived", () => {
       assert.isFalse(LocalDatabase.isAllSynced());
@@ -3105,6 +3151,27 @@ describe("LocalDatabase", () => {
       it("is kept with a row the base does not hold", () => {
         LocalDatabase.restore([seqRecord({}, {tags: ["g1"]})]);
 
+        assert.equal(logSeq(), 7);
+      });
+
+      // A bundle that names an inverse otherwise can have left the store.
+      it("is kept with a row whose record has a set under a name the model doesn't have", () => {
+        globalThis.Hologram.sync = {
+          model: {
+            [TASK]: {
+              attributes: {id: "id"},
+              relationships: {tags: {toMany: true, type: "MyApp.Tag"}},
+              serverOnly: [],
+            },
+          },
+        };
+
+        Model.reset();
+
+        LocalDatabase.restore([seqRecord({}, {holders: ["p1"], tags: ["g1"]})]);
+
+        assert.isFalse(LocalDatabase.hasFacts(TASK, "holders", "t1"));
+        assert.isTrue(LocalDatabase.hasFacts(TASK, "tags", "t1"));
         assert.equal(logSeq(), 7);
       });
 
