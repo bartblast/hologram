@@ -1,5 +1,6 @@
 "use strict";
 
+// Can't be the first runtime module loaded: the registries, in its import cycle, use it at load time.
 import Type from "../type.mjs";
 
 // Maps refs to JS values and keeps each entry only as long as a ref term for it is in memory, like
@@ -61,9 +62,14 @@ export default class RefTable {
     return holder === null ? null : holder.value;
   }
 
-  // Makes the entry of an equal ref, if there is one, live as long as this ref object too.
-  link(ref) {
-    this.#findHolder(ref);
+  // Makes the entry of an equal ref, if there is one, live as long as this ref object too. Takes the
+  // ref's key, so that a ref linked in several tables is encoded once.
+  link(ref, key = Type.encodeMapKey(ref)) {
+    const holder = this.#liveHolder(key);
+
+    if (holder !== null) {
+      this.#holdersByRef.set(ref, holder);
+    }
   }
 
   // An entry that is already there is updated in place, so every equal ref reads the new value.

@@ -2,6 +2,7 @@
 
 import {
   assert,
+  collectGarbage,
   componentRegistryEntryFixture,
   defineRuntimeGlobals,
   encodedSubscriptionReceiptKey,
@@ -16,6 +17,7 @@ import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
 import Connection from "../../assets/js/connection.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import HttpTransport from "../../assets/js/http_transport.mjs";
@@ -3664,6 +3666,49 @@ describe("Client", () => {
       assert.isTrue(errorThrown, "Expected HologramRuntimeError to be thrown");
 
       sinon.assert.notCalled(schedulePushedActionStub);
+    });
+
+    it("resolves a native object held only by the command in the reply's action", async () => {
+      const object = {a: 1};
+
+      // Only the command holds the ref: the reply is serialized here, and the test gets the promise.
+      const sending = (() => {
+        const params = Type.map([
+          [Type.atom("value"), ERTS.registerNativeObject(object)],
+        ]);
+
+        const action = serialized(
+          Type.actionStruct({name: Type.atom("my_action"), params, target}),
+        );
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          await collectGarbage();
+
+          return {
+            headers: new Headers(),
+            ok: true,
+            json: async () => ({
+              action,
+              selfEchoes: serialized(Type.list()),
+              status: 1,
+              subReceiptAdds: serialized(Type.list()),
+              subReceiptDrops: serialized(Type.list()),
+            }),
+          };
+        });
+
+        return Client.sendCommand(Type.commandStruct({name, params, target}));
+      })();
+
+      await sending;
+      await collectGarbage();
+
+      const [action] = schedulePushedActionStub.firstCall.args;
+
+      const params = action.data[Type.encodeMapKey(Type.atom("params"))][1];
+      const ref = params.data[Type.encodeMapKey(Type.atom("value"))][1];
+
+      assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), object);
     });
 
     it("dispatches each self-echoed action from the selfEchoes field", async () => {

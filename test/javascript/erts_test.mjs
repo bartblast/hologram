@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {
+  assert,
+  collectGarbage,
+  defineRuntimeGlobals,
+  resetNodeTable,
+} from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
@@ -9,6 +14,60 @@ import Type from "../../assets/js/type.mjs";
 defineRuntimeGlobals();
 
 describe("ERTS", () => {
+  describe("copiedReference()", () => {
+    beforeEach(() => {
+      resetNodeTable();
+    });
+
+    it("builds a reference", () => {
+      assert.deepStrictEqual(
+        ERTS.copiedReference("my_node@my_host", 4, [3, 2, 1]),
+        Type.reference("my_node@my_host", 4, [3, 2, 1]),
+      );
+    });
+
+    for (const registryName of [
+      "binaryPatternRegistry",
+      "nativeObjectRegistry",
+      "regexPatternRegistry",
+    ]) {
+      it(`keeps the entry of an equal reference in ${registryName}`, async () => {
+        const registry = ERTS[registryName];
+
+        const copy = (() => {
+          const ref = ERTS.uniqueReference();
+          registry.put(ref, "dummy");
+
+          return ERTS.copiedReference(ref.node, ref.creation, ref.idWords);
+        })();
+
+        await collectGarbage();
+
+        assert.equal(registry.size, 1);
+        assert.equal(registry.get(copy), "dummy");
+      });
+    }
+
+    it("keeps the entry of an equal reference of another node", async () => {
+      const copy = (() => {
+        const ref = Type.reference("my_node@my_host", 4, [3, 2, 1]);
+        ERTS.regexPatternRegistry.put(ref, "dummy");
+
+        return ERTS.copiedReference("my_node@my_host", 4, [3, 2, 1]);
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.regexPatternRegistry.get(copy), "dummy");
+    });
+
+    it("gives an unseen node no local incarnation ID", () => {
+      ERTS.copiedReference("my_node@my_host", 4, [3, 2, 1]);
+
+      assert.equal(ERTS.nodeTable.data.size, 0);
+    });
+  });
+
   describe("formatErrorMap()", () => {
     const expandError = (fragment) => Type.bitstring(`expanded ${fragment}`);
 

@@ -671,6 +671,9 @@ export default class Client {
         $.#failCommand(action);
       }
 
+      // A native value or a compiled pattern can come back in these after only the command held it. It
+      // still resolves, because `command` is used below and so holds its terms until the copies here
+      // are linked to their entries (see ERTS.copiedReference).
       const nextAction = Deserializer.deserialize(action);
       const selfEchoes = Deserializer.deserialize(serializedSelfEchoes);
 

@@ -135,6 +135,16 @@ describe("RefTable", () => {
   });
 
   describe("link()", () => {
+    it("finds the entry by the given key", () => {
+      const ref = buildRef(1);
+      const copy = buildRef(1);
+      table.put(ref, "a");
+
+      table.link(copy, Type.encodeMapKey(ref));
+
+      assert.equal(table.get(copy), "a");
+    });
+
     it("does nothing when there is no entry", () => {
       const ref = buildRef(1);
 

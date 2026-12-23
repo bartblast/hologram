@@ -37,6 +37,7 @@ import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Uri_String from "../../../assets/js/erlang/uri_string.mjs";
+import ERTS from "../../../assets/js/erts.mjs";
 import Hologram from "../../../assets/js/hologram.mjs";
 import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
@@ -1643,6 +1644,16 @@ export function registerWebApis() {
   globalThis.history = window.history;
   globalThis.sessionStorage = window.sessionStorage;
   globalThis.WebSocket = window.WebSocket;
+}
+
+// The registries are cleared too, since the keys of their entries hold IDs that the node table gave.
+export function resetNodeTable() {
+  ERTS.nodeTable.reset();
+
+  ERTS.binaryPatternRegistry.clear();
+  ERTS.nativeObjectRegistry.clear();
+  ERTS.promiseRegistry.clear();
+  ERTS.regexPatternRegistry.clear();
 }
 
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.

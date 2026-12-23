@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   buildArgumentErrorMsg,
   buildMultiArgumentErrorMsg,
+  collectGarbage,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -315,6 +316,30 @@ describe("Erlang_Re", () => {
       const ref = assertOkResult(result, 0, 0, 0);
 
       assert.isNotNull(ERTS.regexPatternRegistry.get(ref));
+    });
+
+    // Client-only mechanics, no Elixir consistency test counterpart
+    it("releases the compiled patterns that are no longer in memory", async () => {
+      ERTS.regexPatternRegistry.clear();
+      const heldPattern = compilePattern("a(b)");
+
+      (() => {
+        for (let i = 0; i < 100; i++) {
+          compilePattern("ab");
+        }
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.regexPatternRegistry.size, 1);
+
+      assertMatchResult(
+        Erlang_Re["run/3"](Type.bitstring("xab"), heldPattern, Type.list()),
+        [
+          [1, 2],
+          [2, 1],
+        ],
+      );
     });
 
     it("returns a compile error tuple on invalid pattern", () => {

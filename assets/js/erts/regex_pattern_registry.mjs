@@ -1,24 +1,28 @@
 "use strict";
 
+import RefTable from "./ref_table.mjs";
 import Type from "../type.mjs";
 
 export default class RegexPatternRegistry {
-  // Public for easier testing
-  static patterns = new Map();
+  static #patterns = new RefTable();
 
   // What :re.import/1 compiled, by import key, so importing the same pattern
   // again reuses it. Public for easier testing. Grows with every distinct
   // source and options pair, see #1211.
   static imports = new Map();
 
+  // The number of patterns, without the imports.
+  static get size() {
+    return $.#patterns.size;
+  }
+
   static clear() {
     $.imports = new Map();
-    $.patterns = new Map();
+    $.#patterns.clear();
   }
 
   static get(ref) {
-    const key = Type.encodeMapKey(ref);
-    return $.patterns.get(key) || null;
+    return $.#patterns.get(ref);
   }
 
   // Returns what was stored under the import key, or null.
@@ -31,6 +35,10 @@ export default class RegexPatternRegistry {
     return Type.encodeMapKey(Type.tuple([source, options]));
   }
 
+  static link(ref, key) {
+    $.#patterns.link(ref, key);
+  }
+
   // Returns the registered entry of a compiled {:re_pattern, _, _, _, ref}
   // tuple, or null when the term has another shape or the ref is unknown.
   static lookupByTerm(term) {
@@ -40,8 +48,7 @@ export default class RegexPatternRegistry {
   }
 
   static put(ref, pattern) {
-    const key = Type.encodeMapKey(ref);
-    $.patterns.set(key, pattern);
+    $.#patterns.put(ref, pattern);
   }
 
   static putImport(key, imported) {

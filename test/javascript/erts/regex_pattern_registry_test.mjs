@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "../support/helpers.mjs";
+import {
+  assert,
+  collectGarbage,
+  defineRuntimeGlobals,
+  resetNodeTable,
+} from "../support/helpers.mjs";
 
 import ERTS from "../../../assets/js/erts.mjs";
 import RegexPatternRegistry from "../../../assets/js/erts/regex_pattern_registry.mjs";
@@ -13,8 +18,7 @@ const ref2 = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [4, 3, 2]);
 
 describe("RegexPatternRegistry", () => {
   beforeEach(() => {
-    RegexPatternRegistry.clear();
-    ERTS.nodeTable.reset();
+    resetNodeTable();
   });
 
   it("clear()", () => {
@@ -22,12 +26,12 @@ describe("RegexPatternRegistry", () => {
     RegexPatternRegistry.put(ref2, "pattern_dummy_2");
     RegexPatternRegistry.putImport("key_dummy", "imported_dummy");
 
-    assert.equal(RegexPatternRegistry.patterns.size, 2);
+    assert.equal(RegexPatternRegistry.size, 2);
     assert.equal(RegexPatternRegistry.imports.size, 1);
 
     RegexPatternRegistry.clear();
 
-    assert.equal(RegexPatternRegistry.patterns.size, 0);
+    assert.equal(RegexPatternRegistry.size, 0);
     assert.equal(RegexPatternRegistry.imports.size, 0);
   });
 
@@ -101,6 +105,22 @@ describe("RegexPatternRegistry", () => {
     });
   });
 
+  describe("link()", () => {
+    it("keeps the entry of an equal ref", async () => {
+      const copy = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [5, 2, 1]);
+
+      (() => {
+        const ref = Type.reference(ERTS.nodeTable.CLIENT_NODE, 0, [5, 2, 1]);
+        RegexPatternRegistry.put(ref, "pattern_dummy");
+        RegexPatternRegistry.link(copy, Type.encodeMapKey(copy));
+      })();
+
+      await collectGarbage();
+
+      assert.equal(RegexPatternRegistry.get(copy), "pattern_dummy");
+    });
+  });
+
   describe("lookupByTerm()", () => {
     const rePatternTuple = (ref) =>
       Type.tuple([
@@ -152,7 +172,7 @@ describe("RegexPatternRegistry", () => {
       RegexPatternRegistry.put(ref1, "pattern_dummy_1");
       RegexPatternRegistry.put(ref2, "pattern_dummy_2");
 
-      assert.equal(RegexPatternRegistry.patterns.size, 2);
+      assert.equal(RegexPatternRegistry.size, 2);
 
       assert.equal(RegexPatternRegistry.get(ref1), "pattern_dummy_1");
       assert.equal(RegexPatternRegistry.get(ref2), "pattern_dummy_2");
@@ -162,7 +182,7 @@ describe("RegexPatternRegistry", () => {
       RegexPatternRegistry.put(ref1, "pattern_dummy_1");
       RegexPatternRegistry.put(ref1, "pattern_dummy_2");
 
-      assert.equal(RegexPatternRegistry.patterns.size, 1);
+      assert.equal(RegexPatternRegistry.size, 1);
 
       assert.equal(RegexPatternRegistry.get(ref1), "pattern_dummy_2");
     });
