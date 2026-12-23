@@ -680,9 +680,21 @@ jobs:
           # Postgres refuses to run under an administrative account, and the runner's is one:
           # pg_ctl and initdb start it under a restricted token. A refused start leaves its
           # reason in the server's log, printed here.
-          & "$pgsql\bin\pg_ctl.exe" -D $pgdata -l "$diagnostics\postgres.log" -o "-p 5432" start -w
+          #
+          # It runs in a hidden cmd with a console and an output file of its own. Started
+          # directly, the server keeps this step's output pipes and shares the console all
+          # steps run in. The runner then waits 5 seconds and kills what is left of the step,
+          # and in rare runs every later step failed to start (exit code 0xC0000142). The
+          # redirect is inside cmd, since Start-Process's own redirects would pass the pipes on.
+          $command = "$pgsql\bin\pg_ctl.exe -D $pgdata -l $diagnostics\postgres.log -o `"-p 5432`" start -w > $diagnostics\pg_ctl.log 2>&1"
+          $starter = Start-Process cmd -WindowStyle Hidden -PassThru -ArgumentList "/d /c $command"
 
-          if ($LASTEXITCODE -ne 0) {
+          # Not Start-Process -Wait: it waits for the server too, so it would never return.
+          $starter.WaitForExit()
+
+          Get-Content "$diagnostics\pg_ctl.log" -ErrorAction SilentlyContinue
+
+          if ($starter.ExitCode -ne 0) {
             Get-Content "$diagnostics\postgres.log" -ErrorAction SilentlyContinue
             throw "Postgres 16 did not start - its log is above"
           }

@@ -633,6 +633,31 @@ defmodule Hologram.Realtime.SSE do
       # A page render declares the complete subscription set, and so does a prefetched
       # page when it mounts, so the bindings are replaced rather than folded. Nothing is
       # answered - the renderer computed the client's diff without the registry.
+      #
+      # The number is the one the client gave to the request, and the registry refuses a
+      # switch that arrives after one with a higher number.
+      {:replace_subscriptions, new_sub_keys, authorizing_user_id, switch_number} ->
+        conn = Plug.Conn.fetch_query_params(conn)
+        instance_id = conn.query_params["instance_id"]
+
+        SubscriptionRegistry.replace_bindings(
+          instance_id,
+          new_sub_keys,
+          authorizing_user_id,
+          switch_number
+        )
+
+        {:cont, conn}
+
+      # The copy of a numbered switch, sent during a rolling deploy for connections on an
+      # earlier release, which don't know the numbered message. The numbered one came for this
+      # connection, and applying the copy would go around its number. The keys being a MapSet
+      # is what tells the copy from a switch with no number.
+      {:replace_subscriptions, %MapSet{}, _authorizing_user_id} ->
+        {:cont, conn}
+
+      # A switch with no number, asked for by a client or sent by a node on an earlier
+      # release, so there's nothing to compare and it always applies.
       {:replace_subscriptions, new_sub_keys, authorizing_user_id} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
@@ -992,7 +1017,8 @@ defmodule Hologram.Realtime.SSE do
         session_id,
         user_id,
         self(),
-        validated_bindings
+        validated_bindings,
+        parse_switch_number(conn.query_params["switch_number"])
       )
 
     Enum.each(validated_channels, fn channel ->
@@ -1478,6 +1504,15 @@ defmodule Hologram.Realtime.SSE do
       _not_a_version -> protocol_version
     end
   end
+
+  defp parse_switch_number(switch_number) when is_binary(switch_number) do
+    case Integer.parse(switch_number) do
+      {number, ""} -> number
+      _not_an_integer -> nil
+    end
+  end
+
+  defp parse_switch_number(_not_a_string), do: nil
 
   defp schedule_heartbeat(heartbeat_interval_ms) do
     Process.send_after(self(), :heartbeat, heartbeat_interval_ms)

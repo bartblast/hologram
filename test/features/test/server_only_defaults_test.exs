@@ -76,6 +76,24 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
     assert [%Voucher{code: @default, name: "alpha"}] = await_server_vouchers()
   end
 
+  feature "the attribute list in the browser shows the default as server-only", %{
+    session: session
+  } do
+    session
+    |> visit(ServerOnlyDefaultsPage)
+    |> click(button("Read the attribute list"))
+    |> assert_text(css("#result"), ~r/^list_server_only$/)
+  end
+
+  feature "a copy of the attribute list made at compile time shows the default as server-only", %{
+    session: session
+  } do
+    session
+    |> visit(ServerOnlyDefaultsPage)
+    |> click(button("Read a copied list"))
+    |> assert_text(css("#result"), ~r/^copy_server_only$/)
+  end
+
   # The type and its page are in the build, so the default is missing because it stays on the
   # server, not because nothing of the type was built.
   test "no built file holds the default" do

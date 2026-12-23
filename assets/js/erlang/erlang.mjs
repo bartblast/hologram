@@ -4113,14 +4113,12 @@ const Erlang = {
       const ownIdWords = [0, 1, 2].map((i) => idWords[i] ?? 0);
 
       return {
-        term: ERTS.etsTables.canonicalReference(
-          Type.reference(
-            nodeResult.name,
-            creation,
-            ERTS.nodeTable.isLocal(nodeResult.name, creation)
-              ? ownIdWords
-              : idWords,
-          ),
+        term: ERTS.copiedReference(
+          nodeResult.name,
+          creation,
+          ERTS.nodeTable.isLocal(nodeResult.name, creation)
+            ? ownIdWords
+            : idWords,
         ),
         newOffset: currentOffset,
       };
@@ -6495,12 +6493,10 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return ERTS.etsTables.canonicalReference(
-      Type.reference(
-        refInfo.node,
-        refInfo.creation,
-        isOwn ? idWords.slice(0, 3) : idWords,
-      ),
+    return ERTS.copiedReference(
+      refInfo.node,
+      refInfo.creation,
+      isOwn ? idWords.slice(0, 3) : idWords,
     );
   },
   // End list_to_ref/1

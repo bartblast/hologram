@@ -9,6 +9,7 @@ import {
   defineRuntimeGlobals,
   freshAtomName,
   nativeRecordFixture,
+  resetNodeTable,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -1243,7 +1244,7 @@ describe("Type", () => {
     });
 
     it("reference type", () => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
 
       const node = ERTS.nodeTable.CLIENT_NODE;
       const creation = ERTS.nodeTable.clientCreation;

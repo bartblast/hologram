@@ -498,9 +498,17 @@ defmodule Hologram.ControllerTest do
   end
 
   # Replaces the bindings of the given instance the way its connection does, for each replacement this
-  # process was asked for, and returns the subscription keys of each, in order.
+  # process was asked for, and returns the subscription keys of each, in order. Skips the copy of a
+  # numbered replacement, as the connection does.
   defp apply_subscription_replacements(instance_id) do
     receive do
+      {:replace_subscriptions, sub_keys, user_id, switch_number} ->
+        SubscriptionRegistry.replace_bindings(instance_id, sub_keys, user_id, switch_number)
+        [sub_keys | apply_subscription_replacements(instance_id)]
+
+      {:replace_subscriptions, %MapSet{}, _user_id} ->
+        apply_subscription_replacements(instance_id)
+
       {:replace_subscriptions, sub_keys, user_id} ->
         SubscriptionRegistry.replace_bindings(instance_id, sub_keys, user_id)
         [sub_keys | apply_subscription_replacements(instance_id)]
@@ -674,7 +682,8 @@ defmodule Hologram.ControllerTest do
   end
 
   # The extra entries are the tab's data model digest and protocol version, which a tab with no data
-  # layer doesn't send, and the prefetch flag, which only a prefetch sends.
+  # layer doesn't send, the prefetch flag, which only a prefetch sends, and the number of the
+  # subscription switch, given as the serialized term.
   defp page_request_body(instance_id, client_claimed_sub_keys, extra_entries \\ []) do
     serialized_keys =
       Enum.map(client_claimed_sub_keys, fn {channel, cid} ->
@@ -686,6 +695,7 @@ defmodule Hologram.ControllerTest do
         {:data_model_digest, digest} -> ["adata_model_digest", "b0#{binary_to_hex(digest)}"]
         {:prefetch?, prefetch?} -> ["b0#{binary_to_hex("prefetch?")}", "a#{prefetch?}"]
         {:protocol_version, version} -> ["aprotocol_version", "i#{version}"]
+        {:switch_number, serialized_number} -> switch_number_entry(serialized_number)
       end)
 
     [
@@ -733,10 +743,10 @@ defmodule Hologram.ControllerTest do
     |> handle_sse_handshake_request()
   end
 
-  defp post_subscriptions(instance_id, session_data, receipts) do
+  defp post_subscriptions(instance_id, session_data, receipts, extra_entries \\ []) do
     parsed_json =
       instance_id
-      |> handshake_request_body(receipts)
+      |> handshake_request_body(receipts, extra_entries)
       |> Jason.encode!()
       |> Jason.decode!()
 
@@ -915,6 +925,13 @@ defmodule Hologram.ControllerTest do
     stub_page_module_resolver([], %{404 => ErrorPage1, 500 => ErrorPage7})
   end
 
+  # The subscription replacements this process was asked for, in order, left in its mailbox.
+  defp subscription_replacements do
+    {:messages, messages} = Process.info(self(), :messages)
+
+    Enum.filter(messages, &(is_tuple(&1) and elem(&1, 0) == :replace_subscriptions))
+  end
+
   defp subsequent_page_request_conn(path, session_data \\ %{}, build \\ []) do
     :post
     |> Plug.Test.conn(path, "")
@@ -940,6 +957,11 @@ defmodule Hologram.ControllerTest do
     on_exit(fn -> :persistent_term.erase(persistent_term_key) end)
 
     :ok
+  end
+
+  # The payload entry of the subscription switch's number, given as the serialized term.
+  defp switch_number_entry(serialized_number) do
+    ["b0#{binary_to_hex("switch_number")}", serialized_number]
   end
 
   setup do
@@ -6622,7 +6644,7 @@ defmodule Hologram.ControllerTest do
 
       # Page 2 (Module20) reuses that same layout, so the layout's binding is declared
       # again rather than dropped. Asking for it on both sides is what lets the holder
-      # skip the zero-crossing - see replace_bindings/3 for that half.
+      # skip the zero-crossing - see replace_bindings/4 for that half.
       render_page_with_instance(Module20, "test-instance-id")
 
       assert_receive {:replace_subscriptions, second_keys, nil}
@@ -8764,6 +8786,24 @@ defmodule Hologram.ControllerTest do
       refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
+    test "asks for a numbered replacement for the error page when the request has a number" do
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic("test-instance-id")
+      )
+
+      assert_raise WrapperError, fn ->
+        "/hologram/page/Hologram.Test.Fixtures.Controller.Module81"
+        |> subsequent_page_request_conn(%{}, switch_number: "i20")
+        |> handle_subsequent_page_request(Module81)
+      end
+
+      assert subscription_replacements() == [
+               {:replace_subscriptions, [], nil, 20},
+               {:replace_subscriptions, MapSet.new(), nil}
+             ]
+    end
+
     test "fires no broadcast or identity change of a run whose payload can't be built" do
       session_id = "test-session-#{:erlang.unique_integer([:positive])}"
 
@@ -9015,6 +9055,7 @@ defmodule Hologram.ControllerTest do
       ETS.put(PageDigestRegistryStub.ets_table_name(), ErrorPage5, "digest-#{ErrorPage5}")
       ETS.put(ChunkRegistryStub.ets_table_name(), {:page, ErrorPage5}, [])
       ETS.put(PageDigestRegistryStub.ets_table_name(), Module14, :dummy_module_14_digest)
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module20, :dummy_module_20_digest)
 
       stub_page_module_resolver([Module14], %{403 => ErrorPage5})
 
@@ -9036,6 +9077,12 @@ defmodule Hologram.ControllerTest do
         %{}
       )
       |> handle_subsequent_page_request(Module14)
+    end
+
+    defp request_module_20(extra_entries) do
+      "/hologram/page/Hologram.Test.Fixtures.Controller.Module20"
+      |> subsequent_page_request_conn(%{}, extra_entries)
+      |> handle_subsequent_page_request(Module20)
     end
 
     defp request_module_67(extra_entries) do
@@ -9146,6 +9193,68 @@ defmodule Hologram.ControllerTest do
       assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7}
     end
 
+    test "asks for a numbered replacement, then its copy, when the request has a number" do
+      request_module_20(switch_number: "i20")
+
+      assert [
+               {:replace_subscriptions, sub_keys, nil, 20},
+               {:replace_subscriptions, %MapSet{} = copied_sub_keys, nil}
+             ] = subscription_replacements()
+
+      assert Enum.sort(sub_keys) == [{:room_layout, "layout"}, {:room_page2, "page"}]
+      assert copied_sub_keys == MapSet.new(sub_keys)
+    end
+
+    test "asks for a numbered replacement for an error page when the request has a number" do
+      request_module_67(switch_number: "i20")
+
+      assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7, 20}
+    end
+
+    test "asks for a replacement with no number when the request has none" do
+      request_module_20([])
+
+      assert_received {:replace_subscriptions, sub_keys, nil}
+      assert is_list(sub_keys)
+
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id}
+    end
+
+    test "takes a number that isn't an integer for none" do
+      Enum.each(["f20.5", "b0#{binary_to_hex("20")}", "anil"], fn serialized_number ->
+        request_module_20(switch_number: serialized_number)
+
+        assert_received {:replace_subscriptions, sub_keys, nil}
+        assert is_list(sub_keys)
+
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id}
+      end)
+    end
+
+    test "asks for no replacement for a prefetched page with a number" do
+      request_module_14([], prefetch?: true, switch_number: "i20")
+
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id}
+    end
+
+    test "leaves the bindings of the page requested last when its request is handled first" do
+      :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
+
+      request_module_20(switch_number: "i20")
+      request_module_14([], switch_number: "i10")
+
+      assert [_newer_sub_keys, _older_sub_keys] =
+               apply_subscription_replacements("test-instance-id")
+
+      assert SubscriptionRegistry.bindings_of("test-instance-id") == %{
+               {:room_layout, "layout"} => nil,
+               {:room_page2, "page"} => nil
+             }
+    end
+
     test "keeps applying the changes of a command that started before the prefetch" do
       :ok = SubscriptionRegistry.register_connection("test-instance-id", self())
 
@@ -9219,6 +9328,53 @@ defmodule Hologram.ControllerTest do
 
       assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
       refute_received {:replace_subscriptions, _new_sub_keys, _authorizing_user_id}
+    end
+
+    test "asks for a numbered replacement, then its copy, when the request has a number", %{
+      session: session
+    } do
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      post_subscriptions("test-instance-id", session, [receipt], [switch_number_entry("i20")])
+
+      assert subscription_replacements() == [
+               {:replace_subscriptions, [{:room_a, "page"}], "test-user-id", 20},
+               {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id"}
+             ]
+    end
+
+    test "takes a number that isn't an integer for none", %{session: session} do
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+
+      Enum.each(["f20.5", "b0#{binary_to_hex("20")}", "anil"], fn serialized_number ->
+        post_subscriptions("test-instance-id", session, [receipt], [
+          switch_number_entry(serialized_number)
+        ])
+
+        assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id}
+      end)
+    end
+
+    test "leaves the bindings it asked for when an older page request is handled after it", %{
+      session: session
+    } do
+      ETS.put(PageDigestRegistryStub.ets_table_name(), Module14, :dummy_module_14_digest)
+      register_bound_connection("test-session-id", "test-user-id")
+
+      receipt = Receipt.issue(:room_a, "page", "test-instance-id", "test-user-id")
+      post_subscriptions("test-instance-id", session, [receipt], [switch_number_entry("i20")])
+
+      "/hologram/page/Hologram.Test.Fixtures.Controller.Module14"
+      |> subsequent_page_request_conn(session, switch_number: "i10")
+      |> handle_subsequent_page_request(Module14)
+
+      assert [[{:room_a, "page"}], _older_sub_keys] =
+               apply_subscription_replacements("test-instance-id")
+
+      assert SubscriptionRegistry.bindings_of("test-instance-id") == %{
+               {:room_a, "page"} => "test-user-id"
+             }
     end
 
     test "tags the binding of an anonymous receipt with the current user", %{session: session} do

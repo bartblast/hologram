@@ -829,7 +829,7 @@ defmodule Hologram.Controller do
   def handle_subsequent_page_request(initial_conn, page_module) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    {instance_id, client_claimed_sub_keys, client_build, prefetch?} =
+    {instance_id, client_claimed_sub_keys, client_build, prefetch?, switch_number} =
       extract_page_request_payload(conn)
 
     if other_build?(client_build) do
@@ -840,7 +840,8 @@ defmodule Hologram.Controller do
         page_module,
         instance_id,
         client_claimed_sub_keys,
-        prefetch?
+        prefetch?,
+        switch_number
       )
     end
   end
@@ -850,7 +851,8 @@ defmodule Hologram.Controller do
          page_module,
          instance_id,
          client_claimed_sub_keys,
-         prefetch?
+         prefetch?,
+         switch_number
        ) do
     # The route params travel in the query string here too, since the client asks for the page by
     # its module, not by its URL.
@@ -859,7 +861,12 @@ defmodule Hologram.Controller do
       |> URI.decode_query()
       |> Page.resolve_params(page_module)
 
-    renderer_opts = [initial_page?: false, instance_id: instance_id, prefetch?: prefetch?]
+    renderer_opts = [
+      initial_page?: false,
+      instance_id: instance_id,
+      prefetch?: prefetch?,
+      switch_number: switch_number
+    ]
 
     answer_page_request(
       conn,
@@ -882,6 +889,11 @@ defmodule Hologram.Controller do
   The connection is asked for the replacement, as a page request asks it, and isn't awaited, so the
   answer doesn't mean the bindings are replaced already.
 
+  The payload can also carry the number the client gave to the request, which rises with each request
+  that switches the tab's subscriptions. The connection refuses the replacement when it already knows
+  a higher number, from another replacement or from its own start. A client on an earlier release
+  sends none, and its replacement always applies.
+
   There is no CSRF check, as the SSE handshake and the page request have none: the receipts are signed
   for the instance, so the request can bind only what they name, and clearing the bindings takes an
   instance id, which is hard to guess.
@@ -898,6 +910,7 @@ defmodule Hologram.Controller do
 
       session_id ->
         %{instance_id: instance_id, receipts: receipts} =
+          payload =
           conn.body_params
           |> Map.get("_json")
           |> Deserializer.deserialize()
@@ -907,7 +920,13 @@ defmodule Hologram.Controller do
         if instance_ownership(conn, instance_id) == :foreign do
           forbid(conn, "Subscriptions request instance_id mismatch")
         else
-          replace_subscriptions(instance_id, receipts, session_id, Session.get_user_id(conn))
+          replace_subscriptions(
+            instance_id,
+            receipts,
+            session_id,
+            Session.get_user_id(conn),
+            extract_switch_number(payload)
+          )
 
           conn
           |> Plug.Conn.send_resp(204, "")
@@ -1285,13 +1304,33 @@ defmodule Hologram.Controller do
     end
   end
 
-  # Addressed to the connection rather than applied here, since another node may hold it, and since the
-  # connection applies the replacements it is asked for in order, so an older one can't land after a
-  # newer one. Nothing is awaited.
-  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id) do
+  # Addressed to the connection rather than applied here, since another node may hold it. The requests
+  # behind the replacements can be handled in any order, so each carries the number the client gave to
+  # its request, and the connection refuses one lower than the number it already knows. A request of a
+  # client on an earlier release has no number, and its replacement always applies. Nothing is awaited.
+  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id, nil) do
+    broadcast_to_instance(instance_id, {:replace_subscriptions, sub_keys, user_id})
+  end
+
+  # The second message is a copy for a rolling deploy: a connection on an earlier release ignores the
+  # numbered message and applies the copy. A connection on this release ignores the copy, which it
+  # tells from a replacement with no number by the keys being a MapSet.
+  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id, switch_number) do
+    broadcast_to_instance(
+      instance_id,
+      {:replace_subscriptions, sub_keys, user_id, switch_number}
+    )
+
+    broadcast_to_instance(
+      instance_id,
+      {:replace_subscriptions, MapSet.new(sub_keys), user_id}
+    )
+  end
+
+  defp broadcast_to_instance(instance_id, message) do
     topic = Realtime.instance_announce_topic(instance_id)
 
-    Phoenix.PubSub.broadcast(Hologram.PubSub, topic, {:replace_subscriptions, sub_keys, user_id})
+    Phoenix.PubSub.broadcast(Hologram.PubSub, topic, message)
   end
 
   # Builds the response to what a run ended with, a rendered page or a terminal response, then
@@ -1309,7 +1348,8 @@ defmodule Hologram.Controller do
 
     case run_result do
       {:rendered, conn, %{server_struct: rendered_server_struct}} ->
-        if !renderer_opts[:prefetch?], do: publish_subscriptions(rendered_server_struct)
+        if !renderer_opts[:prefetch?],
+          do: publish_subscriptions(rendered_server_struct, renderer_opts[:switch_number])
 
         publish_identity_change(conn, server_struct, rendered_server_struct)
         Realtime.flush_broadcasts(rendered_server_struct)
@@ -1680,8 +1720,9 @@ defmodule Hologram.Controller do
   # pulls out what the page-render path needs from the client:
   # the stable JS-context `instance_id`, the subscription keys the client claims to
   # currently hold in its subscription receipt registry, the build the tab runs,
-  # which a tab with no data layer doesn't send, and whether the page is only prefetched,
-  # which a client sends just for a prefetch, under a string key (see `Client.buildPageRequestPayload`).
+  # which a tab with no data layer doesn't send, whether the page is only prefetched,
+  # which a client sends just for a prefetch, under a string key (see `Client.buildPageRequestPayload`),
+  # and the number of the subscription switch (see `extract_switch_number/1`).
   defp extract_page_request_payload(%Plug.Conn{body_params: %{"_json" => json}}) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} =
       payload = Deserializer.deserialize(json)
@@ -1691,7 +1732,19 @@ defmodule Hologram.Controller do
       protocol_version: Map.get(payload, :protocol_version)
     }
 
-    {instance_id, client_claimed_sub_keys, client_build, Map.get(payload, "prefetch?", false)}
+    {instance_id, client_claimed_sub_keys, client_build, Map.get(payload, "prefetch?", false),
+     extract_switch_number(payload)}
+  end
+
+  # The number the client gave to a request that switches its subscriptions, nil when it gave none, as
+  # a prefetch and a client on an earlier release do. Under a string key, since a server on an earlier
+  # release raises on an atom it doesn't know. Anything but an integer counts as none, since the
+  # registry compares the number with others and doesn't check it.
+  defp extract_switch_number(payload) do
+    case Map.get(payload, "switch_number") do
+      switch_number when is_integer(switch_number) -> switch_number
+      _no_number -> nil
+    end
   end
 
   defp forbid(conn, log_message) do
@@ -2093,10 +2146,15 @@ defmodule Hologram.Controller do
   # Replaces the instance's whole set of subscriptions with the ones its new page declares. Not called
   # for a prefetched page, which isn't the tab's page yet. A miss is legitimate on an initial render,
   # where no connection exists yet and the receipts ride the response into the handshake.
-  defp publish_subscriptions(%Server{instance_id: nil}), do: :ok
+  defp publish_subscriptions(%Server{instance_id: nil}, _switch_number), do: :ok
 
-  defp publish_subscriptions(server) do
-    broadcast_subscription_replacement(server.instance_id, server.subscriptions, server.user_id)
+  defp publish_subscriptions(server, switch_number) do
+    broadcast_subscription_replacement(
+      server.instance_id,
+      server.subscriptions,
+      server.user_id,
+      switch_number
+    )
   end
 
   # Tells the client which identity this response leaves behind (see Session.identity_tag/1), so it
@@ -2214,13 +2272,13 @@ defmodule Hologram.Controller do
 
   # Every binding is tagged with the current user, the ones of anonymous receipts included, as a page
   # request tags them.
-  defp replace_subscriptions(instance_id, receipts, session_id, user_id) do
+  defp replace_subscriptions(instance_id, receipts, session_id, user_id, switch_number) do
     {validated_bindings, _refreshed_receipts} =
       verify_and_refresh_receipts(receipts, instance_id, session_id, user_id)
 
     sub_keys = Enum.map(validated_bindings, fn {sub_key, _authorizing_user_id} -> sub_key end)
 
-    broadcast_subscription_replacement(instance_id, sub_keys, user_id)
+    broadcast_subscription_replacement(instance_id, sub_keys, user_id, switch_number)
   end
 
   # A path param wins over a query param of the same name: the route names it, so the path is

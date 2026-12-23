@@ -42,4 +42,4 @@ New tests for a bug fix must fail without the fix, and fail because of the bug, 
 Docs for a change live in two repos:
 
 - Hologram repo: update `llms-full.txt`, `llms.txt` and `usage-rules.md`.
-- Hologram website repo (`/Users/bartblast/Projects/hologram_website`): update the related docs pages, and carry the `llms-full.txt` and `llms.txt` changes over to `priv/static/llms-full.txt` and `priv/static/llms.txt` edit for edit, without rewording anything. Don't use `mix sync_llms_txts`, it syncs the whole files, not just your changes.
+- Hologram website repo: update the related docs pages, and carry the `llms-full.txt` and `llms.txt` changes over to `priv/static/llms-full.txt` and `priv/static/llms.txt` edit for edit, without rewording anything. Don't use `mix sync_llms_txts`, it syncs the whole files, not just your changes.

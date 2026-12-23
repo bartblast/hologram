@@ -140,7 +140,7 @@ export default class PageCode {
   // A page bundle or a chunk failed, one the document carried from the start or one requested
   // since (see ScriptRegistry.failureHandler). When the mount waits for it, the mount is never
   // going to run, so the epoch is recorded dead: what belongs to it is dropped rather than held
-  // (see Hologram.#runActions). A script no longer required belongs to a navigation a later one
+  // (see ActionRunner.run). A script no longer required belongs to a navigation a later one
   // superseded, and its failure says nothing about the one now in flight.
   //
   // Answers whether the failure is one the tab is prepared for, which is what keeps it from being

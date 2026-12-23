@@ -22,6 +22,7 @@ import {
   deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  resetNodeTable,
   sinon,
   waitForEventLoop,
 } from "./support/helpers.mjs";
@@ -12488,7 +12489,7 @@ describe("Interpreter", () => {
       });
 
       it("server node", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const term = Type.pid("my_node@my_host", [11, 222, 3]);
         const result = Interpreter.inspect(term);
@@ -12509,7 +12510,7 @@ describe("Interpreter", () => {
       });
 
       it("server node", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const term = Type.port("my_node@my_host", [11, 3]);
         const result = Interpreter.inspect(term);
@@ -12575,7 +12576,7 @@ describe("Interpreter", () => {
       });
 
       it("server node", () => {
-        NodeTable.reset();
+        resetNodeTable();
 
         const term = Type.reference("my_node@my_host", 7, [6, 5, 4]);
         const result = Interpreter.inspect(term);

@@ -38,6 +38,8 @@ export default class Deserializer {
       base: ERTS.funSequence.current(),
       funs: new Map(),
       maxUniq: 0,
+      // The refs read so far, by their serialized fields.
+      refs: new Map(),
     };
 
     const result = DeepWalk.fold(
@@ -228,13 +230,7 @@ export default class Deserializer {
       }
 
       case "r":
-        return ERTS.etsTables.canonicalReference(
-          Type.reference(
-            $.#maybeDeserializeFromString(obj.n, version),
-            obj.c,
-            obj.i,
-          ),
-        );
+        return $.#deserializeReference(obj, version, state);
 
       case "t":
         return Type.tuple(read(obj.d));
@@ -263,6 +259,26 @@ export default class Deserializer {
     }
 
     return result;
+  }
+
+  // Equal refs read in one call become one object. A compiled pattern can be read before the Regex
+  // struct that registers it, and has to keep the entry when the struct is gone.
+  static #deserializeReference(obj, version, state) {
+    const key = `${obj.c}:${obj.i}:${obj.n}`;
+
+    let ref = state.refs.get(key);
+
+    if (ref === undefined) {
+      ref = ERTS.copiedReference(
+        $.#maybeDeserializeFromString(obj.n, version),
+        obj.c,
+        obj.i,
+      );
+
+      state.refs.set(key, ref);
+    }
+
+    return ref;
   }
 
   static #maybeDeserializeFromString(serialized, version) {
