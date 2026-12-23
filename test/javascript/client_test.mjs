@@ -3711,6 +3711,115 @@ describe("Client", () => {
       assert.strictEqual(ERTS.nativeObjectRegistry.get(ref), object);
     });
 
+    describe("holding the command until its reply is read", () => {
+      const accepted = () => ({
+        headers: new Headers(),
+        ok: true,
+        status: 200,
+        json: async () => ({
+          action: serialized(
+            Type.actionStruct({name: Type.atom("next_action")}),
+          ),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        }),
+      });
+
+      const heldCommands = () =>
+        [...Client.sentCommands].map(({command}) => command);
+
+      it("holds it while the request is out and until the reply's action is scheduled", async () => {
+        let reply;
+
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .returns(new Promise((resolve) => (reply = resolve)));
+
+        let heldWhenScheduled;
+
+        schedulePushedActionStub.callsFake(() => {
+          heldWhenScheduled = heldCommands();
+        });
+
+        const sending = Client.sendCommand(command);
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(heldCommands(), [command]);
+
+        reply(accepted());
+        await sending;
+
+        assert.deepStrictEqual(heldWhenScheduled, [command]);
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+
+      it("lets go of it after a failed request", async () => {
+        let heldDuringRequest;
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          heldDuringRequest = heldCommands();
+          throw new TypeError("Failed to fetch");
+        });
+
+        const error = await Client.sendCommand(command).catch((error) => error);
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.deepStrictEqual(heldDuringRequest, [command]);
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+
+      it("holds it through a resend", async () => {
+        const heldDuringRequests = [];
+        let heldDuringRecovery;
+
+        sinon.stub(Sse, "reattach").callsFake(async () => {
+          heldDuringRecovery = heldCommands();
+          return true;
+        });
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          heldDuringRequests.push(heldCommands());
+
+          return heldDuringRequests.length === 1
+            ? {
+                headers: new Headers({"hologram-csrf-token": "token-2"}),
+                ok: false,
+                status: 403,
+              }
+            : accepted();
+        });
+
+        await Client.sendCommand(command);
+
+        assert.deepStrictEqual(heldDuringRequests, [[command], [command]]);
+        assert.deepStrictEqual(heldDuringRecovery, [command]);
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+
+      it("holds one sent twice at once until both are settled", async () => {
+        const replies = [];
+
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .callsFake(() => new Promise((resolve) => replies.push(resolve)));
+
+        const first = Client.sendCommand(command);
+        const second = Client.sendCommand(command);
+
+        replies[0](accepted());
+        await first;
+
+        assert.deepStrictEqual(heldCommands(), [command]);
+
+        replies[1](accepted());
+        await second;
+
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+    });
+
     it("dispatches each self-echoed action from the selfEchoes field", async () => {
       const mockResponse = {
         headers: new Headers(),
