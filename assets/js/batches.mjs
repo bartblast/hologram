@@ -381,6 +381,28 @@ export default class Batches {
     return Batches.#setAside.has(owner ?? null);
   }
 
+  // The marks another tab sent with rows it holds (see landedOn), taken into the batches this tab
+  // holds, for the given rows only: the ones filed here as that tab holds them. A row this tab kept
+  // its own copy of can lack the write. For rows that tab's page carried they are page marks here
+  // too (see Batch.includedWriteIndexes). A message of an older bundle has none.
+  static takeLandedOn(rowKeys, landed, {carried = false} = {}) {
+    for (const {indexes, seq} of landed ?? []) {
+      const batch = Batches.pending.find((held) => held.seq === seq);
+
+      if (batch !== undefined) {
+        const marks = carried
+          ? batch.includedWriteIndexes
+          : batch.syncedWriteIndexes;
+
+        const sent = new Set(indexes);
+
+        for (const index of batch.indexesOn(rowKeys, (at) => sent.has(at))) {
+          marks.add(index);
+        }
+      }
+    }
+  }
+
   // The landed marks the store records, taken into the batches this tab holds - for a tab taking
   // up rows from the store that a stored frame already wrote a batch's writes into (see
   // Tabs.#takeStore and DataLayer.#resume). Only added, never taken away: a mark this tab set itself
@@ -938,6 +960,20 @@ export default class Batches {
         batch.land(rowKeys);
       }
     }
+  }
+
+  // The page marks standing on the given rows, as [{indexes, seq}], for the tab storing its copies of
+  // them: the next load folds the batch over those copies, and unmarked it would count a move twice.
+  static includedOn(rowKeys) {
+    return Batches.#marksOn(rowKeys, (batch, index) =>
+      batch.includedWriteIndexes.has(index),
+    );
+  }
+
+  // Every mark on the given rows, as [{indexes, seq}], for a tab handing its copies of them to
+  // another tab.
+  static landedOn(rowKeys) {
+    return Batches.#marksOn(rowKeys, (batch, index) => batch.isLanded(index));
   }
 
   // `land` for the rows a page filed, given what the page says of this browser's batches: a replica
@@ -1617,6 +1653,25 @@ export default class Batches {
     }
 
     SyncStream.scheduleRender();
+  }
+
+  // A batch with no number yet has not been sent, so it has no marks. One an open store never got is
+  // left out too: its number was never recorded, so the store and the other tabs can hold another
+  // tab's batch under it (see #sendPending).
+  static #marksOn(rowKeys, isMarked) {
+    const keys = new Set(rowKeys);
+
+    return Batches.pending
+      .filter(
+        (batch) =>
+          batch.seq !== null &&
+          (batch.filed !== false || Durability.mode === "memory"),
+      )
+      .map((batch) => ({
+        indexes: batch.indexesOn(keys, (index) => isMarked(batch, index)),
+        seq: batch.seq,
+      }))
+      .filter(({indexes}) => indexes.length > 0);
   }
 
   static #clearRetry() {

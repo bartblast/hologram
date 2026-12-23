@@ -6733,7 +6733,7 @@ describe("DataLayer", () => {
             serverOnly: [],
           },
           [USER]: {
-            attributes: {id: "id", points: "integer"},
+            attributes: {id: "id", name: "string", points: "integer"},
             relationships: {},
             serverOnly: [],
           },
@@ -6944,6 +6944,96 @@ describe("DataLayer", () => {
         assert.equal(LocalDatabase.baseRow(TASK, "t1").title, kept);
       });
     }
+
+    // The first page includes the move and the store has no copy of the row. A patch of another field
+    // then stores the whole row, move included, and the second load reads it back.
+    it("counts a move once after a second reload over a page's row a patch stored", async () => {
+      const move = new Batch(null);
+
+      move.actorKey = "u1";
+      move.append({
+        attribute_ops: {points: {increment: 1}},
+        entity_id: "u5",
+        entity_type: USER,
+        op: "update",
+        stamp: 150,
+      });
+      move.seal(1);
+
+      await writeStore((transaction) => {
+        putMeta(transaction, {
+          actorKey: "u1",
+          clock: 0,
+          cursor: "12.7.1700000000000000.digest-1.p0.t0",
+          "replica:u1": {id: "replica-1", token: "token-1"},
+          seq: 1,
+        });
+
+        transaction.objectStore("queue").put(move.record());
+      });
+
+      const points = () => LocalDatabase.getRow(USER, "u5").points;
+
+      await DataLayer.boot({
+        readActorKey: () => "u1",
+        replica: {id: "replica-2", token: "token-2"},
+      });
+
+      DataLayer.ingestMountData({
+        actorKey: "u1",
+        identityPeriod: IdentityTracker.period,
+        syncApplied: {replicaId: "replica-1", seq: 1},
+        syncPoint: "20",
+        syncRows: {
+          put_entity: {
+            [USER]: [{$revisions: {points: 200}, id: "u5", points: 2}],
+          },
+        },
+      });
+
+      DataLayer.restore();
+
+      assert.equal(points(), 2);
+
+      const listeners = {};
+
+      SyncStream.listen({
+        addEventListener: (type, listener) => {
+          listeners[type] = listener;
+        },
+      });
+
+      const persisting = sinon.spy(Durability, "persistFrame");
+
+      listeners.sync_deltas({
+        data: JSON.stringify({
+          applied_seq: null,
+          cursor: null,
+          data_model_digest: "model-a",
+          deltas: {
+            patch_entity: {
+              [USER]: [{$revisions: {name: 210}, id: "u5", name: "new"}],
+            },
+          },
+        }),
+      });
+
+      await persisting.firstCall.returnValue;
+
+      // The second load, whose page carries no row.
+      Batches.reset();
+      Replica.reset();
+      LocalDatabase.reset();
+      DataLayer.isStoreRestored = false;
+      SyncStream.syncCursor = null;
+
+      await Durability.load();
+      DataLayer.restore();
+
+      assert.equal(LocalDatabase.getRow(USER, "u5").name, "new");
+      assert.equal(Batches.pending.length, 1);
+      assert.equal(points(), 2);
+    });
 
     // The tab files a move between its follow and its join. The tab leading the new user's group
     // sends it, and stores the frame and the landed mark before this tab reads, but the answer

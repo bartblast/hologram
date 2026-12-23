@@ -520,6 +520,7 @@ export default class Tabs {
             message.ids,
             message.links,
             message.records,
+            message.landed,
           );
 
           // As with a frame.
@@ -555,6 +556,7 @@ export default class Tabs {
             message.rows,
             message.anew,
             message.rebuildSeq,
+            message.landed,
           )
         ) {
           Tabs.#watch(message.tab);
@@ -678,14 +680,15 @@ export default class Tabs {
   }
 
   // Tells the tab that leads which lazy queries this tab keeps open, with the rows its pages carried
-  // (see LazyQueries.takeTab). Said only once this tab's presence is held, since the leader takes the
-  // lock being free as the tab being gone.
-  static postShown(queries, rows, anew) {
+  // and this tab's marks on them (see LazyQueries.takeTab). Said only once this tab's presence is
+  // held, since the leader takes the lock being free as the tab being gone.
+  static postShown(queries, rows, anew, landed) {
     if (Tabs.name !== null) {
       Tabs.post(
         {
           anew,
           kind: "shown",
+          landed,
           queries,
           rebuildSeq: LocalDatabase.rebuildSeqOf(SyncStream.syncCursor),
           rows,
@@ -997,13 +1000,16 @@ export default class Tabs {
         // frame stored now would land on a store about to be cleared, with a place.
         Tabs.takingLead = true;
 
+        const vouched = LocalDatabase.vouchedRowKeys();
+
         let startsOver;
 
         try {
           startsOver = await Durability.repair(
-            LocalDatabase.records(LocalDatabase.vouchedRowKeys()),
+            LocalDatabase.records(vouched),
             SyncStream.syncCursor,
             LocalDatabase.finalSeq(),
+            Batches.includedOn(vouched),
           );
         } finally {
           if (Tabs.#token === token) {

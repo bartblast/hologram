@@ -53,7 +53,8 @@ export default class Batch {
   // while it stands: another copy, like a frame's older whole row, can lack the write (see
   // LocalDatabase.forgetPageCopy), and so can a patch's value of a counter the write moves (see
   // forgetIncludedMoves). Not part of `record()`: beside a stored row without the write, a stored
-  // mark would hide it.
+  // mark would hide it. They are stored only together with the copy they say it of, as settled ones
+  // (see Batches.includedOn).
   includedWriteIndexes = new Set();
 
   // Which batch this is, whatever identity sends it. The number only says so under one replica
@@ -241,6 +242,17 @@ export default class Batch {
         this.includedWriteIndexes.add(index);
       }
     });
+  }
+
+  // The positions of the writes naming one of the given rows that the given function picks.
+  indexesOn(rowKeys, picks) {
+    return Array.from(this.writes.keys()).filter(
+      (index) =>
+        picks(index) &&
+        rowKeys.has(
+          `${this.writes[index].entity_type} ${this.writes[index].entity_id}`,
+        ),
+    );
   }
 
   // Whether the base holds the write already, by what the server settled or by the page's copy.
