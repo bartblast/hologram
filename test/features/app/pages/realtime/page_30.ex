@@ -14,6 +14,7 @@ defmodule HologramFeatureTests.Realtime.Page30 do
     <h1>Page 30</h1>
     <button $click="put_page_31">Put Page 31</button>
     <button $click="put_page_32">Put Page 32</button>
+    <Link to={Page31}>Go to Page 31</Link>
     <Link to={Page32}>Go to Page 32</Link>
     """
   end

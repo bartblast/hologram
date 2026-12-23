@@ -402,7 +402,8 @@ export default class Hologram {
     // element.click() - finds nothing prefetched, and one whose press came long ago finds a stale
     // page, so the click fetches the page itself then. Its fetch is still on its way below, so the
     // click confirms the navigation and the fetch finishes it. Being a navigation's, the fetch
-    // binds the page's subscriptions with its request.
+    // binds the page's subscriptions with its request, unless another navigation came between two
+    // clicks that share it (see below).
     Hologram.executePrefetchPageAction(action, eventTargetNode, false);
 
     const mapKey = Hologram.#buildPrefetchedPagesMapKey(
@@ -421,6 +422,18 @@ export default class Hologram {
     } else if (mapValue.payload === null) {
       // The navigation begins at the click, while the page is still being fetched, so that going
       // back or forward meanwhile, or another click, takes over from it.
+      //
+      // A click that comes back to the page after another navigation took over sends no request, so
+      // the page's switch of the subscriptions still has the number of the first click. The
+      // navigation in between can have switched them with a higher one, and the connection refuses
+      // the page's then, so its mount has to bind them.
+      if (
+        mapValue.isNavigateConfirmed &&
+        $.navigationCount !== mapValue.navigation
+      ) {
+        mapValue.isBoundByMount = true;
+      }
+
       mapValue.isNavigateConfirmed = true;
       mapValue.navigation = $.beginNavigation();
     } else {
@@ -477,7 +490,17 @@ export default class Hologram {
       // nobody asked for.
       Client.fetchPage(
         toParam,
-        (payload) => Hologram.handlePrefetchPageSuccess(mapKey, payload),
+        (payload) => {
+          // The entry can have timed out and been replaced by one of the same link, which this
+          // answer then fills. The replaced fetch's switch of the subscriptions can be refused, as
+          // for a click that comes back to the page (see executeLoadPrefetchedPageAction), and the
+          // newer fetch can be a prefetch, which switches nothing. So the mount has to bind them.
+          if (Hologram.prefetchedPages.get(mapKey) !== mapValue) {
+            payload.isPrefetched = true;
+          }
+
+          Hologram.handlePrefetchPageSuccess(mapKey, payload);
+        },
         () => {
           // The entry can have timed out and been replaced by one of the same link, which is
           // answered by a fetch of its own.
@@ -540,6 +563,11 @@ export default class Hologram {
       Hologram.prefetchedPages.delete(mapKey);
 
       if ($.navigationCount === mapValue.navigation) {
+        // As for a prefetched page (see executeLoadPrefetchedPageAction).
+        if (mapValue.isBoundByMount) {
+          payload.isPrefetched = true;
+        }
+
         Hologram.loadNewPage(mapValue.pagePath, payload);
       } else {
         // Dropped for the later navigation, so no mount will take its claim.
@@ -1850,8 +1878,11 @@ export default class Hologram {
         mountData.subReceiptDrops,
       );
 
-      // The request of a prefetched page left the tab's subscriptions as they were. Before any
-      // action of the page runs, so that the commands they send wait for it.
+      // The request of a prefetched page left the tab's subscriptions as they were. A page whose
+      // request's switch can be refused is marked the same: one a click came back to while it was
+      // pending (see executeLoadPrefetchedPageAction), or one that answered for a newer fetch of
+      // the same link (see executePrefetchPageAction). Before any action of the page runs, so that
+      // the commands they send wait for it.
       if (mountData.isPrefetched) {
         Client.bindSubscriptions(epoch);
       }

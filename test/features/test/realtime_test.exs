@@ -27,6 +27,7 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page29
   alias HologramFeatureTests.Realtime.Page3
   alias HologramFeatureTests.Realtime.Page30
+  alias HologramFeatureTests.Realtime.Page31
   alias HologramFeatureTests.Realtime.Page32
   alias HologramFeatureTests.Realtime.Page4
   alias HologramFeatureTests.Realtime.Page5
@@ -777,6 +778,33 @@ defmodule HologramFeatureTests.RealtimeTest do
       refute_text(session, css("#received"), "for the left page", wait_time: 1_000)
 
       Realtime.broadcast_action(@channel_35, :show, message: "for the shown page")
+
+      assert_text(session, css("#received"), "for the shown page")
+    end
+
+    # Clicks made by a script have no press before them, so nothing is prefetched and each link's page
+    # is fetched by its click. The second click on Page 31's link sends no request of its own, so the
+    # page's request is older than Page 32's.
+    feature "are the shown page's when a click went back to it while its request was under way",
+            %{session: session} do
+      session
+      |> visit(Page30)
+      |> execute_script("""
+      const page31Link = document.querySelector("a[href='/realtime/31']");
+      const page32Link = document.querySelector("a[href='/realtime/32']");
+
+      page31Link.click();
+      page32Link.click();
+      page31Link.click();
+      """)
+      |> assert_page(Page31)
+      |> wait_for_own_subscription(@channel_34)
+
+      Realtime.broadcast_action(@channel_35, :show, message: "for the left page")
+
+      refute_text(session, css("#received"), "for the left page", wait_time: 1_000)
+
+      Realtime.broadcast_action(@channel_34, :show, message: "for the shown page")
 
       assert_text(session, css("#received"), "for the shown page")
     end

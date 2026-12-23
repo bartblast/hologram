@@ -383,7 +383,8 @@ export default class Client {
         payload.claimedSubReceipts = claimedSubReceipts;
 
         // The server left the tab's subscriptions as they are, so the page's mount binds its own
-        // (see Hologram.#mountPage).
+        // (see Hologram.#mountPage). A navigation's payload can get the mark later (see
+        // Hologram.executePrefetchPageAction and Hologram.handlePrefetchPageSuccess).
         if (isPrefetch) {
           payload.isPrefetched = true;
         }
