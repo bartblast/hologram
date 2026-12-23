@@ -41,8 +41,9 @@ describe("ActionScheduler", () => {
       executeActionStub.restore();
     });
 
-    // The counterpart of the hold covered in loadNewPage(): with no page swap in flight the page
-    // on screen is the page the registry answers for, so there is nothing to wait for.
+    // The counterpart of the hold covered in loadNewPage() in hologram_test.mjs: with no page swap
+    // in flight the page on screen is the page the registry answers for, so there is nothing to
+    // wait for.
     it("dispatches an action right away when no page swap is in flight", () => {
       ActionScheduler.dispatch("my_action", "my_component_1", {a: 1});
 
