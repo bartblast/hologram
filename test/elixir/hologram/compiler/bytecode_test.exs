@@ -208,6 +208,9 @@ defmodule Hologram.Compiler.BytecodeTest do
              const f1 = Interpreter.defineErlangFunction(m, "safe", 1, (x0) => {
              let h;
              let label = 2;
+             const previous = HologramBoxedError.deferring;
+             HologramBoxedError.deferring = true;
+             try {
              body: for (;;) try {
              switch (label) {
              case 2:
@@ -218,6 +221,11 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
              } catch (error) {
              {label = 3; continue body;}
+             }
+             } catch (error) {
+             throw HologramBoxedError.settle(error, previous);
+             } finally {
+             HologramBoxedError.deferring = previous;
              }
              });
              const f2 = Interpreter.defineErlangFunction(m, "f", 0, () => {
@@ -237,6 +245,7 @@ defmodule Hologram.Compiler.BytecodeTest do
     path = Path.join(tmp_dir, "module.mjs")
 
     File.write!(path, """
+    const HologramBoxedError = {deferring: false, settle: (error) => error};
     const Type = {atom: (name) => name};
     const Interpreter = {defineErlangFunction: (m, f, a, fn) => (globalThis[`${f}/${a}`] = fn)};
     #{compile(@beam_file, @families)}

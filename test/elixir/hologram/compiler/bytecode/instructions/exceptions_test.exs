@@ -153,6 +153,9 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
                const f0 = Interpreter.defineErlangFunction(m, "f", 1, (x0) => {
                let y0, caught, handler;
                let label = 2;
+               const previous = HologramBoxedError.deferring;
+               HologramBoxedError.deferring = true;
+               try {
                body: for (;;) try {
                switch (label) {
                case 2:
@@ -166,9 +169,29 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
                label = handler;
                continue body;
                }
+               } catch (error) {
+               throw HologramBoxedError.settle(error, previous);
+               } finally {
+               HologramBoxedError.deferring = previous;
+               }
                });
                })();
                """)
+    end
+
+    test "a try in waiting mode doesn't put off error reports" do
+      functions = [function([{:try, {:y, 0}, {:f, 3}}], 1, nil)]
+
+      js =
+        :m
+        |> beam_file(functions)
+        |> Bytecode.compile(@families, async_mfas: MapSet.new([{:m, :f, 1}]))
+
+      assert js =~
+               "async (x0) => {\nlet y0, caught, handler;\nlet label = 2;\nbody: for (;;) try {\n"
+
+      assert js =~ "\ncontinue body;\n}\n});\n"
+      refute js =~ "deferring"
     end
 
     test "try_end" do
@@ -351,6 +374,7 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       assert js =~ ~s/"f", 1, function p(S, label = 2) {\nlet x0 = X[0], /
       assert js =~ "\ncontinue body;\n}\n});\n"
       refute js =~ "thrown"
+      refute js =~ "deferring"
     end
   end
 
@@ -1073,6 +1097,87 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       """
 
       assert_runs_like_beam(source, [{:t, [[2, 1]]}, {:t, [:a]}, {:s, [:a]}], tmp_dir)
+    end
+
+    # The log has what built a part of an error report, and for each error that passes observe/1,
+    # whether it has its own message by then. The calls run one after another in one JS process.
+    test "an error builds its report only when no catcher is left", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_reports).
+      -export([caught/1, old_catch/1, reraised/1, observed/1, observed_in_catcher/1, log/0]).
+      caught(X) -> try g(X) catch C:R -> {C, R} end.
+      old_catch(X) -> catch g(X).
+      reraised(X) -> try (try g(X) after ok(X) end) catch C:R -> {C, R} end.
+      escaping(X) -> try g(X) catch exit:R -> R end.
+      observed(X) -> bytecode_runner_js:observe(fun() -> escaping(X) end).
+      observed_in_catcher(X) -> try observed(X) catch C:R -> {C, R} end.
+      log() -> bytecode_runner_js:log().
+      ok(X) -> X.
+      g({throw, R}) -> throw(R);
+      g({error, R}) -> error(R);
+      g(X) -> X.
+      """
+
+      setup_js = """
+      let log = [];
+
+      for (const name of ["normalizeError", "blameError", "formatBoxedError"]) {
+        const original = Interpreter[name];
+
+        Interpreter[name] = (...args) => {
+          log.push(Type.atom(name));
+          return original(...args);
+        };
+      }
+
+      Interpreter.defineErlangFunction("bytecode_runner_js", "observe", 1, (fun) => {
+        try {
+          return Interpreter.callAnonymousFunction(fun, []);
+        } catch (error) {
+          log.push(Type.boolean(Object.hasOwn(error, "message")));
+          throw error;
+        }
+      });
+
+      Interpreter.defineErlangFunction("bytecode_runner_js", "log", 0, () => {
+        const result = Type.tuple([Type.boolean(HologramBoxedError.deferring), Type.list(log)]);
+        log = [];
+
+        return result;
+      });
+      """
+
+      calls = [
+        caught: [{:error, :a}],
+        caught: [{:throw, :a}],
+        old_catch: [{:throw, :a}],
+        reraised: [{:error, :a}],
+        observed_in_catcher: [{:error, :a}],
+        observed_in_catcher: [{:throw, :a}],
+        log: [],
+        observed: [{:error, :a}],
+        log: [],
+        observed: [{:throw, :a}],
+        log: [],
+        observed: [:a],
+        log: []
+      ]
+
+      assert run_js(compile_erlang(source), calls, tmp_dir, setup_js: setup_js) == [
+               {:ok, {:error, :a}},
+               {:ok, {:throw, :a}},
+               {:ok, :a},
+               {:ok, {:error, :a}},
+               {:ok, {:error, :a}},
+               {:ok, {:throw, :a}},
+               {:ok, {false, [false, false]}},
+               {:error, :error, :a},
+               {:ok, {false, [:normalizeError, :blameError, :formatBoxedError, true]}},
+               {:error, :throw, :a},
+               {:ok, {false, [:formatBoxedError, true]}},
+               {:ok, :a},
+               {:ok, {false, []}}
+             ]
     end
   end
 end
