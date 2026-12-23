@@ -7,12 +7,15 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
   # Erlang functions the sources below share. message() gives the next message, and waits long enough
   # for one that another process sends on a stalled machine. next() waits only shortly, so it's for
   # when no message should come, or only one that is there already. Both give none when no message
-  # comes.
+  # comes. without_position() takes the file and line out of a frame's info, since the :erlang module
+  # of the BEAM has them only on Windows.
   @helpers """
   message() ->
     receive M -> M after 5000 -> none end.
   next() ->
     receive M -> M after 50 -> none end.
+  without_position(Info) ->
+    [Item || {Key, _} = Item <- Info, Key =/= file, Key =/= line].
   """
 
   defp source(module, exports, functions) do
@@ -239,7 +242,7 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
           try apply(erlang, spawn_request, RequestArgs)
           catch error:Reason:Stacktrace ->
             {erlang, spawn_request, FrameArgs, Info} = hd(Stacktrace),
-            {Reason, FrameArgs =:= RequestArgs, Info, next()}
+            {Reason, FrameArgs =:= RequestArgs, without_position(Info), next()}
           end.
         arg(good_fun) -> fun erlang:node/0;
         arg(bad_fun) -> fun erlang:is_atom/1;
@@ -696,7 +699,7 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
           try apply('Elixir.Node', Function, SpawnArgs)
           catch error:Reason:Stacktrace ->
             {erlang, Name, FrameArgs, Info} = hd(Stacktrace),
-            {Reason, Name, FrameArgs =:= SpawnArgs, Info, next()}
+            {Reason, Name, FrameArgs =:= SpawnArgs, without_position(Info), next()}
           end.
         arg(good_fun) -> fun erlang:node/0;
         arg(bad_fun) -> fun erlang:is_atom/1;
@@ -717,7 +720,8 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
         {:f, [:spawn, [:a@b, :m, :f, [], [link: [:bad]]]]},
         {:f, [:spawn, [:a@b, :m, :f, [1 | 2], []]]},
         {:f, [:spawn_link, [1, :good_fun]]},
-        {:f, [:spawn_link, [:a@b, :bad_fun]]},
+        # Not bad_fun, since spawn_link/2 takes a fun of any arity before OTP 29.
+        {:f, [:spawn_link, [:a@b, 1]]},
         {:f, [:spawn_link, [:a@b, :m, :f, 1]]},
         {:f, [:spawn_monitor, [1, :good_fun]]},
         {:f, [:spawn_monitor, [:a@b, :bad_fun]]},

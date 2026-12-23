@@ -7907,22 +7907,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     assert_priority_order(down, :ordinary, ahead?)
   end
 
-  defp wait_for_message_count(count, attempts \\ 500) do
-    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
-
-    cond do
-      length >= count ->
-        :ok
-
-      attempts == 0 ->
-        flunk("expected #{count} messages, got #{length}")
-
-      true ->
-        Process.sleep(10)
-        wait_for_message_count(count, attempts - 1)
-    end
-  end
-
   defp assert_exit_signal_goes_nowhere(function, extra_args) do
     {pid, monitor} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}

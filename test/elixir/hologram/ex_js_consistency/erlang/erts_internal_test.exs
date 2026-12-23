@@ -1742,22 +1742,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
       end)
     end
 
-    defp wait_for_message_count(count, attempts \\ 500) do
-      {:message_queue_len, length} = Process.info(self(), :message_queue_len)
-
-      cond do
-        length >= count ->
-          :ok
-
-        attempts == 0 ->
-          flunk("expected #{count} messages, got #{length}")
-
-        true ->
-          Process.sleep(10)
-          wait_for_message_count(count, attempts - 1)
-      end
-    end
-
     # The caller gets nothing more once the BEAM has answered a later request.
     defp refute_more_messages do
       ref = request([])
