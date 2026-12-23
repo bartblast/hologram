@@ -1,13 +1,14 @@
-defmodule Hologram.Compiler.SpawnFunctionsTest do
+defmodule Hologram.Compiler.MFARunnersTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Compiler.SpawnFunctions
+  import Hologram.Compiler.MFARunners
 
   defp atom?(arg), do: is_atom(arg)
 
-  describe "is_spawn/3" do
-    test "spawn functions" do
+  describe "is_mfa_runner/3" do
+    test "functions that run the function their args name" do
       for {module, function, arity} <- [
+            {:erlang, :hibernate, 3},
             {:erlang, :spawn, 3},
             {:erlang, :spawn, 4},
             {:erlang, :spawn_link, 3},
@@ -19,16 +20,20 @@ defmodule Hologram.Compiler.SpawnFunctionsTest do
             {:erlang, :spawn_request, 3},
             {:erlang, :spawn_request, 4},
             {:erlang, :spawn_request, 5},
+            {:proc_lib, :hibernate, 3},
+            {:proc_lib, :spawn, 3},
             {:timer, :apply_after, 4},
             {:timer, :apply_interval, 4},
-            {:timer, :apply_repeatedly, 4}
+            {:timer, :apply_repeatedly, 4},
+            {Process, :hibernate, 3}
           ] do
-        assert is_spawn(module, function, arity)
+        assert is_mfa_runner(module, function, arity)
       end
     end
 
     test "other functions" do
       for {module, function, arity} <- [
+            {:erlang, :hibernate, 0},
             {:erlang, :spawn, 1},
             {:erlang, :spawn, 2},
             {:erlang, :spawn_link, 2},
@@ -37,17 +42,20 @@ defmodule Hologram.Compiler.SpawnFunctionsTest do
             {:erlang, :spawn_request, 2},
             {:erlang, :apply, 3},
             {:erlang, :apply_after, 4},
+            {:proc_lib, :spawn, 1},
             {:timer, :apply_after, 3},
             {:timer, :send_after, 3},
             {:timer, :spawn, 3}
           ] do
-        refute is_spawn(module, function, arity)
+        refute is_mfa_runner(module, function, arity)
       end
     end
   end
 
   test "functions/0" do
     assert functions() == [
+             {Process, :hibernate, 3},
+             {:erlang, :hibernate, 3},
              {:erlang, :spawn, 3},
              {:erlang, :spawn, 4},
              {:erlang, :spawn_link, 3},
@@ -59,6 +67,8 @@ defmodule Hologram.Compiler.SpawnFunctionsTest do
              {:erlang, :spawn_request, 3},
              {:erlang, :spawn_request, 4},
              {:erlang, :spawn_request, 5},
+             {:proc_lib, :hibernate, 3},
+             {:proc_lib, :spawn, 3},
              {:timer, :apply_after, 4},
              {:timer, :apply_interval, 4},
              {:timer, :apply_repeatedly, 4}
@@ -75,6 +85,10 @@ defmodule Hologram.Compiler.SpawnFunctionsTest do
                {:m, :f, [1], [[:link]]}
 
       assert split(:erlang, :spawn_request, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
+      assert split(:erlang, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
+      assert split(:proc_lib, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
+      assert split(:proc_lib, :spawn, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
+      assert split(Process, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
     end
 
     test "node argument first" do

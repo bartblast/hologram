@@ -33,6 +33,8 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
 
   def dot_with_schema_name(module), do: module.__schema__
 
+  def hibernate_with_function_name(module), do: :erlang.hibernate(module, :__schema__, [:fields])
+
   def make_fun_with_variable_function_name(module, function),
     do: :erlang.make_fun(module, function, 0)
 

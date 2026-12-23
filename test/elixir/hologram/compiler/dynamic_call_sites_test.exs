@@ -178,6 +178,10 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert list(clause(:dot_with_schema_name)) == []
     end
 
+    test "hibernate/3 with a function name and an argument list written out" do
+      assert list(clause(:hibernate_with_function_name)) == [{:__schema__, 1, {:param, 0}}]
+    end
+
     test "make_fun/3 with a variable function name" do
       assert list(clause(:make_fun_with_variable_function_name)) == []
     end
@@ -313,9 +317,7 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
     end
 
     test "hibernate/3 on a literal module with an argument list written out" do
-      assert indirect_calls(:hibernate_on_literal_module) == [
-               {{Module2, :build, 1}, [{:param, 0}]}
-             ]
+      assert indirect_calls(:hibernate_on_literal_module) == []
     end
 
     test "hibernate/3 on a literal module with a variable argument list" do

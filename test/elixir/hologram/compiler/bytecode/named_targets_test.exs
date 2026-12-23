@@ -14,24 +14,17 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
   @spawn {:call_ext, 3, {:extfunc, :erlang, :spawn, 3}}
 
   describe "list/1" do
-    test "each external call instruction, with spawn/3, hibernate/3 and their wrappers" do
-      for {module, function} <- [
-            {:erlang, :spawn},
-            {:erlang, :hibernate},
-            {:proc_lib, :spawn},
-            {:proc_lib, :hibernate},
-            {Process, :hibernate}
-          ] do
-        mfa = {:extfunc, module, function, 3}
+    test "each external call instruction" do
+      mfa = {:extfunc, :erlang, :spawn, 3}
 
-        assert list_after_setup([{:call_ext, 3, mfa}]) == [{:m, :w, 1}]
-        assert list_after_setup([{:call_ext_last, 3, mfa, 0}]) == [{:m, :w, 1}]
-        assert list_after_setup([{:call_ext_only, 3, mfa}]) == [{:m, :w, 1}]
-      end
+      assert list_after_setup([{:call_ext, 3, mfa}]) == [{:m, :w, 1}]
+      assert list_after_setup([{:call_ext_last, 3, mfa, 0}]) == [{:m, :w, 1}]
+      assert list_after_setup([{:call_ext_only, 3, mfa}]) == [{:m, :w, 1}]
     end
 
-    test "each spawn function, with the module at the index it takes it" do
+    test "each function that runs the one its args name, with the module at the index it takes it" do
       for {module, function, arity, index} <- [
+            {:erlang, :hibernate, 3, 0},
             {:erlang, :spawn, 3, 0},
             {:erlang, :spawn_link, 3, 0},
             {:erlang, :spawn_monitor, 3, 0},
@@ -44,9 +37,12 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
             {:erlang, :spawn_opt, 5, 1},
             {:erlang, :spawn_request, 4, 1},
             {:erlang, :spawn_request, 5, 1},
+            {:proc_lib, :hibernate, 3, 0},
+            {:proc_lib, :spawn, 3, 0},
             {:timer, :apply_after, 4, 1},
             {:timer, :apply_interval, 4, 1},
-            {:timer, :apply_repeatedly, 4, 1}
+            {:timer, :apply_repeatedly, 4, 1},
+            {Process, :hibernate, 3, 0}
           ] do
         instructions = [
           {:put_list, {:integer, 1}, nil, {:x, index + 2}},

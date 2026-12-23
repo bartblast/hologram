@@ -1,7 +1,7 @@
 defmodule Hologram.Compiler.CallGraph do
   @moduledoc false
 
-  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 3]
+  import Hologram.Compiler.MFARunners, only: [is_mfa_runner: 3]
 
   alias Hologram.Commons.FileUtils
   alias Hologram.Commons.PLT
@@ -15,7 +15,7 @@ defmodule Hologram.Compiler.CallGraph do
   alias Hologram.Compiler.DynamicCallGate
   alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.IR
-  alias Hologram.Compiler.SpawnFunctions
+  alias Hologram.Compiler.MFARunners
   alias Hologram.Reflection
 
   # The agent holds the graph, the modules whose definitions were built into it (see modules/1), and
@@ -58,11 +58,10 @@ defmodule Hologram.Compiler.CallGraph do
   # that a walk reaching the function reaches the call.
   @type dynamic_call :: {:dynamic_call, mfa, atom, arity, DynamicCallSites.kind()}
 
-  # A call that names its function but gives the graph no edge to it, or an :erlang.hibernate/3, which
-  # gives it one only in a module built from its BEAM file, found in a function's definition (see
-  # Hologram.Compiler.DynamicCallSites.list_indirect_calls/1): the function it was found in, the
-  # function it names and the kinds of its arguments. A vertex the function has an edge to, like a
-  # dynamic call.
+  # A call that names its function but gives the graph no edge to it, found in a function's
+  # definition (see Hologram.Compiler.DynamicCallSites.list_indirect_calls/1): the function it was
+  # found in, the function it names and the kinds of its arguments. A vertex the function has an edge
+  # to, like a dynamic call.
   @type indirect_call ::
           {:indirect_call, mfa, DynamicCallSites.indirect_target(),
            [DynamicCallSites.arg_kind()] | nil}
@@ -1259,27 +1258,28 @@ defmodule Hologram.Compiler.CallGraph do
     |> build(args, from_vertex)
   end
 
-  # The function a spawn with the module, the function and the args list written out names runs in
-  # the new process (see Hologram.Compiler.SpawnFunctions). The edge to the spawn function stays,
-  # unlike with :erlang.apply/3, because the encoder calls it as a normal function.
+  # Some functions run the function their args name, like a spawn or a hibernate/3 (see
+  # Hologram.Compiler.MFARunners). A call of one with the module, the function and the args list
+  # written out gets an edge to the function it names. The edge to the called function stays, unlike
+  # with :erlang.apply/3, because the encoder calls it as a normal function.
   def build(
         call_graph,
         %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: spawn_module},
-          function: spawn_function,
+          module: %IR.AtomType{value: runner_module},
+          function: runner_function,
           args: args
         },
         from_vertex
       )
-      when is_spawn(spawn_module, spawn_function, length(args)) do
-    add_edge(call_graph, from_vertex, {spawn_module, spawn_function, length(args)})
+      when is_mfa_runner(runner_module, runner_function, length(args)) do
+    add_edge(call_graph, from_vertex, {runner_module, runner_function, length(args)})
 
-    case SpawnFunctions.split(spawn_module, spawn_function, args, &match?(%IR.AtomType{}, &1)) do
-      {%IR.AtomType{value: module}, %IR.AtomType{value: spawned_function},
-       %IR.ListType{data: spawned_args}, other_args} ->
+    case MFARunners.split(runner_module, runner_function, args, &match?(%IR.AtomType{}, &1)) do
+      {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: named_args},
+       other_args} ->
         call_graph
-        |> add_edge(from_vertex, {module, spawned_function, length(spawned_args)})
-        |> build([other_args, spawned_args], from_vertex)
+        |> add_edge(from_vertex, {module, function, length(named_args)})
+        |> build([other_args, named_args], from_vertex)
 
       _not_written_out ->
         build(call_graph, args, from_vertex)

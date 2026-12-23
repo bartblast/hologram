@@ -2449,6 +2449,27 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "remote function call using :erlang.hibernate/3, module, function and args are all spelled out",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :hibernate,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, {DateTime, :utc_now, 1}},
+               {{Module1, :my_fun_1, 4}, {:erlang, :hibernate, 3}}
+             ]
+    end
+
     test "remote function call using spawn_request/4 whose third argument is not spelled out",
          %{empty_call_graph: call_graph} do
       ir = %IR.RemoteFunctionCall{

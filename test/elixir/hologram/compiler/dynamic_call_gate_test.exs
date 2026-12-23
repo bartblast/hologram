@@ -410,7 +410,7 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                [MapSet.new(), MapSet.new()]
     end
 
-    test "a hibernate/3 on a named module is followed, with or without an edge to its function" do
+    test "a hibernate/3 on a named module is followed through the edge to its function" do
       opened = MapSet.new([{:__changeset__, 0}])
 
       assert open_from_ir_and_beam(:hibernating_with_state_value, 1) == [opened, opened]
