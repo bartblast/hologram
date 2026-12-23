@@ -1004,7 +1004,9 @@ jobs:
 
       # Step: Check that all lib test scripts have valid file names.
       - name: Check lib test file names
-        run: mix holo.check.test_file_names test/elixir
+        run: |
+          mix holo.check.test_file_names test/conformance
+          mix holo.check.test_file_names test/elixir
 
       # Step: Run lib JavaScript static code analysis with ESLint.
       - name: Run lib JavaScript static code analysis with ESLint
@@ -1114,7 +1116,7 @@ jobs:
       # helper not to boot the database, so this job needs no server.
       - name: Run lib stdlib tests
         timeout-minutes: 15
-        run: mix test --warnings-as-errors --only stdlib --exclude database test/elixir/stdlib test/elixir/support/stdlib_runner_test.exs
+        run: mix test --warnings-as-errors --only stdlib --exclude database test/conformance test/elixir/support/stdlib_runner_test.exs
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
       - name: Archive ChromeDriver logs

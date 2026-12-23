@@ -1,4 +1,4 @@
-defmodule Hologram.Stdlib.OTP.ErlScanSuiteTest do
+defmodule Hologram.Conformance.OTP.ErlScanSuiteTest do
   use Hologram.Test.StdlibCase, async: false
 
   test "erl_scan_SUITE", %{tmp_dir: tmp_dir} do

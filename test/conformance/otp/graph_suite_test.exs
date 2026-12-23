@@ -1,4 +1,4 @@
-defmodule Hologram.Stdlib.OTP.GraphSuiteTest do
+defmodule Hologram.Conformance.OTP.GraphSuiteTest do
   use Hologram.Test.StdlibCase, async: false
 
   # OTP 28 has no graph module.

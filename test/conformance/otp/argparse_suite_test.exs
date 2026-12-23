@@ -1,4 +1,4 @@
-defmodule Hologram.Stdlib.OTP.ArgparseSuiteTest do
+defmodule Hologram.Conformance.OTP.ArgparseSuiteTest do
   use Hologram.Test.StdlibCase, async: false
 
   test "argparse_SUITE", %{tmp_dir: tmp_dir} do

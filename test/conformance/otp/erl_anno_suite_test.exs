@@ -1,4 +1,4 @@
-defmodule Hologram.Stdlib.OTP.ErlAnnoSuiteTest do
+defmodule Hologram.Conformance.OTP.ErlAnnoSuiteTest do
   use Hologram.Test.StdlibCase, async: false
 
   test "erl_anno_SUITE", %{tmp_dir: tmp_dir} do

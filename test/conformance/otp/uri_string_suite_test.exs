@@ -1,4 +1,4 @@
-defmodule Hologram.Stdlib.OTP.UriStringSuiteTest do
+defmodule Hologram.Conformance.OTP.UriStringSuiteTest do
   use Hologram.Test.StdlibCase, async: false
 
   test "uri_string_SUITE", %{tmp_dir: tmp_dir} do

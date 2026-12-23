@@ -2695,6 +2695,118 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang make_tuple/3: arity not an integer", () => {
+      const stacktrace = erlangStacktrace(
+        "make_tuple",
+        Type.list([Type.atom("a"), Type.atom("b"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not an integer")]]),
+      );
+    });
+
+    it("erlang make_tuple/3: negative arity", () => {
+      const stacktrace = erlangStacktrace(
+        "make_tuple",
+        Type.list([Type.integer(-1), Type.atom("b"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("out of range")]]),
+      );
+    });
+
+    it("erlang make_tuple/3: arity past the max tuple size", () => {
+      const stacktrace = erlangStacktrace(
+        "make_tuple",
+        Type.list([Type.integer(16_777_216), Type.atom("b"), Type.list()]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang make_tuple/3: not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "make_tuple",
+        Type.list([Type.integer(3), Type.atom("b"), Type.atom("c")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a list")]]),
+      );
+    });
+
+    it("erlang make_tuple/3: improper list", () => {
+      const stacktrace = erlangStacktrace(
+        "make_tuple",
+        Type.list([
+          Type.integer(3),
+          Type.atom("b"),
+          Type.improperList([
+            Type.tuple([Type.integer(1), Type.atom("x")]),
+            Type.atom("c"),
+          ]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("not a proper list")]]),
+      );
+    });
+
+    it("erlang make_tuple/3: bad list item", () => {
+      const stacktrace = erlangStacktrace(
+        "make_tuple",
+        Type.list([
+          Type.integer(3),
+          Type.atom("b"),
+          Type.list([Type.atom("c")]),
+        ]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(3), Type.bitstring("invalid option in list")]]),
+      );
+    });
+
+    it("erlang make_tuple/3: bad arity and not a list", () => {
+      const stacktrace = erlangStacktrace(
+        "make_tuple",
+        Type.list([Type.atom("a"), Type.atom("b"), Type.atom("c")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not an integer")],
+          [Type.integer(3), Type.bitstring("not a list")],
+        ]),
+      );
+    });
+
     it("erlang md5: not an iodata term", () => {
       const stacktrace = erlangStacktrace("md5", Type.list([Type.atom("a")]));
 
