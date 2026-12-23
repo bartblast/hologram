@@ -6,20 +6,27 @@ defmodule Hologram.Compiler.OtpChildren do
   # A module is taken for a child only where one can be written, because naming a module that has
   # child_spec/1, like Task, for another reason must not bring its child spec to the page. Data that
   # only looks like a child is taken for one too.
+  #
+  # A module written in Erlang that the code starts a server with is found here too. Its name is a plain
+  # atom, which can mean anything, so it's taken for a module only where a server is started with it.
 
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.OtpBehaviours
   alias Hologram.Reflection
 
-  @restarts [:permanent, :temporary, :transient]
+  @restarts OtpBehaviours.restarts()
+
+  @start_functions OtpBehaviours.start_functions()
 
   # The modules whose functions take a child, or a module that OTP calls, as an argument.
   @supervisor_modules [DynamicSupervisor, PartitionSupervisor, Supervisor, Task.Supervisor]
 
   @doc """
-  Lists the call graph vertices of the children in the given IR, each once, sorted.
+  Lists the call graph vertices of the children and of the servers written in Erlang in the given IR,
+  each once, sorted.
 
-  They are the OTP vertex (see `Hologram.Compiler.CallGraph.otp_vertex/1`) of each Elixir module that
+  A child is the OTP vertex (see `Hologram.Compiler.CallGraph.otp_vertex/1`) of each Elixir module that
   is an element of a list, the first element of a 2-tuple, the value of a `:child_spec` key or an
   argument of a function of Elixir's supervisor modules, and the start function of each child spec: of
   a `:start` key in a map, a map update or a keyword list, and of the old 6-tuple form.
@@ -27,6 +34,10 @@ defmodule Hologram.Compiler.OtpChildren do
   A start function whose args list isn't written out isn't listed, since its arity isn't known. The
   arity is the one of the args in the spec: args that the supervisor adds or changes, like with the
   `:extra_arguments` of a DynamicSupervisor, aren't counted.
+
+  A server written in Erlang is the OTP vertex of the Erlang module that a function like
+  `GenServer.start_link/3` takes, in a call or as the start function of a child spec (see `Hologram.Compiler.OtpBehaviours.start_functions/0`). An Elixir
+  module in such a call isn't listed, since the module's own vertex leads to its OTP vertex.
 
   Patterns and guards are skipped, since they can't give a supervisor anything, and so is the value of
   a `:label` key, which names the module a log report is about.
@@ -54,6 +65,25 @@ defmodule Hologram.Compiler.OtpChildren do
 
   defp add_option(vertices, _key, _value), do: vertices
 
+  defp add_server(vertices, %IR.AtomType{value: value}, _kind) do
+    if Reflection.alias?(value), do: vertices, else: [CallGraph.otp_vertex(value) | vertices]
+  end
+
+  defp add_server(vertices, %IR.TupleType{data: [module, _id]}, :handler),
+    do: add_server(vertices, module, :module)
+
+  defp add_server(vertices, %IR.TupleType{data: [handler, _args]}, :new_handler),
+    do: add_server(vertices, handler, :handler)
+
+  defp add_server(vertices, _ir, _kind), do: vertices
+
+  defp add_servers(vertices, mfa, args) do
+    case @start_functions do
+      %{^mfa => {index, kind}} -> add_server(vertices, Enum.at(args, index), kind)
+      _other_functions -> vertices
+    end
+  end
+
   defp add_start_function(vertices, %IR.TupleType{
          data: [
            %IR.AtomType{value: module},
@@ -61,7 +91,8 @@ defmodule Hologram.Compiler.OtpChildren do
            %IR.ListType{data: args}
          ]
        }) do
-    [{module, function, length(args)} | vertices]
+    mfa = {module, function, length(args)}
+    add_servers([mfa | vertices], mfa, args)
   end
 
   defp add_start_function(vertices, _ir), do: vertices
@@ -92,11 +123,21 @@ defmodule Hologram.Compiler.OtpChildren do
   defp collect(%IR.MatchOperator{right: right}, vertices), do: collect(right, vertices)
 
   defp collect(
-         %IR.RemoteFunctionCall{module: %IR.AtomType{value: module}, args: args},
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: module},
+           function: function,
+           args: args
+         },
          vertices
-       )
-       when module in @supervisor_modules do
-    collect(args, Enum.reduce(args, vertices, &add_module(&2, &1)))
+       ) do
+    modules = if module in @supervisor_modules, do: args, else: []
+
+    vertices =
+      modules
+      |> Enum.reduce(vertices, &add_module(&2, &1))
+      |> add_servers({module, function, length(args)}, args)
+
+    collect(args, vertices)
   end
 
   defp collect(%IR.TryCatchClause{body: body}, vertices), do: collect(body, vertices)

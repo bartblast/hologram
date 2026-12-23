@@ -415,6 +415,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       beam_path: ~c"/my_module.beam",
       compiled: Map.new(compiled, fn {function, calls} -> {function, MapSet.new(calls)} end),
       digest: "my_digest",
+      otp_callbacks: Keyword.get(opts, :otp_callbacks, []),
       pause_targets: Map.new(compiled, fn {function, _calls} -> {function, MapSet.new()} end),
       records?: Keyword.get(opts, :records?, false),
       skipped: MapSet.new(opts[:skipped] || [])
@@ -2690,6 +2691,34 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert child_edges -- edges(plain_call_graph) == child_edges
     end
 
+    test "function that starts a server written in Erlang, only with pausable execution on" do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: GenServer},
+        function: :start_link,
+        args: [%IR.AtomType{value: :my_server}, %IR.AtomType{value: :named_server}]
+      }
+
+      clause = %IR.FunctionClause{
+        params: [],
+        guards: [],
+        body: %IR.Block{expressions: [ir]}
+      }
+
+      function_def = %IR.FunctionDefinition{name: :my_fun, arity: 0, clause: clause}
+
+      pausable_call_graph = %{start() | pausable_execution?: true}
+      build(pausable_call_graph, function_def, Module1)
+
+      assert otp_edges(pausable_call_graph, :my_server) == [
+               {{Module1, :my_fun, 0}, otp_vertex(:my_server)}
+             ]
+
+      plain_call_graph = %{start() | pausable_execution?: false}
+      build(plain_call_graph, function_def, Module1)
+
+      refute has_vertex?(plain_call_graph, otp_vertex(:my_server))
+    end
+
     test "protocol metadata function gets no children, with pausable execution on", %{
       empty_call_graph: call_graph
     } do
@@ -3037,6 +3066,38 @@ defmodule Hologram.Compiler.CallGraphTest do
         |> Enum.sort()
 
       assert result == expected
+    end
+
+    test "adds the edge of a function that starts a server to the OTP vertex of its module",
+         %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:run, 0} => [{:otp, :my_server}, {:otp, MyServer}]})
+
+      build_beam_module(call_graph, :my_module, info, nil)
+
+      assert sorted_edges(call_graph) == [
+               {{:my_module, :run, 0}, otp_vertex(MyServer)},
+               {{:my_module, :run, 0}, otp_vertex(:my_server)}
+             ]
+    end
+
+    test "adds the edges of an Erlang module's OTP vertex, only with pausable execution on" do
+      info =
+        erlang_info(%{{:handle_call, 3} => [], {:init, 1} => []},
+          otp_callbacks: [handle_call: 3, init: 1]
+        )
+
+      pausable_call_graph = %{start() | pausable_execution?: true}
+      build_beam_module(pausable_call_graph, :my_server, info, nil)
+
+      assert sorted_edges(pausable_call_graph) == [
+               {otp_vertex(:my_server), {:my_server, :handle_call, 3}},
+               {otp_vertex(:my_server), {:my_server, :init, 1}}
+             ]
+
+      plain_call_graph = %{start() | pausable_execution?: false}
+      build_beam_module(plain_call_graph, :my_server, info, nil)
+
+      assert edges(plain_call_graph) == []
     end
 
     test "adds an edge to the module's records for each compiled function when it defines some",
@@ -3456,6 +3517,47 @@ defmodule Hologram.Compiler.CallGraphTest do
       reached_vertices = reach_state(call_graph).reached_vertices
       assert {:other_module, :run, 0} in reached_vertices
       assert records_vertex(:rec_module) in reached_vertices
+    end
+
+    test "asks for a server module written in Erlang by its OTP vertex, not by its name" do
+      modules = %{
+        ReachTest.Page =>
+          {%{page?: true, layout_module: ReachTest.Layout},
+           [{:template, 0, [otp_vertex(:my_server), :named_server]}]},
+        ReachTest.Layout => {%{component?: true}, [{:template, 0, []}]}
+      }
+
+      server_info = erlang_info(%{{:init, 1} => []}, otp_callbacks: [init: 1])
+
+      call_graph = %{
+        start(erlang_info_plt: PLT.start(), module_info_plt: reach_module_info_plt(modules))
+        | pausable_execution?: true
+      }
+
+      reach_build(call_graph, modules, [ReachTest.Page])
+
+      build = fn asked_modules ->
+        {elixir_modules, erlang_modules} = Enum.split_with(asked_modules, &Reflection.alias?/1)
+        reach_build(call_graph, modules, elixir_modules)
+
+        for module <- erlang_modules do
+          info =
+            if module in [:my_server, :named_server], do: server_info, else: erlang_info(%{})
+
+          build_beam_module(call_graph, module, info, nil)
+          PLT.put(call_graph.erlang_info_plt, module, info)
+        end
+      end
+
+      built_modules =
+        build_reach(call_graph, narrow_diff_fixture([ReachTest.Page], [], []), build)
+
+      assert Enum.count(built_modules, &(&1 == :my_server)) == 1
+      refute :named_server in built_modules
+
+      reached_vertices = reach_state(call_graph).reached_vertices
+      assert {:my_server, :init, 1} in reached_vertices
+      refute {:named_server, :init, 1} in reached_vertices
     end
 
     test "asks once for a BEAM-built Elixir module whose BEAM file is gone" do

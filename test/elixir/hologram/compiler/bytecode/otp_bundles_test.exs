@@ -6,6 +6,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
   import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1, run_beam: 2, run_js: 4]
   import Hologram.Test.OtpModules
 
+  alias Hologram.Compiler.CallGraph
+
   @moduletag :tmp_dir
 
   setup do
@@ -343,6 +345,96 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
                ok: :shutdown,
                ok: {[], {:error, :badcall}, :normal, :shutdown}
              ]
+    end
+  end
+
+  # Only the functions of the module that starts the servers are given, so the callbacks are there
+  # only when the call graph finds them.
+  describe "servers written in Erlang" do
+    # Writes the BEAM file of each module to the dir and puts the dir on the code path.
+    defp write_beams(sources, dir) do
+      for {module, source} <- sources do
+        dir
+        |> Path.join("#{module}.beam")
+        |> File.write!(compile_erlang(source))
+      end
+
+      path = String.to_charlist(dir)
+      true = :code.add_patha(path)
+
+      on_exit(fn ->
+        :code.del_path(path)
+
+        for {module, _source} <- sources do
+          :code.purge(module)
+          :code.delete(module)
+        end
+      end)
+    end
+
+    defp server_source(module) do
+      """
+      -module(#{module}).
+      -behaviour(gen_server).
+      -export([handle_call/3, handle_cast/2, init/1, start_link/0, start_link/1]).
+      start_link() -> start_link(0).
+      start_link(X) -> gen_server:start_link({local, #{module}}, #{module}, X, []).
+      init(X) -> {ok, X}.
+      handle_call(add, _, X) -> {reply, X + 1, X + 1}.
+      handle_cast(_, X) -> {noreply, X}.
+      """
+    end
+
+    test "gen_server registered under the name of its module", %{tmp_dir: tmp_dir} do
+      server = :otp_bundles_test_erlang_server
+      write_beams([{server, server_source(server)}], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_server_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{server}:start_link(5),
+        {gen_server:call(#{server}, add), gen_server:call(Pid, add), gen_server:stop(Pid)}.
+      """
+
+      mfas = [{server, :start_link, 1}, {:gen_server, :call, 2}, {:gen_server, :stop, 1}]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [ok: {6, 7, :ok}]
+    end
+
+    test "module that only an atom names is not reached", %{tmp_dir: tmp_dir} do
+      server = :otp_bundles_test_erlang_named_server
+      caller = :otp_bundles_test_erlang_naming
+
+      caller_source = """
+      -module(#{caller}).
+      -export([f/0]).
+      f() -> gen_server:call(#{server}, add).
+      """
+
+      write_beams([{server, server_source(server)}, {caller, caller_source}], tmp_dir)
+
+      reached_mfas = reached_mfas([{caller, :f, 0}])
+
+      assert {:gen_server, :call, 2} in reached_mfas
+      refute Enum.any?(reached_mfas, &(elem(&1, 0) == server))
+    end
+
+    test "kernel_sup leads to no other server" do
+      reached_mfas = reached_mfas([{:hologram_kernel, :start, 1}])
+
+      assert {:supervisor, :init, 1} in reached_mfas
+      assert Enum.filter(reached_mfas, &CallGraph.otp_vertex?/1) == [{:supervisor, :"$otp", 0}]
+
+      # The children of the BEAM's own kernel_sup, which the client's one doesn't start
+      start_mfas =
+        for {id, _pid, _type, _modules} <- :supervisor.which_children(:kernel_sup) do
+          {:ok, %{start: {module, function, args}}} = :supervisor.get_childspec(:kernel_sup, id)
+          {module, function, length(args)}
+        end
+
+      assert {:kernel_config, :start_link, 0} in start_mfas
+      assert Enum.filter(start_mfas, &(&1 in reached_mfas)) == []
     end
   end
 

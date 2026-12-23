@@ -6,6 +6,7 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
   alias Hologram.Compiler.Context
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.OtpBehaviours
 
   defp children(code) do
     code
@@ -124,6 +125,72 @@ defmodule Hologram.Compiler.OtpChildrenTest do
 
     test "under another key" do
       assert children("%{id: 1, stop: {MyServer, :stop, [x]}}") == []
+    end
+  end
+
+  describe "list/1, servers written in Erlang" do
+    test "each start function" do
+      for {{module, function, arity} = mfa, {index, kind}} <- OtpBehaviours.start_functions() do
+        argument = if kind == :new_handler, do: "{:my_server, y}", else: ":my_server"
+
+        args =
+          "x"
+          |> List.duplicate(arity)
+          |> List.replace_at(index, argument)
+          |> Enum.join(", ")
+
+        result = children("#{inspect(module)}.#{function}(#{args})")
+        assert {mfa, result} == {mfa, [otp_vertex(:my_server)]}
+      end
+    end
+
+    test "server with a registered name" do
+      assert children(":gen_server.start_link({:local, :my_name}, :my_server, x, [])") ==
+               [otp_vertex(:my_server)]
+    end
+
+    test "gen_event handler with an id" do
+      assert children(":gen_event.add_handler(x, {:my_handler, 1}, y)") ==
+               [otp_vertex(:my_handler)]
+
+      assert children(":gen_event.swap_handler(x, {:old, y}, {{:my_handler, 1}, z})") ==
+               [otp_vertex(:my_handler)]
+    end
+
+    test "Elixir module" do
+      assert children(":gen_server.start_link(MyServer, x, [])") == []
+      assert children(":gen_statem.start_link({:local, :my_name}, MyServer, x, [])") == []
+    end
+
+    test "module from a variable" do
+      assert children("GenServer.start_link(x, :my_arg)") == []
+      assert children(":gen_event.swap_handler(x, {:old, y}, z)") == []
+    end
+
+    test "atom that only names a server module" do
+      assert children(":my_server") == []
+      assert children("{:my_server, x}") == []
+      assert children("GenServer.call(:my_server, x)") == []
+      assert children("GenServer.start_link(x, y, name: :my_server)") == []
+      assert children(":my_module.start_link(:my_server, x, [])") == []
+    end
+
+    test "start function of a child spec" do
+      expected = [{GenServer, :start_link, 2}, otp_vertex(:my_server)]
+
+      assert children("%{id: 1, start: {GenServer, :start_link, [:my_server, x]}}") == expected
+
+      assert children(
+               "{1, {GenServer, :start_link, [:my_server, x]}, :permanent, 5_000, :worker, []}"
+             ) == expected
+
+      assert children("%{id: 1, start: {GenServer, :start_link, [x, :my_arg]}}") ==
+               [{GenServer, :start_link, 2}]
+    end
+
+    test "child in the argument of a start function" do
+      assert children("GenServer.start_link(:my_server, [MyChild])") ==
+               [otp_vertex(MyChild), otp_vertex(:my_server)]
     end
   end
 

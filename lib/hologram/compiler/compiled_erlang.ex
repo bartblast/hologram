@@ -31,6 +31,7 @@ defmodule Hologram.Compiler.CompiledErlang do
   alias Hologram.Compiler.Bytecode.ProtocolDispatcher
   alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.CallGraph
+  alias Hologram.Compiler.OtpBehaviours
   alias Hologram.Compiler.StringUnicode
   alias Hologram.Compiler.UnicodeDifferences
   alias Hologram.Compiler.UnicodeRuns
@@ -61,8 +62,10 @@ defmodule Hologram.Compiler.CompiledErlang do
     Bytecode.Instructions.Records,
     Bytecode.KernelSupervisor,
     Bytecode.NamedTargets,
+    Bytecode.OtpTargets,
     PauseTargets,
     ProtocolDispatcher,
+    Bytecode.RegisterValues,
     Bytecode.ServerOnlyDefaults,
     Bytecode.SharedNames,
     Bytecode.SmallIntegers,
@@ -72,6 +75,7 @@ defmodule Hologram.Compiler.CompiledErlang do
     HologramRegex,
     HologramRegex.AstFormat,
     HologramRegex.Parser,
+    OtpBehaviours,
     StringUnicode,
     UnicodeDifferences,
     UnicodeRuns
@@ -79,13 +83,15 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
-  # every other function the module defines, and records? says whether the module defines native
-  # records. A manually ported function of an Elixir module is in both compiled and skipped, and not in
-  # pause_targets (see info/3).
+  # every other function the module defines, records? says whether the module defines native records,
+  # and otp_callbacks lists the exported functions its OTP behaviours call (see
+  # Hologram.Compiler.OtpBehaviours). A manually ported function of an Elixir module is in both compiled
+  # and skipped, and not in pause_targets (see info/3).
   @type info :: %{
           beam_path: charlist | nil,
           compiled: %{{atom, arity} => MapSet.t(Context.call())},
           digest: binary | :missing,
+          otp_callbacks: [{atom, arity}],
           pause_targets: %{{atom, arity} => PauseTargets.targets()},
           records?: boolean,
           skipped: MapSet.t({atom, arity})
@@ -251,8 +257,9 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   @doc """
   Returns which functions of the given module are compiled, with what each of them calls, and
-  which are not, along with whether the module defines native records and the module's BEAM path and
-  digest (see `digest/3`).
+  which are not, along with the functions that the module's OTP behaviours call (see
+  `Hologram.Compiler.OtpBehaviours`), whether the module defines native records and the module's BEAM
+  path and digest (see `digest/3`).
 
   The BEAM file is looked up in the given consolidated ones first (see `consolidated_beams/1`).
   During `mix compile` the consolidated files are off the code path, where only a protocol's own
@@ -298,6 +305,7 @@ defmodule Hologram.Compiler.CompiledErlang do
           beam_path: beam_path,
           compiled: compiled,
           digest: build_digest(beam_path, binary, hand_ported, manually_ported),
+          otp_callbacks: otp_callbacks(beam_file),
           pause_targets: pause_targets,
           records?: beam_file.records != [],
           skipped: skipped
@@ -308,6 +316,7 @@ defmodule Hologram.Compiler.CompiledErlang do
           beam_path: nil,
           compiled: %{},
           digest: :missing,
+          otp_callbacks: [],
           pause_targets: %{},
           records?: false,
           skipped: MapSet.new()
@@ -416,6 +425,18 @@ defmodule Hologram.Compiler.CompiledErlang do
   end
 
   defp original_fun_identity(instruction, _table), do: instruction
+
+  # The functions of the module that its OTP behaviours call. Erlang takes both spellings of the
+  # attribute.
+  defp otp_callbacks(%BeamFile{attributes: attributes, exports: exports}) do
+    behaviours =
+      for {name, modules} <- attributes,
+          name in [:behavior, :behaviour],
+          module <- modules,
+          do: module
+
+    OtpBehaviours.callbacks(behaviours, MapSet.to_list(exports))
+  end
 
   # The file can be deleted between finding and reading it, which makes the module a missing one.
   defp read_beam(module, consolidated_beams) do

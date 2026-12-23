@@ -923,14 +923,22 @@ defmodule Hologram.Framework do
   end
 
   # An Erlang function vertex: an MFA of a module without the Elixir prefix, built from its BEAM file
-  # like in the compiler, that is neither a records vertex nor the callback call vertex. A module with
-  # no BEAM file counts too: none of its functions can run on the client.
+  # like in the compiler, that is no records vertex, no OTP vertex and not the callback call vertex. A
+  # module with no BEAM file counts too: none of its functions can run on the client.
   defp erlang_fun_vertex?({module, _fun, _arity} = mfa) do
     mfa != CallGraph.callback_call_vertex() and not Reflection.alias?(module) and
-      not CallGraph.records_vertex?(mfa)
+      not CallGraph.otp_vertex?(mfa) and not CallGraph.records_vertex?(mfa)
   end
 
   defp erlang_fun_vertex?(_vertex), do: false
+
+  # The OTP vertex of a module without the Elixir prefix, which gets its edges to the module's
+  # callbacks when the module is built.
+  defp erlang_otp_vertex?({module, _fun, _arity} = vertex) do
+    CallGraph.otp_vertex?(vertex) and not Reflection.alias?(module)
+  end
+
+  defp erlang_otp_vertex?(_vertex), do: false
 
   # The port files are the library's own. A ported module may not be loaded yet, so its name may not
   # exist as an atom.
@@ -954,14 +962,14 @@ defmodule Hologram.Framework do
     Exception.format_mfa(module, fun, arity)
   end
 
-  # Adds the edges of the compiled functions of every Erlang module the call graph's Erlang function
-  # vertices name and that isn't built yet, round after round, until no new Erlang module shows up.
+  # Adds the edges of the compiled functions of every Erlang module the call graph's Erlang function and
+  # OTP vertices name and that isn't built yet, round after round, until no new Erlang module shows up.
   # Returns the info and hand-ported functions of each built module.
   defp grow_erlang_modules(call_graph, erlang_js_dir, built_modules) do
     new_modules =
       call_graph
       |> CallGraph.vertices()
-      |> Enum.filter(&erlang_fun_vertex?/1)
+      |> Enum.filter(&(erlang_fun_vertex?(&1) or erlang_otp_vertex?(&1)))
       |> Enum.map(fn {module, _fun, _arity} -> module end)
       |> Enum.uniq()
       |> Enum.reject(&Map.has_key?(built_modules, &1))

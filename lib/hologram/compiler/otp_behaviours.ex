@@ -45,6 +45,50 @@ defmodule Hologram.Compiler.OtpBehaviours do
     Supervisor => @supervisor_callbacks
   }
 
+  # The restart types of a child spec.
+  @restarts [:permanent, :temporary, :transient]
+
+  @start_functions %{
+    {:gen_event, :add_handler, 3} => {1, :handler},
+    {:gen_event, :add_sup_handler, 3} => {1, :handler},
+    {:gen_event, :swap_handler, 3} => {2, :new_handler},
+    {:gen_event, :swap_sup_handler, 3} => {2, :new_handler},
+    {:gen_server, :enter_loop, 3} => {0, :module},
+    {:gen_server, :enter_loop, 4} => {0, :module},
+    {:gen_server, :enter_loop, 5} => {0, :module},
+    {:gen_server, :start, 3} => {0, :module},
+    {:gen_server, :start, 4} => {1, :module},
+    {:gen_server, :start_link, 3} => {0, :module},
+    {:gen_server, :start_link, 4} => {1, :module},
+    {:gen_server, :start_monitor, 3} => {0, :module},
+    {:gen_server, :start_monitor, 4} => {1, :module},
+    {:gen_statem, :enter_loop, 4} => {0, :module},
+    {:gen_statem, :enter_loop, 5} => {0, :module},
+    {:gen_statem, :enter_loop, 6} => {0, :module},
+    {:gen_statem, :start, 3} => {0, :module},
+    {:gen_statem, :start, 4} => {1, :module},
+    {:gen_statem, :start_link, 3} => {0, :module},
+    {:gen_statem, :start_link, 4} => {1, :module},
+    {:gen_statem, :start_monitor, 3} => {0, :module},
+    {:gen_statem, :start_monitor, 4} => {1, :module},
+    {:supervisor, :start_link, 2} => {0, :module},
+    {:supervisor, :start_link, 3} => {1, :module},
+    {:supervisor_bridge, :start_link, 2} => {0, :module},
+    {:supervisor_bridge, :start_link, 3} => {1, :module},
+    {DynamicSupervisor, :start_link, 2} => {0, :module},
+    {DynamicSupervisor, :start_link, 3} => {0, :module},
+    {GenServer, :start, 2} => {0, :module},
+    {GenServer, :start, 3} => {0, :module},
+    {GenServer, :start_link, 2} => {0, :module},
+    {GenServer, :start_link, 3} => {0, :module},
+    {Supervisor, :start_link, 2} => {0, :module},
+    {Supervisor, :start_link, 3} => {0, :module}
+  }
+
+  # What the argument of a start function holds: the module, a gen_event handler, which is the module
+  # or a tuple of the module and an id, or the {handler, args} tuple of a handler that replaces another.
+  @type start_argument :: :handler | :module | :new_handler
+
   @doc """
   Returns the functions among the given exports of a module that the OTP behaviours among the given
   behaviours of the module call, sorted. Returns an empty list for a module with no OTP behaviour.
@@ -61,6 +105,19 @@ defmodule Hologram.Compiler.OtpBehaviours do
         |> Enum.sort()
     end
   end
+
+  @doc """
+  Returns the values that the restart type of a child spec can have.
+  """
+  @spec restarts() :: [atom]
+  def restarts, do: @restarts
+
+  @doc """
+  Returns the functions that take a module whose callbacks OTP then calls, each with the index of the
+  argument that holds the module and what that argument is.
+  """
+  @spec start_functions() :: %{mfa => {non_neg_integer, start_argument}}
+  def start_functions, do: @start_functions
 
   # A gen_statem calls the function named after its current state, and the states are only known at
   # runtime, so every exported function of arity 3 counts as one. A macro is exported too, but it

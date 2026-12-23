@@ -1378,6 +1378,10 @@ defmodule Hologram.Compiler.CallGraph do
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
 
+  A function that starts a server with a module it names has an edge to that module's OTP vertex (see
+  `otp_vertex/1`), and with pausable execution on, the OTP vertex of an Erlang module gets the edges to
+  the module's OTP callbacks.
+
   A function that names an Elixir module by its alias atom has an edge to that module's vertex,
   as in the IR build, except a protocol metadata function (see `protocol_metadata_mfa?/2`) and a
   function listing the module's own facts (`__info__/1`, `module_info/0,1`, `behaviour_info/1`).
@@ -1402,7 +1406,14 @@ defmodule Hologram.Compiler.CallGraph do
     if Reflection.alias?(module) do
       build_elixir_beam_module(call_graph, module, info, module_def)
     else
-      add_edges(call_graph, beam_call_edges(call_graph, module, info, false))
+      call_edges = beam_call_edges(call_graph, module, info, false)
+
+      callback_edges =
+        if call_graph.pausable_execution?,
+          do: otp_callback_edges(module, info.otp_callbacks),
+          else: []
+
+      add_edges(call_graph, call_edges ++ callback_edges)
     end
   end
 
@@ -2375,9 +2386,13 @@ defmodule Hologram.Compiler.CallGraph do
   The module's own vertex has an edge to it when the module has OTP callbacks, so a page that names
   the module holds them, however the name gets to OTP. So does a function that names the module as a
   supervisor's child (see `Hologram.Compiler.OtpChildren`), whether the module has OTP callbacks or
-  only `child_spec/1`. It's a vertex of its own, so that the walks of
-  server code and the ones that decide what waits can stop at it: naming a server isn't running its
-  callbacks. The graph has these edges only with pausable execution on.
+  only `child_spec/1`. The name of an Erlang module is often just an atom in some data, so it gives no
+  edge by itself: only a function that starts a server with the module has one to its OTP vertex (see
+  `Hologram.Compiler.OtpBehaviours.start_functions/0`).
+
+  It's a vertex of its own, so that the walks of server code and the ones that decide what waits can
+  stop at it: naming a server isn't running its callbacks. The graph has these edges only with
+  pausable execution on.
   """
   @spec otp_vertex(module) :: mfa
   def otp_vertex(module), do: {module, @otp_function, 0}
@@ -3354,6 +3369,9 @@ defmodule Hologram.Compiler.CallGraph do
 
   defp erlang_call_targets({:module, _named_module}, _module, false), do: []
 
+  defp erlang_call_targets({:otp, server_module}, _module, _names_modules?),
+    do: [otp_vertex(server_module)]
+
   defp erlang_call_targets({_module, _function, _arity} = mfa, _from_module, _names_modules?),
     do: [mfa]
 
@@ -3674,9 +3692,9 @@ defmodule Hologram.Compiler.CallGraph do
   # unbuilt module (see unbuilt_module?/4), or the vertex of such a module when building it would
   # give that vertex edges, which no Erlang module does: its name is often just an atom in some data.
   # A module's OTP vertex gets its edges when the module is built (see otp_vertex/1), so it needs that
-  # only when there is something OTP calls on the module. The module's own vertex gets an edge to it
-  # only with pausable execution on. A dynamic or an indirect call exists only once its function's
-  # module is built. The callback vertex names no real module.
+  # only when there is something OTP calls on the module, which only building tells for an Erlang module.
+  # The module's own vertex gets an edge to it only with pausable execution on. A dynamic or an indirect
+  # call exists only once its function's module is built. The callback vertex names no real module.
   defp frontier_vertex?(
          {:dynamic_call, _mfa, _name, _arity, _kind},
          _modules,
@@ -3711,7 +3729,8 @@ defmodule Hologram.Compiler.CallGraph do
          erlang_info_plt,
          _pausable_execution?
        ) do
-    (otp_callbacks?(module_info_plt, module) or flag?(module_info_plt, module, :child_spec?)) and
+    (not Reflection.alias?(module) or otp_callbacks?(module_info_plt, module) or
+       flag?(module_info_plt, module, :child_spec?)) and
       unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
   end
 
@@ -4119,9 +4138,6 @@ defmodule Hologram.Compiler.CallGraph do
     otp_vertex = otp_vertex(module)
     otp_callbacks = fact(module_info_plt, module, :otp_callbacks) || []
 
-    callback_edges =
-      for {function, arity} <- otp_callbacks, do: {otp_vertex, {module, function, arity}}
-
     module_edges = if otp_callbacks == [], do: [], else: [{module, otp_vertex}]
 
     child_spec_edges =
@@ -4129,7 +4145,10 @@ defmodule Hologram.Compiler.CallGraph do
         do: [{otp_vertex, {module, :child_spec, 1}}],
         else: []
 
-    add_edges(call_graph, module_edges ++ callback_edges ++ child_spec_edges)
+    add_edges(
+      call_graph,
+      module_edges ++ otp_callback_edges(module, otp_callbacks) ++ child_spec_edges
+    )
   end
 
   defp maybe_add_struct_call_graph_edges(call_graph, module) do
@@ -4268,6 +4287,11 @@ defmodule Hologram.Compiler.CallGraph do
   # Whether OTP's behaviours call functions of the module (see otp_vertex/1).
   defp otp_callbacks?(module_info_plt, module) do
     fact(module_info_plt, module, :otp_callbacks) not in [nil, []]
+  end
+
+  # The edges of a module's OTP vertex to its OTP callbacks.
+  defp otp_callback_edges(module, otp_callbacks) do
+    for {function, arity} <- otp_callbacks, do: {otp_vertex(module), {module, function, arity}}
   end
 
   # The flag keeps the function list lookup off every module that is not a protocol.

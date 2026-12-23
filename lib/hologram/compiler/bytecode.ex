@@ -133,7 +133,8 @@ defmodule Hologram.Compiler.Bytecode do
        the function's constants or in a map its instructions build (see
        `Hologram.Compiler.Bytecode.ErrorInfoFormatters`), to the calls of a function that calls
        `erlang:error/3`, the function each spawn or `hibernate/3` call names (see
-       `Hologram.Compiler.Bytecode.NamedTargets`), and the function that starts `kernel_sup` to the
+       `Hologram.Compiler.Bytecode.NamedTargets`), what a function gives OTP to run (see
+       `Hologram.Compiler.Bytecode.OtpTargets`), and the function that starts `kernel_sup` to the
        ones of a function that names it (see `Hologram.Compiler.Bytecode.KernelSupervisor`). An
        atom operand a family reads itself instead of through `Context.operand/2`, like a select_val
        value, goes through `Context.put_alias/2`, which records the Elixir module an Elixir-named
@@ -155,6 +156,7 @@ defmodule Hologram.Compiler.Bytecode do
   alias Hologram.Compiler.Bytecode.Instructions
   alias Hologram.Compiler.Bytecode.KernelSupervisor
   alias Hologram.Compiler.Bytecode.NamedTargets
+  alias Hologram.Compiler.Bytecode.OtpTargets
   alias Hologram.Compiler.Bytecode.UnicodeTables
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.Encoder
@@ -269,7 +271,9 @@ defmodule Hologram.Compiler.Bytecode do
   error_info options name, as literals or in maps built at runtime whose instructions show the
   formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). With pausable execution on, a
   function that names `kernel_sup` also calls the function that starts it on the client (see
-  `Hologram.Compiler.Bytecode.KernelSupervisor`).
+  `Hologram.Compiler.Bytecode.KernelSupervisor`), and one that starts a server also calls
+  what OTP then runs, when the instructions show the module (see
+  `Hologram.Compiler.Bytecode.OtpTargets`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other
   than `Hologram.Compiler.Bytecode.UnsupportedError` is a bug in the compiler and is raised.
@@ -441,6 +445,7 @@ defmodule Hologram.Compiler.Bytecode do
       |> MapSet.union(error_info_formatters(function, context))
       |> MapSet.union(named_targets(function, context))
       |> MapSet.union(kernel_supervisor_starter(function))
+      |> MapSet.union(otp_targets(function))
 
     {{{function.name, function.arity}, calls}, context}
   rescue
@@ -476,6 +481,17 @@ defmodule Hologram.Compiler.Bytecode do
     if Hologram.pausable_execution?() and KernelSupervisor.named?(function.body),
       do: MapSet.new([KernelSupervisor.starter()]),
       else: MapSet.new()
+  end
+
+  # Without pausable execution no server can run.
+  defp otp_targets(function) do
+    if Hologram.pausable_execution?() do
+      function.body
+      |> OtpTargets.list()
+      |> MapSet.new()
+    else
+      MapSet.new()
+    end
   end
 
   # The functions in the order they are compiled, as lists: the members of a group, at the place of

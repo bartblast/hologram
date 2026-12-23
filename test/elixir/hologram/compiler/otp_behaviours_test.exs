@@ -124,4 +124,38 @@ defmodule Hologram.Compiler.OtpBehavioursTest do
       assert callbacks([Access, Hologram.Component], @exports) == []
     end
   end
+
+  test "restarts/0" do
+    assert restarts() == [:permanent, :temporary, :transient]
+  end
+
+  describe "start_functions/0" do
+    test "lists functions that exist, each with the index of one of its arguments" do
+      for {{module, function, arity} = mfa, {index, _kind}} <- start_functions() do
+        Code.ensure_loaded!(module)
+        assert {mfa, function_exported?(module, function, arity)} == {mfa, true}
+        assert index in 0..(arity - 1)
+      end
+    end
+
+    # A start function with a new arity has to join the table.
+    test "lists every arity of a function that takes a module" do
+      functions =
+        start_functions()
+        |> Map.keys()
+        |> Enum.group_by(fn {module, name, _arity} -> {module, name} end, &elem(&1, 2))
+
+      # These take options and no module.
+      no_module = [{Supervisor, :start_link, 1}, {DynamicSupervisor, :start_link, 1}]
+
+      for {{module, name}, arities} <- functions do
+        exported =
+          for {^name, arity} <- module.module_info(:exports),
+              {module, name, arity} not in no_module,
+              do: arity
+
+        assert {module, name, Enum.sort(exported)} == {module, name, Enum.sort(arities)}
+      end
+    end
+  end
 end

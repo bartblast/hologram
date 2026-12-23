@@ -9,6 +9,8 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Framework
+  alias Hologram.Reflection
 
   @module :bytecode_pausable_execution_test
 
@@ -139,6 +141,37 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
+  describe "list_calls/2, a function that starts a server" do
+    setup do
+      source = """
+      -module(#{@module}).
+      -export([start_link/0]).
+      start_link() -> gen_server:start_link({local, #{@module}}, #{@module}, [], []).
+      """
+
+      beam_file =
+        source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      [beam_file: beam_file]
+    end
+
+    test "calls what OTP runs when pausable execution is on", %{beam_file: beam_file} do
+      enable_pausable_execution()
+      calls = list_calls(beam_file)
+
+      assert calls[{:start_link, 0}] ==
+               MapSet.new([{:gen_server, :start_link, 4}, {:otp, @module}])
+    end
+
+    test "doesn't call what OTP runs when pausable execution is off", %{beam_file: beam_file} do
+      calls = list_calls(beam_file)
+
+      assert calls[{:start_link, 0}] == MapSet.new([{:gen_server, :start_link, 4}])
+    end
+  end
+
   describe "CallGraph" do
     test "start/1 takes the setting" do
       refute CallGraph.start().pausable_execution?
@@ -192,6 +225,25 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       refute {:hibernate, 0} in on_info.skipped
       assert on_info.compiled[{:hibernate, 0}] == MapSet.new()
       assert on_info.pause_targets[{:hibernate, 0}] == :pauses
+    end
+  end
+
+  describe "Framework" do
+    # The build takes seconds, and far longer on a busy machine.
+    @tag timeout: 300_000
+    test "erlang_funs_availability/1 with pausable execution on" do
+      enable_pausable_execution()
+      erlang_js_dir = Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
+
+      mfas =
+        erlang_js_dir
+        |> Framework.erlang_funs_availability()
+        |> Map.keys()
+
+      assert Enum.filter(mfas, &CallGraph.otp_vertex?/1) == []
+
+      # Only prim_tty names this module, in a call that adds it as a handler to a gen_event.
+      assert {:prim_tty_sighandler, :handle_event, 2} in mfas
     end
   end
 end
