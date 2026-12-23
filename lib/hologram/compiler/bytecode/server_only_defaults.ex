@@ -77,8 +77,9 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
 
   @doc """
   Returns the given BEAM binary with the defaults and the validation options of server-only
-  attributes hidden (see the moduledoc), or the same binary when there is nothing to hide, or the module isn't compiled by
-  Elixir: values written by hand in an Erlang source file aren't struct defaults.
+  attributes hidden (see the moduledoc), or the same binary when there is nothing to hide, or the
+  module isn't compiled by Elixir: values written by hand in an Erlang source file aren't struct
+  defaults.
 
   A rewritten BEAM carries its forms as Erlang debug info when the module was compiled with
   `:debug_info` in its compile options, and has no debug info at all otherwise. Either way it has

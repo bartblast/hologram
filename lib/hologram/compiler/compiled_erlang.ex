@@ -20,8 +20,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   An Elixir module can be compiled the same way. Its hand-written functions are the ones in
   `Hologram.Compiler.CallGraph.manually_ported_elixir_mfas/0` (see `info/3`).
 
-  The functions are compiled from the module's BEAM with the defaults of server-only attributes
-  hidden and, for a protocol, its dispatcher pruned (see `beam_file/2`).
+  The functions are compiled from the module's BEAM with the defaults and the validation options of
+  server-only attributes hidden and, for a protocol, its dispatcher pruned (see `beam_file/2`).
   """
 
   alias Hologram.Commons.TaskUtils
@@ -99,7 +99,7 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   @doc """
   Returns the BEAM file the functions of the module with the given BEAM binary are compiled from:
-  the binary with the defaults of server-only attributes hidden (see
+  the binary with the defaults and the validation options of server-only attributes hidden (see
   `Hologram.Compiler.Bytecode.ServerOnlyDefaults.hide/1`) and, for a consolidated protocol, the
   given implementations dropped from its dispatcher (see
   `Hologram.Compiler.Bytecode.ProtocolDispatcher.prune/2`), read.
@@ -115,8 +115,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   values there, gets an index past the original's, so it's never taken for one of the server's: its
   funs work on the client, and the server can't call them.
 
-  Raises `Hologram.CompileError` when the defaults can't be hidden or the dispatcher can't be
-  pruned.
+  Raises `Hologram.CompileError` when the defaults and the validation options can't be hidden or the
+  dispatcher can't be pruned.
   """
   @spec beam_file(binary, MapSet.t(String.t())) :: BeamFile.t()
   def beam_file(binary, dropped_impls \\ MapSet.new()) do
