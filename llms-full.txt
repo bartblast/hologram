@@ -5223,7 +5223,7 @@ Server code reads and writes it like any other attribute. In the browser, the fi
 
 Hologram removes server-only values from the entities it sends to the browser, on its own. That covers the HTML the server renders, page and component state, props, context, and every entity the data layer syncs: wherever such a value would leave the server, Hologram puts `%ServerOnly{}` in its place. So in the browser, and in any template, even one rendered on the server, a server-only attribute holds `%ServerOnly{}`.
 
-This works on entities. A value you copy out of one, like `put_state(component, :token, user.api_token)`, is a plain value, and Hologram sends it to the browser like any other. Keep server-only values in server code, and put the entity in state, not the value.
+This works on entities. A value you copy out of one, like `put_state(component, :token, user.api_token)`, is a plain value, and Hologram sends it to the browser like any other. A value copied out while the app compiles, like into a module attribute, is a plain value too. Keep server-only values in server code, and put the entity in state, not the value.
 
 Your server code works with the real value. An entity that `init/3`, a command or a job reads through `DB` holds it, and you don't need to remove it yourself before putting the entity in state or passing it as a prop. A prop holds `%ServerOnly{}` in a component's `init/3` too, so when `init/3` needs the real value, read the entity through `DB`. A prop's `default:` and the props a page's `layout` line spells out hold `%ServerOnly{}` too.
 
