@@ -5580,8 +5580,8 @@ export default class Renderer {
     // Computed again on every render after the first, which init's computed: the props, the state
     // or the rows they read may have changed since the last one. A handler reads what the latest
     // render computed - an action is always followed by a render - unless a frame changed rows
-    // since or the latest render did not reach the target, when executeAction computes the
-    // target's again first (see refreshDerived).
+    // since or the latest render did not reach the target, when ActionRunner.execute
+    // computes the target's again first (see refreshDerived).
     const entries = Renderer.#getDerivedEntries(moduleProxy);
 
     const derived =
@@ -5600,7 +5600,7 @@ export default class Renderer {
     const unreadyMap = Renderer.#unreadyMap(unready);
 
     // Written even for a component that declares none, since the write is what tells
-    // executeAction the render reached it (see ComponentRegistry.isDerivedCurrent).
+    // ActionRunner.execute the render reached it (see ComponentRegistry.isDerivedCurrent).
     ComponentRegistry.putComponentDerived(cid, derived, unreadyMap);
     ComponentRegistry.unmarkForPreviousUser(cid);
 

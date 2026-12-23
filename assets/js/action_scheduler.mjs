@@ -1,8 +1,8 @@
 "use strict";
 
 import ActionQueue from "./action_queue.mjs";
+import ActionRunner from "./action_runner.mjs";
 import ComponentRegistry from "./component_registry.mjs";
-import Hologram from "./hologram.mjs";
 import Interpreter from "./interpreter.mjs";
 import JsInterop from "./js_interop.mjs";
 import PageCode from "./page_code.mjs";
@@ -46,7 +46,7 @@ export default class ActionScheduler {
   // a command's reply, a server push. A mount and a render put their own actions on the queue
   // directly, through enqueueAfterDelay, since they run it themselves once they are done. An action
   // carries the epoch of the page it was reasoning about when it was created, and how many times
-  // the logged-in user had changed by then, and Hologram.runActions compares both against where the
+  // the logged-in user had changed by then, and ActionRunner.run compares both against where the
   // client has got to by the time the action reaches the head of the queue. A pushed action is
   // marked as such (see schedulePushed).
   static enqueue(
@@ -56,7 +56,7 @@ export default class ActionScheduler {
     isPushed = false,
   ) {
     ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed);
-    Hologram.runActions();
+    ActionRunner.run();
   }
 
   // Puts an action the mount or a render brings on the queue: at once, or once its delay has

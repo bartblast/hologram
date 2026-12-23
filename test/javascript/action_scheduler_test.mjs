@@ -9,6 +9,7 @@ import {
 } from "./support/helpers.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
@@ -31,7 +32,7 @@ describe("ActionScheduler", () => {
       clock = sinon.useFakeTimers();
 
       executeActionStub = sinon
-        .stub(Hologram, "executeAction")
+        .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
     });
 
@@ -101,7 +102,7 @@ describe("ActionScheduler", () => {
       ActionQueue.entries = [];
 
       executeActionStub = sinon
-        .stub(Hologram, "executeAction")
+        .stub(ActionRunner, "execute")
         .callsFake(() => undefined);
 
       warnStub = sinon.stub(console, "warn");
@@ -586,7 +587,7 @@ describe("ActionScheduler", () => {
       clock = sinon.useFakeTimers();
 
       executeActionStub = sinon
-        .stub(Hologram, "executeAction")
+        .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
     });
 
@@ -596,7 +597,7 @@ describe("ActionScheduler", () => {
     });
 
     it("schedules action execution with setTimeout and 0 delay", () => {
-      // Before scheduling, executeAction should not have been called
+      // Before scheduling, ActionRunner.execute should not have been called
       sinon.assert.notCalled(executeActionStub);
 
       ActionScheduler.schedule(action1);

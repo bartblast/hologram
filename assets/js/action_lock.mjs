@@ -26,9 +26,9 @@
 //   loses it the lock and its batch. Once the action has ended, the callback never resumes, so
 //   the promise JavaScript got never settles.
 //
-// Kept apart from Hologram, which owns the queue and the actions, so that Task.await/1 and the
-// interpreter's can't-wait error reach it without importing Hologram. Hologram gives it the slot
-// and the queue through configure().
+// Kept apart from ActionRunner, which runs the actions ActionQueue holds, so that Task.await/1 and
+// the interpreter's can't-wait error reach it without importing ActionRunner. ActionRunner gives it
+// the slot and the queue through configure().
 export default class ActionLock {
   // The token of the action holding the lock, null when no action is running.
   static #holder = null;
@@ -52,8 +52,8 @@ export default class ActionLock {
   // microtask after it was made (see suspend).
   static #unapplied = [];
 
-  // Called by executeAction once the action has opened its batch. The token is the action's: it
-  // carries the batch the action opened and whether the action has ended, and every later step
+  // Called by ActionRunner.execute once the action has opened its batch. The token is the action's:
+  // it carries the batch the action opened and whether the action has ended, and every later step
   // checks it, so a stop or an end that isn't the holder's changes nothing.
   static acquire() {
     const token = {batch: null, isEnded: false, resetCount: $.#resetCount};

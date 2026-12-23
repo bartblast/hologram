@@ -4,7 +4,7 @@
 // the action belongs to and how many times the logged-in user had changed when it was dispatched
 // (see ActionScheduler.enqueue), and whether the server pushed it (see
 // ActionScheduler.schedulePushed).
-// The queue holds the entries and nothing else: Hologram runs them.
+// The queue holds the entries and nothing else: ActionRunner runs them.
 export default class ActionQueue {
   // Made public to make tests easier
   static entries = [];

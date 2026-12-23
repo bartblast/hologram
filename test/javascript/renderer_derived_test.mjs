@@ -10,6 +10,7 @@ import {
   sinon,
 } from "./support/helpers.mjs";
 
+import ActionRunner from "../../assets/js/action_runner.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DataLayer from "../../assets/js/data_layer.mjs";
@@ -505,7 +506,7 @@ describe("Renderer derived fields", () => {
       assert.deepStrictEqual(renderedVar("double"), Type.integer(10));
     });
 
-    // What tells executeAction the render reached it, so that it reads the fields as computed.
+    // What tells ActionRunner.execute the render reached it, so that it reads the fields as computed.
     it("marks the fields current on a render, also for a component that declares none", () => {
       defineComponent("MyApp.Plain", {});
 
@@ -2241,7 +2242,7 @@ describe("Renderer derived fields", () => {
 
         sinon.stub(PageRender, "render").callsFake(() => null);
 
-        Hologram.executeAction(
+        ActionRunner.execute(
           Type.actionStruct({
             name: Type.atom("pick"),
             params: Type.map(),
@@ -3176,8 +3177,8 @@ describe("Renderer derived fields", () => {
 
       sinon.stub(PageRender, "render").callsFake(() => null);
 
-      Hologram.executeAction(action);
-      Hologram.executeAction(action);
+      ActionRunner.execute(action);
+      ActionRunner.execute(action);
 
       assert.deepStrictEqual(
         fieldOf(fieldOf(actionStruct, "derived"), "double"),
@@ -3209,7 +3210,7 @@ describe("Renderer derived fields", () => {
 
       sinon.stub(PageRender, "render").callsFake(() => null);
 
-      Hologram.executeAction(action);
+      ActionRunner.execute(action);
 
       assert.deepStrictEqual(
         names(fieldOf(fieldOf(actionStruct, "derived"), "ripe")),
@@ -3237,7 +3238,7 @@ describe("Renderer derived fields", () => {
 
       sinon.stub(PageRender, "render").callsFake(() => null);
 
-      Hologram.executeAction(
+      ActionRunner.execute(
         Type.actionStruct({
           name: Type.atom("pick"),
           params: Type.map(),
@@ -3402,7 +3403,7 @@ describe("Renderer derived fields", () => {
       let actionStruct;
 
       const execute = () =>
-        Hologram.executeAction(
+        ActionRunner.execute(
           Type.actionStruct({
             name: Type.atom("my_action"),
             params: Type.map(),

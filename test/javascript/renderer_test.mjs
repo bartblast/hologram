@@ -115,6 +115,7 @@ import {defineClientOnlyModule9Fixture} from "./support/fixtures/renderer/client
 import {defineClientOnlyModule10Fixture} from "./support/fixtures/renderer/client_only/module_10.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
@@ -9942,7 +9943,7 @@ describe("Renderer", () => {
       beforeEach(() => {
         clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
         ActionQueue.entries = [];
-        executeActionStub = sinon.stub(Hologram, "executeAction");
+        executeActionStub = sinon.stub(ActionRunner, "execute");
 
         container = document.createElement("div");
         vdom = document.createElement("div");
