@@ -1940,6 +1940,47 @@ defmodule Hologram.Template.ParserTest do
     end)
   end
 
+  describe "special character preceding block in text" do
+    Enum.each(["#", "$"], fn char ->
+      test "'#{char}' character, for block" do
+        assert parse_markup("aaa #{unquote(char)}{%for item <- @items}bbb{/for}") == [
+                 text: "aaa #{unquote(char)}",
+                 block_start: {"for", "{ item <- @items}"},
+                 text: "bbb",
+                 block_end: "for"
+               ]
+      end
+
+      test "'#{char}' character, if block" do
+        assert parse_markup("aaa #{unquote(char)}{%if true}bbb{/if}") == [
+                 text: "aaa #{unquote(char)}",
+                 block_start: {"if", "{ true}"},
+                 text: "bbb",
+                 block_end: "if"
+               ]
+      end
+
+      test "'#{char}' character, else subblock" do
+        assert parse_markup("{%if true}aaa #{unquote(char)}{%else}bbb{/if}") == [
+                 block_start: {"if", "{ true}"},
+                 text: "aaa #{unquote(char)}",
+                 block_start: "else",
+                 text: "bbb",
+                 block_end: "if"
+               ]
+      end
+
+      # The text before a raw block's start is joined with the text inside the block.
+      test "'#{char}' character, raw block" do
+        assert parse_markup("aaa #{unquote(char)}{%raw}{@bbb}{/raw}") == [
+                 block_start: "raw",
+                 text: "aaa #{unquote(char)}{@bbb}",
+                 block_end: "raw"
+               ]
+      end
+    end)
+  end
+
   describe "special character preceding expression in attribute value" do
     Enum.each(@special_chars, fn char ->
       test "'#{char}' character" do
@@ -2867,6 +2908,40 @@ defmodule Hologram.Template.ParserTest do
         """)
 
       test_syntax_error_msg("<div id=\"a{%if @b}c{/if}\">", expected_msg)
+    end
+
+    test "if block start after # inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a\#{%if @b}c{/if}">
+                   ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a\#{%if @b}c{/if}\">", expected_msg)
+    end
+
+    test "if block start after $ inside attribute value" do
+      expected_msg =
+        normalize_newlines("""
+        Reason:
+        Block inside attribute or property value detected.
+
+        Hint:
+        Use an expression instead, e.g. class={if @a do "b" end}.
+        To put a curly bracket in the value as text, escape it: '\\{'.
+
+        <div id="a${%if @b}c{/if}">
+                   ^
+        """)
+
+      test_syntax_error_msg("<div id=\"a${%if @b}c{/if}\">", expected_msg)
     end
 
     test "if block end inside attribute value" do
