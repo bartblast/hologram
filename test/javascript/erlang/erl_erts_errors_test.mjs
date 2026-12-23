@@ -1256,6 +1256,20 @@ describe("Erlang_Erl_Erts_Errors", () => {
       );
     });
 
+    it("erlang list_to_bitstring: not a bitstring list", () => {
+      const stacktrace = erlangStacktrace(
+        "list_to_bitstring",
+        Type.list([Type.atom("a")]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([[Type.integer(1), Type.bitstring("not a bitstring list")]]),
+      );
+    });
+
     it("erlang list_to_existing_atom: flat char list", () => {
       const stacktrace = erlangStacktrace(
         "list_to_existing_atom",
@@ -2536,6 +2550,42 @@ describe("Erlang_Erl_Erts_Errors", () => {
       assert.deepStrictEqual(
         result,
         Type.map([[Type.integer(1), Type.bitstring("not an atom")]]),
+      );
+    });
+
+    it("erlang group_leader: arity instead of args", () => {
+      const stacktrace = erlangStacktrace("group_leader", Type.integer(2));
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang group_leader/2: both arguments PIDs", () => {
+      const stacktrace = erlangStacktrace(
+        "group_leader",
+        Type.list([remotePid, remotePid]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(result, Type.map());
+    });
+
+    it("erlang group_leader/2: no argument a PID", () => {
+      const stacktrace = erlangStacktrace(
+        "group_leader",
+        Type.list([Type.atom("a"), Type.integer(1)]),
+      );
+
+      const result = format_error(Type.atom("badarg"), stacktrace);
+
+      assert.deepStrictEqual(
+        result,
+        Type.map([
+          [Type.integer(1), Type.bitstring("not a pid")],
+          [Type.integer(2), Type.bitstring("not a pid")],
+        ]),
       );
     });
 

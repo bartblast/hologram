@@ -13,9 +13,11 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
   defp closed_port, do: port("0.99999")
 
-  # A port of another node
-  defp remote_port do
-    :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
+  defp dead_pid do
+    {pid, monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+    pid
   end
 
   # A PID of another node
@@ -27,11 +29,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     )
   end
 
-  defp dead_pid do
-    {pid, ref} = spawn_monitor(fn -> :ok end)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
-
-    pid
+  # A port of another node
+  defp remote_port do
+    :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
   end
 
   # For a process other than the caller, the BEAM returns a reference and sends the answer. The client
@@ -268,6 +268,76 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
   describe "get_creation/0" do
     test "returns undefined" do
       assert :erts_internal.get_creation() == :undefined
+    end
+  end
+
+  describe "group_leader/2" do
+    # The client-only test has no counterpart here:
+    # "returns true for a standard output device"
+
+    # Each test process has a group leader of its own, so no other test sees the change.
+    setup do
+      [group_leader: Process.group_leader(), other_creation: :erlang.system_info(:creation) + 1]
+    end
+
+    test "sets the group leader of the caller" do
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, self()) == true
+      assert Process.group_leader() == leader
+    end
+
+    test "sets a group leader that has ended or is of another creation of the local node", %{
+      other_creation: other_creation
+    } do
+      for leader <- [dead_pid(), remote_pid(node(), other_creation)] do
+        assert :erts_internal.group_leader(leader, self()) == true
+        assert Process.group_leader() == leader
+      end
+    end
+
+    test "does nothing for a process of another node", %{group_leader: group_leader} do
+      assert :erts_internal.group_leader(remote_pid(), remote_pid()) == true
+      assert Process.group_leader() == group_leader
+    end
+
+    test "returns badarg for a process that has ended", %{group_leader: group_leader} do
+      assert :erts_internal.group_leader(group_leader, dead_pid()) == :badarg
+    end
+
+    test "returns badarg if the group leader is not a PID", %{
+      group_leader: group_leader,
+      other_creation: other_creation
+    } do
+      for pid <- [self(), dead_pid(), remote_pid(node(), other_creation), remote_pid()] do
+        assert :erts_internal.group_leader(1, pid) == :badarg
+      end
+
+      assert Process.group_leader() == group_leader
+    end
+
+    test "returns badarg if the second argument is not a PID", %{group_leader: group_leader} do
+      for term <- [1, closed_port(), :nosuch_hologram] do
+        assert :erts_internal.group_leader(group_leader, term) == :badarg
+      end
+    end
+
+    test "raises ArgumentError for a PID of the local node from another creation", %{
+      group_leader: group_leader,
+      other_creation: other_creation
+    } do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader,
+                    [group_leader, remote_pid(node(), other_creation)]}
+    end
+
+    # The BEAM can give false here, when the other process has to set it itself.
+    test "sets the group leader of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, pid) in [true, false]
     end
   end
 

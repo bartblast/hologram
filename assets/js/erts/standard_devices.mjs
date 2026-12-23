@@ -49,7 +49,9 @@ export default class StandardDevices {
 
   static #terminal = null;
 
-  // The group leader of the root process in a build without pausable execution.
+  // The group leader of the root process in a build without pausable execution. With the scheduler, each
+  // process has its own, and the root process only starts with this one. ERTS.groupLeader picks between
+  // the two. This one never asks the scheduler, which reads it to make the root process.
   static get groupLeader() {
     return $.#groupLeader ?? $.userPid;
   }
@@ -117,14 +119,22 @@ export default class StandardDevices {
     return [Type.atom("standard_error"), Type.atom("user")];
   }
 
-  // The reply of the device with the given PID to the request of an io_request message.
-  static request(pid, request) {
+  // The reply of the device with the given PID to the request of an io_request message. isFromPid
+  // tells whether the message gives its sender by a PID. When it doesn't, user knows no requests for
+  // input, as on the BEAM.
+  static request(pid, request, isFromPid = true) {
     const device = $.#deviceName(pid);
 
     if (device === null) {
       throw new HologramInterpreterError(
         `${Interpreter.inspect(pid)} is not a standard output device`,
       );
+    }
+
+    const inputTags = ["get_chars", "get_line", "get_password", "get_until"];
+
+    if (!isFromPid && $.#isTagged(request, inputTags)) {
+      return $.#error(Type.atom("request"));
     }
 
     return $.#handleRequest(device, request, true);
@@ -350,6 +360,15 @@ export default class StandardDevices {
     return $.#isAtomNamed(term, ["latin1", "unicode"]);
   }
 
+  // Whether the request is a tuple that starts with one of the atoms, given by their names.
+  static #isTagged(request, names) {
+    return (
+      Type.isTuple(request) &&
+      Type.tupleSize(request) > 0 &&
+      $.#isAtomNamed(Type.tupleGet(request, 0), names)
+    );
+  }
+
   static #isValidOption(device, option) {
     const isUser = device === "user";
 
@@ -483,7 +502,8 @@ export default class StandardDevices {
     return Type.atom("eof");
   }
 
-  // Runs the requests in order up to the first that gives an error.
+  // Runs the requests in order up to the first that gives an error. In a list, user knows only the
+  // requests that print. OTP 29's user crashes on any other one there.
   static #runRequests(device, requests, hasReceiver) {
     if (!Type.isProperList(requests)) {
       return null;
@@ -494,6 +514,13 @@ export default class StandardDevices {
     let reply = Type.atom("ok");
 
     for (const request of Type.listItems(requests)) {
+      if (
+        device === "user" &&
+        !$.#isTagged(request, ["put_chars", "requests"])
+      ) {
+        return $.#error(Type.atom("request"));
+      }
+
       reply = $.#handleRequest(
         device,
         request,

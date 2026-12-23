@@ -4229,12 +4229,12 @@ describe("Interpreter", () => {
           Interpreter.callAnonymousFunctionSync(
             fun,
             [Type.integer(1)],
-            "URI.encode/2",
+            "IO.warn_once/3",
           ),
         "Hologram.MisuseError",
         buildCantWaitErrorMsg(
           "the anonymous function in Aaa.Bbb",
-          "it was called from URI.encode/2, which can't wait for it",
+          "it was called from IO.warn_once/3, which can't wait for it",
         ),
       );
     });

@@ -187,6 +187,8 @@ const Erlang_Erl_Erts_Errors = {
       return term.node === ERTS.nodeTable.CLIENT_NODE ? "" : "not_local_pid";
     };
 
+    const mustBePid = (term) => (Type.isPid(term) ? "" : "not_pid");
+
     const mustBeLocalPort = (term) => {
       if (Type.isPort(term)) {
         return isLocal(term) ? "" : "not_local_port";
@@ -614,6 +616,11 @@ const Erlang_Erl_Erts_Errors = {
       case "get_cookie":
         return args?.length === 1 ? [mustBeAtom(args[0])] : [];
 
+      case "group_leader":
+        return args?.length === 2
+          ? [mustBePid(args[0]), mustBePid(args[1])]
+          : [];
+
       case "hd":
       case "tl":
         return ["not_cons"];
@@ -722,6 +729,9 @@ const Erlang_Erl_Erts_Errors = {
 
       case "list_to_binary":
         return ["not_iolist"];
+
+      case "list_to_bitstring":
+        return ["not a bitstring list"];
 
       case "list_to_existing_atom": {
         if (args?.length !== 1) {

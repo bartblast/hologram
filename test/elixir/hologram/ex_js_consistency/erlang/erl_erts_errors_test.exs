@@ -598,6 +598,12 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an iolist term"}
     end
 
+    test "erlang list_to_bitstring: not a bitstring list" do
+      stacktrace = [{:erlang, :list_to_bitstring, [:a], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not a bitstring list"}
+    end
+
     test "erlang list_to_existing_atom: flat char list" do
       stacktrace = [{:erlang, :list_to_existing_atom, [[104, 105]], @error_info}]
 
@@ -1167,6 +1173,27 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       stacktrace = [{:erlang, :get_cookie, [1], @error_info}]
 
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an atom"}
+    end
+
+    test "erlang group_leader: arity instead of args" do
+      stacktrace = [{:erlang, :group_leader, 2, @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang group_leader/2: both arguments PIDs" do
+      stacktrace = [{:erlang, :group_leader, [remote_pid(), remote_pid()], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{}
+    end
+
+    test "erlang group_leader/2: no argument a PID" do
+      stacktrace = [{:erlang, :group_leader, [:a, 1], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not a pid",
+               2 => "not a pid"
+             }
     end
 
     test "erlang hd: not a nonempty list" do

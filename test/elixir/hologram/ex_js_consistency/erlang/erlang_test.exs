@@ -9658,10 +9658,133 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   describe "group_leader/0" do
     # The client-only tests have no counterpart here:
     # "returns the user device by default, with and without the scheduler"
-    # "returns the group leader that was set"
+    # "returns the group leader that was set, with and without the scheduler"
+    # "returns the group leader of the spawned process that calls it"
 
     test "returns the PID of the group leader" do
       assert is_pid(:erlang.group_leader())
+    end
+  end
+
+  describe "group_leader/2" do
+    defp dead_pid do
+      {pid, monitor} = spawn_monitor(fn -> :ok end)
+      assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+      pid
+    end
+
+    setup do
+      [other_creation_pid: remote_pid(node(), :erlang.system_info(:creation) + 1)]
+    end
+
+    test "sets the group leader of the caller" do
+      leader = dead_pid()
+
+      result =
+        run_in_new_process(fn ->
+          {:erlang.group_leader(leader, self()), :erlang.group_leader()}
+        end)
+
+      assert result === {true, leader}
+    end
+
+    test "sets a group leader of another node or of another creation of the local node", %{
+      other_creation_pid: other_creation_pid
+    } do
+      for leader <- [remote_pid(), other_creation_pid] do
+        result =
+          run_in_new_process(fn ->
+            {:erlang.group_leader(leader, self()), :erlang.group_leader()}
+          end)
+
+        assert result === {true, leader}
+      end
+    end
+
+    test "does nothing for a process of another node" do
+      group_leader = :erlang.group_leader()
+
+      assert :erlang.group_leader(remote_pid(), remote_pid()) === true
+      assert :erlang.group_leader() === group_leader
+    end
+
+    test "sets the group leader of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      group_leader = :erlang.group_leader()
+      leader = remote_pid()
+
+      assert :erlang.group_leader(leader, pid) === true
+      assert Process.info(pid, :group_leader) === {:group_leader, leader}
+      assert :erlang.group_leader() === group_leader
+    end
+
+    test "raises ArgumentError if the group leader is not a PID" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a pid"),
+                   {:erlang, :group_leader, [:abc, self()]}
+    end
+
+    test "raises ArgumentError if the second argument is not a PID, also for a port" do
+      for term <- [:abc, closed_port()] do
+        assert_error ArgumentError,
+                     build_argument_error_msg(2, "not a pid"),
+                     {:erlang, :group_leader, [remote_pid(), term]}
+      end
+    end
+
+    test "raises ArgumentError if neither argument is a PID" do
+      assert_error ArgumentError,
+                   build_multi_argument_error_msg([{1, "not a pid"}, {2, "not a pid"}]),
+                   {:erlang, :group_leader, [:abc, 1]}
+    end
+
+    test "raises ArgumentError for a process that has ended" do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :group_leader, [remote_pid(), dead_pid()]}
+    end
+
+    test "raises ArgumentError for a PID of the local node from another creation", %{
+      other_creation_pid: other_creation_pid
+    } do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erlang, :group_leader, [remote_pid(), other_creation_pid]}
+    end
+
+    test "stacktrace for a PID of the local node from another creation", %{
+      other_creation_pid: other_creation_pid
+    } do
+      leader = remote_pid()
+
+      stacktrace =
+        try do
+          :erlang.group_leader(leader, other_creation_pid)
+        rescue
+          ArgumentError -> __STACKTRACE__
+        end
+
+      assert [
+               {:erts_internal, :group_leader, [^leader, ^other_creation_pid],
+                [error_info: %{module: :erl_erts_errors}]},
+               {:erlang, :group_leader, 2, []}
+               | _rest
+             ] = stacktrace
+    end
+
+    test "error frame carries args and error_info" do
+      stacktrace =
+        try do
+          :erlang.group_leader(:abc, 1)
+        rescue
+          ArgumentError -> __STACKTRACE__
+        end
+
+      assert [
+               {:erlang, :group_leader, [:abc, 1], [error_info: %{module: :erl_erts_errors}]}
+               | _rest
+             ] = stacktrace
     end
   end
 
@@ -11271,6 +11394,91 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
       assert top_frame ==
                {:erlang, :list_to_binary, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
+  describe "list_to_bitstring/1" do
+    test "empty list" do
+      assert :erlang.list_to_bitstring([]) == <<>>
+    end
+
+    test "nested list of integers and binaries" do
+      assert :erlang.list_to_bitstring([1, [<<2, 3>>, 4]]) == <<1, 2, 3, 4>>
+    end
+
+    test "bitstrings with leftover bits" do
+      assert :erlang.list_to_bitstring([<<0b101::3>>, 255, <<0b01::2>>]) ==
+               <<0b1011111111101::13>>
+    end
+
+    test "bitstrings with leftover bits, text already read" do
+      assert :erlang.list_to_bitstring([<<0b0100::4>>, <<0b0100::4>>]) == "D"
+    end
+
+    test "improper list with a bitstring tail" do
+      assert :erlang.list_to_bitstring([255 | <<0b10::2>>]) == <<0b1111111110::10>>
+    end
+
+    test "nested improper list with a bitstring tail inside a proper list" do
+      assert :erlang.list_to_bitstring([[<<1::1>> | <<0b01::2>>], 255]) == <<0b10111111111::11>>
+    end
+
+    test "deeply nested list" do
+      expected = :binary.copy(<<1>>, @deep_nesting) <> <<3>> <> :binary.copy(<<2>>, @deep_nesting)
+
+      iolist = deep_iolist([3])
+
+      assert :erlang.list_to_bitstring(iolist) == expected
+    end
+
+    test "raises ArgumentError if the argument is not a list" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [:abc]}
+    end
+
+    test "raises ArgumentError if the argument is a binary" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, ["abc"]}
+    end
+
+    test "raises ArgumentError if list contains an atom" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[:abc]]}
+    end
+
+    test "raises ArgumentError if list contains an integer greater than 255" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[256]]}
+    end
+
+    test "raises ArgumentError if list contains a negative integer" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[-1]]}
+    end
+
+    test "raises ArgumentError if improper list has a non-bitstring tail" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring list"),
+                   {:erlang, :list_to_bitstring, [[1 | 2]]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.list_to_bitstring(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :list_to_bitstring, [:abc], [error_info: %{module: :erl_erts_errors}]}
     end
   end
 
@@ -17749,7 +17957,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "register/2" do
-    # The client-only test has no counterpart here:
+    # The client-only tests have no counterpart here:
+    # "registers a process under a standard output device's name once it's unregistered"
     # "throws when the build doesn't ship the scheduler, also for invalid arguments"
 
     @name_in_use_msg build_argument_error_msg(1, "name is in use")
@@ -17898,6 +18107,14 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
       end
     end
 
+    test "raises ArgumentError if a standard output device is given a second name" do
+      expected_msg = build_argument_error_msg(2, "this process or port already has a name")
+
+      assert_error ArgumentError,
+                   expected_msg,
+                   {:erlang, :register, [:my_name_to_register_device, Process.whereis(:user)]}
+    end
+
     test "blames the name if it's invalid and the process has ended" do
       assert_error ArgumentError,
                    build_argument_error_msg(1, "'undefined' is not a valid name"),
@@ -17960,6 +18177,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
   describe "registered/0" do
     # The client-only tests have no counterpart here:
+    # "leaves out the unregistered name of a standard output device"
     # "returns only the standard output devices when no process has a name"
     # "returns only the standard output devices when the build doesn't ship the scheduler"
 

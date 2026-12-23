@@ -705,6 +705,9 @@ defmodule Hologram.ExJsConsistency.Erlang.EtsTest do
   end
 
   describe "give_away/3" do
+    # The client-only test has no counterpart here:
+    # "a standard output device as the new owner or the heir"
+
     # Gives the table to a new process, which returns the message it gets and what the function
     # returns, and stays alive. Returns {pid, message, result}.
     defp give_to_process(table, fun \\ fn -> nil end) do
