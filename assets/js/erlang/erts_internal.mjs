@@ -132,6 +132,29 @@ const Erlang_Erts_Internal = {
   // End create_dist_channel/3
   // Deps: []
 
+  // The code of the process that stands in for one that couldn't be started on another node. OTP's own
+  // code logs through error_logger, which needs OTP's logger. The text is what Elixir's Logger prints.
+  // Start crasher/6
+  "crasher/6": (node, module, fun, args, options, reason) => {
+    const [nodeText, moduleText, funText, argsText, optionsText] = [
+      node,
+      module,
+      fun,
+      args,
+      options,
+    ].map((term) => Interpreter.inspect(term));
+
+    const optionsPart = Type.isEmptyList(options) ? "" : ` (${optionsText})`;
+
+    ERTS.standardDevices.warn(
+      `** Can not start ${moduleText}:${funText},${argsText}${optionsPart} on ${nodeText} **`,
+    );
+
+    return Erlang["exit/1"](reason);
+  },
+  // End crasher/6
+  // Deps: [:erlang.exit/1]
+
   // The client has no connection to any node, so valid arguments answer as for a node that can't be
   // reached. The answer is a message to the caller, sent before the function returns.
   // Start dist_spawn_request/4

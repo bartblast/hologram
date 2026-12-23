@@ -275,4 +275,199 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
                [{:ok, {:done, :none}}, {:ok, {{:error, {:erpc, :timeout}}, :none}}]
     end
   end
+
+  describe "Node.spawn/2,3,4,5, Node.spawn_link/2,4 and Node.spawn_monitor/2,4" do
+    # Starts a process on the node in each form. A process on another node must not run anything, so
+    # ran would come as one more message.
+    defp node_spawns(module) do
+      """
+      start(Form, Node) -> start(Form, Node, []).
+      start(Form, Node, Opts) ->
+        Parent = self(),
+        Fun = fun() -> run(Parent) end,
+        case Form of
+          spawn2 -> 'Elixir.Node':spawn(Node, Fun);
+          spawn3 -> 'Elixir.Node':spawn(Node, Fun, Opts);
+          spawn4 -> 'Elixir.Node':spawn(Node, #{module}, run, [Parent]);
+          spawn5 -> 'Elixir.Node':spawn(Node, #{module}, run, [Parent], Opts);
+          link2 -> 'Elixir.Node':spawn_link(Node, Fun);
+          link4 -> 'Elixir.Node':spawn_link(Node, #{module}, run, [Parent]);
+          monitor2 -> 'Elixir.Node':spawn_monitor(Node, Fun);
+          monitor4 -> 'Elixir.Node':spawn_monitor(Node, #{module}, run, [Parent])
+        end.
+      run(Parent) -> Parent ! {ran, self()}.
+      """
+    end
+
+    defp assert_node_spawns_like_beam(source, calls, tmp_dir) do
+      {Node, node, _file} = :code.get_object_code(Node)
+      assert_waits_like_beam(source, calls, tmp_dir, [node])
+    end
+
+    @tag :capture_log
+    test "on another node, give the PID of a process that has ended", %{tmp_dir: tmp_dir} do
+      # The process can end before or after it's monitored, which gives another reason.
+      source =
+        source(:requests_test_node_spawn, "f/1, run/1", """
+        f(Form) ->
+          Pid = start(Form, a@b),
+          Ref = monitor(process, Pid),
+          {'DOWN', Ref, process, Pid, Reason} = message(),
+          {node(Pid) =:= node(), lists:member(Reason, [noconnection, noproc]),
+           is_process_alive(Pid), next()}.
+        #{node_spawns(:requests_test_node_spawn)}
+        """)
+
+      forms = [:spawn2, :spawn3, :spawn4, :spawn5]
+      calls = Enum.map(forms, &{:f, [&1]})
+
+      assert assert_node_spawns_like_beam(source, calls, tmp_dir) ==
+               Enum.map(forms, fn _form -> {:ok, {true, true, false, :none}} end)
+    end
+
+    @tag :capture_log
+    test "on another node, send the EXIT and then the DOWN", %{tmp_dir: tmp_dir} do
+      source =
+        source(:requests_test_node_signals, "f/2, run/1", """
+        f(Form, Opts) ->
+          process_flag(trap_exit, true),
+          {Pid, Ref} =
+            case start(Form, a@b, Opts) of
+              {_, _} = PidAndRef -> PidAndRef;
+              OnlyPid -> {OnlyPid, none}
+            end,
+          First = name(message(), Pid, Ref),
+          {First, name(next(), Pid, Ref), next()}.
+        name({'EXIT', Pid, noconnection}, Pid, _) -> exit;
+        name({'DOWN', Ref, process, Pid, noconnection}, Pid, Ref) -> down;
+        name({my_down, Ref, process, Pid, noconnection}, Pid, Ref) -> tagged_down;
+        name(Other, _, _) -> Other.
+        #{node_spawns(:requests_test_node_signals)}
+        """)
+
+      cases = [
+        {:link2, [], {:exit, :none, :none}},
+        {:link4, [], {:exit, :none, :none}},
+        {:monitor2, [], {:down, :none, :none}},
+        {:monitor4, [], {:down, :none, :none}},
+        {:spawn3, [:link], {:exit, :none, :none}},
+        {:spawn5, [:link], {:exit, :none, :none}},
+        {:spawn3, [:monitor], {:down, :none, :none}},
+        {:spawn5, [:monitor], {:down, :none, :none}},
+        {:spawn5, [monitor: [tag: :my_down]], {:tagged_down, :none, :none}},
+        {:spawn3, [:link, :monitor], {:exit, :down, :none}},
+        {:spawn5, [:monitor, :link], {:exit, :down, :none}}
+      ]
+
+      calls = Enum.map(cases, fn {form, opts, _result} -> {:f, [form, opts]} end)
+      results = Enum.map(cases, fn {_form, _opts, result} -> {:ok, result} end)
+
+      assert assert_node_spawns_like_beam(source, calls, tmp_dir) == results
+    end
+
+    @tag :capture_log
+    test "on another node, end a linked caller that doesn't trap exits", %{tmp_dir: tmp_dir} do
+      source =
+        source(:requests_test_node_link_ends, "f/1, run/1", """
+        f(Form) ->
+          {Pid, Ref} = spawn_monitor(fun() ->
+            start(Form, a@b),
+            receive after 5000 -> alive end
+          end),
+          message() =:= {'DOWN', Ref, process, Pid, noconnection}.
+        #{node_spawns(:requests_test_node_link_ends)}
+        """)
+
+      assert assert_node_spawns_like_beam(source, [{:f, [:link2]}, {:f, [:link4]}], tmp_dir) ==
+               [{:ok, true}, {:ok, true}]
+    end
+
+    test "on the own node, run the function", %{tmp_dir: tmp_dir} do
+      source =
+        source(:requests_test_node_own, "f/1, run/1", """
+        f(Form) ->
+          Pid =
+            case start(Form, node()) of
+              {MonitoredPid, _} -> MonitoredPid;
+              OnlyPid -> OnlyPid
+            end,
+          message() =:= {ran, Pid}.
+        #{node_spawns(:requests_test_node_own)}
+        """)
+
+      forms = [:spawn2, :spawn3, :spawn4, :spawn5, :link2, :link4, :monitor2, :monitor4]
+      calls = Enum.map(forms, &{:f, [&1]})
+
+      assert assert_node_spawns_like_beam(source, calls, tmp_dir) ==
+               Enum.map(forms, fn _form -> {:ok, true} end)
+    end
+
+    test "with bad arguments", %{tmp_dir: tmp_dir} do
+      # Gives the error's reason, the function and the error_info of its frame, whether the frame
+      # holds the arguments of the call, and the next message, since no process is started.
+      source =
+        source(:requests_test_node_badarg, "f/2", """
+        f(Function, Args) ->
+          SpawnArgs = [arg(Arg) || Arg <- Args],
+          try apply('Elixir.Node', Function, SpawnArgs)
+          catch error:Reason:Stacktrace ->
+            {erlang, Name, FrameArgs, Info} = hd(Stacktrace),
+            {Reason, Name, FrameArgs =:= SpawnArgs, Info, next()}
+          end.
+        arg(good_fun) -> fun erlang:node/0;
+        arg(bad_fun) -> fun erlang:is_atom/1;
+        arg(Arg) -> Arg.
+        """)
+
+      calls = [
+        {:f, [:spawn, [1, :good_fun]]},
+        {:f, [:spawn, [:a@b, 1]]},
+        {:f, [:spawn, [1, :m, :f, []]]},
+        {:f, [:spawn, [:a@b, 1, :f, []]]},
+        {:f, [:spawn, [:a@b, :m, 1, []]]},
+        {:f, [:spawn, [:a@b, :m, :f, 1]]},
+        {:f, [:spawn, [:a@b, :bad_fun, []]]},
+        {:f, [:spawn, [:a@b, :good_fun, :a]]},
+        {:f, [:spawn, [:a@b, :good_fun, [:unknown]]]},
+        {:f, [:spawn, [:a@b, :m, :f, [], [:unknown]]]},
+        {:f, [:spawn, [:a@b, :m, :f, [], [link: [:bad]]]]},
+        {:f, [:spawn, [:a@b, :m, :f, [1 | 2], []]]},
+        {:f, [:spawn_link, [1, :good_fun]]},
+        {:f, [:spawn_link, [:a@b, :bad_fun]]},
+        {:f, [:spawn_link, [:a@b, :m, :f, 1]]},
+        {:f, [:spawn_monitor, [1, :good_fun]]},
+        {:f, [:spawn_monitor, [:a@b, :bad_fun]]},
+        {:f, [:spawn_monitor, [:a@b, :m, :f, 1]]}
+      ]
+
+      for {{:f, [function, _args]}, result} <-
+            Enum.zip(calls, assert_node_spawns_like_beam(source, calls, tmp_dir)) do
+        assert {:ok, {:badarg, name, _args?, [error_info: _info], :none}} = result
+        assert name in [function, :spawn_opt]
+      end
+    end
+
+    @tag :capture_log
+    test "on another node, from code that can't wait", %{tmp_dir: tmp_dir} do
+      source =
+        source(:requests_test_node_plain, "f/1, run/1", """
+        f(Form) ->
+          case start(Form, a@b) of
+            {Pid, Ref} -> {is_pid(Pid), is_reference(Ref)};
+            Pid -> is_pid(Pid)
+          end.
+        #{node_spawns(:requests_test_node_plain)}
+        """)
+
+      binary = compile_erlang(source)
+      {:erlang, erlang, _erlang_file} = :code.get_object_code(:erlang)
+      {Node, node, _node_file} = :code.get_object_code(Node)
+
+      calls = [{:f, [:spawn2]}, {:f, [:spawn5]}, {:f, [:monitor2]}, {:f, [:monitor4]}]
+      js_results = run_js(binary, calls, tmp_dir, other_modules: [erlang, node])
+
+      assert js_results == [{:ok, true}, {:ok, true}, {:ok, {true, true}}, {:ok, {true, true}}]
+      assert js_results == run_beam(binary, calls)
+    end
+  end
 end

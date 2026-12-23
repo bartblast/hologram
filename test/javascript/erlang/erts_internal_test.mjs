@@ -4,11 +4,13 @@ import {
   assert,
   assertBoxedError,
   defineRuntimeGlobals,
+  sinon,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
+import HologramBoxedError from "../../../assets/js/errors/boxed_error.mjs";
 import HologramInterpreterError from "../../../assets/js/errors/interpreter_error.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
 import Type from "../../../assets/js/type.mjs";
@@ -353,6 +355,65 @@ describe("Erlang_Erts_Internal", () => {
       );
 
       assert.deepStrictEqual(result, Type.atom("badarg"));
+    });
+  });
+
+  describe("crasher/6", () => {
+    const crasher = Erlang_Erts_Internal["crasher/6"];
+
+    let consoleWarnStub;
+
+    beforeEach(() => {
+      consoleWarnStub = sinon.stub(console, "warn");
+    });
+
+    afterEach(() => {
+      sinon.restore();
+    });
+
+    const assertCrash = (args, options, expectedText) => {
+      const reason = Type.tuple([Type.atom("my_reason"), Type.integer(1)]);
+
+      let error;
+
+      try {
+        crasher(
+          Type.atom("my_node"),
+          Type.alias("Aaa.Bbb"),
+          Type.atom("my_fun"),
+          args,
+          options,
+          reason,
+        );
+      } catch (e) {
+        error = e;
+      }
+
+      assert.instanceOf(error, HologramBoxedError);
+      assert.deepStrictEqual(error.kind, Type.atom("exit"));
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.deepStrictEqual(error.value, reason);
+
+      sinon.assert.calledOnceWithExactly(consoleWarnStub, expectedText);
+    };
+
+    it("without options", () => {
+      assertCrash(
+        Type.list([Type.integer(1), Type.bitstring("abc")]),
+        Type.list(),
+        '** Can not start Aaa.Bbb::my_fun,[1, "abc"] on :my_node **',
+      );
+    });
+
+    it("with options", () => {
+      assertCrash(
+        Type.list([Type.integer(1)]),
+        Type.list([
+          Type.atom("link"),
+          Type.tuple([Type.atom("priority"), Type.atom("low")]),
+        ]),
+        "** Can not start Aaa.Bbb::my_fun,[1] ([:link, {:priority, :low}]) on :my_node **",
+      );
     });
   });
 

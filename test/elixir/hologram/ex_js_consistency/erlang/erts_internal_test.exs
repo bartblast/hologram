@@ -7,6 +7,8 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
   use Hologram.Test.BasicCase, async: true
 
+  import ExUnit.CaptureLog
+
   @moduletag :consistency
 
   @missing_program {:spawn_executable, "/nosuch_hologram"}
@@ -231,6 +233,34 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
     test "args of wrong types" do
       assert :erts_internal.create_dist_channel(1, 2, 3) == :badarg
+    end
+  end
+
+  describe "crasher/6" do
+    defp assert_crash(args, options, expected_text) do
+      reason = {:my_reason, 1}
+
+      log =
+        capture_log(fn ->
+          assert catch_exit(
+                   :erts_internal.crasher(:my_node, Aaa.Bbb, :my_fun, args, options, reason)
+                 ) ==
+                   reason
+        end)
+
+      assert log =~ expected_text
+    end
+
+    test "without options" do
+      assert_crash([1, "abc"], [], ~s'** Can not start Aaa.Bbb::my_fun,[1, "abc"] on :my_node **')
+    end
+
+    test "with options" do
+      assert_crash(
+        [1],
+        [:link, {:priority, :low}],
+        "** Can not start Aaa.Bbb::my_fun,[1] ([:link, {:priority, :low}]) on :my_node **"
+      )
     end
   end
 
