@@ -1033,6 +1033,27 @@ defmodule Hologram.Test.DifferentialTest do
       end
     end
 
+    test "flunks on a difference in the bytecode run when the IR run's node fails", %{
+      tmp_dir: tmp_dir
+    } do
+      setup_js = """
+      if (process.cwd().endsWith("ir")) throw new Error("planted");
+
+      Interpreter.defineManuallyPortedFunction("Enum", "reverse/1", "public", () => Type.atom("wrong"));
+      """
+
+      assert_raise ExUnit.AssertionError,
+                   ~r/^\s*Enum compiled from bytecode with seed .*:wrong/s,
+                   fn ->
+                     assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+                       args: %{{:reverse, 1} => [[[1, 2]]]},
+                       calls: 0,
+                       only: [reverse: 1],
+                       setup_js: setup_js
+                     )
+                   end
+    end
+
     # The BEAM and the JS of the bytecode run a loop the Erlang compiler inlined, which doesn't check
     # the function first, and the JS of the IR does.
     test "flunks on a difference in the IR run alone", %{tmp_dir: tmp_dir} do

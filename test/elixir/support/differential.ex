@@ -847,15 +847,17 @@ defmodule Hologram.Test.Differential do
 
         ir_prepared = as_ir_run(bytecode_prepared, ir_run_opts)
 
-        {bytecode_js_results, ir_js_results} =
+        {bytecode_outcome, ir_outcome} =
           run_js_calls_in_both(bytecode_prepared, ir_prepared, tmp_dir)
 
+        # An error of the IR run is raised only after the bytecode run is checked, so it can't hide a
+        # difference there.
         bytecode_prepared
-        |> compare_run(bytecode_js_results)
+        |> compare_run(js_results!(bytecode_outcome))
         |> check_run([], bytecode_run_opts)
 
         ir_prepared
-        |> compare_run(ir_js_results)
+        |> compare_run(js_results!(ir_outcome))
         |> check_run([], ir_run_opts)
       end)
 
@@ -870,8 +872,8 @@ defmodule Hologram.Test.Differential do
     end)
   end
 
-  # Each run writes its script under the same name, so each gets its own folder. When one of them
-  # raises, the other still ends before the error goes on, since node would outlive a run killed
+  # Each run writes its script under the same name, so each gets its own folder. An error is returned,
+  # not raised, so when one of them fails the other still ends, since node would outlive a run killed
   # halfway.
   defp run_js_calls_in_both(bytecode_prepared, ir_prepared, tmp_dir) do
     bytecode_dir = Path.join(tmp_dir, "bytecode")
@@ -890,7 +892,7 @@ defmodule Hologram.Test.Differential do
     # The node run has its own timeout, and the test has ExUnit's.
     ir_outcome = Task.await(ir_task, :infinity)
 
-    {js_results!(bytecode_outcome), js_results!(ir_outcome)}
+    {bytecode_outcome, ir_outcome}
   end
 
   defp try_run_js_calls(run_args, tmp_dir) do
