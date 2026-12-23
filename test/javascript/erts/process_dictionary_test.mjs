@@ -36,6 +36,21 @@ describe("ProcessDictionary", () => {
     });
   });
 
+  describe("current()", () => {
+    it("returns the current dictionary", () => {
+      ProcessDictionary.put(keyA, value1);
+
+      assert.deepStrictEqual(
+        ProcessDictionary.current(),
+        Type.map([[keyA, value1]]),
+      );
+    });
+
+    it("returns null when the dictionary is empty", () => {
+      assert.isNull(ProcessDictionary.current());
+    });
+  });
+
   describe("delete()", () => {
     it("removes the key and returns its value", () => {
       ProcessDictionary.put(keyA, value1);
@@ -80,6 +95,17 @@ describe("ProcessDictionary", () => {
     it("returns an empty array when the dictionary is empty", () => {
       assert.deepStrictEqual(ProcessDictionary.entries(), []);
     });
+
+    it("returns the pairs of the given dictionary", () => {
+      ProcessDictionary.put(keyA, value1);
+
+      assert.deepStrictEqual(
+        ProcessDictionary.entries(Type.map([[keyB, value2]])),
+        [[keyB, value2]],
+      );
+
+      assert.deepStrictEqual(ProcessDictionary.entries(null), []);
+    });
   });
 
   describe("get()", () => {
@@ -97,6 +123,16 @@ describe("ProcessDictionary", () => {
 
     it("returns undefined when the dictionary is empty", () => {
       assert.isUndefined(ProcessDictionary.get(keyA));
+    });
+
+    it("returns the value in the given dictionary", () => {
+      ProcessDictionary.put(keyA, value1);
+
+      const dictionary = Type.map([[keyB, value2]]);
+
+      assert.strictEqual(ProcessDictionary.get(keyB, dictionary), value2);
+      assert.isUndefined(ProcessDictionary.get(keyA, dictionary));
+      assert.isUndefined(ProcessDictionary.get(keyA, null));
     });
 
     it("compares keys exactly", () => {

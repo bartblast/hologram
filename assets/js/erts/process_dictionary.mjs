@@ -23,6 +23,12 @@ export default class ProcessDictionary {
     current = null;
   }
 
+  // Returns the current dictionary itself, a map term or null, like the one a switched-out process
+  // keeps.
+  static current() {
+    return current;
+  }
+
   // Removes the key and returns the value it had, or undefined when the key is missing.
   static delete(key) {
     const value = $.get(key);
@@ -34,14 +40,16 @@ export default class ProcessDictionary {
     return value;
   }
 
-  // Returns new [key, value] pairs in the map's iteration order.
-  static entries() {
-    return current === null ? [] : Type.mapEntries(current);
+  // Returns new [key, value] pairs in the map's iteration order, of the current dictionary or the
+  // given one.
+  static entries(dictionary = current) {
+    return dictionary === null ? [] : Type.mapEntries(dictionary);
   }
 
-  // Returns the value under the key, or undefined when the key is missing.
-  static get(key) {
-    return current === null ? undefined : Type.mapGet(current, key);
+  // Returns the value under the key in the current dictionary or the given one, or undefined when
+  // the key is missing.
+  static get(key, dictionary = current) {
+    return dictionary === null ? undefined : Type.mapGet(dictionary, key);
   }
 
   // Puts the value under the key and returns the value the key had, or undefined when it was

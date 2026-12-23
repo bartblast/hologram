@@ -131,6 +131,23 @@ const Erlang_Erts_Internal = {
   // End create_dist_channel/3
   // Deps: []
 
+  // The JS engine collects garbage on its own, so there's nothing to do.
+  // Start garbage_collect/1
+  "garbage_collect/1": (mode) => {
+    if (
+      !Type.isAtom(mode) ||
+      !["major", "minor"].includes(Type.atomToString(mode))
+    ) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "garbage_collect", [
+        mode,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End garbage_collect/1
+  // Deps: []
+
   // The client never has distribution started, and a node without distribution has no creation to
   // give here. The one its identifiers have is NodeTable.clientCreation.
   // Start get_creation/0
@@ -702,6 +719,39 @@ const Erlang_Erts_Internal = {
     );
   },
   // End port_info/2
+  // Deps: []
+
+  // The BEAM returns a reference for a process other than the caller, and sends it the answer as a
+  // {Ref, Answer} message. Here the answer is always returned, which erlang:process_flag/3 takes too.
+  // Start process_flag/3
+  "process_flag/3": (pid, flag, value) => {
+    const process = Type.isPid(pid)
+      ? Interpreter.scheduler().lookup(pid)
+      : null;
+
+    if (process === null) {
+      return Type.atom("badtype");
+    }
+
+    const isValid =
+      Type.isAtom(flag) &&
+      Type.atomToString(flag) === "save_calls" &&
+      Type.isInteger(value) &&
+      Type.integerToBigInt(value) >= 0n &&
+      Type.integerToBigInt(value) <= 10_000n;
+
+    if (!isValid) {
+      return Type.atom("badarg");
+    }
+
+    const oldValue = process.flags?.get("save_calls") ?? Type.integer(0);
+
+    process.flags ??= new Map();
+    process.flags.set("save_calls", value);
+
+    return oldValue;
+  },
+  // End process_flag/3
   // Deps: []
 
   // Start time_unit/0

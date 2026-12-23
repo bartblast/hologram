@@ -5044,7 +5044,7 @@ defmodule Hologram.CompilerTest do
 
       mfas = [
         # implemented in C
-        {:erlang, :process_info, 2},
+        {:erlang, :load_nif, 2},
         # implemented in C, in a module with no port file
         {:atomics, :get, 2},
         # uses an instruction that can't be compiled yet
@@ -5086,11 +5086,11 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       render: render
     } do
-      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :process_info, 2}]
+      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :load_nif, 2}]
       result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
 
       port_js = Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
-      stub_js = Encoder.encode_erlang_function(:erlang, :process_info, 2, @erlang_js_dir)
+      stub_js = Encoder.encode_erlang_function(:erlang, :load_nif, 2, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
       # One line per runtime class and module, after the ports.
@@ -7457,6 +7457,33 @@ defmodule Hologram.CompilerTest do
       assert with_ansi =~ ~s/defineErlangFunction("io", "_style_ansi_text", 2/
     end
 
+    test "renders the port that explains format errors only when it's reached", %{
+      call_graph: call_graph,
+      encode_plt: encode_plt,
+      ir_plt: ir_plt
+    } do
+      # As the compile lists them.
+      runtime_mfas =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+        |> CallGraph.list_runtime_mfas()
+
+      opts = [js_dir: @js_dir, subsystems: [:data_layer]]
+      format_mfas = [{:erl_stdlib_errors, :_check_io_format, 3}, {:io, :format, 2}]
+
+      without_format = build_runtime_js(runtime_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      with_format =
+        build_runtime_js(runtime_mfas ++ format_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      # The runtime has the port's name either way, since it looks the port up by it.
+      definition = ~s/defineErlangFunction("erl_stdlib_errors", "_check_io_format", 3/
+
+      refute without_format =~ definition
+      assert with_format =~ definition
+    end
+
     test "renders nothing for the records vertex of a module that defines no records", %{
       encode_plt: encode_plt,
       ir_plt: ir_plt
@@ -7525,7 +7552,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "process_info", 2/
+               ~s/Interpreter.defineNotImplementedErlangFunction("beam_lib", "chunks", 2/
              )
     end
 

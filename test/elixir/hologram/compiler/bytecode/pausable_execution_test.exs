@@ -105,6 +105,74 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
+  describe "list_calls/2, a function that names kernel_sup" do
+    setup do
+      source = """
+      -module(#{@module}).
+      -export([operand/0, literal/0, neither/0]).
+      operand() -> supervisor:which_children(kernel_sup).
+      literal() -> {local, kernel_sup}.
+      neither() -> {local, kernel_safe_sup}.
+      """
+
+      beam_file =
+        source
+        |> compile_erlang()
+        |> BeamFile.read()
+
+      [beam_file: beam_file]
+    end
+
+    test "calls the function that starts it when pausable execution is on", %{
+      beam_file: beam_file
+    } do
+      enable_pausable_execution()
+      calls = list_calls(beam_file)
+      starter = {:hologram_kernel, :start, 1}
+
+      assert calls[{:operand, 0}] == MapSet.new([starter, {:supervisor, :which_children, 1}])
+      assert calls[{:literal, 0}] == MapSet.new([starter])
+      assert calls[{:neither, 0}] == MapSet.new()
+    end
+
+    test "doesn't call the function that starts it when pausable execution is off", %{
+      beam_file: beam_file
+    } do
+      calls = list_calls(beam_file)
+
+      assert calls[{:operand, 0}] == MapSet.new([{:supervisor, :which_children, 1}])
+      assert calls[{:literal, 0}] == MapSet.new()
+    end
+  end
+
+  describe "CallGraph" do
+    @posix_edge {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
+
+    defp has_posix_edge?(call_graph) do
+      {source, target} = @posix_edge
+      CallGraph.has_edge?(call_graph, source, target)
+    end
+
+    test "add_non_discoverable_edges/1 adds the edge to erl_posix_msg only when pausable execution is on" do
+      off_call_graph = CallGraph.start()
+      CallGraph.add_non_discoverable_edges(off_call_graph)
+
+      enable_pausable_execution()
+      on_call_graph = CallGraph.start()
+      CallGraph.add_non_discoverable_edges(on_call_graph)
+
+      refute has_posix_edge?(off_call_graph)
+      assert has_posix_edge?(on_call_graph)
+    end
+
+    test "start/1 takes the setting" do
+      refute CallGraph.start().pausable_execution?
+
+      enable_pausable_execution()
+      assert CallGraph.start().pausable_execution?
+    end
+  end
+
   describe "CompiledErlang" do
     @describetag :tmp_dir
 
@@ -149,49 +217,6 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
       refute {:hibernate, 0} in on_info.skipped
       assert on_info.compiled[{:hibernate, 0}] == MapSet.new()
       assert on_info.pause_targets[{:hibernate, 0}] == :pauses
-    end
-  end
-
-  describe "CallGraph" do
-    @posix_edge {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
-
-    defp has_posix_edge?(call_graph) do
-      {source, target} = @posix_edge
-      CallGraph.has_edge?(call_graph, source, target)
-    end
-
-    test "add_non_discoverable_edges/1 adds the edge to erl_posix_msg only when pausable execution is on" do
-      off_call_graph = CallGraph.start()
-      CallGraph.add_non_discoverable_edges(off_call_graph)
-
-      enable_pausable_execution()
-      on_call_graph = CallGraph.start()
-      CallGraph.add_non_discoverable_edges(on_call_graph)
-
-      refute has_posix_edge?(off_call_graph)
-      assert has_posix_edge?(on_call_graph)
-    end
-
-    test "a kept call graph loses the edge to erl_posix_msg once pausable execution is off" do
-      enable_pausable_execution()
-
-      call_graph =
-        CallGraph.start(erlang_info_plt: PLT.start(), erlang_js_dir: @erlang_js_dir)
-
-      PLT.put(call_graph.erlang_info_plt, :io, CompiledErlang.info(:io, @erlang_js_dir))
-      CallGraph.add_non_discoverable_edges(call_graph)
-      assert has_posix_edge?(call_graph)
-      assert Compiler.list_changed_erlang_modules(call_graph) == []
-
-      Application.put_env(:hologram, :pausable_execution, false)
-      changed_modules = Compiler.list_changed_erlang_modules(call_graph)
-      assert changed_modules == [:io]
-
-      call_graph
-      |> Compiler.patch_erlang_modules!(PLT.start(), changed_modules)
-      |> CallGraph.add_non_discoverable_edges()
-
-      refute has_posix_edge?(call_graph)
     end
   end
 

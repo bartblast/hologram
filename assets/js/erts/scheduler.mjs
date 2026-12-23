@@ -102,7 +102,8 @@ import Type from "../type.mjs";
 // 1. A kill sent with exitSignal() ends the process with the reason killed, trapping or not. Through
 //    a link, kill is a reason like any other.
 // 2. A process that traps exits gets the message {'EXIT', From, Reason}.
-// 3. A normal reason does nothing, unless the process sent the signal to itself with exitSignal().
+// 3. A normal reason does nothing, unless the process sent the signal to itself with exitSignal(),
+//    of kind "exit".
 // 4. Any other signal ends the process with the signal's reason.
 // Signals are delivered at once. A process that a signal ends sends signals of its own, so they are
 // handled from a list (see deliverExitSignals()), and a long chain of links doesn't grow the JS
@@ -113,7 +114,27 @@ import Type from "../type.mjs";
 // of the links. The monitors on a process fire oldest first, as on the BEAM. A monitor that fired
 // is gone, and so are the monitors a process made when it ends. These signals go on the same list
 // as the exit signals, so a process gets them in the order they were sent. demonitor() takes a
-// monitor away before it fires.
+// monitor away before it fires. A monitor can have a tag, a term that takes the place of 'DOWN' in
+// the message.
+//
+// alias() makes an alias of a process: a reference that messages can be sent to with sendToAlias().
+// Its mode is "explicit_unalias", which keeps it until unalias(), or "reply", which also takes it
+// away when one message has been sent through it. monitor() can make an alias of the monitor's
+// owner too, with the monitor's reference. Its mode is "explicit_unalias", or "demonitor", which
+// also takes it away when the monitor fires or demonitor() takes the monitor away, or
+// "reply_demonitor", which is like "demonitor", and one message sent through it takes both the
+// alias and the monitor away. unalias() leaves the monitor. The end of the process takes its
+// aliases away. A message sent to an alias that is gone is dropped. An exit signal can be sent to
+// the process of an alias too, with exitSignal(), which leaves the alias as it is.
+//
+// An alias can be made with the priority option. A message sent to it with that option too goes ahead
+// of the ordinary messages in the mailbox, behind the priority ones that are there already. So does
+// the 'EXIT' message of an exit signal sent to it with the option.
+//
+// A link has a priority option for each of its two sides. With it, the 'EXIT' message that side gets
+// through the link goes ahead in the same way. The process that calls link() sets the option of its
+// own side, anew on each call, and leaves the other side's as it is. A monitor has the option too,
+// and with it the DOWN message goes ahead in the same way.
 //
 // The running process can't be ended in the middle of its code. When a signal it sends ends it too,
 // as when it kills a process it's linked to, exitSignal() throws a ProcessExit once all the signals
@@ -138,9 +159,9 @@ import Type from "../type.mjs";
 // with a mailbox but no entry. Its stack is used only by the calls from JS, so it's empty outside
 // them. Scheduler.current() is the running process, or the root process outside the loop, also
 // during a call from JS, when state.process stays null. reset() starts the counter and the table
-// over, makes a new root process, frees the registered names and drops the ETS tables. The counter
-// also starts over in each page load, but each has its own creation (see NodeTable.clientCreation),
-// so the PIDs of another page load or tab match no process here.
+// over, makes a new root process, frees the registered names and drops the aliases and the ETS
+// tables. The counter also starts over in each page load, but each has its own creation (see
+// NodeTable.clientCreation), so the PIDs of another page load or tab match no process here.
 //
 // A process, the root one included, can have one registered name. register() gives it, and
 // lookupName() and sendToName() find the live process by it. unregister() frees the name, and so
@@ -163,6 +184,13 @@ import Type from "../type.mjs";
 // BEAM. So self(), the group leader and the process dictionary are the sender's, and it can't wait for
 // a message. The sender of a message timer's message is the root process here.
 //
+// OTP's kernel_sup starts when something first asks for its name: lookupName() spawns it, once its
+// code (lib/hologram/kernel_supervisor.ex) is on the page. Every use of a name but
+// registeredNames() and unregister() goes through lookupName(), so each of them starts it. When it
+// ends, the next ask starts a new one, because the BEAM stops the whole node then, which a page can't
+// do. While it lives without its name, nothing starts another. Its group leader is user, whoever asked
+// for it, since on the BEAM its output doesn't go to the asker's group leader either.
+//
 // The root process can be linked and sent exit signals like any other, but a signal that would end
 // it doesn't. When the code it runs sent the signal, exitSignal() throws the ProcessExit, which stops
 // that code, and the process goes on with the next. When the signal comes from inside the loop, it's
@@ -171,17 +199,19 @@ import Type from "../type.mjs";
 // Each process has its own call stack (erts/call_stack.mjs) and its own dictionary
 // (erts/process_dictionary.mjs). The loop installs a process's frames and dictionary with
 // CallStack.swap() and ProcessDictionary.swap() when it switches the process in, and takes them back
-// when it switches it out. The root process keeps neither in its fields: outside the loop, the
-// installed ones are the root's. reset() empties the root's dictionary, as it makes a new root
-// process.
+// when it switches it out. Outside the loop, the installed ones are the root process's. While a
+// process is switched in, the root's are in its own fields, where process_info/2 reads them. reset()
+// empties the root's dictionary, as it makes a new root process.
 //
 // A process receives the way the BEAM does, with a cursor (the save pointer) into its mailbox.
 // peekMessage() gives the message at the cursor, nextMessage() moves the cursor past it,
 // removeMessage() takes it out of the mailbox and resetReceive() moves the cursor back to the first
 // message. A block that finds no matching message returns Scheduler.waitForMessage(next), and the
 // process waits until a new message is sent to it. The cursor stays where it was, so the receive
-// looks only at the new messages. Every receive ends with removeMessage() or resetReceive() (or an
-// error that resets the cursor too), so the next receive starts at the first message.
+// looks only at the new messages. A priority message, which goes in before the ordinary ones, moves
+// the cursor back to itself when the cursor is past it, so the receive then looks at the ordinary
+// messages after it again. Every receive ends with removeMessage() or resetReceive() (or an error
+// that resets the cursor too), so the next receive starts at the first message.
 // takeMessage() takes a message out of a mailbox with no receive, as demonitor's flush option does.
 //
 // A receive can have a timeout: Scheduler.waitForMessage(next, timeout, timeoutNext). The first wait
@@ -220,12 +250,20 @@ const processNames = new Map();
 // Whether the standard output devices are in the two maps above (see installDevices()).
 let hasDevices = false;
 
+// The aliases of the live processes by the map key of their reference. An entry is
+// {process, mode, priority}: the process, the alias's mode (see the header) and whether it was made
+// with the priority option of :erlang.alias/1, which is never so for the alias of a monitor.
+const processAliases = new Map();
+
 // The number the next spawned process's PID is made from.
 let nextProcessNumber = FIRST_SPAWNED_NUMBER;
 
 // Made when first needed, so ERTS.INIT_PID isn't read while the modules load (see ERTS.INIT_PID).
 // Null until then and after reset().
 let rootProcess = null;
+
+// The last kernel_sup started, or null before the first.
+let kernelSupervisor = null;
 
 // The active message timers by the map key of their reference. An entry is {timer, process, key}:
 // the timer (erts/timer.mjs), the destination process, which is null for a name, and the entry's key
@@ -252,19 +290,47 @@ function drain() {
   }
 }
 
-// Appends the message to the mailbox of a live process, and wakes the process when it waits for a
-// message. A native process handles the message at once instead. Terms are immutable, so the message
-// isn't copied.
-function deliver(process, message) {
+// Adds the message to the mailbox of a live process, and wakes the process when it waits for a
+// message. An ordinary message goes last, and a priority one behind the other priority ones, ahead of
+// the ordinary ones. A native process handles the message at once instead. Terms are immutable, so the
+// message isn't copied.
+function deliver(process, message, isPriority = false) {
   if (process.handler !== null) {
     process.handler(message);
     return;
   }
 
-  process.mailbox.push(message);
+  if (isPriority) {
+    const offset = process.priorityCount;
+    process.mailbox.splice(process.mailboxHead + offset, 0, message);
+    ++process.priorityCount;
+
+    // A receive that is past the message's place has to look at it too. This is safe because only match
+    // and guard code runs while a receive looks at a message, and it can't send. It would be wrong for
+    // prim_eval:'receive'/2, which calls a fun then, and can't run without erlang:bump_reductions/1.
+    process.receiveIndex = Math.min(process.receiveIndex, offset);
+  } else {
+    process.mailbox.push(message);
+  }
 
   if (process.waitingForMessage) {
     Scheduler.resume(process);
+  }
+}
+
+// Takes an alias away from its process, by the map key of its reference.
+function dropAlias(process, key) {
+  processAliases.delete(key);
+  process.aliases.delete(key);
+}
+
+// Takes away the alias of a monitor that fired or was taken away, by the monitor's entry, unless
+// the alias has a mode that outlives the monitor.
+function dropMonitorAlias({owner, key}) {
+  const mode = processAliases.get(key)?.mode;
+
+  if (mode === "demonitor" || mode === "reply_demonitor") {
+    dropAlias(owner, key);
   }
 }
 
@@ -336,10 +402,19 @@ function closeProcess(process, status, reason, signals) {
   process.stack = null;
   process.frames = null;
   process.dictionary = null;
+  process.flags = null;
   process.mailbox = null;
   processTable.delete(process.id);
   ERTS.etsTables.releaseOwnedBy(process.pid);
   ERTS.etsTables.releaseFixedBy(process.pid);
+
+  if (process.aliases !== null) {
+    for (const key of process.aliases) {
+      processAliases.delete(key);
+    }
+
+    process.aliases = null;
+  }
 
   if (process.monitors !== null) {
     for (const entry of process.monitors.values()) {
@@ -352,10 +427,20 @@ function closeProcess(process, status, reason, signals) {
   if (process.links !== null) {
     const key = Type.encodeMapKey(process.pid);
 
-    for (const pid of process.links.values()) {
+    for (const {pid} of process.links.values()) {
       const linked = Scheduler.lookup(pid);
+
+      // The receiving side of the link says whether the signal has priority.
+      const isPriority = linked.links.get(key).priority;
       linked.links.delete(key);
-      signals.push({from: process.pid, process: linked, reason, kind: "link"});
+
+      signals.push({
+        from: process.pid,
+        process: linked,
+        reason,
+        kind: "link",
+        isPriority,
+      });
     }
 
     process.links = null;
@@ -364,6 +449,7 @@ function closeProcess(process, status, reason, signals) {
   if (process.monitoredBy !== null) {
     for (const entry of process.monitoredBy) {
       entry.owner.monitors.delete(entry.key);
+      dropMonitorAlias(entry);
       signals.push({
         from: process.pid,
         process: entry.owner,
@@ -378,10 +464,10 @@ function closeProcess(process, status, reason, signals) {
 }
 
 // Delivers the exit signals in the list, along with the ones sent by the processes they end, which
-// are added to the list on the way. A signal is {from, process, reason, kind}, like the params of
-// exitSignal(), or the DOWN signal of a monitor, of kind "down" and with the monitor's entry as
-// entry. Returns the reason the running process has to end with, or null when it goes on. It's
-// the caller that has to end it, since its code is still running.
+// are added to the list on the way. A signal is {from, process, reason, kind, isPriority}, like the
+// params of exitSignal(). The DOWN signal of a monitor is of kind "down" and has the monitor's entry
+// as entry instead of isPriority. Returns the reason the running process has to end with, or null
+// when it goes on. It's the caller that has to end it, since its code is still running.
 function deliverExitSignals(signals) {
   // Null when the loop is between two processes.
   const runningProcess = running ? state.process : getRootProcess();
@@ -398,11 +484,12 @@ function deliverExitSignals(signals) {
 
     if (signal.kind === "down") {
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
-      const {ref, type, item} = signal.entry;
+      const {ref, type, item, tag, priority} = signal.entry;
 
       deliver(
         process,
-        Type.tuple([Type.atom("DOWN"), ref, type, item, signal.reason]),
+        Type.tuple([tag ?? Type.atom("DOWN"), ref, type, item, signal.reason]),
+        priority,
       );
 
       continue;
@@ -421,7 +508,11 @@ function deliverExitSignals(signals) {
         closeProcess(process, "exited", reason, signals);
       }
     } else if (process.trapExit) {
-      deliver(process, Type.tuple([Type.atom("EXIT"), from, signal.reason]));
+      deliver(
+        process,
+        Type.tuple([Type.atom("EXIT"), from, signal.reason]),
+        signal.isPriority,
+      );
     }
   }
 
@@ -827,12 +918,31 @@ function removeFirstMessage(process) {
   mailbox[process.mailboxHead] = undefined;
   ++process.mailboxHead;
 
+  // The priority messages are the first ones.
+  if (process.priorityCount > 0) {
+    --process.priorityCount;
+  }
+
   if (process.mailboxHead === mailbox.length) {
     mailbox.length = 0;
     process.mailboxHead = 0;
   } else if (process.mailboxHead * 2 > mailbox.length) {
     mailbox.splice(0, process.mailboxHead);
     process.mailboxHead = 0;
+  }
+}
+
+// Drops the live message at the offset from the first one of the process's mailbox.
+function removeMessageAt(process, offset) {
+  if (offset === 0) {
+    removeFirstMessage(process);
+    return;
+  }
+
+  process.mailbox.splice(process.mailboxHead + offset, 1);
+
+  if (offset < process.priorityCount) {
+    --process.priorityCount;
   }
 }
 
@@ -860,11 +970,16 @@ function runBlocks(process, block, base) {
   }
 }
 
-// Sends a device's reply to a PID, a registered name or a {name, node} tuple. The reply is dropped when
+// Sends a device's reply to a PID, an alias, a registered name or a {name, node} tuple. The reply is dropped when
 // it can't be sent. On the BEAM the device would crash on some of those, and be started again.
 function sendReply(dest, reply) {
   if (Type.isPid(dest)) {
     Scheduler.send(dest, reply);
+    return;
+  }
+
+  if (Type.isReference(dest)) {
+    Scheduler.sendToAlias(dest, reply);
     return;
   }
 
@@ -885,9 +1000,7 @@ function sendReply(dest, reply) {
 
 // The reason the exit signal ends its process with, or null when it doesn't end it.
 function signalEndReason({from, process, reason, kind}) {
-  const isSentDirectly = kind === "exit";
-
-  if (isSentDirectly && isAtomNamed(reason, "kill")) {
+  if (kind !== "link" && isAtomNamed(reason, "kill")) {
     return Type.atom("killed");
   }
 
@@ -897,13 +1010,36 @@ function signalEndReason({from, process, reason, kind}) {
 
   if (isAtomNamed(reason, "normal")) {
     const isSentToItself =
-      isSentDirectly &&
+      kind === "exit" &&
       Type.encodeMapKey(from) === Type.encodeMapKey(process.pid);
 
     return isSentToItself ? reason : null;
   }
 
   return reason;
+}
+
+// Starts OTP's kernel_sup, registered from the start, so what's sent to it before it runs waits in
+// its mailbox. Returns its process, or null when the page doesn't have its code. The key has to be the
+// module's own, since a module gives a stub for a function it doesn't have. Returns null too when the
+// last one still lives, so when unregister() took its name.
+function startKernelSupervisor() {
+  if (kernelSupervisor !== null && kernelSupervisor.exitReason === null) {
+    return null;
+  }
+
+  const module = globalThis[Interpreter.moduleJsName("hologram_kernel")];
+
+  if (module === undefined || !Object.hasOwn(module, "start/1")) {
+    return null;
+  }
+
+  const process = Scheduler.spawn(module["start/1"].entry, [ERTS.INIT_PID]);
+  process.groupLeader = ERTS.standardDevices.userPid;
+  Scheduler.register(Type.atom("kernel_sup"), process);
+  kernelSupervisor = process;
+
+  return process;
 }
 
 function takeFromQueue() {
@@ -954,6 +1090,23 @@ function unwind(process, error, base) {
 
 export default class Scheduler {
   static state = state;
+
+  // Makes the reference ref an alias of a live process. See the header for the modes. priority is
+  // whether it was made with the priority option. Throws when the process has ended, since nothing
+  // would ever take that alias away.
+  static alias(process, ref, mode, priority) {
+    if (process.exitReason !== null) {
+      throw new HologramInterpreterError(
+        "can't make an alias of a process that has ended",
+      );
+    }
+
+    const key = Type.encodeMapKey(ref);
+    processAliases.set(key, {process, mode, priority});
+
+    process.aliases ??= new Set();
+    process.aliases.add(key);
+  }
 
   // For blocks: ends the block with a call of erlang:apply/3 with the given terms. Returns the
   // function's entry block, with the args loaded into x[0..], or makes the plain call when the
@@ -1154,7 +1307,7 @@ export default class Scheduler {
 
   // Takes away the monitor that owner made with the reference ref. Returns whether there was one,
   // false for a monitor that already fired or was taken away, and for a reference of no monitor of
-  // owner's.
+  // owner's. The monitor's alias goes with it, unless its mode is explicit_unalias.
   static demonitor(owner, ref) {
     const key = Type.encodeMapKey(ref);
     const entry = owner.monitors?.get(key);
@@ -1165,6 +1318,7 @@ export default class Scheduler {
 
     owner.monitors.delete(key);
     entry.target?.monitoredBy.delete(entry);
+    dropMonitorAlias(entry);
 
     return true;
   }
@@ -1181,11 +1335,14 @@ export default class Scheduler {
   }
 
   // Sends an exit signal to a live process from the process with the PID from. kind is "exit" for a
-  // signal sent with erlang:exit/2 and "link" for one that comes through a link. See the header for
-  // what a signal does. Throws a ProcessExit when it ends the running process, directly or through
-  // links.
-  static exitSignal(from, process, reason, kind) {
-    const ownReason = deliverExitSignals([{from, process, reason, kind}]);
+  // signal sent to a PID with erlang:exit/2,3, "signal" for one sent to an alias or with
+  // erlang:exit_signal/2,3, and "link" for one that comes through a link. isPriority is whether its
+  // 'EXIT' message goes ahead of the ordinary ones. See the header for what a signal does. Throws a
+  // ProcessExit when it ends the running process, directly or through links.
+  static exitSignal(from, process, reason, kind, isPriority = false) {
+    const ownReason = deliverExitSignals([
+      {from, process, reason, kind, isPriority},
+    ]);
 
     if (ownReason !== null) {
       throw new ProcessExit(ownReason);
@@ -1234,9 +1391,11 @@ export default class Scheduler {
     return NodeTable.isLocal(pid.node, pid.segments[2]);
   }
 
-  // Links two live processes. Does nothing when they are linked already, or for a process and itself,
-  // as on the BEAM. Throws when one has ended, since nothing would ever take that link away.
-  static link(process1, process2) {
+  // Links process1, the one that makes the link, to process2, both live. isPriority is the priority
+  // option of process1's side of the link (see the header), which is all that changes when they are
+  // linked already. Does nothing for a process and itself, as on the BEAM. Throws when one has ended,
+  // since nothing would ever take that link away.
+  static link(process1, process2, isPriority = false) {
     if (process1.exitReason !== null || process2.exitReason !== null) {
       throw new HologramInterpreterError("can't link a process that has ended");
     }
@@ -1246,10 +1405,17 @@ export default class Scheduler {
     }
 
     process1.links ??= new Map();
-    process1.links.set(Type.encodeMapKey(process2.pid), process2.pid);
+    process1.links.set(Type.encodeMapKey(process2.pid), {
+      pid: process2.pid,
+      priority: isPriority,
+    });
 
     process2.links ??= new Map();
-    process2.links.set(Type.encodeMapKey(process1.pid), process1.pid);
+    const key = Type.encodeMapKey(process1.pid);
+
+    if (!process2.links.has(key)) {
+      process2.links.set(key, {pid: process1.pid, priority: false});
+    }
   }
 
   // The live process with the given PID, or null when the PID is of a process that ended, never
@@ -1274,20 +1440,49 @@ export default class Scheduler {
     return processTable.get(number) ?? null;
   }
 
-  // The live process registered under the name (an atom), or null when nobody has it.
+  // The entry {process, mode, priority} of the alias with the reference ref, or null when the
+  // reference is of no alias, or of one that is gone.
+  static lookupAlias(ref) {
+    // A reference of another node or page load is never an alias here, and encoding it would add it
+    // to the node table.
+    if (!NodeTable.isLocal(ref.node, ref.creation)) {
+      return null;
+    }
+
+    return processAliases.get(Type.encodeMapKey(ref)) ?? null;
+  }
+
+  // The live process registered under the name (an atom), or null when nobody has it. Starts
+  // kernel_sup when it's asked for and doesn't run (see the header).
   static lookupName(name) {
     installDevices();
 
-    return processNames.get(Type.atomToString(name)) ?? null;
+    const nameText = Type.atomToString(name);
+    const process = processNames.get(nameText);
+
+    if (process !== undefined) {
+      return process;
+    }
+
+    return nameText === "kernel_sup" ? startKernelSupervisor() : null;
   }
 
   // Makes a monitor from owner, a live process, with the reference ref. target is the live process
-  // it watches, or null when there's nothing to watch, so the monitor never fires. type and item are
-  // what the DOWN message names, like the atom process and the target's PID. Does nothing for a
+  // it watches, or null when there's nothing to watch, so the monitor never fires. type and item
+  // are what the DOWN message names, like the atom process and the target's PID. Does nothing for a
   // process and itself, as on the BEAM. Throws when one has ended, since nothing would ever take
-  // that monitor away. The monitor's entry, in the owner's monitors and the target's monitoredBy, is
-  // {ref, owner, target, type, item, key}, with key the map key of ref.
-  static monitor(owner, target, ref, type, item) {
+  // that monitor away. The options are the tag, or null for 'DOWN', the mode of the alias to make
+  // with the reference, or null for none (see the header), and whether the monitor was made with
+  // the priority option. The monitor's entry, in the owner's monitors and the target's monitoredBy,
+  // is {ref, owner, target, type, item, key, tag, priority}, with key the map key of ref.
+  static monitor(
+    owner,
+    target,
+    ref,
+    type,
+    item,
+    {tag = null, alias = null, priority = false} = {},
+  ) {
     if (
       owner.exitReason !== null ||
       (target !== null && target.exitReason !== null)
@@ -1301,7 +1496,16 @@ export default class Scheduler {
       return;
     }
 
-    const entry = {ref, owner, target, type, item, key: Type.encodeMapKey(ref)};
+    const entry = {
+      ref,
+      owner,
+      target,
+      type,
+      item,
+      key: Type.encodeMapKey(ref),
+      tag,
+      priority,
+    };
 
     owner.monitors ??= new Map();
     owner.monitors.set(entry.key, entry);
@@ -1309,6 +1513,11 @@ export default class Scheduler {
     if (target !== null) {
       target.monitoredBy ??= new Set();
       target.monitoredBy.add(entry);
+    }
+
+    // The priority option of a monitor is for its DOWN, not for the messages sent to its alias.
+    if (alias !== null) {
+      Scheduler.alias(owner, ref, alias, false);
     }
   }
 
@@ -1370,12 +1579,8 @@ export default class Scheduler {
     const process = Scheduler.current();
     dropReceiveTimer(process);
 
-    if (process.receiveIndex === 0) {
-      removeFirstMessage(process);
-    } else {
-      process.mailbox.splice(process.mailboxHead + process.receiveIndex, 1);
-      process.receiveIndex = 0;
-    }
+    removeMessageAt(process, process.receiveIndex);
+    process.receiveIndex = 0;
   }
 
   static reset() {
@@ -1392,8 +1597,10 @@ export default class Scheduler {
     processTable.clear();
     processNames.clear();
     hasDevices = false;
+    processAliases.clear();
     nextProcessNumber = FIRST_SPAWNED_NUMBER;
     rootProcess = null;
+    kernelSupervisor = null;
     queue.length = 0;
     queueHead = 0;
     running = false;
@@ -1457,12 +1664,9 @@ export default class Scheduler {
     running = true;
     drainScheduled = false;
 
-    // The root process's call stack while a process is switched in, null otherwise.
-    let outsideFrames = null;
-
-    // The root process's dictionary while a process is switched in. Null also when it's empty, so
-    // only outsideFrames tells whether a process is switched in.
-    let outsideDictionary = null;
+    // It holds its call stack and dictionary only while a process is switched in. The dictionary is null
+    // also when it's empty, so only root.frames tells whether a process is switched in.
+    const root = getRootProcess();
 
     try {
       while (queueHead < queue.length) {
@@ -1478,9 +1682,9 @@ export default class Scheduler {
         // and in the switch out below.
         state.process = process;
         state.stack = process.stack;
-        outsideFrames = CallStack.swap(process.frames);
+        root.frames = CallStack.swap(process.frames);
         process.frames = null;
-        outsideDictionary = ProcessDictionary.swap(process.dictionary);
+        root.dictionary = ProcessDictionary.swap(process.dictionary);
         process.dictionary = null;
 
         const values = process.x;
@@ -1517,10 +1721,10 @@ export default class Scheduler {
         }
 
         // Switching the process out.
-        process.frames = CallStack.swap(outsideFrames);
-        process.dictionary = ProcessDictionary.swap(outsideDictionary);
-        outsideFrames = null;
-        outsideDictionary = null;
+        process.frames = CallStack.swap(root.frames);
+        process.dictionary = ProcessDictionary.swap(root.dictionary);
+        root.frames = null;
+        root.dictionary = null;
         state.process = null;
         state.stack = null;
 
@@ -1536,9 +1740,11 @@ export default class Scheduler {
     } finally {
       // Puts the root process's call stack and dictionary back when something threw with a process
       // switched in.
-      if (outsideFrames !== null) {
-        CallStack.swap(outsideFrames);
-        ProcessDictionary.swap(outsideDictionary);
+      if (root.frames !== null) {
+        CallStack.swap(root.frames);
+        ProcessDictionary.swap(root.dictionary);
+        root.frames = null;
+        root.dictionary = null;
       }
 
       running = false;
@@ -1549,13 +1755,37 @@ export default class Scheduler {
   }
 
   // Sends the message to the process with the given PID. The message is dropped when no live local
-  // process has the PID, the way the BEAM drops a message sent to a dead process.
-  static send(pid, message) {
+  // process has the PID, the way the BEAM drops a message sent to a dead process. isPriority is
+  // whether it goes ahead of the ordinary messages.
+  static send(pid, message, isPriority = false) {
     const process = Scheduler.lookup(pid);
 
     if (process !== null) {
-      deliver(process, message);
+      deliver(process, message, isPriority);
     }
+  }
+
+  // Sends the message to the process with the alias ref, and takes a reply alias away, or a
+  // reply_demonitor one along with its monitor. The message is dropped when the reference is of no
+  // alias, or of one that is gone. isPriority is whether it's sent with the priority option, which
+  // puts it ahead of the ordinary messages only when the alias was made with that option too.
+  static sendToAlias(ref, message, isPriority = false) {
+    const entry = Scheduler.lookupAlias(ref);
+
+    if (entry === null) {
+      return;
+    }
+
+    const {process, mode, priority} = entry;
+
+    if (mode === "reply") {
+      dropAlias(process, Type.encodeMapKey(ref));
+    } else if (mode === "reply_demonitor") {
+      // The alias goes with the monitor.
+      Scheduler.demonitor(process, ref);
+    }
+
+    deliver(process, message, isPriority && priority);
   }
 
   // Sends the message to the process registered under the name (an atom) and returns true, or returns
@@ -1629,11 +1859,7 @@ export default class Scheduler {
 
       const offset = index - process.mailboxHead;
 
-      if (offset === 0) {
-        removeFirstMessage(process);
-      } else {
-        mailbox.splice(index, 1);
-      }
+      removeMessageAt(process, offset);
 
       if (offset < process.receiveIndex) {
         --process.receiveIndex;
@@ -1658,6 +1884,18 @@ export default class Scheduler {
     };
   }
 
+  // Takes away the alias ref of the process. Returns whether the process had it, false for an alias
+  // of another process, which stays.
+  static unalias(process, ref) {
+    if (Scheduler.lookupAlias(ref)?.process !== process) {
+      return false;
+    }
+
+    dropAlias(process, Type.encodeMapKey(ref));
+
+    return true;
+  }
+
   // Takes the link between two processes away. Does nothing when they aren't linked.
   static unlink(process1, process2) {
     process1.links?.delete(Type.encodeMapKey(process2.pid));
@@ -1666,9 +1904,11 @@ export default class Scheduler {
 
   // Frees the name (an atom). Returns whether a process had it.
   static unregister(name) {
-    const process = Scheduler.lookupName(name);
+    installDevices();
 
-    if (process === null) {
+    const process = processNames.get(Type.atomToString(name));
+
+    if (process === undefined) {
       return false;
     }
 
@@ -1679,8 +1919,9 @@ export default class Scheduler {
 
   // For receive: makes the running process wait for a new message, with next as the block (or label)
   // to run when one arrives. The block returns what this returns. The receive cursor stays where it
-  // is, so the receive looks only at the messages that arrive from now on. Raises in the root process
-  // and in a call from JS, which can't wait, and ends the receive then.
+  // is, so the receive looks only at the messages that arrive from now on, unless a priority one moves
+  // the cursor back (see the header). Raises in the root process and in a call from JS, which can't
+  // wait, and ends the receive then.
   //
   // timeout is how long the receive can wait, in milliseconds, and timeoutNext is the block (or
   // label) to run when that time has passed. The time counts from the receive's first wait, so timeout

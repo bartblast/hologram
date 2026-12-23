@@ -21,15 +21,23 @@
 //   of the exit or {Reason, Stacktrace} when it failed, and the one the exit signal gave when it
 //   exited. Null until then, and always for the root process, which never ends.
 // - trapExit: whether it traps exits, so exit signals become messages (the trap_exit flag).
-// - links: the processes it's linked to, as a map of their PIDs by the PID's map key. The other
-//   process has this one in its links too. Null until the first link, and once it has ended.
+// - flags: the other process flags it was spawned with, set itself or got from another process (only
+//   save_calls), as a map of their boxed values by the flag's name. Null while it has never had any,
+//   and once it has ended. A flag that isn't there has its default value. The monitor_nodes flag
+//   has a counter for each set of options, under a name of its own (see :erlang.process_flag/2).
+// - links: the processes it's linked to, as a map of {pid, priority} entries by the PID's map key,
+//   with priority whether this process's side of the link has the priority option. The other process
+//   has this one in its links too. Null until the first link, and once it has ended.
 // - monitors: the monitors it made, as a map of the scheduler's monitor entries by the map key of
 //   their reference. Null until the first one, and once it has ended.
 // - monitoredBy: the set of the monitor entries that watch it, oldest first. Each is in its
 //   owner's monitors too. Null until the first one, and once it has ended.
-// - mailbox: the messages sent to it, oldest first. The live ones start at mailboxHead. Null once
-//   it has ended.
+// - aliases: the set of the map keys of its aliases' references. The aliases themselves are the
+//   scheduler's entries. Null until the first one, and once it has ended.
+// - mailbox: the messages sent to it: the priority ones, then the ordinary ones, each oldest first.
+//   The live ones start at mailboxHead. Null once it has ended.
 // - mailboxHead: the index in mailbox of the first live message.
+// - priorityCount: how many of the live messages are priority ones.
 // - receiveIndex: the receive cursor, the message a receive looks at next, relative to
 //   mailboxHead.
 // - waitingForMessage: whether it waits in a receive for a new message.
@@ -42,12 +50,12 @@
 // - registeredName: the atom it's registered under. Null when it has no name, and once it has ended.
 // - groupLeader: the PID its output goes to, inherited from the process that spawned it. The PID can be
 //   of a process that has ended.
-// - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs, once
-//   it has ended, and always for the root process, whose frames are the call stack installed
-//   outside the scheduler loop.
+// - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs and once
+//   it has ended. The root process's is here only while another process is switched in, since it's the
+//   one installed outside the scheduler loop.
 // - dictionary: its dictionary (erts/process_dictionary.mjs) while it's switched out. Null while
-//   it's empty, while the process runs, once it has ended, and always for the root process, whose
-//   dictionary is the one installed outside the scheduler loop.
+//   it's empty, while the process runs and once it has ended. The root process's is here only while
+//   another process is switched in, like its call stack.
 // - handler: null, or for a native process, which has no Erlang code, the JS function that is called
 //   at once with each message sent to it. Such a process never runs or ends, and its mailbox stays
 //   empty.
@@ -63,11 +71,14 @@ export default class Process {
     this.error = null;
     this.exitReason = null;
     this.trapExit = false;
+    this.flags = null;
     this.links = null;
     this.monitors = null;
     this.monitoredBy = null;
+    this.aliases = null;
     this.mailbox = [];
     this.mailboxHead = 0;
+    this.priorityCount = 0;
     this.receiveIndex = 0;
     this.waitingForMessage = false;
     this.receiveTimer = null;

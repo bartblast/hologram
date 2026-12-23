@@ -40,15 +40,19 @@ defmodule Hologram.Test.StdlibPage do
 
     {:ok, sup} = DynamicSupervisor.start_link(strategy: :one_for_one)
 
-    {functions_js, runner_js} =
+    {functions_js, regex_scripts, runner_js} =
       try do
         build_scripts(suite, sup)
       after
         DynamicSupervisor.stop(sup)
       end
 
+    # The regex scripts come before the runner's, since starting the runtime defines the scripts that
+    # have announced themselves by then.
+    scripts = List.flatten([{"functions", functions_js}, regex_scripts, {"runner", runner_js}])
+
     entry_files_info =
-      for {name, js} <- [{"functions", functions_js}, {"runner", runner_js}] do
+      for {name, js} <- scripts do
         path = Path.join(tmp_dir, "#{name}.entry.js")
         File.write!(path, js)
 
@@ -80,9 +84,9 @@ defmodule Hologram.Test.StdlibPage do
     "index.html"
   end
 
-  # Returns the script with the functions the cases reach, and the one that starts the runtime and
-  # holds the suite's own Elixir modules. Those are compiled from bytecode, while the Elixir modules
-  # of a page script are rendered from IR.
+  # Returns the script with the functions the cases reach, the regex scripts they need, by name, and
+  # the script that starts the runtime and holds the suite's own Elixir modules. Those are compiled
+  # from bytecode, while the Elixir modules of a page script are rendered from IR.
   defp build_scripts(suite, sup) do
     suite_modules = Enum.filter(suite.modules, &Reflection.alias?/1)
     module_info_plt = build_module_info_plt(suite, suite_modules, sup)
@@ -109,8 +113,13 @@ defmodule Hologram.Test.StdlibPage do
           {name, arity} <- suite.callbacks,
           do: {@case_entry, {module, name, arity}}
 
+    called_edges =
+      for module <- suite.called,
+          {name, arity} <- module.module_info(:exports),
+          do: {@case_entry, {module, name, arity}}
+
     call_graph
-    |> CallGraph.add_edges(case_edges ++ callback_edges)
+    |> CallGraph.add_edges(case_edges ++ callback_edges ++ called_edges)
     |> CallGraph.add_non_discoverable_edges()
 
     no_diff = %{added_modules: [], edited_modules: [], removed_modules: []}
@@ -120,10 +129,16 @@ defmodule Hologram.Test.StdlibPage do
     async_mfas = CallGraph.list_async_mfas(call_graph)
     copy_mfas = CallGraph.list_async_copy_mfas(call_graph, async_mfas)
     mfa_sets = %{async_mfas: async_mfas, copy_mfas: copy_mfas, pausable_mfas: MapSet.new()}
+    pattern_makers = CallGraph.list_pattern_makers(call_graph)
 
     CallGraph.remove_manually_ported_mfas(call_graph)
     app_versions = Compiler.build_app_versions(call_graph)
     %{mfas: mfas} = CallGraph.runtime_analysis(call_graph)
+
+    regex_scripts =
+      mfas
+      |> Compiler.list_regex_scripts(pattern_makers)
+      |> Enum.map(&{to_string(&1), regex_script_js(&1)})
 
     {suite_mfas, other_mfas} =
       Enum.split_with(mfas, fn {module, _name, _arity} -> module in suite_modules end)
@@ -148,7 +163,9 @@ defmodule Hologram.Test.StdlibPage do
 
     clause_heads_js = Compiler.render_manually_ported_clause_heads(ir_plt, [])
 
-    {functions_js, runner_js(suite, clause_heads_js <> "\n\n" <> suite_js, app_versions)}
+    runner_js = runner_js(suite, clause_heads_js <> "\n\n" <> suite_js, app_versions)
+
+    {functions_js, regex_scripts, runner_js}
   end
 
   defp build_module_info_plt(suite, suite_modules, sup) do
@@ -181,6 +198,9 @@ defmodule Hologram.Test.StdlibPage do
       skip: info.skipped
     )
   end
+
+  defp regex_script_js(:regex_compiler), do: Compiler.build_regex_compiler_js(@js_dir)
+  defp regex_script_js(:regex_engine), do: Compiler.build_regex_engine_js(@js_dir)
 
   # The config has stacktraces on, since the BEAM always has them and OTP suites match on them.
   defp runner_js(suite, definitions_js, app_versions) do

@@ -4,6 +4,7 @@ import {assert} from "../../../assets/node_modules/chai/index.js";
 
 import Batches from "../../../assets/js/batches.mjs";
 import Bitstring from "../../../assets/js/bitstring.mjs";
+import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../../assets/js/component_registry.mjs";
 import Config from "../../../assets/js/config.mjs";
 import DataLayer from "../../../assets/js/data_layer.mjs";
@@ -222,6 +223,62 @@ function assertCapturedBoxedError(
         `but got:\n${receivedErrorType}: ${receivedErrorMessage}`,
     );
   }
+}
+
+// Calls the public port of the module with the args from my_module:my_fun/1, with frames tracked for
+// it and for the private port that raises for it, and checks that the trace names the public port
+// once, above its caller.
+export function assertPortOnceInTrace(
+  module,
+  ports,
+  functionName,
+  args,
+  privateName,
+  privateArity,
+) {
+  // The port wrapped the way a bundle registers it, so it pushes a frame of its own.
+  const wrapPort = (name, arity) =>
+    Interpreter.defineErlangFunction(
+      module,
+      name,
+      arity,
+      ports[`${name}/${arity}`],
+      false,
+    );
+
+  const privateKey = `${privateName}/${privateArity}`;
+  const privatePort = ports[privateKey];
+
+  const callerFrame = {
+    module: "my_module",
+    function: "my_fun",
+    arityOrArgs: 1,
+    file: null,
+    line: null,
+    errorInfo: null,
+    hidden: false,
+  };
+
+  ports[privateKey] = wrapPort(privateName, privateArity);
+
+  let error;
+
+  try {
+    error = raiseWithFrames(() => {
+      CallStack.push(callerFrame);
+      wrapPort(functionName, args.length)(...args);
+    });
+  } finally {
+    ports[privateKey] = privatePort;
+  }
+
+  assert.deepStrictEqual(
+    error.stacktrace.map((frame) => frame.function),
+    [functionName, "my_fun"],
+  );
+
+  assert.deepStrictEqual(error.stacktrace[0].arityOrArgs, Type.list(args));
+  assert.equal(error.stacktrace[1], callerFrame);
 }
 
 // Asserts that what the callable queued with queueMicrotask raises one error, of the given class
@@ -758,6 +815,23 @@ export function registerWebApis() {
   globalThis.history = window.history;
   globalThis.sessionStorage = window.sessionStorage;
   globalThis.WebSocket = window.WebSocket;
+}
+
+// Runs the function from an empty call stack with frame tracking on, and
+// returns what it raised.
+export function raiseWithFrames(fun) {
+  globalThis.Hologram.config.stacktraces = true;
+
+  try {
+    fun();
+  } catch (error) {
+    return error;
+  } finally {
+    globalThis.Hologram.config.stacktraces = false;
+    CallStack.reset();
+  }
+
+  assert.fail("nothing was raised");
 }
 
 // Hands the data layer to the runtime, as the runtime entry file of an app with a data model does.

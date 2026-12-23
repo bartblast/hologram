@@ -48,6 +48,14 @@ describe("Erlang_Init", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it(":nocookie and :no_epmd flags", () => {
+      const expected = Type.tuple([Type.atom("ok"), Type.list([Type.list()])]);
+
+      for (const flag of ["nocookie", "no_epmd"]) {
+        assert.deepStrictEqual(get_argument(Type.atom(flag)), expected);
+      }
+    });
+
     it("unknown flag", () => {
       const result = get_argument(Type.atom("my_nonexistent_flag"));
       const expected = Type.atom("error");
@@ -81,6 +89,8 @@ describe("Erlang_Init", () => {
           Type.list([Type.charlist("hologram")]),
         ]),
         Type.tuple([Type.atom("home"), Type.list([Type.charlist("/")])]),
+        Type.tuple([Type.atom("nocookie"), Type.list()]),
+        Type.tuple([Type.atom("no_epmd"), Type.list()]),
       ]);
 
       assert.deepStrictEqual(result, expected);

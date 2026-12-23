@@ -20,6 +20,9 @@ defmodule HologramFeatureTests.IOPage do
       <button $click="display"> Display </button>
       <button $click="format"> Format text </button>
       <button $click="format_badly"> Format badly </button>
+      <button $click="format_invalid_control"> Format invalid control </button>
+      <button $click="format_to_stderr_badly"> Format to stderr badly </button>
+      <button $click="format_wrong_type"> Format wrong type </button>
       <button $click="gets"> Gets </button>
       <button $click="inspect"> Inspect term </button>
       <button $click="inspect_to_unknown_device"> Inspect to unknown device </button>
@@ -58,6 +61,24 @@ defmodule HologramFeatureTests.IOPage do
 
   def action(:format_badly, _params, component) do
     :io.format("~p~n", [])
+
+    component
+  end
+
+  def action(:format_invalid_control, _params, component) do
+    :io.format("~y", [1])
+
+    component
+  end
+
+  def action(:format_to_stderr_badly, _params, component) do
+    :io.fwrite(:standard_error, "~s", [[300]])
+
+    component
+  end
+
+  def action(:format_wrong_type, _params, component) do
+    :io.format("~s", [1.5])
 
     component
   end
