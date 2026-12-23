@@ -1,9 +1,29 @@
 defmodule Hologram.Test.StdlibCaseTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Test.StdlibCase, only: [problems: 3]
+  import Hologram.Test.StdlibCase, only: [from_otp: 2, problems: 3, summary: 2]
 
-  @cases [my_module: :a, my_module: :b, my_module: :c]
+  @cases [
+    %{module: :my_module, name: :a, groups: []},
+    %{module: :my_module, name: :b, groups: []},
+    %{module: :my_module, name: :c, groups: []}
+  ]
+
+  # :a is in three places and :b in one.
+  @grouped_cases [
+    %{module: :my_module, name: :a, groups: []},
+    %{module: :my_module, name: :a, groups: [%{id: 1, name: :outer}]},
+    %{module: :my_module, name: :a, groups: [%{id: 1, name: :outer}, %{id: 2, name: :inner}]},
+    %{module: :my_module, name: :b, groups: [%{id: 1, name: :outer}]}
+  ]
+
+  test "from_otp/2" do
+    release = String.to_integer(System.otp_release())
+    case_list = [{"my reason", [:a]}]
+
+    assert from_otp(release, case_list) == case_list
+    assert from_otp(release + 1, case_list) == []
+  end
 
   describe "problems/3" do
     test "finds none when only the listed cases fail" do
@@ -33,6 +53,71 @@ defmodule Hologram.Test.StdlibCaseTest do
              ]
     end
 
+    test "accepts a case listed as failing that failed in only one of its groups" do
+      results = [
+        result(:a, :passed),
+        result(:a, {:failed, "my message"}, [:outer]),
+        result(:a, :passed, [:outer, :inner])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [{"", [:a]}], not_run: []) == []
+    end
+
+    test "finds a case listed as failing that failed in none of its groups, once" do
+      results = [
+        result(:a, :passed),
+        result(:a, {:skipped, :my_reason}, [:outer]),
+        result(:a, :passed, [:outer, :inner])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [{"", [:a]}], not_run: []) ==
+               [":a is listed as failing, but it didn't fail"]
+    end
+
+    test "accepts a case listed as failing that has no result" do
+      assert problems(@cases, [result(:b, :passed)], failing: [{"", [:a]}], not_run: []) == []
+    end
+
+    test "names the groups of a failed case only when the case is in several places" do
+      results = [
+        result(:a, {:failed, "message 1"}),
+        result(:a, {:failed, "message 2"}, [:outer]),
+        result(:a, {:failed, "message 3"}, [:outer, :inner]),
+        result(:b, {:failed, "message 4"}, [:outer])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [], not_run: []) == [
+               ":a failed: message 1",
+               ":a in :outer failed: message 2",
+               ":a in :outer > :inner failed: message 3",
+               ":b failed: message 4"
+             ]
+    end
+
+    test "finds a failed callback of the suite or a group, also when its name is listed" do
+      results = [
+        callback_result(:init_per_group, {:failed, "message 1"}, [:outer, :inner]),
+        result(:b, :passed, [:outer]),
+        callback_result(:end_per_suite, {:failed, "message 2"}, [])
+      ]
+
+      assert problems(@grouped_cases, results, failing: [{"", [:init_per_group]}], not_run: []) ==
+               [
+                 ":init_per_group in :outer > :inner failed: message 1",
+                 ":end_per_suite failed: message 2",
+                 ":init_per_group is listed, but isn't a case"
+               ]
+    end
+
+    test "accepts an end callback that was never called" do
+      results = [
+        result(:a, {:failed, "my message"}),
+        callback_result(:end_per_suite, :not_called, [])
+      ]
+
+      assert problems(@cases, results, failing: [{"", [:a]}], not_run: []) == []
+    end
+
     test "finds a suite without cases" do
       assert problems([], [], failing: [], not_run: []) == ["the suite has no cases"]
     end
@@ -59,5 +144,56 @@ defmodule Hologram.Test.StdlibCaseTest do
     end
   end
 
-  defp result(name, status), do: %{module: :my_module, name: name, status: status, time_ms: 1}
+  describe "summary/2" do
+    test "counts the cases by status, and lists the skipped ones" do
+      results = [
+        result(:a, :passed),
+        result(:a, {:skipped, :my_reason}, [:outer]),
+        result(:b, {:failed, "my message"}, [:outer])
+      ]
+
+      assert summary(@grouped_cases, results) ==
+               "1 passed, 1 failed, 1 skipped, 1 not run\n  skipped :a in :outer: :my_reason"
+    end
+
+    test "counts the failed callbacks apart from the cases" do
+      results = [
+        callback_result(:init_per_group, {:failed, "my message"}, [:outer]),
+        result(:a, :passed),
+        callback_result(:end_per_suite, {:failed, "my message"}, [])
+      ]
+
+      assert summary(@cases, results) ==
+               "1 passed, 0 failed, 0 skipped, 2 not run, 2 callbacks failed"
+    end
+
+    test "lists the end callbacks that were never called, without counting them as failed" do
+      results = [
+        result(:a, :passed),
+        result(:b, {:skipped, :my_reason}, [:outer]),
+        callback_result(:end_per_group, :not_called, [:outer, :inner]),
+        callback_result(:end_per_suite, :not_called, [])
+      ]
+
+      assert summary(@grouped_cases, results) ==
+               "1 passed, 0 failed, 1 skipped, 2 not run\n" <>
+                 "  skipped :b: :my_reason\n" <>
+                 "  never called because of a new browser: :end_per_group in :outer > :inner\n" <>
+                 "  never called because of a new browser: :end_per_suite"
+    end
+  end
+
+  defp callback_result(name, status, groups),
+    do: %{result(name, status, groups) | callback?: true}
+
+  defp result(name, status, groups \\ []) do
+    %{
+      module: :my_module,
+      name: name,
+      groups: groups,
+      callback?: false,
+      status: status,
+      time_ms: 1
+    }
+  end
 end

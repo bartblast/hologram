@@ -222,6 +222,96 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
     end
   end
 
+  describe "link/2" do
+    test "each kind of target and option", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_link_opts, "f/3", """
+        f(Kind, Opts, IsTrapping) ->
+          Target = target(Kind),
+          process_flag(trap_exit, IsTrapping),
+          Result = link(Target, Opts),
+          {Result, receive {'EXIT', Target, Reason} -> Reason after 0 -> none end}.
+        target(self) -> self();
+        target(dead_pid) -> dead_pid();
+        target(port) -> closed_port();
+        target(remote_pid) -> remote_pid();
+        target(remote_port) -> remote_port();
+        target(Target) -> Target.
+        """)
+
+      calls_with_results =
+        for opts <- [[], [:priority], [:priority, :priority]],
+            {kind, trapping?, result} <- [
+              {:self, false, {:ok, {true, :none}}},
+              {:self, true, {:ok, {true, :none}}},
+              {:dead_pid, false, {:error, :error, :noproc}},
+              {:dead_pid, true, {:ok, {true, :noproc}}},
+              {:port, false, {:error, :error, :noproc}},
+              {:port, true, {:ok, {true, :noproc}}},
+              {:remote_pid, true, {:ok, {true, :noconnection}}},
+              {:remote_port, false, {:error, :error, :badarg}},
+              {:a, false, {:error, :error, :badarg}}
+            ] do
+          {{:f, [kind, opts, trapping?]}, result}
+        end
+
+      bad_calls_with_results =
+        for kind <- [:self, :dead_pid, :a],
+            opts <- [:priority, [:a], [:priority | :priority], [{:priority, true}]] do
+          {{:f, [kind, opts, false]}, {:error, :error, :badarg}}
+        end
+
+      {calls, results} = Enum.unzip(calls_with_results ++ bad_calls_with_results)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+
+    test "the end of the linked process, trapping and not", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_link_opts_ends, "trapping/1, not_trapping/1", """
+        trapping(Opts) ->
+          process_flag(trap_exit, true),
+          Pid = waiting(fun() -> exit(boom) end),
+          link(Pid, Opts),
+          Pid ! go,
+          receive {'EXIT', Pid, Reason} -> Reason after 5000 -> none end.
+        not_trapping(Opts) ->
+          Pid = waiting(fun() ->
+            Linked = waiting(fun() -> exit(boom) end),
+            link(Linked, Opts),
+            Linked ! go,
+            receive after 5000 -> alive end
+          end),
+          Ref = monitor(process, Pid),
+          Pid ! go,
+          receive {'DOWN', Ref, process, Pid, Reason} -> Reason after 10000 -> none end.
+        """)
+
+      calls = for fun <- [:trapping, :not_trapping], opts <- [[], [:priority]], do: {fun, [opts]}
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == List.duplicate({:ok, :boom}, 4)
+    end
+
+    test "to a process of another node ends the caller when it doesn't trap exits", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:links_test_link_opts_remote_ends, "f/1", """
+        f(Opts) ->
+          Pid = waiting(fun() ->
+            link(remote_pid(), Opts),
+            receive after 5000 -> alive end
+          end),
+          Ref = monitor(process, Pid),
+          Pid ! go,
+          receive {'DOWN', Ref, process, Pid, Reason} -> Reason after 10000 -> none end.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, [[]]}, {:f, [[:priority]]}], tmp_dir) ==
+               [{:ok, :noconnection}, {:ok, :noconnection}]
+    end
+  end
+
   describe "unlink/1" do
     test "of a process it isn't linked to, one that has ended, a port and one of another node", %{
       tmp_dir: tmp_dir
@@ -458,6 +548,40 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
              ]
     end
 
+    test "to a process that was given an ETS table deletes it", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_ets_receiver, "f/0", """
+        f() ->
+          process_flag(trap_exit, true),
+          Self = self(),
+          Pid = spawn(fun() ->
+            receive
+              {'ETS-TRANSFER', T, From, Gift} ->
+                IsOwner = ets:info(T, owner) =:= self(),
+                Inserted = ets:insert(T, {new, 2}),
+                Self ! {given, From =:= Self, Gift, IsOwner, Inserted}
+            end,
+            receive after 60000 -> timeout end
+          end),
+          link(Pid),
+          Tid = ets:new(links_test_given, []),
+          ets:insert(Tid, {old, 1}),
+          Result = ets:give_away(Tid, Pid, gift),
+          Given = receive {given, _, _, _, _} = M -> M end,
+          Info = {ets:info(Tid, owner) =:= Pid, ets:lookup(Tid, old), ets:lookup(Tid, new)},
+          Refused = try ets:insert(Tid, {a}) catch error:badarg -> refused end,
+          exit(Pid, boom),
+          receive {'EXIT', Pid, boom} -> ok end,
+          {Result, Given, Info, Refused, ets:info(Tid, owner)}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) == [
+               {:ok,
+                {true, {:given, true, :gift, true, true}, {true, [old: 1], [new: 2]}, :refused,
+                 :undefined}}
+             ]
+    end
+
     test "to a process it's linked to ends the caller", %{tmp_dir: tmp_dir} do
       source =
         source(:links_test_exit_linked, "f/1", """
@@ -530,6 +654,152 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
 
       assert assert_waits_like_beam(source, [{:f, []}], tmp_dir, other_modules: [process_binary]) ==
                [{:ok, {true, :boom}}]
+    end
+  end
+
+  describe "exit/3 and exit_signal/2,3" do
+    # exit_signal/3 is new in OTP 29.
+    if String.to_integer(System.otp_release()) >= 29 do
+      @exit_functions [
+        exit: [[]],
+        exit: [[:priority]],
+        exit_signal: [],
+        exit_signal: [[:priority]]
+      ]
+      @functions_with_options [:exit, :exit_signal]
+    else
+      @exit_functions [exit: [[]], exit: [[:priority]], exit_signal: []]
+      @functions_with_options [:exit]
+    end
+
+    # The process gets the signal from itself or from its parent, by its PID or an alias. When it
+    # lives on, it ends with what the function returned and the message it got as the reason.
+    test "each reason, to itself and to another process, trapping exits and not", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:links_test_exit_signals, "f/6", """
+        f(Function, Opts, Sender, Kind, Trap, Reason) ->
+          Parent = self(),
+          Pid = spawn(fun() ->
+            process_flag(trap_exit, Trap),
+            Dest = case Kind of pid -> self(); alias -> alias([]) end,
+            receive go -> ok end,
+            Result = case Sender of
+              own -> apply(erlang, Function, [Dest, Reason | Opts]);
+              parent -> Parent ! {dest, Dest}, true
+            end,
+            Parent ! {sent, self()},
+            receive go_on -> ok end,
+            Self = self(),
+            Message = receive
+              {'EXIT', Self, R} -> {own, R};
+              {'EXIT', Parent, R} -> {parent, R}
+            after 0 -> none
+            end,
+            exit({lived, Result, Message})
+          end),
+          Ref = monitor(process, Pid),
+          Pid ! go,
+          Sent = case Sender of
+            own -> true;
+            parent -> receive {dest, D} -> apply(erlang, Function, [D, Reason | Opts]) end
+          end,
+          receive
+            {sent, Pid} -> Pid ! go_on;
+            {'DOWN', Ref, process, Pid, _} = Down -> self() ! Down
+          end,
+          receive {'DOWN', Ref, process, Pid, DownReason} -> {Sent, DownReason} end.
+        """)
+
+      calls_with_results =
+        for {function, opts} <- @exit_functions,
+            sender <- [:own, :parent],
+            kind <- [:pid, :alias],
+            trap <- [true, false],
+            reason <- [:normal, :boom, :kill] do
+          down =
+            cond do
+              reason == :kill -> :killed
+              trap -> {:lived, true, {sender, reason}}
+              reason == :boom -> :boom
+              {function, sender, kind} == {:exit, :own, :pid} -> :normal
+              true -> {:lived, true, :none}
+            end
+
+          {{:f, [function, opts, sender, kind, trap, reason]}, {:ok, {true, down}}}
+        end
+
+      {calls, results} = Enum.unzip(calls_with_results)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+
+    test "to a process that has ended, a port, a process of another node and a reference", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:links_test_exit_signals_nowhere, "f/3", """
+        f(Function, Opts, Kind) ->
+          {apply(erlang, Function, [dest(Kind), kill | Opts]), receive M -> M after 0 -> none end}.
+        dest(dead) -> dead_pid();
+        dest(port) -> closed_port();
+        dest(remote) -> remote_pid();
+        dest(ref) -> make_ref().
+        """)
+
+      calls =
+        for {function, opts} <- @exit_functions, kind <- [:dead, :port, :remote, :ref] do
+          {:f, [function, opts, kind]}
+        end
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) ==
+               List.duplicate({:ok, {true, :none}}, length(calls))
+    end
+
+    test "with a bad argument", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_signals_badarg, "f/3", """
+        f(Function, Opts, Kind) -> apply(erlang, Function, [dest(Kind), kill | Opts]).
+        dest(self) -> self();
+        dest(atom) -> a;
+        dest(remote_port) -> remote_port().
+        """)
+
+      bad_dest_calls =
+        for {function, opts} <- @exit_functions, kind <- [:atom, :remote_port] do
+          {:f, [function, opts, kind]}
+        end
+
+      bad_option_calls =
+        for function <- @functions_with_options,
+            opts <- [:priority, [:a], [:priority | :priority], [{:priority, true}]],
+            kind <- [:self, :atom] do
+          {:f, [function, [opts], kind]}
+        end
+
+      calls = bad_dest_calls ++ bad_option_calls
+
+      assert run_beam(compile_erlang(source), calls) ==
+               List.duplicate({:error, :error, :badarg}, length(calls))
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "called directly", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_exit_signals_direct, "f/0", """
+        f() ->
+          process_flag(trap_exit, true),
+          Self = self(),
+          Results = {erlang:exit(self(), one, [priority]), erlang:exit_signal(self(), two)},
+          {Results,
+           receive {'EXIT', Self, R1} -> R1 end,
+           receive {'EXIT', Self, R2} -> R2 end}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) ==
+               [{:ok, {{true, true}, :one, :two}}]
     end
   end
 
@@ -926,12 +1196,18 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
 
       max_heap_map = %{size: 233, kill: true, error_logger: false, include_shared_binaries: true}
 
-      monitor_options = [[:monitor], [{:monitor, []}], [:link, :link, :monitor, :monitor]]
+      monitor_options = [
+        [:monitor],
+        [{:monitor, []}],
+        [{:monitor, [:priority]}],
+        [:link, :link, :monitor, :monitor]
+      ]
 
       other_options = [
         [],
         [:link],
         [{:link, []}],
+        [{:link, [:priority]}],
         [{:priority, :low}, {:priority, :normal}, {:priority, :high}, {:priority, :max}],
         [{:min_heap_size, 0}, {:min_heap_size, 1000}],
         [{:min_bin_vheap_size, 46_422}],
@@ -955,6 +1231,75 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
       assert_runs_like_beam(source, calls, tmp_dir)
     end
 
+    test "the options are the new process's flags, and the parent's flags aren't", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:spawn_test_spawn_opt_flags, "f/1, read/1", """
+        flags() ->
+          [{async_dist, false}, {fullsweep_after, 1}, {max_heap_size, 0},
+           {message_queue_data, on_heap}, {min_bin_vheap_size, 1}, {min_heap_size, 1},
+           {priority, normal}, {scheduler, 0}].
+        read(Parent) ->
+          Parent ! {flags, [{F, process_flag(F, V)} || {F, V} <- flags()]}.
+        f(Opts) ->
+          process_flag(async_dist, true),
+          process_flag(fullsweep_after, 3),
+          process_flag(max_heap_size, 9000000),
+          process_flag(message_queue_data, off_heap),
+          process_flag(min_bin_vheap_size, 100000),
+          process_flag(min_heap_size, 5000),
+          process_flag(priority, high),
+          process_flag(scheduler, 1),
+          spawn_opt(spawn_test_spawn_opt_flags, read, [self()], Opts),
+          receive {flags, Flags} -> Flags end.
+        """)
+
+      all_options = [
+        async_dist: true,
+        fullsweep_after: 70_000,
+        max_heap_size: %{size: 2_586, kill: false},
+        message_queue_data: :off_heap,
+        min_bin_vheap_size: 46_423,
+        min_heap_size: 2_000,
+        priority: :max,
+        scheduler: 1
+      ]
+
+      calls = [{:f, [[]]}, {:f, [all_options]}, {:f, [[min_bin_vheap_size: 46_423]]}]
+
+      assert [{:ok, defaults}, {:ok, flags}, {:ok, defaults}] =
+               assert_waits_like_beam(source, calls, tmp_dir)
+
+      assert defaults[:min_heap_size] == 233
+      assert flags[:min_heap_size] == 2_586
+      assert flags[:scheduler] == 1
+    end
+
+    test "the parent's flags aren't the new process's, also the ones that aren't options", %{
+      tmp_dir: tmp_dir
+    } do
+      source =
+        source(:spawn_test_flag_inheritance, "f/1, read/1", """
+        flags() ->
+          [{error_handler, my_handler, error_handler}, {monitor_nodes, true, false},
+           {{monitor_nodes, \#{node_type => all}}, true, false}, {priority, high, normal},
+           {save_calls, 10, 0}, {sensitive, true, false}, {trap_exit, true, false}].
+        read(Parent) ->
+          Parent ! {flags, [process_flag(F, V) || {F, _, V} <- flags()]}.
+        f(Function) ->
+          [process_flag(F, V) || {F, V, _} <- flags()],
+          Args = [spawn_test_flag_inheritance, read, [self()]],
+          apply(erlang, Function, case Function of spawn_opt -> Args ++ [[]]; _ -> Args end),
+          receive {flags, Flags} -> Flags end.
+        """)
+
+      calls = [{:f, [:spawn_link]}, {:f, [:spawn_opt]}]
+      defaults = [:error_handler, 0, 0, :normal, 0, false, false]
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == [ok: defaults, ok: defaults]
+    end
+
     test "with a bad option or argument", %{tmp_dir: tmp_dir} do
       source =
         source(:spawn_test_spawn_opt_badarg, "f/1, link/3, opt/3", """
@@ -974,6 +1319,8 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
         [{:link, [], 1}],
         [{:monitor, [:x]}],
         [{:monitor, [{:alias, :x}]}],
+        [{:monitor, [{:alias, :reply}]}],
+        [{:monitor, [:x]}, :monitor],
         [{:monitor, [{:tag, 1} | :x]}],
         [{:priority, :x}],
         [{:min_heap_size, -1}],
@@ -989,6 +1336,8 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
         [{:max_heap_size, %{size: 5}}],
         [{:min_heap_size, 1000}, {:max_heap_size, 500}],
         [{:max_heap_size, 500}, {:min_heap_size, 1000}],
+        [{:min_heap_size, 2000}, {:max_heap_size, 2000}],
+        [{:save_calls, 1}],
         [{:fullsweep_after, -1}],
         [{:message_queue_data, :x}],
         [{:async_dist, 1}],
@@ -1107,14 +1456,169 @@ defmodule Hologram.Compiler.Bytecode.LinksAndMonitorsTest do
       assert_runs_like_beam(source, [{:f, []}], tmp_dir)
     end
 
-    test "with a bad flag or value", %{tmp_dir: tmp_dir} do
-      source = source(:links_test_process_flag_badarg, "f/2", "f(F, V) -> process_flag(F, V).")
-      calls = [{:f, [:trap_exit, 1]}, {:f, [:nosuch_flag, true]}, {:f, [1, true]}]
+    test "the other flags give the old value", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_flag_values, "f/2", """
+        f(F, V) ->
+          Old = process_flag(F, V),
+          {Old, process_flag(F, V)}.
+        """)
 
-      assert run_beam(compile_erlang(source), calls) ==
-               List.duplicate({:error, :error, :badarg}, 3)
+      calls =
+        for {flag, value} <- [
+              {:async_dist, true},
+              {:error_handler, :my_handler},
+              {:fullsweep_after, 70_000},
+              {:max_heap_size, 5_000_000},
+              {:max_heap_size, %{size: 5_000_000, kill: false, other: 1}},
+              {:message_queue_data, :off_heap},
+              {:min_bin_vheap_size, 46_423},
+              {:min_heap_size, 1_000},
+              {:priority, :high},
+              {:save_calls, 10},
+              {:scheduler, 1},
+              {:sensitive, true}
+            ],
+            do: {:f, [flag, value]}
 
       assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "monitor_nodes gives the old count for its options", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_flag_monitor_nodes, "f/1", """
+        f(Opts) ->
+          F = {monitor_nodes, Opts},
+          [process_flag(monitor_nodes, true), process_flag(F, true), process_flag(F, true),
+           process_flag(monitor_nodes, false), process_flag(F, false), process_flag(F, false)].
+        """)
+
+      calls =
+        for options <- [[], %{}, %{node_type: :all, connection_id: true, nodedown_reason: false}],
+            do: {:f, [options]}
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "with a bad flag or value", %{tmp_dir: tmp_dir} do
+      source = source(:links_test_process_flag_badarg, "f/2", "f(F, V) -> process_flag(F, V).")
+
+      calls = [
+        {:f, [:trap_exit, 1]},
+        {:f, [:nosuch_flag, true]},
+        {:f, [1, true]},
+        {:f, [{:foo, 1}, true]},
+        {:f, [:priority, :foo]},
+        {:f, [:min_heap_size, -1]},
+        {:f, [:max_heap_size, 232]},
+        {:f, [:save_calls, 10_001]},
+        {:f, [:monitor_nodes, 1]},
+        {:f, [{:monitor_nodes, %{node_type: :foo}}, true]}
+      ]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               List.duplicate({:error, :error, :badarg}, 10)
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+  end
+
+  # process_flag/3 is compiled from OTP. It calls the port of erts_internal:process_flag/3.
+  describe "process_flag/3" do
+    test "of the caller and of another process gives the old value", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_flag3, "itself/0, other/0", """
+        itself() ->
+          {process_flag(self(), save_calls, 5), process_flag(save_calls, 6),
+           process_flag(self(), save_calls, 0)}.
+        other() ->
+          Parent = self(),
+          Pid = waiting(fun() -> Parent ! {old, process_flag(save_calls, 0)} end),
+          Olds = {process_flag(Pid, save_calls, 5), process_flag(Pid, save_calls, 6)},
+          Pid ! go,
+          {Olds, receive {old, Old} -> Old end, process_flag(save_calls, 0)}.
+        """)
+
+      {:erlang, erlang, _file} = :code.get_object_code(:erlang)
+
+      assert assert_waits_like_beam(source, [{:itself, []}, {:other, []}], tmp_dir,
+               other_modules: [erlang]
+             ) == [{:ok, {0, 5, 6}}, {:ok, {{0, 5}, 6, 0}}]
+    end
+
+    test "with a bad process, flag or value", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_flag3_badarg, "f/3", """
+        f(Who, Flag, Value) -> process_flag(pid(Who), Flag, Value).
+        pid(self) -> self();
+        pid(live) -> waiting(fun() -> ok end);
+        pid(dead) -> dead_pid();
+        pid(remote) -> remote_pid();
+        pid(Term) -> Term.
+        """)
+
+      {:erlang, erlang, _file} = :code.get_object_code(:erlang)
+
+      calls = [
+        {:f, [:self, :priority, :high]},
+        {:f, [:self, :save_calls, 10_001]},
+        {:f, [:live, :nosuch_flag, 1]},
+        {:f, [:live, :save_calls, -1]},
+        {:f, [:dead, :save_calls, 1]},
+        {:f, [:remote, :save_calls, 1]},
+        {:f, [1, :save_calls, 1]}
+      ]
+
+      assert assert_waits_like_beam(source, calls, tmp_dir, other_modules: [erlang]) ==
+               List.duplicate({:error, :error, :badarg}, length(calls))
+    end
+  end
+
+  describe "is_process_alive/1" do
+    test "of a process of the client's node", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_alive, "itself/0, waits/0, dead/0", """
+        itself() -> is_process_alive(self()).
+        waits() ->
+          Parent = self(),
+          Pid = spawn(fun() -> Parent ! ready, receive go -> ok end end),
+          NotRun = is_process_alive(Pid),
+          receive ready -> ok end,
+          {NotRun, is_process_alive(Pid)}.
+        dead() -> is_process_alive(dead_pid()).
+        """)
+
+      assert assert_waits_like_beam(source, [{:itself, []}, {:waits, []}, {:dead, []}], tmp_dir) ==
+               [{:ok, true}, {:ok, {true, true}}, {:ok, false}]
+    end
+
+    test "with a bad argument", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_alive_badarg, "f/1", """
+        f(remote) -> is_process_alive(remote_pid());
+        f(Term) -> is_process_alive(Term).
+        """)
+
+      calls = [{:f, [:remote]}, {:f, [:a]}]
+
+      assert run_beam(compile_erlang(source), calls) ==
+               List.duplicate({:error, :error, :badarg}, 2)
+
+      assert_runs_like_beam(source, calls, tmp_dir)
+    end
+
+    test "Process.alive?/1", %{tmp_dir: tmp_dir} do
+      source =
+        source(:links_test_process_alive, "f/0", """
+        f() ->
+          Pid = waiting(fun() -> ok end),
+          {'Elixir.Process':'alive?'(Pid), 'Elixir.Process':'alive?'(dead_pid())}.
+        """)
+
+      {Process, process_binary, _file} = :code.get_object_code(Process)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir, other_modules: [process_binary]) ==
+               [{:ok, {true, false}}]
     end
   end
 end

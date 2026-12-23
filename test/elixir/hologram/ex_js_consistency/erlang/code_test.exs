@@ -41,4 +41,39 @@ defmodule Hologram.ExJsConsistency.Erlang.CodeTest do
       assert location[:error_info] == nil
     end
   end
+
+  describe "ensure_modules_loaded/1" do
+    defp assert_ensure_modules_loaded_error(arg) do
+      assert_error FunctionClauseError,
+                   build_function_clause_error_msg(":code.ensure_modules_loaded/1", [arg]),
+                   fn -> :code.ensure_modules_loaded(arg) end
+    end
+
+    test "empty list" do
+      assert :code.ensure_modules_loaded([]) == :ok
+    end
+
+    test "loaded modules" do
+      assert :code.ensure_modules_loaded([String.Chars, :lists]) == :ok
+    end
+
+    test "gives each non-existing module once, in descending order" do
+      modules = [MyModule2, :lists, MyModule1, MyModule3, MyModule1]
+
+      assert :code.ensure_modules_loaded(modules) ==
+               {:error, [{MyModule3, :nofile}, {MyModule2, :nofile}, {MyModule1, :nofile}]}
+    end
+
+    test "raises FunctionClauseError if the argument is not a list" do
+      assert_ensure_modules_loaded_error(:lists)
+    end
+
+    test "raises FunctionClauseError if the argument is an improper list" do
+      assert_ensure_modules_loaded_error([:lists | :maps])
+    end
+
+    test "raises FunctionClauseError if an item is not an atom" do
+      assert_ensure_modules_loaded_error([MyModule1, 1])
+    end
+  end
 end

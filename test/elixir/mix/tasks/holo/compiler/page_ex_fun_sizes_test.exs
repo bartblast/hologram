@@ -64,7 +64,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
 
   # Only the String.Chars implementation for a struct the page holds calls the function.
   test "run/1 lists a reflection function a struct's protocol implementation calls" do
-    arg = "Hologram.Test.Fixtures.Compiler.CallGraph.Module50"
+    arg = "Hologram.Test.Fixtures.Compiler.CallGraph.Module57"
 
     output =
       capture_io(fn ->

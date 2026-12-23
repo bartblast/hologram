@@ -181,9 +181,10 @@ function hideStubsFromFunctionExported(stubbedKeys) {
   };
 }
 
-// A function compiled as async, or a waiting copy (named f@async), returns a promise, which is
-// awaited. Any other function's result isn't, so a promise it returns crashes the call.
-export async function callResult(moduleProxy, name, args, isAwaited) {
+// Calls the function and returns {returned: value} or {thrown: error}, both as they are. A function
+// compiled as async, or a waiting copy (named f@async), returns a promise, which is awaited. Any
+// other function's result isn't, so a promise it returns is the value.
+export async function callRaw(moduleProxy, name, args, isAwaited) {
   try {
     const key = `${name}/${args.length}`;
 
@@ -191,18 +192,36 @@ export async function callResult(moduleProxy, name, args, isAwaited) {
     const entry = key in moduleProxy ? moduleProxy[key].entry : undefined;
 
     if (entry !== undefined) {
-      return {ok: encodeTerm(await processResult(entry, args))};
+      return {returned: await processResult(entry, args)};
     }
 
     const result = moduleProxy[key](...args);
 
     // Nothing awaits a promise the call wasn't expected to return, so its rejection would end the
-    // node process. Encoding it crashes the call instead.
+    // node process. Encoding it crashes the call instead (see encodeOutcome).
     if (!isAwaited && result instanceof Promise) {
       result.catch(() => {});
     }
 
-    return {ok: encodeTerm(isAwaited ? await result : result)};
+    return {returned: isAwaited ? await result : result};
+  } catch (error) {
+    return {thrown: error};
+  }
+}
+
+// Calls the function as callRaw does and returns its encoded result.
+export async function callResult(moduleProxy, name, args, isAwaited) {
+  return encodeOutcome(await callRaw(moduleProxy, name, args, isAwaited));
+}
+
+// Turns what callRaw returns into an encoded result.
+export function encodeOutcome(outcome) {
+  if ("thrown" in outcome) {
+    return thrownResult(outcome.thrown);
+  }
+
+  try {
+    return {ok: encodeTerm(outcome.returned)};
   } catch (error) {
     return thrownResult(error);
   }

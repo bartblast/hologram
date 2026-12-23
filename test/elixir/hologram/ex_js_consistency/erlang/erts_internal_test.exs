@@ -13,9 +13,35 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
   defp closed_port, do: port("0.99999")
 
+  defp dead_pid do
+    {pid, monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+    pid
+  end
+
+  # A PID of another node
+  defp remote_pid(node \\ :a@host, creation \\ 7) do
+    name = Atom.to_string(node)
+
+    :erlang.binary_to_term(
+      <<131, 88, 119, byte_size(name), name::binary, 5::32, 0::32, creation::32>>
+    )
+  end
+
   # A port of another node
   defp remote_port do
     :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
+  end
+
+  # For a process other than the caller, the BEAM returns a reference and sends the answer. The client
+  # always returns the answer.
+  defp process_flag_answer(pid, flag, value) do
+    ref = :erts_internal.process_flag(pid, flag, value)
+    assert is_reference(ref)
+    assert_receive {^ref, answer}
+
+    answer
   end
 
   describe "binary_to_integer/2" do
@@ -208,9 +234,95 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "garbage_collect/1" do
+    test "major" do
+      assert :erts_internal.garbage_collect(:major) == true
+    end
+
+    test "minor" do
+      assert :erts_internal.garbage_collect(:minor) == true
+    end
+
+    test "raises ArgumentError if the mode is not valid" do
+      for mode <- [:abc, 1] do
+        assert_error ArgumentError, "argument error", {:erts_internal, :garbage_collect, [mode]}
+      end
+    end
+  end
+
   describe "get_creation/0" do
     test "returns undefined" do
       assert :erts_internal.get_creation() == :undefined
+    end
+  end
+
+  describe "group_leader/2" do
+    # The client-only test has no counterpart here:
+    # "returns true for a standard output device"
+
+    # Each test process has a group leader of its own, so no other test sees the change.
+    setup do
+      [group_leader: Process.group_leader(), other_creation: :erlang.system_info(:creation) + 1]
+    end
+
+    test "sets the group leader of the caller" do
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, self()) == true
+      assert Process.group_leader() == leader
+    end
+
+    test "sets a group leader that has ended or is of another creation of the local node", %{
+      other_creation: other_creation
+    } do
+      for leader <- [dead_pid(), remote_pid(node(), other_creation)] do
+        assert :erts_internal.group_leader(leader, self()) == true
+        assert Process.group_leader() == leader
+      end
+    end
+
+    test "does nothing for a process of another node", %{group_leader: group_leader} do
+      assert :erts_internal.group_leader(remote_pid(), remote_pid()) == true
+      assert Process.group_leader() == group_leader
+    end
+
+    test "returns badarg for a process that has ended", %{group_leader: group_leader} do
+      assert :erts_internal.group_leader(group_leader, dead_pid()) == :badarg
+    end
+
+    test "returns badarg if the group leader is not a PID", %{
+      group_leader: group_leader,
+      other_creation: other_creation
+    } do
+      for pid <- [self(), dead_pid(), remote_pid(node(), other_creation), remote_pid()] do
+        assert :erts_internal.group_leader(1, pid) == :badarg
+      end
+
+      assert Process.group_leader() == group_leader
+    end
+
+    test "returns badarg if the second argument is not a PID", %{group_leader: group_leader} do
+      for term <- [1, closed_port(), :nosuch_hologram] do
+        assert :erts_internal.group_leader(group_leader, term) == :badarg
+      end
+    end
+
+    test "raises ArgumentError for a PID of the local node from another creation", %{
+      group_leader: group_leader,
+      other_creation: other_creation
+    } do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader,
+                    [group_leader, remote_pid(node(), other_creation)]}
+    end
+
+    # The BEAM can give false here, when the other process has to set it itself.
+    test "sets the group leader of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, pid) in [true, false]
     end
   end
 
@@ -1319,6 +1431,60 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
     test "unknown item, not a port" do
       assert :erts_internal.port_info(1, :x) == :badtype
+    end
+  end
+
+  describe "process_flag/3" do
+    test "sets save_calls of the caller and gives its old value" do
+      assert :erts_internal.process_flag(self(), :save_calls, 5) == 0
+      assert :erts_internal.process_flag(self(), :save_calls, 10_000) == 5
+      assert :erts_internal.process_flag(self(), :save_calls, 0) == 10_000
+      assert :erts_internal.process_flag(self(), :save_calls, 0) == 0
+    end
+
+    test "sets save_calls of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+
+      assert process_flag_answer(pid, :save_calls, 5) == 0
+      assert process_flag_answer(pid, :save_calls, 6) == 5
+      assert process_flag_answer(pid, :save_calls, 0) == 6
+      assert :erts_internal.process_flag(self(), :save_calls, 0) == 0
+    end
+
+    test "another flag" do
+      assert :erts_internal.process_flag(self(), :priority, :high) == :badarg
+    end
+
+    test "flag that is not an atom" do
+      assert :erts_internal.process_flag(self(), 1, 1) == :badarg
+    end
+
+    test "bad value" do
+      assert :erts_internal.process_flag(self(), :save_calls, -1) == :badarg
+      assert :erts_internal.process_flag(self(), :save_calls, 10_001) == :badarg
+      assert :erts_internal.process_flag(self(), :save_calls, 1.0) == :badarg
+    end
+
+    test "process that has ended" do
+      assert :erts_internal.process_flag(dead_pid(), :save_calls, 1) == :badtype
+    end
+
+    test "process of another node" do
+      assert :erts_internal.process_flag(remote_pid(), :save_calls, 1) == :badtype
+    end
+
+    test "process of the client's node from another creation" do
+      pid = remote_pid(node(), :erlang.system_info(:creation) + 1)
+
+      assert :erts_internal.process_flag(pid, :save_calls, 1) == :badtype
+    end
+
+    test "not a PID" do
+      assert :erts_internal.process_flag(:a, :save_calls, 1) == :badtype
+    end
+
+    test "process that has ended, with a bad flag and value" do
+      assert :erts_internal.process_flag(dead_pid(), :priority, -1) == :badtype
     end
   end
 

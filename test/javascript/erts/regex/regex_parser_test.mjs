@@ -717,6 +717,48 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses ^ after an \\E as negation", () => {
+        assert.deepEqual(RegexParser.parse("[\\E^a]"), {
+          type: "class",
+          negated: true,
+          items: [lit("a")],
+        });
+      });
+
+      it("parses ^ after an empty quote as negation", () => {
+        assert.deepEqual(RegexParser.parse("[\\Q\\E^]]"), {
+          type: "class",
+          negated: true,
+          items: [lit("]")],
+        });
+      });
+
+      it("parses ^ after a space in extended-more mode as negation", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[ ^a]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: true, items: [lit("a")]},
+          ),
+        );
+      });
+
+      it("parses second ^ as literal", () => {
+        assert.deepEqual(RegexParser.parse("[^\\E^]"), {
+          type: "class",
+          negated: true,
+          items: [lit("^")],
+        });
+      });
+
+      it("parses quoted ^ as literal", () => {
+        assert.deepEqual(RegexParser.parse("[\\Q^\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("^")],
+        });
+      });
+
       it("parses [ as literal", () => {
         assert.deepEqual(RegexParser.parse("[[]"), {
           type: "class",
@@ -791,6 +833,27 @@ describe("RegexParser", () => {
             lit("]"),
           ),
         );
+      });
+
+      it("parses [: before nested [: as literal", () => {
+        assert.deepEqual(RegexParser.parse("[[:a[:digit:]]"), {
+          type: "class",
+          negated: false,
+          items: [
+            lit("["),
+            lit(":"),
+            lit("a"),
+            {type: "posixClass", name: "digit", negated: false},
+          ],
+        });
+      });
+
+      it("parses POSIX shape after quoted [ as literals", () => {
+        assert.deepEqual(RegexParser.parse("[\\Q[\\E:x:]"), {
+          type: "class",
+          negated: false,
+          items: [lit("["), lit(":"), lit("x"), lit(":")],
+        });
       });
 
       it("parses escaped characters", () => {
@@ -937,6 +1000,175 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses range over \\E before the dash", () => {
+        assert.deepEqual(RegexParser.parse("[a\\E-c]"), {
+          type: "class",
+          negated: false,
+          items: [range("a", "c")],
+        });
+      });
+
+      it("parses range over \\E after the dash", () => {
+        assert.deepEqual(RegexParser.parse("[a-\\Ec]"), {
+          type: "class",
+          negated: false,
+          items: [range("a", "c")],
+        });
+      });
+
+      it("parses range of one character", () => {
+        assert.deepEqual(RegexParser.parse("[a-a]"), {
+          type: "class",
+          negated: false,
+          items: [range("a", "a")],
+        });
+      });
+
+      it("parses range to quoted ]", () => {
+        assert.deepEqual(RegexParser.parse("[!-\\Q]\\E]"), {
+          type: "class",
+          negated: false,
+          items: [range("!", "]")],
+        });
+      });
+
+      it("parses range to quoted -", () => {
+        assert.deepEqual(RegexParser.parse("[+-\\Q-\\E]"), {
+          type: "class",
+          negated: false,
+          items: [range("+", "-")],
+        });
+      });
+
+      it("parses range from -", () => {
+        assert.deepEqual(RegexParser.parse("[--a]"), {
+          type: "class",
+          negated: false,
+          items: [range("-", "a")],
+        });
+      });
+
+      it("parses - before \\E and ] as literal", () => {
+        assert.deepEqual(RegexParser.parse("[a-\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("a"), lit("-")],
+        });
+      });
+
+      it("ends class at ] after - and \\E", () => {
+        assert.deepEqual(
+          RegexParser.parse("[!-\\E]]"),
+          concat(
+            {type: "class", negated: false, items: [lit("!"), lit("-")]},
+            lit("]"),
+          ),
+        );
+      });
+
+      it("parses - before empty quote and ] as literal", () => {
+        assert.deepEqual(RegexParser.parse("[a-\\Q\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("a"), lit("-")],
+        });
+      });
+
+      it("parses - between two \\E as literal", () => {
+        assert.deepEqual(RegexParser.parse("[a\\E-\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("a"), lit("-")],
+        });
+      });
+
+      it("parses - after shorthand and before \\E as literal", () => {
+        assert.deepEqual(RegexParser.parse("[\\d-\\E]"), {
+          type: "class",
+          negated: false,
+          items: [{type: "shorthand", letter: "d", negated: false}, lit("-")],
+        });
+      });
+
+      it("parses - after POSIX class before ] as literal", () => {
+        assert.deepEqual(RegexParser.parse("[[:digit:]-]"), {
+          type: "class",
+          negated: false,
+          items: [
+            {type: "posixClass", name: "digit", negated: false},
+            lit("-"),
+          ],
+        });
+      });
+
+      it("parses two - before \\E as literals", () => {
+        assert.deepEqual(RegexParser.parse("[--\\E]"), {
+          type: "class",
+          negated: false,
+          items: [lit("-"), lit("-")],
+        });
+      });
+
+      it("parses range over space before the dash in extended-more mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[a -c]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [range("a", "c")]},
+          ),
+        );
+      });
+
+      it("parses range over space after the dash in extended-more mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[a- b]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [range("a", "b")]},
+          ),
+        );
+      });
+
+      it("parses range from escaped tab in extended-more mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[\\t- b]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [range("\t", "b")]},
+          ),
+        );
+      });
+
+      it("parses - after ignored tab in extended-more mode as literal", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[\t- b]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [lit("-"), lit("b")]},
+          ),
+        );
+      });
+
+      it("parses range from - over spaces in extended-more mode", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[ - -a]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [range("-", "a")]},
+          ),
+        );
+      });
+
+      it("parses - before \\E, space and ] in extended-more mode as literal", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?xx)[a-\\E ]"),
+          concat(
+            {type: "optionSetting", reset: false, set: "xx", unset: ""},
+            {type: "class", negated: false, items: [lit("a"), lit("-")]},
+          ),
+        );
+      });
+
       it("raises on unterminated class", () => {
         assertRegexParseError(
           "[abc",
@@ -981,6 +1213,98 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on POSIX class name with space", () => {
+        assertRegexParseError("[[:al pha:]]", "unknown POSIX class name", 11);
+      });
+
+      it("raises on POSIX class name with non-ASCII letter", () => {
+        assertRegexParseError("[[:é:]]", "unknown POSIX class name", 6);
+      });
+
+      it("raises on POSIX class name with \\E", () => {
+        assertRegexParseError("[[:alpha\\E:]]", "unknown POSIX class name", 12);
+      });
+
+      it("raises on POSIX class name with escaped ]", () => {
+        assertRegexParseError("[[:a\\]b:]]", "unknown POSIX class name", 9);
+      });
+
+      it("raises on POSIX class name with escaped backslash", () => {
+        assertRegexParseError("[[:a\\\\:]]", "unknown POSIX class name", 8);
+      });
+
+      it("raises on POSIX class name with [ before other terminator", () => {
+        assertRegexParseError("[[:a[.b:]]", "unknown POSIX class name", 9);
+      });
+
+      it("raises on word start class with other members", () => {
+        assertRegexParseError("[a[:<:]]", "unknown POSIX class name", 7);
+      });
+
+      it("raises on POSIX class name outside class with non-alphanumeric characters", () => {
+        assertRegexParseError(
+          "[:a-z:]",
+          "POSIX named classes are supported only within a class",
+          7,
+        );
+      });
+
+      it("raises on [.name.] in class", () => {
+        assertRegexParseError(
+          "[[.a.]]",
+          "POSIX collating elements are not supported",
+          6,
+        );
+      });
+
+      it("raises on [=name=] in class", () => {
+        assertRegexParseError(
+          "[[=a=]]",
+          "POSIX collating elements are not supported",
+          6,
+        );
+      });
+
+      it("raises on [.name.] outside class", () => {
+        assertRegexParseError(
+          "[.a-z.]",
+          "POSIX collating elements are not supported",
+          7,
+        );
+      });
+
+      it("raises on [=name=] outside class", () => {
+        assertRegexParseError(
+          "[=a=]",
+          "POSIX collating elements are not supported",
+          5,
+        );
+      });
+
+      it("raises on range ending with [.name.] before the collating error", () => {
+        assertRegexParseError(
+          "[a-[.a.]]",
+          "invalid range in character class",
+          8,
+        );
+      });
+
+      it("raises on range ending with unknown POSIX class before the name error", () => {
+        assertRegexParseError(
+          "[z-[:x:]]",
+          "invalid range in character class",
+          8,
+        );
+      });
+
+      it("raises on [.name.] after shorthand and - before the collating error", () => {
+        assertRegexParseError(
+          "[\\d-[.a.]]",
+          "invalid range in character class",
+          4,
+        );
+      });
+
       it("raises on POSIX class as range endpoint", () => {
         assertRegexParseError(
           "[a-[:digit:]]",
@@ -991,6 +1315,16 @@ describe("RegexParser", () => {
 
       it("raises on \\N in class", () => {
         assertRegexParseError("[\\N]", "\\N is not supported in a class", 3);
+      });
+
+      it("raises on \\N{name} form in class", () => {
+        for (const source of ["[\\N{foo}]", "[\\N{2}]", "[\\N{}]", "[\\N{"]) {
+          assertRegexParseError(
+            source,
+            "PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u",
+            4,
+          );
+        }
       });
 
       it("raises on \\R in class", () => {
@@ -1017,6 +1351,16 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on assertion escapes in class", () => {
+        for (const letter of ["A", "B", "G", "K", "Z", "z"]) {
+          assertRegexParseError(
+            `[\\${letter}]`,
+            "escape sequence is invalid in character class",
+            3,
+          );
+        }
+      });
+
       it("raises on octal escape above \\377 in 8-bit mode", () => {
         assertRegexParseError(
           "[\\777]",
@@ -1035,6 +1379,185 @@ describe("RegexParser", () => {
 
       it("raises on shorthand as range endpoint", () => {
         assertRegexParseError("[a-\\d]", "invalid range in character class", 5);
+      });
+
+      it("raises on POSIX class as range start", () => {
+        assertRegexParseError(
+          "[[:digit:]-a]",
+          "invalid range in character class",
+          11,
+        );
+      });
+
+      it("raises on property as range start", () => {
+        assertRegexParseError(
+          "[\\p{L}-a]",
+          "invalid range in character class",
+          7,
+        );
+      });
+
+      it("raises on shorthand and - separated by \\E", () => {
+        assertRegexParseError(
+          "[\\d\\E-a]",
+          "invalid range in character class",
+          6,
+        );
+      });
+
+      it("raises on shorthand and - separated by space in extended-more mode", () => {
+        assertRegexParseError(
+          "(?xx)[\\d -a]",
+          "invalid range in character class",
+          10,
+        );
+      });
+
+      it("raises right after the dash when skipped characters follow it", () => {
+        assertRegexParseError(
+          "[\\d-\\E\\Ea]",
+          "invalid range in character class",
+          4,
+        );
+      });
+
+      it("raises on shorthand after shorthand and -", () => {
+        assertRegexParseError(
+          "[\\d-\\w]",
+          "invalid range in character class",
+          4,
+        );
+      });
+
+      it("raises on \\N after shorthand and - before the range error", () => {
+        assertRegexParseError(
+          "[\\d-\\N]",
+          "\\N is not supported in a class",
+          6,
+        );
+      });
+
+      it("raises on \\Z after shorthand and - before the range error", () => {
+        assertRegexParseError(
+          "[\\d-\\Z]",
+          "escape sequence is invalid in character class",
+          6,
+        );
+      });
+
+      it("raises on range out of order over skipped characters", () => {
+        assertRegexParseError(
+          "[z\\E-\\Ea]",
+          "range out of order in character class",
+          8,
+        );
+      });
+
+      it("raises on class unterminated after shorthand and -", () => {
+        assertRegexParseError(
+          "[\\d-",
+          "missing terminating ] for character class",
+          4,
+        );
+      });
+
+      it("raises on class unterminated after - and quote start", () => {
+        assertRegexParseError(
+          "[a-\\Q",
+          "missing terminating ] for character class",
+          5,
+        );
+      });
+
+      it("raises on class unterminated after - and space in extended-more mode", () => {
+        assertRegexParseError(
+          "(?xx)[a- ",
+          "missing terminating ] for character class",
+          9,
+        );
+      });
+
+      it("parses word start class", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("[[:<:]]"),
+          concat(
+            {type: "anchor", kind: "wordBoundary"},
+            {
+              type: "lookaround",
+              direction: "ahead",
+              negated: false,
+              atomic: true,
+              content: {type: "shorthand", letter: "w", negated: false},
+            },
+          ),
+        );
+      });
+
+      it("parses word end class", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("[[:>:]]"),
+          concat(
+            {type: "anchor", kind: "wordBoundary"},
+            {
+              type: "lookaround",
+              direction: "behind",
+              negated: false,
+              atomic: true,
+              content: {type: "shorthand", letter: "w", negated: false},
+            },
+          ),
+        );
+      });
+
+      it("applies quantifier after word start class to its lookaround", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("a[[:<:]]?b"),
+          concat(
+            lit("a"),
+            {type: "anchor", kind: "wordBoundary"},
+            quant(0, 1, "greedy", {
+              type: "lookaround",
+              direction: "ahead",
+              negated: false,
+              atomic: true,
+              content: {type: "shorthand", letter: "w", negated: false},
+            }),
+            lit("b"),
+          ),
+        );
+      });
+
+      it("parses word start class with ucp option", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("[[:<:]]", {ucp: true}),
+          concat(
+            {type: "anchor", kind: "wordBoundary"},
+            {
+              type: "lookaround",
+              direction: "ahead",
+              negated: false,
+              atomic: true,
+              content: {type: "unicodeProperty", name: "Xwd", negated: false},
+            },
+          ),
+        );
+      });
+
+      it("parses word end class with UCP start option", () => {
+        assert.deepStrictEqual(
+          RegexParser.parse("(*UCP)[[:>:]]"),
+          concat(
+            {type: "startOption", name: "UCP", value: null},
+            {type: "anchor", kind: "wordBoundary"},
+            {
+              type: "lookaround",
+              direction: "behind",
+              negated: false,
+              atomic: true,
+              content: {type: "unicodeProperty", name: "Xwd", negated: false},
+            },
+          ),
+        );
       });
     });
 
@@ -1761,6 +2284,45 @@ describe("RegexParser", () => {
         );
       });
 
+      it("ignores Unicode pattern whitespace", () => {
+        assert.deepEqual(
+          RegexParser.parse("a\u0085\u200e\u200f\u2028\u2029b", {
+            extended: true,
+            unicode: true,
+          }),
+          concat(lit("a"), lit("b")),
+        );
+      });
+
+      it("keeps no-break space literal", () => {
+        assert.deepEqual(
+          RegexParser.parse("a\u00a0b", {extended: true}),
+          concat(lit("a"), lit("\u00a0"), lit("b")),
+        );
+      });
+
+      it("ends # comment at the newline of the newline option", () => {
+        assert.deepEqual(
+          RegexParser.parse("a #c\nb\rd", {extended: true, newline: "cr"}),
+          concat(lit("a"), lit("d")),
+        );
+      });
+
+      it("ends # comment at the newline of the last newline verb", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*CR)(*NUL)a #c\nb\rd\0e", {
+            extended: true,
+            newline: "crlf",
+          }),
+          concat(
+            {type: "startOption", name: "CR", value: null},
+            {type: "startOption", name: "NUL", value: null},
+            lit("a"),
+            lit("e"),
+          ),
+        );
+      });
+
       it("keeps escaped space literal", () => {
         assert.deepEqual(
           RegexParser.parse("a\\ b", {extended: true}),
@@ -2146,6 +2708,44 @@ describe("RegexParser", () => {
           "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
           18,
         );
+      });
+
+      it("restores parse options after alpha assertion closes", () => {
+        assertRegexParseError(
+          "(*pla:(?J))(?<x>a)(?<x>b)",
+          "two named subpatterns have the same name (PCRE2_DUPNAMES not set)",
+          23,
+        );
+      });
+
+      it("restores parse options after assertion condition closes", () => {
+        assert.deepEqual(RegexParser.parse("(?(?=(?x)a) b)"), {
+          type: "conditional",
+          condition: {
+            kind: "assertion",
+            assertion: {
+              type: "lookaround",
+              direction: "ahead",
+              negated: false,
+              atomic: true,
+              content: concat(
+                {type: "optionSetting", reset: false, set: "x", unset: ""},
+                lit("a"),
+              ),
+            },
+          },
+          yes: concat(lit(" "), lit("b")),
+          no: null,
+        });
+      });
+
+      it("parses option setting without letters", () => {
+        assert.deepEqual(RegexParser.parse("(?)"), {
+          type: "optionSetting",
+          reset: false,
+          set: "",
+          unset: "",
+        });
       });
 
       it("parses ASCII option pair", () => {
@@ -2632,6 +3232,20 @@ describe("RegexParser", () => {
         );
       });
 
+      it("skips ignored chars before the mode suffix", () => {
+        assert.deepEqual(
+          RegexParser.parse("a* \\E\\Q\\E(?#c) #d\n?", {extended: true}),
+          quant(0, null, "lazy", lit("a")),
+        );
+      });
+
+      it("doesn't read a quoted ? as the mode suffix", () => {
+        assert.deepEqual(
+          RegexParser.parse("a*\\Q?\\E"),
+          concat(quant(0, null, "greedy", lit("a")), lit("?")),
+        );
+      });
+
       it("binds to the last atom only", () => {
         assert.deepEqual(
           RegexParser.parse("ab*"),
@@ -2681,6 +3295,22 @@ describe("RegexParser", () => {
           "a**",
           "quantifier does not follow a repeatable item",
           3,
+        );
+      });
+
+      it("raises before the mode suffix", () => {
+        assertRegexParseError(
+          "^*?a",
+          "quantifier does not follow a repeatable item",
+          2,
+        );
+      });
+
+      it("raises when quantifier follows option setting", () => {
+        assertRegexParseError(
+          "a(?i)*",
+          "quantifier does not follow a repeatable item",
+          6,
         );
       });
 
@@ -3121,6 +3751,18 @@ describe("RegexParser", () => {
         assertRegexParseError("\\p", "malformed \\P or \\p sequence", 2);
       });
 
+      it("raises on \\p followed by a char that isn't a letter", () => {
+        for (const source of ["\\p1", "\\P1", "\\p-", "\\pé"]) {
+          assertRegexParseError(source, "malformed \\P or \\p sequence", 3);
+        }
+      });
+
+      it("raises on \\p followed by a char that isn't a letter in class", () => {
+        for (const source of ["[\\p]", "[\\p1]", "[\\p-a]"]) {
+          assertRegexParseError(source, "malformed \\P or \\p sequence", 4);
+        }
+      });
+
       it("raises on unterminated property braces", () => {
         assertRegexParseError("\\p{L", "malformed \\P or \\p sequence", 4);
       });
@@ -3197,6 +3839,16 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("a(*SKIP:x)"),
           concat(lit("a"), {type: "verb", verb: "skip", name: "x"}),
+        );
+      });
+
+      it("wraps quantified (*ACCEPT) in a non-capturing group", () => {
+        assert.deepEqual(
+          RegexParser.parse("(*ACCEPT)?"),
+          quant(0, 1, "greedy", {
+            type: "nonCapturingGroup",
+            content: {type: "verb", verb: "accept", name: null},
+          }),
         );
       });
 

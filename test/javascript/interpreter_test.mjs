@@ -4229,12 +4229,12 @@ describe("Interpreter", () => {
           Interpreter.callAnonymousFunctionSync(
             fun,
             [Type.integer(1)],
-            "URI.encode/2",
+            "IO.warn_once/3",
           ),
         "Hologram.MisuseError",
         buildCantWaitErrorMsg(
           "the anonymous function in Aaa.Bbb",
-          "it was called from URI.encode/2, which can't wait for it",
+          "it was called from IO.warn_once/3, which can't wait for it",
         ),
       );
     });
@@ -13294,6 +13294,22 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("isProcessExit()", () => {
+    it("returns true for a process exit", () => {
+      const error = new ProcessExit(Type.atom("my_reason"));
+
+      assert.isTrue(Interpreter.isProcessExit(error));
+    });
+
+    it("returns false for any other thrown value", () => {
+      assert.isFalse(
+        Interpreter.isProcessExit(new HologramBoxedError(Type.atom("badarg"))),
+      );
+
+      assert.isFalse(Interpreter.isProcessExit(null));
+    });
+  });
+
   describe("isStrictlyEqual()", () => {
     const isStrictlyEqual = Interpreter.isStrictlyEqual;
 
@@ -20669,6 +20685,94 @@ describe("Interpreter", () => {
 
       assert.equal(boxedErrorMessage(caught), "(ArgumentError) argument error");
     });
+
+    describe("from a private port", () => {
+      const buildFrame = (module, functionName, arity) => ({
+        module,
+        function: functionName,
+        arityOrArgs: arity,
+        file: null,
+        line: null,
+        errorInfo: null,
+      });
+
+      const args = [Type.atom("a"), Type.atom("b")];
+      const callerFrame = buildFrame("my_module", "my_fun", 1);
+
+      // Raises as my_port:my_port_fun/2 with the given frames on the stack, outermost first, and
+      // returns the frames under the raising one.
+      const outerFrames = (...frames) => {
+        frames.forEach((frame) => CallStack.push(frame));
+
+        try {
+          Interpreter.raiseBifError("badarg", "my_port", "my_port_fun", args);
+        } catch (error) {
+          assert.equal(error.stacktrace[0].function, "my_port_fun");
+          assert.deepStrictEqual(
+            error.stacktrace[0].arityOrArgs,
+            Type.list(args),
+          );
+
+          return error.stacktrace.slice(1);
+        }
+
+        assert.fail("nothing was raised");
+      };
+
+      it("drops the frame of the function it raises for", () => {
+        const result = outerFrames(
+          callerFrame,
+          buildFrame("my_port", "my_port_fun", 2),
+          buildFrame("my_port", "_my_private_fun", 3),
+        );
+
+        assert.deepStrictEqual(result, [callerFrame]);
+      });
+
+      it("drops only one frame of the function it raises for", () => {
+        const recursiveFrame = buildFrame("my_port", "my_port_fun", 2);
+
+        const result = outerFrames(
+          callerFrame,
+          recursiveFrame,
+          buildFrame("my_port", "my_port_fun", 2),
+          buildFrame("my_port", "_my_private_fun", 3),
+        );
+
+        assert.deepStrictEqual(result, [recursiveFrame, callerFrame]);
+      });
+
+      it("keeps the frame of another function", () => {
+        for (const frame of [
+          buildFrame("my_port", "my_other_fun", 2),
+          buildFrame("my_port", "my_port_fun", 1),
+          buildFrame("my_other_port", "my_port_fun", 2),
+        ]) {
+          CallStack.reset();
+
+          const result = outerFrames(
+            callerFrame,
+            frame,
+            buildFrame("my_port", "_my_private_fun", 3),
+          );
+
+          assert.deepStrictEqual(result, [frame, callerFrame]);
+        }
+      });
+
+      it("keeps the frame when the raising port is public or of another module", () => {
+        for (const ownFrame of [
+          buildFrame("my_port", "my_port_fun", 2),
+          buildFrame("my_other_port", "_my_private_fun", 3),
+        ]) {
+          CallStack.reset();
+          const frame = buildFrame("my_port", "my_port_fun", 2);
+          const result = outerFrames(callerFrame, frame, ownFrame);
+
+          assert.deepStrictEqual(result, [frame, callerFrame]);
+        }
+      });
+    });
   });
 
   describe("raiseBitstringConstructionError()", () => {
@@ -21219,6 +21323,33 @@ describe("Interpreter", () => {
 
     beforeEach(() => {
       CallStack.reset();
+    });
+
+    it("keeps the caller of a function with a name like a private port's that calls itself", () => {
+      const frame = {
+        module: "MyModule",
+        function: "_my_fun",
+        arityOrArgs: 1,
+        file: "lib/my_module.ex",
+        line: 11,
+        errorInfo: null,
+      };
+
+      CallStack.push(frame);
+      CallStack.push({...frame});
+
+      let caught;
+
+      try {
+        Interpreter.raiseFunctionClauseError("MyModule", "_my_fun", 1, [
+          Type.atom("a"),
+        ]);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.equal(caught.stacktrace.length, 2);
+      assert.equal(caught.stacktrace[1], frame);
     });
 
     it("replaces the function's own frame with an args-bearing raising frame", () => {

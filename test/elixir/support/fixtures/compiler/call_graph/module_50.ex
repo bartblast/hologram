@@ -1,27 +1,16 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module50 do
-  use Hologram.Page
+  @compile {:inline, my_fun_4: 1}
 
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module24
-  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module51
+  def my_fun_1(value) when is_number(value) or is_binary(value), do: my_fun_2(value)
 
-  route "/hologram-test-fixtures-compiler-callgraph-module50"
+  def my_fun_3(value), do: {:ok, my_fun_4(value)}
 
-  layout Hologram.Test.Fixtures.LayoutFixture
+  def my_fun_5(<<size, data::binary-size(size)>>), do: data
 
-  state :result, :string
-  state :wrapper, :map
+  def my_fun_6(<<codepoint::utf16, _rest::binary>>), do: codepoint
 
-  def init(_params, component, _server) do
-    put_state(component, wrapper: %Module51{schema: Module24})
-  end
+  defp my_fun_2(<<first, _rest::binary>> = value) when first > 9, do: value
 
-  def template do
-    ~HOLO"Module50 template"
-  end
-
-  # Only the struct's String.Chars implementation calls a reflection function of the schema.
-  def action(:print, _params, component) do
-    put_state(component, :result, to_string(component.state.wrapper))
-  end
+  defp my_fun_4(value) when is_pid(value), do: value
 end

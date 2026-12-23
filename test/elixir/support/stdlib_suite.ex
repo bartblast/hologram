@@ -8,16 +8,38 @@ defmodule Hologram.Test.StdlibSuite do
 
   @compile_script_path Path.join(__DIR__, "stdlib_compile.exs")
 
-  @enforce_keys [:kind, :modules, :beam_dir, :cases]
-  defstruct [:kind, :modules, :beam_dir, :cases]
+  # The functions Common Test calls around the suite, its groups and its cases, all optional.
+  @otp_callbacks [
+    init_per_suite: 1,
+    end_per_suite: 1,
+    init_per_group: 2,
+    end_per_group: 2,
+    init_per_testcase: 2,
+    end_per_testcase: 2
+  ]
+
+  @enforce_keys [:kind, :modules, :beam_dir, :cases, :callbacks]
+  defstruct [:kind, :modules, :beam_dir, :cases, :callbacks, called: [], helpers: []]
+
+  # A place where a group is used. A group that is used twice has two ids.
+  @type group :: %{id: pos_integer, name: atom}
+
+  # The groups are the ones the case sits in, outermost first. An ExUnit case has none.
+  @type suite_case :: %{module: module, name: atom, groups: [group]}
 
   # The modules include the ones without cases, like the helpers of an ExUnit test file. The cases
-  # are in source order, or in the order of all/0 for a Common Test suite.
+  # are in source order, or in the order of all/0 for a Common Test suite. The callbacks are the ones
+  # of Common Test the suite's module exports. An ExUnit test file has none. The called modules are
+  # the ones the suite calls by a name known only at run time. The helpers are the modules beside a
+  # Common Test suite that it calls. They're apart from its modules, since they have no callbacks.
   @type t :: %__MODULE__{
           kind: :elixir | :otp,
           modules: [module],
           beam_dir: Path.t(),
-          cases: [{module, atom}]
+          cases: [suite_case],
+          callbacks: [{atom, arity}],
+          called: [module],
+          helpers: [module]
         }
 
   @doc """
@@ -47,15 +69,24 @@ defmodule Hologram.Test.StdlibSuite do
 
     cases =
       for module <- modules,
-          exports?(module, :__ex_unit__),
+          exports?(module, :__ex_unit__, 0),
           test <- module.__ex_unit__().tests,
-          do: {module, test.name}
+          do: %{module: module, name: test.name, groups: []}
 
-    %__MODULE__{kind: :elixir, modules: modules, beam_dir: beam_dir, cases: cases}
+    %__MODULE__{
+      kind: :elixir,
+      modules: modules,
+      beam_dir: beam_dir,
+      cases: cases,
+      callbacks: []
+    }
   end
 
   @doc """
-  Compiles the Common Test suite. A case that is in several groups is listed once.
+  Compiles the Common Test suite and the helper modules beside it that it calls, directly or through
+  another helper. Another suite is never a helper. A case that is in several groups, or several
+  times in one, is listed once per place, since Common Test runs it in each. The properties of the
+  groups, like `repeat` or `shuffle`, are ignored.
   """
   @spec compile_otp!(Path.t(), Path.t()) :: t
   def compile_otp!(path, beam_dir) do
@@ -64,52 +95,38 @@ defmodule Hologram.Test.StdlibSuite do
 
     File.mkdir_p!(beam_dir)
 
-    include_dir =
+    [module | helpers] =
       path
-      |> Path.dirname()
-      |> String.to_charlist()
-
-    opts = [:binary, :debug_info, :return_errors, :nowarn_export_all, {:i, include_dir}]
-
-    result =
-      path
-      |> String.to_charlist()
-      |> :compile.file(opts)
-
-    module =
-      case result do
-        {:ok, module, binary} ->
-          beam_dir
-          |> Path.join("#{module}.beam")
-          |> File.write!(binary)
-
-          module
-
-        {:error, errors, _warnings} ->
-          raise "compiling #{path} failed:\n#{format_errors(errors)}"
-      end
+      |> compile_with_helpers!(beam_dir, [])
+      |> Enum.reverse()
 
     Code.prepend_path(beam_dir)
 
-    groups = if exports?(module, :groups), do: module.groups(), else: []
+    groups = if exports?(module, :groups, 0), do: module.groups(), else: []
 
-    cases =
-      module.all()
-      |> case_names(groups)
-      |> Enum.uniq()
-      |> Enum.map(&{module, &1})
+    {cases, _next_id} = list_cases(module.all(), %{groups: groups, module: module, path: []}, 1)
 
-    %__MODULE__{kind: :otp, modules: [module], beam_dir: beam_dir, cases: cases}
+    callbacks =
+      Enum.filter(@otp_callbacks, fn {name, arity} -> exports?(module, name, arity) end)
+
+    %__MODULE__{
+      kind: :otp,
+      modules: [module],
+      beam_dir: beam_dir,
+      cases: cases,
+      callbacks: callbacks,
+      helpers: helpers
+    }
   end
 
   @doc """
-  Takes the suite's BEAM dir off the code path and purges its modules.
+  Takes the suite's BEAM dir off the code path and purges its modules and helpers.
   """
   @spec unload(t()) :: :ok
   def unload(suite) do
     Code.delete_path(suite.beam_dir)
 
-    for module <- suite.modules do
+    for module <- suite.modules ++ suite.helpers do
       :code.purge(module)
       :code.delete(module)
       :code.purge(module)
@@ -118,26 +135,51 @@ defmodule Hologram.Test.StdlibSuite do
     :ok
   end
 
-  defp case_names(members, groups) do
-    Enum.flat_map(members, fn
-      name when is_atom(name) -> [name]
-      {:testcase, name, _props} -> [name]
-      {:group, name} -> group_case_names(name, groups)
-      {:group, name, _props} -> group_case_names(name, groups)
-      {:group, name, _props, _subgroup_props} -> group_case_names(name, groups)
-      group -> case_names(group_members(group), groups)
+  # Compiles the Erlang file, and then the helpers it calls that aren't compiled yet. Returns all the
+  # compiled modules, the last one first.
+  defp compile_with_helpers!(path, beam_dir, compiled) do
+    dir = Path.dirname(path)
+
+    opts = [
+      :binary,
+      :debug_info,
+      :return_errors,
+      :nowarn_export_all,
+      {:i, String.to_charlist(dir)}
+    ]
+
+    result =
+      path
+      |> String.to_charlist()
+      |> :compile.file(opts)
+
+    {module, binary} =
+      case result do
+        {:ok, module, binary} ->
+          {module, binary}
+
+        {:error, errors, _warnings} ->
+          raise "compiling #{path} failed:\n#{format_errors(errors)}"
+      end
+
+    beam_dir
+    |> Path.join("#{module}.beam")
+    |> File.write!(binary)
+
+    {:ok, {^module, [imports: imports]}} = :beam_lib.chunks(binary, [:imports])
+
+    imports
+    |> Enum.map(&elem(&1, 0))
+    |> Enum.uniq()
+    |> Enum.reduce([module | compiled], fn called, compiled ->
+      helper_path = Path.join(dir, "#{called}.erl")
+
+      if called not in compiled and not String.ends_with?("#{called}", "_SUITE") and
+           File.regular?(helper_path),
+         do: compile_with_helpers!(helper_path, beam_dir, compiled),
+         else: compiled
     end)
   end
-
-  defp group_case_names(name, groups) do
-    groups
-    |> List.keyfind!(name, 0)
-    |> group_members()
-    |> case_names(groups)
-  end
-
-  defp group_members({_name, members}), do: members
-  defp group_members({_name, _props, members}), do: members
 
   # The elixir script of the running Elixir, which may not be the one in PATH.
   defp elixir_path do
@@ -147,9 +189,9 @@ defmodule Hologram.Test.StdlibSuite do
     |> Path.expand()
   end
 
-  defp exports?(module, function) do
+  defp exports?(module, function, arity) do
     Code.ensure_loaded!(module)
-    function_exported?(module, function, 0)
+    function_exported?(module, function, arity)
   end
 
   defp format_errors(errors) do
@@ -161,4 +203,38 @@ defmodule Hologram.Test.StdlibSuite do
   defp format_location({line, column}), do: "#{line}:#{column}:"
   defp format_location(:none), do: ""
   defp format_location(line), do: "#{line}:"
+
+  defp group_members({_name, members}), do: members
+  defp group_members({_name, _props, members}), do: members
+
+  # Returns the cases together with the next free group id. The path in the context is innermost
+  # first.
+  defp list_cases(members, context, next_id) do
+    Enum.flat_map_reduce(members, next_id, fn
+      name, next_id when is_atom(name) ->
+        {[suite_case(name, context)], next_id}
+
+      {:testcase, name, _props}, next_id ->
+        {[suite_case(name, context)], next_id}
+
+      member, next_id ->
+        group = resolve_group(member, context.groups)
+        path = [%{id: next_id, name: elem(group, 0)} | context.path]
+
+        group
+        |> group_members()
+        |> list_cases(%{context | path: path}, next_id + 1)
+    end)
+  end
+
+  defp resolve_group({:group, name}, groups), do: List.keyfind!(groups, name, 0)
+  defp resolve_group({:group, name, _props}, groups), do: List.keyfind!(groups, name, 0)
+
+  defp resolve_group({:group, name, _props, _subgroup_props}, groups),
+    do: List.keyfind!(groups, name, 0)
+
+  defp resolve_group(group, _groups), do: group
+
+  defp suite_case(name, context),
+    do: %{module: context.module, name: name, groups: Enum.reverse(context.path)}
 end

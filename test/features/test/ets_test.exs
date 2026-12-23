@@ -47,6 +47,26 @@ defmodule HologramFeatureTests.EtsTest do
     |> assert_text(css("#result"), inspect(Page1.use_table_names()))
   end
 
+  feature "table info and settings are the same as on the server", %{session: session} do
+    session
+    |> visit(Page1)
+    |> click(button("Use table settings"))
+    |> assert_text(css("#result"), inspect(Page1.use_table_settings(), limit: :infinity))
+  end
+
+  feature "giving away a table raises the same errors as on the server", %{session: session} do
+    # The browser shows repeated spaces as one.
+    expected =
+      Page1.test_give_away_errors()
+      |> inspect()
+      |> String.replace("  ", " ")
+
+    session
+    |> visit(Page1)
+    |> click(button("Test give away errors"))
+    |> assert_text(css("#result"), expected)
+  end
+
   feature "a counter with a missing key raises the same error as on the server", %{
     session: session
   } do

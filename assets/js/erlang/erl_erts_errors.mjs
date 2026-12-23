@@ -44,6 +44,7 @@ const Erlang_Erl_Erts_Errors = {
       not_binary: "not a binary",
       not_bitstring: "not a bitstring",
       not_cons: "not a nonempty list",
+      not_device: "not a valid device type",
       not_float: "not a float",
       not_fun: "not a fun",
       not_integer: "not an integer",
@@ -168,13 +169,25 @@ const Erlang_Erl_Erts_Errors = {
     const isLocal = (term) =>
       ERTS.nodeTable.isLocal(term.node, term.segments.at(-1));
 
-    const mustBeLocalPid = (term) => {
+    // localError is the error for a local PID.
+    const mustBeLocalPid = (term, localError = "") => {
       if (!Type.isPid(term)) {
         return "not_pid";
       }
 
-      return isLocal(term) ? "" : "not_local_pid";
+      return isLocal(term) ? localError : "not_local_pid";
     };
+
+    // Mirrors OTP's must_be_local_pid/1, which compares only the node names.
+    const mustBePidOfOwnNode = (term) => {
+      if (!Type.isPid(term)) {
+        return "not_pid";
+      }
+
+      return term.node === ERTS.nodeTable.CLIENT_NODE ? "" : "not_local_pid";
+    };
+
+    const mustBePid = (term) => (Type.isPid(term) ? "" : "not_pid");
 
     const mustBeLocalPort = (term) => {
       if (Type.isPort(term)) {
@@ -327,6 +340,9 @@ const Erlang_Erl_Erts_Errors = {
       case "trunc":
         return ["not_number"];
 
+      case "alias":
+        return args?.length === 1 ? [mustBeOptionList(args[0])] : [];
+
       case "append_element":
         return ["not_tuple"];
 
@@ -429,6 +445,34 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "binary_part": {
+        if (args?.length === 2) {
+          const [bin, range] = args;
+
+          if (
+            !Type.isTuple(range) ||
+            Type.tupleSize(range) !== 2 ||
+            !Type.tupleToArray(range).every(Type.isInteger)
+          ) {
+            return [mustBeBinary(bin), "not a valid {Pos,Length} tuple"];
+          }
+
+          const errors = Erlang_Erl_Erts_Errors["_format_erlang_error/3"](
+            fun,
+            Type.list([bin, ...Type.tupleToArray(range)]),
+            cause,
+          );
+
+          // OTP's clause matches only three fragments, so it crashes when the position is past the
+          // end of the binary, and the error message has no details then.
+          if (errors.length !== 3) {
+            return [];
+          }
+
+          return errors[1] === "" && errors[2] === ""
+            ? [errors[0]]
+            : [errors[0], "range"];
+        }
+
         if (args?.length !== 3) {
           return [];
         }
@@ -464,8 +508,9 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "bit_size":
+      case "bitstring_to_list":
       case "byte_size":
-        return ["not_bitstring"];
+        return args?.length === 1 ? ["not_bitstring"] : [];
 
       case "cancel_timer":
       case "demonitor":
@@ -508,8 +553,35 @@ const Erlang_Erl_Erts_Errors = {
         return elementFragments(args[0], args[1]);
       }
 
+      case "display_string": {
+        if (args?.length === 1) {
+          return ["not_string"];
+        }
+
+        if (args?.length !== 2) {
+          return [];
+        }
+
+        // OTP has a text for each POSIX error here. This is the only one the client gives.
+        if (Type.isAtom(cause) && Type.atomToString(cause) === "enxio") {
+          return ["no such device or address (enxio)"];
+        }
+
+        return Type.isAtom(args[0]) &&
+          ["stdin", "stdout", "stderr"].includes(Type.atomToString(args[0]))
+          ? ["", "not_string"]
+          : ["not_device"];
+      }
+
       case "exit":
-        return args?.length === 2 ? ["bad_destination"] : [];
+      case "exit_signal":
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        return args.length === 3 && isCause("badopt")
+          ? ["", "", mustBeOptionList(args[2])]
+          : ["bad_destination"];
 
       case "fun_info": {
         if (args?.length === 1) {
@@ -524,6 +596,9 @@ const Erlang_Erl_Erts_Errors = {
           ? ["", "invalid item"]
           : ["not_fun"];
       }
+
+      case "fun_info_mfa":
+        return args?.length === 1 ? ["not_fun"] : [];
 
       case "function_exported":
       case "make_fun": {
@@ -540,6 +615,11 @@ const Erlang_Erl_Erts_Errors = {
 
       case "get_cookie":
         return args?.length === 1 ? [mustBeAtom(args[0])] : [];
+
+      case "group_leader":
+        return args?.length === 2
+          ? [mustBePid(args[0]), mustBePid(args[1])]
+          : [];
 
       case "hd":
       case "tl":
@@ -609,6 +689,9 @@ const Erlang_Erl_Erts_Errors = {
       case "is_map_key":
         return ["", "not_map"];
 
+      case "is_process_alive":
+        return args?.length === 1 ? [mustBeLocalPid(args[0])] : [];
+
       case "is_record":
         if (args?.length === 2) {
           return ["not_atom"];
@@ -621,8 +704,12 @@ const Erlang_Erl_Erts_Errors = {
         return [];
 
       case "link": {
-        if (args?.length !== 1) {
+        if (args?.length !== 1 && args?.length !== 2) {
           return [];
+        }
+
+        if (args.length === 2 && isCause("badopt")) {
+          return ["", mustBeOptionList(args[1])];
         }
 
         if (Type.isPid(args[0])) {
@@ -642,6 +729,9 @@ const Erlang_Erl_Erts_Errors = {
 
       case "list_to_binary":
         return ["not_iolist"];
+
+      case "list_to_bitstring":
+        return ["not a bitstring list"];
 
       case "list_to_existing_atom": {
         if (args?.length !== 1) {
@@ -726,9 +816,9 @@ const Erlang_Erl_Erts_Errors = {
         return ["range"];
       }
 
-      // OTP gives no text for a bad time_offset item, since its formatter has no clause for it.
+      // OTP gives no text for a bad time_offset item. For monitor/2 its formatter has no clause for it.
       case "monitor": {
-        if (args?.length !== 2) {
+        if (args?.length !== 2 && args?.length !== 3) {
           return [];
         }
 
@@ -736,18 +826,22 @@ const Erlang_Erl_Erts_Errors = {
           return ["invalid monitor type"];
         }
 
-        const [type, item] = args;
+        const [type, item, options] = args;
+        let itemError = "";
 
         switch (Type.isAtom(type) ? Type.atomToString(type) : null) {
           case "port":
-            return ["", mustBeLocalPort(item)];
+            itemError = mustBeLocalPort(item);
+            break;
 
           case "process":
-            return ["", Type.isPid(item) ? "" : "not_pid"];
-
-          default:
-            return [];
+            itemError = Type.isPid(item) ? "" : "not_pid";
+            break;
         }
+
+        return args.length === 3 && isCause("badopt")
+          ? ["", itemError, mustBeOptionList(options)]
+          : ["", itemError];
       }
 
       case "monitor_node": {
@@ -944,13 +1038,42 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "process_flag": {
-        if (args?.length !== 2) {
+        if (args?.length === 2) {
+          return isCause("badopt")
+            ? ["invalid process flag"]
+            : ["", "invalid value for this process flag"];
+        }
+
+        if (args?.length !== 3) {
           return [];
         }
 
-        return isCause("badopt")
-          ? ["invalid process flag"]
-          : ["", "invalid value for this process flag"];
+        const optionError =
+          Type.isAtom(args[1]) && Type.atomToString(args[1]) === "save_calls"
+            ? ""
+            : "invalid process flag";
+
+        if (isCause("badtype")) {
+          return [mustBeLocalPid(args[0], "dead_process"), optionError];
+        }
+
+        const pidError = mustBeLocalPid(args[0]);
+
+        return pidError === "" && optionError === ""
+          ? ["", "", "invalid value for process flag 'save_calls'"]
+          : [pidError, optionError];
+      }
+
+      case "process_info": {
+        if (args?.length !== 1 && args?.length !== 2) {
+          return [];
+        }
+
+        const pidError = mustBePidOfOwnNode(args[0]);
+
+        return args.length === 2 && pidError === ""
+          ? ["", "invalid item or item list"]
+          : [pidError];
       }
 
       case "ref_to_list":
@@ -980,7 +1103,13 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "send":
-        return args?.length === 2 ? ["bad_destination"] : [];
+        if (args?.length !== 2 && args?.length !== 3) {
+          return [];
+        }
+
+        return args.length === 3 && isCause("badopt")
+          ? ["", "", mustBeOptionList(args[2])]
+          : ["bad_destination"];
 
       case "send_after":
       case "start_timer": {
@@ -1009,6 +1138,9 @@ const Erlang_Erl_Erts_Errors = {
         return args?.length === 2
           ? [mustBeLiveNode(args[0]), mustBeAtom(args[1])]
           : [];
+
+      case "size":
+        return args?.length === 1 ? ["not tuple or binary"] : [];
 
       case "spawn":
       case "spawn_link":
@@ -1097,6 +1229,9 @@ const Erlang_Erl_Erts_Errors = {
 
         return ["bad_universaltime"];
       }
+
+      case "unalias":
+        return args?.length === 1 ? ["not_ref"] : [];
 
       case "unlink":
         return args?.length === 1 ? ["not_pid"] : [];

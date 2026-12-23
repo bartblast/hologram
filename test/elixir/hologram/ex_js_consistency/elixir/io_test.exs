@@ -11,6 +11,9 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   @moduletag :consistency
 
   describe "inspect/1" do
+    # The client-only test has no counterpart here:
+    # "goes to :io.put_chars/2 once :erlang.group_leader/2 has set another group leader"
+
     test "delegates to inspect/2" do
       output =
         capture_io(fn ->
@@ -39,6 +42,11 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
 
   # Also see interpreter "inspect" consistency tests
   describe "inspect/3" do
+    # The client-only tests have no counterpart here:
+    # "passes the name of a device that another process took over to :io.put_chars/2"
+    # "outputs to the group leader of the current process"
+    # "passes :standard_io to :io.put_chars/2 when the group leader isn't the browser's own device"
+
     test "outputs inspected term to the :stdio device" do
       output =
         capture_io(fn ->
@@ -60,6 +68,36 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
         end)
 
       assert output == "123\n"
+    end
+
+    for {name, label, expected} <- [
+          {"string", "abc", "abc: 1\n"},
+          {"charlist", ~c"żó", "żó: 1\n"},
+          {"atom", :abc, "abc: 1\n"},
+          {"false", false, "1\n"}
+        ] do
+      test "label: #{name}" do
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        output = capture_io(fn -> IO.inspect(:stdio, 1, label: unquote(label)) end)
+        assert output == unquote(expected)
+      end
+    end
+
+    test "label: invalid chardata" do
+      # The capturing device of ExUnit answers with another error than the real one.
+      assert_error ArgumentError, "argument error", fn ->
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        IO.inspect(:user, 1, label: [:x])
+      end
+    end
+
+    test "raises ArgumentError for a name no device has" do
+      expected_msg = build_argument_error_msg(1, "the device does not exist")
+
+      assert_error ArgumentError, expected_msg, fn ->
+        # credo:disable-for-next-line Credo.Check.Warning.IoInspect
+        IO.inspect(:my_device, 1, [])
+      end
     end
 
     # The attempted function clauses come from the clause heads the runtime script
@@ -99,6 +137,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn/1" do
+    # The client-only test has no counterpart here, but standard_devices_test.exs in
+    # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
+    # "goes to :io.put_chars/2 once another process has the name standard_error"
+
     test "handles string message" do
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
@@ -119,6 +161,10 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
   end
 
   describe "warn/2" do
+    # The client-only tests of the name standard_error have no counterpart here, but
+    # standard_devices_test.exs in test/elixir/hologram/compiler/bytecode/ checks on the BEAM what a
+    # process that took the name gets, and what happens when nobody has it.
+
     test "handles string message" do
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->
@@ -136,9 +182,23 @@ defmodule Hologram.ExJsConsistency.Elixir.IOTest do
 
       assert output =~ "hello world"
     end
+
+    test "handles a message with code points over 255" do
+      assert capture_io(:stderr, fn -> IO.warn(~c"żó", []) end) =~ "żó"
+    end
+
+    test "raises ArgumentError for invalid UTF-8" do
+      expected_msg = build_argument_error_msg(1, "not valid character data (an iodata term)")
+
+      assert_error ArgumentError, expected_msg, fn -> IO.warn(<<255>>, []) end
+    end
   end
 
   describe "warn_once/3" do
+    # The client-only test has no counterpart here, but standard_devices_test.exs in
+    # test/elixir/hologram/compiler/bytecode/ checks what such a process gets on the BEAM:
+    # "goes to :io.put_chars/2 once another process has the name standard_error"
+
     test "evaluates message function and warns" do
       output =
         ExUnit.CaptureIO.capture_io(:stderr, fn ->

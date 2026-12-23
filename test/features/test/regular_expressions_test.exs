@@ -2,6 +2,16 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
   use HologramFeatureTests.TestCase, async: true
   alias HologramFeatureTests.RegularExpressionsPage
 
+  feature "character classes", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='character classes']"))
+    |> assert_text(
+      css("#result"),
+      inspect([["b"], ["b"], ["b"], ["b"], [{3, 1}], [{3, 1}]])
+    )
+  end
+
   feature "client-sent regex", %{session: session} do
     session
     |> visit(RegularExpressionsPage)
@@ -35,6 +45,13 @@ defmodule HologramFeatureTests.RegularExpressionsTest do
     |> visit(RegularExpressionsPage)
     |> click(css("button[id='named captures']"))
     |> assert_text(css("#result"), inspect(%{"number" => "42"}))
+  end
+
+  feature "option scope and quantifier mode", %{session: session} do
+    session
+    |> visit(RegularExpressionsPage)
+    |> click(css("button[id='option scope and quantifier mode']"))
+    |> assert_text(css("#result"), inspect([["a b"], ["a b"], ["a"], ["a"]]))
   end
 
   feature "pcre2 version", %{session: session} do

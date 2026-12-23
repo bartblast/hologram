@@ -38,6 +38,7 @@ defmodule Hologram.CompilerTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module45, as: CallGraphModule45
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module46, as: CallGraphModule46
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module47, as: CallGraphModule47
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module50, as: CallGraphModule50
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity1, as: ImplEntity1
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity10, as: ImplEntity10
   alias Hologram.Test.Fixtures.Compiler.ImplReach.Entity11, as: ImplEntity11
@@ -1461,8 +1462,8 @@ defmodule Hologram.CompilerTest do
 
       assert CallGraph.has_edge?(
                call_graph,
-               {:code, :ensure_modules_loaded, 1},
-               {:code, :ensure_modules_loaded_1, 1}
+               {:code, :get_object_code, 1},
+               {:code, :call, 1}
              )
 
       # Hand-ported functions aren't compiled.
@@ -1588,10 +1589,13 @@ defmodule Hologram.CompilerTest do
     test "names the Elixir modules compiled from their BEAM files, sorted, each once", %{
       opts: opts
     } do
-      assert build_bundle_inputs(opts).bytecode_elixir_modules == []
+      std_lib_modules = Reflection.list_std_lib_elixir_modules()
+      assert build_bundle_inputs(opts).bytecode_elixir_modules == Enum.sort(std_lib_modules)
 
-      Application.put_env(:hologram, :bytecode_elixir_modules, [Map, Enum, Map])
-      assert build_bundle_inputs(opts).bytecode_elixir_modules == [Enum, Map]
+      Application.put_env(:hologram, :bytecode_elixir_modules, [Module2, Enum, Module1, Module2])
+
+      assert build_bundle_inputs(opts).bytecode_elixir_modules ==
+               Enum.sort([Module1, Module2 | std_lib_modules])
     end
 
     test "names the client stack traces setting", %{opts: opts} do
@@ -5082,16 +5086,16 @@ defmodule Hologram.CompilerTest do
 
       mfas = [
         # implemented in C
-        {:erlang, :process_info, 2},
+        {:erlang, :load_nif, 2},
         # implemented in C, in a module with no port file
-        {:ets, :info, 1},
+        {:atomics, :get, 2},
         # uses an instruction that can't be compiled yet
         {module, :wait, 0},
         # not defined by its module
         {module, :undefined, 0}
       ]
 
-      result = render.(mfas, [:erlang, :ets, module], ir_plt)
+      result = render.(mfas, [:atomics, :erlang, module], ir_plt)
 
       for {stub_module, function, arity} <- mfas do
         assert result =~
@@ -5124,11 +5128,11 @@ defmodule Hologram.CompilerTest do
       ir_plt: ir_plt,
       render: render
     } do
-      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :process_info, 2}]
+      mfas = [{:queue, :peek, 1}, {:lists, :reverse, 2}, {:erlang, :load_nif, 2}]
       result = render.(mfas, [:erlang, :lists, :queue], ir_plt)
 
       port_js = Encoder.encode_erlang_function(:lists, :reverse, 2, @erlang_js_dir)
-      stub_js = Encoder.encode_erlang_function(:erlang, :process_info, 2, @erlang_js_dir)
+      stub_js = Encoder.encode_erlang_function(:erlang, :load_nif, 2, @erlang_js_dir)
       [compiled_js] = erlang_iifes(result)
 
       # One line per runtime class and module, after the ports.
@@ -5693,15 +5697,15 @@ defmodule Hologram.CompilerTest do
     test "leaves out a manually ported function and calls it through the module proxy", %{
       render: render
     } do
-      mfas = [{String, :capitalize, 2}, {String, :downcase, 2}]
-      result = render.(mfas, [String], [])
+      mfas = [{Exception, :format, 3}, {Exception, :format_stacktrace, 1}]
+      result = render.(mfas, [Exception], [])
 
-      assert "capitalize/2" in defined_erlang_functions(result, String)
-      assert result =~ ~s/Elixir_String["downcase\/2"](/
+      assert "format/3" in defined_erlang_functions(result, Exception)
+      assert result =~ ~s/Elixir_Exception["format_stacktrace\/1"](/
 
-      refute "downcase/2" in defined_erlang_functions(result, String)
+      refute "format_stacktrace/1" in defined_erlang_functions(result, Exception)
       refute result =~ "defineNotImplementedErlangFunction"
-      refute result =~ ~s/Interpreter.defineElixirFunction("String"/
+      refute result =~ ~s/Interpreter.defineElixirFunction("Exception"/
     end
 
     @tag :tmp_dir
@@ -5914,6 +5918,144 @@ defmodule Hologram.CompilerTest do
                {:ok, {:ran, :a}},
                {:missing, {Protocol.UndefinedError, :exception, 1}}
              ]
+    end
+  end
+
+  describe "build_page_js/5, clause heads of Elixir modules rendered from their BEAM files" do
+    setup %{ir_plt: ir_plt, module_info_plt: module_info_plt} do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      # Renders a page script of the given functions, with the infos of the given Elixir modules and
+      # the client_stacktraces option set as given.
+      render = fn mfas, modules, stacktraces? ->
+        Application.put_env(:hologram, :client_stacktraces, stacktraces?)
+
+        build_page_js(mfas, ir_plt, PLT.start(), @mfa_sets,
+          erlang_info_plt: erlang_info_plt(modules),
+          js_dir: @js_dir,
+          module_info_plt: module_info_plt
+        )
+      end
+
+      [render: render]
+    end
+
+    # The functions of the given Elixir module whose clause heads the script registers, each with its
+    # visibility.
+    defp clause_head_functions(js, module) do
+      ~r/Interpreter\.defineFunctionClauseHeads\("#{inspect(module)}", "([^"]+)", (\d+), "(\w+)",/
+      |> Regex.scan(js, capture: :all_but_first)
+      |> Enum.map(fn [function, arity, visibility] -> {"#{function}/#{arity}", visibility} end)
+    end
+
+    test "are registered for the public and private functions with client stacktraces on", %{
+      render: render
+    } do
+      mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
+      js = render.(mfas, [CallGraphModule50], true)
+
+      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_1/1", "my_fun_2/1"]
+
+      assert clause_head_functions(js, CallGraphModule50) == [
+               {"my_fun_1/1", "public"},
+               {"my_fun_2/1", "private"}
+             ]
+
+      assert js =~ ~s/Erlang["is_number\/1"]/
+    end
+
+    test "aren't registered with client stacktraces off", %{render: render} do
+      mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
+      js = render.(mfas, [CallGraphModule50], false)
+
+      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_1/1", "my_fun_2/1"]
+      refute js =~ "defineFunctionClauseHeads"
+    end
+
+    test "are registered only for the functions the bundle holds", %{render: render} do
+      js = render.([{CallGraphModule50, :my_fun_3, 1}], [CallGraphModule50], true)
+
+      assert clause_head_functions(js, CallGraphModule50) == [{"my_fun_3/1", "public"}]
+    end
+
+    # A segment size read from the pattern, then a UTF-16 segment.
+    test "aren't registered for a function with a pattern the client can't match", %{
+      render: render
+    } do
+      mfas = [{CallGraphModule50, :my_fun_5, 1}, {CallGraphModule50, :my_fun_6, 1}]
+      js = render.(mfas, [CallGraphModule50], true)
+
+      assert defined_erlang_functions(js, CallGraphModule50) == ["my_fun_5/1", "my_fun_6/1"]
+      assert clause_head_functions(js, CallGraphModule50) == []
+    end
+
+    test "aren't registered for a manually ported function", %{render: render} do
+      js = render.([{String, :capitalize, 2}, {String, :trim, 1}], [String], true)
+      functions = clause_head_functions(js, String)
+
+      assert {"capitalize/2", "public"} in functions
+      refute {"trim/1", "public"} in functions
+    end
+
+    test "name only the bundle's own implementations of a protocol", %{render: render} do
+      mfas = [
+        {FallbackProtocol, :impl_for, 1},
+        {FallbackProtocol, :struct_impl_for, 1},
+        {FallbackProtocol.Any, :run, 1}
+      ]
+
+      heads_js = fn mfas ->
+        mfas
+        |> render.([FallbackProtocol], true)
+        |> String.split("\n")
+        |> Enum.find(
+          &(&1 =~ ~s/defineFunctionClauseHeads("#{inspect(FallbackProtocol)}", "impl_for"/)
+        )
+      end
+
+      refute heads_js.(mfas) =~ "is_integer"
+      assert heads_js.([{FallbackProtocol.Integer, :run, 1} | mfas]) =~ "is_integer"
+    end
+
+    @tag :tmp_dir
+    test "give a clause miss its attempted clauses", %{render: render, tmp_dir: tmp_dir} do
+      mfas = [{CallGraphModule50, :my_fun_1, 1}, {CallGraphModule50, :my_fun_2, 1}]
+      js = render.(mfas, [CallGraphModule50], true)
+
+      caller =
+        compile_erlang("""
+        -module(compiler_test_clause_heads_caller).
+        -export([run/1]).
+        run(X) ->
+            try '#{CallGraphModule50}':my_fun_1(X)
+            catch error:function_clause:Stacktrace ->
+                [{M, F, Args, _} | _] = Stacktrace,
+                Error = \#{module => M, function => F, arity => length(Args)},
+                {Blamed, _} = 'Elixir.FunctionClauseError':blame(Error, Stacktrace),
+                {maps:get(kind, Blamed), maps:get(clauses, Blamed)}
+            end.
+        """)
+
+      node = fn source, match? -> %{match?: match?, source: source} end
+
+      assert [{:ok, public_miss}, {:ok, private_miss}] =
+               run_js(caller, [run: [:a], run: [<<1>>]], tmp_dir,
+                 setup_js: page_defs_js(js),
+                 stacktraces: true
+               )
+
+      assert public_miss ==
+               {:def,
+                [
+                  {[node.("value", true)],
+                   [{:or, [node.("is_number(value)", false), node.("is_binary(value)", false)]}]}
+                ]}
+
+      assert private_miss ==
+               {:defp,
+                [
+                  {[node.("<<first, _rest::binary>> = value", true)], [node.("first > 9", false)]}
+                ]}
     end
   end
 
@@ -7080,6 +7222,32 @@ defmodule Hologram.CompilerTest do
       [build_reach: build_reach]
     end
 
+    # The compiled code tests the type in place, and nothing else on the page calls the function.
+    test "puts the functions the clause heads call on the page only with client stacktraces on",
+         %{
+           build_reach: build_reach,
+           module_info_plt: module_info_plt
+         } do
+      on_exit(fn -> Application.delete_env(:hologram, :client_stacktraces) end)
+
+      page = Hologram.Test.Fixtures.Mix.Tasks.Compile.Hologram.Module1
+
+      for stacktraces? <- [true, false] do
+        Application.put_env(:hologram, :client_stacktraces, stacktraces?)
+
+        {call_graph, _ir_plt} =
+          build_reach.([CallGraphModule50], [{CallGraphModule50, :my_fun_1, 1}])
+
+        page_mfas =
+          call_graph
+          |> CallGraph.get_graph()
+          |> CallGraph.list_page_mfas(page, PLT.start(), module_info_plt)
+
+        assert {CallGraphModule50, :my_fun_2, 1} in page_mfas
+        assert {:erlang, :is_number, 1} in page_mfas == stacktraces?
+      end
+    end
+
     test "builds a module in the set from its BEAM file", %{build_reach: build_reach} do
       {call_graph, ir_plt} =
         build_reach.([CallGraphModule45], [{CallGraphModule45, :my_fun_1, 1}])
@@ -7471,6 +7639,57 @@ defmodule Hologram.CompilerTest do
       assert checks_with_plt == 0
     end
 
+    test "renders the port that styles ANSI codes only when it's reached", %{
+      call_graph: call_graph,
+      encode_plt: encode_plt,
+      ir_plt: ir_plt
+    } do
+      # As the compile lists them, since the Elixir code of ported functions reaches IO.ANSI.
+      runtime_mfas =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+        |> CallGraph.list_runtime_mfas()
+
+      opts = [js_dir: @js_dir, subsystems: [:data_layer]]
+      ansi_mfas = [{IO.ANSI, :red, 0}, {:io, :_style_ansi_text, 2}]
+
+      without_ansi = build_runtime_js(runtime_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      with_ansi =
+        build_runtime_js(runtime_mfas ++ ansi_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      refute without_ansi =~ "_style_ansi_text"
+      assert with_ansi =~ ~s/defineErlangFunction("io", "_style_ansi_text", 2/
+    end
+
+    test "renders the port that explains format errors only when it's reached", %{
+      call_graph: call_graph,
+      encode_plt: encode_plt,
+      ir_plt: ir_plt
+    } do
+      # As the compile lists them.
+      runtime_mfas =
+        call_graph
+        |> CallGraph.clone()
+        |> CallGraph.remove_manually_ported_mfas()
+        |> CallGraph.list_runtime_mfas()
+
+      opts = [js_dir: @js_dir, subsystems: [:data_layer]]
+      format_mfas = [{:erl_stdlib_errors, :_check_io_format, 3}, {:io, :format, 2}]
+
+      without_format = build_runtime_js(runtime_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      with_format =
+        build_runtime_js(runtime_mfas ++ format_mfas, ir_plt, encode_plt, @mfa_sets, [], opts)
+
+      # The runtime has the port's name either way, since it looks the port up by it.
+      definition = ~s/defineErlangFunction("erl_stdlib_errors", "_check_io_format", 3/
+
+      refute without_format =~ definition
+      assert with_format =~ definition
+    end
+
     test "renders nothing for the records vertex of a module that defines no records", %{
       encode_plt: encode_plt,
       ir_plt: ir_plt
@@ -7539,7 +7758,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineNotImplementedErlangFunction("erlang", "process_info", 2/
+               ~s/Interpreter.defineNotImplementedErlangFunction("beam_lib", "chunks", 2/
              )
     end
 
@@ -7765,7 +7984,7 @@ defmodule Hologram.CompilerTest do
 
       assert String.contains?(
                js,
-               ~s/Interpreter.defineFunctionClauseHeads("Code", "ensure_loaded", 1, "public", [{params: (context) => [Type.variablePattern("module_0")], guards: [(context) => Erlang["is_atom\/1"](context.vars.module_0)], blame: {params: ["module"], guards: [{source: "is_atom(module)", test: (context) => Erlang["is_atom\/1"](context.vars.module_0)}]}}]);/
+               ~s/Interpreter.defineFunctionClauseHeads("Code", "ensure_compiled", 1, "public", [{params: (context) => [Type.variablePattern("module_0")], guards: [(context) => Erlang["is_atom\/1"](context.vars.module_0)], blame: {params: ["module"], guards: [{source: "is_atom(module)", test: (context) => Erlang["is_atom\/1"](context.vars.module_0)}]}}]);/
              )
 
       # A default argument makes the ported arity differ from the raised one.
@@ -7779,6 +7998,8 @@ defmodule Hologram.CompilerTest do
                js,
                ~s/Interpreter.defineFunctionClauseHeads("String.Tokenizer", "continue", 6, "private"/
              )
+
+      refute String.contains?(js, ~s/Interpreter.defineFunctionClauseHeads("String.Unicode"/)
     end
 
     test "renders the clause heads of a subsystem's manually ported functions when it ships", %{
@@ -11089,6 +11310,20 @@ defmodule Hologram.CompilerTest do
       assert result == nil
     end
 
+    test "ported functions use no helper declared next to them, which the extracted code would miss" do
+      helpers =
+        for path <- Path.wildcard("#{@erlang_js_dir}/*.mjs"),
+            [_match, name] <-
+              Regex.scan(
+                ~r/^(?:async )?(?:class|const|function\*?|let|var) (\w+)/m,
+                File.read!(path)
+              ),
+            name != "Erlang" and not String.starts_with?(name, "Erlang_"),
+            do: {Path.basename(path), name}
+
+      assert helpers == []
+    end
+
     test ":maps module function that is implemented" do
       result = Compiler.get_erlang_function_js(:maps, :get, 2, @erlang_js_dir)
 
@@ -12668,6 +12903,15 @@ defmodule Hologram.CompilerTest do
 
     test "lists the modules of the manually ported MFAs", %{module_info_plt: module_info_plt} do
       assert list_ir_modules([], module_info_plt) == [Hologram.JS]
+    end
+
+    test "lists String.Unicode, whose clause heads aren't rendered, only for its own MFAs", %{
+      module_info_plt: module_info_plt
+    } do
+      PLT.put(module_info_plt, String.Unicode, %{})
+
+      assert list_ir_modules([], module_info_plt) == [Hologram.JS]
+      assert String.Unicode in list_ir_modules([{String.Unicode, :version, 0}], module_info_plt)
     end
 
     test "leaves out modules the module info PLT doesn't hold", %{

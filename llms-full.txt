@@ -9347,7 +9347,7 @@ Some code can't wait for a task. A function that awaits one raises an error ther
 
 - Templates, `init/2` and derived fields. Await the task in an action, or a function it calls, and put the result in state. A template that calls a function that awaits raises on every render in the browser, even when the call sits in a branch that never runs, because the whole template becomes code that waits.
 - Callbacks inside an Elixir function that JavaScript calls, like one you pass to `JS.call/3`.
-- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `URI.encode/2` and `DB.transaction`.
+- Functions Hologram implements in JavaScript that take a callback and have no waiting version, like `DB.transaction`.
 - Calls the compiler can't follow, like `apply/3` or a call through a module held in a variable. `mod.run(items, fn item -> ... end)` raises when the callback awaits, while the same call written as `MyApp.Impl.run(items, fn item -> ... end)` waits.
 
 Where a callback can't wait, a `for` comprehension in the action can, since it runs as part of the action.
@@ -9623,7 +9623,7 @@ Enabling it outside of `dev` and `test` has trade-offs worth weighing:
 
 - Argument values appear in stacktrace frames, and can leave the device through screenshots, support tickets, or pasted console output.
 - Source paths and line numbers reveal the project's file layout, on top of the module names already readable in the bundle.
-- Bundles grow, since every expression carries the source line it sits on, every function clause the shape it matches, and every module its source metadata. The compiled Elixir in a bundle is roughly a third larger over the wire.
+- Bundles grow, since every expression carries the source line it sits on, every function clause the shape it matches, and every module its source metadata. The compiled Elixir in a bundle is roughly a quarter larger over the wire.
 
 ##### client_error_overlay
 
@@ -10009,12 +10009,14 @@ The Client Runtime reference page on the website shows live statistics for the n
 
 A call graph of the Elixir standard library shows which Erlang functions each Elixir function depends on. A function's progress is the percentage of those Erlang functions that are done. A module's progress is the average of its functions' progress. Overall Elixir progress is the average across all Elixir functions, and overall Erlang progress is the percentage of Erlang functions that are done.
 
+An Elixir function the compiler can't compile yet, like `Process.sleep/1`, doesn't run in the browser. A function that calls it, directly or through other functions, isn't done either. In the progress of that function, the missing one counts like an Erlang function that isn't done.
+
 Each Elixir and OTP pair has its own statuses and numbers, because the standard library and its bytecode change between versions.
 
 ##### Status Meanings
 
-- **done** - Runs in the browser. An Erlang function is done when it's ported by hand or compiled from BEAM bytecode, and so is everything it calls. An Elixir function is done when all the Erlang functions it depends on are done
-- **in progress** - For an Elixir function, only some of the Erlang functions it depends on are done. It often works in typical scenarios, when the missing ones are only called in rare code branches or edge cases. For an Erlang function, work on it has started
+- **done** - Runs in the browser. An Erlang function is done when it's ported by hand or compiled from BEAM bytecode, and so is everything it calls. An Elixir function is done when all the Erlang functions it depends on are done and the compiler can compile every Elixir function it calls
+- **in progress** - For an Elixir function, only some of the functions it depends on are done. It often works in typical scenarios, when the missing ones are only called in rare code branches or edge cases. For an Erlang function, work on it has started
 - **todo** - Doesn't run in the browser yet
 
 #### Implementation Scope
@@ -10024,6 +10026,20 @@ The goal is to run the whole Elixir standard library in the browser, so the numb
 Many "in progress" functions with a high percentage already work fine for web development. The percentage counts dependencies, though, not how often your code needs them. If a function needs a missing one for its main job, like reading a file, it won't work even at a high percentage.
 
 ETS tables work in the browser. A table created in an action stays when the user navigates to another page of the app, and is gone after a full page load. Tables and `:persistent_term` values also stay when a user signs out without a full page load, so delete any that hold the user's data. Browser and server tables are separate, so an action can't read a table created on the server, and server code can't read one created in the browser.
+
+A match spec with a guard or body nested too deep gives an error in the browser, as it does on the server, but the limits differ. The browser's limit is always 8,000 levels. The server's depends on its stack size, platform and OTP version. With the default settings, it starts at about 1,300 levels on macOS and is estimated to stay under 5,000 on Linux. Each list element counts as one level, and what's inside `{:const, term}` doesn't count. A match spec nested deeper than the server's limit but within the browser's works in the browser and fails on the server.
+
+#### Printing
+
+Code that runs in the browser prints to the browser console:
+
+- `IO.puts`, `IO.write`, `IO.inspect` and `dbg` print with `console.log`
+- Anything sent to `:stderr`, like `IO.puts(:stderr, "failed")`, prints with `console.error`
+- `IO.warn` prints with `console.warn`
+
+Each line you finish with a newline shows up right away. An unfinished one, like the text of `IO.write("Loading")`, waits a moment for the rest, so several `IO.write` calls in a row can make up one line. Colors from `IO.ANSI` and `dbg` show as console styles in every browser.
+
+There's no input to read in the browser, so `IO.gets` and `IO.read` return `:eof`. `IO.inspect` and `dbg` ignore options like `width` and `limit` there. Printing to a process your app wrote doesn't work yet.
 
 ### Features
 

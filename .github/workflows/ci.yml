@@ -218,7 +218,7 @@ jobs:
 
       # Steps: Execute the Unicode differences tests again, on a Node.js for each other Unicode
       # version supported browsers have. They check lib/hologram/compiler/unicode_differences.txt
-      # with the Unicode data of the Node.js they run on:
+      # and assets/js/elixir/string/unicode.mjs with the Unicode data of the Node.js they run on:
       # - 20.1.0 has Unicode 15.0
       # - 22.3.0 has Unicode 15.1
       # - 24.13.0, the matrix one, has Unicode 16.0, and the lib Elixir tests above cover it
@@ -1011,7 +1011,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     name: Elixir and OTP Test Suites on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -1101,7 +1101,7 @@ jobs:
       # the suite before it excludes the tests in them. --exclude database tells the suite's test
       # helper not to boot the database, so this job needs no server.
       - name: Run lib stdlib tests
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: mix test --warnings-as-errors --only stdlib --exclude database test/elixir/stdlib test/elixir/support/stdlib_runner_test.exs
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.

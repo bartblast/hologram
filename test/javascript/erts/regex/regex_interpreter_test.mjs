@@ -994,6 +994,18 @@ describe("RegexInterpreter", () => {
         assert.deepEqual(match("a(?i)b|c", "C"), {start: 0, end: 1});
       });
 
+      it("leaks inline option setting from the yes into the no branch", () => {
+        assert.deepEqual(match("(a)?(?(1)(?i)b|C)", "c"), {start: 0, end: 1});
+      });
+
+      it("matches empty for a lone option setting", () => {
+        assert.deepEqual(match("(?i)", "a"), {start: 0, end: 0});
+      });
+
+      it("ends the scope of a lone option setting at the group's close", () => {
+        assert.isNull(match("(?:(?i))A", "a"));
+      });
+
       it("applies scoped ungreedy option", () => {
         assert.deepEqual(match("(?U:a*)", "aaa"), {start: 0, end: 0});
       });

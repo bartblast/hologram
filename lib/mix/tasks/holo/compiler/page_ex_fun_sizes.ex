@@ -3,8 +3,9 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
   Calculates the JavaScript size of each Elixir function that is included in the specified page module bundle.
   The results are sorted by size.
 
-  The functions of the modules compiled from bytecode (the `:bytecode_elixir_modules` setting) are left
-  out: the sizes are of the JavaScript made from IR, which isn't what the bundle holds for them.
+  The functions of the modules compiled from bytecode (the Elixir standard library's and the ones in the
+  `:bytecode_elixir_modules` setting) are left out: the sizes are of the JavaScript made from IR, which
+  isn't what the bundle holds for them.
 
   ## Examples
 

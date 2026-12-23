@@ -131,6 +131,23 @@ const Erlang_Erts_Internal = {
   // End create_dist_channel/3
   // Deps: []
 
+  // The JS engine collects garbage on its own, so there's nothing to do.
+  // Start garbage_collect/1
+  "garbage_collect/1": (mode) => {
+    if (
+      !Type.isAtom(mode) ||
+      !["major", "minor"].includes(Type.atomToString(mode))
+    ) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "garbage_collect", [
+        mode,
+      ]);
+    }
+
+    return Type.boolean(true);
+  },
+  // End garbage_collect/1
+  // Deps: []
+
   // The client never has distribution started, and a node without distribution has no creation to
   // give here. The one its identifiers have is NodeTable.clientCreation.
   // Start get_creation/0
@@ -139,6 +156,59 @@ const Erlang_Erts_Internal = {
   },
   // End get_creation/0
   // Deps: []
+
+  // Sets the group leader of any process at once, so it never gives false, which tells the caller on
+  // the BEAM to wait until the process has set it itself.
+  //
+  // It doesn't call :io.put_chars/2 itself. IO.inspect/1,2 do, once the group leader isn't one of the
+  // browser's own devices, and only this function can set such a one. So the dependency is here, and
+  // the apps that never set a group leader don't ship OTP's :io module.
+  // Start group_leader/2
+  "group_leader/2": (groupLeader, pid) => {
+    const badarg = Type.atom("badarg");
+    const ok = Type.boolean(true);
+
+    if (!Type.isPid(groupLeader) || !Type.isPid(pid)) {
+      return badarg;
+    }
+
+    // The client has no distribution, so the signal goes nowhere.
+    if (pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+      return ok;
+    }
+
+    // As on the BEAM, it raises itself for a PID of another page load.
+    if (!ERTS.nodeTable.isLocal(pid.node, pid.segments[2])) {
+      Interpreter.raiseBifError("badarg", "erts_internal", "group_leader", [
+        groupLeader,
+        pid,
+      ]);
+    }
+
+    if (ERTS.scheduler !== null) {
+      const process = ERTS.scheduler.lookup(pid);
+
+      if (process === null) {
+        return badarg;
+      }
+
+      process.groupLeader = groupLeader;
+
+      return ok;
+    }
+
+    // Without the scheduler only the root process and the standard output devices live. Nothing reads
+    // the group leader of a device, so it isn't kept.
+    if (Interpreter.isStrictlyEqual(pid, ERTS.INIT_PID)) {
+      ERTS.groupLeader = groupLeader;
+
+      return ok;
+    }
+
+    return ERTS.standardDevices.isDevice(pid) ? ok : badarg;
+  },
+  // End group_leader/2
+  // Deps: [:io.put_chars/2]
 
   // Start list_to_integer/2
   "list_to_integer/2": (list, base) => {
@@ -649,6 +719,39 @@ const Erlang_Erts_Internal = {
     );
   },
   // End port_info/2
+  // Deps: []
+
+  // The BEAM returns a reference for a process other than the caller, and sends it the answer as a
+  // {Ref, Answer} message. Here the answer is always returned, which erlang:process_flag/3 takes too.
+  // Start process_flag/3
+  "process_flag/3": (pid, flag, value) => {
+    const process = Type.isPid(pid)
+      ? Interpreter.scheduler().lookup(pid)
+      : null;
+
+    if (process === null) {
+      return Type.atom("badtype");
+    }
+
+    const isValid =
+      Type.isAtom(flag) &&
+      Type.atomToString(flag) === "save_calls" &&
+      Type.isInteger(value) &&
+      Type.integerToBigInt(value) >= 0n &&
+      Type.integerToBigInt(value) <= 10_000n;
+
+    if (!isValid) {
+      return Type.atom("badarg");
+    }
+
+    const oldValue = process.flags?.get("save_calls") ?? Type.integer(0);
+
+    process.flags ??= new Map();
+    process.flags.set("save_calls", value);
+
+    return oldValue;
+  },
+  // End process_flag/3
   // Deps: []
 
   // Start time_unit/0

@@ -10,8 +10,10 @@ import OsEnv from "./erts/os_env.mjs";
 import ProcessDictionary from "./erts/process_dictionary.mjs";
 import PromiseRegistry from "./erts/promise_registry.mjs";
 import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
+import StandardDevices from "./erts/standard_devices.mjs";
 import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
+import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -30,6 +32,12 @@ export default class ERTS {
     }
 
     return $.#initPid;
+  }
+
+  // A ported Erlang function in a page bundle sees ERTS but not ErlangTermPrinter, so it reaches the
+  // printer through here. Lazy since the printer's imports can load ERTS before the printer.
+  static get erlangTermPrinter() {
+    return ErlangTermPrinter;
   }
 
   // Lazy for the same reason INIT_PID is - see above. This was a module-scope constant, which
@@ -124,6 +132,21 @@ export default class ERTS {
     granularity: "grapheme",
   });
 
+  // The PID of the current process's group leader. Without the scheduler there is only the root process,
+  // and the standard output devices keep its group leader.
+  static get groupLeader() {
+    return $.scheduler === null
+      ? $.standardDevices.groupLeader
+      : $.scheduler.current().groupLeader;
+  }
+
+  static set groupLeader(pid) {
+    const owner =
+      $.scheduler === null ? $.standardDevices : $.scheduler.current();
+
+    owner.groupLeader = pid;
+  }
+
   // Ties what term_to_binary/2 writes with the local option to this page load, see
   // :erlang._local_term_hash/1.
   static localTermHashSeed = Utils.randomUint32();
@@ -150,6 +173,13 @@ export default class ERTS {
   // functions reach it here through Interpreter.scheduler(). Not imported in this file, which would
   // put it in every build.
   static scheduler = null;
+
+  // The standard output devices, user and standard_error.
+  // Lazy getter for the same reason as regex: standard devices -> interpreter -> erts is a module
+  // cycle.
+  static get standardDevices() {
+    return StandardDevices;
+  }
 
   // The class the compiled table lookups of :unicode_util call, see StringUnicode.
   // Lazy getter for the same reason as regex: string unicode -> type -> erts is a module cycle.
@@ -209,6 +239,14 @@ export default class ERTS {
   // engine too, whose script can come after the compiler's.
   static isRegexCompilerLoaded() {
     return $.#regexCompiler !== null && $.#regex !== null;
+  }
+
+  // The PID registered under the name (an atom), or null when nobody has it. Without the scheduler only
+  // the standard output devices have names.
+  static lookupName(name) {
+    return $.scheduler === null
+      ? $.standardDevices.lookup(name)
+      : ($.scheduler.lookupName(name)?.pid ?? null);
   }
 
   // Takes in the modules of one bundle. Each bundle registers its own, so the

@@ -1736,6 +1736,12 @@ export default class Interpreter {
     );
   }
 
+  // Whether a thrown value is the exit signal that ends the running process, which a port that
+  // catches everything has to let through. The code of a port can't name the ProcessExit class.
+  static isProcessExit(error) {
+    return ProcessExit.is(error);
+  }
+
   static isStrictlyEqual(left, right) {
     return left === right || areEqual(left, right, $._isStrictlyEqualStep);
   }
@@ -4822,6 +4828,33 @@ export default class Interpreter {
     return true;
   }
 
+  // Returns true if the own frame is of a private port, whose name starts with an underscore, and
+  // the raising frame names the public port of the same module that the caller's frame is of. A
+  // function that raises under its own name isn't one, whatever its name starts with.
+  static #isRaisedForCaller(raisingFrame, ownFrame, callerFrame) {
+    if (
+      !callerFrame ||
+      !ownFrame.function?.startsWith("_") ||
+      ownFrame.function === raisingFrame.function ||
+      ownFrame.module !== raisingFrame.module
+    ) {
+      return false;
+    }
+
+    const {arityOrArgs} = raisingFrame;
+
+    const arity =
+      typeof arityOrArgs === "number"
+        ? arityOrArgs
+        : Type.listLength(arityOrArgs);
+
+    return (
+      callerFrame.module === raisingFrame.module &&
+      callerFrame.function === raisingFrame.function &&
+      callerFrame.arityOrArgs === arity
+    );
+  }
+
   // TODO: reenable when debug mode is implemented
   // static #logFunctionCall(mfa, args) {
   //   Console.startGroup(mfa);
@@ -5294,15 +5327,21 @@ export default class Interpreter {
 
   // Raises the error with the raising frame in place of the running function's own, which is the
   // top one of the trace the error captured. A non-null caller is the {function, arityOrArgs} of the
-  // function of the same module that calls the raising one on the server, where its frame is in the
-  // trace too: the running function itself, or one that it tail-calls, which takes its place. The
-  // own frame then stays under the raising one, with these fields. With frame tracking disabled
-  // there is no own frame, so the raising frame stands alone.
+  // function that calls the raising one on the server, where its frame is in the trace too: the
+  // running function itself, or one that it tail-calls, which takes its place. It has a module too
+  // when that isn't the running function's. The own frame then stays under the raising one, with
+  // these fields. When the running function is a private port that raises for the public port that
+  // called it, the public port's own frame goes too, as the raising frame stands for it. With frame
+  // tracking disabled there is no own frame, so the raising frame stands alone.
   static #raiseInPlaceOfOwnFrame(error, raisingFrame, caller = null) {
     const [ownFrame, ...outerFrames] = error.stacktrace;
 
     if (caller !== null && ownFrame) {
       outerFrames.unshift({...ownFrame, ...caller});
+    } else if (
+      Interpreter.#isRaisedForCaller(raisingFrame, ownFrame, outerFrames[0])
+    ) {
+      outerFrames.shift();
     }
 
     error.stacktrace = [raisingFrame, ...outerFrames];

@@ -82,31 +82,24 @@ export default class ErlangTermPrinter {
 
   static #utf8Decoder = null;
 
-  // io_lib_pretty's print/10 from column 1.
+  // Prints a term the way io_lib:format("~p", [Term]) does, with the bytes of the result decoded as
+  // UTF-8.
   static print(term) {
-    const node = DeepWalk.fold(
-      term,
-      ErlangTermPrinter._measureStep,
-      ErlangTermPrinter.#measuredChildrenOf,
-    );
+    return ErlangTermPrinter.#decodeBytes(ErlangTermPrinter.#print(term, 1));
+  }
 
-    const column = 1;
+  // Prints a term the way io_lib:format does for a ~p that follows the given text. The text sets the
+  // column the term starts at, so where its lines break and how far they're indented.
+  // It must have no tabs, which OTP counts as more than one column.
+  static printAfter(text, term) {
+    const column = text.length - text.lastIndexOf("\n");
 
-    const layout = {
-      lineLength: ErlangTermPrinter.#LINE_LENGTH,
-      maxChars: node.length,
-      tagIndent: null,
-    };
+    return ErlangTermPrinter.#print(term, column);
+  }
 
-    if (node.length < layout.lineLength - column) {
-      return ErlangTermPrinter.#decodeBytes(ErlangTermPrinter.#writeNode(node));
-    }
-
-    layout.tagIndent = ErlangTermPrinter.#findTagIndent(node, column, layout);
-
-    const output = ErlangTermPrinter.#layOut(node, column, layout);
-
-    return ErlangTermPrinter.#decodeBytes(output);
+  // Prints an atom the way io_lib:format("~tp", [Atom]) does, which escapes no letters.
+  static printAtom(atom) {
+    return ErlangTermPrinter.#writeAtomName(Type.atomToString(atom), true);
   }
 
   // io_lib_pretty's print_length/7 with no depth or chars limit: the term as a tree of nodes, each
@@ -491,17 +484,17 @@ export default class ErlangTermPrinter {
     }
   }
 
-  // io_lib's string_char/4 with the latin1 encoding.
-  static #escapeChar(codePoint, quote) {
+  // io_lib's string_char/4 with the latin1 encoding, or the unicode one when isUnicode is true.
+  static #escapeChar(codePoint, quote, isUnicode) {
     if (codePoint === quote || codePoint === 92) {
       return "\\" + String.fromCharCode(codePoint);
     }
 
     if (
       (codePoint >= 32 && codePoint <= 126) ||
-      (codePoint >= 160 && codePoint <= 255)
+      (codePoint >= 160 && (isUnicode || codePoint <= 255))
     ) {
-      return String.fromCharCode(codePoint);
+      return String.fromCodePoint(codePoint);
     }
 
     const escape = ErlangTermPrinter.#ESCAPES[codePoint];
@@ -1214,6 +1207,29 @@ export default class ErlangTermPrinter {
     return pieces;
   }
 
+  // io_lib_pretty's print/10.
+  static #print(term, column) {
+    const node = DeepWalk.fold(
+      term,
+      ErlangTermPrinter._measureStep,
+      ErlangTermPrinter.#measuredChildrenOf,
+    );
+
+    const layout = {
+      lineLength: ErlangTermPrinter.#LINE_LENGTH,
+      maxChars: node.length,
+      tagIndent: null,
+    };
+
+    if (node.length < layout.lineLength - column) {
+      return ErlangTermPrinter.#writeNode(node);
+    }
+
+    layout.tagIndent = ErlangTermPrinter.#findTagIndent(node, column, layout);
+
+    return ErlangTermPrinter.#layOut(node, column, layout);
+  }
+
   static #printableCodePoints(list) {
     if (Type.isEmptyList(list) || !Type.isProperList(list)) {
       return null;
@@ -1238,13 +1254,15 @@ export default class ErlangTermPrinter {
     return codePoints;
   }
 
-  static #quote(codePoints, quote) {
+  static #quote(codePoints, quote, isUnicode = false) {
     const quoteChar = String.fromCharCode(quote);
 
     return (
       quoteChar +
       codePoints
-        .map((codePoint) => ErlangTermPrinter.#escapeChar(codePoint, quote))
+        .map((codePoint) =>
+          ErlangTermPrinter.#escapeChar(codePoint, quote, isUnicode),
+        )
         .join("") +
       quoteChar
     );
@@ -1267,7 +1285,7 @@ export default class ErlangTermPrinter {
   }
 
   // io_lib's write_possibly_quoted_atom/2 and quote_atom/2.
-  static #writeAtomName(name) {
+  static #writeAtomName(name, isUnicode = false) {
     const codePoints = Array.from(name, (char) => char.codePointAt(0));
 
     const isBare =
@@ -1278,7 +1296,7 @@ export default class ErlangTermPrinter {
 
     return isBare
       ? String.fromCharCode(...codePoints)
-      : ErlangTermPrinter.#quote(codePoints, 39);
+      : ErlangTermPrinter.#quote(codePoints, 39, isUnicode);
   }
 
   static #writeAtomic(term) {

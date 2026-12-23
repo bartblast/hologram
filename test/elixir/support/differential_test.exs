@@ -162,6 +162,45 @@ defmodule Hologram.Test.DifferentialTest do
       assert compare(@made_up_beam, js, ignore_made_up_names: true) == :same
     end
 
+    test "of an inlined :lists function matches the one :lists raises, with the same args" do
+      beam = {:error, :error, :function_clause, [{:my_module, :"-map/2-lists^map/1-0-", [1], []}]}
+
+      for name <- [:map, :map_1] do
+        js = {:error, :error, :function_clause, [{:lists, name, [1], []}]}
+
+        assert compare(beam, js, ignore_made_up_names: true) == :same
+        assert {:different, _beam, _js} = compare(beam, js)
+      end
+
+      for {name, args} <- [{:map, [2]}, {:foldl, [1]}] do
+        js = {:error, :error, :function_clause, [{:lists, name, args, []}]}
+
+        assert {:different, _beam, _js} = compare(beam, js, ignore_made_up_names: true)
+      end
+    end
+
+    test "of an inlined :lists function matches a case_clause of its list" do
+      fun = fn value -> value end
+
+      beam =
+        {:error, :error, :function_clause,
+         [{:my_module, :"-map/2-lists^map/1-0-", [fun, :tail], []}]}
+
+      js = {:error, :error, {:case_clause, :tail}, []}
+
+      assert compare(beam, js, ignore_made_up_names: true) == :same
+      assert {:different, _beam, _js} = compare(beam, js)
+
+      other_js = {:error, :error, {:case_clause, :other}, []}
+      assert {:different, _beam, _js} = compare(beam, other_js, ignore_made_up_names: true)
+
+      # The function isn't an inlined one of :lists.
+      made_up_js = {:error, :error, {:case_clause, 1}, []}
+
+      assert {:different, _beam, _js} =
+               compare(@made_up_beam, made_up_js, ignore_made_up_names: true)
+    end
+
     test "of a made-up function is different with other args or another module" do
       for {module, args} <- [{:my_module, [2]}, {:my_module, 2}, {:other_module, [1]}] do
         js = {:error, :error, :function_clause, [{module, :map, args, []}]}
@@ -990,7 +1029,8 @@ defmodule Hologram.Test.DifferentialTest do
   test "a module run gives a BEAM call killed by an exit signal an exit result", %{
     tmp_dir: tmp_dir
   } do
-    # The client has no erlang:exit/2, so the JS side returns ok to show the BEAM's result.
+    # The JS side doesn't send the signal and returns ok, so the results differ and the run shows the
+    # BEAM's.
     setup_js = """
     Interpreter.defineErlangFunction("differential_test_run", "die", 1, (x) => Type.atom("ok"));
     """

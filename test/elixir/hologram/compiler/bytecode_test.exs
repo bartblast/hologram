@@ -1524,6 +1524,23 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    test "timer functions with the module, the function and the args list written out" do
+      assert calls("""
+             -export([once/2, interval/2, repeatedly/2, variable/2, no_mfa/1]).
+             once(T, X) -> timer:apply_after(T, m, w, [X]).
+             interval(T, X) -> [timer:apply_interval(T, m, w, [X])].
+             repeatedly(T, X) -> timer:apply_repeatedly(T, m, w, [X, a]).
+             variable(T, M) -> timer:apply_after(T, M, w, []).
+             no_mfa(F) -> timer:apply_after(5, F, [m, w, []]).
+             """) == %{
+               {:once, 2} => [{:m, :w, 1}, {:timer, :apply_after, 4}],
+               {:interval, 2} => [{:m, :w, 1}, {:timer, :apply_interval, 4}],
+               {:repeatedly, 2} => [{:m, :w, 2}, {:timer, :apply_repeatedly, 4}],
+               {:variable, 2} => [{:timer, :apply_after, 4}],
+               {:no_mfa, 1} => [{:timer, :apply_after, 3}]
+             }
+    end
+
     test "args lists of a spelled-out spawn/3" do
       calls =
         calls("""

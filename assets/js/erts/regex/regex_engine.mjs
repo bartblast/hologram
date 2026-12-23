@@ -46,6 +46,10 @@ export default class RegexEngine {
   // bundled a second time with the compiler.
   static astFormat = RegexAstFormat;
 
+  // The compiler's parser reads the newline rules here, for the same reason.
+  static newlineLengthAt = newlineLengthAt;
+  static newlineVerbs = NEWLINE_VERBS;
+
   // Byte mode texts of binaries that aren't ASCII, by binary. An ASCII
   // binary holds the same text itself. Each text lives as long as its binary.
   static #latin1Texts = new WeakMap();
