@@ -321,8 +321,12 @@ defmodule Hologram.Compiler.CallGraphTest do
   # A call graph built the way the compile task builds one into an empty build dir: the roots (the
   # pages and the broadcast callers) first, then the walk. Returns the call graph and the modules
   # the walk built.
-  defp reach_cold(modules, roots) do
-    call_graph = start(module_info_plt: reach_module_info_plt(modules))
+  defp reach_cold(modules, roots, pausable_execution? \\ false) do
+    call_graph = %{
+      start(module_info_plt: reach_module_info_plt(modules))
+      | pausable_execution?: pausable_execution?
+    }
+
     reach_build(call_graph, modules, roots)
 
     built_modules =
@@ -333,6 +337,21 @@ defmodule Hologram.Compiler.CallGraphTest do
       )
 
     {call_graph, built_modules}
+  end
+
+  # reach_modules/0 with a GenServer that the page's template names, whose init/1 calls a helper.
+  defp reach_modules_with_server do
+    Map.merge(reach_modules(), %{
+      ReachTest.GenServer =>
+        {%{otp_callbacks: [init: 1], child_spec?: true},
+         [
+           {:child_spec, 1, []},
+           {:init, 1, [{ReachTest.ServerHelper, :fun, 0}]}
+         ]},
+      ReachTest.Page =>
+        {%{page?: true, layout_module: ReachTest.Layout}, [{:template, 0, [ReachTest.GenServer]}]},
+      ReachTest.ServerHelper => {%{}, [{:fun, 0, []}]}
+    })
   end
 
   # The graph every module of the given ones builds, which the walk's graph must answer every
@@ -3447,6 +3466,102 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       refute ReachTest.Plain in modules(call_graph)
       refute ReachTest.Unreached in modules(call_graph)
+    end
+
+    test "builds a module with OTP callbacks named only as a value, with pausable execution on" do
+      {call_graph, built_modules} =
+        reach_cold(reach_modules_with_server(), [ReachTest.Page], true)
+
+      assert ReachTest.GenServer in built_modules
+      assert ReachTest.ServerHelper in built_modules
+      assert {ReachTest.GenServer, :init, 1} in reach_state(call_graph).reached_vertices
+    end
+
+    test "doesn't build a module with OTP callbacks named only as a value, with pausable execution off" do
+      {call_graph, _built_modules} = reach_cold(reach_modules_with_server(), [ReachTest.Page])
+
+      refute ReachTest.GenServer in modules(call_graph)
+      refute ReachTest.ServerHelper in modules(call_graph)
+    end
+
+    test "doesn't build a module with child_spec/1 and no OTP callbacks named only as a value" do
+      modules =
+        Map.put(
+          reach_modules_with_server(),
+          ReachTest.GenServer,
+          {%{otp_callbacks: [], child_spec?: true}, [{:child_spec, 1, []}]}
+        )
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
+
+      refute ReachTest.GenServer in modules(call_graph)
+    end
+
+    test "builds the module of a reached OTP vertex only when OTP calls something on it" do
+      modules =
+        Map.merge(reach_modules(), %{
+          ReachTest.Child => {%{otp_callbacks: [], child_spec?: true}, [{:child_spec, 1, []}]},
+          ReachTest.Page =>
+            {%{page?: true, layout_module: ReachTest.Layout},
+             [{:template, 0, [otp_vertex(ReachTest.Child), otp_vertex(ReachTest.Plain)]}]}
+        })
+
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
+
+      assert ReachTest.Child in modules(call_graph)
+      assert {ReachTest.Child, :child_spec, 1} in reach_state(call_graph).reached_vertices
+      refute ReachTest.Plain in modules(call_graph)
+    end
+
+    test "a callback an edit adds to a built module is reached" do
+      modules = reach_modules_with_server()
+      {call_graph, _built_modules} = reach_cold(modules, [ReachTest.Page], true)
+
+      edited_modules =
+        Map.put(
+          modules,
+          ReachTest.GenServer,
+          {%{otp_callbacks: [handle_cast: 2, init: 1], child_spec?: true},
+           [
+             {:child_spec, 1, []},
+             {:handle_cast, 2, [{ReachTest.Late, :fun, 0}]},
+             {:init, 1, [{ReachTest.ServerHelper, :fun, 0}]}
+           ]}
+        )
+
+      {edited_info, _functions} = edited_modules[ReachTest.GenServer]
+      PLT.put(call_graph.module_info_plt, ReachTest.GenServer, edited_info)
+
+      ir_plt =
+        PLT.put(PLT.start(), ReachTest.GenServer, reach_ir(edited_modules, ReachTest.GenServer))
+
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.GenServer], []))
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, edited_modules, &1)) ==
+               [ReachTest.Late]
+
+      assert {ReachTest.GenServer, :handle_cast, 2} in reach_state(call_graph).reached_vertices
+    end
+
+    test "a module named only as a value is built once an edit gives it OTP callbacks" do
+      modules = reach_modules_with_server()
+
+      modules_before =
+        Map.put(modules, ReachTest.GenServer, {%{otp_callbacks: []}, [{:init, 1, []}]})
+
+      {call_graph, _built_modules} = reach_cold(modules_before, [ReachTest.Page], true)
+      refute ReachTest.GenServer in modules(call_graph)
+
+      {edited_info, _functions} = modules[ReachTest.GenServer]
+      PLT.put(call_graph.module_info_plt, ReachTest.GenServer, edited_info)
+
+      ir_plt = PLT.put(PLT.start(), ReachTest.GenServer, reach_ir(modules, ReachTest.GenServer))
+      diff = narrow_diff(call_graph, narrow_diff_fixture([], [ReachTest.GenServer], []))
+      patch(call_graph, ir_plt, diff)
+
+      assert build_reach(call_graph, diff, &reach_build(call_graph, modules, &1)) ==
+               [ReachTest.ServerHelper]
     end
 
     test "builds nothing on a walk with an empty diff" do
@@ -7121,7 +7236,7 @@ defmodule Hologram.Compiler.CallGraphTest do
           module_info_plt: module_info_plt
         )
 
-      [call_graph: call_graph]
+      [call_graph: call_graph, module_info_plt: module_info_plt]
     end
 
     test "keeps every removed module", %{call_graph: call_graph} do
@@ -7196,6 +7311,43 @@ defmodule Hologram.Compiler.CallGraphTest do
       diff = narrow_diff_fixture([NarrowDiff.Component], [], [])
 
       assert narrow_diff(call_graph, diff) == diff
+    end
+
+    test "keeps an added module with OTP callbacks the graph names as a value, only with pausable execution on",
+         %{call_graph: call_graph} do
+      PLT.put(call_graph.module_info_plt, NarrowDiff.Server, %{otp_callbacks: [init: 1]})
+      add_edge(call_graph, {NarrowDiff.Held, :fun, 0}, NarrowDiff.Server)
+      diff = narrow_diff_fixture([NarrowDiff.Server], [], [])
+
+      assert narrow_diff(%{call_graph | pausable_execution?: true}, diff) == diff
+
+      assert narrow_diff(%{call_graph | pausable_execution?: false}, diff) ==
+               narrow_diff_fixture([], [], [])
+    end
+
+    test "keeps an edited module the graph does not hold whose OTP vertex was reached and that now has child_spec/1",
+         %{module_info_plt: module_info_plt} do
+      PLT.put(module_info_plt, NarrowDiff.Child, %{child_spec?: true})
+      PLT.put(module_info_plt, NarrowDiff.Other, %{child_spec?: false})
+
+      reached_vertices =
+        MapSet.new([otp_vertex(NarrowDiff.Child), otp_vertex(NarrowDiff.Other)])
+
+      call_graph =
+        start(
+          module_info_plt: module_info_plt,
+          reach: %{
+            pending_impl_candidates: [],
+            reached_vertices: reached_vertices,
+            templatables: MapSet.new(),
+            types: MapSet.new()
+          }
+        )
+
+      diff = narrow_diff_fixture([], [NarrowDiff.Child, NarrowDiff.Other], [])
+
+      assert narrow_diff(%{call_graph | pausable_execution?: true}, diff) ==
+               narrow_diff_fixture([], [NarrowDiff.Child], [])
     end
 
     test "keeps an added struct nothing names", %{call_graph: call_graph} do

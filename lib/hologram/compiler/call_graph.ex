@@ -106,7 +106,7 @@ defmodule Hologram.Compiler.CallGraph do
   # A literal empty `MapSet.new()` in the initial state reads as concrete and won't unify
   # with the opaque `MapSet.t()` inferred for the state fields. Neither does the reach
   # walk_chunk_reach/5 starts from, which is empty_reach/0 with its types replaced.
-  @dialyzer {:no_opaque, [{:empty_reach, 0}, {:start_reachable_state, 5}, {:walk_chunk_reach, 5}]}
+  @dialyzer {:no_opaque, [{:empty_reach, 0}, {:start_reachable_state, 5}, {:walk_chunk_reach, 6}]}
 
   # Types that consolidated protocols can dispatch on besides structs.
   @built_in_protocol_types [
@@ -949,7 +949,8 @@ defmodule Hologram.Compiler.CallGraph do
   # The module flags under which build/3 gives a module's own vertex edges (to its template, its
   # struct functions and the like); a module's body holds nothing else that adds edges from its
   # vertex. A module named only as a value, whose vertex the walk of build_reach/3 reaches, is built
-  # when it has one of them: otherwise building it would add no edge to that vertex.
+  # when it has one of them, or OTP callbacks (see otp_vertex/1): otherwise building it would add no
+  # edge to that vertex.
   @module_vertex_edge_flags [:component?, :ecto_schema?, :exception?, :page?, :struct?]
 
   # The functions of :re that compile a pattern given as a string. :re.import/1 makes a pattern too,
@@ -2246,12 +2247,13 @@ defmodule Hologram.Compiler.CallGraph do
   implementation of a protocol the graph holds, so that patch/3 refreshes the protocol's dispatch
   edges with it whether or not its type is reached yet, since implementation candidates are read
   from those edges; and an added module the graph already holds a vertex of that needs the module
-  built (a function, or the module's own vertex when it is a component, a page or an Ecto schema),
-  since code that is not added calls it: a module that was removed and is restored, or one written
-  after the code that calls it. That takes one pass over the graph's vertices when the diff has
-  added modules. Also kept: an edited module the graph doesn't hold whose own vertex the walk of
-  build_reach/3 reached and that needs the module built now, like a module named as a value that
-  becomes a component.
+  built (a function, or the module's own vertex when it is a component, a page, an Ecto schema or,
+  with pausable execution on, a module with OTP callbacks), since code that is not added calls it: a
+  module that was removed and is restored, or one written after the code that calls it. That takes
+  one pass over the graph's vertices when the diff has added modules. Also kept: an edited module
+  the graph doesn't hold whose own vertex or OTP vertex (see otp_vertex/1) the walk of build_reach/3
+  reached and that needs the module built now, like a module named as a value that becomes a
+  component or a GenServer.
   """
   @spec narrow_diff(t, %{
           added_modules: [module],
@@ -2259,8 +2261,12 @@ defmodule Hologram.Compiler.CallGraph do
           removed_modules: [module]
         }) :: %{added_modules: [module], edited_modules: [module], removed_modules: [module]}
   def narrow_diff(
-        %{pid: pid, module_info_plt: module_info_plt, erlang_info_plt: erlang_info_plt} =
-          call_graph,
+        %{
+          pid: pid,
+          module_info_plt: module_info_plt,
+          erlang_info_plt: erlang_info_plt,
+          pausable_execution?: pausable_execution?
+        } = call_graph,
         diff
       ) do
     {modules, flagged_edited_modules} =
@@ -2269,8 +2275,15 @@ defmodule Hologram.Compiler.CallGraph do
         fn %{modules: modules, reach: reach} ->
           flagged_edited_modules =
             for module <- diff.edited_modules,
-                MapSet.member?(reach.reached_vertices, module),
-                frontier_vertex?(module, modules, module_info_plt, erlang_info_plt),
+                vertex <- [module, otp_vertex(module)],
+                MapSet.member?(reach.reached_vertices, vertex),
+                frontier_vertex?(
+                  vertex,
+                  modules,
+                  module_info_plt,
+                  erlang_info_plt,
+                  pausable_execution?
+                ),
                 into: MapSet.new() do
               module
             end
@@ -3199,7 +3212,12 @@ defmodule Hologram.Compiler.CallGraph do
          build_modules,
          built_modules
        ) do
-    %{pid: pid, module_info_plt: module_info_plt, erlang_info_plt: erlang_info_plt} = call_graph
+    %{
+      pid: pid,
+      module_info_plt: module_info_plt,
+      erlang_info_plt: erlang_info_plt,
+      pausable_execution?: pausable_execution?
+    } = call_graph
 
     frontier_modules =
       Agent.get(
@@ -3209,7 +3227,8 @@ defmodule Hologram.Compiler.CallGraph do
           entries_by_type,
           client_protocols,
           module_info_plt,
-          erlang_info_plt
+          erlang_info_plt,
+          pausable_execution?
         ),
         :infinity
       )
@@ -3231,12 +3250,17 @@ defmodule Hologram.Compiler.CallGraph do
 
   # Walks a round, builds the modules it asks for, and goes on until a round asks for none.
   defp build_reach_rounds(call_graph, entries, build_modules, built_modules) do
-    %{pid: pid, module_info_plt: module_info_plt, erlang_info_plt: erlang_info_plt} = call_graph
+    %{
+      pid: pid,
+      module_info_plt: module_info_plt,
+      erlang_info_plt: erlang_info_plt,
+      pausable_execution?: pausable_execution?
+    } = call_graph
 
     {frontier_modules, next_entries} =
       Agent.get_and_update(
         pid,
-        &walk_reach(&1, entries, module_info_plt, erlang_info_plt),
+        &walk_reach(&1, entries, module_info_plt, erlang_info_plt, pausable_execution?),
         :infinity
       )
 
@@ -3563,14 +3587,27 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # What a round of a graph-growing walk needs built: the newly reached vertices whose modules must
-  # be built before their edges are complete (see frontier_vertex?/4), and the modules of those
+  # be built before their edges are complete (see frontier_vertex?/5), and the modules of those
   # vertices and of the entries that are no vertices of the graph, as far as they are unbuilt (see
   # unbuilt_module?/4).
-  defp frontier(new_vertices, missing_entries, graph_modules, module_info_plt, erlang_info_plt) do
+  defp frontier(
+         new_vertices,
+         missing_entries,
+         graph_modules,
+         module_info_plt,
+         erlang_info_plt,
+         pausable_execution?
+       ) do
     frontier_vertices =
       Enum.filter(
         new_vertices,
-        &frontier_vertex?(&1, graph_modules, module_info_plt, erlang_info_plt)
+        &frontier_vertex?(
+          &1,
+          graph_modules,
+          module_info_plt,
+          erlang_info_plt,
+          pausable_execution?
+        )
       )
 
     frontier_modules =
@@ -3586,13 +3623,16 @@ defmodule Hologram.Compiler.CallGraph do
   # Whether a reached vertex needs its module built before its edges are complete: a function of an
   # unbuilt module (see unbuilt_module?/4), or the vertex of such a module when building it would
   # give that vertex edges, which no Erlang module does: its name is often just an atom in some data.
-  # A dynamic or an indirect call exists only once its function's module is built. The callback vertex
-  # names no real module.
+  # A module's OTP vertex gets its edges when the module is built (see otp_vertex/1), so it needs that
+  # only when there is something OTP calls on the module. The module's own vertex gets an edge to it
+  # only with pausable execution on. A dynamic or an indirect call exists only once its function's
+  # module is built. The callback vertex names no real module.
   defp frontier_vertex?(
          {:dynamic_call, _mfa, _name, _arity, _kind},
          _modules,
          _module_infos,
-         _erlang_infos
+         _erlang_infos,
+         _pausable_execution?
        ),
        do: false
 
@@ -3600,23 +3640,50 @@ defmodule Hologram.Compiler.CallGraph do
          {:indirect_call, _mfa, _target, _arg_kinds},
          _modules,
          _module_infos,
-         _erlang_infos
+         _erlang_infos,
+         _pausable_execution?
        ),
        do: false
 
-  defp frontier_vertex?(@callback_call_vertex, _modules, _module_infos, _erlang_infos), do: false
+  defp frontier_vertex?(
+         @callback_call_vertex,
+         _modules,
+         _module_infos,
+         _erlang_infos,
+         _pausable_execution?
+       ),
+       do: false
+
+  defp frontier_vertex?(
+         {module, @otp_function, 0},
+         graph_modules,
+         module_info_plt,
+         erlang_info_plt,
+         _pausable_execution?
+       ) do
+    (otp_callbacks?(module_info_plt, module) or flag?(module_info_plt, module, :child_spec?)) and
+      unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
+  end
 
   defp frontier_vertex?(
          {module, _function, _arity},
          graph_modules,
          module_info_plt,
-         erlang_info_plt
+         erlang_info_plt,
+         _pausable_execution?
        ) do
     unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
   end
 
-  defp frontier_vertex?(module, graph_modules, module_info_plt, erlang_info_plt) do
-    Enum.any?(@module_vertex_edge_flags, &flag?(module_info_plt, module, &1)) and
+  defp frontier_vertex?(
+         module,
+         graph_modules,
+         module_info_plt,
+         erlang_info_plt,
+         pausable_execution?
+       ) do
+    (Enum.any?(@module_vertex_edge_flags, &flag?(module_info_plt, module, &1)) or
+       (pausable_execution? and otp_callbacks?(module_info_plt, module))) and
       unbuilt_module?(module, graph_modules, module_info_plt, erlang_info_plt)
   end
 
@@ -3841,11 +3908,16 @@ defmodule Hologram.Compiler.CallGraph do
   end
 
   # The given modules the graph holds a vertex of that needs the module built (see
-  # frontier_vertex?/4), found in one pass over the graph's vertices inside the agent.
+  # frontier_vertex?/5), found in one pass over the graph's vertices inside the agent.
   defp list_called_modules(_call_graph, []), do: MapSet.new()
 
   defp list_called_modules(
-         %{pid: pid, module_info_plt: module_info_plt, erlang_info_plt: erlang_info_plt},
+         %{
+           pid: pid,
+           module_info_plt: module_info_plt,
+           erlang_info_plt: erlang_info_plt,
+           pausable_execution?: pausable_execution?
+         },
          modules
        ) do
     module_set = MapSet.new(modules)
@@ -3856,7 +3928,13 @@ defmodule Hologram.Compiler.CallGraph do
         for vertex <- Digraph.vertices(graph),
             module = vertex_module(vertex),
             MapSet.member?(module_set, module),
-            frontier_vertex?(vertex, graph_modules, module_info_plt, erlang_info_plt),
+            frontier_vertex?(
+              vertex,
+              graph_modules,
+              module_info_plt,
+              erlang_info_plt,
+              pausable_execution?
+            ),
             into: MapSet.new() do
           module
         end
@@ -4135,6 +4213,11 @@ defmodule Hologram.Compiler.CallGraph do
   defp opaque_protocol_function_mfa?(vertex, opaque_protocols, module_info_plt) do
     MapSet.member?(opaque_protocols, vertex_module(vertex)) and
       protocol_function_mfa?(vertex, module_info_plt)
+  end
+
+  # Whether OTP's behaviours call functions of the module (see otp_vertex/1).
+  defp otp_callbacks?(module_info_plt, module) do
+    fact(module_info_plt, module, :otp_callbacks) not in [nil, []]
   end
 
   # The flag keeps the function list lookup off every module that is not a protocol.
@@ -4554,13 +4637,14 @@ defmodule Hologram.Compiler.CallGraph do
   # One round of build_chunk_reach/4, run inside the agent: walks from the given entries with every
   # type they belong to reachable, on a reach of its own, stopping at the functions of the given
   # client protocols only, and returns the modules the reached vertices need built (see
-  # frontier/5).
+  # frontier/6).
   defp walk_chunk_reach(
          %{graph: graph, modules: graph_modules},
          entries_by_type,
          client_protocols,
          module_info_plt,
-         erlang_info_plt
+         erlang_info_plt,
+         pausable_execution?
        ) do
     entries =
       entries_by_type
@@ -4583,14 +4667,15 @@ defmodule Hologram.Compiler.CallGraph do
         missing_entries,
         graph_modules,
         module_info_plt,
-        erlang_info_plt
+        erlang_info_plt,
+        pausable_execution?
       )
 
     frontier_modules
   end
 
   # One round of build_reach/3, run inside the agent: walks from the given entries, and returns the
-  # modules the reached vertices need built (see frontier_vertex?/4) with the entries of the next
+  # modules the reached vertices need built (see frontier_vertex?/5) with the entries of the next
   # round: the reached vertices of those modules, taken out of the reach so that the next round walks
   # them with their calls in place, and the entries that are functions of those modules. An entry
   # that is no vertex of a built module is a function the module doesn't define, or an Erlang one
@@ -4599,7 +4684,8 @@ defmodule Hologram.Compiler.CallGraph do
          %{graph: graph, modules: graph_modules, reach: reach} = state,
          entries,
          module_info_plt,
-         erlang_info_plt
+         erlang_info_plt,
+         pausable_execution?
        ) do
     {new_reach, missing_entries} = expand_reach(graph, reach, entries, module_info_plt)
 
@@ -4611,7 +4697,8 @@ defmodule Hologram.Compiler.CallGraph do
         missing_entries,
         graph_modules,
         module_info_plt,
-        erlang_info_plt
+        erlang_info_plt,
+        pausable_execution?
       )
 
     frontier_module_set = MapSet.new(frontier_modules)
