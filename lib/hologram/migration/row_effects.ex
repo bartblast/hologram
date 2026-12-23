@@ -83,11 +83,13 @@ defmodule Hologram.Migration.RowEffects do
           table: table_key
         }
 
-  # The ops that change no member value. The grant store's rows, which delete_role_grants deletes and
-  # rederive_grant_ids rewrites, hold no member column, and every render of a draft runs them alike.
+  # The ops that change no member value. The grant store's rows, which delete_grants and
+  # delete_role_grants delete and rederive_grant_ids rewrites, hold no member column, and every
+  # render of a draft deletes and rewrites the same ones.
   @passing_ops [
     :add_foreign_key,
     :create_index,
+    :delete_grants,
     :delete_role_grants,
     :drop_foreign_key,
     :drop_index,

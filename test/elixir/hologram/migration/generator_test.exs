@@ -4939,7 +4939,7 @@ defmodule Hologram.Migration.GeneratorTest do
       # RESOLVE: MyApp.Draft disappeared from the entity types - MyApp.Sketch appeared.
       # Write the ops that express what happened, then delete the resolve! line. API:
       #   rename_entity_type MyApp.Old, MyApp.New    - the table is renamed, its rows kept
-      #   delete_entity_type MyApp.Old               - the table and its rows are dropped
+      #   delete_entity_type MyApp.Old               - the table, its rows and its grants are dropped
       #   delete_entity_type MyApp.Old, old_clients_get: []  - the same, but tabs opened before the
       #                                                deploy keep working and see none
       #   create_entity_type MyApp.New do ... end    - a new table

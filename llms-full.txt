@@ -7745,9 +7745,9 @@ An entity type's module in a migration, like `MyApp.Task` in `update_entity_type
 
 These operations go at the top level of a migration:
 
-- `create_entity_type`, `update_entity_type` and `delete_entity_type` create, update and delete an entity type. Deleting one deletes its entities.
+- `create_entity_type`, `update_entity_type` and `delete_entity_type` create, update and delete an entity type. Deleting one deletes its entities and every role grant on that type.
 - `rename_entity_type` renames an entity type and keeps its entities. It goes first in the file, and the lines below it use the new name.
-- `create_role`, `update_role`, `rename_role` and `delete_role` work on global role modules.
+- `create_role`, `update_role`, `rename_role` and `delete_role` work on global role modules. Deleting a role deletes its grants.
 - `set_user_entity_type` says which entity type is the user one. Changing or removing an existing one also needs `delete_role_grants()`, because grants belong to users of the old type.
 
 These go inside an `update_entity_type` block:
@@ -7756,7 +7756,7 @@ These go inside an `update_entity_type` block:
 - `add_relationship`, `update_relationship`, `rename_relationship` and `delete_relationship`.
 - `add_enum_value`, `rename_enum_value`, `delete_enum_value` and `reorder_enum_values`.
 - `add_unique` and `delete_unique`, for unique keys.
-- `add_role`, `update_role`, `rename_role` and `delete_role`, for the roles of the entity type. Deleting a role deletes its grants.
+- `add_role`, `update_role`, `rename_role` and `delete_role`, for the roles of the entity type. Deleting a role deletes its grants on this entity type. A role with the same name on another entity type keeps its grants.
 
 Here's a migration that uses some of them:
 

@@ -1602,6 +1602,41 @@ defmodule Hologram.Migration.RowEffectsTest do
       assert RowEffects.same_rows?(ops, other_ops, model)
     end
 
+    test "a role delete above and below an op filling another entity type leaves the same rows" do
+      base = """
+      create_entity_type MyApp.Account do
+        add_role :editor
+      end
+
+      create_entity_type MyApp.Project do
+        add_attribute :name, :string
+      end
+
+      create_entity_type MyApp.User
+
+      set_user_entity_type MyApp.User
+      """
+
+      model = Model.fold(Model.empty(), base_ops(base))
+
+      delete = """
+      update_entity_type MyApp.Account do
+        delete_role :editor
+      end
+      """
+
+      add = """
+      update_entity_type MyApp.Project do
+        add_attribute :code, :string, backfill: "a"
+      end
+      """
+
+      ops = ops("20261208090000001", delete <> add)
+      other_ops = ops("20261208090000001", add <> delete)
+
+      assert RowEffects.same_rows?(ops, other_ops, model)
+    end
+
     # The role rename below the others is marked as having renames above it, for the preflight, but
     # the two undo each other, so it moves the same grants.
     test "a role rename below a rename taken back leaves the same rows as one alone" do
