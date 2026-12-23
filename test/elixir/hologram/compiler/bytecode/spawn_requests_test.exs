@@ -181,6 +181,53 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
       assert assert_waits_like_beam(source, calls, tmp_dir) == Enum.map(results, &{:ok, &1})
     end
 
+    test "to another node, each reply setting, with good and bad options", %{tmp_dir: tmp_dir} do
+      # A process on another node must not run anything, so ran would come as one more message.
+      source =
+        source(:requests_test_other_node, "f/1, run/1", """
+        f(Opts) ->
+          Ref = spawn_request(a@b, requests_test_other_node, run, [self()], Opts),
+          case next() of
+            {Tag, Ref, error, Reason} -> {Tag, Reason, next()};
+            Other -> Other
+          end.
+        run(Parent) -> Parent ! ran.
+        """)
+
+      options_with_results = [
+        {[], {:spawn_reply, :noconnection, :none}},
+        {[reply: :yes], {:spawn_reply, :noconnection, :none}},
+        {[reply: :no], :none},
+        {[reply: :error_only], {:spawn_reply, :noconnection, :none}},
+        {[reply: :success_only], :none},
+        {[:link, :monitor, reply_tag: :my_tag], {:my_tag, :noconnection, :none}},
+        {[link: [:bad]], {:spawn_reply, :badopt, :none}},
+        {[reply: :yes, link: [:bad]], {:spawn_reply, :badopt, :none}},
+        {[reply: :no, link: [:bad]], :none},
+        {[reply: :error_only, link: [:bad]], {:spawn_reply, :badopt, :none}},
+        {[reply: :success_only, link: [:bad]], :none},
+        {[reply: :bad], {:spawn_reply, :badopt, :none}}
+      ]
+
+      calls = Enum.map(options_with_results, fn {opts, _result} -> {:f, [opts]} end)
+      results = Enum.map(options_with_results, fn {_opts, result} -> {:ok, result} end)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir) == results
+    end
+
+    test "with three atoms, takes the first one as the node", %{tmp_dir: tmp_dir} do
+      source =
+        source(:requests_test_three_atoms, "f/0", """
+        f() ->
+          Ref = spawn_request(m, f, a),
+          {spawn_reply, Ref, error, Reason} = message(),
+          {Reason, next()}.
+        """)
+
+      assert assert_waits_like_beam(source, [{:f, []}], tmp_dir) ==
+               [{:ok, {:noconnection, :none}}]
+    end
+
     test "with bad arguments", %{tmp_dir: tmp_dir} do
       # Gives the error's reason, whether its frame holds the arguments of the call, the frame's
       # error_info, and the next message, since a request that raises sends no reply.
@@ -205,6 +252,8 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
         {{:f, [[:bad_fun, []]]}, %{}},
         {{:f, [[:good_fun, :a]]}, %{cause: :badopt}},
         {{:f, [[:good_fun, [:link | :a]]]}, %{cause: :badopt}},
+        {{:f, [[1, :good_fun]]}, %{}},
+        {{:f, [[1, :good_fun, []]]}, %{}},
         {{:own_node, [[:bad_fun]]}, %{}},
         {{:own_node, [[:good_fun, :a]]}, %{}},
         {{:own_node, [[:bad_fun, []]]}, %{}},
@@ -273,6 +322,107 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
 
       assert assert_waits_like_beam(source, [{:returns, []}, {:times_out, []}], tmp_dir, [erpc]) ==
                [{:ok, {:done, :none}}, {:ok, {{:error, {:erpc, :timeout}}, :none}}]
+    end
+  end
+
+  describe ":erpc functions, to another node" do
+    test "call/4, cast/4, multicall/4 and send_request/4", %{tmp_dir: tmp_dir} do
+      # Gives the result or what was raised, and the next message, since nothing may be left behind.
+      source =
+        source(:requests_test_erpc_other_node, "f/1, run/1", """
+        f(Name) ->
+          Result = try request(Name, [self()]) catch Class:Reason -> {Class, Reason} end,
+          {Result, next()}.
+        request(call, Args) -> erpc:call(a@b, requests_test_erpc_other_node, run, Args);
+        request(cast, Args) -> erpc:cast(a@b, requests_test_erpc_other_node, run, Args);
+        request(multicall, Args) ->
+          erpc:multicall([a@b, node(), c@d], requests_test_erpc_other_node, run, Args);
+        request(send_request, Args) ->
+          Id = erpc:send_request(a@b, requests_test_erpc_other_node, run, Args),
+          erpc:receive_response(Id).
+        run(Parent) -> {done, is_pid(Parent)}.
+        """)
+
+      noconnection = {:error, {:erpc, :noconnection}}
+
+      names_with_results = [
+        call: noconnection,
+        cast: :ok,
+        multicall: [noconnection, {:ok, {:done, true}}, noconnection],
+        send_request: noconnection
+      ]
+
+      calls = Enum.map(names_with_results, fn {name, _result} -> {:f, [name]} end)
+      results = Enum.map(names_with_results, fn {_name, result} -> {:ok, {result, :none}} end)
+
+      {:erpc, erpc, _file} = :code.get_object_code(:erpc)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir, [erpc]) == results
+    end
+  end
+
+  describe ":rpc functions" do
+    defp assert_rpc_like_beam(source, calls, tmp_dir) do
+      {:erpc, erpc, _erpc_file} = :code.get_object_code(:erpc)
+      {:lists, lists, _lists_file} = :code.get_object_code(:lists)
+      {:rpc, rpc, _rpc_file} = :code.get_object_code(:rpc)
+      assert_waits_like_beam(source, calls, tmp_dir, [erpc, lists, rpc])
+    end
+
+    test "call/4,5, cast/4 and multicall/4, to another node", %{tmp_dir: tmp_dir} do
+      source =
+        source(:requests_test_rpc_other_node, "f/1, run/1", """
+        f(Name) -> {request(Name, [self()]), next()}.
+        request(call4, Args) -> rpc:call(a@b, requests_test_rpc_other_node, run, Args);
+        request(call5, Args) -> rpc:call(a@b, requests_test_rpc_other_node, run, Args, 5000);
+        request(cast, Args) -> rpc:cast(a@b, requests_test_rpc_other_node, run, Args);
+        request(multicall, Args) ->
+          rpc:multicall([a@b, node(), c@d], requests_test_rpc_other_node, run, Args).
+        run(Parent) -> {done, is_pid(Parent)}.
+        """)
+
+      names_with_results = [
+        call4: {:badrpc, :nodedown},
+        call5: {:badrpc, :nodedown},
+        cast: true,
+        multicall: {[{:done, true}], [:a@b, :c@d]}
+      ]
+
+      calls = Enum.map(names_with_results, fn {name, _result} -> {:f, [name]} end)
+      results = Enum.map(names_with_results, fn {_name, result} -> {:ok, {result, :none}} end)
+
+      assert assert_rpc_like_beam(source, calls, tmp_dir) == results
+    end
+
+    test "call/4,5, to the own node", %{tmp_dir: tmp_dir} do
+      # An error comes with its stacktrace, which isn't compared.
+      source =
+        source(:requests_test_rpc_own_node, "call4/1, call5/1, run/1", """
+        call4(How) -> f(rpc:call(node(), requests_test_rpc_own_node, run, [How])).
+        call5(How) -> f(rpc:call(node(), requests_test_rpc_own_node, run, [How], 5000)).
+        f({badrpc, {'EXIT', {boom, Stacktrace}}}) when is_list(Stacktrace) -> {raised, next()};
+        f(Result) -> {Result, next()}.
+        run(return) -> done;
+        run(throw) -> throw(ball);
+        run(exit) -> exit(bye);
+        run(error) -> error(boom).
+        """)
+
+      hows_with_results = [
+        return: :done,
+        throw: :ball,
+        exit: {:badrpc, {:EXIT, :bye}},
+        error: :raised
+      ]
+
+      {calls, results} =
+        Enum.unzip(
+          for function <- [:call4, :call5], {how, result} <- hows_with_results do
+            {{function, [how]}, {:ok, {result, :none}}}
+          end
+        )
+
+      assert assert_rpc_like_beam(source, calls, tmp_dir) == results
     end
   end
 
