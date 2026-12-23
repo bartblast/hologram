@@ -13,10 +13,11 @@ defmodule HologramFeatureTests.JavaScriptInterop.NativeValuesPage do
 
   state :calculator, :any
   state :command_status, :atom
+  state :element, :any
   state :result, :any
 
   def init(_params, component, _server) do
-    put_state(component, calculator: nil, command_status: nil, result: nil)
+    put_state(component, calculator: nil, command_status: nil, element: nil, result: nil)
   end
 
   def template do
@@ -40,6 +41,19 @@ defmodule HologramFeatureTests.JavaScriptInterop.NativeValuesPage do
       <button $click="send_calculator"> Send calculator </button>
     </p>
     <p>
+      <button $click="compare_elements"> Compare elements </button>
+    </p>
+    <p>
+      <button $click="store_element"> Store element </button>
+    </p>
+    <p>
+      <button $click="compare_stored_element"> Compare stored element </button>
+    </p>
+    <p>
+      <input type="text" id="input_1" />
+      <input type="text" id="input_2" />
+    </p>
+    <p>
       Command status: <strong id="command_status"><code>{inspect(@command_status)}</code></strong>
     </p>
     <p>
@@ -61,6 +75,31 @@ defmodule HologramFeatureTests.JavaScriptInterop.NativeValuesPage do
     """
 
     put_state(component, :result, :added)
+  end
+
+  def action(:compare_elements, _params, component) do
+    element = JS.call(:document, :getElementById, ["input_1"])
+    JS.call(element, :focus, [])
+
+    same_element = JS.get(:document, :activeElement)
+    other_element = JS.call(:document, :getElementById, ["input_2"])
+
+    result = [
+      same: compare(element, same_element),
+      other: compare(element, other_element),
+      uniq_count: length(Enum.uniq([element, same_element, other_element]))
+    ]
+
+    put_state(component, :result, result)
+  end
+
+  def action(:compare_stored_element, _params, component) do
+    same_element = JS.call(:document, :getElementById, ["input_1"])
+    other_element = JS.call(:document, :getElementById, ["input_2"])
+
+    result = {component.state.element == same_element, component.state.element == other_element}
+
+    put_state(component, :result, result)
   end
 
   def action(:measure_element, _params, component) do
@@ -90,6 +129,12 @@ defmodule HologramFeatureTests.JavaScriptInterop.NativeValuesPage do
     put_state(component, calculator: JS.new(:Calculator, [10]), result: :stored)
   end
 
+  def action(:store_element, _params, component) do
+    element = JS.call(:document, :getElementById, ["input_1"])
+
+    put_state(component, element: element, result: :stored)
+  end
+
   def action(:use_returned_calculator, params, component) do
     put_state(component,
       command_status: :replied,
@@ -106,5 +151,17 @@ defmodule HologramFeatureTests.JavaScriptInterop.NativeValuesPage do
     Process.sleep(2_000)
 
     put_action(server, :use_returned_calculator, calculator: params.calculator)
+  end
+
+  # Each way of comparing goes in the result on its own, in this order: ==, ===, a pinned match,
+  # in and a map lookup.
+  defp compare(value_1, value_2) do
+    {
+      value_1 == value_2,
+      value_1 === value_2,
+      match?(^value_1, value_2),
+      value_2 in [value_1],
+      Map.has_key?(%{value_1 => true}, value_2)
+    }
   end
 end
