@@ -1626,7 +1626,7 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlStdlibErrorsTest do
     @no_translation_text "device failed to transcode string from unicode to latin1"
 
     # What io_lib:format("~ts (~tp)", ...) gives.
-    @posix_text [~c"operation not supported", ?\s, ?(, ~c"enotsup", ?)]
+    @posix_text "operation not supported (enotsup)"
 
     test "io: reasons of a device process: failed translation, with the device given" do
       for {name, args} <- @io_calls_with_device do

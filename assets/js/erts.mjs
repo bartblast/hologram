@@ -13,6 +13,7 @@ import RegexPatternRegistry from "./erts/regex_pattern_registry.mjs";
 import StandardDevices from "./erts/standard_devices.mjs";
 import StringUnicode from "./erts/unicode/string_unicode.mjs";
 import Sequence from "./common/sequence.mjs";
+import ErlangTermPrinter from "./erlang_term_printer.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
 import Type from "./type.mjs";
 import Utils from "./utils.mjs";
@@ -31,6 +32,12 @@ export default class ERTS {
     }
 
     return $.#initPid;
+  }
+
+  // A ported Erlang function in a page bundle sees ERTS but not ErlangTermPrinter, so it reaches the
+  // printer through here. Lazy since the printer's imports can load ERTS before the printer.
+  static get erlangTermPrinter() {
+    return ErlangTermPrinter;
   }
 
   // Lazy for the same reason INIT_PID is - see above. This was a module-scope constant, which

@@ -5,7 +5,6 @@ import Erlang from "./erlang.mjs";
 import Erlang_Binary from "../erlang/binary.mjs";
 import Erlang_Maps from "../erlang/maps.mjs";
 import Erlang_Unicode from "../erlang/unicode.mjs";
-import ErlangTermPrinter from "../erlang_term_printer.mjs";
 import ERTS from "../erts.mjs";
 import HologramBoxedError from "../errors/boxed_error.mjs";
 import Interpreter from "../interpreter.mjs";
@@ -362,7 +361,7 @@ const Erlang_Erl_Stdlib_Errors = {
 
     return [
       ...deviceFragments,
-      {general: `unknown error: ${ErlangTermPrinter.printAtom(reason)}`},
+      {general: `unknown error: ${ERTS.erlangTermPrinter.printAtom(reason)}`},
     ];
   },
   // End _check_io_format/3
@@ -1226,9 +1225,9 @@ const Erlang_Erl_Stdlib_Errors = {
       const [from, to] = Type.tupleToArray(reason).slice(1);
 
       let fragment = "device failed to transcode string from ";
-      fragment += ErlangTermPrinter.printAfter(fragment, from);
+      fragment += ERTS.erlangTermPrinter.printAfter(fragment, from);
       fragment += " to ";
-      fragment += ErlangTermPrinter.printAfter(fragment, to);
+      fragment += ERTS.erlangTermPrinter.printAfter(fragment, to);
 
       return hasDevice ? [fragment] : [{general: fragment}];
     }
@@ -1273,7 +1272,7 @@ const Erlang_Erl_Stdlib_Errors = {
     };
 
     const unknownErrorFragment = () => ({
-      general: `unknown error: ${ErlangTermPrinter.printAtom(reason)}`,
+      general: `unknown error: ${ERTS.erlangTermPrinter.printAtom(reason)}`,
     });
 
     switch (funName) {

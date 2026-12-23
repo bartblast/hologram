@@ -34,22 +34,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
   end
 
-  # A PID of another node
-  defp remote_pid(node \\ :a@host, creation \\ 7) do
-    name = Atom.to_string(node)
-
-    :erlang.binary_to_term(
-      <<131, 88, 119, byte_size(name), name::binary, 5::32, 0::32, creation::32>>
-    )
-  end
-
-  defp dead_pid do
-    {pid, ref} = spawn_monitor(fn -> :ok end)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
-
-    pid
-  end
-
   # For a process other than the caller, the BEAM returns a reference and sends the answer. The client
   # always returns the answer.
   defp process_flag_answer(pid, flag, value) do
