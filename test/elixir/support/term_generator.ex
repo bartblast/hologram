@@ -70,21 +70,49 @@ defmodule Hologram.Test.TermGenerator do
   """
   @spec generate_args(module | binary, {atom, arity}, non_neg_integer, integer, keyword) ::
           {:ok, [[term]]} | {:unsupported, atom}
-  def generate_args(module_or_binary, {_name, arity} = function, count, seed, opts \\ []) do
+  def generate_args(module_or_binary, function, count, seed, opts \\ []) do
+    module_or_binary
+    |> generate_args_by_function([function], count, seed, opts)
+    |> Map.fetch!(function)
+  end
+
+  @doc """
+  Returns a map of each of the functions to what `generate_args/5` returns for it, reading the
+  module's debug info once. Reads nothing and returns an empty map when there are no functions.
+  """
+  @spec generate_args_by_function(
+          module | binary,
+          [{atom, arity}],
+          non_neg_integer,
+          integer,
+          keyword
+        ) :: %{{atom, arity} => {:ok, [[term]]} | {:unsupported, atom}}
+  def generate_args_by_function(module_or_binary, functions, count, seed, opts \\ [])
+
+  def generate_args_by_function(_module_or_binary, [], _count, _seed, _opts), do: %{}
+
+  def generate_args_by_function(module_or_binary, functions, count, seed, opts) do
     specs = fetch_specs!(module_or_binary)
     {module, own_defs} = fetch_defs!(module_or_binary)
-    clauses = spec_clauses(specs, function)
-    {defs, _seen} = load_defs(clauses, module, {%{module => own_defs}, MapSet.new()})
-
-    ctx = %{module: module, env: %{}, stack: [], defs: defs, nodes: nil}
-
-    state = %{
-      atoms: Enum.uniq(@atoms ++ literal_atoms(specs)),
-      rand: :rand.seed_s(:exsss, {seed, :erlang.phash2(function), 0})
-    }
-
+    atoms = Enum.uniq(@atoms ++ literal_atoms(specs))
     wrong_args? = Keyword.get(opts, :wrong_args, true)
 
+    # The loaded definitions are passed on, so a remote module's debug info is read once too.
+    {generated, _acc} =
+      Enum.map_reduce(functions, {%{module => own_defs}, MapSet.new()}, fn function, acc ->
+        clauses = spec_clauses(specs, function)
+        {defs, _seen} = acc = load_defs(clauses, module, acc)
+
+        ctx = %{module: module, env: %{}, stack: [], defs: defs, nodes: nil}
+        state = %{atoms: atoms, rand: :rand.seed_s(:exsss, {seed, :erlang.phash2(function), 0})}
+
+        {{function, draw_calls(clauses, function, count, wrong_args?, ctx, state)}, acc}
+      end)
+
+    Map.new(generated)
+  end
+
+  defp draw_calls(clauses, {_name, arity}, count, wrong_args?, ctx, state) do
     with {:ok, clause_gens} <- arg_gens(clauses, arity, ctx) do
       {calls, _state} =
         Enum.map_reduce(1..count//1, state, fn _index, state ->

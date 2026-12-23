@@ -562,11 +562,15 @@ defmodule Hologram.Test.Differential do
 
     {kept_beam_file, compile_skipped} = compilable(beam_file, opts[:families])
 
-    generated =
+    functions =
       kept_beam_file.exports
       |> Enum.sort()
       |> Enum.filter(only)
-      |> Enum.map(&{&1, function_calls(binary, &1, opts)})
+
+    generated_args =
+      TermGenerator.generate_args_by_function(binary, functions, opts[:calls], opts[:seed])
+
+    generated = Enum.map(functions, &{&1, function_calls(&1, generated_args[&1], opts[:args])})
 
     calls = for {_function, {:ok, function_calls}} <- generated, call <- function_calls, do: call
 
@@ -1125,12 +1129,10 @@ defmodule Hologram.Test.Differential do
       else: close_skipped(Map.merge(skipped, newly_skipped), deps)
   end
 
-  defp function_calls(binary, {name, _arity} = function, opts) do
-    extra_args = Map.get(opts[:args], function, [])
+  defp function_calls({name, _arity} = function, generated_args, extra_args_by_function) do
+    extra_args = Map.get(extra_args_by_function, function, [])
 
-    generated = TermGenerator.generate_args(binary, function, opts[:calls], opts[:seed])
-
-    case {generated, extra_args} do
+    case {generated_args, extra_args} do
       {{:ok, args}, _extra_args} ->
         {:ok, calls_of(name, args ++ extra_args)}
 
