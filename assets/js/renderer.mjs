@@ -24,6 +24,7 @@ import PageEpochs from "./page_epochs.mjs";
 import StringOrder from "./string_order.mjs";
 import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
+import UiEvents from "./ui_events.mjs";
 import Utils from "./utils.mjs";
 import Vdom, {
   TRUSTED_HTML_RANGE_END,
@@ -1369,7 +1370,7 @@ export default class Renderer {
   }
 
   // Builds the handler an event binding fans an event into: it matches the event against any filter
-  // modifiers, dispatches through handleUiEvent, and runs the dispatch under the binding's
+  // modifiers, dispatches through UiEvents.handle, and runs the dispatch under the binding's
   // debounce/throttle window. slotKey scopes that window within getThrottleTarget(event) - the
   // object whose timers the window lives on. A DOM event reads its currentTarget there (the default);
   // a ResizeObserverEntry has none, so the observer path passes a getter reading the entry's target.
@@ -1393,11 +1394,11 @@ export default class Renderer {
         return;
       }
 
-      // Process the event synchronously: handleUiEvent runs preventDefault and reads the event
+      // Process the event synchronously: UiEvents.handle runs preventDefault and reads the event
       // payload now, while the event is live, then returns the dispatch (or null when ignored).
       // Only the dispatch is debounced - deferring preventDefault would let the browser's native
       // default fire before it could be blocked.
-      const dispatch = Hologram.handleUiEvent(
+      const dispatch = UiEvents.handle(
         event,
         effectiveDomEventName,
         attrDom.data[1],
@@ -1550,7 +1551,7 @@ export default class Renderer {
           return;
         }
 
-        const dispatch = Hologram.handleUiEvent(
+        const dispatch = UiEvents.handle(
           event,
           "click_outside",
           dispatchSpecDom,

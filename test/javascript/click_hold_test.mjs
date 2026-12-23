@@ -6,8 +6,8 @@ import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
 import ClickHold from "../../assets/js/click_hold.mjs";
 import Debouncer from "../../assets/js/debouncer.mjs";
-import Hologram from "../../assets/js/hologram.mjs";
 import Type from "../../assets/js/type.mjs";
+import UiEvents from "../../assets/js/ui_events.mjs";
 
 defineRuntimeGlobals();
 
@@ -18,7 +18,7 @@ describe("ClickHold", () => {
     let clock, executeActionStub, form;
 
     const dispatch = (name) =>
-      Hologram.handleUiEvent(
+      UiEvents.handle(
         new window.MouseEvent("click"),
         "click",
         Type.keywordList([[Type.atom("text"), Type.bitstring(name)]]),
@@ -108,7 +108,7 @@ describe("ClickHold", () => {
     const menu = {};
 
     const dispatch = (name, event) =>
-      Hologram.handleUiEvent(
+      UiEvents.handle(
         event,
         "click",
         Type.keywordList([[Type.atom("text"), Type.bitstring(name)]]),
