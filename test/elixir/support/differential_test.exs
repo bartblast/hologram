@@ -1048,6 +1048,69 @@ defmodule Hologram.Test.DifferentialTest do
                      )
                    end
     end
+
+    test "gives the same run with :other_modules and with :prepared_other_modules", %{
+      tmp_dir: tmp_dir
+    } do
+      other_modules = elixir_modules(Enum)
+
+      opts = [
+        args: %{{:to_list, 1} => [[1..3], [%{a: 1}], [1]]},
+        calls: 5,
+        only: [reverse: 1, to_list: 1]
+      ]
+
+      [given_run, prepared_run] =
+        for {dir, other_modules_opt} <- [
+              {"given", {:other_modules, other_modules}},
+              {"prepared", {:prepared_other_modules, prepare_other_modules(other_modules)}}
+            ] do
+          run_dir = Path.join(tmp_dir, dir)
+          File.mkdir_p!(run_dir)
+
+          assert_runs_like_beam_in_both_compilers(Enum, run_dir, [other_modules_opt | opts])
+        end
+
+      assert prepared_run == given_run
+      assert prepared_run.passed > 0
+      assert prepared_run.skipped_calls == %{}
+    end
+
+    test "raises on :other_modules together with :prepared_other_modules", %{tmp_dir: tmp_dir} do
+      assert_raise ArgumentError,
+                   ":prepared_other_modules can't be given together with :other_modules",
+                   fn ->
+                     assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+                       other_modules: [Range],
+                       prepared_other_modules: prepare_other_modules([])
+                     )
+                   end
+    end
+  end
+
+  test "prepare_other_modules/2 loads the modules and leaves out what it can't compile" do
+    binary =
+      compile_erlang(
+        """
+        -module(differential_test_prepared).
+        -export([answer/0, stub/0]).
+        -nifs([stub/0]).
+
+        answer() -> 42.
+
+        stub() -> ok.
+        """,
+        [:debug_info]
+      )
+
+    prepared = prepare_other_modules([binary])
+
+    assert :code.is_loaded(:differential_test_prepared)
+    assert [js] = prepared.js
+    assert js =~ "answer"
+    refute js =~ "stub"
+    assert {:differential_test_prepared, :stub, 0} in prepared.removed_exports
+    refute {:differential_test_prepared, :answer, 0} in prepared.removed_exports
   end
 
   # grow/1 builds a list of 2 M words in under 100 ms, so it's dropped by the heap limit, not the time

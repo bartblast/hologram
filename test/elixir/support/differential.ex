@@ -160,6 +160,15 @@ defmodule Hologram.Test.Differential do
 
   @type difference :: {{atom, [term]}, compared_result, compared_result}
 
+  # What BytecodeRunner.prepare_other_modules/2 gives, and the exports left out because they can't
+  # compile.
+  @type prepared_other_modules :: %{
+          imports: [mfa],
+          js: [String.t()],
+          names: MapSet.t(),
+          removed_exports: [mfa]
+        }
+
   @type run :: %{
           module: module,
           seed: integer,
@@ -593,8 +602,11 @@ defmodule Hologram.Test.Differential do
 
     {main_js, ir_calls} = ir_run(opts[:compiler], module, binary)
 
+    # Only a run with calls needs the other modules.
     {other_beam_files, other_removed_exports} =
-      compilable_others(beam_calls, opts[:other_modules], opts[:families])
+      if beam_calls == [],
+        do: {[], []},
+        else: compilable_others(opts[:other_modules], opts[:families])
 
     %{
       beam_calls: beam_calls,
@@ -753,6 +765,23 @@ defmodule Hologram.Test.Differential do
   def elixir_modules(module), do: List.delete(@elixir_modules, module)
 
   @doc """
+  Loads the modules, or BEAM binaries with debug info, on the BEAM and compiles them with the
+  families, apart from the functions `compilable/2` skips, for the `:prepared_other_modules` option of
+  several `assert_runs_like_beam_in_both_compilers/3` runs. The result holds no BEAM files, so it's
+  cheap to pass through the test context.
+  """
+  @spec prepare_other_modules([module | binary], [module]) :: prepared_other_modules
+  def prepare_other_modules(modules, families \\ BytecodeRunner.families()) do
+    binaries = Enum.map(modules, &object_code!/1)
+    Enum.each(binaries, &BytecodeRunner.load_beam/1)
+    {beam_files, removed_exports} = compilable_others(binaries, families)
+
+    beam_files
+    |> BytecodeRunner.prepare_other_modules(families)
+    |> Map.put(:removed_exports, removed_exports)
+  end
+
+  @doc """
   Does what `assert_module_runs_like_beam/3` does twice, with the Elixir module compiled from its
   bytecode and from its IR, with the same options. The BEAM runs each call only once, and the other
   modules are compiled only once. The JS of both runs at the same time, each in its own folder of
@@ -761,11 +790,17 @@ defmodule Hologram.Test.Differential do
 
     * `:ir` - options for the run from IR alone: `:known` and `:skipped` are added to the ones of
       both runs, and `:except` lists the `name: arity` functions it leaves out (default: none)
+    * `:prepared_other_modules` - what `prepare_other_modules/2` gives for the other modules and the
+      run's `:families`, in place of `:other_modules`. Raises together with `:other_modules`
 
   Deprecation warnings the calls print on the BEAM are left out of the output.
   """
   @spec assert_runs_like_beam_in_both_compilers(module, Path.t(), keyword) :: run
   def assert_runs_like_beam_in_both_compilers(module, tmp_dir, opts \\ []) do
+    if Keyword.has_key?(opts, :prepared_other_modules) and Keyword.has_key?(opts, :other_modules) do
+      raise ArgumentError, ":prepared_other_modules can't be given together with :other_modules"
+    end
+
     functions = opts[:only] || module.module_info(:exports) -- [module_info: 0, module_info: 1]
 
     # A macro runs at compile time, so the IR compiler's JS has none.
@@ -776,8 +811,11 @@ defmodule Hologram.Test.Differential do
         |> String.starts_with?("MACRO-")
       end)
 
-    {given_ir_opts, shared_opts} = Keyword.pop(opts, :ir, [])
+    {given_ir_opts, other_opts} = Keyword.pop(opts, :ir, [])
     ir_opts = Keyword.validate!(given_ir_opts, except: [], known: %{}, skipped: [])
+
+    {other_modules_opts, shared_opts} =
+      Keyword.split(other_opts, [:other_modules, :prepared_other_modules])
 
     bytecode_run_opts = Keyword.put(shared_opts, :only, only)
 
@@ -793,15 +831,18 @@ defmodule Hologram.Test.Differential do
 
     {run, _output} =
       with_io(:stderr, fn ->
-        prepared = prepare_run(module, bytecode_run_opts)
-        {:other_modules, other_beam_files} = prepared.other_modules_opt
+        # Before the run is prepared, since its BEAM calls need the other modules loaded.
+        {removed_exports, prepared_other_modules} =
+          other_modules_opts
+          |> prepared_other_modules(shared_opts)
+          |> Map.pop!(:removed_exports)
 
-        prepared_other_modules =
-          BytecodeRunner.prepare_other_modules(other_beam_files, prepared.opts[:families])
+        prepared = prepare_run(module, bytecode_run_opts)
 
         bytecode_prepared = %{
           prepared
-          | other_modules_opt: {:prepared_other_modules, prepared_other_modules}
+          | missing: prepared.missing ++ removed_exports,
+            other_modules_opt: {:prepared_other_modules, prepared_other_modules}
         }
 
         ir_prepared = as_ir_run(bytecode_prepared, ir_run_opts)
@@ -819,6 +860,14 @@ defmodule Hologram.Test.Differential do
       end)
 
     run
+  end
+
+  defp prepared_other_modules(other_modules_opts, run_opts) do
+    Keyword.get_lazy(other_modules_opts, :prepared_other_modules, fn ->
+      other_modules_opts
+      |> Keyword.get(:other_modules, [])
+      |> prepare_other_modules(Keyword.get(run_opts, :families, BytecodeRunner.families()))
+    end)
   end
 
   # Each run writes its script under the same name, so each gets its own folder. When one of them
@@ -966,11 +1015,8 @@ defmodule Hologram.Test.Differential do
     Enum.uniq(@comprehension_mfas ++ calls)
   end
 
-  # The other modules without the functions that can't compile, and the exports that removes. Only
-  # a run with calls needs them.
-  defp compilable_others([], _binaries, _families), do: {[], []}
-
-  defp compilable_others(_calls, binaries, families) do
+  # The other modules without the functions that can't compile, and the exports that removes.
+  defp compilable_others(binaries, families) do
     {beam_files, removed_exports} =
       binaries
       |> Enum.map(fn binary ->
