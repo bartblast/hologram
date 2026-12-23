@@ -1,5 +1,6 @@
 defmodule HologramFeatureTests.CommandsTest do
   use HologramFeatureTests.TestCase, async: true
+  alias HologramFeatureTests.Commands.BigCommandPage
   alias HologramFeatureTests.Commands.LateReplyDestinationPage
   alias HologramFeatureTests.Commands.LateReplyPage
   alias HologramFeatureTests.CommandsPage
@@ -103,6 +104,25 @@ defmodule HologramFeatureTests.CommandsTest do
   describe "server struct mutations" do
     # Covered in preceding (layout command, page command, component command) tests:
     # feature "next_action"
+  end
+
+  # The endpoint's Plug.Parsers takes at most 1,000,000 bytes of JSON.
+  describe "big command" do
+    feature "runs when it's over the JSON limit of the endpoint", %{session: session} do
+      session
+      |> visit(BigCommandPage)
+      |> click(button("Send 1.5 MB"))
+      |> assert_text(css("#received_size"), ~r/^1500000$/)
+    end
+
+    feature "raises an error that names the limit when it's over the limit of commands",
+            %{session: session} do
+      visit(session, BigCommandPage)
+
+      assert_js_error session,
+                      "command failed: the command takes more than the limit of 8000000 bytes",
+                      fn -> click(session, button("Send 8.1 MB")) end
+    end
   end
 
   # Each slow command sleeps 3 seconds before replying, and each drop test waits 3.5 after
