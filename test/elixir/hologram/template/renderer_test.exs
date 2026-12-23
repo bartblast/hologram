@@ -1915,6 +1915,111 @@ defmodule Hologram.Template.RendererTest do
     end
   end
 
+  describe "dynamic tag node, line break right after the start tag" do
+    for tag_name <- ["listing", "pre", "textarea"] do
+      test "#{tag_name}, dropped from the text" do
+        # <{"pre"}>\nx</{"pre"}>
+        for line_break <- ["\n", "\r\n", "\r"] do
+          assert rendered_children(unquote(tag_name), text: line_break <> "x") == [text: "x"]
+        end
+      end
+    end
+
+    test "only the first one is dropped" do
+      assert rendered_children("pre", text: "\n\nx\n") == [text: "\nx\n"]
+      assert rendered_children("pre", text: "\r\n\r\nx") == [text: "\r\nx"]
+      assert rendered_children("pre", text: "\n", text: "\nx") == [text: "\nx"]
+    end
+
+    test "text that is only a line break leaves no node" do
+      # <{"pre"}>\n</{"pre"}>
+      assert rendered_children("pre", text: "\n") == []
+
+      # <{"pre"}>\n{"\nx"}</{"pre"}>
+      assert rendered_children("pre", text: "\n", expression: {"\nx"}) == [text: "\nx"]
+    end
+
+    test "no children" do
+      # <{"pre"}></{"pre"}>
+      assert rendered_children("pre", []) == []
+    end
+
+    test "kept in a value" do
+      # <{"pre"}>{"\nx"}</{"pre"}>
+      assert rendered_children("pre", expression: {"\nx"}) == [text: "\nx"]
+    end
+
+    test "kept after other content" do
+      # <{"pre"}> \nx</{"pre"}>
+      assert rendered_children("pre", text: " \nx") == [text: " \nx"]
+
+      # <{"pre"}>{%if false}{/if}\nx</{"pre"}>
+      assert rendered_children("pre", [nil, {:text, "\nx"}]) == [text: "\nx"]
+    end
+
+    test "kept in an element other than pre, textarea and listing" do
+      # <{"div"}>\nx</{"div"}>
+      assert rendered_children("div", text: "\nx") == [text: "\nx"]
+    end
+
+    test "kept in textarea in SVG" do
+      # <svg><{"textarea"}>\nx</{"textarea"}></svg>
+      node = {:element, "svg", [], [{:dynamic_tag, {"textarea"}, [], [text: "\nx"]}]}
+
+      assert {{:element, "svg", [], [{:element, "textarea", [], [text: "\nx"]}]}, %{}, @server} =
+               render_tree(node, @env, @server)
+    end
+
+    test "dropped when the elements it sits in aren't known" do
+      # <hologram-fill><{"pre"}>\nx</{"pre"}></hologram-fill>
+      env = %{@env | ancestors: nil}
+      node = {:dynamic_tag, {"pre"}, [], [text: "\nx"]}
+
+      assert {{:element, "pre", [], [text: "x"]}, %{}, @server} =
+               render_tree(node, env, @server)
+    end
+
+    # The name isn't known when the template compiles, so these three differ from a static tag.
+
+    test "an if block's text loses it in slot content, and keeps it elsewhere" do
+      # <{"pre"}>{%if true}\nx{/if}</{"pre"}>
+      node = {:dynamic_tag, {"pre"}, [], [[text: "\nx"]]}
+
+      assert {{:element, "pre", [], [text: "\nx"]}, %{}, @server} =
+               render_tree(node, @env, @server)
+
+      # <Module8><{"pre"}>{%if true}\nx{/if}</{"pre"}></Module8>
+      assert render_dom({:component, Module8, [], [node]}, @env, @server) ==
+               {"abc<pre>x</pre>xyz", %{}, @server}
+    end
+
+    test "text after an empty block loses it in slot content, and keeps it elsewhere" do
+      # <{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}>
+      node = {:dynamic_tag, {"pre"}, [], [[], {:text, "\nx"}]}
+
+      assert {{:element, "pre", [], [text: "\nx"]}, %{}, @server} =
+               render_tree(node, @env, @server)
+
+      # <Module8><{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}></Module8>
+      assert render_dom({:component, Module8, [], [node]}, @env, @server) ==
+               {"abc<pre>x</pre>xyz", %{}, @server}
+    end
+
+    test "an encoded carriage return is dropped, since the compiled template holds it decoded" do
+      # <{"pre"}>&#13;x</{"pre"}>
+      assert rendered_children("pre", text: "\rx") == [text: "x"]
+    end
+
+    defp rendered_children(tag_name, children_dom) do
+      node = {:dynamic_tag, {tag_name}, [], children_dom}
+
+      assert {{:element, ^tag_name, [], children}, %{}, @server} =
+               render_tree(node, @env, @server)
+
+      children
+    end
+  end
+
   describe "dynamic tag node, component branch" do
     test "stateless component without props" do
       # <{Module1} />
@@ -6577,6 +6682,109 @@ defmodule Hologram.Template.RendererTest do
         assert print_dom(dom) ==
                  "<math><mi><#{unquote(tag_name)}>a < b & c</#{unquote(tag_name)}></mi></math>"
       end
+    end
+
+    # The HTML parser drops one line feed right after the start tag of these elements.
+    for tag_name <- ["listing", "pre", "textarea"] do
+      test "text node starting with a line feed, inside #{tag_name} element" do
+        # <pre>{"\nx"}</pre>
+        dom = {:element, unquote(tag_name), [], [{:text, "\nx"}]}
+
+        assert print_dom(dom) == "<#{unquote(tag_name)}>\n\nx</#{unquote(tag_name)}>"
+      end
+
+      test "text node starting with a carriage return and a line feed, inside #{tag_name} element" do
+        # <pre>{"\r\nx"}</pre>
+        dom = {:element, unquote(tag_name), [], [{:text, "\r\nx"}]}
+
+        assert print_dom(dom) == "<#{unquote(tag_name)}>\n\r\nx</#{unquote(tag_name)}>"
+      end
+
+      test "text node starting with a carriage return, inside #{tag_name} element" do
+        # <pre>{"\rx"}</pre>
+        dom = {:element, unquote(tag_name), [], [{:text, "\rx"}]}
+
+        assert print_dom(dom) == "<#{unquote(tag_name)}>\n\rx</#{unquote(tag_name)}>"
+      end
+    end
+
+    test "text node starting with two line feeds, inside pre element" do
+      # <pre>{"\n\nx"}</pre>
+      dom = {:element, "pre", [], [{:text, "\n\nx"}]}
+
+      assert print_dom(dom) == "<pre>\n\n\nx</pre>"
+    end
+
+    test "text node with a line feed that isn't its first character, inside pre element" do
+      # <pre>{" \nx\n"}</pre>
+      dom = {:element, "pre", [], [{:text, " \nx\n"}]}
+
+      assert print_dom(dom) == "<pre> \nx\n</pre>"
+    end
+
+    test "text node starting with a line feed, after an empty text node, inside pre element" do
+      # <pre>{""}{"\nx"}</pre>
+      dom = {:element, "pre", [], [{:text, ""}, {:text, "\nx"}]}
+
+      assert print_dom(dom) == "<pre>\n\nx</pre>"
+    end
+
+    test "text node starting with a line feed, after a node that prints nothing, inside pre element" do
+      # <pre><window />{"\nx"}</pre>
+      dom = {:element, "pre", [], [nil, {:text, "\nx"}]}
+
+      assert print_dom(dom) == "<pre>\n\nx</pre>"
+    end
+
+    test "text node starting with a line feed, after a comment, inside pre element" do
+      # <pre><!--a-->{"\nx"}</pre>
+      dom = {:element, "pre", [], [{:public_comment, [{:text, "a"}]}, {:text, "\nx"}]}
+
+      assert print_dom(dom) == "<pre><!--a-->\nx</pre>"
+    end
+
+    test "text node starting with a line feed, inside an element in pre element" do
+      # <pre><b>{"\nx"}</b></pre>
+      dom = {:element, "pre", [], [{:element, "b", [], [{:text, "\nx"}]}]}
+
+      assert print_dom(dom) == "<pre><b>\nx</b></pre>"
+    end
+
+    test "trusted HTML node starting with a line feed, inside pre element" do
+      # <pre>{trust_html("\nx")}</pre>
+      dom = {:element, "pre", [], [{:trusted_html, "\nx"}]}
+
+      assert print_dom(dom) == "<pre><!--hologram-html-->\nx<!--/hologram-html--></pre>"
+    end
+
+    for tag_name <- ["math", "svg"] do
+      test "text node starting with a line feed, inside textarea element in #{tag_name}" do
+        # <svg><textarea>{"\nx"}</textarea></svg>
+        dom =
+          {:element, unquote(tag_name), [], [{:element, "textarea", [], [{:text, "\nx"}]}]}
+
+        assert print_dom(dom) ==
+                 "<#{unquote(tag_name)}><textarea>\nx</textarea></#{unquote(tag_name)}>"
+      end
+    end
+
+    test "text node starting with a line feed, inside textarea element in foreignObject" do
+      # <svg><foreignObject><textarea>{"\nx"}</textarea></foreignObject></svg>
+      dom =
+        {:element, "svg", [],
+         [
+           {:element, "foreignObject", [], [{:element, "textarea", [], [{:text, "\nx"}]}]}
+         ]}
+
+      assert print_dom(dom) ==
+               "<svg><foreignObject><textarea>\n\nx</textarea></foreignObject></svg>"
+    end
+
+    test "text node starting with a line feed, inside div element" do
+      # <div>{"\nx"}</div>
+      dom = {:element, "div", [], [{:text, "\nx"}]}
+
+      assert print_dom(dom) == "<div>\nx</div>"
     end
 
     test "doctype node" do

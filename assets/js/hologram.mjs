@@ -18,7 +18,6 @@ import Dispatch from "./dispatch.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import EtsStorage from "./ets_storage.mjs";
 import EventListenerRegistry from "./event_listener_registry.mjs";
-import EventListeners from "./event_listeners.mjs";
 import GlobalRegistry from "./global_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
 import HologramRuntimeError from "./errors/runtime_error.mjs";
@@ -30,8 +29,10 @@ import JsInterop from "./js_interop.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
+import MountedPage from "./mounted_page.mjs";
 import PageCode from "./page_code.mjs";
 import PageEpochs from "./page_epochs.mjs";
+import PageRender from "./page_render.mjs";
 import PageSnapshots from "./page_snapshots.mjs";
 import PageUser from "./page_user.mjs";
 import PerformanceTimer from "./performance_timer.mjs";
@@ -44,7 +45,6 @@ import Throttler from "./throttler.mjs";
 import Type from "./type.mjs";
 import UncaughtErrors from "./uncaught_errors.mjs";
 import Utils from "./utils.mjs";
-import Vdom from "./vdom.mjs";
 
 // Events
 import ChangeEvent from "./events/change_event.mjs";
@@ -85,7 +85,6 @@ export default class Hologram {
   // model and null for an app without one. Public because the entry file sets it.
   static dataLayer = null;
 
-  // Made public to make tests easier
   // True from the start of a mount to the end of its first render. The registry arrives with every
   // struct's props empty and that render is what writes them, so no action may run before it. Set
   // and cleared by #mountPage.
@@ -98,7 +97,6 @@ export default class Hologram {
   // leaves it alone: the page being left stays on screen under its own entry until the restore.
   static isPageOnItsWay = false;
 
-  // Made public to make tests easier
   // Whether the destination of the navigation in progress is on screen already, put there by the
   // interim patch in #showNewPage. That patch is where the page appears, so it is where focus is
   // settled, and the mount's render then has nothing of the kind to do. A history restore has no
@@ -106,13 +104,6 @@ export default class Hologram {
   // is where the page appears. Cleared when a navigation starts and when a mount's render is done.
   static isPageShown = false;
 
-  // Made public to make tests easier
-  // Whether a render is on the stack - its patch walking the live DOM, or its event bindings
-  // being reconciled onto it. Set by render() alone: a patch made outside a render is not
-  // covered, and has to keep a dispatch out by its own means.
-  static isRendering = false;
-
-  // Made public to make tests easier
   // Whether the page mounted last was mounted with the state the document was served with, read
   // from its boot data block. False when it was mounted with a navigation's state, or with a
   // snapshot's, as on a history restore. Set by #mountPage.
@@ -127,9 +118,6 @@ export default class Hologram {
 
   // Made public to make tests easier
   static prefetchedPages = new Map();
-
-  // Made public to make tests easier
-  static virtualDocument = null;
 
   // Component ids whose action is running asynchronously, each with the epoch of the page it
   // belongs to, from the action's start to the commit of its result. The queue waits for it on
@@ -147,7 +135,7 @@ export default class Hologram {
 
   static #isInitiated = false;
 
-  // True while #runActions walks the queue. A running action can enqueue another one synchronously
+  // True while runActions walks the queue. A running action can enqueue another one synchronously
   // (an event its own code fires on the DOM, a debounce flush), and that one is picked up by the
   // walk already on the stack rather than by a nested one, which would run it in the middle of its
   // parent.
@@ -157,24 +145,17 @@ export default class Hologram {
   // restored since, or null.
   static loadingPageModule = null;
 
-  static #pageModule = null;
-  static #pageParams = null;
-
   // The action lock takes the running action's batch out of the slot and puts it back through the
   // data layer, and runs the queue once an action stops at Task.await/1.
   static {
     ActionLock.configure({
       putBatch: (batch) => Hologram.dataLayer?.resumeBatch(batch),
       takeBatch: () => Hologram.dataLayer?.suspendBatch(),
-      wake: () => Hologram.#runActions(),
+      wake: () => Hologram.runActions(),
     });
   }
   // Made public to make tests easier
   static pendingJsInteropActions = [];
-
-  // The page that was asked for when the page this tab shows is an error page rendered in its
-  // place, with its params. Null on any other page.
-  static #requestedPage = null;
 
   // Public API for dispatching actions from JavaScript.
   // Converts plain JS values to Hologram types and schedules the action for execution.
@@ -197,7 +178,7 @@ export default class Hologram {
   // set, a command's reply, a server push. A mount and a render put their own actions on the queue
   // directly, through enqueueActionAfterDelay, since they run it themselves once they are done. An
   // action carries the epoch of the page it was reasoning about when it was created, and how many
-  // times the logged-in user had changed by then, and #runActions compares both against where the
+  // times the logged-in user had changed by then, and runActions compares both against where the
   // client has got to by the time the action reaches the head of the queue. A pushed action is
   // marked as such (see schedulePushedAction).
   static enqueueAction(
@@ -207,7 +188,7 @@ export default class Hologram {
     isPushed = false,
   ) {
     ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed);
-    Hologram.#runActions();
+    Hologram.runActions();
   }
 
   // Puts an action the mount or a render brings on the queue: at once, or once its delay has
@@ -252,7 +233,7 @@ export default class Hologram {
   ) {
     // Before the target is looked up: the new user's page may be the one that holds it.
     if (Hologram.dataLayer?.isRenderedForPreviousUser) {
-      $.#renderForNewUser();
+      PageRender.renderForNewUser();
     }
 
     const startTime = performance.now();
@@ -265,7 +246,7 @@ export default class Hologram {
     // getComponentModule() answers with plain null for a cid the registry does not hold, and null
     // reaching callNamedFunction faults on reading a module name off it - a raw TypeError naming
     // neither the cid nor the action, which UncaughtErrors.handle drops because it isn't boxed.
-    // An action reaches here only through #runActions, which runs it when its epoch is the
+    // An action reaches here only through runActions, which runs it when its epoch is the
     // current one and the two epochs agree - so it was created while the registry answered for
     // the page it answers for now. A target that does not resolve is therefore a cid that page
     // never held, not a dispatch that outlived its own page - raised boxed, the way the error
@@ -294,9 +275,9 @@ export default class Hologram {
         Renderer.refreshDerived(target);
       } catch (error) {
         // A field that can't be computed for the new user doesn't stop the action, whether it's the
-        // reason the page can't render (see #renderForNewUser) or the target left the page. The
-        // fields the target holds can be the previous user's, so they go, and an action that reads
-        // one raises.
+        // reason the page can't render (see PageRender.renderForNewUser) or the target left the
+        // page. The fields the target holds can be the previous user's, so they go, and an action
+        // that reads one raises.
         if (!isTargetForPreviousUser) {
           throw error;
         }
@@ -321,7 +302,7 @@ export default class Hologram {
     const batch = Hologram.dataLayer?.openBatch(target) ?? null;
 
     // The action holds the lock from here until it stops at Task.await/1 or ends, so no other
-    // action's code runs inside it (see ActionLock). #runActions runs an action only while the lock
+    // action's code runs inside it (see ActionLock). runActions runs an action only while the lock
     // is free. Taken after the batch opens, so that an open that raises leaves no lock behind.
     const lock = ActionLock.acquire();
     lock.batch = batch;
@@ -923,21 +904,6 @@ export default class Hologram {
     });
   }
 
-  // The module of the page this tab shows, as the last mount or restore set it.
-  static pageModule() {
-    return Hologram.#pageModule;
-  }
-
-  // What the page's snapshot saves of the state kept here (see BackForward.savePageSnapshot).
-  static pageState() {
-    return {
-      pageModule: Hologram.pageModule(),
-      pageParams: Hologram.#pageParams,
-      requestedPage: Hologram.#requestedPage,
-      scrollPosition: MountData.scrollPosition,
-    };
-  }
-
   // Made public to make tests easier
   // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
   static queueActionsFromServerInits() {
@@ -980,141 +946,6 @@ export default class Hologram {
     for (const action of selfEchoes.data) {
       Hologram.enqueueActionAfterDelay(action, PageEpochs.registryEpoch);
     }
-  }
-
-  // Made public to make tests easier
-  static render() {
-    const startTime = performance.now();
-
-    // A synchronous DOM event can reach a dispatch from inside this render: removing the element
-    // that has focus makes the browser fire focusout before the removal returns, and the document
-    // listener flushes that element's pending debounced dispatches there and then. An action
-    // running at that point renders into a tree this render is still walking, and the two renders
-    // leave the DOM and the virtual document describing different pages. While this flag is set a
-    // dispatch waits instead of running.
-    $.isRendering = true;
-
-    // What this render computes the derived fields from is the rows as they stand now.
-    Hologram.dataLayer?.markRendered();
-
-    try {
-      // On a full document load there is no previous render to diff against, only the page the
-      // server sent. That page is on screen already, and the browser applied its autofocus, so
-      // this render settles no focus.
-      const isBootRender = Hologram.virtualDocument === null;
-
-      // The page on screen is a render of the state the document was served with. When the page
-      // mounted with other state, a snapshot's on a history restore, the mirror is built from a
-      // render of the served state, so that it matches what the server sent, and the patch then
-      // goes from there to the mounted state's render. Rendered before the page's own render,
-      // since each render resets the bindings it collects.
-      const servedVirtualDocument =
-        isBootRender && !$.isServedStateMounted && BootData.data !== null
-          ? $.#renderServedPage()
-          : null;
-
-      const newVirtualDocument = Renderer.renderPage(
-        Hologram.#pageModule,
-        Hologram.#pageParams,
-      );
-
-      // A page appears either with a navigation's interim patch, which settles focus itself (see
-      // #showNewPage), or with the mount's first render, as after a history restore. The boot
-      // render is a mount too, but its page appeared with the document.
-      Renderer.isPageArrival = $.isMounting && !$.isPageShown && !isBootRender;
-      Renderer.resetFocusCandidates();
-
-      // On a full document load the old side is built by mirroring a render onto the page the
-      // server sent: this render, or the served state's when the page mounted with other state.
-      // The patch then adopts those nodes instead of recreating the whole page.
-      if (isBootRender) {
-        // Phoenix's live reload iframe and the nodes the runtime renders for the first load only
-        // are taken out before the mirror reads the page (see LiveReload.removePhoenixReloader(),
-        // BootData.removeBlock() and InitialScripts.remove()).
-        LiveReload.removePhoenixReloader();
-        BootData.removeBlock();
-        InitialScripts.remove();
-
-        Hologram.virtualDocument = Vdom.mirror(
-          servedVirtualDocument ?? newVirtualDocument,
-          document.documentElement,
-        );
-      }
-
-      Hologram.virtualDocument = Vdom.patchVirtualDocument(
-        Hologram.virtualDocument,
-        newVirtualDocument,
-      );
-
-      // renderPage() collected this render's <window>/<document> bindings into
-      // Renderer.listenerBindings, its capture-phase drag listeners into Renderer.dragBindings, and
-      // its deferred element bindings (reach, resize) into Renderer.reachBindings and
-      // Renderer.resizeBindings. Now that the DOM is patched, reconcile them into real listeners on
-      // their targets. The deferred bindings are resolved here because their target is a live DOM
-      // element, which exists only after patch. Each resolve also drops a binding whose once modifier
-      // has fired (for the drag bindings, a <window>/<document> drop target whose $drop bindings have
-      // all fired), so reconcile tears it down. A navigation has already detached the previous
-      // page's listeners at its boundary, so a mount's reconcile attaches against an empty
-      // registry: every mount attaches fresh, and no listener's private state crosses from one
-      // page to the next.
-      EventListenerRegistry.reconcile([
-        ...Renderer.resolveDragBindings(),
-        ...Renderer.resolveListenerBindings(),
-        ...Renderer.resolveReachBindings(),
-        ...Renderer.resolveResizeBindings(),
-      ]);
-
-      // A ref names the element this render put under it, which exists only now that the DOM is
-      // patched.
-      ElementRefRegistry.replace(
-        Renderer.resolveRefBindings(),
-        Hologram.pageModule(),
-      );
-
-      // Reach listeners persist across renders, so reconcile alone does not re-run them. Recheck them
-      // now that the DOM is patched, so each re-syncs the children it watches and recomputes - firing
-      // again as content this render added extends or fills the container.
-      EventListeners.recheckScrollEdges();
-
-      // Focus moves while the render flag is still set. Its own focus and blur events reach no
-      // $focus or $blur binding (see FocusEvent.isRuntimeFocusChange), but what else a move sets
-      // off - the focusout flush of pending debounced dispatches, a change event of a field that
-      // loses focus - dispatches into the queue, which holds until the render is done.
-      Renderer.settleFocus(isBootRender);
-
-      if (BootState.state !== "rendered") {
-        BootState.settle("rendered");
-      }
-    } catch (error) {
-      BootState.fail();
-      throw error;
-    } finally {
-      // A template expression is app code and can raise, so the flag is cleared on the way out
-      // either way. Leaving it set would silence every dispatch from here on.
-      $.isRendering = false;
-    }
-
-    console.log("Hologram: page rendered in", PerformanceTimer.diff(startTime));
-
-    // Over the page rather than in it: what the data layer puts in front of the person is its own
-    // element, which the patch above leaves alone. Reached only when the render finished, like the
-    // queue below.
-    Hologram.dataLayer?.rendered();
-
-    // Run after the reconcile above rather than straight after the patch: a waiting action
-    // renders, and a render collects the page's <window>/<document> bindings into
-    // Renderer.listenerBindings. Running one earlier would leave this render reconciling the
-    // other render's bindings.
-    //
-    // Reached only when the render finished. A render that raised left the DOM and the virtual
-    // document describing different pages, and running the queue against that repairs nothing -
-    // it waits for the next render that finishes.
-    Hologram.#runActions();
-  }
-
-  // The module of the page asked for when this tab shows an error page in its place, else null.
-  static requestedPageModule() {
-    return Hologram.#requestedPage?.pageModule ?? null;
   }
 
   static run() {
@@ -1664,10 +1495,11 @@ export default class Hologram {
     PortedFunctions.define();
     Hologram.dataLayer?.defineManuallyPortedFunctions();
 
-    // virtualDocument stays null here: the first render() mirrors itself onto the server's DOM,
-    // which is what makes those nodes survive the first patch. Reading the page into a vdom of
-    // its own instead would describe it in terms the render never uses - the keys it carries are
-    // the render's, not the markup's - and every node would fail to match and be rebuilt.
+    // PageRender.virtualDocument stays null here: the first PageRender.render() mirrors itself onto
+    // the server's DOM, which is what makes those nodes survive the first patch. Reading the page
+    // into a vdom of its own instead would describe it in terms the render never uses - the keys it
+    // carries are the render's, not the markup's - and every node would fail to match and be
+    // rebuilt.
 
     console.inspect = (term) => console.log(Interpreter.inspect(term));
 
@@ -1778,11 +1610,9 @@ export default class Hologram {
   static #loadMountData(isPageModuleRegistered) {
     const mountData = MountData.take(BootData.data);
 
-    Hologram.#pageModule = mountData.pageModule;
+    MountedPage.set(mountData);
     Hologram.loadingPageModule = null;
     Hologram.isPageOnItsWay = false;
-    Hologram.#pageParams = mountData.pageParams;
-    Hologram.#requestedPage = mountData.requestedPage;
 
     PageUser.takePeriod(mountData.identityPeriod ?? null);
 
@@ -1848,7 +1678,7 @@ export default class Hologram {
     PageUser.noteMount(epoch, changesBefore);
 
     if (!isPageModuleRegistered) {
-      PageCode.registerPageModule($.#pageModule);
+      PageCode.registerPageModule(MountedPage.module());
     }
 
     Hologram.#maybeInitAssetPathRegistry();
@@ -1914,7 +1744,7 @@ export default class Hologram {
       // nothing above may run a handler before this call, and why the queue is held until it is
       // done.
       try {
-        $.render();
+        PageRender.render();
       } finally {
         // A template expression is app code and can raise, so the flag is cleared on the way out
         // either way. Leaving it set would hold every action from here on.
@@ -1935,9 +1765,12 @@ export default class Hologram {
 
       MountData.restoreScroll();
 
-      GlobalRegistry.set("mountedPage", Interpreter.inspect($.#pageModule));
+      GlobalRegistry.set(
+        "mountedPage",
+        Interpreter.inspect(MountedPage.module()),
+      );
 
-      Hologram.#runActions();
+      Hologram.runActions();
     });
   }
 
@@ -2017,11 +1850,11 @@ export default class Hologram {
         BackForward.loadHistoryEntryPage(
           BackForward.historyId,
           {
-            pageModule: MountData.held?.pageModule ?? $.#pageModule,
-            pageParams: MountData.held?.pageParams ?? $.#pageParams,
+            pageModule: MountData.held?.pageModule ?? MountedPage.module(),
+            pageParams: MountData.held?.pageParams ?? MountedPage.params(),
             requestedPage: MountData.held
               ? MountData.held.requestedPage
-              : $.#requestedPage,
+              : MountedPage.requestedPage(),
           },
           PageEpochs.latest(),
           navigation,
@@ -2253,10 +2086,7 @@ export default class Hologram {
     // gives the body back the scrolling that page had, and the patch may set the destination's.
     ServerErrorOverlay.hide();
 
-    Hologram.virtualDocument = Vdom.patchVirtualDocument(
-      Hologram.virtualDocument,
-      newVirtualDocument,
-    );
+    PageRender.patch(newVirtualDocument);
 
     Renderer.settleFocus(false);
     $.isPageShown = true;
@@ -2376,7 +2206,7 @@ export default class Hologram {
       );
 
       try {
-        Hologram.render();
+        PageRender.render();
       } catch (error) {
         if (!Hologram.dataLayer?.isRenderedForPreviousUser) {
           throw error;
@@ -2422,12 +2252,12 @@ export default class Hologram {
       // once the parent is done. An asynchronous parent resolves when no walk is running, and the
       // microtask starts one - a microtask runs before the paint, and an error raised in it is an
       // "error" event, the way a timer-driven action's is, not the rejection of the parent's
-      // promise (see the result.finally in #runActions). After a synchronous parent the
+      // promise (see the result.finally in runActions). After a synchronous parent the
       // microtask's walk finds nothing left to do. A chain with no delay doesn't yield until it
       // ends, so an action that puts itself again with no delay is an infinite loop.
       if (delay.value === 0n) {
         ActionQueue.enqueue(nextAction, epoch, actorKeyChanges);
-        queueMicrotask(() => $.#runActions());
+        queueMicrotask(() => $.runActions());
       } else {
         Hologram.scheduleAction(nextAction, epoch, actorKeyChanges);
       }
@@ -2439,38 +2269,6 @@ export default class Hologram {
 
     if (renderError !== undefined) {
       throw renderError;
-    }
-  }
-
-  // Renders the page for the user the tab moved to, so that an action about to run reads the new
-  // user's props (see DataLayer.isRenderedForPreviousUser).
-  //
-  // A render that raises doesn't stop the action, which may be the one that leaves a page that can't
-  // render for the new user, say after a logout (see #processActionResult). A target it didn't
-  // finish with has the session user it takes from the context read again (see
-  // Renderer.refreshSessionUser). The render the move scheduled raises the same error, unless it
-  // stands down for a navigation, and only once the tab is shown when it's hidden.
-  static #renderForNewUser() {
-    try {
-      Hologram.render();
-    } catch {
-      // Left to the renders that follow.
-    }
-  }
-
-  // Renders the page the document was served with, from its boot data block, against a registry of
-  // the served state. The mounted registry is put back afterwards, whether the render finished or
-  // raised.
-  static #renderServedPage() {
-    const mountData = MountData.fromBootData(BootData.data);
-    const mountedEntries = ComponentRegistry.entries;
-
-    ComponentRegistry.populate(mountData.componentRegistry);
-
-    try {
-      return Renderer.renderPage(mountData.pageModule, mountData.pageParams);
-    } finally {
-      ComponentRegistry.populate(mountedEntries);
     }
   }
 
@@ -2507,13 +2305,15 @@ export default class Hologram {
     // before snapshots saved the number has none.
     Client.switchNumber = Math.max(Client.switchNumber, switchNumber ?? 0);
 
-    Hologram.#pageModule = pageModule;
+    MountedPage.set({
+      pageModule,
+      pageParams,
+      // A snapshot taken before snapshots saved the requested page has none.
+      requestedPage: requestedPage ?? null,
+    });
+
     Hologram.loadingPageModule = null;
     Hologram.isPageOnItsWay = false;
-    Hologram.#pageParams = pageParams;
-
-    // A snapshot taken before snapshots saved the requested page has none.
-    Hologram.#requestedPage = requestedPage ?? null;
 
     PageUser.takePeriod(identityPeriod);
 
@@ -2540,7 +2340,7 @@ export default class Hologram {
   // another. Every one is delivered and the first error is raised once the walk is over - the same
   // bargain the debouncer makes with the callbacks it flushes.
   // Deps: [:maps.get/2]
-  static #runActions() {
+  static runActions() {
     if ($.#isRunningActions) {
       return;
     }
@@ -2578,7 +2378,7 @@ export default class Hologram {
         if (
           !PageEpochs.isSettled() ||
           $.isMounting ||
-          $.isRendering ||
+          PageRender.isRendering ||
           ActionLock.isHeld()
         ) {
           break;
@@ -2642,7 +2442,7 @@ export default class Hologram {
               $.#awaitingTargets.delete(targetKey);
             }
 
-            queueMicrotask(() => Hologram.#runActions());
+            queueMicrotask(() => Hologram.runActions());
           });
         }
       }

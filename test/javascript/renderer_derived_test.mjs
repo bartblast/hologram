@@ -18,6 +18,7 @@ import Interpreter from "../../assets/js/interpreter.mjs";
 import LocalDatabase from "../../assets/js/local_database.mjs";
 import ManuallyPortedElixirHologramQueryStage from "../../assets/js/elixir/hologram/query/stage.mjs";
 import Model from "../../assets/js/model.mjs";
+import PageRender from "../../assets/js/page_render.mjs";
 import QuerySpelling from "../../assets/js/query_spelling.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import SyncStream from "../../assets/js/sync_stream.mjs";
@@ -2238,7 +2239,7 @@ describe("Renderer derived fields", () => {
             return actionStruct;
           });
 
-        sinon.stub(Hologram, "render").callsFake(() => null);
+        sinon.stub(PageRender, "render").callsFake(() => null);
 
         Hologram.executeAction(
           Type.actionStruct({
@@ -3173,7 +3174,7 @@ describe("Renderer derived fields", () => {
           return putState(actionStruct, "step", Type.integer(5));
         });
 
-      sinon.stub(Hologram, "render").callsFake(() => null);
+      sinon.stub(PageRender, "render").callsFake(() => null);
 
       Hologram.executeAction(action);
       Hologram.executeAction(action);
@@ -3206,7 +3207,7 @@ describe("Renderer derived fields", () => {
           return actionStruct;
         });
 
-      sinon.stub(Hologram, "render").callsFake(() => null);
+      sinon.stub(PageRender, "render").callsFake(() => null);
 
       Hologram.executeAction(action);
 
@@ -3234,7 +3235,7 @@ describe("Renderer derived fields", () => {
           return actionStruct;
         });
 
-      sinon.stub(Hologram, "render").callsFake(() => null);
+      sinon.stub(PageRender, "render").callsFake(() => null);
 
       Hologram.executeAction(
         Type.actionStruct({
@@ -3414,7 +3415,7 @@ describe("Renderer derived fields", () => {
 
         DataLayer.isRenderedForPreviousUser = true;
 
-        sinon.stub(Hologram, "render").callsFake(() => {
+        sinon.stub(PageRender, "render").callsFake(() => {
           ComponentRegistry.resetCurrentDerived();
           throw new Error("boom");
         });
@@ -3490,7 +3491,7 @@ describe("Renderer derived fields", () => {
       it("leaves the props alone when the render finished with the target", () => {
         putActionTarget();
 
-        Hologram.render.callsFake(() => {
+        PageRender.render.callsFake(() => {
           ComponentRegistry.unmarkForPreviousUser(CID);
           ComponentRegistry.putComponentDerived(CID, Type.map());
           throw new Error("boom");
@@ -3525,7 +3526,7 @@ describe("Renderer derived fields", () => {
         putActionTarget();
         Renderer.refreshSessionUser(CID);
 
-        Hologram.render.callsFake(() => {
+        PageRender.render.callsFake(() => {
           DataLayer.isRenderedForPreviousUser = false;
           ComponentRegistry.unmarkForPreviousUser(CID);
         });
@@ -3536,7 +3537,7 @@ describe("Renderer derived fields", () => {
 
       describe("when the render didn't raise, and the target left the page", () => {
         beforeEach(() => {
-          Hologram.render.callsFake(() => {
+          PageRender.render.callsFake(() => {
             ComponentRegistry.resetCurrentDerived();
             DataLayer.isRenderedForPreviousUser = false;
           });
