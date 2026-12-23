@@ -4,8 +4,9 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
 
   alias HologramFeatureTests.Entities.Voucher
 
-  # Evaluated when the page compiles, so the page's own code holds a copy of the list.
+  # Evaluated when the page compiles, so the page's own code holds a copy of each list.
   @copied_attributes Voucher.__attributes__()
+  @copied_policies Voucher.__policies__()
 
   route "/server-only-defaults"
 
@@ -27,6 +28,8 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
       <button $click="create_voucher"> Create a voucher </button>
       <button $click="read_attribute_list"> Read the attribute list </button>
       <button $click="read_copied_list"> Read a copied list </button>
+      <button $click="read_copied_rules"> Read copied rules </button>
+      <button $click="read_policy_rules"> Read the policy rules </button>
     </p>
     <p>
       Result: <strong id="result"><code>{@result}</code></strong>
@@ -70,10 +73,26 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsPage do
     put_state(component, :result, "copy_#{code_default_kind(@copied_attributes)}")
   end
 
+  def action(:read_copied_rules, _params, component) do
+    put_state(component, :result, "copied_rules_#{code_rule_kind(@copied_policies)}")
+  end
+
+  def action(:read_policy_rules, _params, component) do
+    put_state(component, :result, "rules_#{code_rule_kind(Voucher.__policies__())}")
+  end
+
   defp code_default_kind(attributes) do
     {:code, _type, opts} = List.keyfind(attributes, :code, 0)
 
     kind(opts[:default])
+  end
+
+  # The value the only rule with a condition compares the code with.
+  defp code_rule_kind(policies) do
+    [value] =
+      for {:read, _to, _via, [code: {:==, value}], _name, _fields} <- policies, do: value
+
+    kind(value)
   end
 
   defp kind(value) do

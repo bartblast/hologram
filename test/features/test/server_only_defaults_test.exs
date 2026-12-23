@@ -8,6 +8,7 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
   alias HologramFeatureTests.ServerOnlyDefaultsPage
 
   @default "default-value-kept-on-server"
+  @rule_value "rule-value-kept-on-server"
 
   setup do
     truncate_entity_tables([Voucher])
@@ -85,9 +86,26 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
     |> assert_text(css("#result"), ~r/^copy_server_only$/)
   end
 
-  # The type and its page are in the build, so the default is missing because it stays on the
+  feature "the policy rules in the browser show the compared value as server-only", %{
+    session: session
+  } do
+    session
+    |> visit(ServerOnlyDefaultsPage)
+    |> click(button("Read the policy rules"))
+    |> assert_text(css("#result"), ~r/^rules_server_only$/)
+  end
+
+  feature "a copy of the policy rules made at compile time shows the compared value as server-only",
+          %{session: session} do
+    session
+    |> visit(ServerOnlyDefaultsPage)
+    |> click(button("Read copied rules"))
+    |> assert_text(css("#result"), ~r/^copied_rules_server_only$/)
+  end
+
+  # The type and its page are in the build, so the values are missing because they stay on the
   # server, not because nothing of the type was built.
-  test "no built file holds the default" do
+  test "no built file holds the default or the value a rule compares with" do
     contents =
       Reflection.bundles_dir()
       |> Path.join("**")
@@ -99,9 +117,11 @@ defmodule HologramFeatureTests.ServerOnlyDefaultsTest do
            |> Map.values()
            |> Enum.any?(&String.contains?(&1, inspect(Voucher)))
 
-    files_with_default =
-      for {name, content} <- contents, String.contains?(content, @default), do: name
+    files_with_values =
+      for {name, content} <- contents,
+          String.contains?(content, [@default, @rule_value]),
+          do: name
 
-    assert files_with_default == []
+    assert files_with_values == []
   end
 end
