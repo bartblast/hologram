@@ -232,6 +232,12 @@ defmodule Hologram.Realtime do
   for the given `cid`. An explicit subscribe is a re-grant that supersedes any
   prior `unsubscribe`/`unsubscribe_all` for the same identity and channel.
 
+  A subscription made while a tab is moving to another page carries over to that
+  page, also through a redirect. One made before the tab starts moving goes away
+  with the page it was made on, unless the next page declares it too. The `"page"`
+  cid means whichever page the tab shows, so the next page needs an action for the
+  channel's broadcasts.
+
   When no live connection matches the identity, the call has no effect on
   delivery. Returns `:ok`. Raises `ArgumentError` on an invalid channel.
   """
