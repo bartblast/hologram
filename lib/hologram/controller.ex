@@ -325,9 +325,11 @@ defmodule Hologram.Controller do
     conn = Session.init(initialized_conn)
 
     if validate_csrf_token(conn) do
-      case read_payload(conn, :sub_receipts, &is_binary/1) do
-        {:ok, payload} -> handle_command_payload(conn, payload)
-        :error -> send_text(conn, 400, "Bad Request")
+      with {:ok, payload} <- read_payload(conn, :sub_receipts, &is_binary/1),
+           true <- command_payload?(payload) do
+        handle_command_payload(conn, payload)
+      else
+        _malformed -> send_text(conn, 400, "Bad Request")
       end
     else
       # A session that was reset fails the check, since the token went with it, and Session.init/1
@@ -335,6 +337,15 @@ defmodule Hologram.Controller do
       refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
     end
   end
+
+  # Whether the payload names a command the way the client does: by a page or component module, an
+  # atom name, a params map and the target's cid.
+  defp command_payload?(%{module: module, name: name, params: params, target: target})
+       when is_atom(name) and is_map(params) and not is_struct(params) and is_binary(target) do
+    Reflection.component?(module) || Reflection.page?(module)
+  end
+
+  defp command_payload?(_payload), do: false
 
   defp handle_command_payload(conn, payload) do
     %{
@@ -2381,14 +2392,11 @@ defmodule Hologram.Controller do
 
   # Reads the Hologram-serialized JSON body of a client's request. The code past this enumerates the
   # list under the given key and names topics by the instance ID, so a payload where either is
-  # anything else, or where an item of the list isn't valid, is an error.
+  # anything else, or where an item of the list isn't valid, is an error. So is a body that can't be
+  # decoded or holds a value the client can't send.
   defp read_payload(conn, list_key, valid_item?) do
-    payload =
-      conn.body_params
-      |> Map.get("_json")
-      |> Deserializer.deserialize()
-
-    with %{^list_key => list, instance_id: instance_id}
+    with {:ok, payload} <- deserialize_body(conn),
+         %{^list_key => list, instance_id: instance_id}
          when is_list(list) and is_binary(instance_id) <- payload,
          false <- List.improper?(list),
          true <- Enum.all?(list, valid_item?) do
@@ -2396,6 +2404,25 @@ defmodule Hologram.Controller do
     else
       _malformed -> :error
     end
+  end
+
+  # The exception is logged, since its message tells the developer what to send instead and the
+  # response doesn't carry it.
+  defp deserialize_body(conn) do
+    payload =
+      conn.body_params
+      |> Map.get("_json")
+      |> Deserializer.deserialize()
+
+    {:ok, payload}
+  rescue
+    exception ->
+      Logger.error(
+        "request body can't be decoded: " <>
+          Exception.format(:error, exception, __STACKTRACE__)
+      )
+
+      :error
   end
 
   # Where the given response redirects to, nil when it isn't a redirect.

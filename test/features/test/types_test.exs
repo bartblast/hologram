@@ -127,7 +127,7 @@ defmodule HologramFeatureTests.TypesTest do
     end
 
     feature "local capture (client origin)", %{session: session} do
-      assert_js_error session, "command failed: 500", fn ->
+      assert_js_error session, "command failed: 400", fn ->
         session
         |> visit(TypesPage)
         |> click(css("button[id='local function capture (client origin)']"))
@@ -154,7 +154,7 @@ defmodule HologramFeatureTests.TypesTest do
     end
 
     feature "remote capture (client origin)", %{session: session} do
-      assert_js_error session, "command failed: 500", fn ->
+      assert_js_error session, "command failed: 400", fn ->
         session
         |> visit(TypesPage)
         |> click(css("button[id='remote function capture (client origin)']"))
@@ -171,7 +171,7 @@ defmodule HologramFeatureTests.TypesTest do
     end
 
     feature "Erlang capture (client origin)", %{session: session} do
-      assert_js_error session, "command failed: 500", fn ->
+      assert_js_error session, "command failed: 400", fn ->
         session
         |> visit(TypesPage)
         |> click(css("button[id='Erlang function capture (client origin)']"))
