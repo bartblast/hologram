@@ -97,6 +97,24 @@ describe("SubscriptionReceiptRegistry", () => {
       );
     });
 
+    // A command's reply whose drop the server refused, as the tab's page had moved on.
+    it("takes over the receipt of a granted key that the entries lost to a refused drop", () => {
+      const first = SubscriptionReceiptRegistry.claim();
+      grant(7);
+
+      SubscriptionReceiptRegistry.mergeReply(
+        Type.list(),
+        Type.list([key(channel, "page")]),
+        true,
+      );
+
+      mountDropping(SubscriptionReceiptRegistry.claim(first));
+
+      assert.isTrue(
+        SubscriptionReceiptRegistry.has(channel, Type.bitstring("page")),
+      );
+    });
+
     it("takes over neither when the stream was opened again since", () => {
       const first = SubscriptionReceiptRegistry.claim();
       grant(7);

@@ -32,7 +32,8 @@ export default class SubscriptionReceiptRegistry {
   //
   // A request that goes on with the navigation of an earlier one, as after a redirect, gives that
   // one's claim, which is released here. What was granted during the earlier request counts as
-  // granted during this one, unless the stream was opened again since.
+  // granted during this one, unless the stream was opened again since. Its receipts are taken over
+  // too, since the entries can have lost one to a drop that the server refused (see `mergeReply/3`).
   static claim(previousClaim = null) {
     const claim = new Map($.entries);
     const previous = $.#claimStates.get(previousClaim);
@@ -46,6 +47,14 @@ export default class SubscriptionReceiptRegistry {
       grantedKeys: new Set(continues ? previous.grantedKeys : []),
       lastGrant: continues ? previous.lastGrant : $.lastGrant(),
     });
+
+    if (continues) {
+      for (const key of previous.grantedKeys) {
+        if (!claim.has(key)) {
+          claim.set(key, previousClaim.get(key));
+        }
+      }
+    }
 
     $.releaseClaim(previousClaim);
     $.claims.add(claim);
@@ -195,8 +204,8 @@ export default class SubscriptionReceiptRegistry {
     $.claims.clear();
   }
 
-  // Called when a new stream opens. The server keeps nothing of what the previous stream granted, so
-  // the claims don't either.
+  // Called once a new stream has opened. The server keeps nothing of what the previous stream
+  // granted, so the claims don't either.
   static startStream(handshakeId) {
     $.lastGrantId = 0;
     $.streamHandshakeId = handshakeId;

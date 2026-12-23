@@ -1760,9 +1760,9 @@ defmodule Hologram.Controller do
 
   # The last subscription granted from outside a handler that the client had heard of when it sent a
   # request that switches its subscriptions, as `{handshake_id, last_grant_id}`. The ids are comparable
-  # only within one stream, so the handshake id names the stream it heard them on. Nil when either is
-  # missing or malformed, as from a client on an earlier release or one with no stream yet. Under string
-  # keys, for the reason `extract_switch_number/1` gives.
+  # only within one stream, so the handshake id names the stream it heard them on, and is empty when no
+  # stream has opened yet. Nil when either is missing or malformed, as from a client on an earlier
+  # release. Under string keys, for the reason `extract_switch_number/1` gives.
   defp extract_last_grant(payload) do
     case payload do
       %{"last_grant_id" => last_grant_id, "stream_handshake_id" => handshake_id}

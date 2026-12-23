@@ -1436,12 +1436,15 @@ defmodule Hologram.Realtime.SSE do
     end
   end
 
-  # The id of the last grant the client had heard of, or nil when it heard it on another stream, whose
-  # ids say nothing about what this one sent.
+  # The id of the last grant the client had heard of on this stream, nil when the request names no last
+  # grant. The client names a stream once it has opened. So a request that names another one was sent
+  # before the client heard anything on this one, and 0 counts every grant made here as unheard. The
+  # other way round, a superseded stream can take a request that names the one after it, and must leave
+  # that one's grants alone.
   defp own_last_grant_id(_conn, nil), do: nil
 
   defp own_last_grant_id(conn, {handshake_id, last_grant_id}) do
-    if conn.query_params["handshake_id"] == handshake_id, do: last_grant_id
+    if conn.query_params["handshake_id"] == handshake_id, do: last_grant_id, else: 0
   end
 
   # Kept beside the session it is of: one replaced on a change of identity takes its requests with

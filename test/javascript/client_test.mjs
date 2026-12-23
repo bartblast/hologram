@@ -62,6 +62,8 @@ describe("Client", () => {
             Type.list(tokens.map((token) => Type.bitstring(token))),
           ],
           [Type.bitstring("switch_number"), Type.integer(switchNumber)],
+          [Type.bitstring("last_grant_id"), Type.integer(0)],
+          [Type.bitstring("stream_handshake_id"), Type.bitstring("")],
         ]),
         "server",
       );
@@ -673,10 +675,12 @@ describe("Client", () => {
         const run = Client.bindSubscriptions(epoch);
         const onSuccess = sinon.stub();
         const onNotPage = sinon.stub();
+        const previousClaim = App.subscriptionReceiptRegistry.claim();
         let isTakenOver = false;
 
         const fetching = Client.fetchPage(pageModule, onSuccess, onNotPage, {
           isTakenOver: () => isTakenOver,
+          previousClaim,
         });
 
         isTakenOver = true;
@@ -1154,7 +1158,8 @@ describe("Client", () => {
       assert.deepStrictEqual(result, expected);
     });
 
-    it("carries the number of the subscription switch when given one", () => {
+    // Before the tab's first stream opens. The server keeps whatever it granted since.
+    it("names no stream when it carries the number of the subscription switch and no last grant", () => {
       globalThis.Hologram.sync = null;
 
       const result = Client.buildPageRequestPayload(false, 1_001);
@@ -1163,6 +1168,8 @@ describe("Client", () => {
         [Type.atom("client_claimed_sub_keys"), Type.list([])],
         [Type.atom("instance_id"), Type.bitstring("test-instance-id")],
         [Type.bitstring("switch_number"), Type.integer(1_001)],
+        [Type.bitstring("last_grant_id"), Type.integer(0)],
+        [Type.bitstring("stream_handshake_id"), Type.bitstring("")],
       ]);
 
       assert.deepStrictEqual(result, expected);

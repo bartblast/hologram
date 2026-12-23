@@ -3398,33 +3398,54 @@ describe("Sse", () => {
       );
     });
 
+    // On a fake clock, as an opened stream sets timers that would outlive the test.
     it("takes the event's id for the last grant heard of", async () => {
-      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+      const timers = sinon.useFakeTimers();
 
-      await Sse.connect();
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
 
-      Sse.eventSource.listeners.add_sub_receipts({
-        data: serializedText(Type.list([receiptA])),
-        lastEventId: "7",
-      });
+        await Sse.connect();
+        Sse.eventSource.onopen({});
 
-      assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
-        handshakeId: "abc-handshake-id",
-        id: 7,
-      });
+        Sse.eventSource.listeners.add_sub_receipts({
+          data: serializedText(Type.list([receiptA])),
+          lastEventId: "7",
+        });
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "abc-handshake-id",
+          id: 7,
+        });
+      } finally {
+        timers.restore();
+      }
     });
 
-    it("starts from no grant on a new stream", async () => {
-      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
-      SubscriptionReceiptRegistry.startStream("old-handshake-id");
-      SubscriptionReceiptRegistry.lastGrantId = 7;
+    it("starts from no grant on a new stream once it opens", async () => {
+      const timers = sinon.useFakeTimers();
 
-      await Sse.connect();
+      try {
+        stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+        SubscriptionReceiptRegistry.startStream("old-handshake-id");
+        SubscriptionReceiptRegistry.lastGrantId = 7;
 
-      assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
-        handshakeId: "abc-handshake-id",
-        id: 0,
-      });
+        await Sse.connect();
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "old-handshake-id",
+          id: 7,
+        });
+
+        Sse.eventSource.onopen({});
+
+        assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+          handshakeId: "abc-handshake-id",
+          id: 0,
+        });
+      } finally {
+        timers.restore();
+      }
     });
 
     // The page the request brings mounts with what it claimed.

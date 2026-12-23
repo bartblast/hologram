@@ -2389,17 +2389,70 @@ defmodule Hologram.Realtime.SSETest do
       assert updated_conn.resp_body == conn.resp_body
     end
 
-    test "keeps no undeclared subscription when the last grant is from another stream" do
+    test "keeps a granted subscription when the client had heard of nothing on this stream" do
+      Enum.each([{"other-handshake-id", 1_000_000_000_000}, {"", 0}], fn last_grant ->
+        instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+        :ok = SubscriptionRegistry.register_connection(instance_id, self())
+
+        initial_conn = prepared_test_conn_with_identities(instance_id: instance_id)
+        {conn, _grant_id} = grant_subscription(initial_conn, :room_a, "test-user-id")
+
+        send(self(), {:replace_subscriptions, [], "test-user-id", 20, last_grant})
+        assert {:cont, _updated_conn} = process_message(conn, nil, "test-user-id")
+
+        assert SubscriptionRegistry.bindings_of(instance_id) == %{
+                 {:room_a, "page"} => "test-user-id"
+               }
+      end)
+    end
+
+    test "keeps no granted subscription when the request names no last grant" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       :ok = SubscriptionRegistry.register_connection(instance_id, self())
 
       initial_conn = prepared_test_conn_with_identities(instance_id: instance_id)
       {conn, _grant_id} = grant_subscription(initial_conn, :room_a, "test-user-id")
 
-      send(self(), {:replace_subscriptions, [], "test-user-id", 20, {"other-handshake-id", 0}})
+      send(self(), {:replace_subscriptions, [], "test-user-id", 20, nil})
       assert {:cont, _updated_conn} = process_message(conn, nil, "test-user-id")
 
       assert SubscriptionRegistry.bindings_of(instance_id) == %{}
+    end
+
+    test "leaves the grants of the stream that superseded this one alone" do
+      Enum.each([:own, :newer], fn named_stream ->
+        instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+        conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+        own_handshake_id = Plug.Conn.fetch_query_params(conn).query_params["handshake_id"]
+        handshake_id = if named_stream == :own, do: own_handshake_id, else: "newer-handshake-id"
+
+        heard_grant_id = System.unique_integer([:positive, :monotonic])
+        grant_id = System.unique_integer([:positive, :monotonic])
+
+        newer_pid = spawn(fn -> Process.sleep(:infinity) end)
+        SubscriptionRegistry.attach_connection(instance_id, nil, "test-user-id", newer_pid, [])
+
+        :ok =
+          SubscriptionRegistry.grant_binding(
+            instance_id,
+            {:room_a, "page"},
+            "test-user-id",
+            grant_id,
+            newer_pid
+          )
+
+        send(
+          self(),
+          {:replace_subscriptions, [], "test-user-id", 20, {handshake_id, heard_grant_id}}
+        )
+
+        assert {:cont, _updated_conn} = process_message(conn, nil, "test-user-id")
+
+        assert SubscriptionRegistry.bindings_of(instance_id) == %{
+                 {:room_a, "page"} => "test-user-id"
+               }
+      end)
     end
 
     test "tells the client of a later granted subscription dropped for its user" do

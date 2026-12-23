@@ -386,8 +386,6 @@ export default class Sse {
       // frame a second time.
       $.closeStream();
 
-      App.subscriptionReceiptRegistry.startStream(handshakeId);
-
       $.eventSource = new EventSource(`${$.SSE_PATH}?${params}`);
 
       // An action or a broadcast arrives as JSON holding the serialized term and the digests of the
@@ -496,6 +494,10 @@ export default class Sse {
       });
 
       $.eventSource.onopen = () => {
+        // Not before it opens: the server takes a request that names another stream than its own as
+        // sent before that one opened (see SubscriptionReceiptRegistry.lastGrant).
+        App.subscriptionReceiptRegistry.startStream(handshakeId);
+
         GlobalRegistry.set("sseConnected?", true);
         $.armHeartbeatWatchdog();
 

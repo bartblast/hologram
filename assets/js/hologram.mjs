@@ -947,6 +947,7 @@ export default class Hologram {
           },
           PageEpochs.latest(),
           navigation,
+          MountData.held?.claimedSubReceipts ?? null,
         );
 
         return;

@@ -3068,6 +3068,23 @@ describe("Hologram", () => {
           assert.deepStrictEqual(assignedUrls, []);
         });
 
+        it("goes on with the claim of the page that waits", async () => {
+          const claim = App.subscriptionReceiptRegistry.claim();
+
+          try {
+            await showPage("stale-13", {claimedSubReceipts: claim});
+
+            IdentityTracker.observe("2.tag-2");
+            bundleArrives("stale-13");
+
+            const [, , , {previousClaim}] = fetchPageStub.firstCall.args;
+
+            assert.strictEqual(previousClaim, claim);
+          } finally {
+            App.subscriptionReceiptRegistry.releaseClaims();
+          }
+        });
+
         // An error page has no address of its own, and the user who signed in may get the page.
         it("asks for the requested page when the one that waits is an error page", async () => {
           const deniedPageModule = Type.alias(

@@ -9251,6 +9251,13 @@ defmodule Hologram.ControllerTest do
       )
     end
 
+    # The first stream of the tab hasn't opened yet.
+    test "hands on a last grant that names no stream" do
+      request_module_20(switch_number: "i20", last_grant_id: "i0", stream_handshake_id: "b")
+
+      assert_received {:replace_subscriptions, _sub_keys, nil, 20, {"", 0}}
+    end
+
     test "asks for a replacement with no number when the request has none" do
       request_module_20([])
 

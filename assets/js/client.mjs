@@ -917,18 +917,15 @@ export default class Client {
     await $.#recovery;
   }
 
-  // The payload entries of the last grant the tab had heard of, none before its first stream. String
-  // keys, as for the switch number in buildPageRequestPayload.
+  // The payload entries of the last grant the tab had heard of. Before its first stream opens they
+  // name no stream, which tells the server that the tab has heard of none. String keys, as for the
+  // switch number in buildPageRequestPayload.
   static #lastGrantEntries(lastGrant) {
-    if (lastGrant === null) {
-      return [];
-    }
-
     return [
-      [Type.bitstring("last_grant_id"), Type.integer(lastGrant.id)],
+      [Type.bitstring("last_grant_id"), Type.integer(lastGrant?.id ?? 0)],
       [
         Type.bitstring("stream_handshake_id"),
-        Type.bitstring(lastGrant.handshakeId),
+        Type.bitstring(lastGrant?.handshakeId ?? ""),
       ],
     ];
   }

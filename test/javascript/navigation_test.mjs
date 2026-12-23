@@ -1163,9 +1163,11 @@ describe("Navigation", () => {
           }),
         );
 
+        const claim = App.subscriptionReceiptRegistry.claim();
+
         const loading = Navigation.loadNewPage(
           "/target",
-          staleTo(payloadFor("stale-9")),
+          staleTo({...payloadFor("stale-9"), claimedSubReceipts: claim}),
         );
 
         Navigation.count += 1;
@@ -1174,6 +1176,7 @@ describe("Navigation", () => {
         await loading;
 
         sinon.assert.notCalled(fetchPageStub);
+        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
       });
 
       // The identity can change while the page being left is saved or the frame is awaited.
@@ -1430,6 +1433,23 @@ describe("Navigation", () => {
 
           assert.strictEqual(previousClaim, claim);
           assert.isTrue(App.subscriptionReceiptRegistry.claims.has(claim));
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      it("lets go of the claim of a redirect out of the app", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+
+        try {
+          await Navigation.loadNewPage("/clicked", {
+            claimedSubReceipts: claim,
+            to: "/outside",
+            type: "redirect",
+          });
+
+          sinon.assert.notCalled(fetchPageStub);
+          assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
         } finally {
           App.subscriptionReceiptRegistry.releaseClaims();
         }
