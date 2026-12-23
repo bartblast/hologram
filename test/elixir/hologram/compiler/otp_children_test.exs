@@ -35,11 +35,45 @@ defmodule Hologram.Compiler.OtpChildrenTest do
              ]
     end
 
-    test "argument of a function of a supervisor module" do
-      assert children("DynamicSupervisor.start_child(sup, MyServer)") == [otp_vertex(MyServer)]
-      assert children("PartitionSupervisor.child_spec(MyServer)") == [otp_vertex(MyServer)]
-      assert children("Supervisor.start_link(MySupervisor, x)") == [otp_vertex(MySupervisor)]
-      assert children("Task.Supervisor.child_spec(MyServer)") == [otp_vertex(MyServer)]
+    test "argument of a function that takes a child or a supervisor's module" do
+      for code <- [
+            "DynamicSupervisor.start_child(x, MyModule)",
+            "DynamicSupervisor.start_link(MyModule, x)",
+            "DynamicSupervisor.start_link(MyModule, x, y)",
+            "Supervisor.child_spec(MyModule, x)",
+            "Supervisor.start_child(x, MyModule)",
+            "Supervisor.start_link(MyModule, x)",
+            "Supervisor.start_link(MyModule, x, y)"
+          ] do
+        assert {code, children(code)} == {code, [otp_vertex(MyModule)]}
+      end
+    end
+
+    test "children in a list or in options of a supervisor's function" do
+      for code <- [
+            "PartitionSupervisor.child_spec(child_spec: MyModule)",
+            "PartitionSupervisor.start_link(child_spec: MyModule)",
+            "Supervisor.init([MyModule], x)",
+            "Supervisor.start_link([MyModule], x)"
+          ] do
+        assert {code, children(code)} == {code, [otp_vertex(MyModule)]}
+      end
+    end
+
+    test "other argument of a supervisor's function" do
+      for code <- [
+            "DynamicSupervisor.start_child(MyModule, x)",
+            "DynamicSupervisor.stop(MyModule)",
+            "PartitionSupervisor.which_children(MyModule)",
+            "Supervisor.start_child(MyModule, x)",
+            "Supervisor.stop(MyModule)",
+            "Supervisor.terminate_child(x, MyModule)",
+            "Supervisor.which_children(MyModule)",
+            "Task.Supervisor.async(x, MyModule, :run, [y])",
+            "Task.Supervisor.start_child(x, MyModule, :run, [y])"
+          ] do
+        assert {code, children(code)} == {code, []}
+      end
     end
 
     test "value of a :child_spec key" do

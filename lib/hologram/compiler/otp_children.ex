@@ -4,11 +4,14 @@ defmodule Hologram.Compiler.OtpChildren do
   # Finds what the code gives a supervisor to start: a supervisor gets its children as data, a module,
   # a {module, arg} tuple or a child spec, so the code that lists a child calls no function of it.
   # A module is taken for a child only where one can be written, because naming a module that has
-  # child_spec/1, like Task, for another reason must not bring its child spec to the page. Data that
-  # only looks like a child is taken for one too.
+  # child_spec/1, like Task, for another reason must not bring its child spec to the page. So in a call
+  # of a supervisor's function, only the argument that takes a child counts, not the supervisor to stop
+  # or the module of a function to run. Data that only looks like a child is taken for one too.
   #
   # A module written in Erlang that the code starts a server with is found here too. Its name is a plain
   # atom, which can mean anything, so it's taken for a module only where a server is started with it.
+  # It isn't found when the function that starts the server is itself named as data, like in
+  # Task.start_link(:gen_server, :enter_loop, [:my_server, [], state]).
 
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.IR
@@ -16,21 +19,32 @@ defmodule Hologram.Compiler.OtpChildren do
   alias Hologram.Compiler.SpawnFunctions
   alias Hologram.Reflection
 
+  # The functions that take a child, or a module that OTP calls, as an argument of its own, each with
+  # the index of that argument. The other functions of Elixir's supervisor modules take their children
+  # in a list or in options, or take none.
+  @child_functions %{
+    {DynamicSupervisor, :start_child, 2} => 1,
+    {DynamicSupervisor, :start_link, 2} => 0,
+    {DynamicSupervisor, :start_link, 3} => 0,
+    {Supervisor, :child_spec, 2} => 0,
+    {Supervisor, :start_child, 2} => 1,
+    {Supervisor, :start_link, 2} => 0,
+    {Supervisor, :start_link, 3} => 0
+  }
+
   @restarts OtpBehaviours.restarts()
 
   @start_functions OtpBehaviours.start_functions()
-
-  # The modules whose functions take a child, or a module that OTP calls, as an argument.
-  @supervisor_modules [DynamicSupervisor, PartitionSupervisor, Supervisor, Task.Supervisor]
 
   @doc """
   Lists the call graph vertices of the children and of the servers written in Erlang in the given IR,
   each once, sorted.
 
   A child is the OTP vertex (see `Hologram.Compiler.CallGraph.otp_vertex/1`) of each Elixir module that
-  is an element of a list, the first element of a 2-tuple, the value of a `:child_spec` key or an
-  argument of a function of Elixir's supervisor modules, and the start function of each child spec: of
-  a `:start` key in a map, a map update or a keyword list, and of the old 6-tuple form.
+  is an element of a list, the first element of a 2-tuple, the value of a `:child_spec` key or the
+  argument that takes a child in a call like `DynamicSupervisor.start_child/2`, and the start function
+  of each child spec: of a `:start` key in a map, a map update or a keyword list, and of the old
+  6-tuple form.
 
   A start function whose args list isn't written out isn't listed, since its arity isn't known. The
   arity is the one of the args in the spec: args that the supervisor adds or changes, like with the
@@ -52,6 +66,13 @@ defmodule Hologram.Compiler.OtpChildren do
     |> collect([])
     |> Enum.uniq()
     |> Enum.sort()
+  end
+
+  defp add_child(vertices, mfa, args) do
+    case @child_functions do
+      %{^mfa => index} -> add_module(vertices, Enum.at(args, index))
+      _other_functions -> vertices
+    end
   end
 
   defp add_module(vertices, %IR.AtomType{value: value}) do
@@ -149,12 +170,12 @@ defmodule Hologram.Compiler.OtpChildren do
          },
          vertices
        ) do
-    modules = if module in @supervisor_modules, do: args, else: []
+    mfa = {module, function, length(args)}
 
     vertices =
-      modules
-      |> Enum.reduce(vertices, &add_module(&2, &1))
-      |> add_servers({module, function, length(args)}, args)
+      vertices
+      |> add_child(mfa, args)
+      |> add_servers(mfa, args)
 
     collect(args, vertices)
   end
