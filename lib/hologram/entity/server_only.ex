@@ -51,7 +51,9 @@ defmodule Hologram.Entity.ServerOnly do
   type's `__attributes__/0` called in the browser gives `%ServerOnly{}` as that default too, and
   leaves out the attribute's validation options, except the `values:` of an enum. Its
   `__policies__/0` gives `%ServerOnly{}` there in place of every value a rule compares an attribute
-  with, server-only or not, and so does a policy module's `__declarations__/0`.
+  with, server-only or not, and so does a policy module's `__declarations__/0`. There it only means
+  that the list leaves the value out: the browser still gets the values compared with other
+  attributes, since `can?/3` needs them to check a rule there.
 
   In a create, `%ServerOnly{}` in a server-only attribute means that nobody set it. The server
   writes the declared default, or nil with none, and refuses a required attribute that has no
