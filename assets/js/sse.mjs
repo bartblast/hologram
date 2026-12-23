@@ -230,6 +230,7 @@ export default class Sse {
     GlobalRegistry.set("sseConnected?", false);
   }
 
+  // Deps: [:maps.get/2]
   static async connect() {
     const runId = $.runId;
     const isStale = () => runId !== $.runId;

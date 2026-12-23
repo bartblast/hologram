@@ -10,6 +10,7 @@ export default class PointerEvent {
   static isDefaultAllowed = true;
 
   // TODO: add more fields specific to PointerEvent
+  // Deps: [:maps.merge/2]
   static buildEventParam(event) {
     const mouseEventDetails = MouseEvent.buildEventParam(event);
 

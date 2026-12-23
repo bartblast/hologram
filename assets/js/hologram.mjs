@@ -215,7 +215,6 @@ export default class Hologram {
   }
 
   // Executed only once, on the initial page load.
-  // Deps: [:maps.get/2]
   static async #init() {
     // First, since everything below can read the data model: the handlers registered here as much
     // as the boot itself.
