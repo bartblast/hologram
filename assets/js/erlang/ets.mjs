@@ -1490,8 +1490,13 @@ const Erlang_Ets = {
       // The BEAM looks for the keys as they were before the variables in their native records were
       // renumbered, so it can miss objects that match. In an ordered set it finds the ones in the
       // range of the keys.
+      const needsRange =
+        isOrdered &&
+        isRenumbered &&
+        keys.some((key) => holdsTerm(key, Type.isNativeRecord));
+
       const objects =
-        areKeysBound && !(isOrdered && isRenumbered)
+        areKeysBound && !needsRange
           ? table.lookupAll(keys)
           : table.allObjects();
 

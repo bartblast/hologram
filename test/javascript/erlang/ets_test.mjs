@@ -4089,6 +4089,11 @@ describe("Erlang_Ets", () => {
 
         assert.strictEqual(scanCount, 0);
 
+        // The variable's number makes the BEAM renumber the variables, which doesn't change the key.
+        ets_select(table, Type.list([clause(tuple([a, atom("$30")]))]));
+
+        assert.strictEqual(scanCount, 0);
+
         ets_select(
           table,
           Type.list([clause(tuple([a, any])), clause(tuple([var1, any]))]),
