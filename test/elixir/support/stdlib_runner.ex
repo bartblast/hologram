@@ -39,6 +39,10 @@ defmodule Hologram.Test.StdlibRunner do
   # The name of the test's exit callback that kills the current browser. A test has one per name.
   @kill_callback {__MODULE__, :kill_browser}
 
+  # The browser's time zone, so that the results don't depend on the machine's. It isn't UTC, since
+  # y2k_SUITE fails there on the server too.
+  @timezone "Europe/Warsaw"
+
   # Why a case or a callback failed: a message, or that it gave no answer within that many ms.
   @type failure :: String.t() | {:timeout, integer}
 
@@ -517,6 +521,12 @@ defmodule Hologram.Test.StdlibRunner do
 
     # For a run that raises or is cut off by ExUnit, since a browser that hangs outlives its session.
     ExUnit.Callbacks.on_exit(@kill_callback, fn -> kill_browser(os_pid) end)
+
+    {:ok, %{"value" => %{}}} =
+      HTTPClient.request(:post, session.url <> "/goog/cdp/execute", %{
+        cmd: "Emulation.setTimezoneOverride",
+        params: %{timezoneId: @timezone}
+      })
 
     Wallaby.Browser.visit(session, url)
 

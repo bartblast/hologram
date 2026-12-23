@@ -62,6 +62,31 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizesTest do
     refute output =~ "__schema__"
   end
 
+  # Only the String.Chars implementation for a struct the page holds calls the function.
+  test "run/1 lists a reflection function a struct's protocol implementation calls" do
+    arg = "Hologram.Test.Fixtures.Compiler.CallGraph.Module57"
+
+    output =
+      capture_io(fn ->
+        assert Task.run([arg]) == :ok
+      end)
+
+    assert output =~ "CallGraph.Module24, :__changeset__, 0}"
+    refute output =~ "__schema__"
+  end
+
+  # The page does not name the struct type the implementation is for, broadcasting code does.
+  test "run/1 lists a reflection function the implementation for a broadcast struct calls" do
+    arg = "Hologram.Test.Fixtures.Compiler.CallGraph.Module52"
+
+    output =
+      capture_io(fn ->
+        assert Task.run([arg]) == :ok
+      end)
+
+    assert output =~ "CallGraph.Module24, :__changeset__, 0}"
+  end
+
   test "run/1 leaves out the functions of modules compiled from bytecode" do
     on_exit(fn -> Application.delete_env(:hologram, :bytecode_elixir_modules) end)
 

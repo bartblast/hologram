@@ -7921,22 +7921,6 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     assert_priority_order(down, :ordinary, ahead?)
   end
 
-  defp wait_for_message_count(count, attempts \\ 500) do
-    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
-
-    cond do
-      length >= count ->
-        :ok
-
-      attempts == 0 ->
-        flunk("expected #{count} messages, got #{length}")
-
-      true ->
-        Process.sleep(10)
-        wait_for_message_count(count, attempts - 1)
-    end
-  end
-
   defp assert_exit_signal_goes_nowhere(function, extra_args) do
     {pid, monitor} = spawn_monitor(fn -> :ok end)
     assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
@@ -10569,8 +10553,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "is_process_alive/1" do
-    # The client-only test "throws when the build doesn't ship the scheduler, also for an invalid
-    # argument" has no counterpart here.
+    # The client-only tests have no counterpart here:
+    # - "only the root process is alive when the build doesn't ship the scheduler"
+    # - "raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler"
 
     test "the process itself" do
       assert :erlang.is_process_alive(self()) == true
@@ -19875,6 +19860,38 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
 
         assert top_frame == {:erlang, :spawn_opt, args, error_info}
       end
+    end
+  end
+
+  describe "spawn_request_abandon/1" do
+    test "returns false for a spawn request, which is answered already" do
+      ref = :erts_internal.spawn_request(:erlang, :node, [], [])
+
+      assert :erlang.spawn_request_abandon(ref) === false
+
+      # The reply stays in the mailbox
+      assert_received {:spawn_reply, ^ref, :ok, _pid}
+    end
+
+    test "returns false for a reference of no request, also of another node" do
+      remote_ref =
+        :erlang.binary_to_term(<<131, 90, 3::16, 119, 6, "a@host", 1::32, 3::32, 2::32, 1::32>>)
+
+      assert :erlang.spawn_request_abandon(make_ref()) === false
+      assert :erlang.spawn_request_abandon(remote_ref) === false
+    end
+
+    test "error frame carries args and error_info" do
+      top_frame =
+        try do
+          :a
+          |> wrap_term()
+          |> :erlang.spawn_request_abandon()
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame == {:erlang, :spawn_request_abandon, [:a], @erts_info}
     end
   end
 

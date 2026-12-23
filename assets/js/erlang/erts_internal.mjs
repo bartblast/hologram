@@ -1,6 +1,7 @@
 "use strict";
 
 import Bitstring from "../bitstring.mjs";
+import Erlang from "./erlang.mjs";
 import ERTS from "../erts.mjs";
 import Interpreter from "../interpreter.mjs";
 import Type from "../type.mjs";
@@ -130,6 +131,146 @@ const Erlang_Erts_Internal = {
   },
   // End create_dist_channel/3
   // Deps: []
+
+  // The code of the process that stands in for one that couldn't be started on another node. OTP's own
+  // code logs through error_logger, which needs OTP's logger. The text is what Elixir's Logger prints.
+  // Start crasher/6
+  "crasher/6": (node, module, fun, args, options, reason) => {
+    const [nodeText, moduleText, funText, argsText, optionsText] = [
+      node,
+      module,
+      fun,
+      args,
+      options,
+    ].map((term) => Interpreter.inspect(term));
+
+    const optionsPart = Type.isEmptyList(options) ? "" : ` (${optionsText})`;
+
+    ERTS.standardDevices.warn(
+      `** Can not start ${moduleText}:${funText},${argsText}${optionsPart} on ${nodeText} **`,
+    );
+
+    return Erlang["exit/1"](reason);
+  },
+  // End crasher/6
+  // Deps: [:erlang.exit/1]
+
+  // The client has no connection to any node, so valid arguments answer as for a node that can't be
+  // reached. The answer is a message to the caller, sent before the function returns.
+  // Start dist_spawn_request/4
+  "dist_spawn_request/4": (node, mfa, options, type) => {
+    // First, so that a build without the scheduler raises for bad arguments too.
+    const scheduler = Interpreter.scheduler();
+
+    const badarg = Type.atom("badarg");
+
+    const isAtomIn = (term, names) =>
+      Type.isAtom(term) && names.includes(Type.atomToString(term));
+
+    if (
+      !Type.isAtom(node) ||
+      isAtomIn(node, [ERTS.nodeTable.CLIENT_NODE]) ||
+      !Type.isTuple(mfa) ||
+      Type.tupleSize(mfa) !== 3
+    ) {
+      return badarg;
+    }
+
+    const [module, fun, args] = Type.tupleToArray(mfa);
+
+    if (
+      !Type.isAtom(module) ||
+      !Type.isAtom(fun) ||
+      !Type.isProperList(args) ||
+      !Type.isList(options)
+    ) {
+      return badarg;
+    }
+
+    // Any other type counts as spawn_opt.
+    const isRequest = isAtomIn(type, ["spawn_request"]);
+
+    let hasMonitor = false;
+    let reply = "yes";
+    let replyTag = Type.atom("spawn_reply");
+
+    // Returns false when the option is bad. The other node is the one to check the options that aren't
+    // known here, so they're not bad.
+    const applyOption = (option) => {
+      if (isAtomIn(option, ["monitor"])) {
+        hasMonitor = true;
+        return true;
+      }
+
+      if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+        return true;
+      }
+
+      const [key, value] = Type.tupleToArray(option);
+
+      switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
+        case "link":
+          return (
+            Type.isProperList(value) &&
+            Type.listToArray(value).every((item) =>
+              isAtomIn(item, ["priority"]),
+            )
+          );
+
+        case "monitor":
+          hasMonitor = true;
+          return Erlang["_monitor_options/1"](value) !== null;
+
+        case "reply":
+          if (
+            !isRequest ||
+            !isAtomIn(value, ["yes", "no", "error_only", "success_only"])
+          ) {
+            return false;
+          }
+
+          reply = Type.atomToString(value);
+          return true;
+
+        case "reply_tag":
+          replyTag = value;
+          return isRequest;
+
+        default:
+          return true;
+      }
+    };
+
+    // The tail of an improper list is not an option, and it's noticed only when no option is bad.
+    const items = Type.listToArray(options);
+    const isImproper = Type.isImproperList(options);
+    const heads = isImproper ? items.slice(0, -1) : items;
+
+    // Reading stops at the first bad option, so the reply options behind it have no effect.
+    const isValid = heads.every(applyOption);
+
+    if (isValid ? isImproper : !isRequest) {
+      return badarg;
+    }
+
+    const ref = ERTS.uniqueReference();
+
+    if (reply === "yes" || reply === "error_only") {
+      scheduler.send(
+        scheduler.current().pid,
+        Type.tuple([
+          replyTag,
+          ref,
+          Type.atom("error"),
+          Type.atom(isValid ? "noconnection" : "badopt"),
+        ]),
+      );
+    }
+
+    return isRequest ? ref : Type.tuple([ref, Type.boolean(hasMonitor)]);
+  },
+  // End dist_spawn_request/4
+  // Deps: [:erlang._monitor_options/1]
 
   // The JS engine collects garbage on its own, so there's nothing to do.
   // Start garbage_collect/1
@@ -753,6 +894,51 @@ const Erlang_Erts_Internal = {
   },
   // End process_flag/3
   // Deps: []
+
+  // The answer is a message to the caller. It's sent before the function returns, and before the new
+  // process runs, so it comes ahead of the process's EXIT and DOWN messages.
+  // Start spawn_request/4
+  "spawn_request/4": (module, fun, args, options) => {
+    // First, so that a build without the scheduler raises for bad arguments too.
+    const scheduler = Interpreter.scheduler();
+
+    if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
+      return Type.atom("badarg");
+    }
+
+    const spawnOptions = Erlang["_spawn_options/2"](options, true);
+
+    if (spawnOptions === null) {
+      return Type.atom("badopt");
+    }
+
+    const {isValid, reply, replyTag} = spawnOptions;
+    const ref = ERTS.uniqueReference();
+
+    const result = isValid
+      ? Erlang["_start_with_options/5"](module, fun, args, spawnOptions, ref)
+          .pid
+      : Type.atom("badopt");
+
+    if (
+      reply === "yes" ||
+      reply === (isValid ? "success_only" : "error_only")
+    ) {
+      scheduler.send(
+        scheduler.current().pid,
+        Type.tuple([
+          replyTag,
+          ref,
+          Type.atom(isValid ? "ok" : "error"),
+          result,
+        ]),
+      );
+    }
+
+    return ref;
+  },
+  // End spawn_request/4
+  // Deps: [:erlang._spawn_options/2, :erlang._start_with_options/5]
 
   // Start time_unit/0
   "time_unit/0": () => {

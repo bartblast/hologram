@@ -19075,17 +19075,32 @@ describe("Erlang", () => {
     });
 
     // Client-only, with no Elixir consistency twin - the server always has a scheduler.
-    it("throws when the build doesn't ship the scheduler, also for an invalid argument", () => {
-      const pid = Scheduler.current().pid;
+    it("only the root process is alive when the build doesn't ship the scheduler", () => {
       ERTS.scheduler = null;
 
-      for (const arg of [pid, Type.atom("abc")]) {
-        assert.throw(
-          () => is_process_alive(arg),
-          HologramInterpreterError,
-          "client processes need pausable execution, which is off",
-        );
-      }
+      const {node, segments} = ERTS.INIT_PID;
+      const copy = Type.pid(node, segments.slice());
+
+      assertBoxedTrue(is_process_alive(ERTS.INIT_PID));
+      assertBoxedTrue(is_process_alive(copy));
+      assertBoxedFalse(is_process_alive(Scheduler.pidFor(1)));
+    });
+
+    // Client-only, with no Elixir consistency twin - the server always has a scheduler.
+    it("raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler", () => {
+      ERTS.scheduler = null;
+
+      assertBoxedError(
+        () => is_process_alive(Type.atom("abc")),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a pid"),
+      );
+
+      assertBoxedError(
+        () => is_process_alive(Type.pid("a@host", [5, 0, 7])),
+        "ArgumentError",
+        buildArgumentErrorMsg(1, "not a local pid"),
+      );
     });
   });
 
@@ -26352,6 +26367,22 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only, since the BEAM takes nonode@nohost for its own node
+    it("sends DOWN with noconnection at once for a name on nonode@nohost, also one a process has here", () => {
+      const item = Type.tuple([name, Type.atom("nonode@nohost")]);
+
+      const ref1 = monitor(processAtom, item);
+      Scheduler.register(name, spawnWaiting());
+      const ref2 = monitor(processAtom, item);
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref1, processAtom, item, Type.atom("noconnection")),
+        downMessage(ref2, processAtom, item, Type.atom("noconnection")),
+      ]);
+
+      assert.isNull(Scheduler.current().monitors);
+    });
+
     it("monitors a process by its name, also given with the client's node", () => {
       const process = spawnWaiting();
       const namedItem = Type.tuple([name, clientNode]);
@@ -26507,6 +26538,15 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(2, "not a port"),
         );
       }
+    });
+
+    // Client-only, since the BEAM takes nonode@nohost for its own node
+    it("raises ArgumentError if a port item is a name on nonode@nohost", () => {
+      assertBoxedError(
+        () => monitor(port, Type.tuple([name, Type.atom("nonode@nohost")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a port"),
+      );
     });
 
     it("raises ArgumentError if a port item is a port of another node", () => {
@@ -35060,6 +35100,48 @@ describe("Erlang", () => {
           "client processes need pausable execution, which is off",
         );
       }
+    });
+  });
+
+  describe("spawn_request_abandon/1", () => {
+    const spawnRequestAbandon = Erlang["spawn_request_abandon/1"];
+
+    it("returns false for a spawn request, which is answered already", () => {
+      Scheduler.reset();
+      ERTS.scheduler = Scheduler;
+
+      try {
+        const ref = Erlang_Erts_Internal["spawn_request/4"](
+          Type.atom("erlang"),
+          Type.atom("node"),
+          Type.list(),
+          Type.list(),
+        );
+
+        assertBoxedFalse(spawnRequestAbandon(ref));
+
+        // The reply stays in the mailbox
+        assert.equal(Scheduler.current().mailbox.length, 1);
+      } finally {
+        Scheduler.reset();
+        ERTS.scheduler = null;
+      }
+    });
+
+    it("returns false for a reference of no request, also of another node", () => {
+      assertBoxedFalse(spawnRequestAbandon(Erlang["make_ref/0"]()));
+
+      assertBoxedFalse(
+        spawnRequestAbandon(Type.reference("a@host", 1, [3, 2, 1])),
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const error = catchError(() => spawnRequestAbandon(atomA));
+
+      assert.deepStrictEqual(error.stacktrace, [
+        ertsErrorFrame("spawn_request_abandon", Type.list([atomA])),
+      ]);
     });
   });
 

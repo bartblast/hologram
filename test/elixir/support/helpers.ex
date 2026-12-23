@@ -842,6 +842,32 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Waits until the mailbox of the current process holds at least `count` messages, then returns `:ok`.
+  The messages stay in the mailbox, so a test can check their order. Fails the test after about 5 seconds.
+
+  ## Examples
+
+      iex> wait_for_message_count(2)
+      :ok
+  """
+  @spec wait_for_message_count(non_neg_integer, non_neg_integer) :: :ok
+  def wait_for_message_count(count, attempts \\ 500) do
+    {:message_queue_len, length} = Process.info(self(), :message_queue_len)
+
+    cond do
+      length >= count ->
+        :ok
+
+      attempts == 0 ->
+        flunk("expected #{count} messages, got #{length}")
+
+      true ->
+        Process.sleep(10)
+        wait_for_message_count(count, attempts - 1)
+    end
+  end
+
+  @doc """
   Waits until the specified process is no longer running.
 
   ## Examples
