@@ -11,9 +11,26 @@ import {
   registerWebApis,
   sinon,
   snapshotKeyOf,
-  UUID_REGEX,
   waitForEventLoop,
 } from "./support/helpers.mjs";
+
+import {
+  assignedUrls,
+  bundlePath,
+  bundleScript,
+  chunkScript,
+  fetchPageStub,
+  payloadFor,
+  registerPageLoadHooks,
+  removeBundleScripts,
+  seedCurrentPage,
+  serialized,
+  serializedComponentRegistry,
+  serializedEmptyList,
+  serializedNoParams,
+  wireBundleScript,
+  wireElement,
+} from "./support/page_payloads.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
 import ActionRunner from "../../assets/js/action_runner.mjs";
@@ -26,7 +43,6 @@ import BootState from "../../assets/js/boot_state.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
-import Config from "../../assets/js/config.mjs";
 import Debouncer from "../../assets/js/debouncer.mjs";
 import Deserializer from "../../assets/js/deserializer.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
@@ -43,8 +59,10 @@ import LiveReload from "../../assets/js/live_reload.mjs";
 import MountData from "../../assets/js/mount_data.mjs";
 import MountGate from "../../assets/js/mount_gate.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
+import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
 import PageEpochs from "../../assets/js/page_epochs.mjs";
+import PagePrefetch from "../../assets/js/page_prefetch.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageSnapshots from "../../assets/js/page_snapshots.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
@@ -96,802 +114,11 @@ describe("Hologram", () => {
   // decide the outcome of whichever test reuses the epoch next.
   afterEach(() => PageEpochs.deadEpochs.clear());
 
-  describe("executeLoadPrefetchedPageAction()", () => {
-    let clientFetchPageStub,
-      eventTargetNode,
-      loadNewPageStub,
-      notPageCallbacks,
-      successCallbacks;
-
-    const payload = {type: "page"};
-
-    const loadPrefetchedPageAction = Type.actionStruct({
-      name: Type.atom("__load_prefetched_page__"),
-      params: Type.map([[Type.atom("to"), module7]]),
-      target: cid1,
-    });
-
-    const pagePath = "/hologram-test-fixtures-module7";
-
-    beforeEach(() => {
-      notPageCallbacks = [];
-      successCallbacks = [];
-
-      clientFetchPageStub = sinon
-        .stub(Client, "fetchPage")
-        .callsFake((_toParam, successCallback, notPageCallback) => {
-          successCallbacks.push(successCallback);
-          notPageCallbacks.push(notPageCallback);
-        });
-
-      loadNewPageStub = sinon
-        .stub(Hologram, "loadNewPage")
-        .callsFake((_pagePath, _payload) => null);
-
-      eventTargetNode = {id: "dummy_event_target_node"};
-    });
-
-    afterEach(() => {
-      Client.fetchPage.restore();
-      Hologram.loadNewPage.restore();
-    });
-
-    it("adds a Hologram ID to an event target DOM node that doesn't have one", () => {
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      assert.match(eventTargetNode.__hologramId__, UUID_REGEX);
-    });
-
-    // The page is loaded afresh, so asking the server for it first would render it twice.
-    it("hands the page to the browser without fetching it in a tab the server stopped serving", async () => {
-      const navigating = sinon.stub(BrowserLocation, "assign");
-
-      Hologram.dataLayer = {saved: async () => null, stopped: () => true};
-
-      try {
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        await waitForEventLoop();
-
-        sinon.assert.notCalled(clientFetchPageStub);
-        sinon.assert.calledOnceWithExactly(navigating, pagePath);
-      } finally {
-        navigating.restore();
-        Hologram.dataLayer = null;
-      }
-    });
-
-    it("doesn't add a Hologram ID to an event target DOM node that already has one", () => {
-      eventTargetNode.__hologramId__ = "dummy_hologram_id";
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      assert.equal(eventTargetNode.__hologramId__, "dummy_hologram_id");
-    });
-
-    it("confirms navigate if page HTML hasn't been fetched yet", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            payload: null,
-            isNavigateConfirmed: false,
-            pagePath: pagePath,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      // The click begins a navigation of its own, which takes over from any page on its way.
-      const navigationCount = Hologram.navigationCount;
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      assert.equal(Hologram.navigationCount, navigationCount + 1);
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(mapValue, {
-        payload: null,
-        isNavigateConfirmed: true,
-        navigation: navigationCount + 1,
-        pagePath: pagePath,
-        timestamp: mapValue.timestamp,
-      });
-
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    it("loads page if page HTML has been already fetched", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            payload: payload,
-            isNavigateConfirmed: false,
-            pagePath: pagePath,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, payload);
-    });
-
-    // Kept rather than dropped, the entry lets the click hand the target straight to the browser
-    // instead of fetching it again.
-    it("hands the target to the browser when the prefetch found no page", async () => {
-      const assignStub = sinon.stub(BrowserLocation, "assign");
-
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            isNavigateConfirmed: false,
-            isPage: false,
-            pagePath: pagePath,
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      const navigationCount = Hologram.navigationCount;
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      // The browser takes over from any page still on its way.
-      assert.equal(Hologram.navigationCount, navigationCount + 1);
-
-      await waitForEventLoop();
-
-      sinon.assert.calledOnceWithExactly(assignStub, pagePath);
-      sinon.assert.notCalled(loadNewPageStub);
-
-      assignStub.restore();
-    });
-
-    it("waits for the store before handing over a target the prefetch found no page for", async () => {
-      const navigating = sinon.stub(BrowserLocation, "assign");
-      let record;
-
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_hologram_id:/hologram-test-fixtures-module7",
-          {
-            isNavigateConfirmed: false,
-            isPage: false,
-            pagePath: pagePath,
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.dataLayer = {
-        saved: () =>
-          new Promise((resolve) => {
-            record = resolve;
-          }),
-        stopped: () => false,
-      };
-
-      try {
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        await waitForEventLoop();
-
-        sinon.assert.notCalled(navigating);
-
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(navigating, pagePath);
-      } finally {
-        navigating.restore();
-        Hologram.dataLayer = null;
-      }
-    });
-
-    // A click that no pointer press came before: Enter on a focused link, a screen reader,
-    // element.click().
-    describe("nothing prefetched", () => {
-      let assignStub;
-
-      beforeEach(() => {
-        Hologram.prefetchedPages = new Map();
-        assignStub = sinon.stub(BrowserLocation, "assign");
-      });
-
-      afterEach(() => BrowserLocation.assign.restore());
-
-      it("fetches the page and confirms navigate", () => {
-        const navigationCount = Hologram.navigationCount;
-
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        const mapKey = `${eventTargetNode.__hologramId__}:${pagePath}`;
-
-        assert.equal(Hologram.navigationCount, navigationCount + 1);
-
-        // Can't use assert.deepStrictEqual for Maps
-        assert.instanceOf(Hologram.prefetchedPages, Map);
-        assert.equal(Hologram.prefetchedPages.size, 1);
-        assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-        const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-        assert.deepStrictEqual(mapValue, {
-          isNavigateConfirmed: true,
-          isPage: true,
-          navigation: navigationCount + 1,
-          pagePath: pagePath,
-          payload: null,
-          timestamp: mapValue.timestamp,
-        });
-
-        sinon.assert.calledOnceWithExactly(
-          clientFetchPageStub,
-          module7,
-          sinon.match.func,
-          sinon.match.func,
-          {isTakenOver: sinon.match.func},
-        );
-
-        sinon.assert.notCalled(loadNewPageStub);
-      });
-
-      it("loads the page once the fetch succeeds", () => {
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        successCallbacks[0](payload);
-
-        assert.equal(Hologram.prefetchedPages.size, 0);
-
-        sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, payload);
-      });
-
-      it("hands the target to the browser once the fetch finds no page", async () => {
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-        notPageCallbacks[0]();
-
-        assert.equal(Hologram.prefetchedPages.size, 0);
-
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(assignStub, pagePath);
-        sinon.assert.notCalled(loadNewPageStub);
-      });
-
-      // The page's switch of the subscriptions has the number of the first click, lower than the
-      // one of the navigation in between, so the mount has to bind them.
-      describe("clicked again before the fetch is answered", () => {
-        const click = () =>
-          Hologram.executeLoadPrefetchedPageAction(
-            loadPrefetchedPageAction,
-            eventTargetNode,
-          );
-
-        it("has the mount bind the subscriptions when another navigation came in between", () => {
-          click();
-          Hologram.beginNavigation();
-          click();
-
-          successCallbacks[0]({type: "page"});
-
-          sinon.assert.calledOnce(clientFetchPageStub);
-
-          sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, {
-            isPrefetched: true,
-            type: "page",
-          });
-        });
-
-        it("has the mount bind the subscriptions after a further click with nothing in between", () => {
-          click();
-          Hologram.beginNavigation();
-          click();
-          click();
-
-          successCallbacks[0]({type: "page"});
-
-          sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, {
-            isPrefetched: true,
-            type: "page",
-          });
-        });
-
-        // The press after the timeout prefetches the page, which switches no subscriptions, and
-        // the first click's fetch answers before the prefetch.
-        it("has the mount bind the subscriptions when the fetch answers for a newer prefetch", () => {
-          click();
-          Hologram.beginNavigation();
-
-          const [firstEntry] = Hologram.prefetchedPages.values();
-          firstEntry.timestamp -= Config.fetchPageTimeoutMs + 1;
-
-          Hologram.executePrefetchPageAction(
-            loadPrefetchedPageAction,
-            eventTargetNode,
-          );
-
-          click();
-
-          successCallbacks[0]({type: "page"});
-
-          sinon.assert.calledTwice(clientFetchPageStub);
-
-          sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, {
-            isPrefetched: true,
-            type: "page",
-          });
-        });
-
-        it("leaves the subscriptions to the request when nothing came in between", () => {
-          click();
-          click();
-
-          successCallbacks[0]({type: "page"});
-
-          sinon.assert.calledOnce(clientFetchPageStub);
-
-          sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, {
-            type: "page",
-          });
-        });
-      });
-    });
-
-    // A press long before the click, e.g. one dragged off the link, left a page that may be stale.
-    it("fetches the page afresh and confirms navigate if the prefetch has timed out", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            isNavigateConfirmed: false,
-            isPage: true,
-            pagePath: pagePath,
-            payload: payload,
-            timestamp: Date.now() - Config.fetchPageTimeoutMs - 1,
-          },
-        ],
-      ]);
-
-      const navigationCount = Hologram.navigationCount;
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(mapValue, {
-        isNavigateConfirmed: true,
-        isPage: true,
-        navigation: navigationCount + 1,
-        pagePath: pagePath,
-        payload: null,
-        timestamp: mapValue.timestamp,
-      });
-
-      assert.isAtMost(Math.abs(Date.now() - mapValue.timestamp), 100);
-
-      sinon.assert.calledOnceWithExactly(
-        clientFetchPageStub,
-        module7,
-        sinon.match.func,
-        sinon.match.func,
-        {isTakenOver: sinon.match.func},
-      );
-
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    it("doesn't fetch the page if the prefetch hasn't timed out", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            isNavigateConfirmed: false,
-            isPage: true,
-            pagePath: pagePath,
-            payload: payload,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.executeLoadPrefetchedPageAction(
-        loadPrefetchedPageAction,
-        eventTargetNode,
-      );
-
-      sinon.assert.notCalled(clientFetchPageStub);
-      sinon.assert.calledOnceWithExactly(loadNewPageStub, pagePath, payload);
-    });
-
-    // The page request of a click waits for the subscriptions of the page on screen to be bound.
-    describe("while the subscriptions of the page on screen are being bound", () => {
-      let answerBinding, binding, fetchStub, instanceId, loadAfreshStub;
-
-      const click = () =>
-        Hologram.executeLoadPrefetchedPageAction(
-          loadPrefetchedPageAction,
-          eventTargetNode,
-        );
-
-      const endBinding = async () => {
-        answerBinding({ok: true});
-        await binding;
-        await waitForEventLoop();
-      };
-
-      const pageRequestCount = () =>
-        fetchStub.args.filter(([url]) => url.startsWith("/hologram/page/"))
-          .length;
-
-      beforeEach(() => {
-        clientFetchPageStub.callsFake(clientFetchPageStub.wrappedMethod);
-        loadAfreshStub = sinon.stub(Hologram, "loadAfresh");
-
-        // A page request is never answered.
-        fetchStub = sinon.stub(globalThis, "fetch").callsFake(
-          (url) =>
-            new Promise((resolve) => {
-              if (url === "/hologram/subscriptions") {
-                answerBinding = resolve;
-              }
-            }),
-        );
-
-        eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-        Hologram.prefetchedPages = new Map();
-        IdentityTracker.init("1.tag-1");
-
-        instanceId = App.instanceId;
-        App.instanceId = "test-instance-id";
-
-        binding = Client.bindSubscriptions(
-          Math.max(PageEpochs.domEpoch, PageEpochs.registryEpoch),
-        );
-      });
-
-      afterEach(() => {
-        fetchStub.restore();
-        loadAfreshStub.restore();
-        App.instanceId = instanceId;
-        Hologram.prefetchedPages = new Map();
-        App.subscriptionReceiptRegistry.releaseClaims();
-
-        IdentityTracker.documentPeriod = null;
-        IdentityTracker.period = null;
-        IdentityTracker.periods = new Set();
-        IdentityTracker.tag = null;
-      });
-
-      it("fetches the page once they are bound", async () => {
-        click();
-        await waitForEventLoop();
-
-        assert.equal(pageRequestCount(), 0);
-
-        await endBinding();
-
-        assert.equal(pageRequestCount(), 1);
-      });
-
-      it("drops the click when another navigation takes over", async () => {
-        click();
-        Hologram.beginNavigation();
-        await endBinding();
-
-        assert.equal(pageRequestCount(), 0);
-        assert.equal(Hologram.prefetchedPages.size, 0);
-        sinon.assert.notCalled(loadAfreshStub);
-      });
-
-      // The first click's fetch is dropped, and finds the second one's entry in its place.
-      it("fetches the page once when the link is clicked again after the entry timed out", async () => {
-        click();
-
-        const [firstEntry] = Hologram.prefetchedPages.values();
-        firstEntry.timestamp -= Config.fetchPageTimeoutMs + 1;
-
-        click();
-
-        const [secondEntry] = Hologram.prefetchedPages.values();
-        assert.notStrictEqual(secondEntry, firstEntry);
-
-        await endBinding();
-
-        assert.equal(pageRequestCount(), 1);
-        assert.deepStrictEqual(
-          [...Hologram.prefetchedPages.values()],
-          [secondEntry],
-        );
-        sinon.assert.notCalled(loadAfreshStub);
-      });
-    });
-  });
-
-  describe("executePrefetchPageAction()", () => {
-    let clientFetchPageDataStub,
-      eventTargetNode,
-      handlePrefetchPageSuccessStub,
-      successCallbacks;
-
-    const pagePath = "/hologram-test-fixtures-module7";
-
-    const prefetchPageAction = Type.actionStruct({
-      name: Type.atom("__prefetch_page__"),
-      params: Type.map([[Type.atom("to"), module7]]),
-      target: cid1,
-    });
-
-    const resp = "dummy_resp";
-
-    beforeEach(() => {
-      successCallbacks = [];
-
-      clientFetchPageDataStub = sinon
-        .stub(Client, "fetchPage")
-        .callsFake((_toParam, successCallback) => {
-          successCallbacks.push(successCallback);
-        });
-
-      handlePrefetchPageSuccessStub = sinon
-        .stub(Hologram, "handlePrefetchPageSuccess")
-        .callsFake((_mapKey, _resp) => null);
-
-      eventTargetNode = {id: "dummy_event_target_node"};
-    });
-
-    afterEach(() => {
-      Client.fetchPage.restore();
-      Hologram.handlePrefetchPageSuccess.restore();
-    });
-
-    it("adds a Hologram ID to an event target DOM node that doesn't have one", () => {
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-      assert.match(eventTargetNode.__hologramId__, UUID_REGEX);
-    });
-
-    // The page will be loaded afresh rather than from what a prefetch would bring.
-    it("prefetches nothing in a tab the server stopped serving", () => {
-      Hologram.dataLayer = {stopped: () => true};
-
-      try {
-        Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-      } finally {
-        Hologram.dataLayer = null;
-      }
-
-      sinon.assert.notCalled(clientFetchPageDataStub);
-    });
-
-    it("doesn't add a Hologram ID to an event target DOM node that already has one", () => {
-      eventTargetNode.__hologramId__ = "dummy_hologram_id";
-
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-      assert.equal(eventTargetNode.__hologramId__, "dummy_hologram_id");
-    });
-
-    it("prefetches the page if there is no previous prefetch in progress", () => {
-      Hologram.prefetchedPages = new Map();
-
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-      const mapKey = `${eventTargetNode.__hologramId__}:/hologram-test-fixtures-module7`;
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(mapValue, {
-        isNavigateConfirmed: false,
-        isPage: true,
-        pagePath: pagePath,
-        payload: null,
-        timestamp: mapValue.timestamp,
-      });
-
-      assert.isAtMost(Math.abs(Date.now() - mapValue.timestamp), 100);
-
-      sinon.assert.calledOnceWithExactly(
-        clientFetchPageDataStub,
-        module7,
-        successCallbacks[0],
-        sinon.match.func,
-        {isPrefetch: true},
-      );
-
-      assert.equal(successCallbacks.length, 1);
-
-      successCallbacks[0](resp);
-
-      sinon.assert.calledOnceWithExactly(
-        handlePrefetchPageSuccessStub,
-        mapKey,
-        resp,
-      );
-    });
-
-    it("prefetches the page if the previous prefetch has timed out", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            dummyKey: "dummy_value",
-            timestamp: Date.now() - Config.fetchPageTimeoutMs - 1,
-          },
-        ],
-      ]);
-
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(Hologram.prefetchedPages.get(mapKey), {
-        isNavigateConfirmed: false,
-        isPage: true,
-        pagePath: pagePath,
-        payload: null,
-        timestamp: mapValue.timestamp,
-      });
-
-      assert.isAtMost(Math.abs(Date.now() - mapValue.timestamp), 100);
-
-      sinon.assert.calledOnceWithExactly(
-        clientFetchPageDataStub,
-        module7,
-        successCallbacks[0],
-        sinon.match.func,
-        {isPrefetch: true},
-      );
-
-      assert.equal(successCallbacks.length, 1);
-
-      successCallbacks[0](resp);
-
-      sinon.assert.calledOnceWithExactly(
-        handlePrefetchPageSuccessStub,
-        mapKey,
-        resp,
-      );
-    });
-
-    // It is never mounted, so what the live connection sends needn't go into it.
-    it("lets go of the claim of the timed-out page it replaces", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-      const claim = App.subscriptionReceiptRegistry.claim();
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            payload: {claimedSubReceipts: claim, type: "page"},
-            timestamp: Date.now() - Config.fetchPageTimeoutMs - 1,
-          },
-        ],
-      ]);
-
-      try {
-        Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-      } finally {
-        App.subscriptionReceiptRegistry.releaseClaims();
-      }
-    });
-
-    it("doesn't prefetch the page if the previous prefetch is in progress and hasn't timed out", () => {
-      eventTargetNode = {__hologramId__: "dummy_hologram_id"};
-      const mapKey = "dummy_hologram_id:/hologram-test-fixtures-module7";
-
-      const mapValue = {
-        dummyKey: "dummy_value",
-        timestamp: Date.now(),
-      };
-
-      Hologram.prefetchedPages = new Map([[mapKey, mapValue]]);
-
-      Hologram.executePrefetchPageAction(prefetchPageAction, eventTargetNode);
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-      assert.equal(Hologram.prefetchedPages.get(mapKey), mapValue);
-
-      sinon.assert.notCalled(clientFetchPageDataStub);
-      sinon.assert.notCalled(handlePrefetchPageSuccessStub);
-    });
-  });
-
   describe("handleUiEvent()", () => {
     let executeActionStub,
       clientSendCommandStub,
-      executeLoadPrefetchedPageActionStub,
-      executePrefetchPageActionStub,
+      loadStub,
+      prefetchStub,
       scheduleActionStub;
 
     const actionSpecDom = Type.keywordList([
@@ -969,12 +196,12 @@ describe("Hologram", () => {
         .stub(ActionRunner, "execute")
         .callsFake((_action) => null);
 
-      executeLoadPrefetchedPageActionStub = sinon
-        .stub(Hologram, "executeLoadPrefetchedPageAction")
+      loadStub = sinon
+        .stub(PagePrefetch, "load")
         .callsFake((_action, _eventTargetNode) => null);
 
-      executePrefetchPageActionStub = sinon
-        .stub(Hologram, "executePrefetchPageAction")
+      prefetchStub = sinon
+        .stub(PagePrefetch, "prefetch")
         .callsFake((_action, _eventTargetNode) => null);
 
       scheduleActionStub = sinon
@@ -987,8 +214,8 @@ describe("Hologram", () => {
 
       Client.sendCommand.restore();
       ActionRunner.execute.restore();
-      Hologram.executeLoadPrefetchedPageAction.restore();
-      Hologram.executePrefetchPageAction.restore();
+      PagePrefetch.load.restore();
+      PagePrefetch.prefetch.restore();
       ActionScheduler.schedule.restore();
 
       // A dispatch made mid-transition waits in the queue, and would be ahead of the next test's.
@@ -1021,8 +248,8 @@ describe("Hologram", () => {
 
       sinon.assert.notCalled(clientSendCommandStub);
       sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
       sinon.assert.notCalled(scheduleActionStub);
     });
 
@@ -1151,8 +378,8 @@ describe("Hologram", () => {
       dispatch();
 
       sinon.assert.notCalled(clientSendCommandStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
 
       const expectedAction = Type.actionStruct({
         name: Type.atom("my_action"),
@@ -1373,8 +600,8 @@ describe("Hologram", () => {
       dispatch();
 
       sinon.assert.notCalled(clientSendCommandStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
 
       const expectedAction = Type.actionStruct({
         name: Type.atom("my_delayed_action"),
@@ -1441,7 +668,7 @@ describe("Hologram", () => {
 
       sinon.assert.notCalled(clientSendCommandStub);
       sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(prefetchStub);
       sinon.assert.notCalled(scheduleActionStub);
 
       const expectedAction = Type.actionStruct({
@@ -1469,7 +696,7 @@ describe("Hologram", () => {
       });
 
       sinon.assert.calledOnceWithExactly(
-        executeLoadPrefetchedPageActionStub,
+        loadStub,
         expectedAction,
         notIgnoredEvent.target,
       );
@@ -1519,7 +746,7 @@ describe("Hologram", () => {
 
         sinon.assert.notCalled(clientSendCommandStub);
         sinon.assert.notCalled(executeActionStub);
-        sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
+        sinon.assert.notCalled(loadStub);
         sinon.assert.notCalled(scheduleActionStub);
 
         const expectedAction = Type.actionStruct({
@@ -1547,7 +774,7 @@ describe("Hologram", () => {
         });
 
         sinon.assert.calledOnceWithExactly(
-          executePrefetchPageActionStub,
+          prefetchStub,
           expectedAction,
           notIgnoredEvent.target,
         );
@@ -1563,7 +790,7 @@ describe("Hologram", () => {
 
         dispatch();
 
-        sinon.assert.calledOnce(executePrefetchPageActionStub);
+        sinon.assert.calledOnce(prefetchStub);
       });
 
       for (const [name, eventProps] of notNavigatingPresses) {
@@ -1577,7 +804,7 @@ describe("Hologram", () => {
 
           dispatch();
 
-          sinon.assert.notCalled(executePrefetchPageActionStub);
+          sinon.assert.notCalled(prefetchStub);
         });
 
         it(`leaves an app's own action to run for ${name}`, () => {
@@ -1606,8 +833,8 @@ describe("Hologram", () => {
       dispatch();
 
       sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
       sinon.assert.notCalled(scheduleActionStub);
 
       sinon.assert.calledOnceWithExactly(
@@ -2192,8 +1419,8 @@ describe("Hologram", () => {
 
       sinon.assert.notCalled(clientSendCommandStub);
       sinon.assert.notCalled(executeActionStub);
-      sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
-      sinon.assert.notCalled(executePrefetchPageActionStub);
+      sinon.assert.notCalled(loadStub);
+      sinon.assert.notCalled(prefetchStub);
       sinon.assert.notCalled(scheduleActionStub);
     });
 
@@ -2282,18 +1509,15 @@ describe("Hologram", () => {
         dispatchClick(commandSpecDom);
         dispatchClick(actionSpecDom);
 
-        sinon.assert.notCalled(executeLoadPrefetchedPageActionStub);
+        sinon.assert.notCalled(loadStub);
         sinon.assert.notCalled(clientSendCommandStub);
         sinon.assert.notCalled(executeActionStub);
 
         Hologram.releaseClickHold();
 
-        sinon.assert.calledOnce(executeLoadPrefetchedPageActionStub);
+        sinon.assert.calledOnce(loadStub);
 
-        assert.equal(
-          executeLoadPrefetchedPageActionStub.firstCall.args[1],
-          notIgnoredEvent.target,
-        );
+        assert.equal(loadStub.firstCall.args[1], notIgnoredEvent.target);
 
         sinon.assert.calledOnceWithExactly(
           clientSendCommandStub,
@@ -2304,7 +1528,7 @@ describe("Hologram", () => {
         sinon.assert.calledOnce(executeActionStub);
 
         sinon.assert.callOrder(
-          executeLoadPrefetchedPageActionStub,
+          loadStub,
           clientSendCommandStub,
           executeActionStub,
         );
@@ -2328,24 +1552,24 @@ describe("Hologram", () => {
       it("a prefetch doesn't wait", () => {
         dispatchClick(prefetchSpecDom);
 
-        sinon.assert.calledOnce(executePrefetchPageActionStub);
+        sinon.assert.calledOnce(prefetchStub);
       });
 
       it("a link takes over from an earlier navigation at the click", () => {
-        const earlierNavigation = Hologram.beginNavigation();
+        const earlierNavigation = Navigation.begin();
 
         dispatchClick(linkSpecDom);
 
-        assert.isAbove(Hologram.navigationCount, earlierNavigation);
+        assert.isAbove(Navigation.count, earlierNavigation);
       });
 
       it("an action or a command takes over from no navigation at the click", () => {
-        const earlierNavigation = Hologram.beginNavigation();
+        const earlierNavigation = Navigation.begin();
 
         dispatchClick(actionSpecDom);
         dispatchClick(commandSpecDom);
 
-        assert.equal(Hologram.navigationCount, earlierNavigation);
+        assert.equal(Navigation.count, earlierNavigation);
       });
 
       it("a dispatch that raises stops no later one, and the first error is raised", () => {
@@ -2363,7 +1587,7 @@ describe("Hologram", () => {
         );
 
         sinon.assert.calledOnce(clientSendCommandStub);
-        sinon.assert.calledOnce(executeLoadPrefetchedPageActionStub);
+        sinon.assert.calledOnce(loadStub);
       });
     });
 
@@ -2392,614 +1616,8 @@ describe("Hologram", () => {
     });
   });
 
-  describe("loadNewPage()", () => {
-    let assignedUrls, assignStub, fetchPageStub;
-
-    // A payload field holds a term the way the server sends it: serialized, and already parsed
-    // along with the rest of the response.
-    const serialized = (term) =>
-      JSON.parse(Serializer.serialize(term, "server"));
-
-    const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
-    const serializedModule7 = serialized(module7);
-    const serializedNoParams = serialized(Type.map());
-
-    // Built once: some tests stub the serializer to watch what the page snapshot saves.
-    const serializedEmptyList = serialized(Type.list());
-
-    const redirectTo = (to, serializedPageModule = serializedModule7) => ({
-      pageModule: serializedPageModule,
-      pageParams: serializedNoParams,
-      to: to,
-      type: "redirect",
-    });
-
-    // The wire form: an element is [tagName, attributes, children], attributes are a flat
-    // name/value run, and text is a bare string.
-    const wireElement = (tagName, attributes = [], children = []) => [
-      tagName,
-      attributes,
-      children,
-    ];
-
-    const bundlePath = (pageDigest) =>
-      `/hologram/page-Hologram.Test.Fixtures.Module7-${pageDigest}.js`;
-
-    const wireBundleScript = (pageDigest) =>
-      wireElement("script", ["src", bundlePath(pageDigest)]);
-
-    // What the server sends: the whole document, the page's own bundle script included.
-    const treeFor = (pageDigest, bodyText) => [
-      wireElement(
-        "html",
-        [],
-        [
-          wireElement("head", [], [wireBundleScript(pageDigest)]),
-          wireElement("body", [], [bodyText]),
-        ],
-      ),
-    ];
-
-    // The mount data the server used to write into an inline script, carried as payload fields.
-    const serializedComponentRegistry = serialized(
-      Type.map([
-        [
-          Type.bitstring("page"),
-          Type.map([
-            [Type.atom("module"), module7],
-            [
-              Type.atom("struct"),
-              Type.componentStruct({
-                state: Type.map([[Type.atom("count"), Type.integer(7)]]),
-              }),
-            ],
-          ]),
-        ],
-      ]),
-    );
-
-    const payloadFor = (pageDigest, bodyText = "page content") => ({
-      componentRegistry: serializedComponentRegistry,
-      pageDigest: pageDigest,
-      pageModule: serializedModule7,
-      pageParams: serializedNoParams,
-      selfEchoes: serializedEmptyList,
-      subReceiptAdds: serializedEmptyList,
-      subReceiptDrops: serializedEmptyList,
-      tree: treeFor(pageDigest, bodyText),
-      type: "page",
-    });
-
-    const bundleScript = (pageDigest) =>
-      document.head.querySelector(`script[src="${bundlePath(pageDigest)}"]`);
-
-    const chunkScript = (chunkDigest) =>
-      document.head.querySelector(
-        `script[src="/hologram/chunk-${chunkDigest}.js"]`,
-      );
-
-    // The page a navigation patches against, which on a document load is the render mirrored
-    // onto what the server sent.
-    const seedCurrentPage = () => {
-      PageRender.virtualDocument = Vdom.mirror(
-        Renderer.renderTree(
-          Renderer.decodeTree(treeFor("current", "current page content")),
-        ),
-        document.documentElement,
-      );
-    };
-
-    // Takes the fetched bundles out of the document and forgets them, with what waited for them.
-    const removeBundleScripts = () => {
-      document.head
-        .querySelectorAll("script[src^='/hologram/']")
-        .forEach((script) => script.remove());
-
-      ScriptRegistry.statuses.clear();
-      MountGate.require([]);
-      MountGate.cancel();
-    };
-
-    // The page has had its first render: a popstate before it waits for it (see
-    // BackForward.handlePopstateEvent()).
-    beforeEach(() => {
-      assignedUrls = [];
-
-      assignStub = sinon
-        .stub(BrowserLocation, "assign")
-        .callsFake((url) => assignedUrls.push(url));
-
-      fetchPageStub = sinon.stub(Client, "fetchPage");
-      BootState.state = "rendered";
-    });
-
-    afterEach(() => {
-      Client.fetchPage.restore();
-      assignStub.restore();
-      BootState.state = "pending";
-
-      // A navigation opens a transition window and only a mount closes it, which these tests
-      // never reach - so it is closed here rather than left open for whatever runs next. The
-      // same goes for the queue a held action waits in and the gate a reached mount sets.
-      PageEpochs.domEpoch = 0;
-      PageEpochs.registryEpoch = 0;
-      Hologram.isMounting = false;
-      ActionQueue.entries = [];
-    });
-
-    // A page the client cannot ask for is one only the browser can reach.
-    it("hands a redirect target that names no page to the browser", async () => {
-      await Hologram.loadNewPage("/clicked", {
-        to: "https://example.com/x",
-        type: "redirect",
-      });
-
-      assert.deepStrictEqual(assignedUrls, ["https://example.com/x"]);
-      sinon.assert.notCalled(fetchPageStub);
-    });
-
-    it("tells a redirect hop's fetch when a later navigation takes over", async () => {
-      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-      const [, , , {isTakenOver}] = fetchPageStub.firstCall.args;
-      assert.isFalse(isTakenOver());
-
-      Hologram.beginNavigation();
-      assert.isTrue(isTakenOver());
-    });
-
-    // The hop was asked for before the server stopped serving the tab, and answered after.
-    it("waits for the store before handing over a redirect hop that names no page in a tab stopped meanwhile", async () => {
-      let notPage, record;
-
-      fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => {
-        notPage = onNotPage;
-      });
-
-      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-      Hologram.dataLayer = {
-        saved: () =>
-          new Promise((resolve) => {
-            record = resolve;
-          }),
-        stopped: () => true,
-      };
-
-      try {
-        notPage();
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-
-        record();
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-      } finally {
-        Hologram.dataLayer = null;
-      }
-    });
-
-    // Going back or forward, or another click, while the redirect's target was being fetched.
-    it("lets go of the claim of a redirect target a later navigation took over from", async () => {
-      let success;
-
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
-        success = onSuccess;
-      });
-
-      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-      Hologram.navigationCount += 1;
-
-      const claim = App.subscriptionReceiptRegistry.claim();
-
-      try {
-        await success({claimedSubReceipts: claim, type: "page"});
-
-        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-      } finally {
-        App.subscriptionReceiptRegistry.releaseClaims();
-      }
-    });
-
-    // A response a page's middleware wrote itself, or a target outside the app.
-    describe("an answer only the browser can show", () => {
-      const sectionUrl = () =>
-        `${window.location.pathname}${window.location.search}#section`;
-
-      let notPage, pushStateStub, record, reloadStub, replaceLocationStub;
-      let replaceStateStub;
-
-      beforeEach(() => {
-        fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => {
-          notPage = onNotPage;
-        });
-
-        pushStateStub = sinon.stub(history, "pushState");
-        reloadStub = sinon.stub(BrowserLocation, "reload");
-        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
-        replaceStateStub = sinon.stub(history, "replaceState");
-
-        Hologram.dataLayer = {
-          saved: () =>
-            new Promise((resolve) => {
-              record = resolve;
-            }),
-          stopped: () => false,
-        };
-      });
-
-      afterEach(() => {
-        Hologram.dataLayer = null;
-        replaceStateStub.restore();
-        replaceLocationStub.restore();
-        reloadStub.restore();
-        pushStateStub.restore();
-      });
-
-      it("waits for the store before leaving for a hop that names no page", async () => {
-        await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-        notPage();
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-
-        record();
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-      });
-
-      it("waits for the store before leaving for a target outside the app", async () => {
-        const loading = Hologram.loadNewPage("/clicked", {
-          to: "https://example.com/x",
-          type: "redirect",
-        });
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-
-        record();
-        await loading;
-
-        assert.deepStrictEqual(assignedUrls, ["https://example.com/x"]);
-      });
-
-      it("waits for the store before loading a page whose held code a live reload replaced", async () => {
-        const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
-
-        globalThis.Hologram.config.liveReload = true;
-        LiveReload.recordPageBundle(module7, "old");
-
-        try {
-          const loading = Hologram.loadNewPage("/target", payloadFor("new"));
-
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(assignedUrls, []);
-
-          record();
-          await loading;
-
-          assert.deepStrictEqual(assignedUrls, ["/target"]);
-        } finally {
-          globalThis.Hologram.config.liveReload = false;
-          LiveReload.pageBundleDigests = new Map();
-          LiveReload.requestedPageDigests = new Map();
-          LiveReload.releasedPages = new Set();
-        }
-      });
-
-      it("stays when a navigation begins while the store is awaited", async () => {
-        await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-        notPage();
-        await waitForEventLoop();
-
-        Hologram.navigationCount += 1;
-
-        record();
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-      });
-
-      // An assign to it would only jump within the document and leave this page up.
-      it("loads a target a #fragment away from the address bar in a new entry", async () => {
-        const url = sectionUrl();
-
-        await Hologram.loadNewPage("/clicked", redirectTo(url));
-
-        notPage();
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(pushStateStub, null, null, url);
-        sinon.assert.calledOnce(reloadStub);
-        sinon.assert.callOrder(pushStateStub, reloadStub);
-        assert.deepStrictEqual(assignedUrls, []);
-      });
-
-      // The browser treats a URL ending in # as a jump as well.
-      it("loads a target with an empty fragment in a new entry", async () => {
-        const url = `${window.location.pathname}${window.location.search}#`;
-
-        await Hologram.loadNewPage("/clicked", redirectTo(url));
-
-        notPage();
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(pushStateStub, null, null, url);
-        sinon.assert.calledOnce(reloadStub);
-        sinon.assert.callOrder(pushStateStub, reloadStub);
-        assert.deepStrictEqual(assignedUrls, []);
-      });
-
-      it("loads a target a #fragment away in place of the entry it was meant for", async () => {
-        const url = sectionUrl();
-
-        await Hologram.loadNewPage(
-          "/entry",
-          redirectTo(url),
-          0,
-          "history-entry-fragment",
-        );
-
-        notPage();
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(
-          replaceStateStub,
-          history.state,
-          null,
-          url,
-        );
-
-        sinon.assert.calledOnce(reloadStub);
-        sinon.assert.callOrder(replaceStateStub, reloadStub);
-        sinon.assert.notCalled(pushStateStub);
-        sinon.assert.notCalled(replaceLocationStub);
-      });
-
-      it("assigns the address bar's own URL when it carries no fragment", async () => {
-        const url = `${window.location.pathname}${window.location.search}`;
-
-        await Hologram.loadNewPage("/clicked", redirectTo(url));
-
-        notPage();
-        record();
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, [url]);
-        sinon.assert.notCalled(pushStateStub);
-        sinon.assert.notCalled(reloadStub);
-      });
-    });
-
-    it("follows a redirect by asking for the page it names", async () => {
-      fetchPageStub.callsFake((toParam, _onSuccess, _onNotPage) => {
-        assert.equal(
-          toParam.data[0].value,
-          "Elixir.Hologram.Test.Fixtures.Module7",
-        );
-        return null;
-      });
-
-      await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-      sinon.assert.calledOnce(fetchPageStub);
-    });
-
-    // A redirect can point at a page that redirects again, and a cycle would otherwise fetch
-    // forever without anything to show for it.
-    it("gives up after too many redirect hops", async () => {
-      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) =>
-        onSuccess(redirectTo("/loop")),
-      );
-
-      let thrownError = null;
-
-      try {
-        await Hologram.loadNewPage("/clicked", redirectTo("/loop"));
-      } catch (error) {
-        thrownError = error;
-      }
-
-      assert.match(thrownError?.message ?? "", /Too many redirects/);
-      assert.isAtMost(fetchPageStub.callCount, 10);
-    });
-
-    describe("the snapshot of the page being left", () => {
-      let consoleErrorStub,
-        originalAssetManifest,
-        originalHistoryId,
-        pageModuleStub,
-        serializeStub;
-
-      beforeEach(() => {
-        originalAssetManifest = globalThis.Hologram.assetManifest;
-
-        // The tests have no OPFS, whose write fails and is logged.
-        consoleErrorStub = sinon.stub(console, "error");
-
-        // A page is on screen, under an entry of its own, so leaving it saves it.
-        pageModuleStub = sinon
-          .stub(MountedPage, "module")
-          .returns(Type.atom("Elixir.Hologram.Test.Fixtures.PageLeft"));
-
-        originalHistoryId = BackForward.historyId;
-        BackForward.historyId = "history-left-page";
-
-        globalThis.Hologram.assetManifest = {
-          "hologram/data-model.js": "/hologram/data-model-def.js",
-          "hologram/runtime.js": "/hologram/runtime-abc.js",
-        };
-
-        window.requestAnimationFrame = () => {};
-        serializeStub = sinon
-          .stub(Serializer, "serialize")
-          .returns("serialized");
-      });
-
-      afterEach(() => {
-        globalThis.Hologram.assetManifest = originalAssetManifest;
-        BackForward.historyId = originalHistoryId;
-        delete window.requestAnimationFrame;
-        pageModuleStub.restore();
-        serializeStub.restore();
-        consoleErrorStub.restore();
-        removeBundleScripts();
-        clearIdentityTracker();
-        PageUser.identityPeriod = null;
-      });
-
-      it("is stamped with the identity its page was put on screen for", async () => {
-        IdentityTracker.init("1.tag-1");
-        PageUser.identityPeriod = IdentityTracker.period;
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.equal(snapshot.identityPeriod, IdentityTracker.period);
-        assert.equal(snapshot.identityTag, "1.tag-1");
-      });
-
-      // A logout on the page leaves it holding what both identities put in it, so no document may
-      // restore it.
-      it("is stamped with no identity tag when the identity changed since its page was put on screen", async () => {
-        IdentityTracker.init("1.tag-1");
-        const pagePeriod = IdentityTracker.period;
-        PageUser.identityPeriod = pagePeriod;
-        IdentityTracker.observe("2.tag-2");
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.equal(snapshot.identityPeriod, pagePeriod);
-        assert.isNull(snapshot.identityTag);
-      });
-
-      it("is stamped with the code it was taken with", async () => {
-        const originalChunksDigest = globalThis.Hologram.chunksDigest;
-        globalThis.Hologram.chunksDigest = "ghi";
-
-        try {
-          await Hologram.loadNewPage("/target", payloadFor("new"));
-        } finally {
-          globalThis.Hologram.chunksDigest = originalChunksDigest;
-        }
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        // No page is mounted in these tests, so the tab holds no bundle for one.
-        assert.isNull(snapshot.pageDigest);
-        assert.equal(snapshot.runtimeDigest, "abc");
-        assert.equal(snapshot.dataModelBundleDigest, "def");
-        assert.equal(snapshot.chunksDigest, "ghi");
-      });
-
-      it("is stamped with no runtime, data model or chunks digest when the boot data names none", async () => {
-        const originalChunksDigest = globalThis.Hologram.chunksDigest;
-        globalThis.Hologram.assetManifest = {};
-        delete globalThis.Hologram.chunksDigest;
-
-        try {
-          await Hologram.loadNewPage("/target", payloadFor("new"));
-        } finally {
-          globalThis.Hologram.chunksDigest = originalChunksDigest;
-        }
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.isNull(snapshot.runtimeDigest);
-        assert.isNull(snapshot.dataModelBundleDigest);
-        assert.isNull(snapshot.chunksDigest);
-      });
-
-      // The state a snapshot holds can carry values of struct types whose protocol implementations
-      // only chunks have, so the snapshot names the chunks to load before it is restored.
-      it("names the chunks the tab has loaded", async () => {
-        PageCode.requestChunks(["SNAPSHOT1", "SNAPSHOT2", "SNAPSHOT3"]);
-
-        ScriptRegistry.statuses.set("SNAPSHOT1", "loaded");
-        ScriptRegistry.statuses.set("SNAPSHOT2", "failed");
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.chunkDigests, ["SNAPSHOT1"]);
-      });
-
-      // A document loaded later has no other way to get back the numbers the page was showing.
-      it("holds the counts the data layer says the page is showing", async () => {
-        const carriedCounts = [["App.Page/total/", 42, ["App.Task"]]];
-
-        Hologram.dataLayer = {
-          pageAnswers: () => [],
-          pageCounts: () => carriedCounts,
-          saved: async () => null,
-          stopped: () => false,
-        };
-
-        try {
-          await Hologram.loadNewPage("/target", payloadFor("new"));
-        } finally {
-          Hologram.dataLayer = null;
-        }
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.carriedCounts, carriedCounts);
-      });
-
-      it("holds the answers the data layer says the page is showing", async () => {
-        const lazyAnswers = [["c1/App.Page/total", {count: 42, key: "{}"}]];
-
-        Hologram.dataLayer = {
-          pageAnswers: () => lazyAnswers,
-          pageCounts: () => [],
-          saved: async () => null,
-          stopped: () => false,
-        };
-
-        try {
-          await Hologram.loadNewPage("/target", payloadFor("new"));
-        } finally {
-          Hologram.dataLayer = null;
-        }
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.lazyAnswers, lazyAnswers);
-      });
-
-      it("holds no answers in a build with no data layer", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.lazyAnswers, []);
-      });
-
-      it("holds no counts in a build with no data layer", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        const snapshot = serializeStub.firstCall.args[0];
-
-        assert.deepStrictEqual(snapshot.carriedCounts, []);
-      });
-    });
+  describe("showing and mounting a page", () => {
+    registerPageLoadHooks();
 
     // Between a navigation's frame and its page's mount, the page on screen is the new one under
     // the new entry, while the registry still holds the page it was left from.
@@ -3028,7 +1646,7 @@ describe("Hologram", () => {
       // Puts the page on screen, the bundle it waits on not loaded yet, and returns its entry's
       // id.
       const showPage = async (url, pageDigest) => {
-        await Hologram.loadNewPage(url, payloadFor(pageDigest));
+        await Navigation.loadNewPage(url, payloadFor(pageDigest));
         frames.splice(0).forEach((frame) => frame());
         await waitForEventLoop();
 
@@ -3095,7 +1713,7 @@ describe("Hologram", () => {
       it("is not saved under its entry when a navigation takes over", async () => {
         const historyId = await showPage("/target", "on-its-way-3");
 
-        await Hologram.loadNewPage("/second", payloadFor("on-its-way-4"));
+        await Navigation.loadNewPage("/second", payloadFor("on-its-way-4"));
         await waitForEventLoop();
 
         assert.isNull(savedSnapshot(historyId, "/target"));
@@ -3197,57 +1815,6 @@ describe("Hologram", () => {
       });
     });
 
-    describe("a page whose code the tab holds from an earlier visit", () => {
-      const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
-
-      let requestAnimationFrameSpy;
-
-      beforeEach(() => {
-        globalThis.Hologram.config.liveReload = true;
-
-        // The frame's work is the in-app navigation. Not running it keeps these tests about
-        // whether it was scheduled at all.
-        requestAnimationFrameSpy = sinon.spy();
-        window.requestAnimationFrame = requestAnimationFrameSpy;
-      });
-
-      afterEach(() => {
-        globalThis.Hologram.config.liveReload = false;
-        LiveReload.pageBundleDigests = new Map();
-        LiveReload.requestedPageDigests = new Map();
-        LiveReload.releasedPages = new Set();
-        delete window.requestAnimationFrame;
-      });
-
-      it("is handed to the browser when the server has rebuilt it since", async () => {
-        LiveReload.recordPageBundle(module7, "old");
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-        sinon.assert.notCalled(requestAnimationFrameSpy);
-      });
-
-      it("is shown in the app when its code is current", async () => {
-        LiveReload.recordPageBundle(module7, "same");
-
-        await Hologram.loadNewPage("/target", payloadFor("same"));
-
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.calledOnce(requestAnimationFrameSpy);
-      });
-
-      it("is shown in the app where live reload does not run", async () => {
-        globalThis.Hologram.config.liveReload = false;
-        LiveReload.recordPageBundle(module7, "old");
-
-        await Hologram.loadNewPage("/target", payloadFor("new"));
-
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.calledOnce(requestAnimationFrameSpy);
-      });
-    });
-
     // The tab keeps the code it holds, whatever digest the server serves the page under now.
     describe("the digest recorded for a page's code", () => {
       let assetManifest,
@@ -3260,7 +1827,7 @@ describe("Hologram", () => {
 
       // The module differs in each test, since the tab holds the code of a page it has mounted.
       const visit = async (pageDigest) => {
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor(pageDigest),
           pageModule: serialized(pageModule),
         });
@@ -3501,7 +2068,7 @@ describe("Hologram", () => {
       });
 
       it("runs what the page dispatched while it was shown, until the user changes again", async () => {
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor("user-change"),
           pageModule: serialized(pageModule),
         });
@@ -3552,7 +2119,7 @@ describe("Hologram", () => {
         // handshake, so the mount itself moves the count no further.
         mountActorKeyChanges = 0;
 
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor("user-change-early"),
           pageModule: serialized(pageModule),
         });
@@ -3608,7 +2175,7 @@ describe("Hologram", () => {
         const originalComponentsEpoch = PageEpochs.componentsEpoch;
 
         try {
-          await Hologram.loadNewPage("/target", {
+          await Navigation.loadNewPage("/target", {
             ...payloadFor("broadcast-after-mount"),
             pageModule: serialized(pageModule),
           });
@@ -3638,7 +2205,7 @@ describe("Hologram", () => {
 
       // A pushed action was sent for the user the tab followed when it arrived, whatever its epoch.
       it("drops what the server pushed with the page's epoch before a mount that takes up another user", async () => {
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor("user-change-pushed"),
           pageModule: serialized(pageModule),
         });
@@ -3670,7 +2237,7 @@ describe("Hologram", () => {
       });
 
       it("runs what the page dispatched between two changes of user during its transition", async () => {
-        await Hologram.loadNewPage("/target", {
+        await Navigation.loadNewPage("/target", {
           ...payloadFor("user-change-twice"),
           pageModule: serialized(pageModule),
         });
@@ -3748,7 +2315,7 @@ describe("Hologram", () => {
       // The point of carrying the state beside the render: it is readable without any element the
       // patch inserts. No boot data block exists in this tree at all.
       it("makes the page's mount data readable before the patch", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("mount-data"));
+        await Navigation.loadNewPage("/target", payloadFor("mount-data"));
 
         // Nothing carried a block, so the mount can only read the payload.
         assert.isNull(document.querySelector("#hologram-boot-data"));
@@ -3767,7 +2334,7 @@ describe("Hologram", () => {
         let thrown = null;
 
         try {
-          await Hologram.loadNewPage("/target", payload);
+          await Navigation.loadNewPage("/target", payload);
         } catch (error) {
           thrown = error;
         }
@@ -3783,7 +2350,7 @@ describe("Hologram", () => {
         const originalPagePath = BackForward.pagePath;
 
         try {
-          await Hologram.loadNewPage("/target-path", payloadFor("path"));
+          await Navigation.loadNewPage("/target-path", payloadFor("path"));
 
           assert.equal(BackForward.pagePath, "/target-path");
         } finally {
@@ -3802,7 +2369,7 @@ describe("Hologram", () => {
         BackForward.isPageAtLocation = false;
 
         try {
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/target-path?tab=1#section",
             payloadFor("url"),
           );
@@ -3835,7 +2402,7 @@ describe("Hologram", () => {
           BackForward.listenForEntryChange();
           listener({navigationType: "traverse"});
 
-          await Hologram.loadNewPage("/target-path", payloadFor("stopped"));
+          await Navigation.loadNewPage("/target-path", payloadFor("stopped"));
 
           // App code changes the URL of the page shown.
           history.replaceState(history.state, null, "/target-path?filter=x");
@@ -3861,7 +2428,7 @@ describe("Hologram", () => {
         BackForward.isPageAtLocation = false;
 
         try {
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/entry-path?tab=1",
             payloadFor("entry-url"),
             0,
@@ -3880,7 +2447,10 @@ describe("Hologram", () => {
       });
 
       it("puts the page on screen before its bundle has run", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("aaa", "new content"));
+        await Navigation.loadNewPage(
+          "/target",
+          payloadFor("aaa", "new content"),
+        );
 
         assert.include(document.body.textContent, "new content");
         assert.equal(ScriptRegistry.statuses.get("aaa"), "requested");
@@ -3892,7 +2462,7 @@ describe("Hologram", () => {
         assert.equal(PageEpochs.domEpoch, 0);
         assert.equal(PageEpochs.registryEpoch, 0);
 
-        await Hologram.loadNewPage("/target", payloadFor("epoch1"));
+        await Navigation.loadNewPage("/target", payloadFor("epoch1"));
 
         assert.equal(PageEpochs.domEpoch, 1);
         assert.equal(PageEpochs.registryEpoch, 0);
@@ -3906,7 +2476,7 @@ describe("Hologram", () => {
           .callsFake(() => (domEpochAtAbort = PageEpochs.domEpoch));
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("binding-left"));
+          await Navigation.loadNewPage("/target", payloadFor("binding-left"));
 
           sinon.assert.calledOnce(abortStub);
           assert.equal(domEpochAtAbort, 1);
@@ -3935,7 +2505,7 @@ describe("Hologram", () => {
             }),
           );
 
-          await Hologram.loadNewPage("/target", payloadFor("ddd"));
+          await Navigation.loadNewPage("/target", payloadFor("ddd"));
 
           clock.tick(5000);
 
@@ -3959,7 +2529,7 @@ describe("Hologram", () => {
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("fff"));
+          await Navigation.loadNewPage("/target", payloadFor("fff"));
 
           const action = Type.actionStruct({
             name: Type.atom("armed_by_destination"),
@@ -3994,7 +2564,7 @@ describe("Hologram", () => {
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("iii"));
+          await Navigation.loadNewPage("/target", payloadFor("iii"));
 
           ActionScheduler.schedule(
             Type.actionStruct({
@@ -4039,7 +2609,7 @@ describe("Hologram", () => {
           clock.tick(1000);
           sinon.assert.notCalled(executeActionStub);
 
-          await Hologram.loadNewPage("/target", payloadFor("jjj"));
+          await Navigation.loadNewPage("/target", payloadFor("jjj"));
 
           clock.tick(5000);
 
@@ -4076,7 +2646,7 @@ describe("Hologram", () => {
           ActionScheduler.schedule(pending("pending_100ms", 100));
           ActionScheduler.schedule(pending("pending_300ms", 300));
 
-          await Hologram.loadNewPage("/target", payloadFor("kkk"));
+          await Navigation.loadNewPage("/target", payloadFor("kkk"));
 
           clock.tick(1000);
 
@@ -4102,7 +2672,7 @@ describe("Hologram", () => {
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("ggg"));
+          await Navigation.loadNewPage("/target", payloadFor("ggg"));
 
           ActionScheduler.dispatch("dispatched_by_script", "page", {value: 99});
 
@@ -4134,7 +2704,10 @@ describe("Hologram", () => {
         try {
           Debouncer.run(element, "my_slot", 2000, () => (dispatched = true));
 
-          await Hologram.loadNewPage("/target", payloadFor("debounce-pending"));
+          await Navigation.loadNewPage(
+            "/target",
+            payloadFor("debounce-pending"),
+          );
 
           clock.tick(5000);
 
@@ -4160,7 +2733,7 @@ describe("Hologram", () => {
           assert.equal(leadingEdgeCount, 1);
           assert.equal(trailingEdgeCount, 0);
 
-          await Hologram.loadNewPage("/target", payloadFor("throttle-held"));
+          await Navigation.loadNewPage("/target", payloadFor("throttle-held"));
 
           clock.tick(5000);
 
@@ -4182,7 +2755,7 @@ describe("Hologram", () => {
         let dispatched = false;
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("debounce-armed"));
+          await Navigation.loadNewPage("/target", payloadFor("debounce-armed"));
 
           Debouncer.run(element, "my_slot", 2000, () => (dispatched = true));
 
@@ -4202,7 +2775,7 @@ describe("Hologram", () => {
           Type.alias("MyLeftPage"),
         );
 
-        await Hologram.loadNewPage("/target", payloadFor("refs-left"));
+        await Navigation.loadNewPage("/target", payloadFor("refs-left"));
 
         assert.isNull(ElementRefRegistry.get(Type.atom("search")));
         assert.isNull(ElementRefRegistry.pageModule);
@@ -4224,7 +2797,7 @@ describe("Hologram", () => {
             },
           ]);
 
-          await Hologram.loadNewPage("/target", payloadFor("listeners-left"));
+          await Navigation.loadNewPage("/target", payloadFor("listeners-left"));
 
           window.dispatchEvent(new KeyboardEvent("keydown"));
 
@@ -4253,7 +2826,10 @@ describe("Hologram", () => {
             },
           ]);
 
-          await Hologram.loadNewPage("/target", payloadFor("listeners-patch"));
+          await Navigation.loadNewPage(
+            "/target",
+            payloadFor("listeners-patch"),
+          );
 
           sinon.assert.calledOnce(patchStub);
           sinon.assert.notCalled(handler);
@@ -4263,7 +2839,7 @@ describe("Hologram", () => {
       });
 
       it("fetches the bundle of a page this client has not run before", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("bbb"));
+        await Navigation.loadNewPage("/target", payloadFor("bbb"));
 
         assert.isNotNull(bundleScript("bbb"));
         assert.equal(ScriptRegistry.statuses.get("bbb"), "requested");
@@ -4275,7 +2851,10 @@ describe("Hologram", () => {
         try {
           LiveReload.requestedPageDigests = new Map();
 
-          await Hologram.loadNewPage("/target", payloadFor("requested-digest"));
+          await Navigation.loadNewPage(
+            "/target",
+            payloadFor("requested-digest"),
+          );
 
           assert.isNotNull(MountGate.pendingMount);
 
@@ -4301,7 +2880,7 @@ describe("Hologram", () => {
       // The mount is what registers the page's code and converges the two epochs, and it cannot
       // run before the code it mounts is defined.
       it("holds the mount until the page's bundle has announced itself", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("held"));
+        await Navigation.loadNewPage("/target", payloadFor("held"));
 
         assert.deepStrictEqual(Array.from(MountGate.requiredDigests), ["held"]);
         assert.isNotNull(MountGate.pendingMount);
@@ -4317,7 +2896,7 @@ describe("Hologram", () => {
           .stub(Vdom, "patchVirtualDocument")
           .returns(PageRender.virtualDocument);
 
-        await Hologram.loadNewPage("/target", payloadFor("ccc"));
+        await Navigation.loadNewPage("/target", payloadFor("ccc"));
 
         const patchedHead = patchStub.firstCall.args[1].children.find(
           (child) => child?.sel === "head",
@@ -4347,7 +2926,7 @@ describe("Hologram", () => {
           ],
         };
 
-        await Hologram.loadNewPage("/target", payload);
+        await Navigation.loadNewPage("/target", payload);
 
         const search = document.getElementById("search");
 
@@ -4366,7 +2945,7 @@ describe("Hologram", () => {
         field.focus();
 
         try {
-          await Hologram.loadNewPage("/target", payloadFor("blank"));
+          await Navigation.loadNewPage("/target", payloadFor("blank"));
 
           assert.strictEqual(document.activeElement, document.body);
         } finally {
@@ -4382,7 +2961,7 @@ describe("Hologram", () => {
           return PageRender.virtualDocument;
         });
 
-        await Hologram.loadNewPage("/target", payloadFor("arrival"));
+        await Navigation.loadNewPage("/target", payloadFor("arrival"));
 
         assert.isTrue(isPageArrivalDuringPatch);
         assert.isFalse(Renderer.isPageArrival);
@@ -4390,348 +2969,7 @@ describe("Hologram", () => {
       });
     });
 
-    // The browser went back or forward to an entry whose snapshot cannot be restored, so the
-    // entry's page comes from the server instead. The entry exists already: the page is shown in
-    // its place, and whatever is handed to the browser replaces it rather than adding one.
-    describe("a page loaded into the history entry the browser went to", () => {
-      const module7 = Type.atom("Elixir.Hologram.Test.Fixtures.Module7");
-
-      let pushStateStub, replaceLocationStub, replaceStateStub;
-
-      beforeEach(() => {
-        window.requestAnimationFrame = (callback) => callback();
-        seedCurrentPage();
-
-        pushStateStub = sinon.stub(history, "pushState");
-        replaceStateStub = sinon.stub(history, "replaceState");
-        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
-      });
-
-      afterEach(() => {
-        replaceLocationStub.restore();
-        replaceStateStub.restore();
-        pushStateStub.restore();
-
-        globalThis.Hologram.config.liveReload = false;
-        LiveReload.pageBundleDigests = new Map();
-        LiveReload.requestedPageDigests = new Map();
-        LiveReload.releasedPages = new Set();
-
-        delete window.requestAnimationFrame;
-        PageRender.virtualDocument = null;
-        removeBundleScripts();
-      });
-
-      it("follows a redirect into the same entry", async () => {
-        let showRedirectTarget;
-
-        fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
-          showRedirectTarget = onSuccess;
-          return null;
-        });
-
-        await Hologram.loadNewPage(
-          "/entry",
-          redirectTo("/target"),
-          0,
-          "history-entry-1",
-        );
-
-        const loadNewPageStub = sinon.stub(Hologram, "loadNewPage");
-        const nextPayload = payloadFor("entry-1");
-
-        try {
-          showRedirectTarget(nextPayload);
-
-          sinon.assert.calledOnceWithExactly(
-            loadNewPageStub,
-            "/target",
-            nextPayload,
-            1,
-            "history-entry-1",
-          );
-        } finally {
-          loadNewPageStub.restore();
-        }
-      });
-
-      it("is handed to the browser in place of the entry when the tab holds its code in an older version", async () => {
-        globalThis.Hologram.config.liveReload = true;
-        LiveReload.recordPageBundle(module7, "old");
-
-        await Hologram.loadNewPage(
-          "/entry",
-          payloadFor("new"),
-          0,
-          "history-entry-2",
-        );
-
-        sinon.assert.calledOnceWithExactly(replaceLocationStub, "/entry");
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.notCalled(replaceStateStub);
-      });
-
-      it("is handed to the browser in place of the entry when it redirects to a target that names no page", async () => {
-        await Hologram.loadNewPage(
-          "/entry",
-          {to: "https://example.com/x", type: "redirect"},
-          0,
-          "history-entry-3",
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          replaceLocationStub,
-          "https://example.com/x",
-        );
-
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.notCalled(fetchPageStub);
-      });
-
-      it("is shown in the entry, and no entry is added", async () => {
-        await Hologram.loadNewPage(
-          "/entry",
-          payloadFor("entry-4"),
-          0,
-          "history-entry-4",
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          replaceStateStub,
-          "history-entry-4",
-          null,
-          "/entry",
-        );
-
-        sinon.assert.notCalled(pushStateStub);
-        assert.isNotNull(bundleScript("entry-4"));
-      });
-    });
-
-    // The next page would run the same code the server can no longer serve.
-    describe("a page for a tab the server stopped serving", () => {
-      let frames, record, replaceLocationStub;
-
-      beforeEach(() => {
-        frames = [];
-        window.requestAnimationFrame = (callback) => frames.push(callback);
-        replaceLocationStub = sinon.stub(BrowserLocation, "replace");
-
-        Hologram.dataLayer = {
-          saved: () =>
-            new Promise((resolve) => {
-              record = resolve;
-            }),
-          stopped: () => true,
-        };
-      });
-
-      afterEach(() => {
-        replaceLocationStub.restore();
-        delete window.requestAnimationFrame;
-        Hologram.dataLayer = null;
-        removeBundleScripts();
-      });
-
-      it("is handed to the browser once what the person wrote is saved", async () => {
-        const loading = Hologram.loadNewPage(
-          "/target",
-          payloadFor("stopped-1"),
-        );
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, []);
-
-        record();
-        await loading;
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-        assert.deepStrictEqual(frames, []);
-        assert.isNull(bundleScript("stopped-1"));
-      });
-
-      // The address bar shows the entry's URL already, and a replace to it would only jump within
-      // the document when the URL has a fragment.
-      it("reloads the entry the browser went to when it was meant for one", async () => {
-        const reloading = sinon.stub(BrowserLocation, "reload");
-        const writingEntry = sinon.stub(history, "replaceState");
-        const entryPath = window.location.pathname + window.location.search;
-
-        try {
-          const loading = Hologram.loadNewPage(
-            entryPath,
-            payloadFor("stopped-2"),
-            0,
-            "history-entry-stopped",
-          );
-
-          record();
-          await loading;
-
-          sinon.assert.calledOnce(reloading);
-          sinon.assert.notCalled(replaceLocationStub);
-          assert.deepStrictEqual(assignedUrls, []);
-        } finally {
-          writingEntry.restore();
-          reloading.restore();
-        }
-      });
-
-      // The path of an entry asked for again carries its fragment, and a replace to it would only
-      // jump within the document.
-      it("reloads the entry the browser went to when its URL has a fragment", async () => {
-        const reloading = sinon.stub(BrowserLocation, "reload");
-        const writingEntry = sinon.stub(history, "replaceState");
-        const entryPath = window.location.pathname + window.location.search;
-
-        try {
-          const loading = Hologram.loadNewPage(
-            `${entryPath}#section`,
-            payloadFor("stopped-7"),
-            0,
-            "history-entry-stopped",
-          );
-
-          record();
-          await loading;
-
-          sinon.assert.calledOnceWithExactly(
-            writingEntry,
-            history.state,
-            null,
-            `${entryPath}#section`,
-          );
-
-          sinon.assert.calledOnce(reloading);
-          sinon.assert.callOrder(writingEntry, reloading);
-          sinon.assert.notCalled(replaceLocationStub);
-        } finally {
-          writingEntry.restore();
-          reloading.restore();
-        }
-      });
-
-      // The entry's page redirected, and the hop's answer arrived once the tab was stopped. Asking
-      // for the entry's URL again could redirect elsewhere, so the browser goes where the server
-      // sent it, in place of the entry.
-      it("puts the page a redirect led to in place of the entry the browser went to", async () => {
-        const reloading = sinon.stub(BrowserLocation, "reload");
-
-        try {
-          const loading = Hologram.loadNewPage(
-            "/redirected-to",
-            payloadFor("stopped-6"),
-            1,
-            "history-entry-stopped",
-          );
-
-          record();
-          await loading;
-
-          sinon.assert.calledOnceWithExactly(
-            replaceLocationStub,
-            "/redirected-to",
-          );
-
-          sinon.assert.notCalled(reloading);
-          assert.deepStrictEqual(assignedUrls, []);
-        } finally {
-          reloading.restore();
-        }
-      });
-
-      // Loaded afresh either way, and only once what the person wrote is in the store.
-      it("waits for the store when the page was also described for another identity", async () => {
-        IdentityTracker.init("1.tag-1");
-
-        try {
-          const identityPeriod = IdentityTracker.period;
-          IdentityTracker.observe("2.tag-2");
-
-          const loading = Hologram.loadNewPage("/target", {
-            ...payloadFor("stopped-4"),
-            identityPeriod,
-          });
-
-          await waitForEventLoop();
-
-          assert.deepStrictEqual(assignedUrls, []);
-
-          record();
-          await loading;
-
-          assert.deepStrictEqual(assignedUrls, ["/target"]);
-        } finally {
-          clearIdentityTracker();
-        }
-      });
-
-      // Handed over as it was asked for: the server follows its own redirect.
-      it("is handed to the browser when it is a redirect", async () => {
-        const loading = Hologram.loadNewPage("/clicked", redirectTo("/target"));
-
-        record();
-        await loading;
-
-        assert.deepStrictEqual(assignedUrls, ["/clicked"]);
-        sinon.assert.notCalled(fetchPageStub);
-      });
-
-      it("is not handed over when another navigation took over while saving", async () => {
-        const loading = Hologram.loadNewPage("/first", payloadFor("stopped-3"));
-
-        await waitForEventLoop();
-
-        Hologram.navigationCount += 1;
-
-        record();
-        await loading;
-
-        assert.deepStrictEqual(assignedUrls, []);
-      });
-
-      // The stop can arrive while the snapshot is saved or the frame is awaited.
-      it("is handed to the browser when the stop arrives before the frame that shows it", async () => {
-        const stopped = sinon.stub().returns(false);
-
-        Hologram.dataLayer = {
-          pageAnswers: () => [],
-          pageCounts: () => [],
-          saved: async () => null,
-          stopped,
-        };
-
-        await Hologram.loadNewPage("/target", payloadFor("stopped-5"));
-
-        stopped.returns(true);
-        frames[0]();
-
-        await waitForEventLoop();
-
-        assert.deepStrictEqual(assignedUrls, ["/target"]);
-        assert.isNull(bundleScript("stopped-5"));
-      });
-
-      it("is shown as usual in a tab the server serves", async () => {
-        Hologram.dataLayer = {
-          pageAnswers: () => [],
-          pageCounts: () => [],
-          saved: async () => null,
-          stopped: () => false,
-        };
-
-        await Hologram.loadNewPage("/target", payloadFor("served-1"));
-
-        assert.deepStrictEqual(assignedUrls, []);
-        assert.equal(frames.length, 1);
-      });
-    });
-
-    // A prefetch kept across a logout, or a response read before one.
     describe("a page described for an identity that has since changed", () => {
-      const fetchedPage = Type.alias("Hologram.Test.Fixtures.Fetched");
-
       let frames, pushStateStub, reloadStub, settlingStub;
 
       beforeEach(() => {
@@ -4752,201 +2990,11 @@ describe("Hologram", () => {
         removeBundleScripts();
       });
 
-      const staleTo = (payload) => {
-        const identityPeriod = IdentityTracker.period;
-        IdentityTracker.observe("2.tag-2");
-
-        return {
-          ...payload,
-          identityPeriod: identityPeriod,
-          fetchedPage: fetchedPage,
-        };
-      };
-
-      // A full load would be visible in the middle of an in-app navigation.
-      it("is asked for again in the document", async () => {
-        await Hologram.loadNewPage("/target", staleTo(payloadFor("stale-1")));
-
-        sinon.assert.calledOnce(fetchPageStub);
-        assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.notCalled(reloadStub);
-        assert.deepStrictEqual(frames, []);
-        assert.isNull(bundleScript("stale-1"));
-      });
-
-      // Asked again before that, it would get the same stale answer while a cookie catches up.
-      it("is asked for once the server has said who is signed in", async () => {
-        let settle;
-
-        settlingStub.returns(
-          new Promise((resolve) => {
-            settle = resolve;
-          }),
-        );
-
-        const loading = Hologram.loadNewPage(
-          "/target",
-          staleTo(payloadFor("stale-8")),
-        );
-
-        await Promise.resolve();
-        sinon.assert.notCalled(fetchPageStub);
-
-        settle();
-        await loading;
-
-        sinon.assert.calledOnce(fetchPageStub);
-      });
-
-      it("isn't asked for when a later navigation took over meanwhile", async () => {
-        let settle;
-
-        settlingStub.returns(
-          new Promise((resolve) => {
-            settle = resolve;
-          }),
-        );
-
-        const loading = Hologram.loadNewPage(
-          "/target",
-          staleTo(payloadFor("stale-9")),
-        );
-
-        Hologram.navigationCount += 1;
-
-        settle();
-        await loading;
-
-        sinon.assert.notCalled(fetchPageStub);
-      });
-
-      // The identity can change while the page being left is saved or the frame is awaited.
-      describe("when the identity changes before its frame", () => {
-        beforeEach(async () => {
-          await Hologram.loadNewPage("/target", {
-            ...payloadFor("stale-10"),
-            identityPeriod: IdentityTracker.period,
-            fetchedPage: fetchedPage,
-          });
-
-          IdentityTracker.observe("2.tag-2");
-
-          frames.splice(0).forEach((frame) => frame());
-
-          await Promise.resolve();
-        });
-
-        it("is asked for again", () => {
-          sinon.assert.calledOnce(fetchPageStub);
-          assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
-        });
-
-        it("adds no history entry", () => {
-          sinon.assert.notCalled(pushStateStub);
-        });
-
-        it("puts nothing on screen", () => {
-          assert.isNull(bundleScript("stale-10"));
-        });
-      });
-
-      it("shows the page the server answers with for the identity that lasts", async () => {
-        seedCurrentPage();
-
-        await Hologram.loadNewPage("/target", staleTo(payloadFor("stale-2")));
-
-        const onSuccess = fetchPageStub.firstCall.args[1];
-
-        await onSuccess({
-          ...payloadFor("fresh-2", "fresh content"),
-          identityPeriod: IdentityTracker.period,
-        });
-
-        try {
-          frames.splice(0).forEach((frame) => frame());
-
-          assert.include(document.body.textContent, "fresh content");
-          assert.deepStrictEqual(assignedUrls, []);
-        } finally {
-          PageRender.virtualDocument = null;
-        }
-      });
-
-      it("is asked for again for the entry the browser went to", async () => {
-        await Hologram.loadNewPage(
-          "/entry",
-          staleTo(payloadFor("stale-3")),
-          0,
-          "history-entry-stale",
-        );
-
-        sinon.assert.calledOnce(fetchPageStub);
-        sinon.assert.notCalled(reloadStub);
-        assert.deepStrictEqual(assignedUrls, []);
-        assert.deepStrictEqual(frames, []);
-      });
-
-      // Where it led was the server's answer for the previous identity.
-      it("asks for the page it answered rather than following a kept redirect", async () => {
-        seedCurrentPage();
-
-        await Hologram.loadNewPage("/clicked", staleTo(redirectTo("/target")));
-
-        sinon.assert.calledOnce(fetchPageStub);
-        assert.strictEqual(fetchPageStub.firstCall.args[0], fetchedPage);
-        assert.deepStrictEqual(assignedUrls, []);
-
-        await fetchPageStub.firstCall.args[1]({
-          ...payloadFor("stale-11"),
-          identityPeriod: IdentityTracker.period,
-        });
-
-        frames.splice(0).forEach((frame) => frame());
-
-        sinon.assert.calledWith(
-          pushStateStub,
-          sinon.match.any,
-          null,
-          "/clicked",
-        );
-
-        PageRender.virtualDocument = null;
-      });
-
-      it("doesn't hand a kept redirect outside the app to the browser", async () => {
-        await Hologram.loadNewPage(
-          "/clicked",
-          staleTo({to: "https://example.com", type: "redirect"}),
-        );
-
-        assert.deepStrictEqual(assignedUrls, []);
-        sinon.assert.calledOnce(fetchPageStub);
-      });
-
-      // An identity that keeps changing can't keep a navigation going for ever.
-      it("gives up after as many tries as a chain of redirects gets", async () => {
-        let error = null;
-
-        try {
-          await Hologram.loadNewPage(
-            "/target",
-            staleTo(payloadFor("stale-4")),
-            20,
-          );
-        } catch (caught) {
-          error = caught;
-        }
-
-        assert.instanceOf(error, HologramRuntimeError);
-        sinon.assert.notCalled(fetchPageStub);
-      });
-
       describe("when the user changes while its code loads", () => {
         let dataLayer;
 
         const showPage = async (pageDigest, fields = {}) => {
-          await Hologram.loadNewPage("/target", {
+          await Navigation.loadNewPage("/target", {
             ...payloadFor(pageDigest),
             actorKey: "u1",
             identityPeriod: IdentityTracker.period,
@@ -5052,7 +3100,7 @@ describe("Hologram", () => {
         it("leaves the page asked for meanwhile to its own request", async () => {
           await showPage("stale-7");
 
-          const loading = sinon.stub(Hologram, "loadNewPage");
+          const loading = sinon.stub(Navigation, "loadNewPage");
 
           try {
             IdentityTracker.observe("2.tag-2");
@@ -5061,7 +3109,7 @@ describe("Hologram", () => {
             sinon.assert.calledOnce(fetchPageStub);
             const answer = fetchPageStub.lastCall.args[1];
 
-            Hologram.navigationCount += 1;
+            Navigation.count += 1;
 
             await answer({identityPeriod: null});
 
@@ -5382,7 +3430,7 @@ describe("Hologram", () => {
         it("mounts a page of the same user with the point its render read at", async () => {
           dataLayer.holdsOtherUser.returns(false);
 
-          await Hologram.loadNewPage("/target", {
+          await Navigation.loadNewPage("/target", {
             ...payloadFor("pointed-1"),
             actorKey: "u1",
             identityPeriod: IdentityTracker.period,
@@ -5427,220 +3475,6 @@ describe("Hologram", () => {
           sinon.assert.calledOnce(dataLayer.reconnectIfFollowed);
         });
       });
-
-      it("is shown when it was described for the identity that lasts", async () => {
-        await Hologram.loadNewPage("/target", {
-          ...payloadFor("current-1"),
-          identityPeriod: IdentityTracker.period,
-        });
-
-        assert.deepStrictEqual(assignedUrls, []);
-        assert.equal(frames.length, 1);
-      });
-    });
-
-    describe("entry the page goes into", () => {
-      let frames, originalHistoryId, pushStateStub;
-
-      beforeEach(() => {
-        frames = [];
-        window.requestAnimationFrame = (callback) => frames.push(callback);
-        seedCurrentPage();
-
-        originalHistoryId = BackForward.historyId;
-        BackForward.historyId = "history-left-page";
-
-        pushStateStub = sinon.stub(history, "pushState");
-      });
-
-      afterEach(() => {
-        pushStateStub.restore();
-
-        BackForward.historyId = originalHistoryId;
-        delete window.requestAnimationFrame;
-        PageRender.virtualDocument = null;
-        sessionStorage.clear();
-        removeBundleScripts();
-      });
-
-      // The prefix tells Hologram's ids from the states scripts push.
-      it("gets an id Hologram made", async () => {
-        await Hologram.loadNewPage("/clicked", payloadFor("new-entry-1"));
-        frames.splice(0).forEach((frame) => frame());
-
-        sinon.assert.calledOnce(pushStateStub);
-        assert.match(pushStateStub.firstCall.args[0], /^hologram-/);
-      });
-    });
-
-    // A page is shown in the next frame, and the visitor can do something else before it comes.
-    describe("a later navigation before the page's frame", () => {
-      let consoleErrorStub,
-        frames,
-        originalHistoryId,
-        pushStateStub,
-        reloadStub,
-        replaceStateStub;
-
-      // What the browser does once the frame comes.
-      const runFrames = () => frames.splice(0).forEach((frame) => frame());
-
-      beforeEach(() => {
-        frames = [];
-        window.requestAnimationFrame = (callback) => frames.push(callback);
-        seedCurrentPage();
-
-        originalHistoryId = BackForward.historyId;
-        BackForward.historyId = "history-left-page";
-
-        consoleErrorStub = sinon.stub(console, "error");
-        pushStateStub = sinon.stub(history, "pushState");
-        replaceStateStub = sinon.stub(history, "replaceState");
-
-        // The popstate below finds nothing saved for the entry it goes to.
-        reloadStub = sinon.stub(BrowserLocation, "reload");
-      });
-
-      afterEach(() => {
-        reloadStub.restore();
-        replaceStateStub.restore();
-        pushStateStub.restore();
-        consoleErrorStub.restore();
-
-        BackForward.historyId = originalHistoryId;
-        delete window.requestAnimationFrame;
-        PageRender.virtualDocument = null;
-        sessionStorage.clear();
-        removeBundleScripts();
-      });
-
-      // A click on a link, then Back before the clicked page's frame.
-      it("leaves the page off screen when the browser went back or forward before its frame", async () => {
-        await Hologram.loadNewPage("/clicked", payloadFor("superseded-1"));
-        await BackForward.handlePopstateEvent({state: "history-elsewhere"});
-        runFrames();
-
-        sinon.assert.notCalled(pushStateStub);
-        assert.isNull(bundleScript("superseded-1"));
-      });
-
-      it("lets go of the claim of the page left off screen", async () => {
-        const claim = App.subscriptionReceiptRegistry.claim();
-
-        try {
-          await Hologram.loadNewPage("/clicked", {
-            ...payloadFor("superseded-7"),
-            claimedSubReceipts: claim,
-          });
-
-          await BackForward.handlePopstateEvent({state: "history-elsewhere"});
-          runFrames();
-
-          assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-        } finally {
-          App.subscriptionReceiptRegistry.releaseClaims();
-        }
-      });
-
-      // The request for the target takes it over (see Client.fetchPage).
-      it("gives the claim of a redirect to the request for its target", async () => {
-        fetchPageStub.callsFake(() => null);
-
-        const claim = App.subscriptionReceiptRegistry.claim();
-
-        try {
-          await Hologram.loadNewPage("/clicked", {
-            ...redirectTo("/target"),
-            claimedSubReceipts: claim,
-          });
-
-          const [, , , {previousClaim}] = fetchPageStub.firstCall.args;
-
-          assert.strictEqual(previousClaim, claim);
-          assert.isTrue(App.subscriptionReceiptRegistry.claims.has(claim));
-        } finally {
-          App.subscriptionReceiptRegistry.releaseClaims();
-        }
-      });
-
-      it("lets go of the claim of a redirect past the hop limit", async () => {
-        const claim = App.subscriptionReceiptRegistry.claim();
-        let thrownError;
-
-        try {
-          await Hologram.loadNewPage(
-            "/clicked",
-            {...redirectTo("/target"), claimedSubReceipts: claim},
-            100,
-          );
-        } catch (error) {
-          thrownError = error;
-        }
-
-        try {
-          assert.match(thrownError?.message ?? "", /Too many redirects/);
-          assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-        } finally {
-          App.subscriptionReceiptRegistry.releaseClaims();
-        }
-      });
-
-      // Back to an entry whose snapshot was refused, so that its page is asked for afresh, then
-      // Back again before that page's frame. The entry the browser went to last is not the one the
-      // page was meant for, and the page on screen keeps its own entry's id.
-      it("leaves the entry the browser went to as it is when the browser went back or forward again before the page's frame", async () => {
-        await Hologram.loadNewPage(
-          "/entry",
-          payloadFor("superseded-2"),
-          0,
-          "history-entry-refused",
-        );
-
-        await BackForward.handlePopstateEvent({state: "history-elsewhere"});
-        runFrames();
-
-        sinon.assert.notCalled(replaceStateStub);
-        assert.equal(BackForward.historyId, "history-left-page");
-      });
-
-      // A Back between #fragments of the page on screen is still what the visitor did last.
-      it("leaves the page off screen when the browser moved between #fragments before its frame", async () => {
-        await Hologram.loadNewPage("/clicked", payloadFor("superseded-5"));
-        await BackForward.handlePopstateEvent({state: "history-left-page"});
-        runFrames();
-
-        sinon.assert.notCalled(pushStateStub);
-      });
-
-      // A redirect's hop is a round trip, which the browser going back or forward can come in.
-      it("leaves the redirect's target off screen when the browser went back or forward during the hop", async () => {
-        let showTarget;
-
-        // The outer describe stubs the page fetch already.
-        fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
-          showTarget = onSuccess;
-          return null;
-        });
-
-        await Hologram.loadNewPage("/clicked", redirectTo("/target"));
-        await BackForward.handlePopstateEvent({state: "history-elsewhere"});
-
-        await showTarget(payloadFor("superseded-6"));
-        runFrames();
-
-        sinon.assert.notCalled(pushStateStub);
-        assert.isNull(bundleScript("superseded-6"));
-      });
-
-      it("shows the later page when another page was asked for before the frame", async () => {
-        await Hologram.loadNewPage("/first", payloadFor("superseded-3"));
-        await Hologram.loadNewPage("/second", payloadFor("superseded-4"));
-        runFrames();
-
-        sinon.assert.calledOnce(pushStateStub);
-        assert.equal(pushStateStub.firstCall.args[2], "/second");
-        assert.isNull(bundleScript("superseded-3"));
-      });
     });
 
     // A value of a struct type whose protocol implementations no bundle carries needs the chunks
@@ -5669,7 +3503,7 @@ describe("Hologram", () => {
       });
 
       it("are fetched", async () => {
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target",
           payloadWithChunks("chunks-1", ["AAAAAAAA", "BBBBBBBB"]),
         );
@@ -5683,7 +3517,7 @@ describe("Hologram", () => {
       it("are not fetched again when the tab has them", async () => {
         ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
 
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target",
           payloadWithChunks("chunks-2", ["AAAAAAAA", "BBBBBBBB"]),
         );
@@ -5695,7 +3529,7 @@ describe("Hologram", () => {
       it("hold the mount with the page's bundle until all have announced themselves", async () => {
         ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
 
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target",
           payloadWithChunks("chunks-3", ["AAAAAAAA", "BBBBBBBB"]),
         );
@@ -5710,7 +3544,7 @@ describe("Hologram", () => {
       });
 
       it("are none for a payload that names none", async () => {
-        await Hologram.loadNewPage("/target", payloadFor("chunks-4"));
+        await Navigation.loadNewPage("/target", payloadFor("chunks-4"));
 
         assert.deepStrictEqual(Array.from(MountGate.requiredDigests), [
           "chunks-4",
@@ -5728,7 +3562,7 @@ describe("Hologram", () => {
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/target",
             payloadWithChunks("chunks-5", ["AAAAAAAA"]),
           );
@@ -5802,7 +3636,7 @@ describe("Hologram", () => {
         try {
           await BackForward.handlePopstateEvent({state: "history-superseded"});
 
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/target",
             payloadWithChunks("chunks-8", ["AAAAAAAA"]),
           );
@@ -5859,7 +3693,7 @@ describe("Hologram", () => {
           await BackForward.handlePopstateEvent({state: "history-waiting"});
 
           // A navigation saves the page it leaves.
-          await Hologram.loadNewPage("/target", payloadFor("chunks-9"));
+          await Navigation.loadNewPage("/target", payloadFor("chunks-9"));
 
           assert.strictEqual(
             sessionStorage.getItem(snapshotKey),
@@ -5885,14 +3719,14 @@ describe("Hologram", () => {
       // The chunk of a page left behind by a later navigation is no longer what the mount waits
       // for, so its failure says nothing about the navigation now in flight.
       it("leave a later navigation's mount waiting when one of an earlier navigation fails", async () => {
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target-1",
           payloadWithChunks("chunks-6", ["AAAAAAAA"]),
         );
 
         const supersededScript = chunkScript("AAAAAAAA");
 
-        await Hologram.loadNewPage(
+        await Navigation.loadNewPage(
           "/target-2",
           payloadWithChunks("chunks-7", ["BBBBBBBB"]),
         );
@@ -5942,7 +3776,7 @@ describe("Hologram", () => {
           callback();
         };
 
-        await Hologram.loadNewPage("/target", payload);
+        await Navigation.loadNewPage("/target", payload);
 
         globalThis.Hologram.pendingScripts = [
           {define: () => null, digest: payload.pageDigest},
@@ -6068,7 +3902,7 @@ describe("Hologram", () => {
           callback();
         };
 
-        await Hologram.loadNewPage("/target", payload);
+        await Navigation.loadNewPage("/target", payload);
 
         globalThis.Hologram.pendingScripts = [
           {define: () => null, digest: payload.pageDigest},
@@ -6345,7 +4179,7 @@ describe("Hologram", () => {
       };
 
       const showPage = async (payload) => {
-        await Hologram.loadNewPage("/target", payload);
+        await Navigation.loadNewPage("/target", payload);
         runFrame();
       };
 
@@ -6432,7 +4266,7 @@ describe("Hologram", () => {
 
         try {
           // The chunk it waits for keeps the mount from running at once.
-          await Hologram.loadNewPage(
+          await Navigation.loadNewPage(
             "/target",
             errorPagePayload({chunks: ["held-chunk"]}),
           );
@@ -6571,7 +4405,7 @@ describe("Hologram", () => {
 
         // The next page's frame is asked for before the error page's mount asks for its own, so it
         // comes first.
-        await Hologram.loadNewPage("/next", pagePayload("UnmountedPage"));
+        await Navigation.loadNewPage("/next", pagePayload("UnmountedPage"));
         announceBundle(payload);
         runFrame();
 
@@ -6597,7 +4431,7 @@ describe("Hologram", () => {
       });
 
       it("raises rather than leaving the navigation unfinished", async () => {
-        await Hologram.loadNewPage("/target-eee", payloadFor("eee"));
+        await Navigation.loadNewPage("/target-eee", payloadFor("eee"));
 
         const script = bundleScript("eee");
 
@@ -6611,7 +4445,7 @@ describe("Hologram", () => {
       });
 
       it("forgets the mount that waited for the bundle", async () => {
-        await Hologram.loadNewPage("/target-fff", payloadFor("fff"));
+        await Navigation.loadNewPage("/target-fff", payloadFor("fff"));
 
         assert.isNotNull(MountGate.pendingMount);
 
@@ -6626,10 +4460,10 @@ describe("Hologram", () => {
       // The bundle of a page left behind by a later navigation is no longer what the mount waits
       // for, so its failure says nothing about the navigation now in flight.
       it("leaves a later navigation's mount waiting", async () => {
-        await Hologram.loadNewPage("/target-iii", payloadFor("iii"));
+        await Navigation.loadNewPage("/target-iii", payloadFor("iii"));
         const supersededScript = bundleScript("iii");
 
-        await Hologram.loadNewPage("/target-jjj", payloadFor("jjj"));
+        await Navigation.loadNewPage("/target-jjj", payloadFor("jjj"));
 
         assert.lengthOf(
           errorsRaisedLater(() => supersededScript.onerror()),
@@ -6642,7 +4476,7 @@ describe("Hologram", () => {
 
       // A new need for the bundle is a new attempt at it.
       it("fetches the bundle again on the next navigation to the page", async () => {
-        await Hologram.loadNewPage("/target-kkk", payloadFor("kkk"));
+        await Navigation.loadNewPage("/target-kkk", payloadFor("kkk"));
 
         const failedScript = bundleScript("kkk");
         assert.lengthOf(
@@ -6651,7 +4485,7 @@ describe("Hologram", () => {
         );
         failedScript.remove();
 
-        await Hologram.loadNewPage("/target-kkk", payloadFor("kkk"));
+        await Navigation.loadNewPage("/target-kkk", payloadFor("kkk"));
 
         assert.isNotNull(bundleScript("kkk"));
         assert.equal(ScriptRegistry.statuses.get("kkk"), "requested");
@@ -6671,7 +4505,7 @@ describe("Hologram", () => {
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          await Hologram.loadNewPage("/target-hhh", payloadFor("hhh"));
+          await Navigation.loadNewPage("/target-hhh", payloadFor("hhh"));
 
           assertRaisedLater(
             () => bundleScript("hhh").onerror(),
@@ -6751,328 +4585,6 @@ describe("Hologram", () => {
 
       sinon.assert.calledOnceWithExactly(savePageSnapshotStub, true);
       sinon.assert.calledOnce(saveStub);
-    });
-  });
-
-  describe("handlePrefetchPageNotPage()", () => {
-    let assignStub;
-
-    beforeEach(() => {
-      assignStub = sinon.stub(BrowserLocation, "assign");
-    });
-
-    afterEach(() => assignStub.restore());
-
-    it("leaves the app when navigate has already been confirmed", async () => {
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            isNavigateConfirmed: true,
-            isPage: true,
-            navigation: Hologram.navigationCount,
-            pagePath: "/my-page-path",
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageNotPage("dummy_map_key");
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      await waitForEventLoop();
-
-      sinon.assert.calledOnceWithExactly(assignStub, "/my-page-path");
-    });
-
-    it("waits for the store before leaving the app", async () => {
-      let record;
-
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            isNavigateConfirmed: true,
-            isPage: true,
-            navigation: Hologram.navigationCount,
-            pagePath: "/my-page-path",
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.dataLayer = {
-        saved: () =>
-          new Promise((resolve) => {
-            record = resolve;
-          }),
-        stopped: () => false,
-      };
-
-      try {
-        Hologram.handlePrefetchPageNotPage("dummy_map_key");
-
-        await waitForEventLoop();
-
-        sinon.assert.notCalled(assignStub);
-
-        record();
-        await waitForEventLoop();
-
-        sinon.assert.calledOnceWithExactly(assignStub, "/my-page-path");
-      } finally {
-        Hologram.dataLayer = null;
-      }
-    });
-
-    // Going back or forward, or another click, after the click on the link.
-    it("stays in the app when a navigation was begun after the click", () => {
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            isNavigateConfirmed: true,
-            isPage: true,
-            navigation: Hologram.navigationCount - 1,
-            pagePath: "/my-page-path",
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageNotPage("dummy_map_key");
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(assignStub);
-    });
-
-    // Before the click, the answer is only remembered: leaving the app on hover would take the
-    // user somewhere they have not asked to go.
-    it("marks the entry when navigate hasn't been confirmed", () => {
-      const mapKey = "dummy_map_key";
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            isNavigateConfirmed: false,
-            isPage: true,
-            pagePath: "/my-page-path",
-            payload: null,
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageNotPage(mapKey);
-
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isFalse(Hologram.prefetchedPages.get(mapKey).isPage);
-      sinon.assert.notCalled(assignStub);
-    });
-
-    it("no prefetchedPages map entry", () => {
-      Hologram.prefetchedPages = new Map();
-
-      Hologram.handlePrefetchPageNotPage("dummy_map_key");
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(assignStub);
-    });
-  });
-
-  describe("handlePrefetchPageSuccess()", () => {
-    let loadNewPageStub;
-
-    beforeEach(() => {
-      loadNewPageStub = sinon
-        .stub(Hologram, "loadNewPage")
-        .callsFake((_pagePath, _payload) => null);
-    });
-
-    afterEach(() => Hologram.loadNewPage.restore());
-
-    it("no prefetchedPages map entry", () => {
-      Hologram.prefetchedPages = new Map();
-
-      Hologram.handlePrefetchPageSuccess("dummy_map_key", {type: "page"});
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    it("navigate has been confirmed", () => {
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            payload: null,
-            isNavigateConfirmed: true,
-            navigation: Hologram.navigationCount,
-            pagePath: "/my-page-path",
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageSuccess("dummy_map_key", {type: "page"});
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 0);
-
-      sinon.assert.calledOnceWithExactly(loadNewPageStub, "/my-page-path", {
-        type: "page",
-      });
-    });
-
-    // Going back or forward, or another click, after the click on the link, while the page was
-    // still being fetched.
-    it("drops the page when a navigation was begun after the click", () => {
-      Hologram.prefetchedPages = new Map([
-        [
-          "dummy_map_key",
-          {
-            payload: null,
-            isNavigateConfirmed: true,
-            navigation: Hologram.navigationCount - 1,
-            pagePath: "/my-page-path",
-            timestamp: Date.now(),
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageSuccess("dummy_map_key", {type: "page"});
-
-      assert.equal(Hologram.prefetchedPages.size, 0);
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    it("navigate hasn't been confirmed", () => {
-      const mapKey = "dummy_map_key";
-      const timestamp = Date.now();
-
-      Hologram.prefetchedPages = new Map([
-        [
-          mapKey,
-          {
-            payload: null,
-            isNavigateConfirmed: false,
-            pagePath: "/my-page-path",
-            timestamp: timestamp,
-          },
-        ],
-      ]);
-
-      Hologram.handlePrefetchPageSuccess(mapKey, {type: "page"});
-
-      // Can't use assert.deepStrictEqual for Maps
-      assert.instanceOf(Hologram.prefetchedPages, Map);
-      assert.equal(Hologram.prefetchedPages.size, 1);
-      assert.isTrue(Hologram.prefetchedPages.has(mapKey));
-
-      const mapValue = Hologram.prefetchedPages.get(mapKey);
-
-      assert.deepStrictEqual(mapValue, {
-        payload: {type: "page"},
-        isNavigateConfirmed: false,
-        pagePath: "/my-page-path",
-        timestamp: timestamp,
-      });
-
-      sinon.assert.notCalled(loadNewPageStub);
-    });
-
-    describe("the receipts the request claimed", () => {
-      const mapKey = "dummy_map_key";
-
-      const entry = (payload) => ({
-        payload: payload,
-        isNavigateConfirmed: false,
-        pagePath: "/my-page-path",
-        timestamp: Date.now(),
-      });
-
-      afterEach(() => App.subscriptionReceiptRegistry.releaseClaims());
-
-      it("keep the page while the claim is held", () => {
-        Hologram.prefetchedPages = new Map([[mapKey, entry(null)]]);
-
-        const payload = {
-          claimedSubReceipts: App.subscriptionReceiptRegistry.claim(),
-          type: "page",
-        };
-
-        Hologram.handlePrefetchPageSuccess(mapKey, payload);
-
-        assert.strictEqual(
-          Hologram.prefetchedPages.get(mapKey).payload,
-          payload,
-        );
-      });
-
-      // A prefetch made before the last mount, answering into an entry the same link made since.
-      it("drop the page once the claim went with a mount", () => {
-        Hologram.prefetchedPages = new Map([[mapKey, entry(null)]]);
-
-        const claim = App.subscriptionReceiptRegistry.claim();
-        App.subscriptionReceiptRegistry.releaseClaims();
-
-        Hologram.handlePrefetchPageSuccess(mapKey, {
-          claimedSubReceipts: claim,
-          type: "page",
-        });
-
-        assert.isNull(Hologram.prefetchedPages.get(mapKey).payload);
-      });
-
-      // Going back or forward, or another click, after the click on the link, while the page was
-      // still being fetched.
-      it("let go of the claim when a navigation was begun after the click", () => {
-        Hologram.prefetchedPages = new Map([
-          [
-            mapKey,
-            {
-              ...entry(null),
-              isNavigateConfirmed: true,
-              navigation: Hologram.navigationCount - 1,
-            },
-          ],
-        ]);
-
-        const claim = App.subscriptionReceiptRegistry.claim();
-
-        Hologram.handlePrefetchPageSuccess(mapKey, {
-          claimedSubReceipts: claim,
-          type: "page",
-        });
-
-        assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
-      });
-
-      it("let go of the claim of the page the entry held before", () => {
-        const earlierClaim = App.subscriptionReceiptRegistry.claim();
-
-        Hologram.prefetchedPages = new Map([
-          [mapKey, entry({claimedSubReceipts: earlierClaim, type: "page"})],
-        ]);
-
-        Hologram.handlePrefetchPageSuccess(mapKey, {
-          claimedSubReceipts: App.subscriptionReceiptRegistry.claim(),
-          type: "page",
-        });
-
-        assert.isFalse(
-          App.subscriptionReceiptRegistry.claims.has(earlierClaim),
-        );
-      });
     });
   });
 

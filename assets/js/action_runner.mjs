@@ -8,6 +8,7 @@ import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Hologram from "./hologram.mjs";
 import Interpreter from "./interpreter.mjs";
+import Navigation from "./navigation.mjs";
 import PageEpochs from "./page_epochs.mjs";
 import PageRender from "./page_render.mjs";
 import PageUser from "./page_user.mjs";
@@ -455,7 +456,7 @@ export default class ActionRunner {
     }
 
     if (!Type.isNil(nextPage)) {
-      Hologram.navigateToPage(nextPage);
+      Navigation.goTo(nextPage);
     }
 
     if (renderError !== undefined) {

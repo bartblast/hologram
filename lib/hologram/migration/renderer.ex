@@ -513,12 +513,16 @@ defmodule Hologram.Migration.Renderer do
     column_pairs = column_pairs(entity_type, pre_entity, post_entity, op)
 
     column_ops =
-      Enum.flat_map(column_pairs, fn {pre_column, post_column} ->
+      column_pairs
+      |> Enum.flat_map(fn {pre_column, post_column} ->
         column_renames(pre_column, post_column, table)
       end)
+      |> Enum.map(&[&1])
+      |> order_renames()
 
     join_table_ops =
-      Enum.flat_map(pre_entity.join_tables, fn pre_join ->
+      pre_entity.join_tables
+      |> Enum.map(fn pre_join ->
         {:relationship, name} =
           corresponding_source({:relationship, pre_join.relationship}, entity_type, op)
 
@@ -526,8 +530,13 @@ defmodule Hologram.Migration.Renderer do
 
         if post_join, do: join_table_renames(pre_join, post_join), else: []
       end)
+      |> order_renames()
 
-    index_ops = index_renames(pre_entity, post_entity, column_pairs)
+    index_ops =
+      pre_entity
+      |> index_renames(post_entity, column_pairs)
+      |> Enum.map(&[&1])
+      |> order_renames()
 
     table_ops ++ pk_ops ++ column_ops ++ join_table_ops ++ index_ops
   end
@@ -572,6 +581,31 @@ defmodule Hologram.Migration.Renderer do
     end)
   end
 
+  # PostgreSQL refuses a rename to a name still taken, so a rename taking a name another one frees
+  # comes after it: with due and item_due, Task becoming TaskItem gives due the name item_due holds.
+  # Each group of ops stays together, and the groups keep their order where the names allow it.
+  # One rename changes the same part of every name, so the names form chains and never a loop. If
+  # they ever did, the groups left would come out as given.
+  defp order_renames([]), do: []
+
+  defp order_renames(groups) do
+    held =
+      for group <- groups, op <- group, into: MapSet.new() do
+        scoped_name(op, op.from)
+      end
+
+    free? = fn group -> not Enum.any?(group, &(scoped_name(&1, &1.to) in held)) end
+
+    case Enum.find_index(groups, free?) do
+      nil ->
+        Enum.concat(groups)
+
+      index ->
+        {group, left} = List.pop_at(groups, index)
+        group ++ order_renames(left)
+    end
+  end
+
   defp paired?(%{source: {kind, _name}})
        when kind in [:attribute, :relationship, :search_key, :sort_key],
        do: true
@@ -582,6 +616,16 @@ defmodule Hologram.Migration.Renderer do
     index.columns == renamed.columns and Map.get(index, :not_null, []) == renamed.not_null and
       index.unique == renamed.unique
   end
+
+  # A name as PostgreSQL tells it apart: a column's and a foreign key constraint's within its table,
+  # any other within the schema - a primary key's too, since the index behind it shares its name.
+  defp scoped_name(%{op: :rename_column, table: table}, name), do: {table, name}
+
+  defp scoped_name(%{op: :rename_constraint, table: table}, name) do
+    if String.ends_with?(name, "$pk"), do: name, else: {table, name}
+  end
+
+  defp scoped_name(_op, name), do: name
 
   defp column_renames(pre_column, post_column, table) do
     name_op(:rename_column, table, pre_column.name, post_column.name) ++

@@ -21,6 +21,14 @@ import Type from "./type.mjs";
 import Utils from "./utils.mjs";
 
 export default class Client {
+  // The commands on their way, each in an object of its own, so that a command sent twice at once is
+  // held until both are settled. A native value or a compiled pattern can come back in a reply's
+  // actions after only the command held it. It still resolves, because the command is held here, and
+  // its terms with it, until the copies in the reply are linked to their entries (see
+  // ERTS.copiedReference). A local variable wouldn't do: an engine may free it while the request is
+  // out.
+  static sentCommands = new Set();
+
   // How long to wait before each question in settleIdentity. They add up to about four seconds,
   // which a login's response can take to arrive after the stream has announced it.
   static IDENTITY_ASK_DELAYS_MS = [0, 100, 250, 500, 1000, 2000];
@@ -401,7 +409,7 @@ export default class Client {
 
         // The server left the tab's subscriptions as they are, so the page's mount binds its own
         // (see Hologram.#mountPage). A navigation's payload can get the mark later (see
-        // Hologram.executePrefetchPageAction and Hologram.handlePrefetchPageSuccess).
+        // PagePrefetch.prefetch and PagePrefetch.handleSuccess).
         if (isPrefetch) {
           payload.isPrefetched = true;
         }
@@ -483,17 +491,24 @@ export default class Client {
       "server",
     );
 
-    const refusal = await $.#postCommand(
-      command,
-      epoch,
-      sentIdentity,
-      body,
-      true,
-    );
+    const sentCommand = {command};
+    $.sentCommands.add(sentCommand);
 
-    if (refusal !== null) {
-      await $.#recoverToken(refusal);
-      await $.#postCommand(command, epoch, sentIdentity, body, false);
+    try {
+      const refusal = await $.#postCommand(
+        command,
+        epoch,
+        sentIdentity,
+        body,
+        true,
+      );
+
+      if (refusal !== null) {
+        await $.#recoverToken(refusal);
+        await $.#postCommand(command, epoch, sentIdentity, body, false);
+      }
+    } finally {
+      $.sentCommands.delete(sentCommand);
     }
   }
 

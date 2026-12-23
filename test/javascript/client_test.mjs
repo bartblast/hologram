@@ -2,6 +2,7 @@
 
 import {
   assert,
+  collectGarbage,
   componentRegistryEntryFixture,
   defineRuntimeGlobals,
   encodedSubscriptionReceiptKey,
@@ -17,6 +18,7 @@ import Client from "../../assets/js/client.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import Config from "../../assets/js/config.mjs";
 import Connection from "../../assets/js/connection.mjs";
+import ERTS from "../../assets/js/erts.mjs";
 import Hologram from "../../assets/js/hologram.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import HttpTransport from "../../assets/js/http_transport.mjs";
@@ -66,7 +68,7 @@ describe("Client", () => {
 
     const requestUrls = () => fetchStub.args.map(([url]) => url);
 
-    // Leaves the page the way a navigation does (see Hologram.#showNewPage).
+    // Leaves the page the way a navigation does (see Hologram.showNewPage).
     const leavePage = () => {
       PageEpochs.domEpoch = epoch + 1;
       Client.abortBinding();
@@ -3888,6 +3890,156 @@ describe("Client", () => {
       assert.isTrue(errorThrown, "Expected HologramRuntimeError to be thrown");
 
       sinon.assert.notCalled(schedulePushedActionStub);
+    });
+
+    it("resolves a native object held only by the command in the reply's action", async () => {
+      // Only the command holds the ref: the reply is serialized here, and the test gets the promise.
+      const sending = (() => {
+        const params = Type.map([
+          [Type.atom("value"), ERTS.registerNativeObject({a: 1})],
+        ]);
+
+        const action = serialized(
+          Type.actionStruct({name: Type.atom("my_action"), params, target}),
+        );
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          await collectGarbage();
+
+          return {
+            headers: new Headers(),
+            ok: true,
+            json: async () => ({
+              action,
+              selfEchoes: serialized(Type.list()),
+              status: 1,
+              subReceiptAdds: serialized(Type.list()),
+              subReceiptDrops: serialized(Type.list()),
+            }),
+          };
+        });
+
+        return Client.sendCommand(Type.commandStruct({name, params, target}));
+      })();
+
+      await sending;
+      await collectGarbage();
+
+      const [action] = schedulePushedActionStub.firstCall.args;
+
+      const params = action.data[Type.encodeMapKey(Type.atom("params"))][1];
+      const ref = params.data[Type.encodeMapKey(Type.atom("value"))][1];
+
+      assert.deepStrictEqual(ERTS.nativeObjectRegistry.get(ref), {a: 1});
+    });
+
+    describe("holding the command until its reply is read", () => {
+      const accepted = () => ({
+        headers: new Headers(),
+        ok: true,
+        status: 200,
+        json: async () => ({
+          action: serialized(
+            Type.actionStruct({name: Type.atom("next_action")}),
+          ),
+          selfEchoes: serialized(Type.list()),
+          status: 1,
+          subReceiptAdds: serialized(Type.list()),
+          subReceiptDrops: serialized(Type.list()),
+        }),
+      });
+
+      const heldCommands = () =>
+        [...Client.sentCommands].map(({command}) => command);
+
+      it("holds it while the request is out and until the reply's action is scheduled", async () => {
+        let reply;
+
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .returns(new Promise((resolve) => (reply = resolve)));
+
+        let heldWhenScheduled;
+
+        schedulePushedActionStub.callsFake(() => {
+          heldWhenScheduled = heldCommands();
+        });
+
+        const sending = Client.sendCommand(command);
+        await waitForEventLoop();
+
+        assert.deepStrictEqual(heldCommands(), [command]);
+
+        reply(accepted());
+        await sending;
+
+        assert.deepStrictEqual(heldWhenScheduled, [command]);
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+
+      it("lets go of it after a failed request", async () => {
+        let heldDuringRequest;
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          heldDuringRequest = heldCommands();
+          throw new TypeError("Failed to fetch");
+        });
+
+        const error = await Client.sendCommand(command).catch((error) => error);
+
+        assert.instanceOf(error, HologramRuntimeError);
+        assert.deepStrictEqual(heldDuringRequest, [command]);
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+
+      it("holds it through a resend", async () => {
+        const heldDuringRequests = [];
+        let heldDuringRecovery;
+
+        sinon.stub(Sse, "reattach").callsFake(async () => {
+          heldDuringRecovery = heldCommands();
+          return true;
+        });
+
+        fetchStub = sinon.stub(globalThis, "fetch").callsFake(async () => {
+          heldDuringRequests.push(heldCommands());
+
+          return heldDuringRequests.length === 1
+            ? {
+                headers: new Headers({"hologram-csrf-token": "token-2"}),
+                ok: false,
+                status: 403,
+              }
+            : accepted();
+        });
+
+        await Client.sendCommand(command);
+
+        assert.deepStrictEqual(heldDuringRequests, [[command], [command]]);
+        assert.deepStrictEqual(heldDuringRecovery, [command]);
+        assert.deepStrictEqual(heldCommands(), []);
+      });
+
+      it("holds one sent twice at once until both are settled", async () => {
+        const replies = [];
+
+        fetchStub = sinon
+          .stub(globalThis, "fetch")
+          .callsFake(() => new Promise((resolve) => replies.push(resolve)));
+
+        const first = Client.sendCommand(command);
+        const second = Client.sendCommand(command);
+
+        replies[0](accepted());
+        await first;
+
+        assert.deepStrictEqual(heldCommands(), [command]);
+
+        replies[1](accepted());
+        await second;
+
+        assert.deepStrictEqual(heldCommands(), []);
+      });
     });
 
     it("dispatches each self-echoed action from the selfEchoes field", async () => {
