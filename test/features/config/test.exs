@@ -68,6 +68,9 @@ config :wallaby,
           "--headless",
           # Accepts the self-signed cert of the HTTPS listener above.
           "--ignore-certificate-errors",
+          # Gives the page a gc() function, for the tests that check what garbage collection
+          # releases.
+          "--js-flags=--expose-gc",
           "--no-sandbox",
           "--user-agent=Mozilla/5.0 (Windows NT 6.1) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/41.0.2228.0 Safari/537.36",
           "--window-size=1280,800"
