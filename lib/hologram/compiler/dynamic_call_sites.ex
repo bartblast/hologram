@@ -16,9 +16,14 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # to it, such as `mod.build(x)`, and those of :erlang.hibernate/3, which give it one only in a
   # module built from its BEAM file (see list_indirect_calls/1). Such a call can pass a value to a
   # function whose callers the graph knows only in part.
+  #
+  # And it finds the functions named by the spawn and hibernate/3 calls with everything written out,
+  # which the call graph of a module built from its BEAM file has edges to (see
+  # list_named_targets/1).
 
   import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 3]
 
+  alias Hologram.Compiler.Bytecode.NamedTargets
   alias Hologram.Compiler.IR
   alias Hologram.Compiler.SpawnFunctions
 
@@ -108,9 +113,22 @@ defmodule Hologram.Compiler.DynamicCallSites do
     |> Enum.sort()
   end
 
+  @doc """
+  Lists the functions named by the calls in the given function clause that run the function their
+  args name (see `Hologram.Compiler.Bytecode.NamedTargets.naming_mfas/0`), for the calls with the
+  module, the function and the argument list written out, each once, sorted. A call in an anonymous
+  function counts too.
+  """
+  @spec list_named_targets(IR.FunctionClause.t()) :: [mfa]
+  def list_named_targets(%IR.FunctionClause{body: body}) do
+    body
+    |> collect_named_targets([])
+    |> Enum.uniq()
+    |> Enum.sort()
+  end
+
   # The call graph has an edge to the function an apply or a spawn with everything written out names.
-  # In a module built from its BEAM file, a spawn's comes from a scan that can miss it (see the TODO
-  # in Hologram.Compiler.Bytecode.NamedTargets).
+  # In a module built from its BEAM file, a spawn's comes from list_named_targets/1.
   defp add_indirect_apply(calls, %IR.AtomType{}, _function, %IR.ListType{}, _params), do: calls
 
   defp add_indirect_apply(calls, module, function, args, params) do
@@ -379,6 +397,47 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp collect_indirect_calls(_ir, _params, calls), do: calls
 
+  defp collect_named_targets(
+         %IR.RemoteFunctionCall{
+           module: %IR.AtomType{value: caller_module},
+           function: caller,
+           args: caller_args
+         },
+         targets
+       ) do
+    new_targets =
+      if {caller_module, caller, length(caller_args)} in NamedTargets.naming_mfas(),
+        do: named_target(caller_module, caller, caller_args) ++ targets,
+        else: targets
+
+    collect_named_targets(caller_args, new_targets)
+  end
+
+  defp collect_named_targets(%_struct{} = ir, targets) do
+    ir
+    |> Map.from_struct()
+    |> Map.values()
+    |> collect_named_targets(targets)
+  end
+
+  defp collect_named_targets(list, targets) when is_list(list) do
+    Enum.reduce(list, targets, &collect_named_targets/2)
+  end
+
+  defp collect_named_targets(map, targets) when is_map(map) do
+    map
+    |> Map.to_list()
+    |> collect_named_targets(targets)
+  end
+
+  defp collect_named_targets(tuple, targets) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> collect_named_targets(targets)
+  end
+
+  defp collect_named_targets(_ir, targets), do: targets
+
   defp collect_sites(
          %IR.DotOperator{left: left, right: %IR.AtomType{value: function}},
          params,
@@ -475,6 +534,25 @@ defmodule Hologram.Compiler.DynamicCallSites do
   # The module the given expression names, or nil.
   defp named_module(%IR.AtomType{value: module}), do: module
   defp named_module(_expr), do: nil
+
+  # The function the given call of a naming function names, in a list, or an empty list when the
+  # module, the function or the args list is not written out. The naming functions that are not spawn
+  # functions take exactly those three.
+  defp named_target(caller_module, caller, caller_args) do
+    named_args =
+      case SpawnFunctions.split(caller_module, caller, caller_args, &atom_ir?/1) do
+        {module, function, args, _other_args} -> [module, function, args]
+        nil -> caller_args
+      end
+
+    case named_args do
+      [%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args}] ->
+        [{module, function, length(args)}]
+
+      _not_written_out ->
+        []
+    end
+  end
 
   # The index of the parameter the given expression is, or nil. IR read from a BEAM gives each
   # binding of a variable its own version, so a variable with a parameter's name and version is that

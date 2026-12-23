@@ -60,6 +60,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module49
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module5
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module50
+  alias Hologram.Test.Fixtures.Compiler.CallGraph.Module51
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module6
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module7
   alias Hologram.Test.Fixtures.Compiler.CallGraph.Module8
@@ -3153,6 +3154,40 @@ defmodule Hologram.Compiler.CallGraphTest do
 
       assert has_edge?(call_graph, {Module49, :my_fun_2, 2}, indirect_call)
       refute has_vertex?(call_graph, {Module49, :my_fun_3, 2})
+    end
+
+    test "adds edges to the functions a spawn and a hibernate/3 name that the info misses",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module51, @erlang_js_dir)
+      refute MapSet.member?(info.compiled[{:my_fun_1, 1}], {Module51, :target_1, 2})
+      refute MapSet.member?(info.compiled[{:my_fun_2, 1}], {Module51, :target_2, 2})
+
+      build_beam_module(call_graph, Module51, info, IR.for_module(Module51))
+
+      assert has_edge?(call_graph, {Module51, :my_fun_1, 1}, {Module51, :target_1, 2})
+      assert has_edge?(call_graph, {Module51, :my_fun_2, 1}, {Module51, :target_2, 2})
+    end
+
+    test "puts the edge to the function a spawn names on the callers of a function erlc inlined away",
+         %{empty_call_graph: call_graph} do
+      info = CompiledErlang.info(Module51, @erlang_js_dir)
+      refute Map.has_key?(info.compiled, {:my_fun_4, 1})
+      refute MapSet.member?(info.compiled[{:my_fun_3, 1}], {Module51, :target_3, 2})
+
+      build_beam_module(call_graph, Module51, info, IR.for_module(Module51))
+
+      assert has_edge?(call_graph, {Module51, :my_fun_3, 1}, {Module51, :target_3, 2})
+      refute has_vertex?(call_graph, {Module51, :my_fun_4, 1})
+    end
+
+    test "adds no edge to the function a spawn names in a function that isn't compiled",
+         %{empty_call_graph: call_graph} do
+      info = erlang_info(%{{:my_fun_2, 1} => []}, skipped: [my_fun_1: 1])
+
+      build_beam_module(call_graph, Module51, info, IR.for_module(Module51))
+
+      assert has_edge?(call_graph, {Module51, :my_fun_2, 1}, {Module51, :target_2, 2})
+      refute has_vertex?(call_graph, {Module51, :target_1, 2})
     end
 
     test "adds no indirect calls of a protocol's functions", %{empty_call_graph: call_graph} do

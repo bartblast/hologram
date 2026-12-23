@@ -1343,8 +1343,9 @@ defmodule Hologram.Compiler.CallGraph do
   @doc """
   Builds a module into the call graph from its BEAM file: adds the edges of every compiled function,
   according to the module's info (see `Hologram.Compiler.CompiledErlang.info/3`). A skipped
-  function gets none: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or raises. A
-  manually ported Elixir function is listed as compiled too, so it gets them, as in the IR build.
+  function gets none of them: it runs as a hand port, whose edges are in `erlang_mfa_edges/0`, or
+  raises. A manually ported Elixir function is listed as compiled too, so it gets them, as in the IR
+  build.
 
   A function that uses the native records of an Erlang module has an edge to that module's records
   vertex (see `records_vertex/1`), and so has every function of a module that defines some.
@@ -1362,7 +1363,10 @@ defmodule Hologram.Compiler.CallGraph do
   With the module's definition IR, an Elixir module gets the dynamic and the indirect calls of each
   of its IR functions too (see `t:dynamic_call/0` and `t:indirect_call/0`), named by the IR
   function. They go on the function of the same name and arity, when the BEAM file has it, and on
-  each function erlc inlined it into. A protocol gets no indirect calls, as in the IR build.
+  each function erlc inlined it into. A protocol gets no indirect calls, as in the IR build. The
+  compiled ones among them get an edge to each function that a written-out spawn or hibernate/3 of
+  the IR function names (see `Hologram.Compiler.DynamicCallSites.list_named_targets/1`), since the
+  info can miss one. An Erlang module has only the ones in its info.
 
   With client stacktraces on, each compiled function also gets an edge to every function the guards of
   its IR clauses call. The clause heads are rendered next to the compiled code, for the attempted
@@ -3033,37 +3037,42 @@ defmodule Hologram.Compiler.CallGraph do
     end
   end
 
-  defp beam_tracked_call_edges(_module, _info, nil, _protocol?), do: []
+  # The edges to what the IR of the module's functions shows and their compiled code may not: their
+  # dynamic and indirect calls, and the functions their spawn and hibernate/3 calls name. A function
+  # that isn't compiled only raises on the client, so it gets no edge to a function it names.
+  defp beam_ir_edges(_module, _info, nil, _protocol?), do: []
 
-  defp beam_tracked_call_edges(module, info, module_def, protocol?) do
+  defp beam_ir_edges(module, info, module_def, protocol?) do
     function_defs = for %IR.FunctionDefinition{} = expr <- module_def.body.expressions, do: expr
     ir_callers = ir_local_callers(function_defs)
 
     for %IR.FunctionDefinition{name: name, arity: arity, clause: clause} <- function_defs,
-        vertices = tracked_call_vertices({module, name, arity}, clause, protocol?),
-        vertices != [],
-        {host_function, host_arity} <- beam_tracked_call_hosts({name, arity}, info, ir_callers),
-        vertex <- vertices,
+        tracked_calls = tracked_call_vertices({module, name, arity}, clause, protocol?),
+        named_targets = DynamicCallSites.list_named_targets(clause),
+        tracked_calls != [] or named_targets != [],
+        {host_function, host_arity} = host <- beam_ir_hosts({name, arity}, info, ir_callers),
+        targets = if(Map.has_key?(info.compiled, host), do: named_targets, else: []),
+        vertex <- tracked_calls ++ targets,
         uniq: true do
       {{module, host_function, host_arity}, vertex}
     end
   end
 
-  # The functions of the module's BEAM file that run the dynamic and indirect calls of the given IR
-  # function: the function itself when the BEAM file has it, and every caller erlc inlined it into,
-  # found through the IR's local calls: a caller whose compiled code has no local call of it. A
-  # caller that erlc inlined away too is followed to its own callers. Each IR function is followed
-  # once per search, so that the search ends and callers shared by several branches aren't walked
-  # again. A caller that calls it only from a closure, or that isn't compiled, is taken too: that
-  # adds nothing to a reach, since the closure's edge leads to the function anyway and a function
-  # that isn't compiled has no edges.
-  defp beam_tracked_call_hosts(function, info, ir_callers) do
-    beam_tracked_call_hosts([function], info, ir_callers, MapSet.new([function]), [])
+  # The functions of the module's BEAM file that run the code of the given IR function: the function
+  # itself when the BEAM file has it, and every caller erlc inlined it into, found through the IR's
+  # local calls: a caller whose compiled code has no local call of it. A caller that erlc inlined
+  # away too is followed to its own callers. Each IR function is followed once per search, so that
+  # the search ends and callers shared by several branches aren't walked again. A caller that calls
+  # it only from a closure, or that isn't compiled, is taken too: that adds nothing to a reach, since
+  # the closure's edge leads to the function anyway and a function that isn't compiled gets only its
+  # dynamic and indirect calls, which lead to no function.
+  defp beam_ir_hosts(function, info, ir_callers) do
+    beam_ir_hosts([function], info, ir_callers, MapSet.new([function]), [])
   end
 
-  defp beam_tracked_call_hosts([], _info, _ir_callers, _visited, hosts), do: hosts
+  defp beam_ir_hosts([], _info, _ir_callers, _visited, hosts), do: hosts
 
-  defp beam_tracked_call_hosts([function | functions], info, ir_callers, visited, hosts) do
+  defp beam_ir_hosts([function | functions], info, ir_callers, visited, hosts) do
     hosts = if beam_function?(info, function), do: [function | hosts], else: hosts
 
     callers =
@@ -3074,7 +3083,7 @@ defmodule Hologram.Compiler.CallGraph do
 
     visited = Enum.into(callers, visited)
 
-    beam_tracked_call_hosts(callers ++ functions, info, ir_callers, visited, hosts)
+    beam_ir_hosts(callers ++ functions, info, ir_callers, visited, hosts)
   end
 
   # Whether the module's BEAM file defines the function, compiled or not.
@@ -3103,7 +3112,7 @@ defmodule Hologram.Compiler.CallGraph do
     edges =
       beam_call_edges(call_graph, module, info, protocol?) ++
         beam_clause_head_edges(module, info, module_def) ++
-        beam_tracked_call_edges(module, info, module_def, protocol?)
+        beam_ir_edges(module, info, module_def, protocol?)
 
     update_graph(call_graph.pid, fn graph ->
       graph
