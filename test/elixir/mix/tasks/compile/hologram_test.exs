@@ -8013,8 +8013,11 @@ defmodule Mix.Tasks.Compile.HologramTest do
         assert Enum.sort(Map.keys(page_state)) == [
                  :bundle_info,
                  :chunk_types,
+                 :impl_inputs_digest,
+                 :impl_modules,
                  :modules,
                  :reached_copies,
+                 :reflection_mfas,
                  :waiting_mfas
                ]
 
