@@ -67,8 +67,9 @@ export default class ERTS {
 
   static ets = {};
 
-  // Entries are released once no ref for them is in memory (see RefTable), so an object survives page
-  // navigation as long as a term that is kept, like the state of a page, holds its ref.
+  // An object's entry is released once neither the object nor a ref for it is in memory, a symbol's
+  // once no ref for it is (see RefTable). So an object survives page navigation as long as a term that
+  // is kept, like the state of a page, holds its ref.
   static nativeObjectRegistry = NativeObjectRegistry;
 
   // Entries are released via takePromise() when Task.await/1 is called, or once no ref for them is in
@@ -168,7 +169,14 @@ export default class ERTS {
     Object.assign($.moduleMetadata, entries);
   }
 
+  // Returns the ref the object already has, if any, so that native values for the same object are equal.
   static registerNativeObject(object) {
+    const existingRef = $.nativeObjectRegistry.getRef(object);
+
+    if (existingRef !== null) {
+      return existingRef;
+    }
+
     const ref = $.uniqueReference();
     $.nativeObjectRegistry.put(ref, object);
 
