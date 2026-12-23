@@ -69,6 +69,9 @@ defmodule Hologram.Compiler.Bytecode.RegisterValuesTest do
       for instruction <- [
             {:put_map_assoc, {:f, 0}, {:literal, %{}}, dst, 1, {:list, [{:atom, :k}, {:x, 1}]}},
             {:put_map_exact, {:f, 0}, {:x, 1}, dst, 1, {:list, [{:atom, :k}, {:x, 1}]}},
+            {:put_record, {:f, 0}, {:atom, :r}, nil, dst, {:list, [{:atom, :k}, {:x, 1}]}},
+            {:update_record, {:atom, :copy}, 3, {:x, 1}, dst, {:list, [2, {:x, 1}]}},
+            {:update_record, {:atom, :inplace}, 3, {:x, 5}, dst, {:list, [2, {:x, 1}]}},
             {:bif, :self, {:f, 0}, [], dst},
             {:gc_bif, :length, {:f, 0}, 1, [{:x, 1}], dst},
             {:make_fun3, {:m, :f, 0}, 0, 0, dst, {:list, []}}
@@ -87,6 +90,11 @@ defmodule Hologram.Compiler.Bytecode.RegisterValuesTest do
 
       unknown_instruction = {:test, :is_eq_exact, {:f, 1}, [{:x, 0}, {:x, 5}]}
       assert update(@known, unknown_instruction) == @known
+    end
+
+    test "test for a record" do
+      args = [{:x, 0}, 3, {:atom, :my_record}]
+      assert update(@known, {:test, :is_tagged_tuple, {:f, 1}, args}) == @known
     end
 
     test "test for an empty list" do

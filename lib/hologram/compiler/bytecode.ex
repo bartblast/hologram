@@ -271,8 +271,8 @@ defmodule Hologram.Compiler.Bytecode do
   error_info options name, as literals or in maps built at runtime whose instructions show the
   formatter (see `Hologram.Compiler.Bytecode.ErrorInfoFormatters`). With pausable execution on, a
   function that names `kernel_sup` also calls the function that starts it on the client (see
-  `Hologram.Compiler.Bytecode.KernelSupervisor`), and one that starts a server also calls
-  what OTP then runs, when the instructions show the module (see
+  `Hologram.Compiler.Bytecode.KernelSupervisor`), and one that starts a server or holds
+  child specs also calls what OTP then runs, when the instructions show it (see
   `Hologram.Compiler.Bytecode.OtpTargets`).
 
   Functions the BEAM implements in C are left out, as in `compile/2`. Any error other

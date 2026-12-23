@@ -141,12 +141,13 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     end
   end
 
-  describe "list_calls/2, a function that starts a server" do
+  describe "list_calls/2, a function that starts a server or holds a child spec" do
     setup do
       source = """
       -module(#{@module}).
-      -export([start_link/0]).
+      -export([init/1, start_link/0]).
       start_link() -> gen_server:start_link({local, #{@module}}, #{@module}, [], []).
+      init(X) -> {ok, {\#{}, [\#{id => my_id, start => {my_child, start_link, [X]}}]}}.
       """
 
       beam_file =
@@ -163,12 +164,15 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       assert calls[{:start_link, 0}] ==
                MapSet.new([{:gen_server, :start_link, 4}, {:otp, @module}])
+
+      assert calls[{:init, 1}] == MapSet.new([{:my_child, :start_link, 1}])
     end
 
     test "doesn't call what OTP runs when pausable execution is off", %{beam_file: beam_file} do
       calls = list_calls(beam_file)
 
       assert calls[{:start_link, 0}] == MapSet.new([{:gen_server, :start_link, 4}])
+      assert calls[{:init, 1}] == MapSet.new()
     end
   end
 

@@ -402,6 +402,48 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
       assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [ok: {6, 7, :ok}]
     end
 
+    test "supervisor with child specs in each form", %{tmp_dir: tmp_dir} do
+      supervisor = :otp_bundles_test_erlang_supervisor
+      child_1 = :otp_bundles_test_erlang_child_1
+      child_2 = :otp_bundles_test_erlang_child_2
+      child_3 = :otp_bundles_test_erlang_child_3
+      child_4 = :otp_bundles_test_erlang_child_4
+      children = [child_1, child_2, child_3, child_4]
+
+      supervisor_source = """
+      -module(#{supervisor}).
+      -behaviour(supervisor).
+      -export([init/1, start_link/1]).
+      start_link(X) -> supervisor:start_link(#{supervisor}, X).
+      init(X) -> {ok, {{one_for_one, 1, 5}, literals() ++ built(X)}}.
+      literals() ->
+        [\#{id => a, start => {#{child_1}, start_link, []}},
+         {b, {#{child_2}, start_link, []}, permanent, 5000, worker, [#{child_2}]}].
+      built(X) ->
+        [\#{id => c, start => {#{child_3}, start_link, [X]}},
+         {d, {#{child_4}, start_link, [X]}, permanent, 5000, worker, [#{child_4}]}].
+      """
+
+      child_sources = for child <- children, do: {child, server_source(child)}
+      write_beams([{supervisor, supervisor_source} | child_sources], tmp_dir)
+
+      source = """
+      -module(otp_bundles_test_erlang_supervisor_caller).
+      -export([f/0]).
+      f() ->
+        {ok, Pid} = #{supervisor}:start_link(5),
+        Results = {gen_server:call(#{child_1}, add), gen_server:call(#{child_2}, add),
+          gen_server:call(#{child_3}, add), gen_server:call(#{child_4}, add)},
+        {Results, gen_server:stop(Pid)}.
+      """
+
+      mfas = [{supervisor, :start_link, 1}, {:gen_server, :call, 2}, {:gen_server, :stop, 1}]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {{1, 1, 6, 6}, :ok}
+             ]
+    end
+
     test "module that only an atom names is not reached", %{tmp_dir: tmp_dir} do
       server = :otp_bundles_test_erlang_named_server
       caller = :otp_bundles_test_erlang_naming

@@ -76,6 +76,12 @@ defmodule Hologram.Compiler.Bytecode.RegisterValues do
       when opcode in [:put_map_assoc, :put_map_exact],
       do: put(known, dst, nil)
 
+  # They write only the new record. erlc lets an update_record change its source in place only when no
+  # code reads the source afterwards, so what the other registers hold stays the same.
+  def update(known, {opcode, _fail_or_hint, _id_or_size, _src, dst, _fields_values})
+      when opcode in [:put_record, :update_record],
+      do: put(known, dst, nil)
+
   # They compute what goes in a list, a tuple or a map next to the known values.
   def update(known, {:bif, _name, _fail, _args, dst}), do: put(known, dst, nil)
 
@@ -91,6 +97,10 @@ defmodule Hologram.Compiler.Bytecode.RegisterValues do
 
   def update(known, {:test, :is_nil, _fail, [operand]}),
     do: put_matched(known, operand, {:list, []})
+
+  # erlc puts it before the update of a record that the function hasn't matched yet. It writes no
+  # register.
+  def update(known, {:test, :is_tagged_tuple, _fail, _args}), do: known
 
   # They write the y register that marks the block, and can come after a value is built.
   def update(known, {opcode, dst, _fail}) when opcode in [:catch, :try], do: put(known, dst, nil)

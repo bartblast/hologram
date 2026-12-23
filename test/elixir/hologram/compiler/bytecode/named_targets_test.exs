@@ -105,6 +105,14 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       end
     end
 
+    test "a record update keeps what the other registers hold" do
+      update = {:update_record, {:atom, :copy}, 3, {:x, 5}, {:x, 5}, {:list, [2, {:x, 6}]}}
+      assert list(@setup ++ [update, @spawn]) == [{:m, :w, 1}]
+
+      overwrite = put_elem(update, 4, {:x, 0})
+      assert list(@setup ++ [overwrite, @spawn]) == []
+    end
+
     test "registers matched with a value" do
       instructions = [
         {:test, :is_eq_exact, {:f, 1}, [{:x, 0}, {:atom, :m}]},
