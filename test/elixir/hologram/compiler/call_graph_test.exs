@@ -303,6 +303,39 @@ defmodule Hologram.Compiler.CallGraphTest do
     build(call_graph, IR.for_module(Module50))
   end
 
+  # The functions of a page whose action/3 calls the given functions, with pausable execution on and
+  # everything they reach built.
+  defp otp_page_mfas(mfas, ir_plt) do
+    call_graph = %{
+      start(
+        erlang_info_plt: PLT.start(),
+        erlang_js_dir: @erlang_js_dir,
+        module_info_plt: module_info_plt_fixture()
+      )
+      | pausable_execution?: true
+    }
+
+    add_non_discoverable_edges(call_graph)
+    build(call_graph, IR.for_module(Module14))
+    build(call_graph, IR.for_module(Module15))
+    Enum.each(mfas, &add_edge(call_graph, {Module14, :action, 3}, &1))
+
+    Compiler.build_reach!(call_graph, ir_plt, narrow_diff_fixture([Module14], [], []))
+
+    list_page_mfas_with_analysis(call_graph, Module14)
+  end
+
+  # The edges only pausable execution adds to a graph with no modules.
+  defp otp_server_edges do
+    call_graph = %{start() | pausable_execution?: false}
+    pausable_call_graph = %{start() | pausable_execution?: true}
+
+    add_non_discoverable_edges(call_graph)
+    add_non_discoverable_edges(pausable_call_graph)
+
+    edges(pausable_call_graph) -- edges(call_graph)
+  end
+
   # Builds the given modules into the call graph, from reach_ir/2.
   defp reach_build(call_graph, modules, built_modules) do
     Enum.each(built_modules, &build(call_graph, reach_ir(modules, &1)))
@@ -752,15 +785,44 @@ defmodule Hologram.Compiler.CallGraphTest do
             arity <- [3, 4],
             do: {{:gen_server, name, arity}, {:gen_server, :init_it, 6}}
 
-      # sys calls them on the module gen_server gives it.
+      gen_statem_edges =
+        for name <- [:start, :start_link, :start_monitor],
+            arity <- [3, 4],
+            do: {{:gen_statem, name, arity}, {:gen_statem, :init_it, 6}}
+
+      gen_event_edges =
+        for name <- [:start, :start_link, :start_monitor],
+            arity <- 0..2,
+            do: {{:gen_event, name, arity}, {:gen_event, :init_it, 6}}
+
+      bridge_edges =
+        for start_arity <- [2, 3],
+            {name, arity} <- callbacks,
+            do:
+              {{:supervisor_bridge, :start_link, start_arity}, {:supervisor_bridge, name, arity}}
+
+      # sys calls them on the module the server gives it.
       system_edges =
-        for {name, arity} <- [
+        for {module, _function, _arity} = from <- [
+              {:gen_event, :decode_msg, 7},
+              {:gen_server, :decode_msg, 6},
+              {:gen_statem, :loop_msg, 4}
+            ],
+            {name, arity} <- [
               system_continue: 3,
               system_get_state: 1,
               system_replace_state: 2,
               system_terminate: 4
             ],
-            do: {{:gen_server, :decode_msg, 6}, {:gen_server, name, arity}}
+            do: {from, {module, name, arity}}
+
+      elixir_edges = [
+        {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
+        {{Supervisor, :start_link, 2}, {Supervisor.Default, :init, 1}},
+        {{Task.Supervisor, :start_child_with_spec, 4}, {Task.Supervised, :start_link, 2}},
+        {{Task.Supervisor, :start_child_with_spec, 4}, {Task.Supervised, :start_link, 3}},
+        {{Task.Supervisor, :start_link, 1}, {Task.Supervisor, :init, 1}}
+      ]
 
       other_edges = [
         {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
@@ -776,7 +838,12 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
       ]
 
-      edges = supervisor_edges ++ server_edges ++ gen_server_edges ++ system_edges ++ other_edges
+      edges =
+        supervisor_edges ++
+          server_edges ++
+          gen_server_edges ++
+          gen_statem_edges ++
+          gen_event_edges ++ bridge_edges ++ system_edges ++ elixir_edges ++ other_edges
 
       for {from, to} <- edges do
         assert has_edge?(call_graph, from, to)
@@ -790,6 +857,16 @@ defmodule Hologram.Compiler.CallGraphTest do
       gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
 
+      gen_event_info = CompiledErlang.info(:gen_event, @erlang_js_dir)
+      assert {:sys, :handle_system_msg, 7} in gen_event_info.compiled[{:decode_msg, 7}]
+
+      gen_statem_info = CompiledErlang.info(:gen_statem, @erlang_js_dir)
+      assert {:sys, :handle_system_msg, 7} in gen_statem_info.compiled[{:loop_msg, 4}]
+
+      task_supervisor_info = CompiledErlang.info(Task.Supervisor, @erlang_js_dir)
+
+      assert {GenServer, :call, 3} in task_supervisor_info.compiled[{:start_child_with_spec, 4}]
+
       timer_info = CompiledErlang.info(:timer, @erlang_js_dir)
       assert {:supervisor, :start_child, 2} in timer_info.compiled[{:do_start, 0}]
 
@@ -799,29 +876,59 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 7})
     end
 
+    test "both ends of the edges of OTP servers exist in the running version" do
+      functions = fn module ->
+        {:ok, {^module, chunks}} =
+          module
+          |> :code.which()
+          |> :beam_lib.chunks([:exports, :locals])
+
+        Enum.flat_map(chunks, fn {_chunk, functions} -> functions end)
+      end
+
+      edges = otp_server_edges()
+      mfas = Enum.flat_map(edges, fn {from, to} -> [from, to] end)
+
+      functions_by_module =
+        mfas
+        |> Enum.map(&elem(&1, 0))
+        |> Enum.uniq()
+        |> Map.new(&{&1, functions.(&1)})
+
+      missing_mfas =
+        Enum.reject(mfas, fn {module, function, arity} ->
+          {function, arity} in functions_by_module[module]
+        end)
+
+      assert missing_mfas == []
+    end
+
     test "adds no edges of OTP servers when pausable execution is off", %{
       empty_call_graph: call_graph
     } do
-      pausable_call_graph = %{start() | pausable_execution?: true}
-
       add_non_discoverable_edges(call_graph)
-      add_non_discoverable_edges(pausable_call_graph)
 
       from_modules =
-        (edges(pausable_call_graph) -- edges(call_graph))
+        otp_server_edges()
         |> Enum.map(fn {{module, _function, _arity}, _to} -> module end)
         |> Enum.uniq()
         |> Enum.sort()
 
       assert from_modules == [
+               DynamicSupervisor,
                GenServer,
+               Supervisor,
+               Task.Supervisor,
                :auth,
                :erl_distribution,
                :gen,
+               :gen_event,
                :gen_server,
+               :gen_statem,
                :hologram_kernel,
                :net_kernel,
                :supervisor,
+               :supervisor_bridge,
                :timer
              ]
 
@@ -6212,6 +6319,83 @@ defmodule Hologram.Compiler.CallGraphTest do
                {Module50, :init, 1},
                {Module50, :terminate, 2}
              ]
+    end
+
+    test "includes what an Agent runs", %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{Agent, :start_link, 1}, {Agent, :get, 2}], ir_plt)
+
+      for mfa <- [
+            {Agent.Server, :handle_call, 3},
+            {Agent.Server, :handle_cast, 2},
+            {Agent.Server, :init, 1},
+            {:gen_server, :init_it, 6},
+            {:gen_server, :system_get_state, 1}
+          ] do
+        assert mfa in result
+      end
+    end
+
+    test "includes what a DynamicSupervisor runs, without the code of tasks", %{ir_plt: ir_plt} do
+      mfas = [{DynamicSupervisor, :start_link, 1}, {DynamicSupervisor, :start_child, 2}]
+      result = otp_page_mfas(mfas, ir_plt)
+
+      for mfa <- [
+            {DynamicSupervisor, :handle_call, 3},
+            {DynamicSupervisor, :handle_info, 2},
+            {DynamicSupervisor, :init, 1},
+            {DynamicSupervisor, :terminate, 2},
+            {Supervisor.Default, :init, 1}
+          ] do
+        assert mfa in result
+      end
+
+      refute Enum.any?(result, &(elem(&1, 0) == Task.Supervised))
+    end
+
+    test "includes what a DynamicSupervisor started with a module runs", %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{DynamicSupervisor, :start_link, 3}, Module50], ir_plt)
+
+      for mfa <- [
+            {DynamicSupervisor, :handle_call, 3},
+            {DynamicSupervisor, :init, 1},
+            {Module50, :init, 1}
+          ] do
+        assert mfa in result
+      end
+
+      refute {Supervisor.Default, :init, 1} in result
+    end
+
+    test "includes what a Supervisor started with a list of children runs", %{ir_plt: ir_plt} do
+      result = otp_page_mfas([{Supervisor, :start_link, 2}], ir_plt)
+
+      for mfa <- [
+            {Supervisor.Default, :init, 1},
+            {:supervisor, :handle_call, 3},
+            {:supervisor, :init, 1}
+          ] do
+        assert mfa in result
+      end
+    end
+
+    test "includes what a Task.Supervisor and its tasks run", %{ir_plt: ir_plt} do
+      for start_mfa <- [
+            {Task.Supervisor, :async_nolink, 2},
+            {Task.Supervisor, :start_child, 2}
+          ] do
+        result = otp_page_mfas([{Task.Supervisor, :start_link, 1}, start_mfa], ir_plt)
+
+        for mfa <- [
+              {DynamicSupervisor, :handle_call, 3},
+              {Task.Supervised, :noreply, 4},
+              {Task.Supervised, :reply, 3},
+              {Task.Supervised, :start_link, 2},
+              {Task.Supervised, :start_link, 3},
+              {Task.Supervisor, :init, 1}
+            ] do
+          assert mfa in result
+        end
+      end
     end
 
     test "gets nothing more from a module with OTP callbacks that only command/3 names" do

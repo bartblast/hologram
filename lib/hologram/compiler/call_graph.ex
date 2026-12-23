@@ -220,16 +220,26 @@ defmodule Hologram.Compiler.CallGraph do
     {{:io, :write, 2}, {:io_lib, :write, 1}}
   ]
 
-  # Edges for the dynamic calls of OTP's servers. They are added only with pausable
-  # execution on, since no server can run without it.
+  # Edges for the dynamic calls of OTP's servers and of Elixir's supervisors. They are
+  # added only with pausable execution on, since no server can run without it.
   # The callbacks of a server are listed on the functions that start one, and the
-  # ones sys calls on gen_server are listed on the function that hands it the
-  # message. Some of them are called only if they exist, so a missing edge can go
-  # without an error. The gen_server functions for code upgrades and for
+  # ones sys calls on gen_server, gen_statem and gen_event are listed on the function
+  # that hands it the message. Some of them are called only if they exist, so a missing
+  # edge can go without an error. The functions of the three for code upgrades and for
   # sys:get_status/1,2, system_code_change/4 and format_status/2, are left out.
+  # An Elixir module that declares an OTP behaviour gets its callbacks from its OTP
+  # vertex (see otp_vertex/1), so only the ones that declare none are listed here.
+  # DynamicSupervisor starts Task.Supervised from a message, which doesn't name it. Its
+  # edges start at the function of Task.Supervisor that sends the message, so a page
+  # with a plain DynamicSupervisor doesn't get the code of tasks.
   @otp_server_edges [
+    {{DynamicSupervisor, :start_link, 1}, {Supervisor.Default, :init, 1}},
     {{GenServer, :start, 3}, {:gen_server, :init_it, 6}},
     {{GenServer, :start_link, 3}, {:gen_server, :init_it, 6}},
+    {{Supervisor, :start_link, 2}, {Supervisor.Default, :init, 1}},
+    {{Task.Supervisor, :start_child_with_spec, 4}, {Task.Supervised, :start_link, 2}},
+    {{Task.Supervisor, :start_child_with_spec, 4}, {Task.Supervised, :start_link, 3}},
+    {{Task.Supervisor, :start_link, 1}, {Task.Supervisor, :init, 1}},
     {{:auth, :start_link, 0}, {:auth, :handle_call, 3}},
     {{:auth, :start_link, 0}, {:auth, :handle_cast, 2}},
     {{:auth, :start_link, 0}, {:auth, :handle_info, 2}},
@@ -241,6 +251,19 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
     {{:gen, :do_spawn, 5}, {:gen, :init_it, 6}},
     {{:gen, :do_spawn, 6}, {:gen, :init_it, 7}},
+    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_continue, 3}},
+    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_get_state, 1}},
+    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_replace_state, 2}},
+    {{:gen_event, :decode_msg, 7}, {:gen_event, :system_terminate, 4}},
+    {{:gen_event, :start, 0}, {:gen_event, :init_it, 6}},
+    {{:gen_event, :start, 1}, {:gen_event, :init_it, 6}},
+    {{:gen_event, :start, 2}, {:gen_event, :init_it, 6}},
+    {{:gen_event, :start_link, 0}, {:gen_event, :init_it, 6}},
+    {{:gen_event, :start_link, 1}, {:gen_event, :init_it, 6}},
+    {{:gen_event, :start_link, 2}, {:gen_event, :init_it, 6}},
+    {{:gen_event, :start_monitor, 0}, {:gen_event, :init_it, 6}},
+    {{:gen_event, :start_monitor, 1}, {:gen_event, :init_it, 6}},
+    {{:gen_event, :start_monitor, 2}, {:gen_event, :init_it, 6}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_continue, 3}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_get_state, 1}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_replace_state, 2}},
@@ -251,6 +274,16 @@ defmodule Hologram.Compiler.CallGraph do
     {{:gen_server, :start_link, 4}, {:gen_server, :init_it, 6}},
     {{:gen_server, :start_monitor, 3}, {:gen_server, :init_it, 6}},
     {{:gen_server, :start_monitor, 4}, {:gen_server, :init_it, 6}},
+    {{:gen_statem, :loop_msg, 4}, {:gen_statem, :system_continue, 3}},
+    {{:gen_statem, :loop_msg, 4}, {:gen_statem, :system_get_state, 1}},
+    {{:gen_statem, :loop_msg, 4}, {:gen_statem, :system_replace_state, 2}},
+    {{:gen_statem, :loop_msg, 4}, {:gen_statem, :system_terminate, 4}},
+    {{:gen_statem, :start, 3}, {:gen_statem, :init_it, 6}},
+    {{:gen_statem, :start, 4}, {:gen_statem, :init_it, 6}},
+    {{:gen_statem, :start_link, 3}, {:gen_statem, :init_it, 6}},
+    {{:gen_statem, :start_link, 4}, {:gen_statem, :init_it, 6}},
+    {{:gen_statem, :start_monitor, 3}, {:gen_statem, :init_it, 6}},
+    {{:gen_statem, :start_monitor, 4}, {:gen_statem, :init_it, 6}},
     {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :handle_call, 3}},
     {{:hologram_kernel, :run, 0}, {:supervisor, :handle_cast, 2}},
@@ -273,6 +306,16 @@ defmodule Hologram.Compiler.CallGraph do
     {{:supervisor, :start_link, 3}, {:supervisor, :handle_info, 2}},
     {{:supervisor, :start_link, 3}, {:supervisor, :init, 1}},
     {{:supervisor, :start_link, 3}, {:supervisor, :terminate, 2}},
+    {{:supervisor_bridge, :start_link, 2}, {:supervisor_bridge, :handle_call, 3}},
+    {{:supervisor_bridge, :start_link, 2}, {:supervisor_bridge, :handle_cast, 2}},
+    {{:supervisor_bridge, :start_link, 2}, {:supervisor_bridge, :handle_info, 2}},
+    {{:supervisor_bridge, :start_link, 2}, {:supervisor_bridge, :init, 1}},
+    {{:supervisor_bridge, :start_link, 2}, {:supervisor_bridge, :terminate, 2}},
+    {{:supervisor_bridge, :start_link, 3}, {:supervisor_bridge, :handle_call, 3}},
+    {{:supervisor_bridge, :start_link, 3}, {:supervisor_bridge, :handle_cast, 2}},
+    {{:supervisor_bridge, :start_link, 3}, {:supervisor_bridge, :handle_info, 2}},
+    {{:supervisor_bridge, :start_link, 3}, {:supervisor_bridge, :init, 1}},
+    {{:supervisor_bridge, :start_link, 3}, {:supervisor_bridge, :terminate, 2}},
     {{:timer, :do_start, 0}, {:timer, :start_link, 0}},
     {{:timer, :start_link, 0}, {:timer, :handle_call, 3}},
     {{:timer, :start_link, 0}, {:timer, :handle_cast, 2}},
@@ -1025,7 +1068,7 @@ defmodule Hologram.Compiler.CallGraph do
   a format to the port that explains their errors, and an edge from each ported
   Erlang function that calls callbacks to the callback call vertex (see
   `callback_call_vertex/0`). With pausable execution on, also the dynamic calls
-  of OTP's servers, which can't run without it.
+  of OTP's servers and Elixir's supervisors, which can't run without it.
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do

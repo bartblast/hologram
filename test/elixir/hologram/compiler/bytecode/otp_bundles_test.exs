@@ -13,6 +13,19 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     Application.put_env(:hologram, :pausable_execution, true)
   end
 
+  # Runs the calls of the module on nothing but the given functions it calls and what they reach, and
+  # checks that the results are the BEAM's.
+  defp assert_reached_like_beam(source, calls, mfas, tmp_dir) do
+    binary = compile_erlang(source)
+
+    js_results =
+      run_js(binary, calls, tmp_dir, other_modules: reached_modules(mfas), pausable: :all)
+
+    assert js_results == run_beam(binary, calls)
+
+    js_results
+  end
+
   # Runs f/0 of the module, which calls the given functions.
   defp run_js_on_reached(source, mfas, tmp_dir) do
     source
@@ -163,6 +176,176 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     assert ports -- reached_mfas([{:net_kernel, :start, 1}]) == []
   end
 
+  # OTP's behaviours call some functions of their own modules through a variable.
+  describe "servers of OTP's behaviours" do
+    test "gen_statem with state functions", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_state_functions).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, f/0, init/1, off/3, on/3, terminate/3]).
+      f() ->
+        {ok, Pid} = gen_statem:start_link(otp_bundles_test_state_functions, self(), []),
+        ok = gen_statem:cast(Pid, push),
+        Count = gen_statem:call(Pid, count),
+        State = sys:get_state(Pid),
+        Replaced = sys:replace_state(Pid, fun({Name, {Parent, N}}) -> {Name, {Parent, N + 10}} end),
+        ok = gen_statem:cast(Pid, push),
+        NewCount = gen_statem:call(Pid, count),
+        Stopped = gen_statem:stop(Pid),
+        Terminated = receive {terminated, _, _} = Msg -> Msg after 20000 -> none end,
+        {Count, element(1, State), element(2, element(2, State)), element(1, Replaced), NewCount,
+          Stopped, Terminated}.
+      callback_mode() -> state_functions.
+      init(Parent) -> {ok, off, {Parent, 0}}.
+      off(cast, push, {Parent, N}) -> {next_state, on, {Parent, N + 1}};
+      off({call, From}, count, {_, N}) -> {keep_state_and_data, [{reply, From, {off, N}}]}.
+      on(cast, push, Data) -> {next_state, off, Data};
+      on({call, From}, count, {_, N}) -> {keep_state_and_data, [{reply, From, {on, N}}]}.
+      terminate(Reason, State, {Parent, _}) -> Parent ! {terminated, Reason, State}.
+      """
+
+      mfas = [
+        {:gen_statem, :call, 2},
+        {:gen_statem, :cast, 2},
+        {:gen_statem, :start_link, 3},
+        {:gen_statem, :stop, 1},
+        {:sys, :get_state, 1},
+        {:sys, :replace_state, 2}
+      ]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {{:on, 1}, :on, 1, :on, {:off, 11}, :ok, {:terminated, :normal, :off}}
+             ]
+    end
+
+    test "gen_statem with handle_event/4", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_handle_event).
+      -behaviour(gen_statem).
+      -export([callback_mode/0, f/0, handle_event/4, init/1]).
+      f() ->
+        Name = otp_bundles_test_handle_event_server,
+        {ok, {Pid, Ref}} =
+          gen_statem:start_monitor({local, Name}, otp_bundles_test_handle_event, self(), []),
+        Name ! hello,
+        Entered = receive {entered, _} = Msg1 -> Msg1 after 20000 -> none end,
+        State = gen_statem:call(Name, state),
+        TimedOut = receive {entered, _} = Msg2 -> Msg2 after 20000 -> none end,
+        ok = gen_statem:stop(Name),
+        Down = receive {'DOWN', Ref, process, Pid, Reason} -> Reason after 20000 -> none end,
+        {Entered, State, TimedOut, Down}.
+      callback_mode() -> [handle_event_function, state_enter].
+      init(Parent) -> {ok, {step, 0}, Parent}.
+      handle_event(enter, _, {step, 0}, _) -> keep_state_and_data;
+      handle_event(enter, _, State, Parent) -> Parent ! {entered, State}, keep_state_and_data;
+      handle_event(info, hello, {step, 0}, Data) -> {next_state, {step, 1}, Data};
+      handle_event({call, From}, state, State, _) ->
+        {keep_state_and_data, [{reply, From, State}, {state_timeout, 5, next}]};
+      handle_event(state_timeout, next, {step, 1}, Data) -> {next_state, {step, 2}, Data}.
+      """
+
+      mfas = [
+        {:gen_statem, :call, 2},
+        {:gen_statem, :start_monitor, 4},
+        {:gen_statem, :stop, 1}
+      ]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok: {{:entered, {:step, 1}}, {:step, 1}, {:entered, {:step, 2}}, :normal}
+             ]
+    end
+
+    test "gen_event with a handler", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_gen_event).
+      -behaviour(gen_event).
+      -export([f/0, handle_call/2, handle_event/2, handle_info/2, init/1, terminate/2]).
+      f() ->
+        Handler = otp_bundles_test_gen_event,
+        {ok, Pid} = gen_event:start_link(),
+        ok = gen_event:add_handler(Pid, Handler, []),
+        ok = gen_event:notify(Pid, a),
+        ok = gen_event:sync_notify(Pid, b),
+        Pid ! c,
+        Events = gen_event:call(Pid, Handler, events),
+        State = sys:get_state(Pid),
+        Replaced = sys:replace_state(Pid, fun({Mod, Id, S}) -> {Mod, Id, [d | S]} end),
+        Handlers = gen_event:which_handlers(Pid),
+        Deleted = gen_event:delete_handler(Pid, Handler, done),
+        {Events, State, Replaced, Handlers, Deleted, gen_event:which_handlers(Pid),
+          gen_event:stop(Pid), is_process_alive(Pid)}.
+      init(State) -> {ok, State}.
+      handle_event(Event, State) -> {ok, [Event | State]}.
+      handle_call(events, State) -> {ok, State, State}.
+      handle_info(Msg, State) -> {ok, [{info, Msg} | State]}.
+      terminate(Args, State) -> {Args, State}.
+      """
+
+      mfas = [
+        {:gen_event, :add_handler, 3},
+        {:gen_event, :call, 3},
+        {:gen_event, :delete_handler, 3},
+        {:gen_event, :notify, 2},
+        {:gen_event, :start_link, 0},
+        {:gen_event, :stop, 1},
+        {:gen_event, :sync_notify, 2},
+        {:gen_event, :which_handlers, 1},
+        {:sys, :get_state, 1},
+        {:sys, :replace_state, 2}
+      ]
+
+      handler = :otp_bundles_test_gen_event
+      events = [{:info, :c}, :b, :a]
+
+      assert assert_reached_like_beam(source, [f: []], mfas, tmp_dir) == [
+               ok:
+                 {events, [{handler, false, events}], [{handler, false, [:d | events]}],
+                  [handler], {:done, [:d | events]}, [], :ok, false}
+             ]
+    end
+
+    test "supervisor_bridge", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(otp_bundles_test_supervisor_bridge).
+      -behaviour(supervisor_bridge).
+      -export([child_ends/0, init/1, stopped/0, terminate/2]).
+      child_ends() ->
+        {Bridge, Child} = start(),
+        Child ! stop,
+        exit_reason(Bridge).
+      stopped() ->
+        {Bridge, Child} = start(),
+        ok = gen_server:cast(Bridge, ignored),
+        Children = gen_server:call(Bridge, which_children),
+        Other = gen_server:call(Bridge, other),
+        ok = gen_server:stop(Bridge),
+        {Children, Other, exit_reason(Bridge), exit_reason(Child)}.
+      start() ->
+        process_flag(trap_exit, true),
+        {ok, Bridge} = supervisor_bridge:start_link(otp_bundles_test_supervisor_bridge, self()),
+        receive {child, Child} -> {Bridge, Child} after 20000 -> none end.
+      exit_reason(Pid) -> receive {'EXIT', Pid, Reason} -> Reason after 20000 -> none end.
+      init(Parent) ->
+        Child = spawn(fun() -> link(Parent), receive stop -> exit(shutdown) end end),
+        Parent ! {child, Child},
+        {ok, Child, {state, Child}}.
+      terminate(normal, {state, Child}) -> Child ! stop.
+      """
+
+      mfas = [
+        {:gen_server, :call, 2},
+        {:gen_server, :cast, 2},
+        {:gen_server, :stop, 1},
+        {:supervisor_bridge, :start_link, 2}
+      ]
+
+      assert assert_reached_like_beam(source, [child_ends: [], stopped: []], mfas, tmp_dir) == [
+               ok: :shutdown,
+               ok: {[], {:error, :badcall}, :normal, :shutdown}
+             ]
+    end
+  end
+
   # timer_server runs under kernel_sup, which starts with the first timer.
   describe "timers of timer_server" do
     # Each source ends with these. stopped/1 waits until no message comes, since one can still be on
@@ -175,15 +358,8 @@ defmodule Hologram.Compiler.Bytecode.OtpBundlesTest do
     """
 
     defp assert_runs_on_reached_like_beam(source, calls, timer_functions, tmp_dir) do
-      binary = compile_erlang(source <> @timer_helpers)
       mfas = for {name, arity} <- timer_functions, do: {:timer, name, arity}
-
-      js_results =
-        run_js(binary, calls, tmp_dir, other_modules: reached_modules(mfas), pausable: :all)
-
-      assert js_results == run_beam(binary, calls)
-
-      js_results
+      assert_reached_like_beam(source <> @timer_helpers, calls, mfas, tmp_dir)
     end
 
     test "send_interval/2 and cancel/1", %{tmp_dir: tmp_dir} do
