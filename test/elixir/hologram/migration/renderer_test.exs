@@ -45,6 +45,14 @@ defmodule Hologram.Migration.RendererTest do
     Enum.at(ops, index - 1)
   end
 
+  # The {from, to} of each rename of the given kind that renaming the entity type renders, in order.
+  defp entity_renames(entity_type, new_entity_type, entry, kind) do
+    pre = model(%{entity_type => entry, MyApp.Tag => %{}})
+    ops = [%{op: :rename_entity_type, from: entity_type, to: new_entity_type, line: 3}]
+
+    for %{op: ^kind} = op <- render(ops, pre).transactional, do: {op.from, op.to}
+  end
+
   defp rebuild(table, column, values) do
     %{
       op: :rebuild_enum_type,
@@ -3642,6 +3650,45 @@ defmodule Hologram.Migration.RendererTest do
       refute Enum.any?(result.transactional, &(&1[:from] == "my_app_task_title_$uidx"))
     end
 
+    test "builds a unique index added before an entity rename under its own name when a standing one holds it" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:due, :integer, []}, {:item_due, :integer, [unique: true]}]
+          }
+        })
+
+      ops = [
+        %{
+          op: :update_attribute,
+          entity_type: MyApp.Task,
+          name: :due,
+          changes: [unique: true],
+          line: 3
+        },
+        %{op: :rename_entity_type, from: MyApp.Task, to: MyApp.TaskItem, line: 4}
+      ]
+
+      result = render(ops, pre)
+
+      assert Enum.filter(result.transactional, &(&1.op == :rename_index)) == [
+               %{
+                 op: :rename_index,
+                 from: "my_app_task_item_due_$uidx",
+                 to: "my_app_task_item_item_due_$uidx"
+               }
+             ]
+
+      assert [
+               %{
+                 op: :create_index,
+                 table: "my_app_task_item",
+                 index: "my_app_task_item_due_$uidx",
+                 columns: ["due"]
+               }
+             ] = result.tail
+    end
+
     # A non-unique string's sort key index is the index plan's to build and rename, not a
     # migration's (see Hologram.DB.IndexBuilder).
     test "builds no sort key index for an added attribute, under its name or the one a later rename gives it" do
@@ -3965,6 +4012,165 @@ defmodule Hologram.Migration.RendererTest do
              ]
     end
 
+    test "renames an enum type after the one holding its new name in an entity rename" do
+      entry = %{
+        attributes: [{:due, :enum, [values: [:a, :b]]}, {:item_due, :enum, [values: [:c, :d]]}]
+      }
+
+      assert entity_renames(MyApp.Task, MyApp.TaskItem, entry, :rename_enum_type) == [
+               {"my_app_task_item_due_$enum", "my_app_task_item_item_due_$enum"},
+               {"my_app_task_due_$enum", "my_app_task_item_due_$enum"}
+             ]
+    end
+
+    test "renames a foreign key after the one holding its new name in an entity rename" do
+      entry = %{relationships: [{:author, MyApp.Tag, []}, {:item_author, MyApp.Tag, []}]}
+
+      assert entity_renames(MyApp.Task, MyApp.TaskItem, entry, :rename_constraint) == [
+               {"my_app_task_$pk", "my_app_task_item_$pk"},
+               {"my_app_task_item_author_id_$fk", "my_app_task_item_item_author_id_$fk"},
+               {"my_app_task_author_id_$fk", "my_app_task_item_author_id_$fk"}
+             ]
+    end
+
+    test "renames a join table, with its constraints, after the one holding its new name in an entity rename" do
+      pre =
+        model(%{
+          MyApp.Tag => %{},
+          MyApp.Task => %{
+            relationships: [{:flags, [MyApp.Tag], []}, {:item_flags, [MyApp.Tag], []}]
+          }
+        })
+
+      ops = [%{op: :rename_entity_type, from: MyApp.Task, to: MyApp.TaskItem, line: 3}]
+
+      result = render(ops, pre)
+
+      assert Enum.drop(result.transactional, 2) == [
+               %{
+                 op: :rename_table,
+                 from: "my_app_task_item_flags_$join",
+                 to: "my_app_task_item_item_flags_$join"
+               },
+               %{
+                 op: :rename_constraint,
+                 table: "my_app_task_item_item_flags_$join",
+                 from: "my_app_task_item_flags_$join_$pk",
+                 to: "my_app_task_item_item_flags_$join_$pk"
+               },
+               %{
+                 op: :rename_constraint,
+                 table: "my_app_task_item_item_flags_$join",
+                 from: "my_app_task_item_flags_$join_source_id_$fk",
+                 to: "my_app_task_item_item_flags_$join_source_id_$fk"
+               },
+               %{
+                 op: :rename_constraint,
+                 table: "my_app_task_item_item_flags_$join",
+                 from: "my_app_task_item_flags_$join_target_id_$fk",
+                 to: "my_app_task_item_item_flags_$join_target_id_$fk"
+               },
+               %{
+                 op: :rename_table,
+                 from: "my_app_task_flags_$join",
+                 to: "my_app_task_item_flags_$join"
+               },
+               %{
+                 op: :rename_constraint,
+                 table: "my_app_task_item_flags_$join",
+                 from: "my_app_task_flags_$join_$pk",
+                 to: "my_app_task_item_flags_$join_$pk"
+               },
+               %{
+                 op: :rename_constraint,
+                 table: "my_app_task_item_flags_$join",
+                 from: "my_app_task_flags_$join_source_id_$fk",
+                 to: "my_app_task_item_flags_$join_source_id_$fk"
+               },
+               %{
+                 op: :rename_constraint,
+                 table: "my_app_task_item_flags_$join",
+                 from: "my_app_task_flags_$join_target_id_$fk",
+                 to: "my_app_task_item_flags_$join_target_id_$fk"
+               }
+             ]
+    end
+
+    # Names over PostgreSQL's limit are cut one by one, so here only the primary keys clash.
+    test "renames a join table after the one whose primary key holds its new primary key name" do
+      name = String.duplicate("a", 30)
+
+      entry = %{
+        relationships: [
+          {:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, [MyApp.Tag], []},
+          {:item_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa, [MyApp.Tag], []}
+        ]
+      }
+
+      from = MyApp.AccountBilling.Task
+      to = MyApp.Account.Billing.Task.Item
+
+      assert entity_renames(from, to, entry, :rename_table) == [
+               {"my_app_account_billing_task", "my_app_account_billing_task_item"},
+               {"task_item_#{name}_1c255323_$join", "task_item_item_#{name}_2bb05ca8_$join"},
+               {"task_#{name}_06ffe5a7_$join", "billing_task_item_#{name}_1c255323_$join"}
+             ]
+
+      pk_renames =
+        from
+        |> entity_renames(to, entry, :rename_constraint)
+        |> Enum.filter(fn {pre_name, _post_name} -> String.ends_with?(pre_name, "$pk") end)
+
+      assert pk_renames == [
+               {"my_app_account_billing_task_$pk", "my_app_account_billing_task_item_$pk"},
+               {"task_item_#{name}_$join_c95ee920_$pk", "item_item_#{name}_$join_48d89e32_$pk"},
+               {"task_#{name}_$join_dd51a71b_$pk", "task_item_#{name}_$join_c95ee920_$pk"}
+             ]
+    end
+
+    test "renames a unique index after the one holding its new name in an entity rename" do
+      entry = %{
+        attributes: [{:code, :integer, [unique: true]}, {:item_code, :integer, [unique: true]}]
+      }
+
+      assert entity_renames(MyApp.Task, MyApp.TaskItem, entry, :rename_index) == [
+               {"my_app_task_item_code_$uidx", "my_app_task_item_item_code_$uidx"},
+               {"my_app_task_code_$uidx", "my_app_task_item_code_$uidx"}
+             ]
+    end
+
+    test "renames a chain of names from its free end in an entity rename" do
+      entry = %{
+        attributes: [
+          {:due, :enum, [values: [:a]]},
+          {:item_due, :enum, [values: [:b]]},
+          {:item_item_due, :enum, [values: [:c]]}
+        ]
+      }
+
+      assert entity_renames(MyApp.Task, MyApp.TaskItem, entry, :rename_enum_type) == [
+               {"my_app_task_item_item_due_$enum", "my_app_task_item_item_item_due_$enum"},
+               {"my_app_task_item_due_$enum", "my_app_task_item_item_due_$enum"},
+               {"my_app_task_due_$enum", "my_app_task_item_due_$enum"}
+             ]
+    end
+
+    test "keeps the order of an entity rename's names when each new one is free by its turn" do
+      entry = %{
+        attributes: [
+          {:item_status, :enum, [values: [:a]]},
+          {:other, :enum, [values: [:b]]},
+          {:status, :enum, [values: [:c]]}
+        ]
+      }
+
+      assert entity_renames(MyApp.Task, MyApp.TaskItem, entry, :rename_enum_type) == [
+               {"my_app_task_item_status_$enum", "my_app_task_item_item_status_$enum"},
+               {"my_app_task_other_$enum", "my_app_task_item_other_$enum"},
+               {"my_app_task_status_$enum", "my_app_task_item_status_$enum"}
+             ]
+    end
+
     test "renames the derived companions with their string attribute" do
       pre = model(%{MyApp.Task => %{attributes: [{:title, :string, []}]}})
 
@@ -4227,6 +4433,33 @@ defmodule Hologram.Migration.RendererTest do
                  op: :rename_index,
                  from: "my_app_task_slug_size_$uidx",
                  to: "my_app_task_handle_size_$uidx"
+               }
+             ]
+    end
+
+    test "renames a key's index after the one holding its new name in an attribute rename" do
+      pre =
+        model(%{
+          MyApp.Task => %{
+            attributes: [{:a, :integer, []}, {:q, :integer, []}, {:z, :integer, []}],
+            uniques: [{[:a, :q], []}, {[:a, :z, :q], []}]
+          }
+        })
+
+      ops = [%{op: :rename_attribute, entity_type: MyApp.Task, from: :a, to: :a_z, line: 3}]
+
+      result = render(ops, pre)
+
+      assert Enum.filter(result.transactional, &(&1.op == :rename_index)) == [
+               %{
+                 op: :rename_index,
+                 from: "my_app_task_a_z_q_$uidx",
+                 to: "my_app_task_a_z_z_q_$uidx"
+               },
+               %{
+                 op: :rename_index,
+                 from: "my_app_task_a_q_$uidx",
+                 to: "my_app_task_a_z_q_$uidx"
                }
              ]
     end
