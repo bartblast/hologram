@@ -5028,9 +5028,9 @@ const Erlang = {
       }
     }
 
-    const error = new HologramBoxedError(reason);
+    const error = HologramBoxedError.underived(reason);
 
-    // The constructor snapshot still contains the dispatch frames of
+    // The snapshot the error took still contains the dispatch frames of
     // :erlang.error itself - the BEAM never shows erlang:error in a trace.
     const frames = error.stacktrace;
 
@@ -5077,7 +5077,7 @@ const Erlang = {
     error.stacktrace = [raisingFrame, ...frames.slice(callerIndex + 1)];
 
     // Message derivation may read args and error_info from the raising
-    // frame, so the struct and message re-derive against the fixed trace.
+    // frame, so the struct and message derive against the fixed trace.
     error.rederive(Type.list(error.stacktrace.map(ERTS.callStack.boxFrame)));
 
     throw error;
@@ -8022,11 +8022,11 @@ const Erlang = {
       }
     }
 
-    const error = new HologramBoxedError(reason, kind);
+    const error = HologramBoxedError.underived(reason, kind);
 
     // The given boxed trace replaces the construction-time snapshot verbatim,
     // matching the BEAM - this is what makes reraise preserve traces. The
-    // struct and message re-derive against it, since they may read its top
+    // struct and message derive against it, since they may read its top
     // frame and the message shows it.
     error.stacktrace = stacktrace;
     error.rederive(stacktrace);
