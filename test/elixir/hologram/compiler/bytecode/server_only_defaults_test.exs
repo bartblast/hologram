@@ -1123,4 +1123,18 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaultsTest do
       assert list_hidden(binary) == []
     end
   end
+
+  test "validation_opts/0" do
+    assert validation_opts() == [
+             :format,
+             :in,
+             :length,
+             :max,
+             :max_length,
+             :min,
+             :min_length,
+             :optional,
+             :unique
+           ]
+  end
 end

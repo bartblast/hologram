@@ -47,6 +47,20 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
   # :default.
   @info_struct_keys [:default, :field, :required]
 
+  # The options left out of a server-only attribute's options in the code the client gets, since a
+  # pattern or a bound can spell the default.
+  @validation_opts [
+    :format,
+    :in,
+    :length,
+    :max,
+    :max_length,
+    :min,
+    :min_length,
+    :optional,
+    :unique
+  ]
+
   @doc """
   Returns the given BEAM binary with the defaults of server-only attributes hidden (see the
   moduledoc), or the same binary when there is nothing to hide, or the module isn't compiled by
@@ -104,6 +118,16 @@ defmodule Hologram.Compiler.Bytecode.ServerOnlyDefaults do
         []
     end
   end
+
+  @doc """
+  Returns the names of the attribute options that a written value is judged against, sorted.
+
+  They are left out of a server-only attribute's options in the code the client gets (see
+  `Hologram.Compiler.hide_server_only_defaults/2`), and the client's data model carries them for
+  the other attributes.
+  """
+  @spec validation_opts() :: [atom]
+  def validation_opts, do: @validation_opts
 
   # The value as a literal of the given kind of map field, see sentinel/3.
   defp as_field_kind({:map, anno, fields}, kind) do

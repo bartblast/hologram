@@ -11,6 +11,7 @@ defmodule Hologram.Compiler do
   alias Hologram.Commons.TaskUtils
   alias Hologram.Commons.Types, as: T
   alias Hologram.Compiler.Bytecode
+  alias Hologram.Compiler.Bytecode.ServerOnlyDefaults
   alias Hologram.Compiler.Bytecode.SharedNames
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
@@ -44,26 +45,6 @@ defmodule Hologram.Compiler do
   alias Hologram.Runtime.Serializer
   alias Hologram.Sync.Fill
   alias Hologram.Sync.Frame
-
-  # The options a write is judged against, which is why they are the ones baked into the client's
-  # model, bar those of a server-only attribute, which stay on the server. They are baked as the
-  # validator applies them, defaults included, such as a text attribute's min_length of 1. What is
-  # missing from the list is missing on purpose: :values already travels as the entry's enum values,
-  # :default as its defaults, and :server_only as the names a client is told it may not have.
-  #
-  # They are also the options left out of a server-only attribute's options in the code the client
-  # gets, see hide_server_only_defaults/2, since a pattern or a bound can spell the default.
-  @baked_constraint_opts [
-    :format,
-    :in,
-    :length,
-    :max,
-    :max_length,
-    :min,
-    :min_length,
-    :optional,
-    :unique
-  ]
 
   # The MFAs whose presence in a page's client code makes the page a permission checker - one
   # that reads grant rows in the browser. The grant verbs join can?/3 because each asks the gate
@@ -5274,7 +5255,7 @@ defmodule Hologram.Compiler do
 
       items
       |> Enum.reject(fn %IR.TupleType{data: [key, _value]} ->
-        key.value in @baked_constraint_opts
+        key.value in ServerOnlyDefaults.validation_opts()
       end)
       |> Enum.map(fn
         %IR.TupleType{data: [%IR.AtomType{value: :default} = key, _value]} ->
@@ -6795,6 +6776,10 @@ defmodule Hologram.Compiler do
   # Validator.effective_opts/2). A server-only attribute is left out whatever it declares: the
   # client is sent no value of it to judge.
   #
+  # The options are those of ServerOnlyDefaults.validation_opts/0. What is missing from them is
+  # missing on purpose: :values already travels as the entry's enum values, :default as its
+  # defaults, and :server_only as the names a client is told it may not have.
+  #
   # The inner keys are the option names as Elixir spells them (min_length, not minLength) rather
   # than in the camelCase of their neighbours, because they are also the words a violation is
   # reported in - one spelling, written by the build and read back in the answer.
@@ -6810,7 +6795,7 @@ defmodule Hologram.Compiler do
     |> Enum.filter(fn {name, _type, opts} ->
       name not in server_only_names and
         (Map.has_key?(max_bytes, name) or
-           Enum.any?(@baked_constraint_opts, &Keyword.has_key?(opts, &1)))
+           Enum.any?(ServerOnlyDefaults.validation_opts(), &Keyword.has_key?(opts, &1)))
     end)
     |> Enum.map(fn {name, _type, opts} ->
       {Atom.to_string(name),
@@ -6824,7 +6809,7 @@ defmodule Hologram.Compiler do
   # one index entry among its fields - so the client is handed the answer, not the rule.
   defp render_attribute_constraints(opts, max_bytes, encode_term) do
     opts_entries =
-      Enum.flat_map(@baked_constraint_opts, fn key ->
+      Enum.flat_map(ServerOnlyDefaults.validation_opts(), fn key ->
         case Keyword.fetch(opts, key) do
           {:ok, value} ->
             [{Atom.to_string(key), render_constraint_value(key, value, encode_term)}]
