@@ -998,6 +998,58 @@ defmodule Hologram.Test.DifferentialTest do
     end
   end
 
+  describe "assert_runs_like_beam_in_both_compilers/3" do
+    test "runs the JS of each compiler in its own folder", %{tmp_dir: tmp_dir} do
+      assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+        args: %{{:reverse, 1} => [[[1, 2]]]},
+        calls: 0,
+        only: [reverse: 1]
+      )
+
+      [bytecode_js, ir_js] =
+        for dir <- ["bytecode", "ir"] do
+          [tmp_dir, dir, "run.mjs"]
+          |> Path.join()
+          |> File.read!()
+        end
+
+      refute bytecode_js =~ "defineElixirFunction"
+      assert ir_js =~ "defineElixirFunction"
+    end
+
+    # Node runs in the folder of its run.
+    test "raises the error of the IR run's node", %{tmp_dir: tmp_dir} do
+      setup_js = """
+      if (process.cwd().endsWith("ir")) throw new Error("planted");
+      """
+
+      assert_raise RuntimeError, ~r/node failed.*planted/s, fn ->
+        assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+          args: %{{:reverse, 1} => [[[1, 2]]]},
+          calls: 0,
+          only: [reverse: 1],
+          setup_js: setup_js
+        )
+      end
+    end
+
+    # The BEAM and the JS of the bytecode run a loop the Erlang compiler inlined, which doesn't check
+    # the function first, and the JS of the IR does.
+    test "flunks on a difference in the IR run alone", %{tmp_dir: tmp_dir} do
+      fun = MadeFun.build(2, {{:value, {1, 2}}})
+
+      assert_raise ExUnit.AssertionError,
+                   ~r/^\s*Enum compiled from IR with seed .*map_reduce/s,
+                   fn ->
+                     assert_runs_like_beam_in_both_compilers(Enum, tmp_dir,
+                       args: %{{:map_reduce, 3} => [[[1], 0, fun], [[1], 0, 19]]},
+                       calls: 0,
+                       only: [map_reduce: 3]
+                     )
+                   end
+    end
+  end
+
   # grow/1 builds a list of 2 M words in under 100 ms, so it's dropped by the heap limit, not the time
   # limit, which it would finish under.
   test "a module run drops a BEAM call past the heap limit", %{tmp_dir: tmp_dir} do

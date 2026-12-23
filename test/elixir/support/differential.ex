@@ -604,8 +604,7 @@ defmodule Hologram.Test.Differential do
       main_js: main_js,
       missing: removed_exports ++ ir_calls ++ other_removed_exports,
       opts: opts,
-      other_beam_files: other_beam_files,
-      other_modules_js: nil,
+      other_modules_opt: {:other_modules, other_beam_files},
       ran_functions: for({function, {:ok, _calls}} <- generated, do: function),
       skipped_functions: skipped_functions
     }
@@ -614,9 +613,17 @@ defmodule Hologram.Test.Differential do
   # Runs the prepared calls on JS, compiled with the given mode options, and compares their results
   # with the BEAM's.
   defp run_mode(prepared, tmp_dir, mode) do
+    js_results =
+      prepared
+      |> js_run_args(mode)
+      |> run_js_calls(tmp_dir)
+
+    compare_run(prepared, js_results)
+  end
+
+  defp compare_run(prepared, js_results) do
     %{beam_calls: beam_calls, limited_calls: limited_calls, opts: opts} = prepared
 
-    js_results = run_js_calls(prepared, tmp_dir, mode)
     compare_opts = [ignore_made_up_names: opts[:compiler] == :ir]
 
     compared =
@@ -747,9 +754,10 @@ defmodule Hologram.Test.Differential do
 
   @doc """
   Does what `assert_module_runs_like_beam/3` does twice, with the Elixir module compiled from its
-  bytecode and then from its IR, with the same options. The BEAM runs each call only once, and the
-  other modules are compiled only once. Takes the options of `run_module/3`, except `:compiler`,
-  `:pausable` and `:stacktraces?`, and:
+  bytecode and from its IR, with the same options. The BEAM runs each call only once, and the other
+  modules are compiled only once. The JS of both runs at the same time, each in its own folder of
+  the tmp dir, and the bytecode run is checked first. Takes the options of `run_module/3`, except
+  `:compiler`, `:pausable` and `:stacktraces?`, and:
 
     * `:ir` - options for the run from IR alone: `:known` and `:skipped` are added to the ones of
       both runs, and `:except` lists the `name: arity` functions it leaves out (default: none)
@@ -786,24 +794,65 @@ defmodule Hologram.Test.Differential do
     {run, _output} =
       with_io(:stderr, fn ->
         prepared = prepare_run(module, bytecode_run_opts)
+        {:other_modules, other_beam_files} = prepared.other_modules_opt
 
-        other_modules_js =
-          BytecodeRunner.other_modules_js(prepared.other_beam_files, prepared.opts[:families])
+        prepared_other_modules =
+          BytecodeRunner.prepare_other_modules(other_beam_files, prepared.opts[:families])
 
-        shared = %{prepared | other_modules_js: other_modules_js}
+        bytecode_prepared = %{
+          prepared
+          | other_modules_opt: {:prepared_other_modules, prepared_other_modules}
+        }
 
-        shared
-        |> run_mode(tmp_dir, [])
+        ir_prepared = as_ir_run(bytecode_prepared, ir_run_opts)
+
+        {bytecode_js_results, ir_js_results} =
+          run_js_calls_in_both(bytecode_prepared, ir_prepared, tmp_dir)
+
+        bytecode_prepared
+        |> compare_run(bytecode_js_results)
         |> check_run([], bytecode_run_opts)
 
-        shared
-        |> as_ir_run(ir_run_opts)
-        |> run_mode(tmp_dir, [])
+        ir_prepared
+        |> compare_run(ir_js_results)
         |> check_run([], ir_run_opts)
       end)
 
     run
   end
+
+  # Each run writes its script under the same name, so each gets its own folder. When one of them
+  # raises, the other still ends before the error goes on, since node would outlive a run killed
+  # halfway.
+  defp run_js_calls_in_both(bytecode_prepared, ir_prepared, tmp_dir) do
+    bytecode_dir = Path.join(tmp_dir, "bytecode")
+    ir_dir = Path.join(tmp_dir, "ir")
+    Enum.each([bytecode_dir, ir_dir], &File.mkdir_p!/1)
+
+    # Taken out here, so that only what the run needs is copied to the task.
+    ir_args = js_run_args(ir_prepared, [])
+    ir_task = Task.async(fn -> try_run_js_calls(ir_args, ir_dir) end)
+
+    bytecode_outcome =
+      bytecode_prepared
+      |> js_run_args([])
+      |> try_run_js_calls(bytecode_dir)
+
+    # The node run has its own timeout, and the test has ExUnit's.
+    ir_outcome = Task.await(ir_task, :infinity)
+
+    {js_results!(bytecode_outcome), js_results!(ir_outcome)}
+  end
+
+  defp try_run_js_calls(run_args, tmp_dir) do
+    {:ok, run_js_calls(run_args, tmp_dir)}
+  rescue
+    error -> {:raised, error, __STACKTRACE__}
+  end
+
+  defp js_results!({:ok, js_results}), do: js_results
+
+  defp js_results!({:raised, error, stacktrace}), do: reraise(error, stacktrace)
 
   # The run prepared for the module's bytecode, as prepare_run/2 prepares it for the module's IR with
   # the given options, whose :only holds some of the prepared functions.
@@ -935,24 +984,25 @@ defmodule Hologram.Test.Differential do
     {beam_files, Enum.concat(removed_exports)}
   end
 
-  defp run_js_calls(%{beam_calls: []}, _tmp_dir, _mode), do: []
-
-  defp run_js_calls(prepared, tmp_dir, mode) do
+  # What the JS run of the prepared calls needs, without the rest of the prepared run.
+  defp js_run_args(prepared, mode) do
     # The args are terms the BEAM gets too, so a {:js, expression} tuple among them is a plain
     # tuple, not JS.
-    BytecodeRunner.run_js_with_stacktrace(
-      prepared.beam_file,
-      prepared.beam_calls,
-      tmp_dir,
+    run_opts =
       [
+        prepared.other_modules_opt,
         js_args: false,
         main_js: prepared.main_js,
-        missing: prepared.missing,
-        other_modules: prepared.other_beam_files,
-        other_modules_js: prepared.other_modules_js
+        missing: prepared.missing
       ] ++ mode ++ Keyword.take(prepared.opts, [:families, :setup_js])
-    )
+
+    {prepared.beam_file, prepared.beam_calls, run_opts}
   end
+
+  defp run_js_calls({_beam_file, [], _run_opts}, _tmp_dir), do: []
+
+  defp run_js_calls({beam_file, calls, run_opts}, tmp_dir),
+    do: BytecodeRunner.run_js_with_stacktrace(beam_file, calls, tmp_dir, run_opts)
 
   defp tally({call, _beam_result, _js_result, comparison}, run, known) do
     case comparison do
