@@ -515,26 +515,6 @@ export default class RegexParser {
     return range;
   }
 
-  // Validates a code point produced by a \x{}, \o{} or \N{U+} escape,
-  // raising at the current position (just past the digits).
-  #checkCodePointValue(value) {
-    const maxCodePoint = this.#unicode ? 0x10ffff : 0xff;
-
-    if (value > maxCodePoint) {
-      throw new RegexParseError(
-        "character code point value in \\x{} or \\o{} is too large",
-        this.#position,
-      );
-    }
-
-    if (this.#unicode && value >= 0xd800 && value <= 0xdfff) {
-      throw new RegexParseError(
-        "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)",
-        this.#position,
-      );
-    }
-  }
-
   // Enforces PCRE2 lookbehind length limits, raising at the position of the
   // lookbehind's opening parenthesis. A lookbehind with a variable-length
   // branch caps every branch at 255 chars, an all-fixed one at 65535.
@@ -719,30 +699,62 @@ export default class RegexParser {
     return {type: "literal", codePoint: this.#takeCodePoint()};
   }
 
-  // Parses the digit run of a braced escape and returns its value, with
-  // the position left at the closing brace. A missing closing brace is
-  // reported after the offending character, or at the pattern end when the
-  // digits run to it.
-  #parseBracedDigits(isDigit, radix, unterminatedMessage) {
-    const digitsStart = this.#position;
-
-    while (isDigit(this.#peek())) this.#position++;
-
-    if (this.#peek() !== "}") {
-      throw new RegexParseError(
-        unterminatedMessage,
-        Math.min(this.#position + 1, this.#source.length),
-      );
-    }
-
-    if (this.#position === digitsStart) {
+  // Parses the digits of a braced escape and the closing brace, with the
+  // position at the first digit, and returns the code point. Like PCRE2, it
+  // checks the value before the closing brace, and reads no digits followed by
+  // a space or tab as 0, which only \N{U+ } can have.
+  #parseBracedDigits(isDigit, radix, invalidDigitMessage) {
+    if (this.#atEnd() || this.#peek() === "}") {
       throw new RegexParseError(
         "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}",
         this.#position,
       );
     }
 
-    return parseInt(this.#source.slice(digitsStart, this.#position), radix);
+    const maxCodePoint = this.#unicode ? 0x10ffff : 0xff;
+    let value = 0;
+
+    while (value <= maxCodePoint && isDigit(this.#peek())) {
+      value = value * radix + parseInt(this.#peek(), radix);
+      this.#position++;
+    }
+
+    this.#skipSpacesAndTabs();
+
+    if (value > maxCodePoint) {
+      while (isDigit(this.#peek())) this.#position++;
+
+      throw new RegexParseError(
+        "character code point value in \\x{} or \\o{} is too large",
+        this.#position,
+      );
+    }
+
+    if (this.#unicode && value >= 0xd800 && value <= 0xdfff) {
+      throw new RegexParseError(
+        "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)",
+        this.#position,
+      );
+    }
+
+    if (this.#peek() !== "}") {
+      // The error is reported after the offending char
+      if (!this.#atEnd()) this.#takeCodePoint();
+
+      throw new RegexParseError(invalidDigitMessage, this.#position);
+    }
+
+    this.#position++;
+
+    return value;
+  }
+
+  #parseBracedHexDigits() {
+    return this.#parseBracedDigits(
+      (char) => this.#isHexDigit(char),
+      16,
+      "non-hex character in \\x{} (closing brace missing?)",
+    );
   }
 
   // Parses a (?|...) branch reset group, with the position at the |.
@@ -971,7 +983,13 @@ export default class RegexParser {
 
     if (char === "N") {
       this.#position++;
-      this.#raiseIfNamedChar();
+
+      const codePoint = this.#tryParseNamedCodePoint();
+
+      if (codePoint !== null) return codePoint;
+
+      if (this.#peek() === "{") this.#raiseNamedCharError();
+
       throw new RegexParseError(
         "\\N is not supported in a class",
         this.#position,
@@ -1686,17 +1704,9 @@ export default class RegexParser {
   #parseHexEscape() {
     if (this.#peek() === "{") {
       this.#position++;
+      this.#skipSpacesAndTabs();
 
-      const value = this.#parseBracedDigits(
-        (char) => this.#isHexDigit(char),
-        16,
-        "non-hex character in \\x{} (closing brace missing?)",
-      );
-
-      this.#checkCodePointValue(value);
-      this.#position++;
-
-      return value;
+      return this.#parseBracedHexDigits();
     }
 
     const digitsStart = this.#position;
@@ -1808,35 +1818,27 @@ export default class RegexParser {
     );
   }
 
-  // Parses \N (not-newline) or the \N{U+hhhh} code point form,
-  // with the position at the N.
+  // Parses \N (not-newline), which a quantifier can follow, or the \N{U+hhhh}
+  // code point form, with the position at the N.
   #parseNotNewlineEscape() {
     this.#position++;
 
-    if (this.#peek() !== "{") return {type: "notNewline"};
+    const codePoint = this.#tryParseNamedCodePoint();
 
-    this.#raiseIfNamedChar();
+    if (codePoint !== null) return {type: "literal", codePoint: codePoint};
 
-    this.#position += 3;
+    if (this.#peek() === "{") {
+      const escapeEnd = this.#position;
 
-    const value = this.#parseBracedDigits(
-      (char) => this.#isHexDigit(char),
-      16,
-      "non-hex character in \\x{} (closing brace missing?)",
-    );
+      // Only checked here, the quantifier is parsed after the atom
+      if (this.#tryParseBraceBounds(escapeEnd) === null) {
+        this.#raiseNamedCharError();
+      }
 
-    if (this.#unicode) this.#checkCodePointValue(value);
-
-    this.#position++;
-
-    if (!this.#unicode) {
-      throw new RegexParseError(
-        "\\N{U+dddd} is supported only in Unicode (UTF) mode",
-        this.#position,
-      );
+      this.#position = escapeEnd;
     }
 
-    return {type: "literal", codePoint: value};
+    return {type: "notNewline"};
   }
 
   // Parses a \o{ddd...} octal escape, with the position just past the o.
@@ -1849,17 +1851,13 @@ export default class RegexParser {
     }
 
     this.#position++;
+    this.#skipSpacesAndTabs();
 
-    const value = this.#parseBracedDigits(
+    return this.#parseBracedDigits(
       (char) => this.#isOctalDigit(char),
       8,
       "non-octal character in \\o{} (closing brace missing?)",
     );
-
-    this.#checkCodePointValue(value);
-    this.#position++;
-
-    return value;
   }
 
   // Parses an octal escape of up to 3 octal digits, with the position
@@ -2303,20 +2301,6 @@ export default class RegexParser {
     );
   }
 
-  // Raises on the \N{name} form, with the position past the N. The \N{U+hhhh}
-  // form is left to the caller.
-  #raiseIfNamedChar() {
-    if (
-      this.#peek() === "{" &&
-      !this.#source.startsWith("{U+", this.#position)
-    ) {
-      throw new RegexParseError(
-        "PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u",
-        this.#position + 1,
-      );
-    }
-  }
-
   // Detects the common mistake of using [:name:] as a whole class,
   // e.g. [:alpha:] instead of [[:alpha:]], and the unsupported [.name.] and
   // [=name=], matching PCRE2 behavior.
@@ -2330,6 +2314,14 @@ export default class RegexParser {
         ? "POSIX named classes are supported only within a class"
         : "POSIX collating elements are not supported",
       end,
+    );
+  }
+
+  // Raises on the \N{name} form, with the position at the {.
+  #raiseNamedCharError() {
+    throw new RegexParseError(
+      "PCRE2 does not support \\F, \\L, \\l, \\N{name}, \\U, or \\u",
+      this.#position + 1,
     );
   }
 
@@ -2512,6 +2504,10 @@ export default class RegexParser {
     }
   }
 
+  #skipSpacesAndTabs() {
+    while (this.#peek() === " " || this.#peek() === "\t") this.#position++;
+  }
+
   // Reads the code point at the position and advances past it.
   #takeCodePoint() {
     const codePoint = this.#source.codePointAt(this.#position);
@@ -2524,40 +2520,38 @@ export default class RegexParser {
   // numbers are allowed, matching PCRE2 behavior.
   // Returns null (without consuming) when the braces don't form a valid spec,
   // in which case { is a literal, matching PCRE2 behavior.
-  #tryParseBraceBounds() {
+  // Errors are reported at the given position, or by default where the scan
+  // found them.
+  #tryParseBraceBounds(errorPosition = null) {
     const source = this.#source;
-    let scanPosition = this.#position + 1;
+    const start = this.#position;
 
-    const skipSpacesAndTabs = () => {
-      while (source[scanPosition] === " " || source[scanPosition] === "\t") {
-        scanPosition++;
-      }
-    };
+    this.#position++;
+    this.#skipSpacesAndTabs();
 
-    skipSpacesAndTabs();
+    const minStart = this.#position;
+    while (this.#isDigit(this.#peek())) this.#position++;
+    const minDigitCount = this.#position - minStart;
 
-    const minStart = scanPosition;
-    while (this.#isDigit(source[scanPosition])) scanPosition++;
-    const minDigitCount = scanPosition - minStart;
-
-    skipSpacesAndTabs();
+    this.#skipSpacesAndTabs();
 
     let hasComma = false;
-    if (source[scanPosition] === ",") {
+    if (this.#peek() === ",") {
       hasComma = true;
-      scanPosition++;
-      skipSpacesAndTabs();
+      this.#position++;
+      this.#skipSpacesAndTabs();
     }
 
-    const maxStart = scanPosition;
-    while (this.#isDigit(source[scanPosition])) scanPosition++;
-    const maxDigitCount = scanPosition - maxStart;
+    const maxStart = this.#position;
+    while (hasComma && this.#isDigit(this.#peek())) this.#position++;
+    const maxDigitCount = this.#position - maxStart;
 
-    skipSpacesAndTabs();
+    this.#skipSpacesAndTabs();
 
-    if (source[scanPosition] !== "}") return null;
-
-    if (minDigitCount === 0 && !(hasComma && maxDigitCount > 0)) return null;
+    if (this.#peek() !== "}" || (minDigitCount === 0 && maxDigitCount === 0)) {
+      this.#position = start;
+      return null;
+    }
 
     const min =
       minDigitCount > 0
@@ -2567,7 +2561,7 @@ export default class RegexParser {
     if (min > MAX_QUANTIFIER_BOUND) {
       throw new RegexParseError(
         "number too big in {} quantifier",
-        minStart + minDigitCount,
+        errorPosition ?? minStart + minDigitCount,
       );
     }
 
@@ -2578,24 +2572,24 @@ export default class RegexParser {
     } else if (maxDigitCount === 0) {
       max = null;
     } else {
-      max = Number(source.slice(maxStart, scanPosition));
+      max = Number(source.slice(maxStart, this.#position));
 
       if (max > MAX_QUANTIFIER_BOUND) {
         throw new RegexParseError(
           "number too big in {} quantifier",
-          scanPosition,
+          errorPosition ?? this.#position,
         );
       }
 
       if (min > max) {
         throw new RegexParseError(
           "numbers out of order in {} quantifier",
-          scanPosition,
+          errorPosition ?? this.#position,
         );
       }
     }
 
-    this.#position = scanPosition + 1;
+    this.#position++;
 
     return {min: min, max: max};
   }
@@ -2654,6 +2648,37 @@ export default class RegexParser {
     if (!this.#isAlphanumeric(char)) return this.#takeCodePoint();
 
     return null;
+  }
+
+  // Parses the \N{U+hhh...} form of \N and returns its code point, with the
+  // position just past the N. Returns null (without consuming) for the other
+  // forms.
+  #tryParseNamedCodePoint() {
+    if (this.#peek() !== "{") return null;
+
+    const start = this.#position;
+
+    this.#position++;
+    this.#skipSpacesAndTabs();
+
+    if (!this.#source.startsWith("U+", this.#position)) {
+      this.#position = start;
+      return null;
+    }
+
+    this.#position += 2;
+
+    if (this.#unicode) return this.#parseBracedHexDigits();
+
+    // PCRE2 reports the error past the whole escape, whatever the digits are
+    while (this.#isHexDigit(this.#peek())) this.#position++;
+    this.#skipSpacesAndTabs();
+    if (this.#peek() === "}") this.#position++;
+
+    throw new RegexParseError(
+      "\\N{U+dddd} is supported only in Unicode (UTF) mode",
+      this.#position,
+    );
   }
 
   // Parses the *, +, ? or {} of a quantifier, without its mode.

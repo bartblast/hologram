@@ -1353,6 +1353,21 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses \\N{U+hhhh} as range endpoints", () => {
+        assert.deepEqual(
+          RegexParser.parse("[\\N{ U+41 }-\\N{U+43}]", {unicode: true}),
+          RegexParser.parse("[A-C]"),
+        );
+      });
+
+      it("raises on \\N{U+hhhh} in class in 8-bit mode", () => {
+        assertRegexParseError(
+          "[\\N{U+41}]",
+          "\\N{U+dddd} is supported only in Unicode (UTF) mode",
+          9,
+        );
+      });
+
       it("raises on \\N in class", () => {
         assertRegexParseError("[\\N]", "\\N is not supported in a class", 3);
       });
@@ -1966,6 +1981,34 @@ describe("RegexParser", () => {
         );
       });
 
+      it("parses \\N{U+hhhh} with spaces", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\N{ U+41 }", {unicode: true}),
+          lit("A"),
+        );
+      });
+
+      it("parses \\N{U+} with a space and no digits as NUL", () => {
+        assert.deepEqual(RegexParser.parse("\\N{U+ }", {unicode: true}), {
+          type: "literal",
+          codePoint: 0,
+        });
+      });
+
+      it("parses \\N with a brace quantifier", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\N{2}"),
+          quant(2, 2, "greedy", {type: "notNewline"}),
+        );
+      });
+
+      it("parses \\N with a lazy brace quantifier with spaces", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\N{ 2 , 3 }?"),
+          quant(2, 3, "lazy", {type: "notNewline"}),
+        );
+      });
+
       it("parses simple character escapes", () => {
         assert.deepEqual(
           RegexParser.parse("\\a\\e\\f\\n\\r\\t"),
@@ -2016,6 +2059,10 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses \\x{} with spaces and tabs around the digits", () => {
+        assert.deepEqual(RegexParser.parse("\\x{ \t41 \t}"), lit("A"));
+      });
+
       it("parses \\0 as NUL", () => {
         assert.deepEqual(RegexParser.parse("\\0"), {
           type: "literal",
@@ -2039,6 +2086,10 @@ describe("RegexParser", () => {
 
       it("parses \\o{ddd...}", () => {
         assert.deepEqual(RegexParser.parse("\\o{101}"), lit("A"));
+      });
+
+      it("parses \\o{} with spaces around the digits", () => {
+        assert.deepEqual(RegexParser.parse("\\o{ 101 }"), lit("A"));
       });
 
       it("parses \\c with uppercase letter", () => {
@@ -2181,11 +2232,44 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on \\x{} with only spaces", () => {
+        assertRegexParseError(
+          "\\x{ }",
+          "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}",
+          4,
+        );
+      });
+
+      it("raises on \\x{ at end of pattern", () => {
+        assertRegexParseError(
+          "\\x{",
+          "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}",
+          3,
+        );
+      });
+
       it("raises on non-hex character in \\x{}", () => {
         assertRegexParseError(
           "\\x{4g}",
           "non-hex character in \\x{} (closing brace missing?)",
           5,
+        );
+      });
+
+      it("raises on a space between the digits of \\x{}", () => {
+        assertRegexParseError(
+          "\\x{4 1}",
+          "non-hex character in \\x{} (closing brace missing?)",
+          6,
+        );
+      });
+
+      it("raises past a non-BMP character in \\x{}", () => {
+        assertRegexParseError(
+          "\\x{\ud83d\ude00}",
+          "non-hex character in \\x{} (closing brace missing?)",
+          5,
+          {unicode: true},
         );
       });
 
@@ -2205,6 +2289,22 @@ describe("RegexParser", () => {
         );
       });
 
+      it("raises on too large \\x{} value past the remaining digits", () => {
+        assertRegexParseError(
+          "\\x{100 7 7}",
+          "character code point value in \\x{} or \\o{} is too large",
+          8,
+        );
+      });
+
+      it("raises on too large \\x{} value before a missing closing brace", () => {
+        assertRegexParseError(
+          "\\x{1000zz",
+          "character code point value in \\x{} or \\o{} is too large",
+          7,
+        );
+      });
+
       it("raises on \\x{} value too large for unicode mode", () => {
         assertRegexParseError(
           "\\x{110000}",
@@ -2217,6 +2317,15 @@ describe("RegexParser", () => {
       it("raises on \\x{} surrogate value in unicode mode", () => {
         assertRegexParseError(
           "\\x{d800}",
+          "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)",
+          7,
+          {unicode: true},
+        );
+      });
+
+      it("raises on \\x{} surrogate value before a missing closing brace", () => {
+        assertRegexParseError(
+          "\\x{d800",
           "disallowed Unicode code point (>= 0xd800 && <= 0xdfff)",
           7,
           {unicode: true},
@@ -2254,6 +2363,24 @@ describe("RegexParser", () => {
       it("raises on \\N{U+} without closing brace in unicode mode", () => {
         assertRegexParseError(
           "\\N{U+41",
+          "non-hex character in \\x{} (closing brace missing?)",
+          7,
+          {unicode: true},
+        );
+      });
+
+      it("raises on \\N{U+ at end of pattern in unicode mode", () => {
+        assertRegexParseError(
+          "\\N{U+",
+          "digits missing after \\x or in \\x{} or \\o{} or \\N{U+}",
+          5,
+          {unicode: true},
+        );
+      });
+
+      it("raises on a space before the digits of \\N{U+}", () => {
+        assertRegexParseError(
+          "\\N{U+ 41}",
           "non-hex character in \\x{} (closing brace missing?)",
           7,
           {unicode: true},
@@ -2305,6 +2432,30 @@ describe("RegexParser", () => {
           "\\N{U+41}",
           "\\N{U+dddd} is supported only in Unicode (UTF) mode",
           8,
+        );
+      });
+
+      it("raises on \\N{U+} with invalid digits in 8-bit mode", () => {
+        assertRegexParseError(
+          "\\N{U+zz}",
+          "\\N{U+dddd} is supported only in Unicode (UTF) mode",
+          5,
+        );
+      });
+
+      it("raises on \\N with brace quantifier bounds out of order", () => {
+        assertRegexParseError(
+          "\\N{3,2}",
+          "numbers out of order in {} quantifier",
+          2,
+        );
+      });
+
+      it("raises on \\N with a too big brace quantifier bound", () => {
+        assertRegexParseError(
+          "\\N{99999}",
+          "number too big in {} quantifier",
+          2,
         );
       });
     });
@@ -3339,6 +3490,13 @@ describe("RegexParser", () => {
         assert.deepEqual(
           RegexParser.parse("a{2,"),
           concat(lit("a"), lit("{"), lit("2"), lit(",")),
+        );
+      });
+
+      it("parses two bounds without a comma as literals", () => {
+        assert.deepEqual(
+          RegexParser.parse("a{2 3}"),
+          concat(...Array.from("a{2 3}", lit)),
         );
       });
 

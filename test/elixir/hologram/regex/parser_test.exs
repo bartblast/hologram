@@ -94,6 +94,10 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("a{x}", []) == {:ok, concat([lit(?a), lit(?{), lit(?x), lit(?})])}
     end
 
+    test "{n m} without a comma isn't a quantifier" do
+      assert parse("a{2 3}", []) == {:ok, concat(Enum.map(~c"a{2 3}", &lit/1))}
+    end
+
     test "applies to the last item only" do
       assert parse("ab+", []) == {:ok, concat([lit(?a), quantifier(1, nil, "greedy", lit(?b))])}
     end
@@ -208,6 +212,10 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("\\x{1F600}", [:unicode]) == {:ok, lit(0x1F600)}
     end
 
+    test "\\x{} with spaces and tabs around the digits" do
+      assert parse("\\x{ \t41 \t}", []) == {:ok, lit(?A)}
+    end
+
     test "\\101" do
       assert parse("\\101", []) == {:ok, lit(?A)}
     end
@@ -218,6 +226,10 @@ defmodule Hologram.Regex.ParserTest do
 
     test "\\o{101}" do
       assert parse("\\o{101}", []) == {:ok, lit(?A)}
+    end
+
+    test "\\o{} with spaces around the digits" do
+      assert parse("\\o{ 101 }", []) == {:ok, lit(?A)}
     end
 
     test "\\1 after a group" do
@@ -275,9 +287,21 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("\\N{U+41}", [:unicode]) == {:ok, lit(?A)}
     end
 
-    # The client's parser refuses a brace after \N unless it's \N{U+...}, so this stays a gap
+    test "\\N{U+41} with spaces" do
+      assert parse("\\N{ U+41 }", [:unicode]) == {:ok, lit(?A)}
+    end
+
+    test "\\N{U+ } without digits" do
+      assert parse("\\N{U+ }", [:unicode]) == {:ok, lit(0)}
+    end
+
+    test "\\N{U+41} in a class" do
+      assert parse("[\\N{U+41}-\\N{U+43}]", [:unicode]) ==
+               {:ok, {:class, false, [{:range, ?A, ?C}]}}
+    end
+
     test "\\N with a brace quantifier" do
-      assert parse("\\N{2}", []) == :error
+      assert parse("\\N{2}", []) == {:ok, quantifier(2, 2, "greedy", {:not_newline})}
     end
 
     test "\\pL" do

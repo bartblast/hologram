@@ -260,12 +260,17 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_atom([code_point | rest], state), do: {{:literal, code_point}, rest, state}
 
-  # Parses a braced digit run with the chars past the {, up to the closing }.
+  # Parses the digits of a braced escape and the closing }, with the chars at the first digit. No
+  # digits followed by a space or tab are read as 0, matching PCRE2 behavior, which only \N{U+ } can
+  # have.
+  defp parse_braced_digits([?} | _rest], _digit?, _radix), do: unsupported()
+
   defp parse_braced_digits(chars, digit?, radix) do
-    case Enum.split_while(chars, digit?) do
-      {[], _rest} -> unsupported()
-      {digits, [?} | rest]} -> {List.to_integer(digits, radix), rest}
-      {_digits, _rest} -> unsupported()
+    {digits, rest} = Enum.split_while(chars, digit?)
+
+    case skip_spaces_and_tabs(rest) do
+      [?} | rest] -> {List.to_integer([?0 | digits], radix), rest}
+      _invalid -> unsupported()
     end
   end
 
@@ -395,6 +400,11 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_class_char_escape([char | _rest] = chars) when char in ?0..?7 do
     parse_octal_escape(chars)
+  end
+
+  # Ports the \N branch of the client's #parseClassSingleCodePoint. A plain \N is invalid in a class.
+  defp parse_class_char_escape([?N | rest]) do
+    try_parse_named_code_point(rest) || unsupported()
   end
 
   defp parse_class_char_escape(chars), do: parse_char_escape(chars)
@@ -753,7 +763,11 @@ defmodule Hologram.Regex.Parser do
 
   defp parse_group_extension(_chars, _state), do: unsupported()
 
-  defp parse_hex_escape([?{ | rest]), do: parse_braced_digits(rest, &hex_digit?/1, 16)
+  defp parse_hex_escape([?{ | rest]) do
+    rest
+    |> skip_spaces_and_tabs()
+    |> parse_braced_digits(&hex_digit?/1, 16)
+  end
 
   defp parse_hex_escape(chars) do
     case take_digits(chars, &hex_digit?/1, 2) do
@@ -807,17 +821,20 @@ defmodule Hologram.Regex.Parser do
     {{:subroutine, number, nil}, require_group_close(rest), state}
   end
 
-  defp parse_not_newline_escape([?{, ?U, ?+ | rest], state) do
-    {code_point, rest} = parse_braced_digits(rest, &hex_digit?/1, 16)
-    {{:literal, code_point}, rest, state}
+  # Parses \N (not-newline), which a quantifier can follow, or the \N{U+hhhh} code point form, with
+  # the chars past the N.
+  defp parse_not_newline_escape(chars, state) do
+    case try_parse_named_code_point(chars) do
+      {code_point, rest} -> {{:literal, code_point}, rest, state}
+      nil -> {{:not_newline}, require_no_char_name(chars), state}
+    end
   end
 
-  # \N{name} isn't supported by PCRE2
-  defp parse_not_newline_escape([?{ | _rest], _state), do: unsupported()
-
-  defp parse_not_newline_escape(chars, state), do: {{:not_newline}, chars, state}
-
-  defp parse_octal_brace_escape([?{ | rest]), do: parse_braced_digits(rest, &octal_digit?/1, 8)
+  defp parse_octal_brace_escape([?{ | rest]) do
+    rest
+    |> skip_spaces_and_tabs()
+    |> parse_braced_digits(&octal_digit?/1, 8)
+  end
 
   defp parse_octal_brace_escape(_chars), do: unsupported()
 
@@ -1064,6 +1081,14 @@ defmodule Hologram.Regex.Parser do
 
   defp require_group_close(_chars), do: unsupported()
 
+  # Returns the chars past the N of a plain \N. A { there has to start a quantifier, since PCRE2
+  # doesn't support \N{name}.
+  defp require_no_char_name([?{ | rest] = chars) do
+    if try_parse_brace_bounds(rest), do: chars, else: unsupported()
+  end
+
+  defp require_no_char_name(chars), do: chars
+
   # Scans the option letters, an a alone or with one of D, P, S, T and W after it included.
   defp scan_option_letters([?a, char | rest], letters) when char in ~c"DPSTW" do
     scan_option_letters(rest, [char, ?a | letters])
@@ -1192,9 +1217,10 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
-  defp brace_bounds([], false, _max_digits, _rest), do: nil
+  defp brace_bounds([], _comma?, [], _rest), do: nil
 
-  defp brace_bounds([], true, [], _rest), do: nil
+  # Two numbers without a comma
+  defp brace_bounds(_min_digits, false, [_digit | _digits], _rest), do: nil
 
   defp brace_bounds(min_digits, comma?, max_digits, rest) do
     min = if min_digits == [], do: 0, else: List.to_integer(min_digits)
@@ -1208,6 +1234,16 @@ defmodule Hologram.Regex.Parser do
 
     {min, max, rest}
   end
+
+  # Parses the \N{U+hhh...} form of \N, with the chars past the N. Returns nil for the other forms.
+  defp try_parse_named_code_point([?{ | rest]) do
+    case skip_spaces_and_tabs(rest) do
+      [?U, ?+ | rest] -> parse_braced_digits(rest, &hex_digit?/1, 16)
+      _no_code_point -> nil
+    end
+  end
+
+  defp try_parse_named_code_point(_chars), do: nil
 
   # Scans a [:name:] or [:^name:] POSIX class element. Returns nil when the syntax doesn't form
   # one, in which case [ is a literal class member, matching PCRE2 behavior. The client's parser
