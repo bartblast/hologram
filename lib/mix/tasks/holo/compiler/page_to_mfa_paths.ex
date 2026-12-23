@@ -31,7 +31,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageToMfaPaths do
     {dest_mfa, _binding} = Code.eval_string(dest_mfa_arg)
 
     ir_plt = Compiler.build_ir_plt()
-    {call_graph, _runtime_dynamic_calls} = Compiler.build_bundle_pages_graph!(ir_plt)
+    {call_graph, _gate} = Compiler.build_bundle_pages_graph!(ir_plt)
 
     graph = CallGraph.get_graph(call_graph)
     module_info_plt = CallGraph.module_info_plt(call_graph)

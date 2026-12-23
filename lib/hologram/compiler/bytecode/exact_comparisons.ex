@@ -9,6 +9,12 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisons do
   alias Hologram.Compiler.Bytecode.Context
   alias Hologram.Compiler.Bytecode.SmallIntegers
 
+  # The client's node name, NodeTable.CLIENT_NODE in assets/js/erts/node_table.mjs. OTP code compares
+  # the node name with nonode@nohost to find out that the node has no distribution, which is true for
+  # the client too, so in an Erlang module a comparison with that atom matches both names. In an
+  # Elixir module it matches only itself, as in one compiled from its IR.
+  @client_node :hologram_client
+
   # The checks of a longer tuple are much longer than the general call.
   @max_tuple_size 4
 
@@ -24,6 +30,30 @@ defmodule Hologram.Compiler.Bytecode.ExactComparisons do
     with :error <- compare(context, left, constant(right), negated?) do
       compare(context, right, constant(left), negated?)
     end
+  end
+
+  @doc """
+  Returns the atoms that an exact comparison with the given atom matches in the context's module: the
+  atom itself, and for `:nonode@nohost` in an Erlang module also the client's node name.
+  """
+  @spec matched_atoms(Context.t(), atom) :: [atom]
+  def matched_atoms(%Context{names_modules?: false}, :nonode@nohost),
+    do: [:nonode@nohost, @client_node]
+
+  def matched_atoms(_context, atom), do: [atom]
+
+  # The brackets keep the check whole inside a tuple's check, which joins its parts with &&.
+  defp check(%Context{names_modules?: false} = context, js, :nonode@nohost, negated?) do
+    {checks, new_context} =
+      context
+      |> matched_atoms(:nonode@nohost)
+      |> Enum.map_reduce(context, fn atom, acc ->
+        {constant_js, new_acc} = Context.constant(acc, atom)
+        {"#{js} #{operator(negated?)} #{constant_js}", new_acc}
+      end)
+
+    joiner = if negated?, do: " && ", else: " || "
+    {"(#{Enum.join(checks, joiner)})", new_context}
   end
 
   defp check(context, js, value, negated?) when is_atom(value) do

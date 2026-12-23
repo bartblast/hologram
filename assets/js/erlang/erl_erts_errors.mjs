@@ -1193,6 +1193,65 @@ const Erlang_Erl_Erts_Errors = {
         }
       }
 
+      case "spawn_request": {
+        const optionError = isCause("badopt") ? "bad_option" : "";
+
+        switch (args?.length) {
+          case 1:
+            return ["not_fun"];
+
+          case 2:
+            // spawn_request(Fun, Options)
+            if (Type.isAnonymousFunction(args[0])) {
+              return ["", optionError];
+            }
+
+            // spawn_request(Node, Fun)
+            if (Type.isAnonymousFunction(args[1])) {
+              return ["not_atom"];
+            }
+
+            return Type.isAtom(args[0])
+              ? ["", "not_fun"]
+              : ["not a fun or an atom"];
+
+          case 3:
+            // spawn_request(Node, Fun, Options)
+            if (Type.isAnonymousFunction(args[1])) {
+              return [
+                mustBeAtom(args[0]),
+                "",
+                mustBeList(args[2], optionError),
+              ];
+            }
+
+            // spawn_request(Module, Function, Args)
+            return mustBeMfArgs(...args);
+
+          case 4:
+            // spawn_request(Node, Module, Function, Args)
+            if (Type.isAtom(args[2])) {
+              return [mustBeAtom(args[0]), ...mustBeMfArgs(...args.slice(1))];
+            }
+
+            // spawn_request(Module, Function, Args, Options)
+            return [...mustBeMfArgs(...args.slice(0, 3)), optionError];
+
+          case 5:
+            return [
+              mustBeAtom(args[0]),
+              ...mustBeMfArgs(...args.slice(1, 4)),
+              optionError,
+            ];
+
+          default:
+            return [];
+        }
+      }
+
+      case "spawn_request_abandon":
+        return args?.length === 1 ? ["not_ref"] : [];
+
       case "split_binary": {
         if (args?.length !== 2) {
           return [];

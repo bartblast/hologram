@@ -46,4 +46,14 @@ defmodule HologramFeatureTests.IdentifiersTest do
     |> click(button("Monitor other node"))
     |> assert_text(css("#result"), ~s("Erlang error: :notalive"))
   end
+
+  feature "calling a server on another node exits with nodedown", %{session: session} do
+    session
+    |> visit(IdentifiersPage)
+    |> click(button("Call other node"))
+    |> assert_text(
+      css("#result"),
+      "{{:nodedown, :a@b}, {GenServer, :call, [{:n, :a@b}, :m, 5000]}}"
+    )
+  end
 end

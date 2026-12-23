@@ -36,7 +36,7 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
     page_module = String.to_existing_atom("Elixir." <> page_module_name)
     ir_plt = Compiler.build_ir_plt()
 
-    {call_graph, gate} = build_call_graph(ir_plt)
+    {call_graph, gate} = Compiler.build_bundle_pages_graph!(ir_plt)
     graph = CallGraph.get_graph(call_graph)
     analyses = PLT.start()
 
@@ -72,20 +72,6 @@ defmodule Mix.Tasks.Holo.Compiler.PageExFunSizes do
         :error -> acc
       end
     end)
-  end
-
-  # The pages graph, with the gate the compile task lists pages with (see
-  # Hologram.Compiler.DynamicCallGate).
-  defp build_call_graph(ir_plt) do
-    {call_graph, runtime_dynamic_calls} = Compiler.build_bundle_pages_graph!(ir_plt)
-
-    gate = %{
-      beam_elixir_modules: call_graph.beam_elixir_modules,
-      ir_plt: ir_plt,
-      runtime: runtime_dynamic_calls
-    }
-
-    {call_graph, gate}
   end
 
   defp calculate_encoded_fun_sizes(mfas, aggregated_funs) do

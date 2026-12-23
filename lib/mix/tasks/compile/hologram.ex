@@ -602,21 +602,21 @@ defmodule Mix.Tasks.Compile.Hologram do
           previous_infos
         )
 
-      data_layer_reaching_modules =
-        data_layer_reaching_modules(reaching_modules, new_impls, new_module_info_plt)
+      impl_reaching_modules =
+        impl_reaching_modules(reaching_modules, new_impls, new_module_info_plt)
 
       {kept_page_reach, pages_to_list} =
         partition_kept_page_reach(
           cache.data_layer,
           page_modules,
           impl_seeds,
-          data_layer_reaching_modules
+          impl_reaching_modules
         )
 
       # The walks of the implementations of the types each kept page holds through rows that still
       # hold (see keep_held_impl_walks/3).
       kept_held_impl_walks =
-        keep_held_impl_walks(cache.data_layer, kept_page_reach, data_layer_reaching_modules)
+        keep_held_impl_walks(cache.data_layer, kept_page_reach, impl_reaching_modules)
 
       # Whether the vocabulary the queries and the operation asks are judged against can have moved
       # (see data_model_changed?/4).
@@ -800,10 +800,19 @@ defmodule Mix.Tasks.Compile.Hologram do
           runtime_kept?
         )
 
+      # The struct types any page can hold whatever its own code names, through a broadcast, the
+      # runtime or a synced row. Cut to the ones with an implementation to follow, so that the value
+      # doesn't change with every other struct type broadcasting code starts to name.
+      gate_held_types =
+        impl_seeds.types
+        |> MapSet.union(row_types)
+        |> Compiler.list_types_with_impl(new_module_info_plt)
+
       # Which reflection functions each page can call (see Hologram.Compiler.DynamicCallGate): given
       # to every listing of pages, the kept pages' relisting included.
       gate = %{
         beam_elixir_modules: call_graph.beam_elixir_modules,
+        held_types: gate_held_types,
         ir_plt: ir_plt,
         runtime: runtime_dynamic_calls
       }
@@ -843,6 +852,7 @@ defmodule Mix.Tasks.Compile.Hologram do
       {pages_to_rebuild, kept_pages} =
         Compiler.partition_pages_to_rebuild(page_modules, call_graph_for_pages,
           gate: gate,
+          impl_reaching_modules: impl_reaching_modules,
           js_fingerprints: js_fingerprints,
           mfa_sets: mfa_sets,
           page_mfas_plt: cache.page_mfas_plt,
@@ -860,7 +870,7 @@ defmodule Mix.Tasks.Compile.Hologram do
           waiting_graph: checked_waiting_graph
         )
 
-      # A compile that kept the runtime's MFAs has no pages graph yet: it relists no kept page, so it
+      # A compile that kept the runtime's MFAs has no pages graph yet: it lists no kept page, so it
       # needs one only for pages to rebuild, and one that rebuilds none makes none.
       call_graph_for_pages =
         ensure_pages_graph(call_graph_for_pages, call_graph, pages_to_rebuild, %{
@@ -1069,6 +1079,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
       keep_runtime_state(cache.runtime, runtime_entry_files_info, runtime_dynamic_calls)
+      keep_page_states(kept_pages, cache.pages_plt)
 
       # The after picture, for the first compile in the next VM: the bundles on disk, what they were
       # built from, and the pages this compile is about to build, pending. Written before the before
@@ -1173,6 +1184,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         entry_file_opts: entry_file_opts,
         gate: gate,
         held_types: held_types,
+        impl_inputs_digest: Compiler.impl_inputs_digest(gate),
         ir_plt: ir_plt,
         kept_chunk_bundles_info: kept_chunk_bundles_info,
         left_mfas_plt: left_mfas_plt,
@@ -1591,6 +1603,7 @@ defmodule Mix.Tasks.Compile.Hologram do
 
     batch = %{
       chunk_types_by_page: list_batch_chunk_types(page_modules, mfas_by_page, context),
+      impl_modules_by_page: list_batch_impl_modules(page_modules, context),
       mfas_by_page: mfas_by_page
     }
 
@@ -1817,10 +1830,11 @@ defmodule Mix.Tasks.Compile.Hologram do
     end)
   end
 
-  # The modules whose edit can move what the data layer read of a page: the ones reaching the edit,
-  # and the protocols of the new implementations (see list_new_impls/4), since a page dispatching
-  # one of those can enter the implementation, and no page's read holds it yet.
-  defp data_layer_reaching_modules(reaching_modules, new_impls, module_info_plt) do
+  # The modules whose edit can move what is read of a page through the implementations it can enter,
+  # by the data layer and by the dynamic call gate: the ones reaching the edit, and the protocols of
+  # the new implementations (see list_new_impls/4), since a page dispatching one of those can enter
+  # the implementation, and no page's read holds it yet.
+  defp impl_reaching_modules(reaching_modules, new_impls, module_info_plt) do
     new_impls
     |> MapSet.new(&CallGraph.implemented_protocol(&1, module_info_plt))
     |> MapSet.union(reaching_modules)
@@ -2163,6 +2177,8 @@ defmodule Mix.Tasks.Compile.Hologram do
         page_state = %{
           bundle_info: bundle_info,
           chunk_types: batch.chunk_types_by_page[page_module],
+          impl_inputs_digest: context.impl_inputs_digest,
+          impl_modules: batch.impl_modules_by_page[page_module],
           modules: modules,
           reached_copies:
             Compiler.list_reached_copy_mfas(
@@ -2171,6 +2187,7 @@ defmodule Mix.Tasks.Compile.Hologram do
               context.mfa_sets,
               context.waiting_graph
             ),
+          reflection_mfas: Compiler.list_reflection_mfas(mfas),
           waiting_mfas: waiting_mfas
         }
 
@@ -2264,6 +2281,17 @@ defmodule Mix.Tasks.Compile.Hologram do
   # The batch that builds the rest records them next to the kept ones.
   defp keep_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis) do
     put_chunk_state(kept_chunk_bundles_info, chunks, chunk_sizes, chunk_analysis)
+  end
+
+  # The states of the kept pages the partition refreshed (see
+  # Hologram.Compiler.partition_pages_to_rebuild/3). The others aren't put again, since a put makes the
+  # compile state dump be written.
+  defp keep_page_states(kept_pages, pages_plt) do
+    Enum.each(kept_pages, fn {page_module, page_state} ->
+      if PLT.get(pages_plt, page_module) != {:ok, page_state} do
+        Cache.put_page_state(page_module, page_state)
+      end
+    end)
   end
 
   # The runtime bundle carries the functions every page leaves out, so it is rebuilt when its MFAs,
@@ -2853,9 +2881,11 @@ defmodule Mix.Tasks.Compile.Hologram do
 
   defp runtime_dynamic_calls_changed?(nil, _runtime_dynamic_calls), do: false
 
-  # The page callers of the exposed runtime functions are left out: a page whose reach gains or
-  # loses one had a module it reaches edited, and is rebuilt for that, and a page that does not
-  # reach it lists the same MFAs either way.
+  # The page callers of the exposed runtime functions and the callers of Exception.message/1 are left
+  # out: a page whose reach gains or loses one had a module it reaches edited, and is rebuilt for
+  # that, or one only an implementation it can enter reaches, and is checked for that (see the
+  # :impl_reaching_modules option of Hologram.Compiler.partition_pages_to_rebuild/3). A page that does
+  # not reach it lists the same MFAs either way.
   defp runtime_dynamic_calls_changed?(kept_runtime, runtime_dynamic_calls) do
     keys = [:exposed, :indirect_calls, :open]
 
@@ -3016,6 +3046,33 @@ defmodule Mix.Tasks.Compile.Hologram do
 
       {page_module, Enum.sort(regex_scripts ++ chunk_types)}
     end)
+  end
+
+  # The modules the dynamic call gate reads for each of the batch's pages beyond the page's own reach
+  # (see Hologram.Compiler.CallGraph.list_page_impl_modules/5), which tell the next compiles when to
+  # check the page's reflection functions again. Listed on the graph the pages' MFAs are, with the
+  # same analyses.
+  defp list_batch_impl_modules([], _context), do: %{}
+
+  defp list_batch_impl_modules(page_modules, context) do
+    # The tasks get what they read, not the context, which each would copy.
+    %{analyses: analyses, gate: gate, module_info_plt: module_info_plt, read_graph: read_graph} =
+      context
+
+    page_modules
+    |> TaskUtils.map_concurrently(fn page_module ->
+      impl_modules =
+        CallGraph.list_page_impl_modules(
+          read_graph.(),
+          page_module,
+          analyses,
+          module_info_plt,
+          gate
+        )
+
+      {page_module, impl_modules}
+    end)
+    |> Map.new()
   end
 
   # The functions the kept chunks hold and no chunk holds now. A compile that kept the chunk analysis

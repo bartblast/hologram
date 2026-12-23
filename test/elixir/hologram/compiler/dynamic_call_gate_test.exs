@@ -38,6 +38,7 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
   defp gate(runtime_open \\ []) do
     %{
       beam_elixir_modules: MapSet.new(),
+      held_types: MapSet.new(),
       ir_plt: PLT.start(),
       runtime: %{
         exposed: %{},
