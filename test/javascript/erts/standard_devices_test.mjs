@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   assertBoxedStrictEqual,
+  assertConsoleErrorReported,
   defineRuntimeGlobals,
   sinon,
 } from "../support/helpers.mjs";
@@ -1126,6 +1127,26 @@ describe("StandardDevices", () => {
       ["error", "E"],
       ["log", "2"],
     ]);
+  });
+
+  describe("reports of errors raised in a replaced console", () => {
+    it("are built for console.log", () => {
+      assertConsoleErrorReported(console.log, () =>
+        StandardDevices.write("user", "a\n"),
+      );
+    });
+
+    it("are built for console.error", () => {
+      assertConsoleErrorReported(console.error, () =>
+        StandardDevices.write("standard_error", "a\n"),
+      );
+    });
+
+    it("are built for console.warn", () => {
+      assertConsoleErrorReported(sinon.stub(console, "warn"), () =>
+        StandardDevices.warn("a"),
+      );
+    });
   });
 
   describe("flush()", () => {

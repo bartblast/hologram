@@ -839,12 +839,18 @@ function logCrash(process, error) {
 
 // Logs an exit signal that would have ended the root process, with the reason it would have ended
 // with. Never throws, also when console.error does, since that would leave the signals after it
-// undelivered.
+// undelivered. A block of a process can send the signal, so the deferring flag can be on here, and a
+// page can replace console.error with JS that reaches Elixir code. An error raised there can go
+// straight to the browser, so it must have its report. logCrash() runs only with the flag off.
 function logIgnoredExit(from, reason) {
   const title = `Process ${inspectPid(ERTS.INIT_PID)} can't end, so it ignored an exit signal from ${inspectPid(from)}`;
 
   try {
-    console.error(`${title}\n${new ProcessExit(reason).message}`);
+    const {message} = new ProcessExit(reason);
+
+    HologramBoxedError.withoutDeferring(() =>
+      console.error(`${title}\n${message}`),
+    );
   } catch {
     // There is nowhere left to report it.
   }

@@ -3,6 +3,7 @@
 import {
   assert,
   assertBoxedError,
+  assertConsoleErrorReported,
   buildCantWaitErrorMsg,
   defineRuntimeGlobals,
   sinon,
@@ -1872,6 +1873,12 @@ describe("Scheduler", () => {
         assertReturned(process);
         assertIgnoredExitLogged(process, ":my_reason");
         assertRootLives();
+      });
+
+      it("build the report of an error raised in a replaced console", () => {
+        assertConsoleErrorReported(consoleErrorStub, () =>
+          runInProcess(() => exit(root, reason)),
+        );
       });
 
       it("from a PID of another creation are logged with the PID as a non-local one", () => {

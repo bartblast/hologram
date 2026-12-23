@@ -24,6 +24,10 @@ import Type from "../type.mjs";
 // Without it, the text is printed as it is, codes included. A style stays until a code changes it,
 // also for the next prints and on the other device, as both print to one console.
 //
+// A page can replace a console function with JS that reaches Elixir code, and an error raised there can
+// go straight to the browser. So the console is called with the deferring flag of HologramBoxedError
+// off, for such an error to have its report.
+//
 // With a terminal set, the text goes there as it is and at once, and nothing goes to the console.
 //
 // A malformed request gets the reply to an unknown one, where OTP 29's user device would crash on
@@ -161,7 +165,9 @@ export default class StandardDevices {
     }
 
     $.flush();
-    console.warn(...$.#toConsoleArguments(text));
+
+    const args = $.#toConsoleArguments(text);
+    HologramBoxedError.withoutDeferring(() => console.warn(...args));
   }
 
   // Writes the text (a JS string) to the device, "user" or "standard_error".
@@ -440,11 +446,13 @@ export default class StandardDevices {
       return;
     }
 
-    if (device === "user") {
-      console.log(...args);
-    } else {
-      console.error(...args);
-    }
+    HologramBoxedError.withoutDeferring(() => {
+      if (device === "user") {
+        console.log(...args);
+      } else {
+        console.error(...args);
+      }
+    });
   }
 
   // The source is [chars] or [module, function, args].

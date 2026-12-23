@@ -5,6 +5,7 @@ import {
   assertBoxedError,
   assertBoxedErrorAsync,
   assertBoxedStrictEqual,
+  assertConsoleErrorReported,
   boxedErrorMessage,
   buildArgumentErrorMsg,
   buildBadArityErrorMsg,
@@ -10341,6 +10342,21 @@ describe("Interpreter", () => {
         "UndefinedFunctionError",
         buildUndefinedFunctionErrorMsg(Type.alias("Aaa.Bbb"), "..//", 3),
       );
+    });
+
+    it("builds the report of an error raised in a replaced console when profiling", () => {
+      const {isProfilingEnabled} = globalThis.Hologram;
+      const logStub = sinon.stub(console, "log");
+      globalThis.Hologram.isProfilingEnabled = true;
+
+      try {
+        assertConsoleErrorReported(logStub, () =>
+          globalThis.Elixir_Aaa_Bbb["my_fun_a/1"](Type.integer(1)),
+        );
+      } finally {
+        globalThis.Hologram.isProfilingEnabled = isProfilingEnabled;
+        logStub.restore();
+      }
     });
   });
 

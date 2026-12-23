@@ -3626,9 +3626,15 @@ export default class Interpreter {
               // Interpreter.#logFunctionResult(mfa, result);
 
               if (globalThis.Hologram.isProfilingEnabled) {
-                console.log(
-                  `Hologram: function ${mfa} executed in`,
-                  PerformanceTimer.diff(startTime),
+                const duration = PerformanceTimer.diff(startTime);
+
+                // A page can replace console.log with JS that reaches Elixir code, and an error
+                // raised there can go straight to the browser, so it must have its report.
+                HologramBoxedError.withoutDeferring(() =>
+                  console.log(
+                    `Hologram: function ${mfa} executed in`,
+                    duration,
+                  ),
                 );
               }
 
