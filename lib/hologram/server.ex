@@ -575,6 +575,12 @@ defmodule Hologram.Server do
   For a page with params, use `put_redirect/3`. For a different status code, follow with
   `put_status/2`.
 
+  When middleware ends a command with a redirect, the client opens the target: a page of the app
+  without reloading the document, any other URL through the browser.
+
+  Don't pass a URL from request params unchecked. The client refuses to open a `javascript:` URL,
+  but other schemes and other sites go through.
+
   ## Parameters
 
     * `server` - The server struct
@@ -604,6 +610,9 @@ defmodule Hologram.Server do
 
   For a different status code, follow with `put_status/2`.
 
+  When middleware ends a command with a redirect, the client opens the page without reloading the
+  document.
+
   ## Parameters
 
     * `server` - The server struct
@@ -628,6 +637,9 @@ defmodule Hologram.Server do
   custom response (the status is what marks the response as terminal). Both middleware
   and a page's `init/3` can end the request this way. With an error status, the body, an
   empty one included, is sent instead of the app's error page.
+
+  When middleware ends a command, the body isn't sent with a redirect or a 2xx status, nor when
+  middleware also changed subscriptions: Hologram's own reply takes its place.
 
   ## Parameters
 
@@ -657,6 +669,9 @@ defmodule Hologram.Server do
   response that middleware or a page's `init/3` ends with `put_status/2`. When an error page
   is shown in place of that response, both are dropped, with the other headers the Error Pages
   docs list as describing the body it meant to send. The rest, like `content-language`, go out.
+
+  When middleware ends a command with a redirect or a 2xx status, or after changing subscriptions,
+  Hologram writes the body itself, and drops those two headers and the ones that describe the body.
 
   ## Parameters
 
@@ -757,6 +772,10 @@ defmodule Hologram.Server do
   When a page request ends with an error status (`400..599`) and no response body, the app's
   error page for that status is shown, if there is one (see `Hologram.ErrorPage`). The response
   keeps the status.
+
+  When middleware ends a command with a 2xx status, the page stays as it is, and the response goes
+  out as a 200 with Hologram's own reply. With an error status the page stays too, and the client
+  reports an uncaught error like `command failed: 403`.
 
   A component's or layout's `init/3` and a command can't end the request: a status set there
   raises.

@@ -51,6 +51,7 @@ defmodule Hologram.ControllerTest do
   alias Hologram.Test.Fixtures.Controller.Module110
   alias Hologram.Test.Fixtures.Controller.Module111
   alias Hologram.Test.Fixtures.Controller.Module112
+  alias Hologram.Test.Fixtures.Controller.Module113
   alias Hologram.Test.Fixtures.Controller.Module12
   alias Hologram.Test.Fixtures.Controller.Module13
   alias Hologram.Test.Fixtures.Controller.Module14
@@ -577,6 +578,44 @@ defmodule Hologram.ControllerTest do
     |> handle_command_request()
   end
 
+  # A command that the middleware of Module113 ends with the given response.
+  defp execute_ended_command_request(
+         response,
+         instance_id \\ "test-instance-id",
+         sub_receipts \\ []
+       ) do
+    execute_command_request(%{
+      instance_id: instance_id,
+      module: Module113,
+      name: :my_command,
+      params: %{response: response},
+      sub_receipts: sub_receipts,
+      target: "my_target_1"
+    })
+  end
+
+  # A command that the middleware of Module113 ends with the given response, after it subscribes the
+  # target to :room_b and broadcasts there. The test process gets the broadcast.
+  defp execute_ended_command_request_broadcasting(response) do
+    :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    Phoenix.PubSub.subscribe(Hologram.PubSub, Realtime.channel_topic(:room_b))
+
+    execute_ended_command_request(response, "my-instance-id")
+  end
+
+  # A command that the middleware of Module113 ends with the given response, after it subscribes the
+  # target to :room_b and unsubscribes it from :room_a, which the connection holds.
+  defp execute_ended_command_request_changing_subscriptions(response) do
+    :ok = SubscriptionRegistry.register_connection("my-instance-id", self())
+    :ok = SubscriptionRegistry.update_identity("my-instance-id", @hologram_session_id, nil)
+
+    SubscriptionRegistry.apply_deltas("my-instance-id", [{:room_a, "my_target_1"}], [], nil)
+
+    execute_ended_command_request(response, "my-instance-id")
+  end
+
   # A command whose token is for another session than the one it comes with, sent with the given
   # seal header, or none for nil.
   defp execute_refused_command_request(session, seal, name \\ :my_command_a) do
@@ -594,6 +633,41 @@ defmodule Hologram.ControllerTest do
     |> Plug.Conn.put_req_header("x-csrf-token", another_masked_token)
     |> Map.update!(:req_headers, &(seal_headers ++ &1))
     |> handle_command_request()
+  end
+
+  # The sender gets its copy of the broadcast on :room_b in the reply alone.
+  defp assert_broadcast_echoed(conn) do
+    response = Jason.decode!(conn.resp_body)
+
+    assert response["selfEchoChannels"] == serialized_term([:room_b])
+
+    assert response["selfEchoes"] ==
+             serialized_term([
+               %Component.Action{
+                 name: :my_broadcast_action,
+                 params: %{text: "hi"},
+                 target: "my_target_1"
+               }
+             ])
+
+    assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"},
+                    [{:instance, "my-instance-id"}]}
+  end
+
+  defp assert_subscription_changes_applied(conn) do
+    assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+             {:room_b, "my_target_1"} => nil
+           }
+
+    response = Jason.decode!(conn.resp_body)
+
+    assert [
+             4,
+             %{"t" => "l", "d" => [%{"t" => "t", "d" => ["aroom_b", "smy_target_1", _token]}]}
+           ] = response["subReceiptAdds"]
+
+    assert response["subReceiptDrops"] == serialized_term([{:room_a, "my_target_1"}])
+    assert response["subReceiptDropsRefused"] == false
   end
 
   defp execute_successful_command_request do
@@ -856,11 +930,15 @@ defmodule Hologram.ControllerTest do
   defp serialize_params(params) do
     serialized_params =
       Enum.map(params, fn {key, value} ->
-        ["a#{key}", "i#{value}"]
+        ["a#{key}", serialize_param_value(value)]
       end)
 
     %{"t" => "m", "d" => serialized_params}
   end
+
+  defp serialize_param_value(value) when is_atom(value), do: "a#{value}"
+
+  defp serialize_param_value(value), do: "i#{value}"
 
   # Serialize payload in the format expected by Deserializer.deserialize/1
   # Version 2 format: [version, serialized_data]
@@ -2970,6 +3048,213 @@ defmodule Hologram.ControllerTest do
       assert Plug.Conn.get_resp_header(conn, "content-security-policy") == ["default-src 'none'"]
     end
 
+    test "describes the page that middleware redirected the command to in an ordinary reply" do
+      stub_page_module_resolver([Module1])
+
+      conn = execute_ended_command_request(:redirect_to_page)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "location") == []
+
+      assert Jason.decode!(conn.resp_body) == %{
+               "action" => serialized_term(nil),
+               "chunks" => [],
+               "redirect" => %{
+                 "pageModule" => serialized_term(Module1),
+                 "pageParams" => serialized_term(%{aaa: 111, bbb: 222}),
+                 "to" => "/hologram-test-fixtures-runtime-controller-module1/111/ccc/222",
+                 "type" => "redirect"
+               },
+               "selfEchoChannels" => serialized_term([]),
+               "selfEchoes" => serialized_term([]),
+               "status" => 1,
+               "subReceiptAdds" => serialized_term([]),
+               "subReceiptDrops" => serialized_term([]),
+               "subReceiptDropsRefused" => false
+             }
+    end
+
+    test "names no page for a command's redirect to a path no page owns" do
+      stub_page_module_resolver([Module4])
+
+      conn = execute_ended_command_request(:redirect_to_unowned_path)
+
+      assert conn.status == 200
+
+      assert Jason.decode!(conn.resp_body)["redirect"] == %{
+               "to" => "/no-such-page",
+               "type" => "redirect"
+             }
+    end
+
+    test "names no page for a command's redirect to another site, whose path a page here owns" do
+      stub_page_module_resolver([Module4])
+
+      conn = execute_ended_command_request(:redirect_to_other_site)
+
+      assert conn.status == 200
+
+      assert Jason.decode!(conn.resp_body)["redirect"] == %{
+               "to" => "https://example.com" <> Module4.__route__(),
+               "type" => "redirect"
+             }
+    end
+
+    test "sends a command's redirect with the status 200 whatever redirect status middleware set" do
+      conn = execute_ended_command_request(:redirect_with_status)
+
+      assert conn.status == 200
+      assert Jason.decode!(conn.resp_body)["redirect"]["to"] == Module4.__route__()
+    end
+
+    test "keeps what middleware set along with a command's redirect, except the headers of its body" do
+      conn = execute_ended_command_request(:redirect_with_decorations)
+
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+      assert Map.has_key?(conn.resp_cookies, "my_cookie_name")
+      assert Plug.Conn.get_session(conn, "my_session_key") == 456
+
+      assert Plug.Conn.get_resp_header(conn, "content-encoding") == []
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+    end
+
+    test "answers a command that middleware ended with a 204 with an ordinary reply" do
+      conn = execute_ended_command_request(:no_content)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 200
+
+      assert Jason.decode!(conn.resp_body) == %{
+               "action" => serialized_term(nil),
+               "chunks" => [],
+               "selfEchoChannels" => serialized_term([]),
+               "selfEchoes" => serialized_term([]),
+               "status" => 1,
+               "subReceiptAdds" => serialized_term([]),
+               "subReceiptDrops" => serialized_term([]),
+               "subReceiptDropsRefused" => false
+             }
+    end
+
+    test "answers a command that middleware ended with a 200 and a body with an ordinary reply" do
+      conn = execute_ended_command_request(:ok_with_body)
+
+      assert conn.status == 200
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["action"] == serialized_term(nil)
+      refute Map.has_key?(response, "redirect")
+    end
+
+    test "sends a 3xx with no location that middleware ended the command with as it stands" do
+      conn = execute_ended_command_request(:not_modified)
+
+      assert conn.halted == true
+      assert conn.status == 304
+      assert conn.resp_body == ""
+    end
+
+    test "sends an error status and the body that middleware ended the command with as they stand" do
+      conn = execute_ended_command_request(:forbidden_with_body)
+
+      assert conn.halted == true
+      assert conn.status == 403
+      assert conn.resp_body == "answered by middleware"
+      assert Plug.Conn.get_resp_header(conn, "content-type") == ["text/plain"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+    end
+
+    test "applies the subscription changes of middleware that redirects the command" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:redirect_with_subscription_changes)
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+      assert Jason.decode!(conn.resp_body)["redirect"]["to"] == Module4.__route__()
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with a 204" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(
+          :no_content_with_subscription_changes
+        )
+
+      assert conn.status == 200
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with an error status" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:forbidden_with_subscription_changes)
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+      assert Plug.Conn.get_resp_header(conn, "x-my-header") == ["my_value"]
+
+      assert Plug.Conn.get_resp_header(conn, "content-type") == [
+               "application/json; charset=utf-8"
+             ]
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "applies the subscription changes of middleware that ends the command with a 3xx and no location" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(:moved_with_subscription_changes)
+
+      assert conn.status == 301
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+
+      response = Jason.decode!(conn.resp_body)
+      refute Map.has_key?(response, "redirect")
+
+      assert_subscription_changes_applied(conn)
+    end
+
+    test "drops the subscription changes of middleware that ends the command with a 304" do
+      conn =
+        execute_ended_command_request_changing_subscriptions(
+          :not_modified_with_subscription_changes
+        )
+
+      assert conn.status == 304
+      assert conn.resp_body == ""
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == []
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
+    end
+
+    test "changes no subscription when the target of a command's redirect can't be resolved" do
+      stub_page_module_resolver([Module1])
+
+      assert_raise Hologram.ParamError, fn ->
+        execute_ended_command_request_changing_subscriptions(:redirect_with_uncastable_param)
+      end
+
+      assert SubscriptionRegistry.bindings_of("my-instance-id") == %{
+               {:room_a, "my_target_1"} => nil
+             }
+    end
+
     test "command handler works correctly when no session changes are made" do
       payload = %{
         module: Module6,
@@ -3086,6 +3371,78 @@ defmodule Hologram.ControllerTest do
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
                       %{text: "hi"}, []}
+    end
+
+    test "fires broadcasts queued by middleware that redirects the command, with no self-echoes" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      # The tab holds the broadcast's channel, so an ordinary command would echo it.
+      receipt = Receipt.issue({:instance, instance_id}, "my_target_1", instance_id, nil)
+
+      conn = execute_ended_command_request(:redirect_with_broadcast, instance_id, [receipt])
+
+      assert Jason.decode!(conn.resp_body)["selfEchoes"] == serialized_term([])
+
+      assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
+                      %{text: "hi"}, []}
+    end
+
+    test "fires a broadcast on a channel subscribed by the middleware that redirects the command, with no self-echoes" do
+      conn = execute_ended_command_request_broadcasting(:redirect_with_subscription_and_broadcast)
+
+      response = Jason.decode!(conn.resp_body)
+
+      assert response["selfEchoChannels"] == serialized_term([])
+      assert response["selfEchoes"] == serialized_term([])
+
+      assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"}, []}
+    end
+
+    test "echoes a broadcast of middleware that ends the command with a 204, and skips the sender" do
+      conn =
+        execute_ended_command_request_broadcasting(:no_content_with_subscription_and_broadcast)
+
+      assert conn.status == 200
+      assert_broadcast_echoed(conn)
+    end
+
+    test "echoes a broadcast of middleware that ends the command with an error status, and skips the sender" do
+      conn =
+        execute_ended_command_request_broadcasting(:forbidden_with_subscription_and_broadcast)
+
+      assert conn.status == 403
+      assert Plug.Conn.get_resp_header(conn, "hologram-command-reply") == ["true"]
+      assert_broadcast_echoed(conn)
+    end
+
+    test "publishes nothing when the target of a command's redirect can't be resolved" do
+      stub_page_module_resolver([Module1])
+
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      session_topic = Realtime.session_announce_topic(@hologram_session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, session_topic)
+
+      assert_raise Hologram.ParamError, fn ->
+        execute_ended_command_request(:redirect_with_uncastable_param, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
+    end
+
+    test "publishes nothing when the target of a command's redirect isn't valid UTF-8" do
+      instance_id = subscribe_to_identity_channel(:instance)
+
+      session_topic = Realtime.session_announce_topic(@hologram_session_id)
+      Phoenix.PubSub.subscribe(Hologram.PubSub, session_topic)
+
+      assert_raise Jason.EncodeError, fn ->
+        execute_ended_command_request(:redirect_to_invalid_text, instance_id)
+      end
+
+      refute_receive {:broadcast_action, _channel, _action_name, _params, _excluded_identities}
+      refute_received {:identity_changed, _session_id, _user_id, _identity_tag}
     end
 
     test "names the chunks the struct types in the next action need" do
@@ -3932,7 +4289,7 @@ defmodule Hologram.ControllerTest do
 
     test "raises when the command set a redirect" do
       assert_error RuntimeError,
-                   "Hologram.Test.Fixtures.Controller.Module58 set the response status to 302 in command/3, but a command's reply is Hologram's own. Put an action that shows the denial or navigates, or set the status in middleware for a check that covers all of the module's commands.",
+                   "Hologram.Test.Fixtures.Controller.Module58 redirected in command/3, but a command can't redirect. To open another page, put an action that calls put_page. To open a URL, put an action that sends the browser there. For a check that covers all of the module's commands, redirect in middleware.",
                    fn ->
                      execute_command_request(%{
                        module: Module58,

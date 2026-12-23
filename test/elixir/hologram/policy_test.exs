@@ -429,6 +429,23 @@ defmodule Hologram.PolicyTest do
     end
   end
 
+  describe "use Hologram.Policy" do
+    test "raises for a module name that isn't an Elixir alias" do
+      expected_msg =
+        "invalid policy module name :policy_test_editable - Hologram finds policies by their Elixir module names, so give it a name like MyApp.Policies.Editable"
+
+      code = """
+      defmodule :policy_test_editable do
+        use Hologram.Policy
+
+        allow :read
+      end
+      """
+
+      assert_error Hologram.CompileError, expected_msg, fn -> Code.eval_string(code) end
+    end
+  end
+
   describe "build/1" do
     defmodule BuildProject do
       use Hologram.Entity
