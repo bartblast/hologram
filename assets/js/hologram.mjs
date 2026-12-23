@@ -57,8 +57,6 @@ import SelectEvent from "./events/select_event.mjs";
 import SubmitEvent from "./events/submit_event.mjs";
 import TransitionEvent from "./events/transition_event.mjs";
 
-import ManuallyPortedElixirCldrLocale from "./elixir/cldr/locale.mjs";
-import ManuallyPortedElixirCldrValidityU from "./elixir/cldr/validity/u.mjs";
 import ManuallyPortedElixirCode from "./elixir/code.mjs";
 import ManuallyPortedElixirException from "./elixir/exception.mjs";
 import ManuallyPortedElixirFunctionClauseError from "./elixir/function_clause_error.mjs";
@@ -1745,20 +1743,6 @@ export default class Hologram {
 
   // Made public to make tests easier
   static defineManuallyPortedFunctions() {
-    Interpreter.defineManuallyPortedFunction(
-      "Cldr.Locale",
-      "language_data/0",
-      "public",
-      ManuallyPortedElixirCldrLocale["language_data/0"],
-    );
-
-    Interpreter.defineManuallyPortedFunction(
-      "Cldr.Validity.U",
-      "encode_key/2",
-      "public",
-      ManuallyPortedElixirCldrValidityU["encode_key/2"],
-    );
-
     Interpreter.defineManuallyPortedFunction(
       "Code",
       "ensure_compiled/1",

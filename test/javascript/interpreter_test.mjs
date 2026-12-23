@@ -3449,18 +3449,6 @@ describe("Interpreter", () => {
     });
   });
 
-  it("buildTooBigOutputErrorMsg()", () => {
-    const result = Interpreter.buildTooBigOutputErrorMsg(
-      "{MyModule, :my_fun, 3}",
-    );
-
-    const expected =
-      "{MyModule, :my_fun, 3} can't be transpiled automatically to JavaScript, because its output is too big.\n" +
-      "See what to do here: https://www.hologram.page/TODO";
-
-    assert.equal(result, expected);
-  });
-
   describe("buildFunctionCapture()", () => {
     beforeEach(() => {
       ERTS.funSequence.reset();

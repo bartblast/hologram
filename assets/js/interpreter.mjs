@@ -491,14 +491,6 @@ export default class Interpreter {
     );
   }
 
-  // Hologram-specific, no server-side equivalent.
-  static buildTooBigOutputErrorMsg(mfa) {
-    return (
-      `${mfa} can't be transpiled automatically to JavaScript, because its output is too big.\n` +
-      "See what to do here: https://www.hologram.page/TODO"
-    );
-  }
-
   // Apart from the frame tracking and compiled fun unit tests, callAnonymousFunction() has no
   // unit tests in interpreter_test.mjs, only:
   // * feature tests in test/features/test/function_calls/anonymous_function_test.exs,
