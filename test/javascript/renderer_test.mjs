@@ -119,6 +119,7 @@ import ActionRunner from "../../assets/js/action_runner.mjs";
 import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
+import ClickHold from "../../assets/js/click_hold.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
 import DragEvent from "../../assets/js/events/drag_event.mjs";
 import ElementRefRegistry from "../../assets/js/element_ref_registry.mjs";
@@ -9821,9 +9822,7 @@ describe("Renderer", () => {
 
       const dispatch = sinon.spy();
       sinon.stub(Hologram, "handleUiEvent").returns(dispatch);
-      const holdForClickStub = sinon
-        .stub(Hologram, "holdForClick")
-        .returns(true);
+      const holdStub = sinon.stub(ClickHold, "hold").returns(true);
 
       const handler = Renderer.listenerBindings[0].handler;
 
@@ -9833,7 +9832,7 @@ describe("Renderer", () => {
 
       // Spent after the first outside click; later ones are no-ops, which hold nothing.
       sinon.assert.calledOnce(dispatch);
-      sinon.assert.calledOnce(holdForClickStub);
+      sinon.assert.calledOnce(holdStub);
 
       // A re-created element is a new node with no fired-state, so the binding re-arms.
       vdom.elm = {contains: () => false};
@@ -9843,12 +9842,7 @@ describe("Renderer", () => {
     });
 
     describe("hold on the dispatches of the click", () => {
-      let dispatch,
-        handleUiEventStub,
-        handler,
-        holdForClickStub,
-        insideTarget,
-        vdom;
+      let dispatch, handleUiEventStub, handler, holdStub, insideTarget, vdom;
 
       beforeEach(() => {
         vdom = Renderer.renderDom(
@@ -9868,7 +9862,7 @@ describe("Renderer", () => {
           .stub(Hologram, "handleUiEvent")
           .returns(dispatch);
 
-        holdForClickStub = sinon.stub(Hologram, "holdForClick").returns(true);
+        holdStub = sinon.stub(ClickHold, "hold").returns(true);
         handler = Renderer.listenerBindings[0].handler;
       });
 
@@ -9876,18 +9870,13 @@ describe("Renderer", () => {
         const event = {target: {}};
         handler(event);
 
-        sinon.assert.calledOnceWithExactly(
-          holdForClickStub,
-          event,
-          vdom.elm,
-          0,
-        );
+        sinon.assert.calledOnceWithExactly(holdStub, event, vdom.elm, 0);
         sinon.assert.calledOnce(dispatch);
-        sinon.assert.callOrder(holdForClickStub, dispatch);
+        sinon.assert.callOrder(holdStub, dispatch);
       });
 
       it("keeps a binding that dispatched in it from dispatching again", () => {
-        holdForClickStub.returns(false);
+        holdStub.returns(false);
         handler({target: {}});
 
         sinon.assert.notCalled(dispatch);
@@ -9896,14 +9885,14 @@ describe("Renderer", () => {
       it("isn't made by an inside click", () => {
         handler({target: insideTarget});
 
-        sinon.assert.notCalled(holdForClickStub);
+        sinon.assert.notCalled(holdStub);
       });
 
       it("isn't made by a disabled binding", () => {
         handleUiEventStub.returns(null);
         handler({target: {}});
 
-        sinon.assert.notCalled(holdForClickStub);
+        sinon.assert.notCalled(holdStub);
       });
     });
 
@@ -9952,7 +9941,7 @@ describe("Renderer", () => {
       });
 
       afterEach(() => {
-        Hologram.releaseClickHold();
+        ClickHold.release();
         EventListenerRegistry.reconcile([]);
         container.remove();
         ActionQueue.entries = [];

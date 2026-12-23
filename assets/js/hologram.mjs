@@ -8,6 +8,7 @@ import AssetPathRegistry from "./asset_path_registry.mjs";
 import BackForward from "./back_forward.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
+import ClickHold from "./click_hold.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
@@ -63,17 +64,6 @@ import TransitionEvent from "./events/transition_event.mjs";
 
 // TODO: test
 export default class Hologram {
-  // Made public to make tests easier
-  // The hold on the dispatches of a click that ran a $click_outside binding, or null while there is
-  // none (see holdForClick): the dispatches that wait, in order, each a function that runs it, the
-  // $click_outside bindings that ran, as the sets of their slots by element, and what ends the hold,
-  // the window's click listener and the timer.
-  static clickHold = null;
-
-  // Whether a submit event is running the debounced dispatches of its form, which a click's hold
-  // doesn't apply to (see handleSubmitEvent).
-  static #isFlushingForm = false;
-
   // The data layer's class (see data_layer.mjs), set by the runtime entry file of an app with a data
   // model and null for an app without one. Public because the entry file sets it.
   static dataLayer = null;
@@ -121,7 +111,7 @@ export default class Hologram {
   // dispatch immediately, or hand it to the debouncer so that only the dispatch is deferred
   // while preventDefault still takes effect on every event. While a click is held, the returned
   // dispatch only puts the action or command on the list that waits for the release (see
-  // holdForClick).
+  // ClickHold.hold).
   // Deps: [:maps.get/2, :maps.get/3]
   static handleUiEvent(
     event,
@@ -183,7 +173,7 @@ export default class Hologram {
     const eventTarget = event.target;
 
     // The dispatch below can run later than the event that caused it - a debounce, a throttle or a
-    // click (see holdForClick) holds it, and a navigation can start in between - so the page the
+    // click (see ClickHold.hold) holds it, and a navigation can start in between - so the page the
     // user acted on is recorded now, while it is still the page on screen, and so is the logged-in
     // user it was acting as.
     const epoch = PageEpochs.domEpoch;
@@ -262,7 +252,7 @@ export default class Hologram {
         eventParam,
       );
 
-      if ($.clickHold === null || $.#isFlushingForm) {
+      if (!ClickHold.isHolding()) {
         return runDispatch(dispatch);
       }
 
@@ -280,43 +270,8 @@ export default class Hologram {
         Navigation.begin();
       }
 
-      $.clickHold.dispatches.push(() => runDispatch(dispatch));
+      ClickHold.defer(() => runDispatch(dispatch));
     };
-  }
-
-  // Holds the dispatches of a click until the click is over. Called when the click runs a
-  // $click_outside binding, whose listener comes first, in the document's capture phase: were its
-  // action to render there, an element the render removes would lose its listeners and its
-  // connection to the document before the click reached it. So would a form or an input, whose
-  // submit or change event the browser fires only after the click, and a button whose popover or
-  // dialog the browser opens only then. What the click and that event dispatch, actions, commands
-  // and links alike, waits behind the $click_outside action and runs in the order it was
-  // dispatched, with the values of the markup that was clicked.
-  //
-  // The hold ends with the click, on the window, when nothing can follow the click: an action run
-  // inside the click can still do what browsers allow only there, like opening the keyboard for a
-  // focused input. When a submit or change event can follow, or a popover or dialog can open, it
-  // ends in a timer, which comes after that. The timer also ends the hold of a click that never
-  // gets to the window, because its propagation was stopped. A control that opens a picker, like a
-  // file input, is the exception: its change event comes once the user has picked, long after the
-  // hold.
-  //
-  // Returns whether the $click_outside binding, named by its element and its slot there, is to
-  // dispatch. It dispatches once in a hold: a click on a label makes the browser click the label's
-  // input too, and the binding would see both clicks, since its first action hasn't run in between.
-  static holdForClick(event, element, slotKey) {
-    $.clickHold ??= $.#startClickHold(event);
-
-    const {slotsByElement} = $.clickHold;
-    const slots = slotsByElement.get(element) ?? new Set();
-
-    if (slots.has(slotKey)) {
-      return false;
-    }
-
-    slotsByElement.set(element, slots.add(slotKey));
-
-    return true;
   }
 
   static run() {
@@ -357,29 +312,6 @@ export default class Hologram {
     $.#documentSnapshot = null;
 
     await BackForward.restoreStartSnapshot(pageSnapshot);
-  }
-
-  // Whether the browser can act on the click once it is over: fire a submit or change event, or open
-  // or close the popover or dialog a button names, for which the button has to be in the document.
-  // A click on a label clicks its input.
-  static #canBrowserActAfterClick(event) {
-    if (event.defaultPrevented) {
-      return false;
-    }
-
-    // The document, which a script can click, has no closest().
-    const control = event.target.closest?.("button, input, label");
-
-    if (!control) {
-      return false;
-    }
-
-    return (
-      control.tagName !== "BUTTON" ||
-      control.form !== null ||
-      control.hasAttribute("popovertarget") ||
-      control.hasAttribute("commandfor")
-    );
   }
 
   // Everything the page being left armed is dropped at the boundary: a debounce or throttle
@@ -518,7 +450,7 @@ export default class Hologram {
   // $click_outside action's render in place. An action that raises doesn't stop the saves.
   static handleBeforeunloadEvent() {
     try {
-      $.releaseClickHold();
+      ClickHold.release();
     } finally {
       BackForward.savePageSnapshot(true);
 
@@ -544,25 +476,6 @@ export default class Hologram {
     // Reconnect when page is restored from bfcache OR when navigating back from external page
     if (event.persisted || !Client.isConnected()) {
       Client.connect(true);
-    }
-  }
-
-  // Made public to make tests easier
-  //
-  // Submit is a commit point: everything entered into the form is logically before it, so the
-  // form's pending debounced dispatches run first. They run at once even when a click holds its
-  // dispatches (see holdForClick): pressing Enter in a field clicks the form's submit button, and
-  // what was typed before that click is no part of it. Held, they would render only after the
-  // submit event's params are read from the form. One of them can submit another form, whose flush
-  // ends inside this one.
-  static handleSubmitEvent(event) {
-    const wasFlushingForm = $.#isFlushingForm;
-    $.#isFlushingForm = true;
-
-    try {
-      Debouncer.flushWithin(event.target);
-    } finally {
-      $.#isFlushingForm = wasFlushingForm;
     }
   }
 
@@ -630,7 +543,7 @@ export default class Hologram {
 
     // Capture phase guarantees the flush precedes the form's own bound handler reading the event
     // payload and dispatching.
-    document.addEventListener("submit", Hologram.handleSubmitEvent, true);
+    document.addEventListener("submit", ClickHold.flushForm, true);
 
     PageUser.initIdentity();
 
@@ -728,34 +641,6 @@ export default class Hologram {
       !IdentityTracker.isCurrent(period) &&
       Hologram.dataLayer?.holdsOtherUser(MountData.held.actorKey) === true
     );
-  }
-
-  // Ends the hold on the dispatches of a click and runs the ones that waited, in order. Every one
-  // runs when one raises, and the first error is raised at the end.
-  static releaseClickHold() {
-    if ($.clickHold === null) {
-      return;
-    }
-
-    const {dispatches, listener, timer} = $.clickHold;
-
-    $.clickHold = null;
-    window.removeEventListener("click", listener);
-    clearTimeout(timer);
-
-    let firstError;
-
-    for (const dispatch of dispatches) {
-      try {
-        dispatch();
-      } catch (error) {
-        firstError ??= error;
-      }
-    }
-
-    if (firstError !== undefined) {
-      throw firstError;
-    }
   }
 
   // Takes in what the page is mounted with. A navigation carries the mount data as payload fields,
@@ -1144,24 +1029,6 @@ export default class Hologram {
     PageUser.takePeriod(identityPeriod);
 
     MountData.holdRestored(scrollPosition);
-  }
-
-  static #startClickHold(event) {
-    const listener = (windowEvent) => {
-      // A listener can click another element while the click is on its way.
-      if (windowEvent === event && !$.#canBrowserActAfterClick(event)) {
-        $.releaseClickHold();
-      }
-    };
-
-    window.addEventListener("click", listener);
-
-    return {
-      dispatches: [],
-      listener: listener,
-      slotsByElement: new Map(),
-      timer: setTimeout(() => $.releaseClickHold(), 0),
-    };
   }
 }
 

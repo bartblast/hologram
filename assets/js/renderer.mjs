@@ -5,6 +5,7 @@
 import ActionLock from "./action_lock.mjs";
 import ActionScheduler from "./action_scheduler.mjs";
 import Bitstring from "./bitstring.mjs";
+import ClickHold from "./click_hold.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
 import Dispatch from "./dispatch.mjs";
@@ -1572,8 +1573,8 @@ export default class Renderer {
 
         // The click hasn't reached its target yet, and the action's render can remove the target, so
         // the dispatch waits until the click is over, and is made once by then (see
-        // Hologram.holdForClick).
-        if (Hologram.holdForClick(event, elementVnode.elm, attrIndex)) {
+        // ClickHold.hold).
+        if (ClickHold.hold(event, elementVnode.elm, attrIndex)) {
           dispatch();
         }
       };
