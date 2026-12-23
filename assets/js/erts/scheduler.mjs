@@ -949,24 +949,36 @@ function removeMessageAt(process, offset) {
 // Runs blocks of the process, from the given one on, until one returns null or undefined, and returns
 // that value. An error goes to the nearest continuation that catches it above base, a length of the
 // process's stack. When there is none, the error is thrown, with the stack cut to base.
+//
+// The deferring flag is on while the blocks run (see HologramBoxedError), so an error that a
+// continuation catches doesn't build its report. It's written directly in the finally block, since a
+// call there could overflow the JS stack and leave it on.
 function runBlocks(process, block, base) {
   const stack = process.stack;
+  const previousDeferring = HologramBoxedError.deferring;
+  HologramBoxedError.deferring = true;
 
-  for (;;) {
-    try {
-      while (block !== null && block !== undefined) {
-        block =
-          typeof block === "number" ? stack.pop()(stack, block) : block(stack);
-      }
+  try {
+    for (;;) {
+      try {
+        while (block !== null && block !== undefined) {
+          block =
+            typeof block === "number"
+              ? stack.pop()(stack, block)
+              : block(stack);
+        }
 
-      return block;
-    } catch (error) {
-      block = unwind(process, error, base);
+        return block;
+      } catch (error) {
+        block = unwind(process, error, base);
 
-      if (block === null) {
-        throw error;
+        if (block === null) {
+          throw HologramBoxedError.settle(error, previousDeferring);
+        }
       }
     }
+  } finally {
+    HologramBoxedError.deferring = previousDeferring;
   }
 }
 
@@ -1705,6 +1717,9 @@ export default class Scheduler {
         process.next = null;
         process.status = "running";
 
+        // The loop runs with the deferring flag off, so an error thrown here has its report built, and
+        // the crash log can read it. An error whose report can't be built is already replaced by what
+        // building it raised.
         try {
           const returned = runBlocks(process, block, 0);
 

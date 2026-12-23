@@ -5523,6 +5523,220 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("error reports", () => {
+    const frame = {...buildFrame("my_fun"), file: "lib/my_module.ex", line: 11};
+    const struct = Type.errorStruct("MyError", "my message");
+
+    const report =
+      "** (MyError) my message\n    lib/my_module.ex:11: MyModule.my_fun/0\n";
+
+    const message = `\n\n${report}\nJavaScript stacktrace:`;
+
+    // Raises the way compiled code does, in a function with a frame of its own.
+    const raiser = Scheduler.tracedEntry(frame, () => {
+      throw new HologramBoxedError(struct);
+    });
+
+    const hasMessage = (error) => Object.hasOwn(error, "message");
+
+    // Returns a continuation that throws the error it catches again.
+    function buildRethrower() {
+      const rethrower = (_stack, _label, thrown) => {
+        throw thrown;
+      };
+
+      rethrower.catches = true;
+
+      return rethrower;
+    }
+
+    function thrownBy(fun) {
+      try {
+        fun();
+      } catch (error) {
+        return error;
+      }
+
+      return assert.fail("nothing was thrown");
+    }
+
+    beforeEach(() => {
+      globalThis.Hologram.config.stacktraces = true;
+    });
+
+    afterEach(() => {
+      globalThis.Hologram.config.stacktraces = false;
+
+      const {deferring} = HologramBoxedError;
+      HologramBoxedError.deferring = false;
+      assert.isFalse(deferring);
+    });
+
+    for (const kind of ["error", "throw", "exit"]) {
+      it(`aren't built for an error a continuation catches, ${kind} kind`, () => {
+        const blameError = sinon.spy(Interpreter, "blameError");
+        const formatBoxedError = sinon.spy(Interpreter, "formatBoxedError");
+
+        const thrower = () => {
+          throw new HologramBoxedError(struct, Type.atom(kind));
+        };
+
+        const inner = buildCaller(thrower, buildRethrower());
+        const process = Scheduler.spawn(buildCaller(inner, buildCatcher()), []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "done");
+        // eslint-disable-next-line hologram/no-term-field-access -- not a term
+        assert.strictEqual(process.result.caught.value, struct);
+        assert.isFalse(hasMessage(process.result.caught));
+        sinon.assert.notCalled(blameError);
+        sinon.assert.notCalled(formatBoxedError);
+      });
+    }
+
+    it("are built for an error that leaves a call from JS", () => {
+      const error = thrownBy(() => Scheduler.callEntry(raiser, []));
+
+      assert.isTrue(hasMessage(error));
+      assert.strictEqual(error.message, message);
+    });
+
+    it("are built for an error a continuation throws again out of a call from JS", () => {
+      const caller = buildCaller(raiser, buildRethrower());
+      const error = thrownBy(() => Scheduler.callEntry(caller, []));
+
+      assert.isTrue(hasMessage(error));
+      assert.strictEqual(error.message, message);
+    });
+
+    it("aren't built for an error that leaves a call from JS made in a block", () => {
+      let error;
+
+      const process = Scheduler.spawn((stack) => {
+        error = thrownBy(() => Scheduler.callEntry(raiser, []));
+        x[0] = HologramBoxedError.deferring;
+
+        return stack.pop();
+      }, []);
+
+      Scheduler.run();
+
+      assert.isFalse(hasMessage(error));
+
+      // The flag of the outer blocks is still on after the call.
+      assert.isTrue(process.result);
+    });
+
+    it("are built for an error that fails a process, with the same exit reason and crash report", () => {
+      const process = Scheduler.spawn(
+        buildCaller(raiser, buildRethrower()),
+        [],
+      );
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      assert.isTrue(hasMessage(process.error));
+      assert.strictEqual(process.error.message, message);
+
+      assert.deepStrictEqual(
+        process.exitReason,
+        Type.tuple([struct, Type.list([CallStack.boxFrame(frame)])]),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        consoleErrorStub,
+        `Process #PID<0.3.0> raised an exception\n${report}`,
+      );
+    });
+
+    it("give a process whose error can't be inspected the error the inspecting raised", () => {
+      const value = Type.atom("my_value");
+      const inspect = Interpreter.inspect;
+
+      sinon.stub(Interpreter, "inspect").callsFake((term, ...rest) => {
+        if (term === value) {
+          throw new HologramBoxedError(struct);
+        }
+
+        return inspect.call(Interpreter, term, ...rest);
+      });
+
+      const process = Scheduler.spawn(() => {
+        throw new HologramBoxedError(value, Type.atom("throw"));
+      }, []);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "failed");
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.strictEqual(process.error.value, struct);
+      sinon.assert.calledOnce(consoleErrorStub);
+
+      assert.include(
+        consoleErrorStub.firstCall.args[0],
+        "Process #PID<0.3.0> raised an exception\n** (MyError) ",
+      );
+    });
+
+    describe("the deferring flag", () => {
+      const endings = [
+        ["a return", identity],
+        ["a boxed error", raiser],
+        ["a JS error", buildThrower(new TypeError("my fault"))],
+        [
+          "a ProcessExit",
+          buildThrower(new ProcessExit(Type.atom("my_reason"))),
+        ],
+      ];
+
+      for (const [name, block] of endings) {
+        it(`is on while blocks run, and off after ${name}`, () => {
+          const flags = [];
+
+          const entry = () => {
+            flags.push(HologramBoxedError.deferring);
+            return block;
+          };
+
+          try {
+            Scheduler.callEntry(entry, []);
+          } catch {
+            // Only the flag matters here.
+          }
+
+          flags.push(HologramBoxedError.deferring);
+
+          Scheduler.spawn(entry, []);
+          Scheduler.run();
+          flags.push(HologramBoxedError.deferring);
+
+          assert.deepStrictEqual(flags, [true, false, true, false]);
+        });
+      }
+
+      it("is off after a process pauses", () => {
+        const process = Scheduler.spawn(pauser, []);
+
+        Scheduler.run();
+
+        assert.strictEqual(process.status, "waiting");
+        assert.isFalse(HologramBoxedError.deferring);
+      });
+
+      it("is off after the unwinding throws", () => {
+        const overflow = new RangeError("Maximum call stack size exceeded");
+        const popStub = sinon.stub(CallStack, "pop").throws(overflow);
+        const error = thrownBy(() => Scheduler.callEntry(raiser, []));
+        popStub.restore();
+
+        assert.strictEqual(error, overflow);
+        assert.isFalse(HologramBoxedError.deferring);
+      });
+    });
+  });
+
   describe("tracedEntry() and dropFrame()", () => {
     // Returns a function as the interpreter defines it with client stacktraces on.
     function buildFunction(functionName, body) {
