@@ -9991,7 +9991,9 @@ To fail the build when a bundle grows past a size, see `max_bundle_size` in the 
 
 ### Client Runtime
 
-Hologram compiles Elixir functions to JavaScript, so they run in the browser. Many Elixir standard library functions also call Erlang functions, which get there in one of two ways: ported to JavaScript by hand, or compiled from their BEAM bytecode. This reference tracks which Elixir and Erlang functions run in the browser.
+Hologram compiles the BEAM bytecode of Elixir modules to JavaScript, so their functions run in the browser. It does this for your app's modules, its deps' and the standard library's, and some Elixir functions are ported to JavaScript by hand. Many standard library functions also call Erlang functions, which get there in the same two ways. This reference tracks which Elixir and Erlang functions run in the browser.
+
+An Elixir module the client uses needs its debug info, and without it the build fails with an error that names the module. Mix includes debug info by default, so this matters only if you or a dep turned the `:debug_info` compiler option off.
 
 The reference covers Elixir 1.19 on OTP 28, and Elixir 1.20 on OTP 28 and OTP 29. Its pages show one Elixir and OTP pair at a time, picked in the version switcher, and the newest pair by default.
 
