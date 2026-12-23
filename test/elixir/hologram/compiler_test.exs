@@ -8967,6 +8967,43 @@ defmodule Hologram.CompilerTest do
       end
     end
 
+    test "goes by the first server_only option when an attribute repeats it" do
+      module = __MODULE__.RepeatedServerOnly
+
+      code = """
+      defmodule #{inspect(module)} do
+        use Hologram.Entity
+
+        attribute :hidden, :string, server_only: true, default: "a", max_length: 20, server_only: false
+        attribute :public, :string, server_only: false, default: "b", max_length: 30, server_only: true
+      end
+      """
+
+      module_def = IR.for_module(module, compile_modules(code)[module])
+
+      assert Entity.server_only_attribute_names(module) == [:hidden]
+
+      assert %IR.RemoteFunctionCall{args: [list_before]} = body_ir(module_def, :__attributes__)
+
+      assert %IR.RemoteFunctionCall{args: [list]} =
+               module_def
+               |> hide_server_only_defaults()
+               |> body_ir(:__attributes__)
+
+      attribute = fn %IR.ListType{data: data}, name ->
+        Enum.find(data, &match?(%IR.TupleType{data: [%IR.AtomType{value: ^name} | _rest]}, &1))
+      end
+
+      sentinel = %ServerOnly{__meta__: %{field: :hidden}}
+
+      assert attribute.(list, :hidden) ==
+               IR.for_term!(
+                 {:hidden, :string, server_only: true, default: sentinel, server_only: false}
+               )
+
+      assert attribute.(list, :public) == attribute.(list_before, :public)
+    end
+
     test "puts the placeholder in a copy of an attribute's options that holds a function capture" do
       functions = """
       @code Keyword.put(@opts_by_name.code, :check, &String.valid?/1)

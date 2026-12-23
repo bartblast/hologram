@@ -5573,15 +5573,12 @@ defmodule Hologram.Compiler do
   end
 
   # Whether the given items, of a literal list or made of a map literal's pairs, are options that hold
-  # server_only: true.
+  # server_only: true. When a list repeats the option, the first one counts, as in an entity type.
   defp server_only_opts?(items) do
-    Enum.any?(
-      items,
-      &match?(
-        %IR.TupleType{data: [%IR.AtomType{value: :server_only}, %IR.AtomType{value: true}]},
-        &1
-      )
-    ) and Enum.all?(items, &match?(%IR.TupleType{data: [%IR.AtomType{}, _value]}, &1))
+    Enum.all?(items, &match?(%IR.TupleType{data: [%IR.AtomType{}, _value]}, &1)) and
+      items
+      |> Enum.find(&match?(%IR.TupleType{data: [%IR.AtomType{value: :server_only}, _value]}, &1))
+      |> then(&match?(%IR.TupleType{data: [_key, %IR.AtomType{value: true}]}, &1))
   end
 
   # The placeholder each server-only attribute of the given entity type holds in the browser, as IR by
