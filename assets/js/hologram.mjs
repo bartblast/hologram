@@ -554,8 +554,6 @@ export default class Hologram {
     // Ahead of the redirect's check, since where a kept redirect leads was the server's answer for
     // the previous identity too.
     if (PageUser.isOfEndedIdentity(payload)) {
-      $.releaseClaimOf(payload);
-
       return $.#fetchForCurrentIdentity(
         payload,
         pagePath,
@@ -565,10 +563,7 @@ export default class Hologram {
       );
     }
 
-    // The page it leads to is fetched with a claim of its own.
     if (payload.type === "redirect") {
-      $.releaseClaimOf(payload);
-
       return Hologram.#followRedirect(
         payload,
         hopCount,
@@ -615,8 +610,6 @@ export default class Hologram {
 
       // The identity can have changed while the snapshot was saved or the frame was awaited.
       if (PageUser.isOfEndedIdentity(payload)) {
-        $.releaseClaimOf(payload);
-
         $.#fetchForCurrentIdentity(
           payload,
           pagePath,
@@ -1260,11 +1253,8 @@ export default class Hologram {
       // A fetched page's adds and drops were worked out from the receipts its request claimed.
       // Whatever went into the registry since was the left page's - a late command's reply, or
       // one made after a prefetch - and the page mounted now holds none of it.
-      if (mountData.claimedSubReceipts) {
-        App.subscriptionReceiptRegistry.populate(mountData.claimedSubReceipts);
-      }
-
-      App.subscriptionReceiptRegistry.merge(
+      App.subscriptionReceiptRegistry.mount(
+        mountData.claimedSubReceipts,
         mountData.subReceiptAdds,
         mountData.subReceiptDrops,
       );
@@ -1481,6 +1471,8 @@ export default class Hologram {
   // the page's frame (see loadNewPage).
   static #followRedirect(payload, hopCount, historyEntryId, navigation) {
     if (!payload.pageModule) {
+      $.releaseClaimOf(payload);
+
       return $.loadAfresh(navigation, payload.to, historyEntryId !== null);
     }
 
@@ -1490,6 +1482,7 @@ export default class Hologram {
     ]);
 
     return $.#fetchNextPage(
+      payload,
       toParam,
       payload.to,
       hopCount,
@@ -1512,10 +1505,13 @@ export default class Hologram {
     await Client.settleIdentity();
 
     if ($.navigationCount !== navigation) {
+      $.releaseClaimOf(payload);
+
       return null;
     }
 
     return $.#fetchNextPage(
+      payload,
       payload.fetchedPage,
       pagePath,
       hopCount,
@@ -1524,7 +1520,10 @@ export default class Hologram {
     );
   }
 
+  // The request goes on with the navigation of the one that brought the payload, so it takes over its
+  // claim.
   static #fetchNextPage(
+    payload,
     toParam,
     pagePath,
     hopCount,
@@ -1532,6 +1531,8 @@ export default class Hologram {
     navigation,
   ) {
     if (hopCount >= $.#MAX_REDIRECT_HOPS) {
+      $.releaseClaimOf(payload);
+
       throw new HologramRuntimeError(
         `Too many redirects (over ${$.#MAX_REDIRECT_HOPS}), last one to: ${pagePath}`,
       );
@@ -1557,7 +1558,7 @@ export default class Hologram {
 
         $.loadAfresh(navigation, pagePath, historyEntryId !== null);
       },
-      {isTakenOver},
+      {isTakenOver, previousClaim: payload.claimedSubReceipts ?? null},
     );
   }
 

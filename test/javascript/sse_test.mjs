@@ -3398,6 +3398,35 @@ describe("Sse", () => {
       );
     });
 
+    it("takes the event's id for the last grant heard of", async () => {
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+
+      await Sse.connect();
+
+      Sse.eventSource.listeners.add_sub_receipts({
+        data: serializedText(Type.list([receiptA])),
+        lastEventId: "7",
+      });
+
+      assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+        handshakeId: "abc-handshake-id",
+        id: 7,
+      });
+    });
+
+    it("starts from no grant on a new stream", async () => {
+      stubHandshakeResponse({handshakeId: "abc-handshake-id"});
+      SubscriptionReceiptRegistry.startStream("old-handshake-id");
+      SubscriptionReceiptRegistry.lastGrantId = 7;
+
+      await Sse.connect();
+
+      assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+        handshakeId: "abc-handshake-id",
+        id: 0,
+      });
+    });
+
     // The page the request brings mounts with what it claimed.
     it("inserts the entries into the claim of a page request on its way", async () => {
       stubHandshakeResponse();

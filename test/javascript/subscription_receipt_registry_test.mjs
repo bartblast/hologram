@@ -17,15 +17,16 @@ describe("SubscriptionReceiptRegistry", () => {
 
   const key = (channel, cid) => Type.tuple([channel, Type.bitstring(cid)]);
 
-  beforeEach(() => {
+  const reset = () => {
     SubscriptionReceiptRegistry.entries.clear();
     SubscriptionReceiptRegistry.releaseClaims();
-  });
+    SubscriptionReceiptRegistry.lastGrantId = 0;
+    SubscriptionReceiptRegistry.streamHandshakeId = null;
+  };
 
-  afterEach(() => {
-    SubscriptionReceiptRegistry.entries.clear();
-    SubscriptionReceiptRegistry.releaseClaims();
-  });
+  beforeEach(reset);
+
+  afterEach(reset);
 
   describe("claim()", () => {
     it("returns a copy of the entries that later changes to them leave alone", () => {
@@ -48,6 +49,225 @@ describe("SubscriptionReceiptRegistry", () => {
       const claim = SubscriptionReceiptRegistry.claim();
 
       assert.isTrue(SubscriptionReceiptRegistry.claims.has(claim));
+    });
+  });
+
+  describe("claim() for a request that goes on with an earlier one's navigation", () => {
+    const channel = Type.atom("room_a");
+
+    const grant = (grantId) =>
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list([receipt(channel, "page", "token-a")]),
+        Type.list(),
+        grantId,
+      );
+
+    const mountDropping = (claim) =>
+      SubscriptionReceiptRegistry.mount(
+        claim,
+        Type.list(),
+        Type.list([key(channel, "page")]),
+      );
+
+    beforeEach(() => SubscriptionReceiptRegistry.startStream("handshake-1"));
+
+    it("releases the earlier claim", () => {
+      const previous = SubscriptionReceiptRegistry.claim();
+      const claim = SubscriptionReceiptRegistry.claim(previous);
+
+      assert.deepStrictEqual([...SubscriptionReceiptRegistry.claims], [claim]);
+    });
+
+    it("takes over the earlier claim's last grant and granted keys", () => {
+      const first = SubscriptionReceiptRegistry.claim();
+      grant(7);
+
+      const second = SubscriptionReceiptRegistry.claim(first);
+      const third = SubscriptionReceiptRegistry.claim(second);
+
+      assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrantOf(third), {
+        handshakeId: "handshake-1",
+        id: 0,
+      });
+
+      mountDropping(third);
+
+      assert.isTrue(
+        SubscriptionReceiptRegistry.has(channel, Type.bitstring("page")),
+      );
+    });
+
+    it("takes over neither when the stream was opened again since", () => {
+      const first = SubscriptionReceiptRegistry.claim();
+      grant(7);
+      SubscriptionReceiptRegistry.startStream("handshake-2");
+      grant(3);
+
+      const second = SubscriptionReceiptRegistry.claim(first);
+
+      assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrantOf(second), {
+        handshakeId: "handshake-2",
+        id: 3,
+      });
+
+      mountDropping(second);
+
+      assert.isFalse(
+        SubscriptionReceiptRegistry.has(channel, Type.bitstring("page")),
+      );
+    });
+  });
+
+  describe("lastGrant()", () => {
+    it("is null before the first stream", () => {
+      assert.isNull(SubscriptionReceiptRegistry.lastGrant());
+    });
+
+    it("names the stream and the last grant it told of", () => {
+      SubscriptionReceiptRegistry.startStream("handshake-1");
+
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list([receipt(Type.atom("room_a"), "page", "token-a")]),
+        Type.list(),
+        7,
+      );
+
+      assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+        handshakeId: "handshake-1",
+        id: 7,
+      });
+    });
+
+    it("isn't moved by a streamed drop", () => {
+      SubscriptionReceiptRegistry.startStream("handshake-1");
+      SubscriptionReceiptRegistry.lastGrantId = 7;
+
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list(),
+        Type.list([key(Type.atom("room_a"), "page")]),
+      );
+
+      assert.equal(SubscriptionReceiptRegistry.lastGrant().id, 7);
+    });
+  });
+
+  describe("mount()", () => {
+    const channel = Type.atom("room_a");
+    const older = receipt(channel, "page", "token-old");
+    const newer = receipt(channel, "page", "token-new");
+    const drops = Type.list([key(channel, "page")]);
+
+    const isHeld = () =>
+      SubscriptionReceiptRegistry.has(channel, Type.bitstring("page"));
+
+    beforeEach(() => {
+      SubscriptionReceiptRegistry.startStream("handshake-1");
+      SubscriptionReceiptRegistry.merge(Type.list([older]), Type.list());
+    });
+
+    it("drops a key granted before the claim", () => {
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list([newer]),
+        Type.list(),
+        7,
+      );
+
+      const claim = SubscriptionReceiptRegistry.claim();
+      SubscriptionReceiptRegistry.mount(claim, Type.list(), drops);
+
+      assert.isFalse(isHeld());
+    });
+
+    it("keeps a key granted since the claim that the page drops", () => {
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list([newer]),
+        Type.list(),
+        7,
+      );
+
+      SubscriptionReceiptRegistry.mount(claim, Type.list(), drops);
+
+      assert.deepStrictEqual(
+        [...SubscriptionReceiptRegistry.entries.values()],
+        [newer],
+      );
+    });
+
+    it("drops a key granted since the claim and then dropped by the stream", () => {
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list([newer]),
+        Type.list(),
+        7,
+      );
+
+      SubscriptionReceiptRegistry.mergeStreamed(Type.list(), drops);
+
+      // Back in the claim, but not by a grant.
+      SubscriptionReceiptRegistry.mergeReply(Type.list([older]), Type.list());
+
+      SubscriptionReceiptRegistry.mount(claim, Type.list(), drops);
+
+      assert.isFalse(isHeld());
+    });
+
+    it("drops a key granted since the claim and then dropped by a command's reply", () => {
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list([newer]),
+        Type.list(),
+        7,
+      );
+
+      SubscriptionReceiptRegistry.mergeReply(Type.list(), drops);
+      SubscriptionReceiptRegistry.mergeReply(Type.list([older]), Type.list());
+
+      SubscriptionReceiptRegistry.mount(claim, Type.list(), drops);
+
+      assert.isFalse(isHeld());
+    });
+
+    it("drops a key granted on a stream that was replaced since", () => {
+      const claim = SubscriptionReceiptRegistry.claim();
+
+      SubscriptionReceiptRegistry.mergeStreamed(
+        Type.list([newer]),
+        Type.list(),
+        7,
+      );
+
+      SubscriptionReceiptRegistry.startStream("handshake-2");
+      SubscriptionReceiptRegistry.mount(claim, Type.list(), drops);
+
+      assert.isFalse(isHeld());
+    });
+
+    it("merges into the entries when there is no claim", () => {
+      const added = receipt(Type.atom("room_b"), "page", "token-b");
+
+      SubscriptionReceiptRegistry.mount(null, Type.list([added]), Type.list());
+
+      assert.deepStrictEqual(
+        [...SubscriptionReceiptRegistry.entries.values()],
+        [older, added],
+      );
+    });
+  });
+
+  describe("startStream()", () => {
+    it("starts the grant ids afresh", () => {
+      SubscriptionReceiptRegistry.startStream("handshake-1");
+      SubscriptionReceiptRegistry.lastGrantId = 7;
+      SubscriptionReceiptRegistry.startStream("handshake-2");
+
+      assert.deepStrictEqual(SubscriptionReceiptRegistry.lastGrant(), {
+        handshakeId: "handshake-2",
+        id: 0,
+      });
     });
   });
 

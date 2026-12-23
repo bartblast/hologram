@@ -5542,7 +5542,8 @@ describe("Hologram", () => {
         }
       });
 
-      it("lets go of the claim of a redirect once its target is asked for", async () => {
+      // The request for the target takes it over (see Client.fetchPage).
+      it("gives the claim of a redirect to the request for its target", async () => {
         fetchPageStub.callsFake(() => null);
 
         const claim = App.subscriptionReceiptRegistry.claim();
@@ -5553,6 +5554,31 @@ describe("Hologram", () => {
             claimedSubReceipts: claim,
           });
 
+          const [, , , {previousClaim}] = fetchPageStub.firstCall.args;
+
+          assert.strictEqual(previousClaim, claim);
+          assert.isTrue(App.subscriptionReceiptRegistry.claims.has(claim));
+        } finally {
+          App.subscriptionReceiptRegistry.releaseClaims();
+        }
+      });
+
+      it("lets go of the claim of a redirect past the hop limit", async () => {
+        const claim = App.subscriptionReceiptRegistry.claim();
+        let thrownError;
+
+        try {
+          await Hologram.loadNewPage(
+            "/clicked",
+            {...redirectTo("/target"), claimedSubReceipts: claim},
+            100,
+          );
+        } catch (error) {
+          thrownError = error;
+        }
+
+        try {
+          assert.match(thrownError?.message ?? "", /Too many redirects/);
           assert.isFalse(App.subscriptionReceiptRegistry.claims.has(claim));
         } finally {
           App.subscriptionReceiptRegistry.releaseClaims();
@@ -6018,6 +6044,10 @@ describe("Hologram", () => {
         "revoked",
         Type.bitstring("token-revoked"),
       );
+      const regrantedReceipt = receipt(
+        "regranted",
+        Type.bitstring("token-regranted"),
+      );
       const staleReceipt = receipt("refreshed", Type.bitstring("token-stale"));
       const freshReceipt = receipt("refreshed", Type.bitstring("token-fresh"));
 
@@ -6067,6 +6097,7 @@ describe("Hologram", () => {
             keptReceipt,
             droppedReceipt,
             revokedReceipt,
+            receipt("regranted", Type.bitstring("token-claimed")),
             staleReceipt,
           ]),
           Type.list(),
@@ -6091,6 +6122,13 @@ describe("Hologram", () => {
           ]),
         );
 
+        // A grant of a key the page drops, which its answer was worked out before.
+        App.subscriptionReceiptRegistry.mergeStreamed(
+          Type.list([regrantedReceipt]),
+          Type.list(),
+          7,
+        );
+
         await mountPage(
           receiptsPagePayload({
             claimedSubReceipts: claimedSubReceipts,
@@ -6098,6 +6136,7 @@ describe("Hologram", () => {
             subReceiptDrops: serialized(
               Type.list([
                 Type.tuple([Type.atom("dropped"), Type.bitstring("layout")]),
+                Type.tuple([Type.atom("regranted"), Type.bitstring("layout")]),
               ]),
             ),
           }),
@@ -6137,6 +6176,13 @@ describe("Hologram", () => {
       it("leave out a claimed receipt the page drops", () => {
         assert.isFalse(
           App.subscriptionReceiptRegistry.entries.has(key("dropped")),
+        );
+      });
+
+      it("hold a receipt the page drops that the live connection granted after the request", () => {
+        assert.deepStrictEqual(
+          App.subscriptionReceiptRegistry.entries.get(key("regranted")),
+          regrantedReceipt,
         );
       });
 
@@ -6217,6 +6263,7 @@ describe("Hologram", () => {
             key("kept"),
             key("late"),
             key("refreshed"),
+            key("regranted"),
           ]);
         });
 

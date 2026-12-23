@@ -386,6 +386,8 @@ export default class Sse {
       // frame a second time.
       $.closeStream();
 
+      App.subscriptionReceiptRegistry.startStream(handshakeId);
+
       $.eventSource = new EventSource(`${$.SSE_PATH}?${params}`);
 
       // An action or a broadcast arrives as JSON holding the serialized term and the digests of the
@@ -410,7 +412,13 @@ export default class Sse {
 
       $.eventSource.addEventListener("add_sub_receipts", (event) => {
         const receipts = Deserializer.deserialize(event.data);
-        App.subscriptionReceiptRegistry.mergeStreamed(receipts, Type.list());
+
+        // The event's id is the grant's id on the server.
+        App.subscriptionReceiptRegistry.mergeStreamed(
+          receipts,
+          Type.list(),
+          Number(event.lastEventId),
+        );
       });
 
       $.eventSource.addEventListener("broadcast", (event) => {
