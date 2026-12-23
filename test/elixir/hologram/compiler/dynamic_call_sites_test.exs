@@ -88,6 +88,19 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:spawn_functions) == List.duplicate([{:param, 0}, :other], 12)
     end
 
+    test "each timer function with the module, the function and the argument list written out" do
+      assert call_arg_kinds(:timer_functions) == List.duplicate([{:param, 0}, :other], 3)
+    end
+
+    test "call of a spawn function itself" do
+      assert [[{:other, _time_ir}, {:literal, module_ir}, {:literal, _function_ir}, _args]] =
+               :timer_functions
+               |> clause(Module3)
+               |> call_args(Module3, {:timer, :apply_after, 4})
+
+      assert module_ir == %IR.AtomType{value: Module3}
+    end
+
     test "a local call is not a call of another module's function of the same name" do
       assert :local_call
              |> clause(Module3)
@@ -191,6 +204,14 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "spawn/3 with a function name and a variable argument list" do
       assert list(clause(:spawn_with_function_name_and_variable_args)) == [
+               {:__schema__, 1, {:param, 0}},
+               {:__schema__, 2, {:param, 0}}
+             ]
+    end
+
+    test "timer functions with a function name and an argument list written out" do
+      assert list(clause(:timer_functions_with_function_name)) == [
+               {:__changeset__, 0, {:param, 0}},
                {:__schema__, 1, {:param, 0}},
                {:__schema__, 2, {:param, 0}}
              ]
@@ -397,6 +418,14 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert indirect_calls(:spawn_opt_with_call_in_options) == [
                {{nil, :build, 1}, [{:param, 1}]},
                {{nil, :options, 1}, [{:param, 1}]}
+             ]
+    end
+
+    test "timer functions on a variable with an argument list written out" do
+      assert indirect_calls(:timer_functions_on_variable) == [
+               {{nil, :apply_after, 1}, [{:param, 1}]},
+               {{nil, :apply_interval, 1}, [{:param, 1}]},
+               {{nil, :apply_repeatedly, 1}, [{:param, 1}]}
              ]
     end
   end

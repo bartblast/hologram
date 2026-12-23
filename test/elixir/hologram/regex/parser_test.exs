@@ -410,6 +410,121 @@ defmodule Hologram.Regex.ParserTest do
       assert parse("[\\Q\\E]]", []) == {:ok, {:class, false, [lit(?])]}}
     end
 
+    test "^ after an \\E" do
+      assert parse("[\\E^a]", []) == {:ok, {:class, true, [lit(?a)]}}
+    end
+
+    test "^ after an empty quote" do
+      assert parse("[\\Q\\E^]]", []) == {:ok, {:class, true, [lit(?])]}}
+    end
+
+    test "^ after a space with extended_more" do
+      assert parse("(?xx)[ ^a]", []) ==
+               {:ok, concat([{:option_setting, false, "xx", ""}, {:class, true, [lit(?a)]}])}
+    end
+
+    test "a second ^" do
+      assert parse("[^\\E^]", []) == {:ok, {:class, true, [lit(?^)]}}
+    end
+
+    test "a quoted ^" do
+      assert parse("[\\Q^\\E]", []) == {:ok, {:class, false, [lit(?^)]}}
+    end
+
+    test "a range over an \\E before the dash" do
+      assert parse("[a\\E-c]", []) == {:ok, {:class, false, [{:range, ?a, ?c}]}}
+    end
+
+    test "a range over an \\E after the dash" do
+      assert parse("[a-\\Ec]", []) == {:ok, {:class, false, [{:range, ?a, ?c}]}}
+    end
+
+    test "a range from ]" do
+      assert parse("[]-a]", []) == {:ok, {:class, false, [{:range, ?], ?a}]}}
+    end
+
+    test "a range of one char" do
+      assert parse("[a-a]", []) == {:ok, {:class, false, [{:range, ?a, ?a}]}}
+    end
+
+    test "a range to a quoted ]" do
+      assert parse("[!-\\Q]\\E]", []) == {:ok, {:class, false, [{:range, ?!, ?]}]}}
+    end
+
+    test "a range to a quoted -" do
+      assert parse("[+-\\Q-\\E]", []) == {:ok, {:class, false, [{:range, ?+, ?-}]}}
+    end
+
+    test "a - before an \\E and ]" do
+      assert parse("[a-\\E]", []) == {:ok, {:class, false, [lit(?a), lit(?-)]}}
+    end
+
+    test "a - before an \\E and ], with another ] after them" do
+      assert parse("[!-\\E]]", []) ==
+               {:ok, concat([{:class, false, [lit(?!), lit(?-)]}, lit(?])])}
+    end
+
+    test "a - before an empty quote and ]" do
+      assert parse("[a-\\Q\\E]", []) == {:ok, {:class, false, [lit(?a), lit(?-)]}}
+    end
+
+    test "a - between two \\E" do
+      assert parse("[a\\E-\\E]", []) == {:ok, {:class, false, [lit(?a), lit(?-)]}}
+    end
+
+    test "a - after a shorthand and before an \\E" do
+      assert parse("[\\d-\\E]", []) == {:ok, {:class, false, [{:shorthand, "d", false}, lit(?-)]}}
+    end
+
+    test "a - after a POSIX class and before ]" do
+      assert parse("[[:digit:]-]", []) ==
+               {:ok, {:class, false, [{:posix_class, "digit", false}, lit(?-)]}}
+    end
+
+    test "two - before an \\E" do
+      assert parse("[--\\E]", []) == {:ok, {:class, false, [lit(?-), lit(?-)]}}
+    end
+
+    test "a range from -" do
+      assert parse("[--a]", []) == {:ok, {:class, false, [{:range, ?-, ?a}]}}
+    end
+
+    test "a range over a space before the dash with extended_more" do
+      assert parse("(?xx)[a -c]", []) ==
+               {:ok,
+                concat([{:option_setting, false, "xx", ""}, {:class, false, [{:range, ?a, ?c}]}])}
+    end
+
+    test "a range over a space after the dash with extended_more" do
+      assert parse("(?xx)[a- b]", []) ==
+               {:ok,
+                concat([{:option_setting, false, "xx", ""}, {:class, false, [{:range, ?a, ?b}]}])}
+    end
+
+    test "a range from an escaped tab with extended_more" do
+      assert parse("(?xx)[\\t- b]", []) ==
+               {:ok,
+                concat([{:option_setting, false, "xx", ""}, {:class, false, [{:range, ?\t, ?b}]}])}
+    end
+
+    test "a - after an ignored tab with extended_more" do
+      assert parse("(?xx)[\t- b]", []) ==
+               {:ok,
+                concat([{:option_setting, false, "xx", ""}, {:class, false, [lit(?-), lit(?b)]}])}
+    end
+
+    test "a range from - over spaces with extended_more" do
+      assert parse("(?xx)[ - -a]", []) ==
+               {:ok,
+                concat([{:option_setting, false, "xx", ""}, {:class, false, [{:range, ?-, ?a}]}])}
+    end
+
+    test "a - before an \\E, a space and ] with extended_more" do
+      assert parse("(?xx)[a-\\E ]", []) ==
+               {:ok,
+                concat([{:option_setting, false, "xx", ""}, {:class, false, [lit(?a), lit(?-)]}])}
+    end
+
     test "an astral range with unicode" do
       assert parse("[😀-😎]", [:unicode]) == {:ok, {:class, false, [{:range, 0x1F600, 0x1F60E}]}}
     end
@@ -420,6 +535,59 @@ defmodule Hologram.Regex.ParserTest do
 
     test "a quantified class" do
       assert parse("[a]+", []) == {:ok, quantifier(1, nil, "greedy", {:class, false, [lit(?a)]})}
+    end
+
+    test "the word start class" do
+      assert parse("[[:<:]]", []) ==
+               {:ok,
+                concat([
+                  {:anchor, "wordBoundary"},
+                  {:lookaround, "ahead", false, true, {:shorthand, "w", false}}
+                ])}
+    end
+
+    test "the word end class" do
+      assert parse("[[:>:]]", []) ==
+               {:ok,
+                concat([
+                  {:anchor, "wordBoundary"},
+                  {:lookaround, "behind", false, true, {:shorthand, "w", false}}
+                ])}
+    end
+
+    test "a quantified word start class between items" do
+      assert parse("a[[:<:]]?b", []) ==
+               {:ok,
+                concat([
+                  lit(?a),
+                  {:anchor, "wordBoundary"},
+                  quantifier(
+                    0,
+                    1,
+                    "greedy",
+                    {:lookaround, "ahead", false, true, {:shorthand, "w", false}}
+                  ),
+                  lit(?b)
+                ])}
+    end
+
+    test "the word start class with ucp" do
+      assert parse("[[:<:]]", [:ucp]) ==
+               {:ok,
+                concat([
+                  {:anchor, "wordBoundary"},
+                  {:lookaround, "ahead", false, true, {:unicode_property, "Xwd", false}}
+                ])}
+    end
+
+    test "the word end class with a UCP start option" do
+      assert parse("(*UCP)[[:>:]]", []) ==
+               {:ok,
+                concat([
+                  {:start_option, "UCP", nil},
+                  {:anchor, "wordBoundary"},
+                  {:lookaround, "behind", false, true, {:unicode_property, "Xwd", false}}
+                ])}
     end
   end
 
@@ -525,11 +693,6 @@ defmodule Hologram.Regex.ParserTest do
     test "a space before a first ] with extended_more" do
       assert parse("(?xx)[ ]]", []) ==
                {:ok, concat([{:option_setting, false, "xx", ""}, {:class, false, [lit(?])]}])}
-    end
-
-    # The client's parser reads the space as the range end, so the range runs backwards
-    test "a space after a range dash with extended_more" do
-      assert parse("(?xx)[a- b]", []) == :error
     end
 
     test "a single x keeps spaces in a class" do

@@ -990,7 +990,8 @@ defmodule Hologram.Test.DifferentialTest do
   test "a module run gives a BEAM call killed by an exit signal an exit result", %{
     tmp_dir: tmp_dir
   } do
-    # The client has no erlang:exit/2, so the JS side returns ok to show the BEAM's result.
+    # The JS side doesn't send the signal and returns ok, so the results differ and the run shows the
+    # BEAM's.
     setup_js = """
     Interpreter.defineErlangFunction("differential_test_run", "die", 1, (x) => Type.atom("ok"));
     """

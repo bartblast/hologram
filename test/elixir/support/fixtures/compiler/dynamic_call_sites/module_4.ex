@@ -122,4 +122,13 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def spawn_opt_with_call_in_options(module, schema),
     do: :erlang.spawn_opt(module, :build, [schema], module.options(schema))
+
+  # Each function name differs, so that each call is listed on its own.
+  def timer_functions_on_variable(module, schema) do
+    {
+      :timer.apply_after(1, module, :apply_after, [schema]),
+      :timer.apply_interval(1, module, :apply_interval, [schema]),
+      :timer.apply_repeatedly(1, module, :apply_repeatedly, [schema])
+    }
+  end
 end

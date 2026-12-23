@@ -6757,6 +6757,54 @@ defmodule Mix.Tasks.Compile.HologramTest do
       assert Enum.any?(sources, &String.ends_with?(&1, "/assets/js/erts/scheduler.mjs"))
     end
 
+    test "bundles no code of OTP's servers when pausable execution is on and nothing asks for it",
+         %{opts: opts} do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+      Application.put_env(:hologram, :pausable_execution, true)
+
+      run(opts)
+
+      %{page_mfas_plt: page_mfas_plt, runtime: runtime} = cache_state()
+      mfas_by_page = PLT.get_all(page_mfas_plt)
+      assert map_size(mfas_by_page) == @num_pages
+
+      # A private function, so it's there only as compiled code, never as a hand port.
+      assert {:lists, :foldl_1, 3} in runtime.mfas
+
+      server_modules = [:gen, :gen_server, :hologram_kernel, :logger, :supervisor]
+
+      for {bundle, mfas} <- [{:runtime, runtime.mfas} | Map.to_list(mfas_by_page)] do
+        server_mfas =
+          Enum.filter(mfas, fn {module, _function, _arity} -> module in server_modules end)
+
+        assert {bundle, server_mfas} == {bundle, []}
+      end
+    end
+
+    test "the running VM builds the call graph again when pausable execution changes", %{
+      opts: opts
+    } do
+      on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
+
+      # One of the edges only pausable execution adds.
+      server_edge? = fn ->
+        cache_state().call_graph
+        |> CallGraph.edges()
+        |> Enum.member?({{:gen_server, :start, 3}, {:gen_server, :init_it, 6}})
+      end
+
+      run(opts)
+      refute server_edge?.()
+
+      Application.put_env(:hologram, :pausable_execution, true)
+      run(opts)
+      assert server_edge?.()
+
+      Application.put_env(:hologram, :pausable_execution, false)
+      run(opts)
+      refute server_edge?.()
+    end
+
     test "a new VM rebuilds the runtime with the scheduler once pausable execution is on", %{
       opts: opts
     } do
@@ -8453,19 +8501,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
       opts: opts
     } do
       on_exit(fn -> Application.delete_env(:hologram, :pausable_execution) end)
-      call_missing_erlang_module({Module1, :template, 0})
-      write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
 
-      run(opts)
-      refute pausable?(@erlang_module)
+      for pausable_execution? <- [false, true, false] do
+        Application.put_env(:hologram, :pausable_execution, pausable_execution?)
 
-      Application.put_env(:hologram, :pausable_execution, true)
-      run(opts)
-      assert pausable?(@erlang_module)
+        # A change of the setting builds the call graph again, without the call added to the kept one.
+        File.rm(erlang_beam_path())
+        run(opts)
 
-      Application.put_env(:hologram, :pausable_execution, false)
-      run(opts)
-      refute pausable?(@erlang_module)
+        call_missing_erlang_module({Module1, :template, 0})
+        write_erlang_beam("run([_ | T]) -> run(T);\nrun(X) -> X.")
+        run(opts)
+
+        assert pausable?(@erlang_module) == pausable_execution?
+      end
     end
 
     test "compiles a function again when an edit of the one it calls makes it pausable or plain",

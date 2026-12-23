@@ -54,4 +54,12 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
   end
 
   def struct_call_with_fields(module, fields), do: module.__struct__(fields)
+
+  def timer_functions_with_function_name(module) do
+    {
+      :timer.apply_after(1, module, :__schema__, [:fields]),
+      :timer.apply_interval(1, module, :__schema__, [:type, :field]),
+      :timer.apply_repeatedly(1, module, :__changeset__, [])
+    }
+  end
 end

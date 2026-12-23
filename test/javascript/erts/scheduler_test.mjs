@@ -637,7 +637,9 @@ describe("Scheduler", () => {
 
     function assertNothingLeft(process) {
       assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.aliases);
       assert.isNull(process.dictionary);
+      assert.isNull(process.flags);
       assert.isNull(process.frames);
       assert.isNull(process.mailbox);
       assert.isNull(process.monitoredBy);
@@ -1118,6 +1120,7 @@ describe("Scheduler", () => {
     // Runs fun as the code of a new process, which returns :returned.
     function runInProcess(fun) {
       const process = Scheduler.spawn(() => {
+        state.process.flags = new Map([["priority", Type.atom("high")]]);
         fun(state.process);
         x[0] = Type.atom("returned");
         return state.stack.pop();
@@ -1147,7 +1150,9 @@ describe("Scheduler", () => {
       assert.isNull(process.result);
 
       assert.isNull(Scheduler.lookup(process.pid));
+      assert.isNull(process.aliases);
       assert.isNull(process.dictionary);
+      assert.isNull(process.flags);
       assert.isNull(process.frames);
       assert.isNull(process.links);
       assert.isNull(process.mailbox);
@@ -1176,13 +1181,55 @@ describe("Scheduler", () => {
 
         assert.deepStrictEqual(
           [...process1.links],
-          [[Type.encodeMapKey(process2.pid), process2.pid]],
+          [
+            [
+              Type.encodeMapKey(process2.pid),
+              {pid: process2.pid, priority: false},
+            ],
+          ],
         );
 
         assert.deepStrictEqual(
           [...process2.links],
-          [[Type.encodeMapKey(process1.pid), process1.pid]],
+          [
+            [
+              Type.encodeMapKey(process1.pid),
+              {pid: process1.pid, priority: false},
+            ],
+          ],
         );
+      });
+
+      it("link() sets the priority option of the first process's side, anew on each call", () => {
+        const process1 = spawnWaiter();
+        const process2 = spawnWaiter();
+
+        const assertPriorities = (priority1, priority2) => {
+          const [link1] = process1.links.values();
+          const [link2] = process2.links.values();
+
+          assert.deepStrictEqual(link1, {
+            pid: process2.pid,
+            priority: priority1,
+          });
+
+          assert.deepStrictEqual(link2, {
+            pid: process1.pid,
+            priority: priority2,
+          });
+        };
+
+        Scheduler.link(process1, process2, true);
+        assertPriorities(true, false);
+
+        Scheduler.link(process2, process1);
+        assertPriorities(true, false);
+
+        Scheduler.link(process2, process1, true);
+        assertPriorities(true, true);
+
+        Scheduler.link(process1, process2);
+        assertPriorities(false, true);
       });
 
       it("link() links processes once", () => {
@@ -1252,6 +1299,63 @@ describe("Scheduler", () => {
 
         assert.isNull(process1.links);
         assert.isNull(process2.links);
+      });
+    });
+
+    describe("through a link with the priority option", () => {
+      const ordinary = Type.atom("ordinary");
+
+      it("put the EXIT message ahead only for the side that has the option", () => {
+        const ending = spawnWaiter();
+        const withOption = spawnTrappingWaiter();
+        const withoutOption = spawnTrappingWaiter();
+
+        Scheduler.link(withOption, ending, true);
+        Scheduler.link(ending, withoutOption, true);
+
+        for (const process of [withOption, withoutOption]) {
+          Scheduler.send(process.pid, ordinary);
+        }
+
+        exit(ending, reason);
+
+        const message = exitMessage(ending, reason);
+
+        assert.deepStrictEqual(withOption.mailbox, [message, ordinary]);
+        assert.strictEqual(withOption.priorityCount, 1);
+        assert.deepStrictEqual(withoutOption.mailbox, [ordinary, message]);
+        assert.strictEqual(withoutOption.priorityCount, 0);
+      });
+
+      it("put the EXIT message ahead when an exit signal goes through a chain of links", () => {
+        const first = spawnWaiter();
+        const second = spawnWaiter();
+        const last = spawnTrappingWaiter();
+
+        Scheduler.link(first, second);
+        Scheduler.link(last, second, true);
+        Scheduler.send(last.pid, ordinary);
+
+        exit(first, reason);
+
+        assert.deepStrictEqual(last.mailbox, [
+          exitMessage(second, reason),
+          ordinary,
+        ]);
+      });
+
+      it("don't go ahead when they are sent with exitSignal() to a linked process", () => {
+        const process = spawnTrappingWaiter();
+        const current = Scheduler.current();
+
+        Scheduler.link(process, current, true);
+        Scheduler.send(process.pid, ordinary);
+        exit(process, reason);
+
+        assert.deepStrictEqual(process.mailbox, [
+          ordinary,
+          exitMessage(current, reason),
+        ]);
       });
     });
 
@@ -1563,6 +1667,28 @@ describe("Scheduler", () => {
         assertReturned(process);
       });
 
+      it("don't end it with normal through an alias", () => {
+        const process = runInProcess((self) =>
+          Scheduler.exitSignal(self.pid, self, normal, "signal"),
+        );
+
+        assertReturned(process);
+      });
+
+      it("end it through an alias with the reason, and with killed for kill", () => {
+        const process1 = runInProcess((self) =>
+          Scheduler.exitSignal(self.pid, self, reason, "signal"),
+        );
+
+        const process2 = runInProcess((self) => {
+          self.trapExit = true;
+          Scheduler.exitSignal(self.pid, self, kill, "signal");
+        });
+
+        assertExited(process1, reason);
+        assertExited(process2, killed);
+      });
+
       it("end it with killed when it sent kill to itself, trapping exits or not", () => {
         const process1 = runInProcess((self) => exit(self, kill));
 
@@ -1870,9 +1996,17 @@ describe("Scheduler", () => {
 
     describe("monitors", () => {
       // Makes a monitor from owner on target, and returns its reference.
-      function monitor(owner, target) {
+      function monitor(owner, target, options) {
         const ref = ERTS.uniqueReference();
-        Scheduler.monitor(owner, target, ref, Type.atom("process"), target.pid);
+
+        Scheduler.monitor(
+          owner,
+          target,
+          ref,
+          Type.atom("process"),
+          target.pid,
+          options,
+        );
 
         return ref;
       }
@@ -1900,6 +2034,8 @@ describe("Scheduler", () => {
           type: Type.atom("process"),
           item: target.pid,
           key: Type.encodeMapKey(ref),
+          tag: null,
+          priority: false,
         });
 
         assert.strictEqual(owner.monitors.size, 1);
@@ -2181,6 +2317,325 @@ describe("Scheduler", () => {
         assert.strictEqual(other.monitors.size, 1);
         assert.strictEqual(target2.monitoredBy.size, 1);
       });
+
+      it("monitor() keeps the tag and the priority, and the tag takes the place of DOWN", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const tag = Type.tuple([Type.atom("my_tag"), Type.integer(1)]);
+
+        const ref = monitor(owner, target, {tag, priority: true});
+        const entry = owner.monitors.get(Type.encodeMapKey(ref));
+
+        assert.strictEqual(entry.tag, tag);
+        assert.isTrue(entry.priority);
+        assert.isNull(owner.aliases);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          Type.tuple([tag, ref, Type.atom("process"), target.pid, reason]),
+        ]);
+      });
+
+      it("the DOWN goes ahead of the ordinary messages only for a monitor with the priority option", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ordinary = Type.atom("ordinary");
+        const ref1 = monitor(owner, target);
+        const ref2 = monitor(owner, target, {priority: true});
+        const ref3 = monitor(owner, target, {priority: true});
+        Scheduler.send(owner.pid, ordinary);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref2, target, reason),
+          downMessage(ref3, target, reason),
+          ordinary,
+          downMessage(ref1, target, reason),
+        ]);
+
+        assert.strictEqual(owner.priorityCount, 2);
+      });
+
+      it("the EXIT comes before the DOWN when both have the priority option", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ordinary = Type.atom("ordinary");
+        owner.trapExit = true;
+        const ref = monitor(owner, target, {priority: true});
+        Scheduler.link(owner, target, true);
+        Scheduler.send(owner.pid, ordinary);
+
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          Type.tuple([Type.atom("EXIT"), target.pid, reason]),
+          downMessage(ref, target, reason),
+          ordinary,
+        ]);
+      });
+
+      it("monitor() makes an alias of the owner, without the monitor's priority", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+
+        const ref = monitor(owner, target, {
+          alias: "demonitor",
+          priority: true,
+        });
+
+        assert.deepStrictEqual(Scheduler.lookupAlias(ref), {
+          process: owner,
+          mode: "demonitor",
+          priority: false,
+        });
+      });
+
+      it("monitor() makes no alias for a process and itself", () => {
+        const process = spawnWaiter();
+
+        const ref = monitor(process, process, {alias: "explicit_unalias"});
+
+        assert.isNull(Scheduler.lookupAlias(ref));
+        assert.isNull(process.aliases);
+      });
+
+      it("demonitor() and the DOWN take the alias away, unless its mode is explicit_unalias", () => {
+        for (const [mode, isKept] of [
+          ["explicit_unalias", true],
+          ["demonitor", false],
+          ["reply_demonitor", false],
+        ]) {
+          const owner = spawnWaiter();
+          const target = spawnWaiter();
+          const demonitoredRef = monitor(owner, target, {alias: mode});
+          const firedRef = monitor(owner, target, {alias: mode});
+
+          assert.isTrue(Scheduler.demonitor(owner, demonitoredRef));
+          assert.isNotNull(Scheduler.lookupAlias(firedRef));
+          exit(target, reason);
+
+          for (const ref of [demonitoredRef, firedRef]) {
+            assert.strictEqual(Scheduler.lookupAlias(ref) !== null, isKept);
+          }
+
+          assert.strictEqual(owner.aliases.size, isKept ? 2 : 0);
+        }
+      });
+
+      it("sendToAlias() takes a reply_demonitor alias away with its monitor, and leaves the other modes", () => {
+        for (const [mode, isKept] of [
+          ["explicit_unalias", true],
+          ["demonitor", true],
+          ["reply_demonitor", false],
+        ]) {
+          const owner = spawnWaiter();
+          const target = spawnWaiter();
+          const ref = monitor(owner, target, {alias: mode});
+          const message = Type.atom("my_message");
+
+          Scheduler.sendToAlias(ref, message);
+
+          assert.deepStrictEqual(liveMessages(owner), [message]);
+          assert.strictEqual(Scheduler.lookupAlias(ref) !== null, isKept);
+          assert.strictEqual(owner.monitors.size, isKept ? 1 : 0);
+          assert.strictEqual(target.monitoredBy.size, isKept ? 1 : 0);
+        }
+      });
+
+      it("unalias() leaves the monitor, which still fires", () => {
+        const owner = spawnWaiter();
+        const target = spawnWaiter();
+        const ref = monitor(owner, target, {alias: "reply_demonitor"});
+
+        assert.isTrue(Scheduler.unalias(owner, ref));
+        exit(target, reason);
+
+        assert.deepStrictEqual(liveMessages(owner), [
+          downMessage(ref, target, reason),
+        ]);
+      });
+    });
+  });
+
+  describe("aliases", () => {
+    const message1 = Type.atom("my_message_1");
+    const message2 = Type.atom("my_message_2");
+
+    // Makes an alias of the process, and returns its reference.
+    function alias(process, mode = "explicit_unalias", priority = false) {
+      const ref = ERTS.uniqueReference();
+      Scheduler.alias(process, ref, mode, priority);
+
+      return ref;
+    }
+
+    function spawnPaused() {
+      const process = Scheduler.spawn(pauser, []);
+      Scheduler.run();
+
+      return process;
+    }
+
+    it("alias() makes an alias of the process, which lookupAlias() finds", () => {
+      const process = spawnPaused();
+
+      const ref1 = alias(process);
+      const ref2 = alias(process, "reply", true);
+
+      assert.deepStrictEqual(Scheduler.lookupAlias(ref1), {
+        process,
+        mode: "explicit_unalias",
+        priority: false,
+      });
+
+      assert.deepStrictEqual(Scheduler.lookupAlias(ref2), {
+        process,
+        mode: "reply",
+        priority: true,
+      });
+
+      assert.deepStrictEqual(
+        [...process.aliases],
+        [Type.encodeMapKey(ref1), Type.encodeMapKey(ref2)],
+      );
+    });
+
+    it("alias() throws for a process that ended, and makes no alias", () => {
+      const process = Scheduler.spawn(identity, []);
+      Scheduler.run();
+      const ref = ERTS.uniqueReference();
+
+      assert.throw(
+        () => Scheduler.alias(process, ref, "explicit_unalias", false),
+        HologramInterpreterError,
+        "can't make an alias of a process that has ended",
+      );
+
+      assert.isNull(Scheduler.lookupAlias(ref));
+      assert.isNull(process.aliases);
+    });
+
+    it("lookupAlias() gives null for a reference of no alias", () => {
+      assert.isNull(Scheduler.lookupAlias(ERTS.uniqueReference()));
+    });
+
+    it("a reference of another node or page load is no alias, and isn't added to the node table", () => {
+      const process = Scheduler.current();
+      const ref = alias(process);
+
+      const sequenceBefore = NodeTable.sequence;
+
+      for (const [node, creation] of [
+        ["my_other_node@my_host", ref.creation],
+        [NodeTable.CLIENT_NODE, ref.creation + 1],
+      ]) {
+        const otherRef = Type.reference(node, creation, ref.idWords);
+
+        assert.isNull(Scheduler.lookupAlias(otherRef));
+        assert.isFalse(Scheduler.unalias(process, otherRef));
+        Scheduler.sendToAlias(otherRef, message1);
+      }
+
+      assert.strictEqual(NodeTable.sequence, sequenceBefore);
+      assert.deepStrictEqual(liveMessages(process), []);
+      assert.isNotNull(Scheduler.lookupAlias(ref));
+    });
+
+    it("sendToAlias() sends any number of messages to an explicit_unalias alias", () => {
+      const process = spawnPaused();
+      const ref = alias(process);
+
+      Scheduler.sendToAlias(ref, message1);
+      Scheduler.sendToAlias(ref, message2);
+
+      assert.deepStrictEqual(liveMessages(process), [message1, message2]);
+      assert.isNotNull(Scheduler.lookupAlias(ref));
+    });
+
+    it("sendToAlias() sends one message to a reply alias, and takes the alias away", () => {
+      const process = spawnPaused();
+      const ref = alias(process, "reply");
+      const otherRef = alias(process, "reply");
+
+      Scheduler.sendToAlias(ref, message1);
+      Scheduler.sendToAlias(ref, message2);
+
+      assert.deepStrictEqual(liveMessages(process), [message1]);
+      assert.isNull(Scheduler.lookupAlias(ref));
+
+      assert.deepStrictEqual(
+        [...process.aliases],
+        [Type.encodeMapKey(otherRef)],
+      );
+    });
+
+    it("sendToAlias() wakes a process that waits for a message", () => {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+      Scheduler.run();
+
+      Scheduler.sendToAlias(alias(process), message1);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.strictEqual(process.result, message1);
+    });
+
+    it("sendToAlias() drops a message to a reference of no alias", () => {
+      Scheduler.sendToAlias(ERTS.uniqueReference(), message1);
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    it("unalias() takes the alias away, once", () => {
+      const process = spawnPaused();
+      const ref = alias(process);
+
+      assert.isTrue(Scheduler.unalias(process, ref));
+      assert.isFalse(Scheduler.unalias(process, ref));
+
+      Scheduler.sendToAlias(ref, message1);
+
+      assert.isNull(Scheduler.lookupAlias(ref));
+      assert.strictEqual(process.aliases.size, 0);
+      assert.deepStrictEqual(liveMessages(process), []);
+    });
+
+    it("unalias() leaves an alias of another process", () => {
+      const process = spawnPaused();
+      const otherProcess = spawnPaused();
+      const ref = alias(process);
+      const otherRef = alias(otherProcess);
+
+      assert.isFalse(Scheduler.unalias(otherProcess, ref));
+      assert.isFalse(Scheduler.unalias(Scheduler.current(), otherRef));
+
+      assert.strictEqual(Scheduler.lookupAlias(ref).process, process);
+      assert.strictEqual(Scheduler.lookupAlias(otherRef).process, otherProcess);
+    });
+
+    it("the end of a process takes its aliases away, and only its own", () => {
+      const process = spawnPaused();
+      const otherProcess = spawnPaused();
+      const refs = [alias(process), alias(process, "reply")];
+      const otherRef = alias(otherProcess);
+
+      Scheduler.resume(process);
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.isNull(process.aliases);
+
+      for (const ref of refs) {
+        assert.isNull(Scheduler.lookupAlias(ref));
+        Scheduler.sendToAlias(ref, message1);
+      }
+
+      assert.strictEqual(Scheduler.lookupAlias(otherRef).process, otherProcess);
     });
   });
 
@@ -2375,6 +2830,132 @@ describe("Scheduler", () => {
 
       assert.strictEqual(process.status, "done");
       assert.strictEqual(Scheduler.lookupName(name), nextProcess);
+    });
+  });
+
+  describe("kernel_sup", () => {
+    const kernelSup = Type.atom("kernel_sup");
+    const message = Type.atom("my_message");
+    const moduleJsName = Interpreter.moduleJsName("hologram_kernel");
+
+    // Stands in for the compiled module: notes the args it's started with, then pauses.
+    function defineKernel() {
+      Interpreter.definePausableFunction("hologram_kernel", "start", 1, () => {
+        startArgs.push([...x]);
+        return pauser();
+      });
+    }
+
+    let startArgs;
+
+    beforeEach(() => {
+      startArgs = [];
+    });
+
+    afterEach(() => {
+      delete globalThis[moduleJsName];
+    });
+
+    it("isn't there without its code, and starts once the code is loaded", () => {
+      assert.isNull(Scheduler.lookupName(kernelSup));
+
+      defineKernel();
+
+      assert.isNotNull(Scheduler.lookupName(kernelSup));
+    });
+
+    it("isn't there when its module doesn't have the function that starts it", () => {
+      Interpreter.definePausableFunction("hologram_kernel", "run", 0, pauser);
+
+      assert.isNull(Scheduler.lookupName(kernelSup));
+      assert.isFalse(Scheduler.sendToName(kernelSup, message));
+      assert.isFalse(Scheduler.unregister(kernelSup));
+    });
+
+    it("starts registered when it's looked up, with the root process as its parent", () => {
+      defineKernel();
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+
+      const process = Scheduler.lookupName(kernelSup);
+
+      assert.strictEqual(process.status, "runnable");
+      assert.strictEqual(Scheduler.lookup(process.pid), process);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [kernelSup]);
+
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "waiting");
+      assert.deepStrictEqual(startArgs, [[ERTS.INIT_PID]]);
+    });
+
+    it("starts once", () => {
+      defineKernel();
+
+      const process = Scheduler.lookupName(kernelSup);
+      assert.strictEqual(Scheduler.lookupName(kernelSup), process);
+
+      Scheduler.run();
+
+      assert.strictEqual(Scheduler.lookupName(kernelSup), process);
+      assert.strictEqual(startArgs.length, 1);
+    });
+
+    it("starts when a message is sent to its name, and gets the message", () => {
+      defineKernel();
+
+      assert.isTrue(Scheduler.sendToName(kernelSup, message));
+
+      assert.deepStrictEqual(liveMessages(Scheduler.lookupName(kernelSup)), [
+        message,
+      ]);
+    });
+
+    it("doesn't start when another name is looked up", () => {
+      defineKernel();
+
+      assert.isNull(Scheduler.lookupName(Type.atom("my_name")));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+    });
+
+    it("doesn't start when its name is unregistered", () => {
+      defineKernel();
+
+      assert.isFalse(Scheduler.unregister(kernelSup));
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+
+      Scheduler.run();
+
+      assert.deepStrictEqual(startArgs, []);
+    });
+
+    it("doesn't start again while it lives without its name", () => {
+      defineKernel();
+      const process = Scheduler.lookupName(kernelSup);
+      Scheduler.run();
+
+      assert.isTrue(Scheduler.unregister(kernelSup));
+      assert.isNull(Scheduler.lookupName(kernelSup));
+      assert.strictEqual(process.status, "waiting");
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+
+      assert.isNotNull(Scheduler.lookupName(kernelSup));
+    });
+
+    it("starts again after it ended", () => {
+      defineKernel();
+      const process = Scheduler.lookupName(kernelSup);
+      Scheduler.run();
+
+      Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
+      assert.strictEqual(process.status, "exited");
+      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+
+      const nextProcess = Scheduler.lookupName(kernelSup);
+
+      assert.notStrictEqual(nextProcess, process);
+      assert.strictEqual(nextProcess.status, "runnable");
+      assert.strictEqual(Scheduler.lookupName(kernelSup), nextProcess);
     });
   });
 
@@ -3201,6 +3782,214 @@ describe("Scheduler", () => {
       Scheduler.send(clientPid(0), b);
 
       assert.deepStrictEqual(liveMessages(Scheduler.current()), [a, b]);
+    });
+
+    describe("priority messages", () => {
+      const p1 = Type.atom("p1");
+      const p2 = Type.atom("p2");
+      const p3 = Type.atom("p3");
+
+      function sendPriority(process, message) {
+        const ref = ERTS.uniqueReference();
+        Scheduler.alias(process, ref, "reply", true);
+        Scheduler.sendToAlias(ref, message, true);
+      }
+
+      // The root process, with p1, p2 and p3 ahead of a and b.
+      function filledRoot() {
+        const process = Scheduler.current();
+
+        Scheduler.send(process.pid, a);
+        [p1, p2, p3].forEach((message) => sendPriority(process, message));
+        Scheduler.send(process.pid, b);
+
+        return process;
+      }
+
+      function assertMailbox(process, messages, priorityCount) {
+        assert.deepStrictEqual(liveMessages(process), messages);
+        assert.strictEqual(process.priorityCount, priorityCount);
+      }
+
+      it("go ahead of the ordinary ones, in send order", () => {
+        assertMailbox(filledRoot(), [p1, p2, p3, a, b], 3);
+      });
+
+      it("go ahead only when both the alias and the send have the option", () => {
+        const process = Scheduler.current();
+        Scheduler.send(process.pid, a);
+
+        for (const [aliasPriority, sendArgs] of [
+          [true, []],
+          [true, [false]],
+          [false, [true]],
+        ]) {
+          const ref = ERTS.uniqueReference();
+          Scheduler.alias(process, ref, "explicit_unalias", aliasPriority);
+          Scheduler.sendToAlias(ref, b, ...sendArgs);
+        }
+
+        assertMailbox(process, [a, b, b, b], 0);
+      });
+
+      it("don't go ahead through the alias of a priority monitor", () => {
+        const process = Scheduler.current();
+        const ref = ERTS.uniqueReference();
+        const type = Type.atom("process");
+        const options = {alias: "explicit_unalias", priority: true};
+
+        Scheduler.monitor(process, null, ref, type, a, options);
+        Scheduler.send(process.pid, a);
+        Scheduler.sendToAlias(ref, b, true);
+
+        assertMailbox(process, [a, b], 0);
+      });
+
+      it("exitSignal() puts the EXIT message ahead with isPriority", () => {
+        const process = Scheduler.current();
+        const from = clientPid(5);
+        process.trapExit = true;
+
+        Scheduler.send(process.pid, a);
+        Scheduler.exitSignal(from, process, b, "signal");
+        Scheduler.exitSignal(from, process, c, "signal", true);
+
+        const exitMessage = (reason) =>
+          Type.tuple([Type.atom("EXIT"), from, reason]);
+
+        assertMailbox(process, [exitMessage(c), a, exitMessage(b)], 1);
+      });
+
+      it("removeMessage() lowers the count only for a priority message", () => {
+        for (const [index, rest, count] of [
+          [0, [p2, p3, a, b], 2],
+          [1, [p1, p3, a, b], 2],
+          [2, [p1, p2, a, b], 2],
+          [3, [p1, p2, p3, b], 3],
+          [4, [p1, p2, p3, a], 3],
+        ]) {
+          Scheduler.reset();
+          const process = filledRoot();
+
+          for (let i = 0; i < index; ++i) {
+            Scheduler.nextMessage();
+          }
+
+          Scheduler.removeMessage();
+
+          assertMailbox(process, rest, count);
+          assert.strictEqual(process.receiveIndex, 0);
+        }
+      });
+
+      it("takeMessage() lowers the count only for a priority message", () => {
+        for (const [taken, rest, count] of [
+          [p1, [p2, p3, a, b], 2],
+          [p3, [p1, p2, a, b], 2],
+          [a, [p1, p2, p3, b], 3],
+        ]) {
+          Scheduler.reset();
+          const process = filledRoot();
+
+          Scheduler.takeMessage(process, (message) => message === taken);
+
+          assertMailbox(process, rest, count);
+        }
+      });
+
+      it("takeMessage() keeps the cursor at its message", () => {
+        for (const taken of [p1, p2, a]) {
+          Scheduler.reset();
+          const process = filledRoot();
+
+          for (let i = 0; i < 4; ++i) {
+            Scheduler.nextMessage();
+          }
+
+          Scheduler.takeMessage(process, (message) => message === taken);
+
+          assert.strictEqual(process.receiveIndex, 3);
+          assert.strictEqual(Scheduler.peekMessage(), b);
+        }
+      });
+
+      it("keep their place when the mailbox drops the removed messages", () => {
+        const process = filledRoot();
+
+        Scheduler.removeMessage();
+        Scheduler.removeMessage();
+
+        // The removed messages are still in the array.
+        assert.strictEqual(process.mailboxHead, 2);
+        sendPriority(process, p1);
+        assertMailbox(process, [p3, p1, a, b], 2);
+
+        Scheduler.removeMessage();
+        Scheduler.removeMessage();
+
+        // Now they aren't.
+        assert.strictEqual(process.mailboxHead, 0);
+        assertMailbox(process, [a, b], 0);
+
+        sendPriority(process, p2);
+        assertMailbox(process, [p2, a, b], 1);
+
+        Scheduler.removeMessage();
+        Scheduler.removeMessage();
+        Scheduler.removeMessage();
+        assertMailbox(process, [], 0);
+
+        Scheduler.send(process.pid, a);
+        sendPriority(process, p3);
+        assertMailbox(process, [p3, a], 1);
+      });
+
+      it("move the cursor back only when it's past their place", () => {
+        for (const [index, expected] of [
+          [2, 2],
+          [3, 3],
+          [4, 3],
+          [5, 3],
+        ]) {
+          Scheduler.reset();
+          const process = filledRoot();
+
+          for (let i = 0; i < index; ++i) {
+            Scheduler.nextMessage();
+          }
+
+          sendPriority(process, c);
+
+          assert.strictEqual(process.receiveIndex, expected);
+          assertMailbox(process, [p1, p2, p3, c, a, b], 4);
+        }
+      });
+
+      it("wake a process that waits past ordinary messages, which stay in order", () => {
+        const seen = [];
+
+        const process = Scheduler.spawn((stack) => {
+          stack.push(pauser);
+          return receiver((message) => message === p2, seen);
+        }, []);
+
+        Scheduler.send(process.pid, a);
+        Scheduler.send(process.pid, b);
+        Scheduler.run();
+        assert.strictEqual(process.receiveIndex, 2);
+
+        sendPriority(process, p1);
+        Scheduler.run();
+
+        assert.deepStrictEqual(seen, [a, b, p1, a, b]);
+        assert.isTrue(process.waitingForMessage);
+
+        sendPriority(process, p2);
+        Scheduler.run();
+
+        assert.deepStrictEqual(seen, [a, b, p1, a, b, p2]);
+        assertMailbox(process, [p1, a, b], 1);
+      });
     });
 
     it("waitForMessage() throws for the root process", () => {
@@ -5719,6 +6508,39 @@ describe("Scheduler", () => {
       assert.isNull(seen);
     });
 
+    it("holds the root's dictionary and call stack in the root process only while another process runs", () => {
+      const frame = {module: "my_module", function: "my_fun"};
+      CallStack.reset();
+      CallStack.push(frame);
+      ProcessDictionary.put(key, outsideValue);
+
+      const root = Scheduler.current();
+      const seen = [];
+
+      function inspector() {
+        ProcessDictionary.put(key, insideValue);
+        seen.push([root.dictionary, root.frames]);
+        return state.stack.pop();
+      }
+
+      Scheduler.spawn(inspector, []);
+      Scheduler.spawn(inspector, []);
+      Scheduler.run();
+
+      const dictionary = Type.map([[key, outsideValue]]);
+
+      assert.deepStrictEqual(seen, [
+        [dictionary, [frame]],
+        [dictionary, [frame]],
+      ]);
+
+      assert.isNull(root.dictionary);
+      assert.isNull(root.frames);
+      assert.deepStrictEqual(CallStack.frames(), [frame]);
+
+      CallStack.reset();
+    });
+
     // The root's dictionary is null when it's empty.
     for (const [description, outsideEntries] of [
       ["filled", [[key, outsideValue]]],
@@ -5774,6 +6596,8 @@ describe("Scheduler", () => {
 
         assert.throws(() => Scheduler.run(), "boom");
         assert.deepStrictEqual(ProcessDictionary.entries(), outsideEntries);
+        assert.isNull(Scheduler.current().dictionary);
+        assert.isNull(Scheduler.current().frames);
       });
     }
 
@@ -6675,6 +7499,25 @@ describe("Scheduler", () => {
       Scheduler.reset();
 
       assert.isNull(Scheduler.lookup(process.pid));
+    });
+
+    it("drops the aliases", () => {
+      const ref = ERTS.uniqueReference();
+      const rootRef = ERTS.uniqueReference();
+
+      Scheduler.alias(
+        Scheduler.spawn(pauser, []),
+        ref,
+        "explicit_unalias",
+        false,
+      );
+      Scheduler.alias(Scheduler.current(), rootRef, "reply", false);
+
+      Scheduler.reset();
+
+      assert.isNull(Scheduler.lookupAlias(ref));
+      assert.isNull(Scheduler.lookupAlias(rootRef));
+      assert.isNull(Scheduler.current().aliases);
     });
 
     it("frees the registered names", () => {
