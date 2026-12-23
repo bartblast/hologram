@@ -955,6 +955,28 @@ describe("Erlang_Re", () => {
         );
       });
 
+      it("keeps a pattern dropped from the import cache only while it's held", async () => {
+        const registry = ERTS.regexPatternRegistry;
+
+        const heldPattern = importPattern(
+          buildExported("ab", [Type.atom("export")]),
+        );
+
+        // One more than the cache keeps, so the first of these is dropped too
+        for (let i = 0; i <= registry.MAX_IMPORTS; i++) {
+          importPattern(buildExported(`a${i}`, [Type.atom("export")]));
+        }
+
+        await collectGarbage();
+
+        assert.equal(registry.size, registry.MAX_IMPORTS + 1);
+
+        assertMatchResult(
+          Erlang_Re["run/3"](Type.bitstring("xab"), heldPattern, Type.list()),
+          [[1, 2]],
+        );
+      });
+
       // No two option lists share an import key, so the earlier import is stored
       // under the key of other options by hand
       it("raises on options that share the import key of an earlier import", () => {
