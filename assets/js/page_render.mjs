@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionRunner from "./action_runner.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
 import ComponentRegistry from "./component_registry.mjs";
@@ -128,14 +129,14 @@ export default class PageRender {
     // Reached only when the render finished. A render that raised left the DOM and the virtual
     // document describing different pages, and running the queue against that repairs nothing -
     // it waits for the next render that finishes.
-    Hologram.runActions();
+    ActionRunner.run();
   }
 
   // Renders the page for the user the tab moved to, so that an action about to run reads the new
   // user's props (see DataLayer.isRenderedForPreviousUser).
   //
   // A render that raises doesn't stop the action, which may be the one that leaves a page that can't
-  // render for the new user, say after a logout (see Hologram.#processActionResult). A target it
+  // render for the new user, say after a logout (see ActionRunner.#processResult). A target it
   // didn't finish with has the session user it takes from the context read again (see
   // Renderer.refreshSessionUser). The render the move scheduled raises the same error, unless it
   // stands down for a navigation, and only once the tab is shown when it's hidden.

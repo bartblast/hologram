@@ -9,6 +9,8 @@ import {
 } from "./support/helpers.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionRunner from "../../assets/js/action_runner.mjs";
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
@@ -1058,11 +1060,11 @@ describe("PageRender", () => {
       const calls = [];
 
       sinon
-        .stub(Hologram, "executeAction")
+        .stub(ActionRunner, "execute")
         .callsFake(() => calls.push("execute action"));
 
       stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
+        ActionScheduler.schedule(deferredAction1);
         clock.tick(0);
         calls.push("finish patch");
       });
@@ -1073,11 +1075,11 @@ describe("PageRender", () => {
     });
 
     it("runs waiting dispatches in the order they arrived", () => {
-      const executeActionStub = sinon.stub(Hologram, "executeAction");
+      const executeActionStub = sinon.stub(ActionRunner, "execute");
 
       stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        Hologram.scheduleAction(deferredAction2);
+        ActionScheduler.schedule(deferredAction1);
+        ActionScheduler.schedule(deferredAction2);
         clock.tick(0);
       });
 
@@ -1104,7 +1106,7 @@ describe("PageRender", () => {
     it("delivers every waiting dispatch when one of them raises, and raises the first error", () => {
       const executed = [];
 
-      sinon.stub(Hologram, "executeAction").callsFake((action) => {
+      sinon.stub(ActionRunner, "execute").callsFake((action) => {
         executed.push(action);
 
         if (action === deferredAction1) {
@@ -1113,8 +1115,8 @@ describe("PageRender", () => {
       });
 
       stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        Hologram.scheduleAction(deferredAction2);
+        ActionScheduler.schedule(deferredAction1);
+        ActionScheduler.schedule(deferredAction2);
         clock.tick(0);
       });
 
@@ -1126,7 +1128,7 @@ describe("PageRender", () => {
     // A render that raised left the DOM and the virtual document describing different pages, so
     // running the queue against that repairs nothing. It waits for a render that finishes.
     it("keeps a waiting dispatch when the render raises, and runs it on the next render", () => {
-      const executeActionStub = sinon.stub(Hologram, "executeAction");
+      const executeActionStub = sinon.stub(ActionRunner, "execute");
 
       let patchCount = 0;
 
@@ -1134,7 +1136,7 @@ describe("PageRender", () => {
         patchCount += 1;
 
         if (patchCount === 1) {
-          Hologram.scheduleAction(deferredAction1);
+          ActionScheduler.schedule(deferredAction1);
           clock.tick(0);
         }
       });
