@@ -2650,14 +2650,15 @@ export default class Interpreter {
     return 0;
   }
 
-  // Gives a comprehension a copy of the caller's vars without the caller's
-  // pending matches, so its per-item copies don't share them, and a match
-  // inside the comprehension can't leave anything pending on the caller.
+  // Gives a comprehension a copy of the caller's vars with the caller's pending
+  // matches committed, so its body can read a variable bound in the into: or
+  // reduce: option. They stay pending on the caller, the per-item copies don't
+  // share them, and a match inside the comprehension can't leave anything
+  // pending on the caller.
   static #comprehensionContext(context) {
-    const comprehensionContext = Interpreter.cloneContext(context);
-    delete comprehensionContext.vars.__matched__;
-
-    return comprehensionContext;
+    return Interpreter.updateVarsToMatchedValues(
+      Interpreter.cloneContext(context),
+    );
   }
 
   // Keeps ASCII letters, digits and underscores, and writes every other code

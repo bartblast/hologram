@@ -1090,6 +1090,44 @@ describe("Interpreter", () => {
       assert.deepStrictEqual(context.vars.__matched__, {w: Type.integer(1)});
     });
 
+    it("can access variables bound in the into: option", async () => {
+      // for x <- [1, 2], into: (y = []), do: {x, y}
+
+      const collectable = Interpreter.matchOperator(
+        Type.list(),
+        Type.variablePattern("y"),
+        context,
+      );
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [],
+        body: async (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+      };
+
+      const result = await Interpreter.asyncComprehension(
+        [generator],
+        collectable,
+        false,
+        async (context) => Type.tuple([context.vars.x, context.vars.y]),
+        context,
+      );
+
+      const expected = Type.list([
+        Type.tuple([Type.integer(1), Type.list()]),
+        Type.tuple([Type.integer(2), Type.list()]),
+      ]);
+
+      assert.deepStrictEqual(result, expected);
+
+      assert.deepStrictEqual(context.vars, {
+        a: Type.integer(1),
+        b: Type.integer(2),
+        __matched__: {y: Type.list()},
+      });
+    });
+
     it("removes duplicate results when the unique flag is set", async () => {
       // for x <- [1, 2, 1], uniq: true, do: x
 
@@ -1297,6 +1335,50 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(result, Type.integer(3));
+    });
+
+    it("reducer clauses can access variables bound in the reduce: option", async () => {
+      // for x <- [1, 2], reduce: (y = 0) do
+      //   acc -> acc + x + y
+      // end
+
+      const initialValue = Interpreter.matchOperator(
+        Type.integer(0),
+        Type.variablePattern("y"),
+        context,
+      );
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [],
+        body: async (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+      };
+
+      const clause = {
+        match: Type.variablePattern("acc"),
+        guards: [],
+        body: async (context) =>
+          Erlang["+/2"](
+            Erlang["+/2"](context.vars.acc, context.vars.x),
+            context.vars.y,
+          ),
+      };
+
+      const result = await Interpreter.asyncComprehensionReduce(
+        [generator],
+        initialValue,
+        [clause],
+        context,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3));
+
+      assert.deepStrictEqual(context.vars, {
+        a: Type.integer(1),
+        b: Type.integer(2),
+        __matched__: {y: Type.integer(0)},
+      });
     });
   });
 
@@ -5319,6 +5401,44 @@ describe("Interpreter", () => {
         assert.deepStrictEqual(result, expected);
       });
 
+      it("can access variables bound in the into: option", () => {
+        // for x <- [1, 2], into: (y = []), do: {x, y}
+
+        const collectable = Interpreter.matchOperator(
+          Type.list(),
+          Type.variablePattern("y"),
+          context,
+        );
+
+        const generator = {
+          type: "generator",
+          match: Type.variablePattern("x"),
+          guards: [],
+          body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+        };
+
+        const result = Interpreter.comprehension(
+          [generator],
+          collectable,
+          false,
+          (context) => Type.tuple([context.vars.x, context.vars.y]),
+          context,
+        );
+
+        const expected = Type.list([
+          Type.tuple([Type.integer(1), Type.list()]),
+          Type.tuple([Type.integer(2), Type.list()]),
+        ]);
+
+        assert.deepStrictEqual(result, expected);
+
+        assert.deepStrictEqual(context.vars, {
+          a: Type.integer(1),
+          b: Type.integer(2),
+          __matched__: {y: Type.list()},
+        });
+      });
+
       it("uses Enum.into/2 to insert the comprehension result into a collectable", () => {
         // for x <- [1, 2], y <- [3, 4], do: {x, y}
 
@@ -5827,6 +5947,50 @@ describe("Interpreter", () => {
       );
 
       assert.deepStrictEqual(result, Type.integer(32));
+    });
+
+    it("reducer clauses can access variables bound in the reduce: option", () => {
+      // for x <- [1, 2], reduce: (y = 0) do
+      //   acc -> acc + x + y
+      // end
+
+      const initialValue = Interpreter.matchOperator(
+        Type.integer(0),
+        Type.variablePattern("y"),
+        context,
+      );
+
+      const generator = {
+        type: "generator",
+        match: Type.variablePattern("x"),
+        guards: [],
+        body: (_context) => Type.list([Type.integer(1), Type.integer(2)]),
+      };
+
+      const clause = {
+        match: Type.variablePattern("acc"),
+        guards: [],
+        body: (context) =>
+          Erlang["+/2"](
+            Erlang["+/2"](context.vars.acc, context.vars.x),
+            context.vars.y,
+          ),
+      };
+
+      const result = Interpreter.comprehensionReduce(
+        [generator],
+        initialValue,
+        [clause],
+        context,
+      );
+
+      assert.deepStrictEqual(result, Type.integer(3));
+
+      assert.deepStrictEqual(context.vars, {
+        a: Type.integer(1),
+        b: Type.integer(2),
+        __matched__: {y: Type.integer(0)},
+      });
     });
 
     it("raises CaseClauseError when no clause matches the accumulator", () => {
