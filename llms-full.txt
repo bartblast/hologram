@@ -9541,6 +9541,8 @@ Values are automatically converted when crossing the Elixir/JavaScript boundary.
 
 **Opaque native values** are JavaScript values that don't have a direct Elixir equivalent. They are represented as `Hologram.JS.NativeValue` structs and can be passed back to JS interop functions. You can pattern match on the `type` field (`:bigint`, `:function`, `:object`, `:symbol`, `:undefined`).
 
+Hologram keeps the JavaScript value for as long as your Elixir code in the browser holds its native value, for example in the state of the current page or of a page the user can return to with the Back button. When you send a native value in a command's params, Hologram also keeps it until the command's reply arrives, so the action the command puts can use it. If you need the value after that, for example because the server sends it back later in a broadcast, keep it in component state. Otherwise the browser can free the JavaScript value, and the native value that comes back no longer works.
+
 #### DOM Patching
 
 Changes you make to the DOM through JS interop are preserved across Hologram's re-renders, as long as the element you change stays in the template. See the "Changes Made Through JS Interop" section in the DOM documentation.
