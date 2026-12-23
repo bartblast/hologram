@@ -51,7 +51,7 @@ export default class Deltas {
   // counter of a row the store holds. So it does in any tab when the stored copy is known to have
   // been read no later than the page's, under the same rules. Otherwise the stored copy goes over
   // it, less the values the page is known to have newer (see LocalDatabase.restore). Over a page's
-  // copy that stays, a queued write the page says it includes isn't folded (see
+  // copy that stays, a queued write the page or the row's revisions say it includes isn't folded (see
   // Batches.landIncluded), until a patch names a counter the write moves (see #patchRow).
   //
   // `logSeq` is how far the log went when the rows were read, null or undefined for a frame or a page

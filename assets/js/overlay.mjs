@@ -722,8 +722,9 @@ export default class Overlay {
   // nothing for it to lose, which is what makes two clients' moves add up - its revision arrives
   // with the patch frame instead. A move is therefore applied whatever the base holds, exactly as
   // the server applies it: what keeps a move that has ALREADY landed from being added a second
-  // time is the batch's syncedWriteIndexes, never a revision, since the server does not store a
-  // mover's stamp when it advances a contended counter.
+  // time is the batch's marks (see Batch.isLanded), never a revision read here, since the server
+  // does not store a mover's stamp when it advances a contended counter. An equal revision does
+  // tell, and only of a page's row, where it puts a mark down (see Batches.landIncluded).
   //
   // A VALUE column is the opposite, and is applied only where it still wins against what the base
   // now holds. That is the server's own merge rule read locally, so what shows is the answer the

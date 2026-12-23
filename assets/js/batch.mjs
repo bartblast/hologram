@@ -45,9 +45,9 @@ export default class Batch {
   // is kept of a batch is filed by being kept.
   filed = null;
 
-  // The writes the page's copy of their row already includes, by their position in `writes`. The page
-  // says up to which batch its rows include (see Batches.landIncluded), and folding such a write on
-  // top would count a moved counter twice.
+  // The writes the page's copy of their row already includes, by their position in `writes`, as the
+  // page or the row's revisions tell (see Batches.landIncluded). Folding such a write on top would
+  // count a moved counter twice.
   //
   // Apart from syncedWriteIndexes, since these say something of one copy of the row and hold only
   // while it stands: another copy, like a frame's older whole row, can lack the write (see

@@ -944,18 +944,27 @@ export default class Batches {
   // and the highest number of its batches the server had confirmed before the render read any row,
   // or nothing. What makes the number enough is the sender too (see `land`).
   //
+  // The number leaves out a batch applied while the page rendered and one sent under an earlier pair,
+  // and a page can name none, so the rows are asked about the head of the queue too (see
+  // #movedRowKeysIn). Only the head: nothing above it has been sent, so nothing above it is in any
+  // row.
+  //
   // The marks last only while the page's copy of the row stands (see Batch.includedWriteIndexes).
   static landIncluded(syncApplied, rowKeys) {
     // Another replica's number counts other batches.
-    if (!syncApplied || syncApplied.replicaId !== Replica.id) {
-      return;
+    if (syncApplied && syncApplied.replicaId === Replica.id) {
+      for (const batch of Batches.pending) {
+        // One waiting for its number has not been sent - `null <= seq` is true.
+        if (batch.seq !== null && batch.seq <= syncApplied.seq) {
+          batch.include(rowKeys);
+        }
+      }
     }
 
-    for (const batch of Batches.pending) {
-      // One waiting for its number has not been sent - `null <= seq` is true.
-      if (batch.seq !== null && batch.seq <= syncApplied.seq) {
-        batch.include(rowKeys);
-      }
+    const head = Batches.pending[0];
+
+    if (head && head.seq !== null) {
+      head.include(Batches.#movedRowKeysIn(head, rowKeys));
     }
   }
 
@@ -1256,6 +1265,70 @@ export default class Batches {
     }
 
     return Math.min(...numbered.map((batch) => batch.seq)) - 1;
+  }
+
+  // Which of the given rows, as the base holds them, the server applied the given batch to: the
+  // revision of a counter the batch moves is the stamp of the batch's last write naming the counter.
+  // One counter is enough, since a batch lands whole. For the same reason a lower revision of any
+  // field the batch writes in the row rules the batch out: a landed write leaves its own stamp or a
+  // higher revision, also where its value lost. A field with no revision tells nothing, since this
+  // client wasn't sent it.
+  //
+  // Strong evidence rather than proof. The server stores a move's stamp, or one above the stored
+  // revision where that is higher, and a browser's stamp is one above the highest revision it has
+  // seen where that is ahead of its clock. So somebody else's move can leave the same revision: one
+  // of the same millisecond, or any move of a counter whose revision a fast clock put ahead of the
+  // time. This browser's move is then hidden until the stream brings another value of the counter.
+  // And a counter somebody else moved after the batch holds a higher revision, which tells nothing:
+  // the move is counted twice until the stream brings the row.
+  static #movedRowKeysIn(batch, rowKeys) {
+    // The stamp of the last write naming each field, and the counters moved, by row.
+    const written = new Map();
+
+    for (const write of batch.writes) {
+      const rowKey = `${write.entity_type} ${write.entity_id}`;
+
+      if (!rowKeys.has(rowKey)) {
+        continue;
+      }
+
+      if (!written.has(rowKey)) {
+        written.set(rowKey, {counters: new Set(), stamps: new Map()});
+      }
+
+      const {counters, stamps} = written.get(rowKey);
+      const moved = Object.keys(write.attribute_ops ?? {});
+
+      for (const field of [...Object.keys(write.new_data ?? {}), ...moved]) {
+        stamps.set(field, write.stamp);
+      }
+
+      for (const counter of moved) {
+        counters.add(counter);
+      }
+    }
+
+    const includedRowKeys = new Set();
+
+    for (const [rowKey, {counters, stamps}] of written) {
+      const [type, id] = rowKey.split(" ");
+      const revisions = LocalDatabase.baseRow(type, id)?.["$revisions"] ?? {};
+
+      const known = Array.from(stamps).filter(([field]) =>
+        Object.hasOwn(revisions, field),
+      );
+
+      if (
+        known.some(
+          ([field, stamp]) => counters.has(field) && revisions[field] === stamp,
+        ) &&
+        known.every(([field, stamp]) => revisions[field] >= stamp)
+      ) {
+        includedRowKeys.add(rowKey);
+      }
+    }
+
+    return includedRowKeys;
   }
 
   // The number a batch ships under, and its place in the queue once it has one.

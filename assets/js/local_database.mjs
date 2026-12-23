@@ -102,7 +102,7 @@ export default class LocalDatabase {
   static #actorKey = null;
 
   // What the page that filed each row before the store was read said of the batches the row includes,
-  // by "<type> <id>" (see keepApplied).
+  // null when it said nothing, by "<type> <id>" (see keepApplied).
   static #carriedApplied = new Map();
 
   // The lowest point the pages filed since the last restore or reset were rendered at, as a BigInt:
@@ -1174,13 +1174,12 @@ export default class LocalDatabase {
   // word, for a page mounted before the store was read: the queue it is about comes from the store
   // (see DataLayer.restore). A stored record going over a row takes it away, since the record can
   // lack a batch the page's copy had.
+  //
+  // The rows of a page that said nothing are kept too, with null: their revisions can still tell of a
+  // batch (see Batches.landIncluded).
   static keepApplied(syncApplied, rowKeys) {
-    if (!syncApplied) {
-      return;
-    }
-
     for (const rowKey of rowKeys) {
-      LocalDatabase.#carriedApplied.set(rowKey, syncApplied);
+      LocalDatabase.#carriedApplied.set(rowKey, syncApplied ?? null);
     }
   }
 
@@ -1671,7 +1670,8 @@ export default class LocalDatabase {
   // one leading from a store that isn't past the page. The page can have been rendered after the
   // server applied the batch, while its move is still added to whatever is held here, and would
   // count twice over the page's value. A row with no record keeps the page's value, and what the page
-  // said of the batches it includes settles whether the move is added (see keepApplied).
+  // said of the batches it includes, or the counter's revision, settles whether the move is added
+  // (see Batches.landIncluded).
   //
   // The record goes in whole as well when the place's rebuild seq is above the lowest one noted (see
   // rebuildSeqOf), whatever the points say. The page can have been rendered by the code the rebuild

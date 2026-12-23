@@ -1566,8 +1566,18 @@ export default class DataLayer {
   // Judges the queue by what the pages mounted before the store was read said of their rows, for those
   // whose page's copy still stands (see LocalDatabase.keepApplied).
   static #landKept() {
+    const rowKeysByApplied = new Map();
+
     for (const [rowKey, syncApplied] of LocalDatabase.takeApplied()) {
-      Batches.landIncluded(syncApplied, new Set([rowKey]));
+      if (!rowKeysByApplied.has(syncApplied)) {
+        rowKeysByApplied.set(syncApplied, new Set());
+      }
+
+      rowKeysByApplied.get(syncApplied).add(rowKey);
+    }
+
+    for (const [syncApplied, rowKeys] of rowKeysByApplied) {
+      Batches.landIncluded(syncApplied, rowKeys);
     }
   }
 

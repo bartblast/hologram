@@ -6209,15 +6209,16 @@ describe("DataLayer", () => {
 
     const likes = () => LocalDatabase.getRow(POST, "p1").likes;
 
-    // Mounts a page whose render read the post with the given likes.
-    const mount = (count, syncApplied) =>
+    // Mounts a page whose render read the post with the given likes, last moved by another browser
+    // unless the revision says otherwise.
+    const mount = (count, syncApplied, revision = 200) =>
       DataLayer.ingestMountData({
         actorKey: null,
         syncApplied,
         syncPoint: "10",
         syncRows: {
           put_entity: {
-            [POST]: [{$revisions: {likes: 200}, id: "p1", likes: count}],
+            [POST]: [post(count, revision)],
           },
         },
       });
@@ -6390,6 +6391,188 @@ describe("DataLayer", () => {
       restore([move(1)]);
 
       assert.equal(likes(), 2);
+    });
+
+    describe("told by the counter's revision", () => {
+      const withWrites = (seq, writes) => ({
+        ...move(seq),
+        writes: writes.map((write) => ({...move(seq).writes[0], ...write})),
+      });
+
+      it("isn't added again when the page names no number", () => {
+        mount(2, null, 150);
+        restore([move(1)]);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("isn't added again when the page is from a server that says nothing of numbers", () => {
+        mount(2, undefined, 150);
+        restore([move(1)]);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("isn't added again when the page names another replica", () => {
+        mount(2, {replicaId: "replica-2", seq: 7}, 150);
+        restore([move(1)]);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("isn't added again when the page's number is below the batch", () => {
+        mount(2, {replicaId: "replica-1", seq: 1}, 150);
+        restore([move(2)]);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("isn't added again on a page mounted after the store was read", () => {
+        DataLayer.isStoreRestored = true;
+        Batches.adopt([move(1)]);
+
+        mount(2, null, 150);
+
+        assert.equal(likes(), 2);
+      });
+
+      it("still shows over a lower revision", () => {
+        mount(2, null, 149);
+        restore([move(1)]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("still shows over a higher revision", () => {
+        mount(2, null, 151);
+        restore([move(1)]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("still shows over a row with no revision of the counter", () => {
+        mount(2, null, undefined);
+        LocalDatabase.baseRow(POST, "p1").$revisions = {title: 150};
+        restore([move(1)]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("still shows for a batch behind the head", () => {
+        const behind = withWrites(2, [
+          {attribute_ops: {likes: {increment: 10}}, stamp: 160},
+        ]);
+
+        mount(2, null, 160);
+        restore([move(1), behind]);
+
+        assert.equal(likes(), 13);
+      });
+
+      it("still shows over the stored copy that goes over the page's", () => {
+        mount(2, null, 150);
+
+        restore([move(1)], () =>
+          LocalDatabase.restore(
+            [{facts: {}, id: "p1", row: post(1, 100), type: POST}],
+            null,
+            null,
+            false,
+            null,
+            [move(1)],
+          ),
+        );
+
+        assert.equal(LocalDatabase.baseRow(POST, "p1").likes, 1);
+        assert.equal(likes(), 2);
+      });
+
+      it("is judged by the last of the batch's moves", () => {
+        const batch = withWrites(1, [{stamp: 150}, {stamp: 151}]);
+
+        mount(3, null, 151);
+        restore([batch]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("still shows when only an earlier move's stamp is the revision", () => {
+        const batch = withWrites(1, [{stamp: 150}, {stamp: 151}]);
+
+        mount(1, null, 150);
+        restore([batch]);
+
+        assert.equal(likes(), 3);
+      });
+
+      it("is judged by a value the batch sets after the move", () => {
+        const batch = withWrites(1, [
+          {stamp: 150},
+          {attribute_ops: {}, new_data: {likes: 7}, stamp: 151},
+        ]);
+
+        mount(7, null, 151);
+        restore([batch]);
+
+        assert.equal(likes(), 7);
+      });
+
+      describe("for a batch that writes more of the row", () => {
+        const mountWith = (revisions) => {
+          mount(2, null, 150);
+          Object.assign(
+            LocalDatabase.baseRow(POST, "p1").$revisions,
+            revisions,
+          );
+        };
+
+        const batch = withWrites(1, [{new_data: {title: "new"}}]);
+
+        it("isn't added again when the other field's revision is higher", () => {
+          mountWith({title: 160});
+          restore([batch]);
+
+          assert.equal(likes(), 2);
+        });
+
+        it("isn't added again when the page sent no revision of the other field", () => {
+          mountWith({});
+          restore([batch]);
+
+          assert.equal(likes(), 2);
+        });
+
+        it("isn't added again when an earlier write of the batch set the other field", () => {
+          mount(2, null, 151);
+          LocalDatabase.baseRow(POST, "p1").$revisions.title = 150;
+
+          restore([
+            withWrites(1, [
+              {attribute_ops: {}, new_data: {title: "new"}},
+              {stamp: 151},
+            ]),
+          ]);
+
+          assert.equal(likes(), 2);
+        });
+
+        it("still shows when the other field's revision is lower", () => {
+          mountWith({title: 149});
+          restore([batch]);
+
+          assert.equal(likes(), 3);
+        });
+      });
+
+      it("isn't told by the revision of another field", () => {
+        const batch = withWrites(1, [{new_data: {title: "new"}}]);
+
+        mount(2, null, 140);
+        LocalDatabase.baseRow(POST, "p1").$revisions.title = 150;
+        restore([batch]);
+
+        assert.equal(likes(), 3);
+      });
     });
 
     it("isn't added again when its answer comes", () => {
