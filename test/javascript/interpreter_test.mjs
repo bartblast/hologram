@@ -4762,6 +4762,163 @@ describe("Interpreter", () => {
     });
   });
 
+  describe("stacktrace boxing", () => {
+    const frameAt = (line) => ({
+      module: "MyModule",
+      function: "my_fun",
+      arityOrArgs: 1,
+      file: "lib/my_module.ex",
+      line,
+      errorInfo: null,
+    });
+
+    // A recursion of 3 calls, then 9 other frames.
+    const frames = [1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(frameAt);
+
+    const boxed = (lines) =>
+      Type.list(lines.map((line) => CallStack.boxFrame(frameAt(line))));
+
+    const limited = boxed([1, 2, 3, 4, 5, 6, 7, 8]);
+
+    let error;
+
+    beforeEach(() => {
+      CallStack.reset();
+      error = new HologramBoxedError(Type.atom("my_reason"));
+      error.stacktrace = frames;
+    });
+
+    it("boxStacktrace() gives at most 8 entries, one for a recursion", () => {
+      assert.deepStrictEqual(Interpreter.boxStacktrace(error), limited);
+    });
+
+    it("boxStacktrace() gives an already boxed stacktrace as it is", () => {
+      error.stacktrace = boxed([1, 1]);
+
+      assert.strictEqual(Interpreter.boxStacktrace(error), error.stacktrace);
+    });
+
+    it("boxFullStacktrace() gives all the frames", () => {
+      assert.deepStrictEqual(
+        Interpreter.boxFullStacktrace(error),
+        boxed([1, 1, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10]),
+      );
+    });
+
+    it("boxFullStacktrace() gives an already boxed stacktrace as it is", () => {
+      error.stacktrace = boxed([1, 1]);
+
+      assert.strictEqual(
+        Interpreter.boxFullStacktrace(error),
+        error.stacktrace,
+      );
+    });
+
+    it("catchValue() gives the limited stacktrace", () => {
+      assert.deepStrictEqual(
+        Interpreter.catchValue(error),
+        Type.tuple([
+          Type.atom("EXIT"),
+          Type.tuple([Type.atom("my_reason"), limited]),
+        ]),
+      );
+    });
+
+    it("formatBoxedError() renders all the frames", () => {
+      const lines = Interpreter.formatBoxedError(error).trimEnd().split("\n");
+
+      assert.deepStrictEqual(
+        lines.slice(1),
+        frames.map(
+          ({line}) => `    lib/my_module.ex:${line}: MyModule.my_fun/1`,
+        ),
+      );
+    });
+
+    it("the derivations of an error read the limited stacktrace", () => {
+      const blameError = sinon.spy(Interpreter, "blameError");
+
+      try {
+        error.rederive();
+        sinon.assert.calledOnceWithExactly(
+          blameError,
+          Type.atom("my_reason"),
+          limited,
+        );
+      } finally {
+        blameError.restore();
+      }
+    });
+
+    describe("in a try", () => {
+      const clauses = {
+        rescue: {
+          variable: null,
+          modules: [],
+          body: (context) => context.stacktrace,
+        },
+        catch: {
+          kind: Type.variablePattern("k"),
+          value: Type.variablePattern("v"),
+          guards: [],
+          body: (context) => context.stacktrace,
+        },
+      };
+
+      const raise = (_context) => {
+        throw error;
+      };
+
+      const runTry = (body, {rescueClauses = [], catchClauses = []}) =>
+        Interpreter.try(
+          body,
+          rescueClauses,
+          catchClauses,
+          [],
+          null,
+          contextFixture(),
+        );
+
+      it("__STACKTRACE__ is limited in a rescue clause", () => {
+        assert.deepStrictEqual(
+          runTry(raise, {rescueClauses: [clauses.rescue]}),
+          limited,
+        );
+      });
+
+      it("__STACKTRACE__ is limited in a catch clause", () => {
+        assert.deepStrictEqual(
+          runTry(raise, {catchClauses: [clauses.catch]}),
+          limited,
+        );
+      });
+
+      it("a reraise with __STACKTRACE__ carries the limited stacktrace, also to the report", () => {
+        const reraise = {
+          ...clauses.rescue,
+          body: (context) =>
+            Erlang["raise/3"](
+              Type.atom("error"),
+              Type.atom("my_reason"),
+              context.stacktrace,
+            ),
+        };
+
+        let reraised;
+
+        try {
+          runTry(raise, {rescueClauses: [reraise]});
+        } catch (thrown) {
+          reraised = thrown;
+        }
+
+        assert.deepStrictEqual(reraised.stacktrace, limited);
+        assert.include(reraised.message, "lib/my_module.ex:8:");
+        assert.notInclude(reraised.message, "lib/my_module.ex:9:");
+      });
+    });
+  });
+
   describe("catchError()", () => {
     const frame = (functionName, line) => ({
       module: "my_module",

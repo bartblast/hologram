@@ -7844,20 +7844,7 @@ const Erlang = {
           ? ERTS.callStack.frames()
           : process.frames;
 
-        // The BEAM gives at most 8 entries (the default of the backtrace_depth system flag), and one
-        // entry for the frames in a row that the same recursive call made. Equal entries are merged
-        // here, so two such calls on one line give one entry too, while the BEAM keeps both.
-        return Type.list(
-          ERTS.callStack
-            .snapshot(frames)
-            .map(ERTS.callStack.boxFrame)
-            .filter(
-              (entry, index, entries) =>
-                index === 0 ||
-                !Interpreter.isStrictlyEqual(entry, entries[index - 1]),
-            )
-            .slice(0, 8),
-        );
+        return ERTS.callStack.boxFrames(ERTS.callStack.snapshot(frames));
       },
       dictionary: (process) =>
         Type.list(
@@ -8020,11 +8007,17 @@ const Erlang = {
 
     const error = new HologramBoxedError(reason, kind);
 
-    // The given boxed trace replaces the construction-time snapshot verbatim,
-    // matching the BEAM - this is what makes reraise preserve traces. The
-    // struct and message re-derive against it, since they may read its top
-    // frame and the message shows it.
-    error.stacktrace = stacktrace;
+    // The given boxed trace replaces the construction-time snapshot, cut to the
+    // depth limit but with equal entries kept, matching the BEAM - this is what
+    // makes reraise preserve traces. The struct and message re-derive against
+    // it, since they may read its top frame and the message shows it.
+    const maxDepth = ERTS.callStack.MAX_TRACE_DEPTH;
+
+    error.stacktrace =
+      Type.listLength(stacktrace) > maxDepth
+        ? Type.list(Type.listToArray(stacktrace).slice(0, maxDepth))
+        : stacktrace;
+
     error.rederive();
 
     throw error;

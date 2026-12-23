@@ -5651,6 +5651,53 @@ describe("Scheduler", () => {
       );
     });
 
+    for (const [kind, reason, banner] of [
+      ["error", struct, "** (MyError) my message"],
+      [
+        "throw",
+        Type.tuple([Type.atom("nocatch"), struct]),
+        "** (ErlangError) Erlang error: {:nocatch, ",
+      ],
+    ]) {
+      it(`list all the frames in the crash report, but not in the exit reason, ${kind} kind`, () => {
+        const frames = [1, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((line) => ({
+          ...frame,
+          line,
+        }));
+
+        const process = Scheduler.spawn(() => {
+          const error = new HologramBoxedError(struct, Type.atom(kind));
+          error.stacktrace = frames;
+
+          throw error;
+        }, []);
+
+        Scheduler.run();
+
+        assert.deepStrictEqual(
+          process.exitReason,
+          Type.tuple([
+            reason,
+            Type.list(
+              [1, 2, 3, 4, 5, 6, 7, 8].map((line) =>
+                CallStack.boxFrame({...frame, line}),
+              ),
+            ),
+          ]),
+        );
+
+        sinon.assert.calledOnce(consoleErrorStub);
+        const crashReport = consoleErrorStub.firstCall.args[0];
+
+        assert.include(crashReport, banner);
+
+        assert.deepStrictEqual(
+          crashReport.match(/(?<=lib\/my_module\.ex:)\d+/g).map(Number),
+          [1, 1, 2, 3, 4, 5, 6, 7, 8, 9],
+        );
+      });
+    }
+
     it("give a process whose error can't be inspected the error the inspecting raised", () => {
       const value = Type.atom("my_value");
       const inspect = Interpreter.inspect;

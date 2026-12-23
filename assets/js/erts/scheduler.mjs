@@ -360,9 +360,9 @@ function dropReceiveTimer(process) {
   }
 }
 
-// The boxed stacktrace for the exit reason and the crash report of a boxed error. Empty with client
-// stacktraces off, when an error can still carry the frame that raised it or a trace given to
-// erlang:raise/3.
+// The boxed stacktrace for the exit reason of a boxed error, limited like any that code gets. Empty
+// with client stacktraces off, when an error can still carry the frame that raised it or a trace
+// given to erlang:raise/3.
 function crashStacktrace(error) {
   return globalThis.Hologram.config.stacktraces
     ? Interpreter.boxStacktrace(error)
@@ -715,7 +715,10 @@ function formatCrash(error) {
       type: reported.type,
       // eslint-disable-next-line hologram/no-term-field-access -- not a term
       text: reported.text,
-      stacktrace: crashStacktrace(error),
+      // Without the limit of crashStacktrace(), but empty in the same case.
+      stacktrace: globalThis.Hologram.config.stacktraces
+        ? error.stacktrace
+        : Type.list(),
     });
   } catch {
     // Formatting runs transpiled Elixir, which can raise on a term that resists it. That mustn't

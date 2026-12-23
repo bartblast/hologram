@@ -343,15 +343,22 @@ export default class Interpreter {
     );
   }
 
-  // Boxes the stacktrace carried on an error. A trace given to :erlang.raise/3
-  // is stored already boxed, while a captured one is an array of frame objects.
-  // The frames an error carries, boxed. An error raised through
-  // :erlang.raise/3 already carries them boxed, one raised any other way
-  // carries the shadow call stack's own frames.
-  static boxStacktrace(error) {
+  // All the frames an error carries, boxed, for the reports a developer reads.
+  // Code gets the ones of boxStacktrace() instead.
+  static boxFullStacktrace(error) {
     return Type.isList(error.stacktrace)
       ? error.stacktrace
       : Type.list(error.stacktrace.map(CallStack.boxFrame));
+  }
+
+  // The stacktrace an error carries, boxed, as code gets it on the BEAM, which
+  // limits its depth (see CallStack.boxFrames()). An error raised through
+  // :erlang.raise/3 already carries a boxed and limited one, one raised any
+  // other way carries the shadow call stack's own frames.
+  static boxStacktrace(error) {
+    return Type.isList(error.stacktrace)
+      ? error.stacktrace
+      : CallStack.boxFrames(error.stacktrace);
   }
 
   // Takes the error a compiled function's catch block or an interpreted try caught, before its
@@ -1536,8 +1543,8 @@ export default class Interpreter {
   // Renders a boxed error the way the server renders an uncaught one: the
   // banner naming the exception and what it says about itself, then the stacktrace, which
   // the ported Exception.format_stacktrace/1 renders so the frames read as
-  // they do on the server. Both trace shapes an error can carry render the
-  // same. A frameless error is its banner alone, as Exception.format/3 leaves
+  // they do on the server, but with no limit on their number. Both trace
+  // shapes an error can carry render the same. A frameless error is its banner alone, as Exception.format/3 leaves
   // the section off for an empty stacktrace.
   // Deps: [Exception.format_stacktrace/1]
   static formatBoxedError(error) {
@@ -1546,7 +1553,7 @@ export default class Interpreter {
     // eslint-disable-next-line hologram/no-term-field-access -- not a term
     const errorText = error.text;
     const banner = `** (${errorType}) ${errorText}`;
-    const boxedStacktrace = $.boxStacktrace(error);
+    const boxedStacktrace = $.boxFullStacktrace(error);
 
     if (Type.isEmptyList(boxedStacktrace)) {
       return banner;

@@ -1069,6 +1069,60 @@ defmodule Hologram.Compiler.Bytecode.Instructions.ExceptionsTest do
       assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
     end
 
+    # The functions of the next two tests can return, or the compiler would make their calls tail
+    # calls, which have no frames.
+    test "a recursion gives one stacktrace entry", %{tmp_dir: tmp_dir} do
+      source = """
+      -module(exceptions_test_recursion_trace).
+      -export([bound/2, caught/2]).
+      bound(N, X) ->
+          try r(N, X) catch _:_:St -> places(St) end.
+      caught(N, X) ->
+          {'EXIT', {oops, St}} = (catch r(N, X)),
+          places(St).
+      r(0, ok) ->
+          [];
+      r(0, X) ->
+          error(X);
+      r(N, X) ->
+          [N | r(N - 1, X)].
+      places(St) ->
+          [{F, L} || {exceptions_test_recursion_trace, F, _, Loc} <- St, {line, L} <- Loc].
+      """
+
+      calls = [{:bound, [0, :oops]}, {:bound, [5, :oops]}, {:caught, [5, :oops]}]
+
+      assert_runs_like_beam(source, calls, tmp_dir, stacktraces: true)
+
+      assert run_js(compile_erlang(source), calls, tmp_dir, stacktraces: true) == [
+               {:ok, [r: 11, bound: 4]},
+               {:ok, [r: 11, r: 13, bound: 4]},
+               {:ok, [r: 11, r: 13, caught: 6]}
+             ]
+    end
+
+    # Runs only on the client, as ExUnit raises the limit.
+    test "a stacktrace has at most 8 entries", %{tmp_dir: tmp_dir} do
+      chain = Enum.map_join(1..10, "\n", &"f#{&1}(X) -> [a | f#{&1 + 1}(X)].")
+
+      source = """
+      -module(exceptions_test_trace_depth).
+      -export([bound/1, caught/1]).
+      bound(X) -> try f1(X) catch _:_:St -> names(St) end.
+      caught(X) -> {'EXIT', {oops, St}} = (catch f1(X)), names(St).
+      #{chain}
+      f11(ok) -> [];
+      f11(X) -> error(X).
+      names(St) -> [F || {_, F, _, _} <- St].
+      """
+
+      names = [:f11, :f10, :f9, :f8, :f7, :f6, :f5, :f4]
+      calls = [{:bound, [:oops]}, {:caught, [:oops]}]
+
+      assert run_js(compile_erlang(source), calls, tmp_dir, stacktraces: true) ==
+               [{:ok, names}, {:ok, names}]
+    end
+
     test "compiled code catches function_clause by its atom", %{tmp_dir: tmp_dir} do
       source = """
       -module(exceptions_test_clause_catch).
