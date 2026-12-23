@@ -1,7 +1,7 @@
 defmodule Hologram.Test.StdlibCaseTest do
   use Hologram.Test.BasicCase, async: true
 
-  import Hologram.Test.StdlibCase, only: [from_otp: 2, problems: 3, summary: 2]
+  import Hologram.Test.StdlibCase, only: [before_otp: 2, from_otp: 2, problems: 3, summary: 2]
 
   @cases [
     %{module: :my_module, name: :a, groups: []},
@@ -16,6 +16,14 @@ defmodule Hologram.Test.StdlibCaseTest do
     %{module: :my_module, name: :a, groups: [%{id: 1, name: :outer}, %{id: 2, name: :inner}]},
     %{module: :my_module, name: :b, groups: [%{id: 1, name: :outer}]}
   ]
+
+  test "before_otp/2" do
+    release = String.to_integer(System.otp_release())
+    case_list = [{"my reason", [:a]}]
+
+    assert before_otp(release + 1, case_list) == case_list
+    assert before_otp(release, case_list) == []
+  end
 
   test "from_otp/2" do
     release = String.to_integer(System.otp_release())
