@@ -4311,7 +4311,7 @@ describe("BackForward", () => {
         await BackForward.handlePopstateEvent({state: "history-identity-6"});
         await flushPromises();
 
-        // What a click on a link does (see executeLoadPrefetchedPageAction).
+        // What a click on a link does (see PagePrefetch.load).
         Navigation.count += 1;
 
         const [_toParam, showPage] = fetchPageStub.firstCall.args;
