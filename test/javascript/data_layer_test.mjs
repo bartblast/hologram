@@ -13,6 +13,7 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import Batch from "../../assets/js/batch.mjs";
 import Batches from "../../assets/js/batches.mjs";
@@ -4808,7 +4809,7 @@ describe("DataLayer", () => {
 
         let batchUserId;
 
-        sinon.stub(Hologram, "schedulePushedAction").callsFake(() => {
+        sinon.stub(ActionScheduler, "schedulePushed").callsFake(() => {
           Batches.open("page");
           batchUserId = Batches.current().actorKey;
           Batches.discard();

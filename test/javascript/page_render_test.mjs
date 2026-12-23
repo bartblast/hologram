@@ -9,6 +9,7 @@ import {
 } from "./support/helpers.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import BootData from "../../assets/js/boot_data.mjs";
 import BootState from "../../assets/js/boot_state.mjs";
@@ -1062,7 +1063,7 @@ describe("PageRender", () => {
         .callsFake(() => calls.push("execute action"));
 
       stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
+        ActionScheduler.schedule(deferredAction1);
         clock.tick(0);
         calls.push("finish patch");
       });
@@ -1076,8 +1077,8 @@ describe("PageRender", () => {
       const executeActionStub = sinon.stub(Hologram, "executeAction");
 
       stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        Hologram.scheduleAction(deferredAction2);
+        ActionScheduler.schedule(deferredAction1);
+        ActionScheduler.schedule(deferredAction2);
         clock.tick(0);
       });
 
@@ -1113,8 +1114,8 @@ describe("PageRender", () => {
       });
 
       stubRender(() => {
-        Hologram.scheduleAction(deferredAction1);
-        Hologram.scheduleAction(deferredAction2);
+        ActionScheduler.schedule(deferredAction1);
+        ActionScheduler.schedule(deferredAction2);
         clock.tick(0);
       });
 
@@ -1134,7 +1135,7 @@ describe("PageRender", () => {
         patchCount += 1;
 
         if (patchCount === 1) {
-          Hologram.scheduleAction(deferredAction1);
+          ActionScheduler.schedule(deferredAction1);
           clock.tick(0);
         }
       });

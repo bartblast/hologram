@@ -2,6 +2,7 @@
 
 import ActionLock from "./action_lock.mjs";
 import ActionQueue from "./action_queue.mjs";
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import AssetPathRegistry from "./asset_path_registry.mjs";
 import BackForward from "./back_forward.mjs";
@@ -25,7 +26,6 @@ import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import InitialScripts from "./initial_scripts.mjs";
 import Interpreter from "./interpreter.mjs";
-import JsInterop from "./js_interop.mjs";
 import LiveReload from "./live_reload.mjs";
 import MountData from "./mount_data.mjs";
 import MountGate from "./mount_gate.mjs";
@@ -153,65 +153,6 @@ export default class Hologram {
       takeBatch: () => Hologram.dataLayer?.suspendBatch(),
       wake: () => Hologram.runActions(),
     });
-  }
-  // Made public to make tests easier
-  static pendingJsInteropActions = [];
-
-  // Public API for dispatching actions from JavaScript.
-  // Converts plain JS values to Hologram types and schedules the action for execution.
-  // Example: globalThis.Hologram.dispatchAction("increment", "page", {amount: 5})
-  static dispatchAction(actionName, target, params = {}) {
-    const action = Type.actionStruct({
-      name: Type.atom(actionName),
-      params: JsInterop.boxActionParam(params),
-      target: Type.bitstring(target),
-    });
-
-    // Everything arriving here comes from script the page's own markup carries, so it belongs to
-    // the page on screen - which during a transition is not yet the page the registry answers
-    // for. The stamp is what lets it wait for that page's mount instead of resolving against the
-    // page being left.
-    Hologram.scheduleAction(action, PageEpochs.domEpoch);
-  }
-
-  // Puts an action on the queue and runs the queue: a DOM event's dispatch, a timer scheduleAction
-  // set, a command's reply, a server push. A mount and a render put their own actions on the queue
-  // directly, through enqueueActionAfterDelay, since they run it themselves once they are done. An
-  // action carries the epoch of the page it was reasoning about when it was created, and how many
-  // times the logged-in user had changed by then, and runActions compares both against where the
-  // client has got to by the time the action reaches the head of the queue. A pushed action is
-  // marked as such (see schedulePushedAction).
-  static enqueueAction(
-    action,
-    epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = PageUser.actorKeyChanges(),
-    isPushed = false,
-  ) {
-    ActionQueue.enqueue(action, epoch, actorKeyChanges, isPushed);
-    Hologram.runActions();
-  }
-
-  // Puts an action the mount or a render brings on the queue: at once, or once its delay has
-  // elapsed, like any delayed action. The queue is not run here - the mount and the render run it
-  // themselves once they are done, and a delayed one enters through scheduleAction's timer, which
-  // runs it.
-  // Deps: [:maps.get/3]
-  static enqueueActionAfterDelay(
-    action,
-    epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = PageUser.actorKeyChanges(),
-  ) {
-    const delay = Erlang_Maps["get/3"](
-      Type.atom("delay"),
-      action,
-      Type.integer(0),
-    );
-
-    if (delay.value === 0n) {
-      ActionQueue.enqueue(action, epoch, actorKeyChanges);
-    } else {
-      Hologram.scheduleAction(action, epoch, actorKeyChanges);
-    }
   }
 
   // This function is intentionally NOT async. Actions that use Task.await/1 return
@@ -636,9 +577,9 @@ export default class Hologram {
             // click holds it - an idle queue runs it at once - which is what lets a raising action
             // reach the "error" event the feature tests read.
             if (delay.value === 0n) {
-              return Hologram.enqueueAction(dispatch, epoch, actorKeyChanges);
+              return ActionScheduler.enqueue(dispatch, epoch, actorKeyChanges);
             } else {
-              return Hologram.scheduleAction(dispatch, epoch, actorKeyChanges);
+              return ActionScheduler.schedule(dispatch, epoch, actorKeyChanges);
             }
           }
         }
@@ -876,50 +817,6 @@ export default class Hologram {
     });
   }
 
-  // Made public to make tests easier
-  // Deps: [:maps.get/2, :maps.get/3, :maps.put/3]
-  static queueActionsFromServerInits() {
-    for (const [cid, entry] of Object.values(ComponentRegistry.entries.data)) {
-      const componentStruct = Erlang_Maps["get/2"](Type.atom("struct"), entry);
-
-      const nextAction = Erlang_Maps["get/3"](
-        Type.atom("next_action"),
-        componentStruct,
-        Type.nil(),
-      );
-
-      if (!Type.isNil(nextAction)) {
-        ComponentRegistry.clearNextAction(cid);
-
-        let actionWithTarget = nextAction;
-
-        if (
-          Type.isNil(
-            Erlang_Maps["get/3"](Type.atom("target"), nextAction, Type.nil()),
-          )
-        ) {
-          actionWithTarget = Erlang_Maps["put/3"](
-            Type.atom("target"),
-            cid,
-            nextAction,
-          );
-        }
-
-        Hologram.enqueueActionAfterDelay(
-          actionWithTarget,
-          PageEpochs.registryEpoch,
-        );
-      }
-    }
-  }
-
-  // Made public to make tests easier
-  static queueSelfEchoes(selfEchoes) {
-    for (const action of selfEchoes.data) {
-      Hologram.enqueueActionAfterDelay(action, PageEpochs.registryEpoch);
-    }
-  }
-
   static run() {
     Hologram.#onReady(async () => {
       try {
@@ -958,85 +855,6 @@ export default class Hologram {
     $.#documentSnapshot = null;
 
     await BackForward.restoreStartSnapshot(pageSnapshot);
-  }
-
-  // Runs the action once its delay has elapsed. The timer's callback is a new task, so the browser
-  // can paint before the action runs, with no delay too.
-  // Deps: [:maps.get/3]
-  // The stamp is the page the action belongs to, which every caller knows better than this
-  // default does: a DOM dispatch passes the displayed page's epoch, a next action its parent's,
-  // and a pushed action the page it was sent to (see schedulePushedAction). The count of changes of
-  // the logged-in user is read when the action is scheduled, not when the timer fires, so an action
-  // whose user changed during the delay is dropped rather than run as the new one. A pushed action
-  // stays marked as such on the queue (see schedulePushedAction).
-  static scheduleAction(
-    action,
-    epoch = PageEpochs.registryEpoch,
-    actorKeyChanges = PageUser.actorKeyChanges(),
-    isPushed = false,
-  ) {
-    const delay = Erlang_Maps["get/3"](
-      Type.atom("delay"),
-      action,
-      Type.integer(0),
-    );
-
-    setTimeout(() => {
-      Hologram.enqueueAction(action, epoch, actorKeyChanges, isPushed);
-    }, Number(delay.value));
-  }
-
-  // Schedules an action the server pushed: a command reply's next action or self echo, or an action
-  // or a broadcast that came over SSE. Such an action can carry a value of a struct type, or the
-  // type's module, whose struct functions and protocol implementations the tab has not loaded, and
-  // must not run before the chunks that hold them are in. The server names those chunks, by digest.
-  //
-  // The wait happens here, before the action queue, since an action still waiting for its chunks
-  // has not arrived as far as the page is concerned: nothing the user does queues up behind it.
-  // An action triggered on the client never waits, because the state only ever holds values whose
-  // chunks the tab has.
-  //
-  // Realtime promises no order, so two pushed actions can run in the other order than the one
-  // they were sent in, when the first of them waits for a chunk.
-  //
-  // The epoch is the page the action belongs to: a command reply's next action carries the page
-  // the command was sent from, and a broadcast - one that came over SSE, or a command reply's self
-  // echo - takes the page whose components the registry holds when it arrives, since its target was
-  // found among them. So one that arrives while a history restore waits for its page's code belongs
-  // to the page being left, and the queue drops it as stale, even when the restored page holds a
-  // component with the same cid. A navigation while the chunks are fetched leaves the action
-  // stamped with the page it arrived on, and the queue drops it the same way. The count of
-  // changes of the logged-in user is read on arrival too - for a command reply after the reply's
-  // user has been taken up, so a sign-in's own action runs - and a change of user while the chunks
-  // are fetched drops it the same way.
-  //
-  // The action goes on the queue marked as pushed: it was sent for the user the tab followed when
-  // it arrived, so a mount that takes up another user doesn't keep it the way it keeps what the
-  // page's own scripts dispatched (see PageUser.isCurrent).
-  // Deps: [:maps.get/2]
-  static schedulePushedAction(
-    action,
-    chunkDigests,
-    epoch = PageEpochs.componentsEpoch,
-    actorKeyChanges = PageUser.actorKeyChanges(),
-  ) {
-    PageCode.requestChunks(chunkDigests);
-
-    if (ScriptRegistry.isLoaded(chunkDigests)) {
-      $.scheduleAction(action, epoch, actorKeyChanges, true);
-      return;
-    }
-
-    ScriptRegistry.whenLoaded(chunkDigests).then(
-      () => $.scheduleAction(action, epoch, actorKeyChanges, true),
-      (digest) => {
-        console.warn(
-          "Hologram: dropped a pushed action whose chunk failed to load:",
-          Interpreter.inspect(Erlang_Maps["get/2"](Type.atom("name"), action)),
-          digest,
-        );
-      },
-    );
   }
 
   // Takes the next number for a navigation the visitor began (see navigationCount).
@@ -1189,30 +1007,6 @@ export default class Hologram {
       epoch,
       actorKeyChanges,
     );
-  }
-
-  // A document load leaves a shim that buffers whatever the page's script dispatches before the
-  // runtime exists, since there is nothing yet to dispatch it to. The mount is the first moment
-  // any of it can be answered, so that is where it enters the queue, stamped with the mount's
-  // page. A dispatch made once the runtime is up needs no buffer - it carries the epoch of the
-  // page that made it and waits on that instead.
-  static #enqueuePendingJsInteropActions() {
-    const actions = Hologram.pendingJsInteropActions;
-    Hologram.pendingJsInteropActions = [];
-
-    actions.forEach(([actionName, target, params]) => {
-      const action = Type.actionStruct({
-        name: Type.atom(actionName),
-        params: JsInterop.boxActionParam(params),
-        target: Type.bitstring(target),
-      });
-
-      ActionQueue.enqueue(
-        action,
-        PageEpochs.registryEpoch,
-        PageUser.actorKeyChanges(),
-      );
-    });
   }
 
   static #ensureDomNodeHasHologramId(eventNode) {
@@ -1475,10 +1269,8 @@ export default class Hologram {
 
     console.inspect = (term) => console.log(Interpreter.inspect(term));
 
-    $.pendingJsInteropActions = globalThis.Hologram._pendingJsInteropActions;
-    globalThis.Hologram.dispatchAction = $.dispatchAction;
-
-    delete globalThis.Hologram._pendingJsInteropActions;
+    ActionScheduler.takeOverShim();
+    globalThis.Hologram.dispatchAction = ActionScheduler.dispatch;
 
     // A page bundle or a chunk announces itself when it has run (see ScriptRegistry), which can be
     // before or after this point: the ones that ran already are defined here, the rest as they
@@ -1663,10 +1455,10 @@ export default class Hologram {
     // into the shim's buffer, which is enqueued below, after the server inits' actions.
     const waitingEntries = ActionQueue.drain();
 
-    Hologram.queueActionsFromServerInits();
+    ActionScheduler.queueServerInits();
 
     if (mountData) {
-      Hologram.queueSelfEchoes(mountData.selfEchoes);
+      ActionScheduler.queueSelfEchoes(mountData.selfEchoes);
 
       // A fetched page's adds and drops were worked out from the receipts its request claimed.
       // Whatever went into the registry since was the left page's - a late command's reply, or
@@ -1687,7 +1479,7 @@ export default class Hologram {
       }
     }
 
-    Hologram.#enqueuePendingJsInteropActions();
+    ActionScheduler.queuePendingJsInterop();
 
     ActionQueue.append(waitingEntries);
 
@@ -1990,7 +1782,7 @@ export default class Hologram {
     // page is being left too. The buffer predates stamping - a document load fills it before the
     // runtime exists - so it is the one queue the epoch cannot speak for, and it is emptied by
     // hand.
-    $.pendingJsInteropActions = [];
+    ActionScheduler.dropPendingJsInterop();
 
     // This line is the last instant that is still only the page being left - nothing of the
     // destination is on screen, none of its listeners are attached, none of its scripts have run
@@ -2228,7 +2020,7 @@ export default class Hologram {
         ActionQueue.enqueue(nextAction, epoch, actorKeyChanges);
         queueMicrotask(() => $.runActions());
       } else {
-        Hologram.scheduleAction(nextAction, epoch, actorKeyChanges);
+        ActionScheduler.schedule(nextAction, epoch, actorKeyChanges);
       }
     }
 

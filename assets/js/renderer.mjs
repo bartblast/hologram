@@ -3,6 +3,7 @@
 "use strict";
 
 import ActionLock from "./action_lock.mjs";
+import ActionScheduler from "./action_scheduler.mjs";
 import Bitstring from "./bitstring.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
@@ -3716,7 +3717,7 @@ export default class Renderer {
 
       // The render on the stack holds the queue, so the action runs once this render is done, with
       // the page it rendered into - or once its delay has elapsed, when it has one.
-      Hologram.enqueueActionAfterDelay(
+      ActionScheduler.enqueueAfterDelay(
         actionWithTarget,
         PageEpochs.registryEpoch,
       );

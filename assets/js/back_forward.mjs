@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
@@ -421,7 +422,7 @@ export default class BackForward {
 
           // What the document's scripts dispatched before its first mount was for its own page.
           // Emptied in the shim's array too, which the init may have yet to take over.
-          Hologram.pendingJsInteropActions = [];
+          ActionScheduler.dropPendingJsInterop();
           globalThis.Hologram._pendingJsInteropActions?.splice(0);
 
           $.#restore(pageSnapshot);

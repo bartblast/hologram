@@ -10,6 +10,7 @@ import {
   waitForEventLoop,
 } from "./support/helpers.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import BrowserLocation from "../../assets/js/browser_location.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -2223,7 +2224,7 @@ describe("Client", () => {
       const entry = componentRegistryEntryFixture({module: module});
       ComponentRegistry.putEntry(Type.bitstring("my_target"), entry);
 
-      schedulePushedActionStub = sinon.stub(Hologram, "schedulePushedAction");
+      schedulePushedActionStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       originalHologram = globalThis.Hologram;
       globalThis.Hologram = {csrfToken: "test-csrf-token-123"};
@@ -3975,7 +3976,7 @@ describe("Client", () => {
 
     // The next action belongs to the page the command was sent from, which the caller names: the
     // displayed page for a command the user triggered, the parent action's page for one an action
-    // put. A self echo is a broadcast, so it is passed on with no stamp and schedulePushedAction
+    // put. A self echo is a broadcast, so it is passed on with no stamp and schedulePushed
     // stamps it with the page the registry answers for when it arrives, whichever page that is.
     it("stamps the next action with the epoch it is given, and leaves a self echo to be stamped on arrival", async () => {
       const mockResponse = {

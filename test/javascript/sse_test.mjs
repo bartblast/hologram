@@ -9,6 +9,7 @@ import {
   sinon,
 } from "./support/helpers.mjs";
 
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import Batches from "../../assets/js/batches.mjs";
 import Client from "../../assets/js/client.mjs";
@@ -3058,7 +3059,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 
@@ -3085,7 +3086,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 
@@ -3120,7 +3121,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 
@@ -3164,7 +3165,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 
@@ -3190,7 +3191,7 @@ describe("Sse", () => {
 
       stubHandshakeResponse();
 
-      const scheduleStub = sinon.stub(Hologram, "schedulePushedAction");
+      const scheduleStub = sinon.stub(ActionScheduler, "schedulePushed");
 
       await Sse.connect();
 

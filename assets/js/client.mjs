@@ -1,5 +1,6 @@
 "use strict";
 
+import ActionScheduler from "./action_scheduler.mjs";
 import App from "./app.mjs";
 import Bitstring from "./bitstring.mjs";
 import BrowserLocation from "./browser_location.mjs";
@@ -654,7 +655,7 @@ export default class Client {
       }
 
       // The chunks are the ones the struct types in the next action and in the self echoes need
-      // (see Hologram.schedulePushedAction). A reply from a server that names none has none.
+      // (see ActionScheduler.schedulePushed). A reply from a server that names none has none.
       const {
         action,
         chunks = [],
@@ -731,7 +732,7 @@ export default class Client {
       }
 
       if (!Type.isNil(nextAction)) {
-        Hologram.schedulePushedAction(nextAction, chunks, epoch);
+        ActionScheduler.schedulePushed(nextAction, chunks, epoch);
       }
 
       // A self echo is the sender's own copy of a broadcast, so it goes where a broadcast from
@@ -761,7 +762,7 @@ export default class Client {
               target,
             ))
         ) {
-          Hologram.schedulePushedAction(action, chunks);
+          ActionScheduler.schedulePushed(action, chunks);
         }
       });
 

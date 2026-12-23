@@ -21,6 +21,7 @@ import {
 
 import ActionLock from "../../assets/js/action_lock.mjs";
 import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import App from "../../assets/js/app.mjs";
 import AssetPathRegistry from "../../assets/js/asset_path_registry.mjs";
 import BackForward from "../../assets/js/back_forward.mjs";
@@ -107,51 +108,7 @@ describe("Hologram", () => {
   // decide the outcome of whichever test reuses the epoch next.
   afterEach(() => PageEpochs.deadEpochs.clear());
 
-  describe("dispatchAction()", () => {
-    let clock, executeActionStub;
-
-    beforeEach(() => {
-      clock = sinon.useFakeTimers();
-
-      executeActionStub = sinon
-        .stub(Hologram, "executeAction")
-        .callsFake((_action) => null);
-    });
-
-    afterEach(() => {
-      clock.restore();
-      executeActionStub.restore();
-    });
-
-    // The counterpart of the hold covered in loadNewPage(): with no page swap in flight the page
-    // on screen is the page the registry answers for, so there is nothing to wait for.
-    it("dispatches an action right away when no page swap is in flight", () => {
-      Hologram.dispatchAction("my_action", "my_component_1", {a: 1});
-
-      clock.tick(0);
-
-      sinon.assert.calledOnce(executeActionStub);
-
-      const action = executeActionStub.firstCall.args[0];
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("name"), action),
-        Type.atom("my_action"),
-      );
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("target"), action),
-        Type.bitstring("my_component_1"),
-      );
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("params"), action),
-        Type.map([[Type.atom("a"), Type.integer(1)]]),
-      );
-    });
-  });
-
-  describe("enqueueAction()", () => {
+  describe("runActions()", () => {
     let clock, executeActionStub, pendingSettles, warnStub;
 
     const actionNamed = (name, target = cid1) =>
@@ -205,15 +162,6 @@ describe("Hologram", () => {
       sinon.restore();
     });
 
-    // The ordinary case: nothing is in flight, so the action runs on the enqueuer's own stack -
-    // which is what keeps a DOM dispatch synchronous.
-    it("runs the action at once when nothing is ahead of it", () => {
-      Hologram.enqueueAction(action1, 0);
-
-      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
-      assert.deepStrictEqual(ActionQueue.entries, []);
-    });
-
     // An action's own code can enqueue the next one before it returns, e.g. by firing an event on
     // the DOM. The walk already on the stack takes it once its parent is done, rather than a nested
     // walk running it in the middle of the parent.
@@ -222,14 +170,14 @@ describe("Hologram", () => {
 
       executeActionStub.callsFake((action) => {
         if (action === action1) {
-          Hologram.enqueueAction(action2, 0);
+          ActionScheduler.enqueue(action2, 0);
           calls.push("action_1 done");
         } else {
           calls.push("action_2");
         }
       });
 
-      Hologram.enqueueAction(action1, 0);
+      ActionScheduler.enqueue(action1, 0);
 
       assert.deepStrictEqual(calls, ["action_1 done", "action_2"]);
     });
@@ -239,8 +187,8 @@ describe("Hologram", () => {
     it("waits for a component's asynchronous action before running its next one", async () => {
       executeActionStub.onFirstCall().returns(pendingPromise());
 
-      Hologram.enqueueAction(action1, 0);
-      Hologram.enqueueAction(action2, 0);
+      ActionScheduler.enqueue(action1, 0);
+      ActionScheduler.enqueue(action2, 0);
 
       sinon.assert.calledOnce(executeActionStub);
 
@@ -260,8 +208,8 @@ describe("Hologram", () => {
     it("runs another component's action while one is awaiting", () => {
       executeActionStub.onFirstCall().returns(pendingPromise());
 
-      Hologram.enqueueAction(action1, 0);
-      Hologram.enqueueAction(otherComponentAction, 0);
+      ActionScheduler.enqueue(action1, 0);
+      ActionScheduler.enqueue(otherComponentAction, 0);
 
       sinon.assert.calledTwice(executeActionStub);
 
@@ -275,9 +223,9 @@ describe("Hologram", () => {
     it("keeps a component's later actions behind its awaiting one", () => {
       executeActionStub.onFirstCall().returns(pendingPromise());
 
-      Hologram.enqueueAction(action1, 0);
-      Hologram.enqueueAction(action2, 0);
-      Hologram.enqueueAction(otherComponentAction, 0);
+      ActionScheduler.enqueue(action1, 0);
+      ActionScheduler.enqueue(action2, 0);
+      ActionScheduler.enqueue(otherComponentAction, 0);
 
       sinon.assert.calledTwice(executeActionStub);
 
@@ -297,11 +245,11 @@ describe("Hologram", () => {
     it("keeps a component's later actions behind one that was passed over", async () => {
       executeActionStub.onFirstCall().returns(pendingPromise());
 
-      Hologram.enqueueAction(action1, 0);
+      ActionScheduler.enqueue(action1, 0);
 
       PageRender.isRendering = true;
-      Hologram.enqueueAction(action2, 0);
-      Hologram.enqueueAction(action3, 0);
+      ActionScheduler.enqueue(action2, 0);
+      ActionScheduler.enqueue(action3, 0);
       PageRender.isRendering = false;
 
       pendingSettles[0]();
@@ -318,7 +266,7 @@ describe("Hologram", () => {
     it("releases the component when its action settles after a navigation", async () => {
       executeActionStub.onFirstCall().returns(pendingPromise());
 
-      Hologram.enqueueAction(action1, 0);
+      ActionScheduler.enqueue(action1, 0);
 
       PageEpochs.domEpoch = 1;
       PageEpochs.registryEpoch = 1;
@@ -326,7 +274,7 @@ describe("Hologram", () => {
       pendingSettles[0]();
       await clock.tickAsync(0);
 
-      Hologram.enqueueAction(action2, 1);
+      ActionScheduler.enqueue(action2, 1);
 
       sinon.assert.calledTwice(executeActionStub);
       assert.deepStrictEqual(executeActionStub.secondCall.args, [
@@ -341,7 +289,7 @@ describe("Hologram", () => {
     it("holds the queue while the client is mid-transition", () => {
       PageEpochs.domEpoch = 1;
 
-      Hologram.enqueueAction(action1, 1);
+      ActionScheduler.enqueue(action1, 1);
 
       sinon.assert.notCalled(executeActionStub);
       sinon.assert.notCalled(warnStub);
@@ -351,7 +299,7 @@ describe("Hologram", () => {
     it("holds the queue while the page is mounting", () => {
       Hologram.isMounting = true;
 
-      Hologram.enqueueAction(action1, 0);
+      ActionScheduler.enqueue(action1, 0);
 
       sinon.assert.notCalled(executeActionStub);
       assert.equal(ActionQueue.entries.length, 1);
@@ -360,7 +308,7 @@ describe("Hologram", () => {
     it("holds the queue while a render is on the stack", () => {
       PageRender.isRendering = true;
 
-      Hologram.enqueueAction(action1, 0);
+      ActionScheduler.enqueue(action1, 0);
 
       sinon.assert.notCalled(executeActionStub);
       assert.equal(ActionQueue.entries.length, 1);
@@ -371,7 +319,7 @@ describe("Hologram", () => {
     it("drops an action whose page has been left, with a warning", () => {
       PageEpochs.registryEpoch = 1;
 
-      Hologram.enqueueAction(action1, 0);
+      ActionScheduler.enqueue(action1, 0);
 
       sinon.assert.notCalled(executeActionStub);
       sinon.assert.calledOnce(warnStub);
@@ -393,12 +341,12 @@ describe("Hologram", () => {
       });
 
       PageRender.isRendering = true;
-      Hologram.enqueueAction(action1, 0);
-      Hologram.enqueueAction(action2, 0);
+      ActionScheduler.enqueue(action1, 0);
+      ActionScheduler.enqueue(action2, 0);
       PageRender.isRendering = false;
 
       assert.throws(
-        () => Hologram.enqueueAction(action3, 0),
+        () => ActionScheduler.enqueue(action3, 0),
         Error,
         "action failed",
       );
@@ -436,13 +384,13 @@ describe("Hologram", () => {
 
       it("drops an action stamped before the change and runs one stamped after it", () => {
         PageRender.isRendering = true;
-        Hologram.enqueueAction(action1, 0);
+        ActionScheduler.enqueue(action1, 0);
 
         actorKeyChanges = 1;
-        Hologram.enqueueAction(action2, 0);
+        ActionScheduler.enqueue(action2, 0);
         PageRender.isRendering = false;
 
-        Hologram.enqueueAction(action3, 0);
+        ActionScheduler.enqueue(action3, 0);
 
         assert.deepStrictEqual(
           executeActionStub.getCalls().map((call) => call.args),
@@ -460,11 +408,11 @@ describe("Hologram", () => {
       it("drops an action waiting behind an awaiting one of its component", async () => {
         executeActionStub.onFirstCall().returns(pendingPromise());
 
-        Hologram.enqueueAction(action1, 0);
-        Hologram.enqueueAction(action2, 0);
+        ActionScheduler.enqueue(action1, 0);
+        ActionScheduler.enqueue(action2, 0);
 
         actorKeyChanges = 1;
-        Hologram.enqueueAction(otherComponentAction, 0);
+        ActionScheduler.enqueue(otherComponentAction, 0);
 
         assertDroppedForUserChange(action2);
         assert.deepStrictEqual(ActionQueue.entries, []);
@@ -479,7 +427,7 @@ describe("Hologram", () => {
       });
 
       it("drops a delayed action whose user changed before its timer fired", () => {
-        Hologram.scheduleAction(delayedAction, 0);
+        ActionScheduler.schedule(delayedAction, 0);
 
         actorKeyChanges = 1;
         clock.tick(100);
@@ -502,7 +450,7 @@ describe("Hologram", () => {
         };
 
         try {
-          Hologram.dispatchAction("booting_action", "page");
+          ActionScheduler.dispatch("booting_action", "page");
 
           // What the first mount's ingestMountData does.
           LocalDatabase.actorKey = "user-1";
@@ -517,80 +465,6 @@ describe("Hologram", () => {
           LocalDatabase.isActorKeySet = originalIsActorKeySet;
         }
       });
-
-      it("stamps an entry with no change when the app has no data layer", () => {
-        Hologram.dataLayer = null;
-
-        PageRender.isRendering = true;
-        Hologram.enqueueAction(action1, 0);
-
-        assert.deepStrictEqual(ActionQueue.entries, [
-          {action: action1, epoch: 0, actorKeyChanges: 0, isPushed: false},
-        ]);
-
-        PageRender.isRendering = false;
-        Hologram.enqueueAction(action2, 0);
-
-        assert.deepStrictEqual(
-          executeActionStub.getCalls().map((call) => call.args),
-          [
-            [action1, 0, 0],
-            [action2, 0, 0],
-          ],
-        );
-
-        sinon.assert.notCalled(warnStub);
-      });
-    });
-  });
-
-  describe("enqueueActionAfterDelay()", () => {
-    let scheduleActionStub;
-
-    const action = Type.actionStruct({
-      name: Type.atom("my_action"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    const delayedAction = Type.actionStruct({
-      name: Type.atom("my_delayed_action"),
-      params: Type.map(),
-      target: cid1,
-      delay: Type.integer(500),
-    });
-
-    beforeEach(() => {
-      ActionQueue.entries = [];
-      scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
-    });
-
-    afterEach(() => {
-      ActionQueue.entries = [];
-      sinon.restore();
-    });
-
-    it("puts an action without a delay on the queue at once", () => {
-      Hologram.enqueueActionAfterDelay(action, 3);
-
-      assert.deepStrictEqual(ActionQueue.entries, [
-        {action: action, epoch: 3, actorKeyChanges: 0, isPushed: false},
-      ]);
-      sinon.assert.notCalled(scheduleActionStub);
-    });
-
-    // The same timer every other delayed action serves: the queue runs an entry as soon as it can,
-    // so a delayed action must not be an entry until its delay has elapsed.
-    it("puts an action with a delay through the timer", () => {
-      Hologram.enqueueActionAfterDelay(delayedAction, 3);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        delayedAction,
-        3,
-        0,
-      );
-      assert.deepStrictEqual(ActionQueue.entries, []);
     });
   });
 
@@ -1335,8 +1209,8 @@ describe("Hologram", () => {
             },
           });
 
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
+          ActionScheduler.enqueue(actionNamed("a", cid1));
+          ActionScheduler.enqueue(actionNamed("b", cid2));
 
           assert.equal(callsOf("b"), 0);
 
@@ -1366,8 +1240,8 @@ describe("Hologram", () => {
             },
           });
 
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
+          ActionScheduler.enqueue(actionNamed("a", cid1));
+          ActionScheduler.enqueue(actionNamed("b", cid2));
 
           await waitForEventLoop();
 
@@ -1388,7 +1262,7 @@ describe("Hologram", () => {
 
           const queueing = sinon.spy(globalThis, "queueMicrotask");
 
-          Hologram.enqueueAction(actionNamed("b", cid2));
+          ActionScheduler.enqueue(actionNamed("b", cid2));
 
           sinon.assert.notCalled(queueing);
           assert.isFalse(ActionLock.isHeld());
@@ -1408,8 +1282,8 @@ describe("Hologram", () => {
 
           running({a: awaiting("a1", "a2"), b: awaiting("b1", "b2")});
 
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
+          ActionScheduler.enqueue(actionNamed("a", cid1));
+          ActionScheduler.enqueue(actionNamed("b", cid2));
 
           await waitForEventLoop();
 
@@ -1437,8 +1311,8 @@ describe("Hologram", () => {
 
           running({a: pausing("a1", "a2"), b: pausing("b1", "b2")});
 
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
+          ActionScheduler.enqueue(actionNamed("a", cid1));
+          ActionScheduler.enqueue(actionNamed("b", cid2));
 
           await waitForEventLoop();
 
@@ -1476,8 +1350,8 @@ describe("Hologram", () => {
           process.on("unhandledRejection", onRejection);
 
           try {
-            Hologram.enqueueAction(actionNamed("a", cid1));
-            Hologram.enqueueAction(actionNamed("b", cid2));
+            ActionScheduler.enqueue(actionNamed("a", cid1));
+            ActionScheduler.enqueue(actionNamed("b", cid2));
 
             await waitForEventLoop();
           } finally {
@@ -1522,14 +1396,14 @@ describe("Hologram", () => {
           try {
             LocalDatabase.actorKey = "user_1";
 
-            Hologram.enqueueAction(actionNamed("a", cid1));
+            ActionScheduler.enqueue(actionNamed("a", cid1));
             await waitForEventLoop();
 
             LocalDatabase.actorKey = "user_2";
 
             // User 2's action starts as A comes back.
             taskA.settle("done");
-            Hologram.enqueueAction(actionNamed("b", cid2));
+            ActionScheduler.enqueue(actionNamed("b", cid2));
             await waitForEventLoop();
 
             assert.deepStrictEqual(
@@ -1590,7 +1464,7 @@ describe("Hologram", () => {
             });
 
             assert.throw(
-              () => Hologram.enqueueAction(actionNamed("a", cid1)),
+              () => ActionScheduler.enqueue(actionNamed("a", cid1)),
               "awaits a task with Task.await/1",
             );
 
@@ -1623,8 +1497,8 @@ describe("Hologram", () => {
               },
             });
 
-            Hologram.enqueueAction(actionNamed("a", cid1));
-            Hologram.enqueueAction(actionNamed("b", cid2));
+            ActionScheduler.enqueue(actionNamed("a", cid1));
+            ActionScheduler.enqueue(actionNamed("b", cid2));
 
             task.settle("done");
             await waitForEventLoop();
@@ -1675,7 +1549,7 @@ describe("Hologram", () => {
             contextFixture(),
           );
 
-          Hologram.enqueueAction(actionNamed("a", cid1));
+          ActionScheduler.enqueue(actionNamed("a", cid1));
 
           assert.throw(
             () => Interpreter.callAnonymousFunctionSync(waiting, []),
@@ -1688,7 +1562,7 @@ describe("Hologram", () => {
           callbackTask.settle("done");
           await waitForEventLoop();
 
-          Hologram.enqueueAction(actionNamed("b", cid2));
+          ActionScheduler.enqueue(actionNamed("b", cid2));
 
           assert.deepStrictEqual(pending(), [
             [cid1, ["a1", "a2"]],
@@ -1722,8 +1596,8 @@ describe("Hologram", () => {
             },
           });
 
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
+          ActionScheduler.enqueue(actionNamed("a", cid1));
+          ActionScheduler.enqueue(actionNamed("b", cid2));
           await waitForEventLoop();
 
           taskB.settle("done");
@@ -1761,8 +1635,8 @@ describe("Hologram", () => {
 
           sinon.stub(console, "warn");
 
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
+          ActionScheduler.enqueue(actionNamed("a", cid1));
+          ActionScheduler.enqueue(actionNamed("b", cid2));
           await waitForEventLoop();
 
           PageEpochs.domEpoch = 1;
@@ -1816,8 +1690,8 @@ describe("Hologram", () => {
             },
           });
 
-          Hologram.enqueueAction(actionNamed("a", cid1));
-          Hologram.enqueueAction(actionNamed("b", cid2));
+          ActionScheduler.enqueue(actionNamed("a", cid1));
+          ActionScheduler.enqueue(actionNamed("b", cid2));
           await waitForEventLoop();
 
           taskA.fail(new Error("boom"));
@@ -2033,7 +1907,7 @@ describe("Hologram", () => {
       const fetchPageStub = sinon.stub(Client, "fetchPage");
 
       sinon.stub(Client, "sendCommand");
-      sinon.stub(Hologram, "scheduleAction");
+      sinon.stub(ActionScheduler, "schedule");
 
       registered(cid1);
 
@@ -2196,7 +2070,7 @@ describe("Hologram", () => {
         );
 
         scheduleActionStub = sinon
-          .stub(Hologram, "scheduleAction")
+          .stub(ActionScheduler, "schedule")
           .callsFake((_action, _epoch) => null);
       });
 
@@ -2363,7 +2237,7 @@ describe("Hologram", () => {
           return resultWith(Type.nil());
         });
 
-        Hologram.enqueueAction(actionFor(cid1), 0);
+        ActionScheduler.enqueue(actionFor(cid1), 0);
         await nextActionRun;
 
         assert.deepStrictEqual(executedActionNames(), [
@@ -2397,7 +2271,7 @@ describe("Hologram", () => {
           .onFirstCall()
           .returns(resultWith(nextActionStruct));
 
-        Hologram.enqueueAction(actionFor(cid1), 0);
+        ActionScheduler.enqueue(actionFor(cid1), 0);
 
         assert.deepStrictEqual(executedActionNames(), [
           Type.atom("test_action"),
@@ -3512,7 +3386,7 @@ describe("Hologram", () => {
         .callsFake((_action, _eventTargetNode) => null);
 
       scheduleActionStub = sinon
-        .stub(Hologram, "scheduleAction")
+        .stub(ActionScheduler, "schedule")
         .callsFake((_action) => null);
     });
 
@@ -3523,7 +3397,7 @@ describe("Hologram", () => {
       Hologram.executeAction.restore();
       Hologram.executeLoadPrefetchedPageAction.restore();
       Hologram.executePrefetchPageAction.restore();
-      Hologram.scheduleAction.restore();
+      ActionScheduler.schedule.restore();
 
       // A dispatch made mid-transition waits in the queue, and would be ahead of the next test's.
       ActionQueue.entries = [];
@@ -5837,8 +5711,8 @@ describe("Hologram", () => {
 
         sandbox = sinon.createSandbox();
         sandbox.stub(PageRender, "render");
-        sandbox.stub(Hologram, "queueActionsFromServerInits");
-        sandbox.stub(Hologram, "queueSelfEchoes");
+        sandbox.stub(ActionScheduler, "queueServerInits");
+        sandbox.stub(ActionScheduler, "queueSelfEchoes");
         sandbox.stub(Sse, "start");
         sandbox.stub(history, "pushState");
 
@@ -6008,8 +5882,8 @@ describe("Hologram", () => {
         sandbox = sinon.createSandbox();
         executeActionStub = sandbox.stub(Hologram, "executeAction");
         sandbox.stub(PageRender, "render");
-        sandbox.stub(Hologram, "queueActionsFromServerInits");
-        sandbox.stub(Hologram, "queueSelfEchoes");
+        sandbox.stub(ActionScheduler, "queueServerInits");
+        sandbox.stub(ActionScheduler, "queueSelfEchoes");
         sandbox.stub(Sse, "start");
         sandbox.stub(history, "pushState");
         warnStub = sandbox.stub(console, "warn");
@@ -6044,10 +5918,10 @@ describe("Hologram", () => {
 
         // The page's scripts have run, and what they dispatched waits for the mount.
         const epoch = PageEpochs.domEpoch;
-        Hologram.enqueueAction(actionNamed("page_action"), epoch);
+        ActionScheduler.enqueue(actionNamed("page_action"), epoch);
 
         // A click on the left page's markup is still dropped, as it would be with no user change.
-        Hologram.enqueueAction(actionNamed("left_page_action"), epoch - 1);
+        ActionScheduler.enqueue(actionNamed("left_page_action"), epoch - 1);
 
         ScriptRegistry.statuses.set("user-change", "loaded");
         MountGate.settle();
@@ -6070,7 +5944,7 @@ describe("Hologram", () => {
 
         // Another change of user after the mount drops what the page dispatched before it.
         actorKeyChanges = 2;
-        Hologram.enqueueAction(actionNamed("later_page_action"), epoch, 0);
+        ActionScheduler.enqueue(actionNamed("later_page_action"), epoch, 0);
 
         sinon.assert.calledOnce(executeActionStub);
 
@@ -6094,12 +5968,12 @@ describe("Hologram", () => {
         runFrames();
 
         const epoch = PageEpochs.domEpoch;
-        Hologram.enqueueAction(actionNamed("page_action"), epoch);
+        ActionScheduler.enqueue(actionNamed("page_action"), epoch);
 
         actorKeyChanges = 1;
 
         // Dispatched after the tab took up the page's user.
-        Hologram.enqueueAction(actionNamed("later_page_action"), epoch);
+        ActionScheduler.enqueue(actionNamed("later_page_action"), epoch);
 
         ScriptRegistry.statuses.set("user-change-early", "loaded");
         MountGate.settle();
@@ -6127,7 +6001,7 @@ describe("Hologram", () => {
 
         // Another change of user after the mount drops what the page dispatched before it.
         actorKeyChanges = 2;
-        Hologram.enqueueAction(actionNamed("last_page_action"), epoch, 0);
+        ActionScheduler.enqueue(actionNamed("last_page_action"), epoch, 0);
 
         sinon.assert.calledTwice(executeActionStub);
 
@@ -6154,7 +6028,7 @@ describe("Hologram", () => {
           runFrames();
 
           const broadcast = actionNamed("broadcast_action");
-          Hologram.schedulePushedAction(broadcast, []);
+          ActionScheduler.schedulePushed(broadcast, []);
           await waitForEventLoop();
 
           sinon.assert.calledOnceWithExactly(
@@ -6180,8 +6054,8 @@ describe("Hologram", () => {
         runFrames();
 
         const epoch = PageEpochs.domEpoch;
-        Hologram.enqueueAction(actionNamed("pushed_action"), epoch, 0, true);
-        Hologram.enqueueAction(actionNamed("page_action"), epoch, 0);
+        ActionScheduler.enqueue(actionNamed("pushed_action"), epoch, 0, true);
+        ActionScheduler.enqueue(actionNamed("page_action"), epoch, 0);
 
         ScriptRegistry.statuses.set("user-change-pushed", "loaded");
         MountGate.settle();
@@ -6212,11 +6086,11 @@ describe("Hologram", () => {
         runFrames();
 
         const epoch = PageEpochs.domEpoch;
-        Hologram.enqueueAction(actionNamed("page_action"), epoch);
+        ActionScheduler.enqueue(actionNamed("page_action"), epoch);
 
         // The tab takes up one user while the page's code loads, then the mount takes up another.
         actorKeyChanges = 1;
-        Hologram.enqueueAction(actionNamed("later_page_action"), epoch);
+        ActionScheduler.enqueue(actionNamed("later_page_action"), epoch);
 
         ScriptRegistry.statuses.set("user-change-twice", "loaded");
         MountGate.settle();
@@ -6244,7 +6118,7 @@ describe("Hologram", () => {
 
         // Another change of user after the mount drops what the page dispatched before it.
         actorKeyChanges = 3;
-        Hologram.enqueueAction(actionNamed("last_page_action"), epoch, 1);
+        ActionScheduler.enqueue(actionNamed("last_page_action"), epoch, 1);
 
         sinon.assert.calledTwice(executeActionStub);
 
@@ -6460,7 +6334,7 @@ describe("Hologram", () => {
           .callsFake((_action) => null);
 
         try {
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("stale"),
               params: Type.map(),
@@ -6501,7 +6375,7 @@ describe("Hologram", () => {
             target: cid1,
           });
 
-          Hologram.scheduleAction(action, PageEpochs.domEpoch);
+          ActionScheduler.schedule(action, PageEpochs.domEpoch);
           clock.tick(5000);
 
           sinon.assert.notCalled(executeActionStub);
@@ -6530,7 +6404,7 @@ describe("Hologram", () => {
         try {
           await Hologram.loadNewPage("/target", payloadFor("iii"));
 
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("armed_by_the_registry"),
               params: Type.map(),
@@ -6561,7 +6435,7 @@ describe("Hologram", () => {
         const warnStub = sinon.stub(console, "warn");
 
         try {
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("armed_before_the_swap"),
               params: Type.map(),
@@ -6606,9 +6480,9 @@ describe("Hologram", () => {
           });
 
         try {
-          Hologram.scheduleAction(pending("pending_immediate", 0));
-          Hologram.scheduleAction(pending("pending_100ms", 100));
-          Hologram.scheduleAction(pending("pending_300ms", 300));
+          ActionScheduler.schedule(pending("pending_immediate", 0));
+          ActionScheduler.schedule(pending("pending_100ms", 100));
+          ActionScheduler.schedule(pending("pending_300ms", 300));
 
           await Hologram.loadNewPage("/target", payloadFor("kkk"));
 
@@ -6638,7 +6512,7 @@ describe("Hologram", () => {
         try {
           await Hologram.loadNewPage("/target", payloadFor("ggg"));
 
-          Hologram.dispatchAction("dispatched_by_script", "page", {value: 99});
+          ActionScheduler.dispatch("dispatched_by_script", "page", {value: 99});
 
           clock.tick(5000);
 
@@ -7753,7 +7627,7 @@ describe("Hologram", () => {
             try {
               await restore("history-snapshot-7", "restored-7");
 
-              Hologram.schedulePushedAction(broadcastNamed("early"), []);
+              ActionScheduler.schedulePushed(broadcastNamed("early"), []);
               await waitForEventLoop();
 
               assert.deepStrictEqual(ActionQueue.entries, []);
@@ -7766,7 +7640,7 @@ describe("Hologram", () => {
 
               await restoredBundleArrives("restored-7");
 
-              Hologram.schedulePushedAction(broadcastNamed("late"), []);
+              ActionScheduler.schedulePushed(broadcastNamed("late"), []);
               await waitForEventLoop();
 
               sinon.assert.calledOnce(mountWhenReady);
@@ -8249,7 +8123,7 @@ describe("Hologram", () => {
 
           assert.isNull(MountGate.pendingMount);
 
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("after_chunk_failure"),
               params: Type.map(),
@@ -9166,7 +9040,7 @@ describe("Hologram", () => {
             `Failed to load script: ${bundlePath("hhh")}`,
           );
 
-          Hologram.scheduleAction(
+          ActionScheduler.schedule(
             Type.actionStruct({
               name: Type.atom("after_bundle_failure"),
               params: Type.map(),
@@ -10019,325 +9893,6 @@ describe("Hologram", () => {
     });
   });
 
-  describe("queueActionsFromServerInits()", () => {
-    const cid1 = Type.bitstring("component_1");
-    const cid2 = Type.bitstring("component_2");
-    const cid3 = Type.bitstring("component_3");
-    const cid4 = Type.bitstring("component_4");
-    const cid5 = Type.bitstring("component_5");
-    const cid6 = Type.bitstring("component_6");
-
-    const action1 = Type.actionStruct({
-      name: Type.atom("action_1"),
-      params: Type.map(),
-      target: Type.bitstring("my_target_1"),
-    });
-
-    const action2 = Type.actionStruct({
-      name: Type.atom("action_2"),
-      params: Type.map([[Type.atom("my_param"), Type.integer(42)]]),
-      target: Type.bitstring("my_target_2"),
-    });
-
-    const action3 = Type.actionStruct({
-      name: Type.atom("action_3"),
-      params: Type.map(),
-      target: Type.nil(),
-    });
-
-    const action6 = Type.actionStruct({
-      name: Type.atom("action_6"),
-      params: Type.map(),
-      target: Type.bitstring("my_target_6"),
-    });
-
-    const delayedAction = Type.actionStruct({
-      name: Type.atom("delayed_action"),
-      params: Type.map(),
-      target: Type.nil(),
-      delay: Type.integer(3000),
-    });
-
-    let entry1, entry2, entry3, entry4, entry5, entry6, delayedEntry;
-
-    beforeEach(() => {
-      ComponentRegistry.clear();
-      ActionQueue.entries = [];
-
-      entry1 = Type.map([
-        [Type.atom("module"), Type.alias("Module1")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: action1})],
-      ]);
-
-      entry2 = Type.map([
-        [Type.atom("module"), Type.alias("Module2")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: action2})],
-      ]);
-
-      entry3 = Type.map([
-        [Type.atom("module"), Type.alias("Module3")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: action3})],
-      ]);
-
-      entry4 = Type.map([
-        [Type.atom("module"), Type.alias("Module4")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
-      ]);
-
-      entry5 = Type.map([
-        [Type.atom("module"), Type.alias("Module5")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: Type.nil()})],
-      ]);
-
-      entry6 = Type.map([
-        [Type.atom("module"), Type.alias("Module6")],
-        [Type.atom("struct"), Type.componentStruct({nextAction: action6})],
-      ]);
-
-      delayedEntry = Type.map([
-        [Type.atom("module"), Type.alias("DelayedModule")],
-        [
-          Type.atom("struct"),
-          Type.componentStruct({nextAction: delayedAction}),
-        ],
-      ]);
-    });
-
-    // Nothing runs the queue in these tests, so what they enqueue would be ahead of the next
-    // test's dispatch.
-    afterEach(() => {
-      ActionQueue.entries = [];
-    });
-
-    it("queues actions from all components that have next_action set", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid1, entry1],
-        [cid2, entry2],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 2);
-
-      assert.deepStrictEqual(queuedActions[0], action1);
-      assert.deepStrictEqual(queuedActions[1], action2);
-    });
-
-    it("skips components that don't have next_action set", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid1, entry1],
-        [cid4, entry4],
-        [cid2, entry2],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 2);
-
-      assert.deepStrictEqual(queuedActions[0], action1);
-      assert.deepStrictEqual(queuedActions[1], action2);
-    });
-
-    it("handles empty component registry", () => {
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 0);
-    });
-
-    it("handles component registry with only components without next_action", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid4, entry4],
-        [cid5, entry5],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 0);
-    });
-
-    it("preserves existing target when action already has one", () => {
-      ComponentRegistry.entries = Type.map([[cid1, entry1]]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-
-      // Should not modify the action
-      assert.deepStrictEqual(queuedActions[0], action1);
-
-      assert.equal(ActionQueue.entries[0].epoch, PageEpochs.registryEpoch);
-    });
-
-    it("adds component ID as target when action has nil target", () => {
-      ComponentRegistry.entries = Type.map([[cid3, entry3]]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-
-      const expectedAction = Erlang_Maps["put/3"](
-        Type.atom("target"),
-        cid3,
-        action3,
-      );
-
-      assert.deepStrictEqual(queuedActions[0], expectedAction);
-    });
-
-    it("processes components in the order they appear in the registry", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid2, entry2],
-        [cid6, entry6],
-        [cid1, entry1],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const queuedActions = ActionQueue.entries.map((entry) => entry.action);
-      assert.equal(queuedActions.length, 3);
-
-      assert.deepStrictEqual(queuedActions[0], action2);
-      assert.deepStrictEqual(queuedActions[1], action6);
-      assert.deepStrictEqual(queuedActions[2], action1);
-    });
-
-    it("clears next_action from the component struct in the registry after queueing", () => {
-      ComponentRegistry.entries = Type.map([
-        [cid1, entry1],
-        [cid3, entry3],
-      ]);
-
-      Hologram.queueActionsFromServerInits();
-
-      const struct1 = ComponentRegistry.getComponentStruct(cid1);
-      const struct3 = ComponentRegistry.getComponentStruct(cid3);
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("next_action"), struct1),
-        Type.nil(),
-      );
-
-      assert.deepStrictEqual(
-        Erlang_Maps["get/2"](Type.atom("next_action"), struct3),
-        Type.nil(),
-      );
-    });
-
-    // A delay in init/3 means "this long after the mount", and an entry runs as soon as it can.
-    it("schedules a delayed action instead of queueing it", () => {
-      const scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
-
-      try {
-        ComponentRegistry.entries = Type.map([[cid1, delayedEntry]]);
-
-        Hologram.queueActionsFromServerInits();
-
-        const expectedAction = Erlang_Maps["put/3"](
-          Type.atom("target"),
-          cid1,
-          delayedAction,
-        );
-
-        sinon.assert.calledOnceWithExactly(
-          scheduleActionStub,
-          expectedAction,
-          PageEpochs.registryEpoch,
-          0,
-        );
-
-        assert.deepStrictEqual(ActionQueue.entries, []);
-      } finally {
-        scheduleActionStub.restore();
-      }
-    });
-  });
-
-  describe("queueSelfEchoes()", () => {
-    const action1 = Type.actionStruct({
-      name: Type.atom("self_echo_a"),
-      params: Type.map(),
-      target: Type.bitstring("page"),
-    });
-
-    const action2 = Type.actionStruct({
-      name: Type.atom("self_echo_b"),
-      params: Type.map([[Type.atom("text"), Type.bitstring("hi")]]),
-      target: Type.bitstring("page"),
-    });
-
-    beforeEach(() => {
-      ActionQueue.entries = [];
-    });
-
-    // Nothing runs the queue in these tests, so what they enqueue would be ahead of the next
-    // test's dispatch.
-    afterEach(() => {
-      ActionQueue.entries = [];
-    });
-
-    it("does not enqueue anything when the list is empty", () => {
-      Hologram.queueSelfEchoes(Type.list([]));
-
-      assert.deepStrictEqual(ActionQueue.entries, []);
-    });
-
-    it("enqueues each action in order, stamped with the page the registry answers for", () => {
-      Hologram.queueSelfEchoes(Type.list([action1, action2]));
-
-      assert.deepStrictEqual(ActionQueue.entries, [
-        {
-          action: action1,
-          epoch: PageEpochs.registryEpoch,
-          actorKeyChanges: 0,
-          isPushed: false,
-        },
-        {
-          action: action2,
-          epoch: PageEpochs.registryEpoch,
-          actorKeyChanges: 0,
-          isPushed: false,
-        },
-      ]);
-    });
-
-    it("schedules a delayed self echo instead of queueing it", () => {
-      const scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
-
-      const delayedAction = Type.actionStruct({
-        name: Type.atom("delayed_self_echo"),
-        params: Type.map(),
-        target: Type.bitstring("page"),
-        delay: Type.integer(3000),
-      });
-
-      try {
-        Hologram.queueSelfEchoes(Type.list([action1, delayedAction]));
-
-        sinon.assert.calledOnceWithExactly(
-          scheduleActionStub,
-          delayedAction,
-          PageEpochs.registryEpoch,
-          0,
-        );
-
-        assert.deepStrictEqual(ActionQueue.entries, [
-          {
-            action: action1,
-            epoch: PageEpochs.registryEpoch,
-            actorKeyChanges: 0,
-            isPushed: false,
-          },
-        ]);
-      } finally {
-        scheduleActionStub.restore();
-      }
-    });
-  });
-
   describe("run()", () => {
     const errorPageModule = Type.atom(
       "Elixir.Hologram.Test.Fixtures.DocumentErrorPage",
@@ -10586,7 +10141,7 @@ describe("Hologram", () => {
 
     it("fails the start when its mount raises", async () => {
       const error = new Error("my mount error");
-      sandbox.stub(Hologram, "queueActionsFromServerInits").throws(error);
+      sandbox.stub(ActionScheduler, "queueServerInits").throws(error);
       const waiter = sinon.spy();
       BootState.waiters = [waiter];
 
@@ -10615,399 +10170,6 @@ describe("Hologram", () => {
 
       assert.equal(BootState.state, "failed");
       sinon.assert.calledOnceWithExactly(waiter, "failed");
-    });
-  });
-
-  describe("scheduleAction()", () => {
-    let clock, executeActionStub;
-
-    const action1 = Type.actionStruct({
-      name: Type.atom("test_action"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    beforeEach(() => {
-      clock = sinon.useFakeTimers();
-
-      executeActionStub = sinon
-        .stub(Hologram, "executeAction")
-        .callsFake((_action) => null);
-    });
-
-    afterEach(() => {
-      clock.restore();
-      sinon.restore();
-    });
-
-    it("schedules action execution with setTimeout and 0 delay", () => {
-      // Before scheduling, executeAction should not have been called
-      sinon.assert.notCalled(executeActionStub);
-
-      Hologram.scheduleAction(action1);
-
-      // Action should not execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // Advance time by 0ms to trigger setTimeout callback
-      clock.tick(0);
-
-      // Now the action should have been executed
-      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
-    });
-
-    // The ordinary case: nothing is in flight, so the page on screen is the page the registry
-    // answers for and the action it carries resolves against it.
-    it("executes an action stamped with the current stable epoch", () => {
-      Hologram.scheduleAction(action1);
-      clock.tick(0);
-
-      sinon.assert.calledOnceWithExactly(executeActionStub, action1, 0, 0);
-    });
-
-    // The shape a history restoration leaves behind: the registry has moved on while the page the
-    // action came from is still on screen, so the page it was aimed at is already gone.
-    it("drops an action stamped below the current epoch", () => {
-      const warnStub = sinon.stub(console, "warn");
-
-      try {
-        PageEpochs.registryEpoch = 1;
-
-        Hologram.scheduleAction(action1, 0);
-        clock.tick(0);
-
-        sinon.assert.notCalled(executeActionStub);
-        sinon.assert.calledOnce(warnStub);
-      } finally {
-        PageEpochs.registryEpoch = 0;
-        warnStub.restore();
-      }
-    });
-
-    it("schedules multiple actions independently", () => {
-      const action2 = Type.actionStruct({
-        name: Type.atom("test_action_2"),
-        params: Type.map(),
-        target: Type.bitstring("component_2"),
-      });
-
-      Hologram.scheduleAction(action1);
-      Hologram.scheduleAction(action2);
-
-      // Neither should execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // Both should execute after time advancement
-      clock.tick(0);
-
-      sinon.assert.calledTwice(executeActionStub);
-      sinon.assert.calledWith(executeActionStub.getCall(0), action1, 0);
-      sinon.assert.calledWith(executeActionStub.getCall(1), action2, 0);
-    });
-
-    it("schedules action execution with custom delay", () => {
-      const actionWithDelay = Type.actionStruct({
-        name: Type.atom("test_action_with_delay"),
-        params: Type.map(),
-        target: cid1,
-        delay: Type.integer(500),
-      });
-
-      sinon.assert.notCalled(executeActionStub);
-
-      Hologram.scheduleAction(actionWithDelay);
-
-      // Action should not execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // Action should not execute after short delay
-      clock.tick(100);
-      sinon.assert.notCalled(executeActionStub);
-
-      // Action should execute after specified delay
-      clock.tick(400);
-      sinon.assert.calledOnceWithExactly(
-        executeActionStub,
-        actionWithDelay,
-        0,
-        0,
-      );
-    });
-
-    it("schedules multiple actions with different delays in correct order", () => {
-      const actionDelayed100 = Type.actionStruct({
-        name: Type.atom("action_100ms"),
-        params: Type.map(),
-        target: cid1,
-        delay: Type.integer(100),
-      });
-
-      const actionDelayed300 = Type.actionStruct({
-        name: Type.atom("action_300ms"),
-        params: Type.map(),
-        target: cid1,
-        delay: Type.integer(300),
-      });
-
-      Hologram.scheduleAction(actionDelayed300);
-      Hologram.scheduleAction(actionDelayed100);
-
-      // Neither should execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // After 100ms, only the first action should execute
-      clock.tick(100);
-      sinon.assert.calledOnceWithExactly(
-        executeActionStub,
-        actionDelayed100,
-        0,
-        0,
-      );
-
-      // After another 200ms (total 300ms), the second action should execute
-      clock.tick(200);
-      sinon.assert.calledTwice(executeActionStub);
-      sinon.assert.calledWith(
-        executeActionStub.getCall(1),
-        actionDelayed300,
-        0,
-      );
-    });
-
-    it("handles action with zero delay same as no delay specified", () => {
-      const actionZeroDelay = Type.actionStruct({
-        name: Type.atom("test_action_zero_delay"),
-        params: Type.map(),
-        target: cid1,
-        delay: Type.integer(0),
-      });
-
-      Hologram.scheduleAction(actionZeroDelay);
-
-      // Action should not execute immediately
-      sinon.assert.notCalled(executeActionStub);
-
-      // Action should execute after 0ms timeout
-      clock.tick(0);
-      sinon.assert.calledOnceWithExactly(
-        executeActionStub,
-        actionZeroDelay,
-        0,
-        0,
-      );
-    });
-  });
-
-  describe("schedulePushedAction()", () => {
-    let originalComponentsEpoch, originalRegistryEpoch, scheduleActionStub;
-
-    const action = Type.actionStruct({
-      name: Type.atom("pushed_action"),
-      params: Type.map(),
-      target: cid1,
-    });
-
-    const chunkScripts = () =>
-      Array.from(
-        document.head.querySelectorAll("script[src^='/hologram/chunk-']"),
-      );
-
-    // Lets the continuations of the promises settled so far run.
-    const flushPromises = () =>
-      new Promise((resolve) => setTimeout(resolve, 0));
-
-    const announce = (digest) => {
-      globalThis.Hologram.pendingScripts = [
-        {define: () => null, digest: digest},
-      ];
-      ScriptRegistry.defineLoaded({});
-    };
-
-    beforeEach(() => {
-      originalComponentsEpoch = PageEpochs.componentsEpoch;
-      originalRegistryEpoch = PageEpochs.registryEpoch;
-      PageEpochs.componentsEpoch = 3;
-      PageEpochs.registryEpoch = 3;
-
-      scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
-    });
-
-    afterEach(() => {
-      PageEpochs.componentsEpoch = originalComponentsEpoch;
-      PageEpochs.registryEpoch = originalRegistryEpoch;
-      scheduleActionStub.restore();
-
-      chunkScripts().forEach((script) => script.remove());
-      ScriptRegistry.statuses.clear();
-      ScriptRegistry.waiters = [];
-      delete globalThis.Hologram.pendingScripts;
-    });
-
-    it("fetches the chunks the tab lacks", () => {
-      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
-
-      Hologram.schedulePushedAction(action, ["AAAAAAAA", "BBBBBBBB"]);
-
-      assert.deepStrictEqual(
-        chunkScripts().map((script) => script.getAttribute("src")),
-        ["/hologram/chunk-BBBBBBBB.js"],
-      );
-    });
-
-    // A change of user while the chunks load leaves the action stamped with the user it arrived
-    // for, so that the queue drops it.
-    it("schedules the action once its chunks have loaded, stamped with the count of changes of the logged-in user it arrived in", async () => {
-      let actorKeyChanges = 0;
-      Hologram.dataLayer = {actorKeyChanges: () => actorKeyChanges};
-
-      try {
-        Hologram.schedulePushedAction(action, ["AAAAAAAA"]);
-
-        actorKeyChanges = 1;
-        announce("AAAAAAAA");
-        await flushPromises();
-
-        sinon.assert.calledOnceWithExactly(
-          scheduleActionStub,
-          action,
-          3,
-          0,
-          true,
-        );
-      } finally {
-        Hologram.dataLayer = null;
-      }
-    });
-
-    // A mount that takes up another user keeps what the page dispatched, not what the server pushed.
-    it("schedules the action marked as pushed", () => {
-      Hologram.schedulePushedAction(action, []);
-
-      assert.isTrue(scheduleActionStub.firstCall.args[3]);
-    });
-
-    it("schedules the action at once when it needs no chunk", () => {
-      Hologram.schedulePushedAction(action, []);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        3,
-        0,
-        true,
-      );
-    });
-
-    it("schedules the action at once when the tab has its chunks", () => {
-      ScriptRegistry.statuses.set("AAAAAAAA", "loaded");
-
-      Hologram.schedulePushedAction(action, ["AAAAAAAA"]);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        3,
-        0,
-        true,
-      );
-      assert.deepStrictEqual(chunkScripts(), []);
-    });
-
-    // A navigation while the chunk is fetched must leave the action stamped with the page it was
-    // sent to, so that the queue drops it as stale.
-    it("schedules the action once its chunks have loaded, stamped with the epoch it arrived in", async () => {
-      Hologram.schedulePushedAction(action, ["AAAAAAAA", "BBBBBBBB"]);
-      PageEpochs.componentsEpoch = 4;
-      PageEpochs.registryEpoch = 4;
-
-      announce("AAAAAAAA");
-      await flushPromises();
-
-      sinon.assert.notCalled(scheduleActionStub);
-
-      announce("BBBBBBBB");
-      await flushPromises();
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        3,
-        0,
-        true,
-      );
-    });
-
-    // A history restore moves the registry's epoch on before its snapshot is in place.
-    it("schedules the action stamped with the page whose components the registry holds", () => {
-      PageEpochs.registryEpoch = 4;
-
-      Hologram.schedulePushedAction(action, []);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        3,
-        0,
-        true,
-      );
-    });
-
-    // A command reply names the page the command was sent from, which the registry may have
-    // moved past by the time the reply arrives.
-    it("schedules the action with the epoch it is given", () => {
-      Hologram.schedulePushedAction(action, [], 7);
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        7,
-        0,
-        true,
-      );
-    });
-
-    it("schedules the action once its chunks have loaded, stamped with the epoch it is given", async () => {
-      Hologram.schedulePushedAction(action, ["AAAAAAAA"], 7);
-      PageEpochs.componentsEpoch = 4;
-      PageEpochs.registryEpoch = 4;
-
-      announce("AAAAAAAA");
-      await flushPromises();
-
-      sinon.assert.calledOnceWithExactly(
-        scheduleActionStub,
-        action,
-        7,
-        0,
-        true,
-      );
-    });
-
-    it("drops the action, and says so, when one of its chunks fails to load", async () => {
-      const warnStub = sinon.stub(console, "warn");
-
-      try {
-        Hologram.schedulePushedAction(action, ["AAAAAAAA"]);
-
-        const [script] = chunkScripts();
-
-        assert.lengthOf(
-          errorsRaisedLater(() => script.onerror()),
-          1,
-        );
-        await flushPromises();
-
-        sinon.assert.notCalled(scheduleActionStub);
-
-        sinon.assert.calledOnceWithExactly(
-          warnStub,
-          "Hologram: dropped a pushed action whose chunk failed to load:",
-          ":pushed_action",
-          "AAAAAAAA",
-        );
-      } finally {
-        warnStub.restore();
-      }
     });
   });
 });

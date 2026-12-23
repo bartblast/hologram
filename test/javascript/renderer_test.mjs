@@ -115,6 +115,7 @@ import {defineClientOnlyModule9Fixture} from "./support/fixtures/renderer/client
 import {defineClientOnlyModule10Fixture} from "./support/fixtures/renderer/client_only/module_10.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
@@ -19845,7 +19846,7 @@ describe("Renderer", () => {
 
     // A delay in init/2 means "this long after the render", and an entry runs as soon as it can.
     it("schedules a delayed action instead of queueing it", () => {
-      const scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
+      const scheduleActionStub = sinon.stub(ActionScheduler, "schedule");
 
       try {
         const cid = Type.bitstring("my_component");
