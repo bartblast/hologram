@@ -10432,8 +10432,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
   end
 
   describe "is_process_alive/1" do
-    # The client-only test "throws when the build doesn't ship the scheduler, also for an invalid
-    # argument" has no counterpart here.
+    # The client-only tests have no counterpart here:
+    # - "only the root process is alive when the build doesn't ship the scheduler"
+    # - "raises ArgumentError for an invalid argument also when the build doesn't ship the scheduler"
 
     test "the process itself" do
       assert :erlang.is_process_alive(self()) == true
