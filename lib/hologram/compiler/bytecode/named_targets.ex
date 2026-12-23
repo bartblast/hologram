@@ -12,7 +12,10 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   # Forgetting is always safe: at worst a target isn't found. erlc usually sets the atoms and builds
   # the list and the tuple right before the call, so what comes earlier rarely matters. It leaves out
   # what a register already holds, though, so a target is missed when that value comes from a list
-  # taken apart by a match, a case branch or a call that always returns it.
+  # taken apart by a match, a case branch or a call that always returns it. It's also missed when the
+  # list is built before a branch and reused after it, since the branch starts with a label:
+  #
+  #     L = [X], case B of true -> foo:a(L); _ -> timer:tc(m, f, [X]) end
   #
   # Local calls aren't scanned. The timer module passes its own apply_after/4 a send/2 that doesn't
   # exist and that it handles itself, so an edge to it would lead nowhere.
@@ -42,6 +45,9 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
     :recv_marker_use,
     :test_heap
   ]
+
+  # The tests that hold the register they write among their args.
+  @utf_reads [:bs_get_utf8, :bs_get_utf16, :bs_get_utf32]
 
   @doc """
   Returns the functions the given instructions name in their calls of `naming_mfas/0`, for the calls
@@ -94,6 +100,9 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
   defp scan({:test, :is_nil, _fail, [operand]}, known),
     do: {[], put_matched(known, operand, {:list, []})}
 
+  # Any other test with a destination has more elements.
+  defp scan({:test, name, _fail, _args}, known) when name not in @utf_reads, do: {[], known}
+
   # Some functions take the module, the function and the args list in a tuple. erlc also builds a
   # tuple in the args list between the cells of the list.
   defp scan({:put_tuple2, dst, {:list, elements}}, known),
@@ -109,6 +118,28 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
 
     {[], new_known}
   end
+
+  # They read another arg of the call, like the node, out of a tuple, a list or a map, or compute it,
+  # and can come after the args list is built.
+  defp scan({:get_tuple_element, _src, _index, dst}, known), do: {[], put(known, dst, nil)}
+
+  defp scan({opcode, _src, dst}, known) when opcode in [:get_hd, :get_tl],
+    do: {[], put(known, dst, nil)}
+
+  defp scan({:get_list, _src, head, tail}, known), do: {[], Map.drop(known, [head, tail])}
+
+  defp scan({:get_map_elements, _fail, _src, {:list, keys_dsts}}, known) do
+    dsts =
+      keys_dsts
+      |> Enum.drop(1)
+      |> Enum.take_every(2)
+
+    {[], Map.drop(known, dsts)}
+  end
+
+  defp scan({:bif, _name, _fail, _args, dst}, known), do: {[], put(known, dst, nil)}
+
+  defp scan({:gc_bif, _name, _fail, _live, _args, dst}, known), do: {[], put(known, dst, nil)}
 
   # They write the y register that marks the block, and can come after the args list is built.
   defp scan({opcode, dst, _fail}, known) when opcode in [:catch, :try],

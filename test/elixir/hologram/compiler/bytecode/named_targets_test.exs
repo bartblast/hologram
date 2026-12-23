@@ -295,6 +295,55 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       end
     end
 
+    test "instructions that write only their destination" do
+      # Each writes the register given to it.
+      for instruction <- [
+            &{:get_tuple_element, {:x, 7}, 1, &1},
+            &{:get_hd, {:x, 7}, &1},
+            &{:get_tl, {:x, 7}, &1},
+            &{:get_list, {:x, 7}, &1, {:x, 6}},
+            &{:get_list, {:x, 7}, {:x, 6}, &1},
+            &{:get_map_elements, {:f, 1}, {:x, 7},
+             {:list, [{:atom, :a}, &1, {:atom, :b}, {:x, 6}]}},
+            &{:get_map_elements, {:f, 1}, {:x, 7},
+             {:list, [{:atom, :a}, {:x, 6}, {:atom, :b}, &1]}},
+            &{:bif, :hd, {:f, 0}, [{:x, 7}], &1},
+            &{:gc_bif, :length, {:f, 0}, 3, [{:x, 7}], &1}
+          ] do
+        assert list_after_setup([instruction.({:x, 5}), @spawn]) == [{:m, :w, 1}]
+
+        for index <- 0..2 do
+          assert list_after_setup([instruction.({:x, index}), @spawn]) == []
+        end
+      end
+    end
+
+    test "a register read from a map by a key in another register" do
+      # The key is the args list, which stays.
+      instruction = {:get_map_elements, {:f, 1}, {:x, 7}, {:list, [{:x, 2}, {:x, 5}]}}
+
+      assert list_after_setup([instruction, @spawn]) == [{:m, :w, 1}]
+    end
+
+    test "tests that write no register keep what's known" do
+      for instruction <- [
+            {:test, :is_tuple, {:f, 1}, [{:x, 0}]},
+            {:test, :test_arity, {:f, 1}, [{:x, 0}, 2]},
+            {:test, :is_lt, {:f, 1}, [{:x, 0}, {:x, 1}]}
+          ] do
+        assert list_after_setup([instruction, @spawn]) == [{:m, :w, 1}]
+      end
+    end
+
+    test "everything is forgotten at a test that writes a register" do
+      for instruction <- [
+            {:test, :bs_get_utf8, {:f, 1}, [{:x, 7}, 3, {:field_flags, 0}, {:x, 0}]},
+            {:test, :bs_start_match3, {:f, 1}, 3, [{:x, 7}], {:x, 0}}
+          ] do
+        assert list_after_setup([instruction, @spawn]) == []
+      end
+    end
+
     test "y registers are forgotten when they are cleared or renumbered" do
       for instruction <- [{:trim, 1, 1}, {:init_yregs, {:list, [{:y, 0}]}}] do
         instructions = [

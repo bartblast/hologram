@@ -1680,6 +1680,26 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    # erlc reads or computes the other arg after it builds the args list.
+    test "calls with the args list written out and another arg from a tuple, a list, a map or a BIF" do
+      assert calls("""
+             -export([tuple/2, late_tuple/2, late_list/2, late_map/2, late_bif/2, late_gc_bif/2]).
+             tuple(X, {_, N}) -> rpc:call(N, m, w, [X]).
+             late_tuple(X, T) -> A = [X], {N, _} = T, rpc:call(N, m, w, A).
+             late_list(X, L) -> A = [X], [_, N] = L, rpc:call(N, m, w, A).
+             late_map(X, M) -> A = [X], \#{n := N} = M, rpc:call(N, m, w, A).
+             late_bif(X, L) -> A = [X], rpc:call(hd(L), m, w, A).
+             late_gc_bif(X, T) -> A = [X], timer:apply_after(T * 2, m, w, A).
+             """) == %{
+               {:tuple, 2} => [{:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_tuple, 2} => [{:erlang, :error, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_list, 2} => [{:erlang, :error, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_map, 2} => [{:erlang, :error, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_bif, 2} => [{:erlang, :hd, 1}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:late_gc_bif, 2} => [{:erlang, :*, 2}, {:m, :w, 1}, {:timer, :apply_after, 4}]
+             }
+    end
+
     test "calls that take the module, the function and the args list in a tuple" do
       assert calls("""
              -export([dispatch/2, dispatch_swapped/3, literal/1, dispatch_fun/2, pmap/2, pmap_args/2, eval/1]).
