@@ -3,14 +3,18 @@
 -compile(export_all).
 
 all() ->
-    [passes, logs, fails_match, misses_function, returns_failure, returns_skip, saves_skip,
-     throws_skip, loops, never_settles, passes_after_hangs, not_run, {group, again}].
+    [passes, logs, has_fixed_timezone, fails_match, misses_function, returns_failure, returns_skip,
+     saves_skip, throws_skip, loops, never_settles, passes_after_hangs, not_run, {group, again}].
 
 groups() -> [{again, [], [passes, not_run]}].
 
 passes(_Config) -> any_value.
 
 logs(_Config) -> ok = ct:log("text", []).
+
+has_fixed_timezone(_Config) ->
+    {{2000, 1, 1}, {13, 0, 0}} = erlang:universaltime_to_localtime({{2000, 1, 1}, {12, 0, 0}}),
+    {{2000, 7, 1}, {14, 0, 0}} = erlang:universaltime_to_localtime({{2000, 7, 1}, {12, 0, 0}}).
 
 fails_match(_Config) -> expected = passes([]).
 

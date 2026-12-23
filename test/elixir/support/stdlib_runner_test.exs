@@ -37,6 +37,7 @@ defmodule Hologram.Test.StdlibRunnerTest do
       assert [
                passes: :passed,
                logs: :passed,
+               has_fixed_timezone: :passed,
                fails_match:
                  {:failed, "** (MatchError) no match of right hand side value" <> _rest},
                misses_function:
