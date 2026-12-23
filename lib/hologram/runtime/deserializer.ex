@@ -164,6 +164,12 @@ defmodule Hologram.Runtime.Deserializer do
     deserialize_term(version, data, :storage)
   end
 
+  @doc """
+  Returns how many regexes a term a client sent may hold.
+  """
+  @spec max_client_regexes() :: pos_integer
+  def max_client_regexes, do: @max_client_regexes
+
   defp count_regex!(regex_counter) do
     :counters.add(regex_counter, 1, 1)
 

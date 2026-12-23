@@ -273,6 +273,10 @@ defmodule Hologram.Runtime.DeserializerTest do
     end
   end
 
+  test "max_client_regexes/0" do
+    assert max_client_regexes() == 1_000
+  end
+
   describe "version 4" do
     test "top-level data, raw JSON" do
       assert deserialize(~s'[4,"axyz"]') == :xyz

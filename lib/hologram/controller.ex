@@ -24,12 +24,15 @@ defmodule Hologram.Controller do
   alias Hologram.Realtime.Tombstone
   alias Hologram.Reflection
   alias Hologram.Router.PageModuleResolver
+  alias Hologram.Runtime.CappedProcess
   alias Hologram.Runtime.ContentSecurityPolicy
   alias Hologram.Runtime.Cookie
   alias Hologram.Runtime.CSRFProtection
   alias Hologram.Runtime.Deserializer
   alias Hologram.Runtime.PlugConnUtils
+  alias Hologram.Runtime.RegexLimitError
   alias Hologram.Runtime.ReplicaIdentity
+  alias Hologram.Runtime.RequestBody
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
   alias Hologram.Server
@@ -59,11 +62,22 @@ defmodule Hologram.Controller do
     "repr-digest"
   ]
 
+  # A command's body smaller than this is decoded in the request's process, since even the densest
+  # JSON of its size takes only a few MB.
+  @max_inline_command_size 100_000
+
+  # How many bytes of memory decoding a command may take, the JSON and the term it spells together.
+  # Every command that Plug.Parsers takes with its default limits needs less.
+  @max_command_memory 128_000_000
+
+  # How many bytes the body of a command may take.
+  @max_command_size 8_000_000
+
   @typedoc """
-  A connection with parsed JSON body_params containing Hologram command data.
-  The body_params should contain %{"_json" => [version, data]} directly.
+  A connection carrying a Hologram command. Its body is unread, or, when it came with a JSON content
+  type, already parsed by `Plug.Parsers` into body_params of `%{"_json" => [version, data]}`.
   """
-  @type command_conn :: %Plug.Conn{body_params: map}
+  @type command_conn :: %Plug.Conn{body_params: map | Plug.Conn.Unfetched.t()}
 
   @typedoc """
   A connection with a parsed JSON body carrying what a client asks of its sync session.
@@ -292,9 +306,19 @@ defmodule Hologram.Controller do
   @doc """
   Handles HTTP POST command requests by building JSON response.
 
+  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
+  unread, and decodes it only once the CSRF token checks out. A tab opened before a deploy that
+  brought this sends a content type, so its body comes parsed and isn't read again. Answers 413 when
+  the body is over the limit, takes too much memory to decode or holds too many regexes, with a header
+  that tells it from a proxy's 413 and a text that names the limit, 408 when the body stopped arriving
+  (unless the web server raises or closes the connection first), and 400 when it isn't JSON. In dev,
+  answers 503 while the dev database isn't in step with the code (see
+  `Hologram.Migrator.DevNotice.paused?/0`), which takes precedence over the CSRF check and those body
+  errors.
+
   ## Parameters
 
-    * `conn` - The Plug.Conn struct representing the HTTP request with parsed JSON body_params
+    * `initial_conn` - The Plug.Conn struct representing the HTTP request
 
   ## Returns
 
@@ -303,68 +327,119 @@ defmodule Hologram.Controller do
   """
   @spec handle_command_request(command_conn()) :: Plug.Conn.t()
   def handle_command_request(initial_conn) do
-    # Read first, so that a command whose tab moved to another page after this point is refused
-    # its subscription changes (see apply_subscription_deltas/2). It rides the conn to where the
-    # server struct is built, and the struct's metadata from there.
+    # The body is read, and the data model waited for, before anything else, for the reasons
+    # handle_write_request/1 gives.
+    {outcome, body_or_reason, conn_after_read} = read_command_body(initial_conn)
+
+    maybe_await_model()
+
+    # Read before the session, so that a command whose tab moved to another page after this point is
+    # refused its subscription changes (see apply_subscription_deltas/2). It rides the conn to where
+    # the server struct is built, and the struct's metadata from there.
     started_at = System.system_time(:millisecond)
 
     initialized_conn =
-      initial_conn
+      conn_after_read
       |> PlugConnUtils.init_conn()
       |> Plug.Conn.put_private(:hologram_command_started_at, started_at)
 
     conn = Session.init(initialized_conn)
 
-    if validate_csrf_token(conn) do
-      payload =
-        conn.body_params
-        |> Map.get("_json")
-        |> Deserializer.deserialize()
+    cond do
+      # Checked once the wait is over, since a live reload pass changes the status.
+      DevNotice.paused?() ->
+        DevNotice.refuse(conn)
 
-      %{
-        instance_id: instance_id,
-        module: module,
-        name: name,
-        params: params,
-        sub_receipts: sub_receipts,
-        target: target
-      } = payload
-
-      # The identity the tab follows and the model and sync protocol its bundle is of, which a tab
-      # with no data layer doesn't send.
-      client_identity = %{
-        data_model_digest: Map.get(payload, :data_model_digest),
-        identity_tag: Map.get(payload, :identity_tag),
-        protocol_version: Map.get(payload, :protocol_version)
-      }
-
-      if caller_owns_instance_id?(conn, instance_id) do
-        handle_validated_command_request(
-          conn,
-          instance_id,
-          module,
-          name,
-          params,
-          sub_receipts,
-          target,
-          client_identity
-        )
-      else
-        Logger.warning("instance_id cross-check failed")
-
-        # The tab's instance was established under another identity than the caller's, so this
-        # reply can be where the client learns the user changed.
-        conn
-        |> put_identity_tag_header()
-        |> Plug.Conn.put_status(403)
-        |> Controller.text("Forbidden")
-        |> Plug.Conn.halt()
-      end
-    else
       # A session that was reset fails the check, since the token went with it, and Session.init/1
       # has minted a new session ID by now: the client learns of the new identity here.
-      refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
+      not validate_csrf_token(conn) ->
+        refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
+
+      outcome == :error ->
+        send_command_body_error(conn, body_or_reason)
+
+      # Decoded last, so that a request with no valid token costs only its bytes.
+      true ->
+        case decode_command(body_or_reason) do
+          {:ok, payload} -> handle_decoded_command_request(conn, payload)
+          {:error, reason} -> send_command_body_error(conn, reason)
+        end
     end
+  end
+
+  defp handle_decoded_command_request(conn, payload) do
+    %{
+      instance_id: instance_id,
+      module: module,
+      name: name,
+      params: params,
+      sub_receipts: sub_receipts,
+      target: target
+    } = payload
+
+    # The identity the tab follows and the model and sync protocol its bundle is of, which a tab
+    # with no data layer doesn't send.
+    client_identity = %{
+      data_model_digest: Map.get(payload, :data_model_digest),
+      identity_tag: Map.get(payload, :identity_tag),
+      protocol_version: Map.get(payload, :protocol_version)
+    }
+
+    if caller_owns_instance_id?(conn, instance_id) do
+      handle_validated_command_request(
+        conn,
+        instance_id,
+        module,
+        name,
+        params,
+        sub_receipts,
+        target,
+        client_identity
+      )
+    else
+      # The tab's instance was established under another identity than the caller's, so this
+      # reply can be where the client learns the user changed.
+      conn
+      |> put_identity_tag_header()
+      |> forbid("instance_id cross-check failed")
+    end
+  end
+
+  defp read_command_body(%{body_params: %{"_json" => parsed_json}} = conn) do
+    {:ok, {:parsed, parsed_json}, conn}
+  end
+
+  defp read_command_body(conn) do
+    case RequestBody.read(conn, @max_command_size) do
+      {:ok, body, new_conn} -> {:ok, {:raw, body}, new_conn}
+      {:error, reason, new_conn} -> {:error, reason, new_conn}
+    end
+  end
+
+  defp decode_command({:raw, body} = source) when byte_size(body) < @max_inline_command_size do
+    deserialize_command(source)
+  end
+
+  # How big a body Plug.Parsers parsed was isn't known, so it always gets the memory cap.
+  defp decode_command(source) do
+    case CappedProcess.run(fn -> deserialize_command(source) end, @max_command_memory) do
+      {:ok, result} -> result
+      {:error, :memory_limit} -> {:error, :too_many_values}
+    end
+  end
+
+  defp deserialize_command({:raw, body}) do
+    case Jason.decode(body) do
+      {:ok, parsed_json} -> deserialize_command({:parsed, parsed_json})
+      {:error, _reason} -> {:error, :invalid}
+    end
+  end
+
+  # JSON that spells no term raises, as a malformed term does elsewhere.
+  defp deserialize_command({:parsed, parsed_json}) do
+    {:ok, Deserializer.deserialize(parsed_json)}
+  rescue
+    RegexLimitError -> {:error, :too_many_regexes}
   end
 
   # Returns true when the registry has no entry for the `instance_id` (the
@@ -2307,6 +2382,33 @@ defmodule Hologram.Controller do
     conn
     |> put_json(payload)
     |> Plug.Conn.send_resp()
+  end
+
+  defp send_command_body_error(conn, :invalid), do: send_text(conn, 400, "body must be JSON")
+
+  defp send_command_body_error(conn, :timeout), do: send_text(conn, 408, "Request Timeout")
+
+  # The header tells the client that the 413 is Hologram's and not a proxy's, so that it can show the
+  # text.
+  defp send_command_body_error(conn, reason) do
+    message =
+      case reason do
+        :too_large ->
+          "the command takes more than the limit of #{@max_command_size} bytes"
+
+        :too_many_regexes ->
+          "the command holds more than the limit of #{Deserializer.max_client_regexes()} regexes"
+
+        :too_many_values ->
+          "the command holds too many values: decoding it takes more than the limit of " <>
+            "#{div(@max_command_memory, 1_000_000)} MB of memory"
+      end
+
+    Logger.warning("Command refused: #{message}")
+
+    conn
+    |> Plug.Conn.put_resp_header("hologram-command-too-large", "true")
+    |> send_text(413, message)
   end
 
   defp send_write_body_error(conn, reason) do

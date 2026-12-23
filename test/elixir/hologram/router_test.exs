@@ -207,7 +207,29 @@ defmodule Hologram.RouterTest do
   end
 
   describe "/hologram/command" do
-    test "routes POST command request" do
+    test "routes POST command request whose body Plug.Parsers left unread" do
+      {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
+
+      Code.ensure_loaded!(Module2)
+
+      body =
+        ~s([4,{"t":"m","d":[["ainstance_id","stest-instance"],["amodule","a#{Module2}"],) <>
+          ~s(["aname","amy_command"],["aparams",{"t":"m","d":[]}],) <>
+          ~s(["asub_receipts",{"t":"l","d":[]}],["atarget","smy_target"]]}])
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/command", body)
+        |> Plug.Test.init_test_session(%{CSRFProtection.session_key() => unmasked_csrf_token})
+        |> Plug.Conn.put_req_header("x-csrf-token", masked_csrf_token)
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.status == 200
+      assert %{"action" => [4, "anil"], "status" => 1} = Jason.decode!(conn.resp_body)
+    end
+
+    test "routes POST command request whose body Plug.Parsers parsed" do
       {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
 
       # A command reaches a component the server rendered, so its module, and the command name

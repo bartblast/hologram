@@ -618,6 +618,9 @@ defmodule Hologram.ControllerWriteTest do
     end
 
     test "decodes no body without a valid CSRF token" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(WriteBatchBody)
+
       body =
         [public_write(Entity.generate_id())]
         |> envelope()

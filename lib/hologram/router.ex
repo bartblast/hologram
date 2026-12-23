@@ -50,13 +50,7 @@ defmodule Hologram.Router do
   end
 
   post "/hologram/command" do
-    maybe_await_model()
-
-    if DevNotice.paused?() do
-      DevNotice.refuse(conn)
-    else
-      Controller.handle_command_request(conn)
-    end
+    Controller.handle_command_request(conn)
   end
 
   # The dev database notice's routes, there in dev only. They read no data model: the run waits for
@@ -164,8 +158,9 @@ defmodule Hologram.Router do
 
   # In dev, a save holds the data model until its live reload pass has compiled it (see
   # Hologram.LiveReload.await_model/0). The requests that can read the model wait for that here,
-  # before they open any transaction, rather than being refused by their first read of it. A write
-  # request waits in the controller, once its body is read, since a save can come during the upload.
+  # before they open any transaction, rather than being refused by their first read of it. A command
+  # or a write request waits in the controller, once its body is read, since a save can come during the
+  # upload.
   defp maybe_await_model do
     if Hologram.env() == :dev, do: LiveReload.await_model()
 

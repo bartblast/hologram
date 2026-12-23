@@ -45,6 +45,9 @@ defmodule Hologram.WriteBatch.BodyTest do
     end
 
     test "decodes a big body in a process with a memory cap, and a small one in place" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(CappedProcess)
+
       mfa = {CappedProcess, :run, 2}
 
       assert count_calls(mfa, fn -> assert {:ok, _map} = decode(object_of_size(99_999)) end) == 0
