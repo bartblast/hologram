@@ -5,6 +5,12 @@ defmodule Hologram.Runtime.ClientTermTest do
   alias Hologram.Entity.Metadata
   alias Hologram.Test.Fixtures.Policy.Module1
 
+  test "refuse_capture!/0" do
+    assert_error Hologram.MisuseError,
+                 "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                 fn -> refuse_capture!() end
+  end
+
   describe "sanitize/1" do
     test "resets the claim and the stamp of entity metadata" do
       metadata = %Metadata{claim: :trust, stamp: 4_000_000_000_000_000}

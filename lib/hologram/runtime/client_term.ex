@@ -10,6 +10,17 @@ defmodule Hologram.Runtime.ClientTerm do
   alias Hologram.Entity.Metadata
 
   @doc """
+  Raises `Hologram.MisuseError` for a function capture a browser sent.
+  """
+  @spec refuse_capture!() :: no_return
+  def refuse_capture! do
+    # Which function runs on the server is for the server's code to pick.
+    raise Hologram.MisuseError,
+      message:
+        "a function can't be sent to the server - send an atom instead and choose the function for it in the command"
+  end
+
+  @doc """
   Returns the given map or struct, built from what a browser sent, fit for server code.
 
   An entity's metadata loses its claim and its stamp, so the rules judge the write it carries,

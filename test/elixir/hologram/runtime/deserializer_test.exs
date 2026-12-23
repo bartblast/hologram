@@ -44,23 +44,6 @@ defmodule Hologram.Runtime.DeserializerTest do
 
       assert_raise ArgumentError, fn -> deserialize(json) end
     end
-
-    test "refuses a capture of a function of a missing module" do
-      elixir_json =
-        ~s'[4,"c#{missing_name("DeserializerMissing")}#{@delimiter}run#{@delimiter}2"]'
-
-      erlang_json =
-        ~s'[4,"c:#{missing_name("deserializer_missing_")}#{@delimiter}run#{@delimiter}2"]'
-
-      assert_raise ArgumentError, fn -> deserialize(elixir_json) end
-      assert_raise ArgumentError, fn -> deserialize(erlang_json) end
-    end
-
-    test "refuses a capture of a missing function" do
-      json = ~s'[4,"c:lists#{@delimiter}#{missing_name("missing_")}#{@delimiter}1"]'
-
-      assert_raise ArgumentError, fn -> deserialize(json) end
-    end
   end
 
   describe "deserialize_stored/1" do
@@ -258,12 +241,27 @@ defmodule Hologram.Runtime.DeserializerTest do
 
     test "Elixir function capture" do
       data = "cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"
-      assert deserialize(4, data) == (&Calendar.ISO.parse_date/2)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(4, data) end
     end
 
     test "Erlang function capture" do
       data = "c:lists#{@delimiter}reverse#{@delimiter}1"
-      assert deserialize(4, data) == (&:lists.reverse/1)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(4, data) end
+    end
+
+    test "function capture inside another term" do
+      capture = "c:lists#{@delimiter}reverse#{@delimiter}1"
+      data = %{"t" => "m", "d" => [["aitems", %{"t" => "l", "d" => ["i1", capture]}]]}
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(4, data) end
     end
 
     test "integer" do
@@ -614,12 +612,18 @@ defmodule Hologram.Runtime.DeserializerTest do
 
     test "Elixir function capture" do
       data = "cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"
-      assert deserialize(3, data) == (&Calendar.ISO.parse_date/2)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(3, data) end
     end
 
     test "Erlang function capture" do
       data = "c:lists#{@delimiter}reverse#{@delimiter}1"
-      assert deserialize(3, data) == (&:lists.reverse/1)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(3, data) end
     end
 
     test "integer" do
@@ -715,12 +719,18 @@ defmodule Hologram.Runtime.DeserializerTest do
 
     test "Elixir function capture" do
       data = "cCalendar.ISO#{@delimiter}parse_date#{@delimiter}2"
-      assert deserialize(2, data) == (&Calendar.ISO.parse_date/2)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(2, data) end
     end
 
     test "Erlang function capture" do
       data = "c:lists#{@delimiter}reverse#{@delimiter}1"
-      assert deserialize(2, data) == (&:lists.reverse/1)
+
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(2, data) end
     end
 
     test "integer" do
@@ -811,7 +821,9 @@ defmodule Hologram.Runtime.DeserializerTest do
         "arity" => 2
       }
 
-      assert deserialize(1, data) == (&Calendar.ISO.parse_date/2)
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(1, data) end
     end
 
     test "Erlang function capture" do
@@ -822,7 +834,9 @@ defmodule Hologram.Runtime.DeserializerTest do
         "arity" => 1
       }
 
-      assert deserialize(1, data) == (&:lists.reverse/1)
+      assert_error Hologram.MisuseError,
+                   "a function can't be sent to the server - send an atom instead and choose the function for it in the command",
+                   fn -> deserialize(1, data) end
     end
 
     test "integer" do
