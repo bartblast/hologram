@@ -32,7 +32,7 @@ defmodule Hologram.Template.Parser do
                                         Block inside attribute or property value detected.
 
                                         Hint:
-                                        Use an expression instead, e.g. class={if @a, do: "b"}.
+                                        Use an expression instead, e.g. class={if @a do "b" end}.
                                         To put a curly bracket in the value as text, escape it: '\\{'.
                                         """)
 

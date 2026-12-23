@@ -2622,7 +2622,7 @@ defmodule Hologram.Template.ParserTest do
         Block inside attribute or property value detected.
 
         Hint:
-        Use an expression instead, e.g. class={if @a, do: "b"}.
+        Use an expression instead, e.g. class={if @a do "b" end}.
         To put a curly bracket in the value as text, escape it: '\\{'.
 
         <div id="a{%if @b}c{/if}">
@@ -2639,7 +2639,7 @@ defmodule Hologram.Template.ParserTest do
         Block inside attribute or property value detected.
 
         Hint:
-        Use an expression instead, e.g. class={if @a, do: "b"}.
+        Use an expression instead, e.g. class={if @a do "b" end}.
         To put a curly bracket in the value as text, escape it: '\\{'.
 
         <div id="a{/if}">
@@ -2656,7 +2656,7 @@ defmodule Hologram.Template.ParserTest do
         Block inside attribute or property value detected.
 
         Hint:
-        Use an expression instead, e.g. class={if @a, do: "b"}.
+        Use an expression instead, e.g. class={if @a do "b" end}.
         To put a curly bracket in the value as text, escape it: '\\{'.
 
         <div id="a{%else}b">
@@ -2673,7 +2673,7 @@ defmodule Hologram.Template.ParserTest do
         Block inside attribute or property value detected.
 
         Hint:
-        Use an expression instead, e.g. class={if @a, do: "b"}.
+        Use an expression instead, e.g. class={if @a do "b" end}.
         To put a curly bracket in the value as text, escape it: '\\{'.
 
         <div id="{%for a <- @b}c">
@@ -2690,7 +2690,7 @@ defmodule Hologram.Template.ParserTest do
         Block inside attribute or property value detected.
 
         Hint:
-        Use an expression instead, e.g. class={if @a, do: "b"}.
+        Use an expression instead, e.g. class={if @a do "b" end}.
         To put a curly bracket in the value as text, escape it: '\\{'.
 
         <div id="a{/for}">
@@ -2707,7 +2707,7 @@ defmodule Hologram.Template.ParserTest do
         Block inside attribute or property value detected.
 
         Hint:
-        Use an expression instead, e.g. class={if @a, do: "b"}.
+        Use an expression instead, e.g. class={if @a do "b" end}.
         To put a curly bracket in the value as text, escape it: '\\{'.
 
         <div id="{%raw}{a}{/raw}">
@@ -2724,7 +2724,7 @@ defmodule Hologram.Template.ParserTest do
         Block inside attribute or property value detected.
 
         Hint:
-        Use an expression instead, e.g. class={if @a, do: "b"}.
+        Use an expression instead, e.g. class={if @a do "b" end}.
         To put a curly bracket in the value as text, escape it: '\\{'.
 
         {%raw}<div id="a{/raw}">
@@ -2741,7 +2741,7 @@ defmodule Hologram.Template.ParserTest do
         Block inside attribute or property value detected.
 
         Hint:
-        Use an expression instead, e.g. class={if @a, do: "b"}.
+        Use an expression instead, e.g. class={if @a do "b" end}.
         To put a curly bracket in the value as text, escape it: '\\{'.
 
         <Aa.Bb cid="a{%if @b}c{/if}">
