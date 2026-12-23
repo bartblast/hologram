@@ -1,10 +1,11 @@
 defmodule Hologram.WriteBatch.Body do
   @moduledoc false
 
-  # The body of a write request, read and decoded here rather than by the host's Plug.Parsers,
-  # so that how big a batch may be is Hologram's to say and the client can know it. The client sends
-  # no content type, which is what makes Plug.Parsers leave the body unread whatever the host
-  # configured it with.
+  # The body of a write request, read (see Hologram.Runtime.RequestBody) and decoded here rather than
+  # by the host's Plug.Parsers, so that how big a batch may be is Hologram's to say and the client can
+  # know it.
+
+  alias Hologram.Runtime.RequestBody
 
   # How many bytes the JSON of a batch's writes may take is the app's setting (see
   # Hologram.max_write_batch_size/0), read for each request.
@@ -13,18 +14,6 @@ defmodule Hologram.WriteBatch.Body do
   # IMPORTANT: Config.batchEnvelopeSize in assets/js/config.mjs is the hand-ported twin, pinned on
   # both tiers - always update both together.
   @envelope_size 64_000
-
-  # How much more than the limit is read and thrown away, so that the client gets the refusal rather
-  # than a connection reset under its upload, which it would take for being offline.
-  @max_discarded_size 64_000_000
-
-  # Small, so that the read timeout, which the web server gives to each piece, cuts off only a
-  # connection that has all but stopped and not a slow one.
-  @read_opts [length: 16_000, read_length: 16_000, read_timeout: 15_000]
-
-  # The web server hands over a piece this short with more to come only when it timed out waiting
-  # for the rest of the piece (Bandit over HTTP/2 does, where others raise or keep waiting).
-  @min_piece_size 1_000
 
   @doc """
   Returns how many bytes a write request may take on top of the JSON of its batch's writes.
@@ -60,41 +49,18 @@ defmodule Hologram.WriteBatch.Body do
   Reads the request's body and decodes it as a JSON object.
 
   Returns `:too_large` for a body over the limit, `:timeout` for one that stopped arriving, and
-  `:invalid` for one that isn't a JSON object, each with the conn to answer on. For a body that stopped
-  arriving, a web server can also raise (Bandit does over HTTP/1), close the connection (Cowboy does
-  over HTTP/1) or keep waiting while the connection carries other data (Cowboy does over HTTP/2).
+  `:invalid` for one that isn't a JSON object, each with the conn to answer on. See
+  `Hologram.Runtime.RequestBody.read/2` for what else a web server can do with a body that stopped
+  arriving.
   """
   @spec read(Plug.Conn.t()) ::
           {:ok, map, Plug.Conn.t()} | {:error, :too_large | :timeout | :invalid, Plug.Conn.t()}
   def read(conn) do
     max_body_size = Hologram.max_write_batch_size() + @envelope_size
 
-    case collect(conn, [], 0, max_body_size) do
+    case RequestBody.read(conn, max_body_size) do
       {:ok, body, new_conn} -> decode(body, new_conn)
       {:error, reason, new_conn} -> {:error, reason, new_conn}
-    end
-  end
-
-  # A piece can come back bigger than asked for, so only the total is judged.
-  defp collect(conn, pieces, size, max_body_size) do
-    case Plug.Conn.read_body(conn, @read_opts) do
-      {:ok, piece, new_conn} when size + byte_size(piece) > max_body_size ->
-        {:error, :too_large, new_conn}
-
-      {:ok, piece, new_conn} ->
-        {:ok, IO.iodata_to_binary([pieces, piece]), new_conn}
-
-      {:more, piece, new_conn} when size + byte_size(piece) > max_body_size ->
-        {:error, :too_large, discard(new_conn, size + byte_size(piece), max_body_size)}
-
-      {:more, piece, new_conn} when byte_size(piece) < @min_piece_size ->
-        {:error, :timeout, new_conn}
-
-      {:more, piece, new_conn} ->
-        collect(new_conn, [pieces, piece], size + byte_size(piece), max_body_size)
-
-      {:error, _reason} ->
-        {:error, :timeout, conn}
     end
   end
 
@@ -102,22 +68,6 @@ defmodule Hologram.WriteBatch.Body do
     case Jason.decode(body) do
       {:ok, payload} when is_map(payload) -> {:ok, payload, conn}
       _fallback -> {:error, :invalid, conn}
-    end
-  end
-
-  defp discard(conn, size, max_body_size) when size > max_body_size + @max_discarded_size,
-    do: conn
-
-  defp discard(conn, size, max_body_size) do
-    case Plug.Conn.read_body(conn, @read_opts) do
-      {:more, piece, new_conn} when byte_size(piece) >= @min_piece_size ->
-        discard(new_conn, size + byte_size(piece), max_body_size)
-
-      {:error, _reason} ->
-        conn
-
-      {_tag, _piece, new_conn} ->
-        new_conn
     end
   end
 end
