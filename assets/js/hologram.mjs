@@ -8,17 +8,16 @@ import AssetPathRegistry from "./asset_path_registry.mjs";
 import BackForward from "./back_forward.mjs";
 import BootData from "./boot_data.mjs";
 import BootState from "./boot_state.mjs";
+import ClickHold from "./click_hold.mjs";
 import Client from "./client.mjs";
 import ComponentRegistry from "./component_registry.mjs";
 import Debouncer from "./debouncer.mjs";
 import Deserializer from "./deserializer.mjs";
-import Dispatch from "./dispatch.mjs";
 import ElementRefRegistry from "./element_ref_registry.mjs";
 import EtsStorage from "./ets_storage.mjs";
 import EventListenerRegistry from "./event_listener_registry.mjs";
 import GlobalRegistry from "./global_registry.mjs";
 import HologramBoxedError from "./errors/boxed_error.mjs";
-import HologramRuntimeError from "./errors/runtime_error.mjs";
 import IdentityBroadcast from "./identity_broadcast.mjs";
 import IdentityTracker from "./identity_tracker.mjs";
 import InitialScripts from "./initial_scripts.mjs";
@@ -40,40 +39,10 @@ import ScriptRegistry from "./script_registry.mjs";
 import ServerErrorOverlay from "./server_error_overlay.mjs";
 import Sse from "./sse.mjs";
 import Throttler from "./throttler.mjs";
-import Type from "./type.mjs";
 import UncaughtErrors from "./uncaught_errors.mjs";
-
-// Events
-import ChangeEvent from "./events/change_event.mjs";
-import ClickEvent from "./events/click_event.mjs";
-import ClickOutsideEvent from "./events/click_outside_event.mjs";
-import DragEvent from "./events/drag_event.mjs";
-import DropEvent from "./events/drop_event.mjs";
-import FocusEvent from "./events/focus_event.mjs";
-import InputEvent from "./events/input_event.mjs";
-import KeyboardEvent from "./events/keyboard_event.mjs";
-import MouseEvent from "./events/mouse_event.mjs";
-import PointerEvent from "./events/pointer_event.mjs";
-import ReachEvent from "./events/reach_event.mjs";
-import ResizeEvent from "./events/resize_event.mjs";
-import ScrollEvent from "./events/scroll_event.mjs";
-import SelectEvent from "./events/select_event.mjs";
-import SubmitEvent from "./events/submit_event.mjs";
-import TransitionEvent from "./events/transition_event.mjs";
 
 // TODO: test
 export default class Hologram {
-  // Made public to make tests easier
-  // The hold on the dispatches of a click that ran a $click_outside binding, or null while there is
-  // none (see holdForClick): the dispatches that wait, in order, each a function that runs it, the
-  // $click_outside bindings that ran, as the sets of their slots by element, and what ends the hold,
-  // the window's click listener and the timer.
-  static clickHold = null;
-
-  // Whether a submit event is running the debounced dispatches of its form, which a click's hold
-  // doesn't apply to (see handleSubmitEvent).
-  static #isFlushingForm = false;
-
   // The data layer's class (see data_layer.mjs), set by the runtime entry file of an app with a data
   // model and null for an app without one. Public because the entry file sets it.
   static dataLayer = null;
@@ -113,212 +82,6 @@ export default class Hologram {
   // restored since, or null.
   static loadingPageModule = null;
 
-  // Processes a UI event and returns a dispatch function that runs the resulting action or
-  // command, or null when the binding is disabled or the event is ignored. The edge concerns
-  // that must happen during the event itself - the disabled-binding check, the ignored-event
-  // check, preventDefault, stopPropagation, and reading the event payload (the browser nulls
-  // currentTarget once dispatch returns) - run synchronously here. Callers invoke the returned
-  // dispatch immediately, or hand it to the debouncer so that only the dispatch is deferred
-  // while preventDefault still takes effect on every event. While a click is held, the returned
-  // dispatch only puts the action or command on the list that waits for the release (see
-  // holdForClick).
-  // Deps: [:maps.get/2, :maps.get/3]
-  static handleUiEvent(
-    event,
-    eventType,
-    dispatchSpecDom,
-    defaultTarget,
-    allowDefault = false,
-    stopPropagation = false,
-    forcePreventDefault = false,
-  ) {
-    // The guard runs before preventDefault and stopPropagation, so a disabled binding leaves
-    // native browser behavior fully untouched.
-    if (Dispatch.isDisabled(dispatchSpecDom)) {
-      return null;
-    }
-
-    // A binding that evaluates to true names no action: it is almost always $focused written as the
-    // event it is one letter away from, which the build catches only when the value is a literal.
-    // Nothing is said about false - whether it should disable the binding the way nil does is a
-    // separate question - so it dispatches as it always did.
-    if (Dispatch.isTrue(dispatchSpecDom)) {
-      const hint =
-        eventType === "focus" ? " - to control focus, use $focused" : "";
-
-      throw new HologramRuntimeError(
-        `an event binding evaluated to true, which is not an action or command name${hint}`,
-      );
-    }
-
-    const eventImpl = Hologram.#getEventImplementation(eventType);
-
-    if (eventImpl.isEventIgnored(event)) {
-      return null;
-    }
-
-    // allowDefault is the binding's allow_default modifier: it opts this binding out of the
-    // framework's preventDefault so the browser's native default proceeds. forcePreventDefault is
-    // the binding's prevent_default modifier: it forces preventDefault even on events that allow
-    // the default by design (above all keyboard events). Optional call: some event payloads are
-    // not DOM events and have no preventDefault method, e.g. a resize binding's ResizeObserverEntry.
-    if (forcePreventDefault || (!eventImpl.isDefaultAllowed && !allowDefault)) {
-      event.preventDefault?.();
-    }
-
-    // stopPropagation is the binding's stop_propagation modifier: it stops the event from
-    // bubbling past the bound element, so ancestor and document/window listeners do not fire.
-    // Optional call: some event payloads are not DOM events and have no stopPropagation method,
-    // e.g. a resize binding's ResizeObserverEntry.
-    if (stopPropagation) {
-      event.stopPropagation?.();
-    }
-
-    // Some events need a change made to them while their listener still runs, like the placeholder
-    // data a drag needs to start in Firefox. It runs after the disabled and ignored checks, so a nil
-    // binding leaves the event alone.
-    eventImpl.prepareEvent?.(event);
-
-    const eventParam = eventImpl.buildEventParam(event);
-    const eventTarget = event.target;
-
-    // The dispatch below can run later than the event that caused it - a debounce, a throttle or a
-    // click (see holdForClick) holds it, and a navigation can start in between - so the page the
-    // user acted on is recorded now, while it is still the page on screen, and so is the logged-in
-    // user it was acting as.
-    const epoch = PageEpochs.domEpoch;
-    const actorKeyChanges = PageUser.actorKeyChanges();
-
-    const runDispatch = (dispatch) => {
-      if (Dispatch.isAction(dispatch)) {
-        switch (Hologram.#getActionName(dispatch)) {
-          case "__load_prefetched_page__":
-            return PagePrefetch.load(dispatch, eventTarget);
-
-          // The press is checked here rather than in PointerEvent.isEventIgnored(), because an app's
-          // own $pointer_down binding must still run for every press.
-          case "__prefetch_page__":
-            if (!PagePrefetch.canPressNavigate(event)) {
-              return;
-            }
-
-            return PagePrefetch.prefetch(dispatch, eventTarget);
-
-          default: {
-            const delay = Erlang_Maps["get/3"](
-              Type.atom("delay"),
-              dispatch,
-              Type.integer(0),
-            );
-
-            // Enqueuing directly keeps an undelayed dispatch synchronous on a stable page, unless a
-            // click holds it - an idle queue runs it at once - which is what lets a raising action
-            // reach the "error" event the feature tests read.
-            if (delay.value === 0n) {
-              return ActionScheduler.enqueue(dispatch, epoch, actorKeyChanges);
-            } else {
-              return ActionScheduler.schedule(dispatch, epoch, actorKeyChanges);
-            }
-          }
-        }
-      } else {
-        // Only a page that has been left can dispatch a command while a transition is open. The
-        // markup a navigation patches in carries no bindings until the mount's first render wires
-        // them, so every binding live in that time is the left page's: after a history restore
-        // has moved the registry on, and through the mount that follows it, up to the render that
-        // replaces the left page's markup. Sent then, the command would name the left page's
-        // components to the page the registry answers for - so it is dropped, as the queue drops
-        // an action whose page has been left.
-        if (
-          PageEpochs.isLeft(epoch) ||
-          !PageEpochs.isSettled() ||
-          $.isMounting
-        ) {
-          console.warn(
-            "Hologram: dropped a command dispatched on a page that has been left:",
-            Interpreter.inspect(
-              Erlang_Maps["get/2"](Type.atom("name"), dispatch),
-            ),
-          );
-        } else if (!PageUser.isCurrent(epoch, actorKeyChanges)) {
-          // A debounce or a throttle held it while someone logged in or out. The server would run
-          // it as the new user, with what the previous one typed.
-          console.warn(
-            "Hologram: dropped a command that was waiting to be sent when the logged-in user changed:",
-            Interpreter.inspect(
-              Erlang_Maps["get/2"](Type.atom("name"), dispatch),
-            ),
-          );
-        } else {
-          Client.sendCommand(dispatch, epoch);
-        }
-      }
-    };
-
-    return () => {
-      const dispatch = Dispatch.fromSpecDom(
-        dispatchSpecDom,
-        defaultTarget,
-        eventParam,
-      );
-
-      if ($.clickHold === null || $.#isFlushingForm) {
-        return runDispatch(dispatch);
-      }
-
-      const actionName = Dispatch.isAction(dispatch)
-        ? $.#getActionName(dispatch)
-        : null;
-
-      // Renders nothing and sends nothing that an action could depend on.
-      if (actionName === "__prefetch_page__") {
-        return runDispatch(dispatch);
-      }
-
-      // The navigation begins at the click, so that it takes over from a page still on its way.
-      if (actionName === "__load_prefetched_page__") {
-        Navigation.begin();
-      }
-
-      $.clickHold.dispatches.push(() => runDispatch(dispatch));
-    };
-  }
-
-  // Holds the dispatches of a click until the click is over. Called when the click runs a
-  // $click_outside binding, whose listener comes first, in the document's capture phase: were its
-  // action to render there, an element the render removes would lose its listeners and its
-  // connection to the document before the click reached it. So would a form or an input, whose
-  // submit or change event the browser fires only after the click, and a button whose popover or
-  // dialog the browser opens only then. What the click and that event dispatch, actions, commands
-  // and links alike, waits behind the $click_outside action and runs in the order it was
-  // dispatched, with the values of the markup that was clicked.
-  //
-  // The hold ends with the click, on the window, when nothing can follow the click: an action run
-  // inside the click can still do what browsers allow only there, like opening the keyboard for a
-  // focused input. When a submit or change event can follow, or a popover or dialog can open, it
-  // ends in a timer, which comes after that. The timer also ends the hold of a click that never
-  // gets to the window, because its propagation was stopped. A control that opens a picker, like a
-  // file input, is the exception: its change event comes once the user has picked, long after the
-  // hold.
-  //
-  // Returns whether the $click_outside binding, named by its element and its slot there, is to
-  // dispatch. It dispatches once in a hold: a click on a label makes the browser click the label's
-  // input too, and the binding would see both clicks, since its first action hasn't run in between.
-  static holdForClick(event, element, slotKey) {
-    $.clickHold ??= $.#startClickHold(event);
-
-    const {slotsByElement} = $.clickHold;
-    const slots = slotsByElement.get(element) ?? new Set();
-
-    if (slots.has(slotKey)) {
-      return false;
-    }
-
-    slotsByElement.set(element, slots.add(slotKey));
-
-    return true;
-  }
-
   static run() {
     Hologram.#onReady(async () => {
       try {
@@ -357,29 +120,6 @@ export default class Hologram {
     $.#documentSnapshot = null;
 
     await BackForward.restoreStartSnapshot(pageSnapshot);
-  }
-
-  // Whether the browser can act on the click once it is over: fire a submit or change event, or open
-  // or close the popover or dialog a button names, for which the button has to be in the document.
-  // A click on a label clicks its input.
-  static #canBrowserActAfterClick(event) {
-    if (event.defaultPrevented) {
-      return false;
-    }
-
-    // The document, which a script can click, has no closest().
-    const control = event.target.closest?.("button, input, label");
-
-    if (!control) {
-      return false;
-    }
-
-    return (
-      control.tagName !== "BUTTON" ||
-      control.form !== null ||
-      control.hasAttribute("popovertarget") ||
-      control.hasAttribute("commandfor")
-    );
   }
 
   // Everything the page being left armed is dropped at the boundary: a debounce or throttle
@@ -434,79 +174,6 @@ export default class Hologram {
     }
   }
 
-  // Deps: [:maps.get/2]
-  static #getActionName(action) {
-    return Erlang_Maps["get/2"](Type.atom("name"), action).value;
-  }
-
-  static #getEventImplementation(eventType) {
-    switch (eventType) {
-      case "blur":
-      case "focus":
-        return FocusEvent;
-
-      case "change":
-        return ChangeEvent;
-
-      case "click":
-        return ClickEvent;
-
-      case "click_outside":
-        return ClickOutsideEvent;
-
-      case "drag":
-      case "dragend":
-      case "dragenter":
-      case "dragleave":
-      case "dragover":
-      case "dragstart":
-        return DragEvent;
-
-      case "drop":
-        return DropEvent;
-
-      case "input":
-        return InputEvent;
-
-      case "keydown":
-      case "keyup":
-        return KeyboardEvent;
-
-      case "mousemove":
-        return MouseEvent;
-
-      case "pointercancel":
-      case "pointerdown":
-      case "pointermove":
-      case "pointerup":
-        return PointerEvent;
-
-      case "reach_bottom":
-      case "reach_left":
-      case "reach_right":
-      case "reach_top":
-        return ReachEvent;
-
-      case "resize":
-        return ResizeEvent;
-
-      case "scroll":
-        return ScrollEvent;
-
-      case "select":
-        return SelectEvent;
-
-      case "submit":
-        return SubmitEvent;
-
-      case "transitioncancel":
-      case "transitionend":
-      case "transitionrun":
-      case "transitionstart":
-        return TransitionEvent;
-    }
-  }
-
   // Made public to make tests easier
   //
   // Saves the page to session storage, which is written synchronously: a write to OPFS is async
@@ -518,7 +185,7 @@ export default class Hologram {
   // $click_outside action's render in place. An action that raises doesn't stop the saves.
   static handleBeforeunloadEvent() {
     try {
-      $.releaseClickHold();
+      ClickHold.release();
     } finally {
       BackForward.savePageSnapshot(true);
 
@@ -547,27 +214,7 @@ export default class Hologram {
     }
   }
 
-  // Made public to make tests easier
-  //
-  // Submit is a commit point: everything entered into the form is logically before it, so the
-  // form's pending debounced dispatches run first. They run at once even when a click holds its
-  // dispatches (see holdForClick): pressing Enter in a field clicks the form's submit button, and
-  // what was typed before that click is no part of it. Held, they would render only after the
-  // submit event's params are read from the form. One of them can submit another form, whose flush
-  // ends inside this one.
-  static handleSubmitEvent(event) {
-    const wasFlushingForm = $.#isFlushingForm;
-    $.#isFlushingForm = true;
-
-    try {
-      Debouncer.flushWithin(event.target);
-    } finally {
-      $.#isFlushingForm = wasFlushingForm;
-    }
-  }
-
   // Executed only once, on the initial page load.
-  // Deps: [:maps.get/2]
   static async #init() {
     // First, since everything below can read the data model: the handlers registered here as much
     // as the boot itself.
@@ -630,7 +277,7 @@ export default class Hologram {
 
     // Capture phase guarantees the flush precedes the form's own bound handler reading the event
     // payload and dispatching.
-    document.addEventListener("submit", Hologram.handleSubmitEvent, true);
+    document.addEventListener("submit", ClickHold.flushForm, true);
 
     PageUser.initIdentity();
 
@@ -728,34 +375,6 @@ export default class Hologram {
       !IdentityTracker.isCurrent(period) &&
       Hologram.dataLayer?.holdsOtherUser(MountData.held.actorKey) === true
     );
-  }
-
-  // Ends the hold on the dispatches of a click and runs the ones that waited, in order. Every one
-  // runs when one raises, and the first error is raised at the end.
-  static releaseClickHold() {
-    if ($.clickHold === null) {
-      return;
-    }
-
-    const {dispatches, listener, timer} = $.clickHold;
-
-    $.clickHold = null;
-    window.removeEventListener("click", listener);
-    clearTimeout(timer);
-
-    let firstError;
-
-    for (const dispatch of dispatches) {
-      try {
-        dispatch();
-      } catch (error) {
-        firstError ??= error;
-      }
-    }
-
-    if (firstError !== undefined) {
-      throw firstError;
-    }
   }
 
   // Takes in what the page is mounted with. A navigation carries the mount data as payload fields,
@@ -1144,24 +763,6 @@ export default class Hologram {
     PageUser.takePeriod(identityPeriod);
 
     MountData.holdRestored(scrollPosition);
-  }
-
-  static #startClickHold(event) {
-    const listener = (windowEvent) => {
-      // A listener can click another element while the click is on its way.
-      if (windowEvent === event && !$.#canBrowserActAfterClick(event)) {
-        $.releaseClickHold();
-      }
-    };
-
-    window.addEventListener("click", listener);
-
-    return {
-      dispatches: [],
-      listener: listener,
-      slotsByElement: new Map(),
-      timer: setTimeout(() => $.releaseClickHold(), 0),
-    };
   }
 }
 
