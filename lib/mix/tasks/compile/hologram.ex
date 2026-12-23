@@ -516,7 +516,7 @@ defmodule Mix.Tasks.Compile.Hologram do
         )
 
       # The walk below starts from the pages and reads each page's layout.
-      page_modules = Compiler.list_pages(new_module_info_plt)
+      page_modules = list_page_modules(new_module_info_plt, opts)
       Compiler.validate_page_modules(page_modules, new_module_info_plt)
 
       component_modules = list_component_modules(new_module_info_plt, opts)
@@ -2576,6 +2576,12 @@ defmodule Mix.Tasks.Compile.Hologram do
   # the sweep.
   defp list_component_modules(module_info_plt, opts) do
     opts[:component_modules] || Compiler.list_components(module_info_plt)
+  end
+
+  # The pages of the build. Overridable so this project's own test suite can choose them. Defaulted
+  # here rather than in build_default_opts/0 so a run that skips compilation does not pay the sweep.
+  defp list_page_modules(module_info_plt, opts) do
+    opts[:page_modules] || Compiler.list_pages(module_info_plt)
   end
 
   # The shapes of the queries server code writes, by module (see Hologram.Query.Shape): the ones the

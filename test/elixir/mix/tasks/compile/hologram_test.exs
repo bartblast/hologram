@@ -1892,13 +1892,34 @@ defmodule Mix.Tasks.Compile.HologramTest do
     end
   end
 
-  # What a build from scratch makes of the current sources: nothing kept, in the VM or on disk.
+  # What a build from scratch makes of the current sources: nothing kept, in the VM or on disk. It
+  # builds the given pages and no others, which is what keeps it cheap (see put_incremental_pages/1).
   defp build_from_scratch(opts) do
     Cache.reset()
     clean_dir(opts[:build_dir])
     clean_dir(opts[:static_dir])
 
-    build_incrementally(opts)
+    record = build_incrementally(opts)
+
+    built_pages = for {{:page, page_module}, _digest} <- record.bundles, do: page_module
+    assert Enum.sort(built_pages) == Enum.sort(opts[:page_modules])
+
+    record
+  end
+
+  # Has the compiles build the fake app's pages, as they are now, and three fixture pages an app-wide
+  # change can move: the call gate, the held types and a module compiled from its BEAM file. They are
+  # there for an edit to rebuild wrongly. A test that adds a page to the fake app calls this again.
+  defp put_incremental_pages(opts) do
+    incremental_pages =
+      Enum.filter(
+        Reflection.list_pages(),
+        &String.starts_with?(inspect(&1), "#{inspect(IncrementalBuild)}.")
+      )
+
+    fixture_pages = [@reflection_open_page, @reflection_held_types_page, Module18]
+
+    Keyword.put(opts, :page_modules, incremental_pages ++ fixture_pages)
   end
 
   # Compiles on top of what the last compile left, and returns what the compile built and kept: the
@@ -2326,6 +2347,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
   # of a build from scratch. Returns the encoding inputs of the three builds.
   defp test_copy_rebuilds(page_text_code, {impl_text_code, edited_impl_text_code}, opts) do
     write_copy_sources(page_text_code)
+    opts = put_incremental_pages(opts)
+
     edit_waiting_protocol_impl(impl_text_code)
 
     initial_record = build_from_scratch(opts)
@@ -9595,7 +9618,12 @@ defmodule Mix.Tasks.Compile.HologramTest do
       write_incremental_sources()
 
       # Listed again, since setup_all lists the components before the fake app exists.
-      [opts: Keyword.put(opts, :component_modules, Reflection.list_components())]
+      new_opts =
+        opts
+        |> Keyword.put(:component_modules, Reflection.list_components())
+        |> put_incremental_pages()
+
+      [opts: new_opts]
     end
 
     # All the builds use the same dirs, one after the other, because the dirs end up in the digests.
@@ -9884,6 +9912,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
     test "have the bundles of a build from scratch after a protocol implementation starts or stops waiting for a task",
          %{opts: opts} do
       write_waiting_sources("IncrementalBuild.WaitingProtocol.text(params.value, params.task)")
+      opts = put_incremental_pages(opts)
 
       build_from_scratch(opts)
 
@@ -9924,6 +9953,8 @@ defmodule Mix.Tasks.Compile.HologramTest do
       write_waiting_sources(
         "{Task.await(params.task), IncrementalBuild.WaitingProtocol.text(params.value, params.task)}"
       )
+
+      opts = put_incremental_pages(opts)
 
       # The runtime bundle holds the protocol then, so the page's own modules don't have it.
       edit_incremental_source(
