@@ -97,10 +97,13 @@ defmodule Hologram.ServerTest do
     end
 
     test "marks a cookie that was left out of the server struct for deletion" do
-      server = %Server{
-        cookies: %{"theme" => "dark"},
-        __meta__: %Metadata{unreadable_cookies: ["bad"]}
-      }
+      conn =
+        :get
+        |> Plug.Test.conn("/")
+        |> Plug.Test.init_test_session(%{})
+        |> Map.put(:cookies, %{"bad" => "%H!", "theme" => "dark"})
+
+      {server, _log} = with_log(fn -> from(conn) end)
 
       result = delete_cookie(server, "bad")
 
