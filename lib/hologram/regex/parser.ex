@@ -20,7 +20,6 @@ defmodule Hologram.Regex.Parser do
               group_count: 0,
               newline: :lf,
               no_auto_capture: false,
-              total_groups: nil,
               ucp: false,
               unicode: false
 
@@ -30,7 +29,6 @@ defmodule Hologram.Regex.Parser do
             group_count: non_neg_integer,
             newline: :any | :anycrlf | :cr | :crlf | :lf | :nul,
             no_auto_capture: boolean,
-            total_groups: non_neg_integer | nil,
             ucp: boolean,
             unicode: boolean
           }
@@ -172,11 +170,7 @@ defmodule Hologram.Regex.Parser do
         unicode: unicode?
       }
 
-      # Parsing is done in two passes, like the client's parser: whether \12 is a backreference
-      # or an octal escape depends on the number of groups in the whole pattern, so the prescan
-      # only counts them.
-      {_prescan_ast, prescan_state} = parse_pattern(chars, state)
-      {ast, _state} = parse_pattern(chars, %{state | total_groups: prescan_state.group_count})
+      {ast, _state} = parse_pattern(chars, state)
 
       {:ok, ast}
     end
@@ -573,21 +567,17 @@ defmodule Hologram.Regex.Parser do
     {content, require_group_close(rest), state}
   end
 
-  # Parses a \ddd escape starting with a non-zero digit. Such an escape is a backreference when
-  # the group exists, an octal char escape as a fallback, matching PCRE2 behavior.
+  # Parses a \ddd escape starting with a non-zero digit. Like in PCRE2, it's a backreference when
+  # it has a single digit, starts with 8 or 9, or that many groups are already open. Otherwise it's
+  # an octal char escape, and the digits past it are literals.
   defp parse_digit_escape(chars, state) do
     {digits, rest} = Enum.split_while(chars, &digit?/1)
     number = List.to_integer(digits)
 
-    cond do
-      # Lenient prescan pass: the total group count isn't known yet
-      state.total_groups == nil -> {{:backreference, number, nil}, rest, state}
-      number <= state.total_groups -> {{:backreference, number, nil}, rest, state}
-      # A single-digit escape is always a backreference
-      length(digits) == 1 -> {{:backreference, number, nil}, rest, state}
-      # Octal fallback: re-read as an octal escape plus literal digits
-      hd(digits) <= ?7 -> parse_octal_literal(chars, state)
-      true -> {{:backreference, number, nil}, rest, state}
+    if length(digits) > 1 and hd(digits) <= ?7 and number > state.group_count do
+      parse_octal_literal(chars, state)
+    else
+      {{:backreference, number, nil}, rest, state}
     end
   end
 

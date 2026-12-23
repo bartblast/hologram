@@ -246,6 +246,20 @@ defmodule Hologram.Regex.ParserTest do
       assert List.last(items) == {:backreference, 12, nil}
     end
 
+    test "\\10 before its group is an octal escape" do
+      pattern = "\\10" <> String.duplicate("(a)", 10)
+
+      assert {:ok, {:concatenation, items}} = parse(pattern, [])
+      assert hd(items) == lit(8)
+    end
+
+    test "\\10 in a branch reset counts the groups of the current branch only" do
+      pattern = "(?|" <> String.duplicate("(a)", 10) <> "|\\10)"
+
+      assert {:ok, {:branch_reset_group, {:alternation, [_branch, branch]}}} = parse(pattern, [])
+      assert branch == lit(8)
+    end
+
     test "\\8 is a backreference" do
       pattern = String.duplicate("(a)", 8) <> "\\8"
 

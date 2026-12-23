@@ -343,6 +343,34 @@ describe("RegexParser", () => {
         });
       });
 
+      it("parses multi-digit escape as octal when the group opens after it", () => {
+        const groups = [..."abcdefghij"].map((char, index) =>
+          grp(index + 1, lit(char)),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("\\10(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)"),
+          concat({type: "literal", codePoint: 8}, ...groups),
+        );
+      });
+
+      it("counts the groups of the current branch only in a branch reset", () => {
+        const groups = [..."abcdefghij"].map((char, index) =>
+          grp(index + 1, lit(char)),
+        );
+
+        assert.deepEqual(
+          RegexParser.parse("(?|(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)|\\10)"),
+          {
+            type: "branchResetGroup",
+            content: {
+              type: "alternation",
+              branches: [concat(...groups), {type: "literal", codePoint: 8}],
+            },
+          },
+        );
+      });
+
       it("stops octal fallback at non-octal digit", () => {
         assert.deepEqual(
           RegexParser.parse("\\19"),
@@ -485,6 +513,18 @@ describe("RegexParser", () => {
           "reference to non-existent subpattern",
           3,
         );
+      });
+
+      it("reports a multi-digit reference at its own position", () => {
+        assertRegexParseError(
+          "\\81(?<=\\81)",
+          "reference to non-existent subpattern",
+          10,
+        );
+      });
+
+      it("raises on a number above 65535 starting with 8 or 9", () => {
+        assertRegexParseError("\\80000", "subpattern number is too big", 6);
       });
 
       it("raises on octal fallback above \\377 in 8-bit mode", () => {
@@ -3142,6 +3182,30 @@ describe("RegexParser", () => {
           "(?=a\\K)",
           "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
           7,
+        );
+      });
+
+      it("reports a \\K error before a missing reference after the \\K", () => {
+        assertRegexParseError(
+          "(?=\\K\\5)",
+          "\\K is not allowed in lookarounds (but see PCRE2_EXTRA_ALLOW_LOOKAROUND_BSK)",
+          8,
+        );
+      });
+
+      it("reports a missing call in a lookbehind at its own position", () => {
+        assertRegexParseError(
+          "(?5)(?<=(?5))",
+          "reference to non-existent subpattern",
+          11,
+        );
+      });
+
+      it("reports a missing name in a lookbehind at its own position", () => {
+        assertRegexParseError(
+          "\\k<n>(?<=\\k<n>)",
+          "reference to non-existent subpattern",
+          12,
         );
       });
 
