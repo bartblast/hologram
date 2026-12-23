@@ -2513,7 +2513,8 @@ defmodule Hologram.Compiler do
       `:default`, when it has one, and is left without the validation options. An app's own options can't
       be told apart from a copy, so they are changed too, also when their values are calls, since a copy
       can hold calls. Options that hold a variable, a pin or `_` are no copy, so they stay as they are, in
-      code and in patterns.
+      code and in patterns. So do options that hold an anonymous function, a comprehension, a `with`, a
+      `try` or `__STACKTRACE__`, since a copied value can't hold any of them.
     * a function clause changed in its head or its guards loses its blame, whose texts spell the
       defaults.
 
@@ -5265,8 +5266,8 @@ defmodule Hologram.Compiler do
   # The given items of a literal list, or a map literal's pairs as such items (see
   # hide_attribute_opts_map/1), as the client may have them. The options of a server-only attribute
   # get the sentinel with the given meta as their default, when they declare one, and lose the
-  # validation options. Any other items stay as they are, and so do options that hold a variable, a pin or
-  # a placeholder: options copied from a declaration never do, so the developer wrote them.
+  # validation options. Any other items stay as they are, and so do options that aren't literal, see
+  # literal?/1: options copied from a declaration always are, so the developer wrote them.
   defp hide_attribute_opts(items, sentinel_meta) do
     if server_only_opts?(items) and literal?(items) do
       sentinel = IR.for_term!(%ServerOnly{__meta__: sentinel_meta})
@@ -5919,14 +5920,27 @@ defmodule Hologram.Compiler do
     |> Enum.uniq()
   end
 
-  # Whether the given IR holds no variable, pin or placeholder. Any call counts as a literal: a copied
-  # date or regex can be one, and a kind of call missed here would give the client a default. So does a
-  # named function capture, whose IR holds variables that no code spells.
-  defp literal?(%IR.AnonymousFunctionType{captured_function: name}) when name != nil,
-    do: true
+  # Whether the given IR holds only what a copied value can: no variable, pin, placeholder, anonymous
+  # function, comprehension, with, try or __STACKTRACE__. Any call counts as a literal: a copied date or
+  # regex can be one, and a kind of call missed here would give the client a default. So does a named
+  # function capture, whose IR holds variables that no code spells.
+  #
+  # The Erlang compiler makes funs of anonymous functions, comprehensions and some with and try
+  # expressions, and numbers them within a function. Dropping an option that holds one would rename the
+  # other funs of the function on bytecode, where they are matched with the server's by name, and both
+  # compilers have to hide the same options.
+  defp literal?(%IR.AnonymousFunctionType{captured_function: name}), do: name != nil
 
   defp literal?(%struct{})
-       when struct in [IR.MatchPlaceholder, IR.PinOperator, IR.Variable] do
+       when struct in [
+              IR.Comprehension,
+              IR.MatchPlaceholder,
+              IR.PinOperator,
+              IR.Stacktrace,
+              IR.Try,
+              IR.Variable,
+              IR.With
+            ] do
     false
   end
 

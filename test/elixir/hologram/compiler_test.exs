@@ -11698,6 +11698,62 @@ defmodule Hologram.CompilerTest do
       end
     end
 
+    test "keeps options that hold code a copied value can't" do
+      functions = """
+      def anonymous_function, do: [default: 1, max: fn -> 1 end, server_only: true]
+
+      def comprehension, do: [default: 1, max: for(1 <- [1], do: 1), server_only: true]
+
+      def copy, do: @opts_by_name
+
+      def stacktrace do
+        :erlang.error(:my_error)
+      rescue
+        ErlangError -> [default: 1, max: __STACKTRACE__, server_only: true]
+      end
+
+      def try_after do
+        [
+          default: 1,
+          max:
+            try do
+              1
+            after
+              2
+            end,
+          server_only: true
+        ]
+      end
+
+      def with_else do
+        [
+          default: 1,
+          max:
+            with 1 <- :erlang.phash2(1) do
+              1
+            else
+              2 -> 2
+            end,
+          server_only: true
+        ]
+      end
+      """
+
+      module_def = attribute_list_copies_ir(__MODULE__.AttributeOptsCode, functions)
+      result = hide_server_only_defaults(module_def)
+
+      assert sort_map_pairs(body_ir(result, :copy)) ==
+               sort_map_pairs(IR.for_term!(hidden_opts_by_name()))
+
+      changed_functions =
+        Enum.reject(
+          [:anonymous_function, :comprehension, :stacktrace, :try_after, :with_else],
+          &(function_clause_ir(result, &1) == function_clause_ir(module_def, &1))
+        )
+
+      assert changed_functions == []
+    end
+
     test "goes by the first server_only option when an attribute repeats it" do
       module = __MODULE__.RepeatedServerOnly
 
