@@ -61,6 +61,16 @@ describe("NativeObjectRegistry", () => {
     });
   });
 
+  // Reading the prototype of a revoked proxy, like instanceof does, throws.
+  it("get() and getRef() work for a revoked proxy", () => {
+    const {proxy, revoke} = Proxy.revocable(new Date(0), {});
+    NativeObjectRegistry.put(ref1, proxy);
+    revoke();
+
+    assert.isTrue(NativeObjectRegistry.get(ref1) === proxy);
+    assert.isTrue(NativeObjectRegistry.getRef(proxy) === ref1);
+  });
+
   describe("getRef()", () => {
     const values = [
       ["object", {a: 1}],

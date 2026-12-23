@@ -30,6 +30,10 @@ export default class NativeObjectRegistry {
   // older browsers refuse every symbol.
   static #symbolEntries = new Map();
 
+  // Tells the symbol entries from the JS objects in the table. Not done with instanceof, which reads an
+  // object's prototype and so can throw for a proxy.
+  static #symbolEntrySet = new WeakSet();
+
   static #table = new RefTable();
 
   static get size() {
@@ -43,7 +47,7 @@ export default class NativeObjectRegistry {
   static get(ref) {
     const value = $.#table.get(ref);
 
-    return value instanceof SymbolEntry ? value.symbol : value;
+    return $.#symbolEntrySet.has(value) ? value.symbol : value;
   }
 
   // Returns the ref the object, function or symbol is registered under, or null.
@@ -68,6 +72,7 @@ export default class NativeObjectRegistry {
 
       $.#table.put(ref, entry);
       $.#symbolEntries.set(object, new WeakRef(entry));
+      $.#symbolEntrySet.add(entry);
       $.#symbolCleaner.register(entry, object);
     } else {
       $.#table.put(ref, object);
