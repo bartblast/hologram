@@ -13,6 +13,7 @@ defmodule Hologram.Compiler.CallGraphTest do
   alias Hologram.Compiler.Digraph
   alias Hologram.Compiler.DynamicCallSites
   alias Hologram.Compiler.IR
+  alias Hologram.Compiler.MFARunners
   alias Hologram.Component
   alias Hologram.Realtime
   alias Hologram.Reflection
@@ -746,8 +747,6 @@ defmodule Hologram.Compiler.CallGraphTest do
         {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
         {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
         {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
-        {{:gen, :do_spawn, 5}, {:gen, :init_it, 6}},
-        {{:gen, :do_spawn, 6}, {:gen, :init_it, 7}},
         {{:hologram_kernel, :run, 0}, {:hologram_kernel, :init, 1}},
         {{:hologram_kernel, :start, 1}, {:hologram_kernel, :run, 0}},
         {{:timer, :do_start, 0}, {:timer, :start_link, 0}}
@@ -760,10 +759,6 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       # Some edges start at private functions, whose arity can change with OTP.
-      gen_info = CompiledErlang.info(:gen, @erlang_js_dir)
-      assert {:proc_lib, :start_link, 5} in gen_info.compiled[{:do_spawn, 5}]
-      assert {:proc_lib, :start_link, 5} in gen_info.compiled[{:do_spawn, 6}]
-
       gen_server_info = CompiledErlang.info(:gen_server, @erlang_js_dir)
       assert {:sys, :handle_system_msg, 7} in gen_server_info.compiled[{:decode_msg, 6}]
 
@@ -794,7 +789,6 @@ defmodule Hologram.Compiler.CallGraphTest do
                GenServer,
                :auth,
                :erl_distribution,
-               :gen,
                :gen_server,
                :hologram_kernel,
                :io,
@@ -2374,38 +2368,68 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
-    test "remote function call using each spawn function, module, function and args are all spelled out",
+    test "remote function call using each function that runs the one its args name, all spelled out",
          %{empty_call_graph: call_graph} do
       module = %IR.AtomType{value: DateTime}
       function = %IR.AtomType{value: :utc_now}
       args = %IR.ListType{data: [%IR.Variable{name: :x}]}
-      node = %IR.Variable{name: :node}
-      options = %IR.ListType{data: []}
-      time = %IR.IntegerType{value: 5}
+      other = %IR.Variable{name: :other}
 
-      calls = [
-        {:erlang, :spawn, [module, function, args]},
-        {:erlang, :spawn_link, [module, function, args]},
-        {:erlang, :spawn_monitor, [module, function, args]},
-        {:erlang, :spawn_opt, [module, function, args, options]},
-        {:erlang, :spawn_request, [module, function, args]},
-        {:erlang, :spawn_request, [module, function, args, options]},
-        {:erlang, :spawn, [node, module, function, args]},
-        {:erlang, :spawn_link, [node, module, function, args]},
-        {:erlang, :spawn_monitor, [node, module, function, args]},
-        {:erlang, :spawn_opt, [node, module, function, args, options]},
-        {:erlang, :spawn_request, [node, module, function, args]},
-        {:erlang, :spawn_request, [node, module, function, args, options]},
-        {:timer, :apply_after, [time, module, function, args]},
-        {:timer, :apply_interval, [time, module, function, args]},
-        {:timer, :apply_repeatedly, [time, module, function, args]}
+      module_first = [
+        {:erlang, [hibernate: 3, spawn: 3, spawn_link: 3, spawn_monitor: 3, spawn_opt: 4]},
+        {:erlang, [spawn_request: 3, spawn_request: 4]},
+        {:net, [broadcast: 3]},
+        {:pool, [pspawn: 3, pspawn_link: 3]},
+        {:proc_lib, [hibernate: 3, spawn: 3, spawn_link: 3, spawn_opt: 4]},
+        {:proc_lib, [start: 3, start: 4, start: 5, start_link: 3, start_link: 4, start_link: 5]},
+        {:proc_lib, [start_monitor: 3, start_monitor: 4, start_monitor: 5]},
+        {:rpc, [eval_everywhere: 3, multicall: 3, multicall: 4]},
+        {:timer, [tc: 3, tc: 4]},
+        {Agent, [start: 3, start: 4, start_link: 3, start_link: 4]},
+        {Kernel, [apply: 3, spawn: 3, spawn_link: 3, spawn_monitor: 3]},
+        {Process, [hibernate: 3, spawn: 4]},
+        {Task, [async: 3, start: 3, start_link: 3]}
       ]
 
-      for {{spawn_module, spawn_function, spawn_args}, index} <- Enum.with_index(calls) do
+      module_second = [
+        {:erlang, [spawn: 4, spawn_link: 4, spawn_monitor: 4, spawn_opt: 5]},
+        {:erlang, [spawn_request: 4, spawn_request: 5]},
+        {:erpc, [call: 4, call: 5, cast: 4, multicall: 4, multicall: 5, multicast: 4]},
+        {:erpc, [send_request: 4, send_request: 6]},
+        {:net, [call: 4, cast: 4]},
+        {:proc_lib, [spawn: 4, spawn_link: 4, spawn_opt: 5]},
+        {:rpc, [async_call: 4, block_call: 4, block_call: 5, call: 4, call: 5, cast: 4]},
+        {:rpc, [eval_everywhere: 4, multicall: 4, multicall: 5]},
+        {:timer, [apply_after: 4, apply_interval: 4, apply_repeatedly: 4]},
+        {Node, [spawn: 4, spawn: 5, spawn_link: 4, spawn_monitor: 4]},
+        {Task.Supervisor, [async: 4, async: 5, async_nolink: 4, async_nolink: 5]},
+        {Task.Supervisor, [start_child: 4, start_child: 5]}
+      ]
+
+      calls =
+        for {before, groups} <- [{[], module_first}, {[other], module_second}],
+            {runner_module, runners} <- groups,
+            {runner_function, arity} <- runners do
+          named = before ++ [module, function, args]
+          rest = List.duplicate(other, arity - length(named))
+
+          {{runner_module, runner_function, arity}, named ++ rest}
+        end
+
+      tested_mfas =
+        calls
+        |> Enum.map(fn {mfa, _args} -> mfa end)
+        |> Enum.uniq()
+        |> Enum.sort()
+
+      assert tested_mfas == MFARunners.functions()
+
+      for {{{runner_module, runner_function, _arity} = runner_mfa, runner_args}, index} <-
+            Enum.with_index(calls) do
         ir = %IR.RemoteFunctionCall{
-          module: %IR.AtomType{value: spawn_module},
-          function: spawn_function,
-          args: spawn_args
+          module: %IR.AtomType{value: runner_module},
+          function: runner_function,
+          args: runner_args
         }
 
         from_vertex = {Module1, :my_fun, index}
@@ -2413,11 +2437,76 @@ defmodule Hologram.Compiler.CallGraphTest do
 
         edges = for {^from_vertex, to_vertex} <- sorted_edges(call_graph), do: to_vertex
 
-        assert edges == [
-                 {DateTime, :utc_now, 1},
-                 {spawn_module, spawn_function, length(spawn_args)}
-               ]
+        assert edges == Enum.sort([{DateTime, :utc_now, 1}, runner_mfa])
       end
+    end
+
+    test "remote function call using Task.async/3, module, function and args are all spelled out",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Task},
+        function: :async,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, {DateTime, :utc_now, 1}},
+               {{Module1, :my_fun_1, 4}, {Task, :async, 3}}
+             ]
+    end
+
+    test "remote function call using Task.async/3, args field is not a list",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Task},
+        function: :async,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.Variable{name: :my_args}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {Task, :async, 3}}
+             ]
+    end
+
+    test "remote function call using :rpc.call/4 with node(), all spelled out",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :rpc},
+        function: :call,
+        args: [
+          %IR.RemoteFunctionCall{
+            module: %IR.AtomType{value: :erlang},
+            function: :node,
+            args: []
+          },
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.ListType{data: [%IR.AtomType{value: Calendar.ISO}]}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, Calendar.ISO},
+               {{Module1, :my_fun_1, 4}, {DateTime, :utc_now, 1}},
+               {{Module1, :my_fun_1, 4}, {:erlang, :node, 0}},
+               {{Module1, :my_fun_1, 4}, {:rpc, :call, 4}}
+             ]
     end
 
     test "remote function call using a spawn function with a node and options, all spelled out",

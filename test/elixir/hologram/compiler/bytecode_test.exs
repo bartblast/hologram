@@ -1657,6 +1657,36 @@ defmodule Hologram.Compiler.BytecodeTest do
              }
     end
 
+    test "task, rpc and timer:tc calls with the module, the function and the args list written out" do
+      assert calls("""
+             -export([task/1, rpc/1, rpc_nodes/2, rpc_timeout/1, erpc/2, tc/1, start/1, args/1]).
+             task(X) -> 'Elixir.Task':async(m, w, [X]).
+             rpc(X) -> [rpc:call(node(), m, w, [X])].
+             rpc_nodes(Nodes, X) -> rpc:multicall(Nodes, m, w, [X]).
+             rpc_timeout(X) -> rpc:multicall(m, w, [X], 5000).
+             erpc(Node, X) -> erpc:call(Node, m, w, [X, a], 5000).
+             tc(X) -> timer:tc(m, w, [X]).
+             start(X) -> proc_lib:start_link(m, w, [X], infinity, []).
+             args(Args) -> rpc:call(node(), m, w, Args).
+             """) == %{
+               {:task, 1} => [{Task, :async, 3}, {:m, :w, 1}],
+               {:rpc, 1} => [{:erlang, :node, 0}, {:m, :w, 1}, {:rpc, :call, 4}],
+               {:rpc_nodes, 2} => [{:m, :w, 1}, {:rpc, :multicall, 4}],
+               {:rpc_timeout, 1} => [{:m, :w, 1}, {:rpc, :multicall, 4}],
+               {:erpc, 2} => [{:erpc, :call, 5}, {:m, :w, 2}],
+               {:tc, 1} => [{:m, :w, 1}, {:timer, :tc, 3}],
+               {:start, 1} => [{:m, :w, 1}, {:proc_lib, :start_link, 5}],
+               {:args, 1} => [{:erlang, :node, 0}, {:rpc, :call, 4}]
+             }
+    end
+
+    test "the functions gen starts OTP's servers in" do
+      gen_calls = stdlib_calls(:gen)
+
+      assert {:gen, :init_it, 6} in gen_calls[{:do_spawn, 5}]
+      assert {:gen, :init_it, 7} in gen_calls[{:do_spawn, 6}]
+    end
+
     test "the function proc_lib:hibernate/3 wakes up in" do
       assert stdlib_calls(:proc_lib)[{:hibernate, 3}] ==
                MapSet.new([{:erlang, :hibernate, 3}, {:proc_lib, :wake_up, 3}])

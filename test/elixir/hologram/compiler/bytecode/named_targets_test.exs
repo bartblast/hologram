@@ -3,6 +3,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
   import Hologram.Compiler.Bytecode.NamedTargets
 
   alias Hologram.Compiler.Bytecode.BeamFile
+  alias Hologram.Compiler.MFARunners
 
   # The registers of spawn(m, w, [x0]), without the call.
   @setup [
@@ -22,7 +23,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       assert list_after_setup([{:call_ext_only, 3, mfa}]) == [{:m, :w, 1}]
     end
 
-    test "each function that runs the one its args name, with the module at the index it takes it" do
+    test "functions that run the one their args name, with the module at the index they take it" do
       for {module, function, arity, index} <- [
             {:erlang, :hibernate, 3, 0},
             {:erlang, :spawn, 3, 0},
@@ -39,10 +40,14 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
             {:erlang, :spawn_request, 5, 1},
             {:proc_lib, :hibernate, 3, 0},
             {:proc_lib, :spawn, 3, 0},
+            {:rpc, :call, 4, 1},
+            {:rpc, :multicall, 4, 0},
+            {:rpc, :multicall, 4, 1},
             {:timer, :apply_after, 4, 1},
             {:timer, :apply_interval, 4, 1},
             {:timer, :apply_repeatedly, 4, 1},
-            {Process, :hibernate, 3, 0}
+            {Process, :hibernate, 3, 0},
+            {Task, :async, 3, 0}
           ] do
         instructions = [
           {:put_list, {:integer, 1}, nil, {:x, index + 2}},
@@ -183,26 +188,7 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
   end
 
   test "naming_mfas/0" do
-    assert naming_mfas() == [
-             {Process, :hibernate, 3},
-             {:erlang, :hibernate, 3},
-             {:erlang, :spawn, 3},
-             {:erlang, :spawn, 4},
-             {:erlang, :spawn_link, 3},
-             {:erlang, :spawn_link, 4},
-             {:erlang, :spawn_monitor, 3},
-             {:erlang, :spawn_monitor, 4},
-             {:erlang, :spawn_opt, 4},
-             {:erlang, :spawn_opt, 5},
-             {:erlang, :spawn_request, 3},
-             {:erlang, :spawn_request, 4},
-             {:erlang, :spawn_request, 5},
-             {:proc_lib, :hibernate, 3},
-             {:proc_lib, :spawn, 3},
-             {:timer, :apply_after, 4},
-             {:timer, :apply_interval, 4},
-             {:timer, :apply_repeatedly, 4}
-           ]
+    assert naming_mfas() == MFARunners.functions()
   end
 
   test "no_writes/0" do

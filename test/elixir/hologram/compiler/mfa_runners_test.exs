@@ -7,26 +7,7 @@ defmodule Hologram.Compiler.MFARunnersTest do
 
   describe "is_mfa_runner/3" do
     test "functions that run the function their args name" do
-      for {module, function, arity} <- [
-            {:erlang, :hibernate, 3},
-            {:erlang, :spawn, 3},
-            {:erlang, :spawn, 4},
-            {:erlang, :spawn_link, 3},
-            {:erlang, :spawn_link, 4},
-            {:erlang, :spawn_monitor, 3},
-            {:erlang, :spawn_monitor, 4},
-            {:erlang, :spawn_opt, 4},
-            {:erlang, :spawn_opt, 5},
-            {:erlang, :spawn_request, 3},
-            {:erlang, :spawn_request, 4},
-            {:erlang, :spawn_request, 5},
-            {:proc_lib, :hibernate, 3},
-            {:proc_lib, :spawn, 3},
-            {:timer, :apply_after, 4},
-            {:timer, :apply_interval, 4},
-            {:timer, :apply_repeatedly, 4},
-            {Process, :hibernate, 3}
-          ] do
+      for {module, function, arity} <- functions() do
         assert is_mfa_runner(module, function, arity)
       end
     end
@@ -43,36 +24,38 @@ defmodule Hologram.Compiler.MFARunnersTest do
             {:erlang, :apply, 3},
             {:erlang, :apply_after, 4},
             {:proc_lib, :spawn, 1},
+            {:rpc, :call, 3},
             {:timer, :apply_after, 3},
             {:timer, :send_after, 3},
-            {:timer, :spawn, 3}
+            {:timer, :spawn, 3},
+            {:timer, :tc, 2},
+            {Task, :async, 1}
           ] do
         refute is_mfa_runner(module, function, arity)
       end
     end
   end
 
-  test "functions/0" do
-    assert functions() == [
-             {Process, :hibernate, 3},
-             {:erlang, :hibernate, 3},
-             {:erlang, :spawn, 3},
-             {:erlang, :spawn, 4},
-             {:erlang, :spawn_link, 3},
-             {:erlang, :spawn_link, 4},
-             {:erlang, :spawn_monitor, 3},
-             {:erlang, :spawn_monitor, 4},
-             {:erlang, :spawn_opt, 4},
-             {:erlang, :spawn_opt, 5},
-             {:erlang, :spawn_request, 3},
-             {:erlang, :spawn_request, 4},
-             {:erlang, :spawn_request, 5},
-             {:proc_lib, :hibernate, 3},
-             {:proc_lib, :spawn, 3},
-             {:timer, :apply_after, 4},
-             {:timer, :apply_interval, 4},
-             {:timer, :apply_repeatedly, 4}
-           ]
+  describe "functions/0" do
+    test "sorted" do
+      result = functions()
+
+      assert {:erlang, :spawn, 3} in result
+      assert {:rpc, :call, 4} in result
+      assert {Task, :async, 3} in result
+
+      assert result == Enum.sort(result)
+    end
+
+    # An entry with a wrong arity matches no call, which nothing else would show.
+    test "each is an exported function of its module" do
+      for {module, function, arity} <- functions() do
+        Code.ensure_loaded!(module)
+
+        assert function_exported?(module, function, arity),
+               "#{inspect(module)}.#{function}/#{arity} is not exported"
+      end
+    end
   end
 
   describe "split/4" do
@@ -88,7 +71,9 @@ defmodule Hologram.Compiler.MFARunnersTest do
       assert split(:erlang, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
       assert split(:proc_lib, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
       assert split(:proc_lib, :spawn, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
+      assert split(:timer, :tc, [:m, :f, [1], :second], &atom?/1) == {:m, :f, [1], [:second]}
       assert split(Process, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
+      assert split(Task, :async, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
     end
 
     test "node argument first" do
@@ -101,6 +86,9 @@ defmodule Hologram.Compiler.MFARunnersTest do
 
       assert split(:erlang, :spawn_request, [:n, :m, :f, [1], [:link]], &atom?/1) ==
                {:m, :f, [1], [:n, [:link]]}
+
+      assert split(:rpc, :call, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], [:n]}
+      assert split(:rpc, :call, [:n, :m, :f, [1], 9], &atom?/1) == {:m, :f, [1], [:n, 9]}
     end
 
     test "time argument first" do
@@ -119,6 +107,19 @@ defmodule Hologram.Compiler.MFARunnersTest do
 
       assert split(:erlang, :spawn_request, [:m, :f, "args", [:link]], &atom?/1) ==
                {:m, :f, "args", [[:link]]}
+    end
+
+    test "multicall/4 with an atom third argument takes nodes first" do
+      assert split(:rpc, :multicall, [[:n], :m, :f, [1]], &atom?/1) == {:m, :f, [1], [[:n]]}
+    end
+
+    test "multicall/4 with any other third argument takes a timeout last" do
+      assert split(:rpc, :multicall, [:m, :f, [1], 9], &atom?/1) == {:m, :f, [1], [9]}
+    end
+
+    test "supervisor argument first" do
+      assert split(Task.Supervisor, :async, [:s, :m, :f, [1], []], &atom?/1) ==
+               {:m, :f, [1], [:s, []]}
     end
 
     test "other functions" do

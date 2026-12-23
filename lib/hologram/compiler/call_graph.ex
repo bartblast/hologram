@@ -248,8 +248,6 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erl_distribution, :init, 1}, {:net_kernel, :start_link, 1}},
     {{:erl_distribution, :start, 1}, {:erl_distribution, :start_link, 1}},
     {{:erl_distribution, :start_link, 1}, {:erl_distribution, :init, 1}},
-    {{:gen, :do_spawn, 5}, {:gen, :init_it, 6}},
-    {{:gen, :do_spawn, 6}, {:gen, :init_it, 7}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_continue, 3}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_get_state, 1}},
     {{:gen_server, :decode_msg, 6}, {:gen_server, :system_replace_state, 2}},
