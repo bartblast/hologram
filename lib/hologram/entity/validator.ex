@@ -877,12 +877,24 @@ defmodule Hologram.Entity.Validator do
   end
 
   @doc """
+  Validates the module with the use Hologram.Policy directive at compile time.
+
+  Returns :ok, or raises Hologram.CompileError if the module name is not an Elixir alias.
+  """
+  @spec validate_use_policy!(module) :: :ok
+  def validate_use_policy!(module) do
+    validate_module_alias!(module, "policy", "policies", "MyApp.Policies.Editable")
+  end
+
+  @doc """
   Validates the options given to the use Hologram.Role directive at compile time.
 
-  Returns :ok, or raises Hologram.CompileError on the first violated rule (options shape, option keys).
+  Returns :ok, or raises Hologram.CompileError on the first violated rule (module name, options shape, option keys).
   """
   @spec validate_use_role_opts!(module, T.opts()) :: :ok
   def validate_use_role_opts!(module, opts) do
+    validate_module_alias!(module, "global role", "global roles", "MyApp.Admin")
+
     if not Keyword.keyword?(opts) do
       raise Hologram.CompileError,
         message:
@@ -1939,11 +1951,24 @@ defmodule Hologram.Entity.Validator do
       String.contains?(string, "__")
   end
 
-  # Hologram finds entity types by their Elixir module names, so a type with an Erlang-style name,
-  # like :voucher, would be left out wherever it looks for them: it would get no table, and its
-  # server-only values would stay in the struct sent to the browser. The nil of a use outside
-  # a module passes through, for Elixir's own error to report.
-  #
+  # Hologram finds entity types, global roles and policies by their Elixir module names, so one with
+  # an Erlang-style name, like :voucher, would be left out wherever it looks for them. An entity type
+  # would get no table, and its server-only values would stay in the struct sent to the browser.
+  # A global role or a policy would be refused wherever it's named, as if it weren't one, or be read
+  # as an entity type's own role. The nil of a use outside a module passes through, for Elixir's own
+  # error to report.
+  defp validate_module_alias!(nil, _kind, _kind_plural, _example_name), do: :ok
+
+  defp validate_module_alias!(module, kind, kind_plural, example_name) do
+    if not Reflection.alias?(module) do
+      raise Hologram.CompileError,
+        message:
+          "invalid #{kind} module name #{inspect(module)} - Hologram finds #{kind_plural} by their Elixir module names, so give it a name like #{example_name}"
+    end
+
+    :ok
+  end
+
   # Each segment of the module name becomes a segment of the table name, and the segments are
   # joined with single underscores, so one that snake-cases to a leading or trailing underscore,
   # or to two in a row (`Blog_Post` is `blog__post`), would put __ into the table name and every
@@ -1951,11 +1976,7 @@ defmodule Hologram.Entity.Validator do
   defp validate_module_name!(nil), do: :ok
 
   defp validate_module_name!(module) do
-    if not Reflection.alias?(module) do
-      raise Hologram.CompileError,
-        message:
-          "invalid entity type module name #{inspect(module)} - Hologram finds entity types by their Elixir module names, so give it a name like MyApp.Voucher"
-    end
+    validate_module_alias!(module, "entity type", "entity types", "MyApp.Voucher")
 
     segment =
       module
