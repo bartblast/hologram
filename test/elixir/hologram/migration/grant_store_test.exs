@@ -842,6 +842,29 @@ defmodule Hologram.Migration.GrantStoreTest do
       end)
     end
 
+    # The entity type leaves the store's entity type enum, whose rebuild is refused over a row still
+    # holding it.
+    test "deletes the grants on a deleted entity type", %{create: create, scratch: scratch} do
+      deleted =
+        migration("20260813142237000", [
+          %{op: :delete_entity_type, entity_type: MyApp.Project, line: 3}
+        ])
+
+      left = [{"MyApp.Task", nil, "viewer"}, {"MyApp.Task", @task_id, "editor"}]
+
+      grants = [
+        {"MyApp.Project", nil, "viewer"},
+        {"MyApp.Project", @project_id, "editor"},
+        {"MyApp.Project", @project_id, "viewer"} | left
+      ]
+
+      route(scratch, fn ->
+        assert_grants_left([create, projects_migration([]), deleted], grants, left)
+
+        refute "MyApp.Project" in enum_values("hologram_role_grant_entity_type_$enum")
+      end)
+    end
+
     test "keeps the grants of an entity role named by the module of a deleted global role", %{
       create: create,
       scratch: scratch

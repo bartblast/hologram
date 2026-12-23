@@ -529,12 +529,12 @@ defmodule Hologram.DB.DDL do
   rather than the schema. It too comes from the applier only, and for a stronger reason:
   the migration file has to SAY it deletes every grant, so the destruction is reviewed
   rather than inferred from a user entity type change. A third such op, :delete_grants, deletes
-  the grants of the roles a file deletes. Each of its :grants maps column names to labels, and a
-  row goes when it holds every label of one of them, a nil one standing for a column holding none.
-  They are compared as text, since PostgreSQL refuses to use an enum value added in the same
-  transaction. A fourth such op, :rederive_grant_ids, never reaches this function: the ids it
-  writes are SHA-1 digests, which PostgreSQL can't compute, so the migrator derives them between
-  grant_identity_statement/2 and grant_id_update_statement/1.
+  the grants of the roles and the entity types a file deletes. Each of its :grants maps column
+  names to labels, and a row goes when it holds every label of one of them, a nil one standing for
+  a column holding none. They are compared as text, since PostgreSQL refuses to use an enum value
+  added in the same transaction. A fourth such op, :rederive_grant_ids, never reaches this
+  function: the ids it writes are SHA-1 digests, which PostgreSQL can't compute, so the migrator
+  derives them between grant_identity_statement/2 and grant_id_update_statement/1.
 
   :create_enum_type, :drop_enum_type, :add_enum_value (with its BEFORE anchor when
   positioned), and :rename_enum_value render one statement each. :rebuild_enum_type

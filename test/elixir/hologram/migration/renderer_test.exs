@@ -2983,7 +2983,7 @@ defmodule Hologram.Migration.RendererTest do
              ]
     end
 
-    test "renders a deleted entity as its table drop" do
+    test "renders a deleted entity as its grants' delete and its table drop" do
       pre = model(%{MyApp.Archive => %{}, MyApp.Task => %{}, UserEntity => %{}})
 
       ops = [%{op: :delete_entity_type, entity_type: MyApp.Archive, line: 3}]
@@ -2991,8 +2991,16 @@ defmodule Hologram.Migration.RendererTest do
       result = render(ops, pre)
 
       # The grant store follows the model: its entity_type value goes with the entity
-      # type, and PostgreSQL removes an enum value only by rebuilding the type.
-      assert op_kinds(result.transactional) == [:drop_table, :rebuild_enum_type]
+      # type, and PostgreSQL removes an enum value only by rebuilding the type. The rebuild is
+      # refused over grants still holding the value, so they are deleted first, with or without
+      # roles on the entity type.
+      assert op_kinds(result.transactional) == [:delete_grants, :drop_table, :rebuild_enum_type]
+
+      assert hd(result.transactional) == %{
+               op: :delete_grants,
+               table: "hologram_role_grant",
+               grants: [%{"entity_type" => "MyApp.Archive"}]
+             }
 
       assert Enum.find(result.transactional, &(&1.op == :drop_table)).table == "my_app_archive"
       assert result.post_model == model(%{MyApp.Task => %{}, UserEntity => %{}})
@@ -5239,6 +5247,17 @@ defmodule Hologram.Migration.RendererTest do
 
       assert :delete_grants in op_kinds(render(ops, with_store).transactional)
       assert render(ops, without_store).transactional == []
+    end
+
+    test "deletes no grants on an entity type created in the same chunk" do
+      with_type = model(%{MyApp.Archive => %{}, UserEntity => %{}})
+      without_type = model(%{UserEntity => %{}})
+
+      create = %{op: :create_entity_type, entity_type: MyApp.Archive, line: 3}
+      delete = %{op: :delete_entity_type, entity_type: MyApp.Archive, line: 4}
+
+      assert :delete_grants in op_kinds(render([delete], with_type).transactional)
+      refute :delete_grants in op_kinds(render([create, delete], without_type).transactional)
     end
 
     test "deletes no grants of a role added in the same chunk" do

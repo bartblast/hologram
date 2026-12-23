@@ -282,9 +282,15 @@ defmodule Hologram.Migration.Renderer do
 
   defp computed?(_op), do: false
 
-  # The labels of the grants an op deletes, by column, none for a role the chunk added itself, which
-  # no grant can hold yet. An entity type can declare a role under a global role's module name, so a
-  # global role's grants are told apart by holding no entity type.
+  # The labels of the grants an op deletes, by column, none for a role or an entity type the chunk
+  # added itself, which no grant can hold yet. An entity type can declare a role under a global
+  # role's module name, so a global role's grants are told apart by holding no entity type.
+  defp deleted_grants(%{op: :delete_entity_type, entity_type: entity_type}, model, entry) do
+    if Map.has_key?(model.entity_types, entity_type),
+      do: [grant_labels(entry, entity_type: entity_type)],
+      else: []
+  end
+
   defp deleted_grants(%{op: :delete_role, entity_type: entity_type, name: name}, model, entry) do
     roles = get_in(model.entity_types, [entity_type, :roles]) || []
 
@@ -1316,8 +1322,9 @@ defmodule Hologram.Migration.Renderer do
   # Deleting rows is nothing the schema diff can see, so the physical forms are added here instead.
   # FIRST, because the user entity type change a delete_role_grants accompanies re-points the
   # store's foreign keys, and the new keys validate against the rows still standing: emptying the
-  # store after them is emptying it too late. A deleted role's grants have to go before the rebuild
-  # that drops its label too, which is refused over them. A store the file empties holds none.
+  # store after them is emptying it too late. The grants of a deleted role or entity type have to go
+  # before the rebuild that drops its label too, which is refused over them. A store the file
+  # empties holds none.
   defp prepend_grant_deletes(physical_ops, chunk, model, pre_mapping, grants_deleted?) do
     cond do
       deletes_grants?(chunk) ->
