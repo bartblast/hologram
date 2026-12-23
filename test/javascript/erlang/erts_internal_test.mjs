@@ -765,6 +765,30 @@ describe("Erlang_Erts_Internal", () => {
         );
       }
     });
+
+    it("error frame carries args and error_info", () => {
+      const mode = Type.atom("abc");
+      let caught;
+
+      try {
+        garbageCollect(mode);
+      } catch (e) {
+        caught = e;
+      }
+
+      assert.deepStrictEqual(caught.stacktrace, [
+        {
+          module: "erts_internal",
+          function: "garbage_collect",
+          arityOrArgs: Type.list([mode]),
+          file: null,
+          line: null,
+          errorInfo: Type.map([
+            [Type.atom("module"), Type.atom("erl_erts_errors")],
+          ]),
+        },
+      ]);
+    });
   });
 
   describe("get_creation/0", () => {

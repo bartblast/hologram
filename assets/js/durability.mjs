@@ -1446,7 +1446,7 @@ export default class Durability {
   //
   // `leadsFromStore` says whether it also greets the server from the stored place, which a tab
   // handed the lead while starting doesn't (see Tabs.leadsFromStore). It settles only which copy of
-  // a row stays (see LocalDatabase.restore).
+  // a row the tab starts from (see LocalDatabase.restore).
   //
   // Beyond that it refuses no rows, clears nothing, writes no identity and records no owner. The
   // leader makes those calls once for everyone, and tells the group to start over when it refuses
@@ -1458,10 +1458,10 @@ export default class Durability {
   //
   // SYNCHRONOUS, and called after the page has mounted rather than before. After, because the rows
   // the page itself carried go in first, and whether the tab leads from the stored place, where
-  // that place is and the digest of the sync tokens it was taken under settle which copy of a row
-  // both hold stays (see LocalDatabase.restore). Synchronous, because everything the mount leads to
-  // runs in one continuation, which is what puts this ahead of the first local write without
-  // anything having to race.
+  // that place is and the digest of the sync tokens it was taken under settle what stays of
+  // the two copies of a row both hold (see LocalDatabase.restore). Synchronous, because everything
+  // the mount leads to runs in one continuation, which is what puts this ahead of the first local
+  // write without anything having to race.
   //
   // Answers NOTHING when there is nothing to take up - a browser with no durable storage, and
   // every call after the first. The second matters: the runtime's page-script listener runs again
@@ -1524,6 +1524,8 @@ export default class Durability {
       Durability.#turnedLazy(loaded.lazyTypes),
     );
 
+    const batches = loaded.queue.filter((record) => record.actorKey === owner);
+
     Durability.writeId = takesRows ? loaded.writeId : null;
 
     if (takesRows) {
@@ -1533,6 +1535,7 @@ export default class Durability {
         loaded.cursor,
         leadsFromStore,
         loaded.syncTokensDigest,
+        batches,
       );
     }
 
@@ -1607,7 +1610,7 @@ export default class Durability {
     Durability.#storedReplicaId = storedPair?.id ?? null;
 
     return {
-      batches: loaded.queue.filter((record) => record.actorKey === owner),
+      batches,
       cursor: takesRows ? loaded.cursor : null,
       // A type declared eager since the store's set was written keeps rows it held as lazy, which
       // can be partial, so only a store naming this bundle's set holds a whole pot (see
@@ -2165,6 +2168,8 @@ export default class Durability {
 
   // One read per record, applying all its removals at once: two reads of one record would both see
   // it as stored, and the second put would undo the first.
+  //
+  // A record that loses a pair here loses its `logSeq`: the drop can be of a change above it.
   static #removeStoredFacts(entities, factRemovals) {
     const byRecord = new Map();
 
@@ -2186,18 +2191,28 @@ export default class Durability {
         }
 
         const facts = {...record.facts};
+        let losesPair = false;
 
         for (const {relationship, targetIds} of removals) {
           if (facts[relationship] !== undefined) {
+            const count = facts[relationship].length;
             const removed = new Set(targetIds);
 
             facts[relationship] = facts[relationship].filter(
               (targetId) => !removed.has(targetId),
             );
+
+            losesPair ||= facts[relationship].length < count;
           }
         }
 
-        entities.put({...record, facts});
+        const rewritten = {...record, facts};
+
+        if (losesPair) {
+          delete rewritten.logSeq;
+        }
+
+        entities.put(rewritten);
       };
     }
   }

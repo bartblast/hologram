@@ -1249,6 +1249,55 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlErtsErrorsTest do
       assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
     end
 
+    test "erlang make_tuple/3: arity not an integer" do
+      stacktrace = [{:erlang, :make_tuple, [:a, :b, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "not an integer"}
+    end
+
+    test "erlang make_tuple/3: negative arity" do
+      stacktrace = [{:erlang, :make_tuple, [-1, :b, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{1 => "out of range"}
+    end
+
+    test "erlang make_tuple/3: arity past the max tuple size" do
+      stacktrace = [{:erlang, :make_tuple, [16_777_216, :b, []], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang make_tuple/3: not a list" do
+      stacktrace = [{:erlang, :make_tuple, [3, :b, :c], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a list"}
+    end
+
+    test "erlang make_tuple/3: improper list" do
+      stacktrace = [{:erlang, :make_tuple, [3, :b, [{1, :x} | :c]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{3 => "not a proper list"}
+    end
+
+    test "erlang make_tuple/3: bad list item" do
+      stacktrace = [{:erlang, :make_tuple, [3, :b, [:c]], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               3 => "invalid option in list"
+             }
+    end
+
+    test "erlang make_tuple/3: bad arity and not a list" do
+      stacktrace = [{:erlang, :make_tuple, [:a, :b, :c], @error_info}]
+
+      assert :erl_erts_errors.format_error(:badarg, stacktrace) == %{
+               1 => "not an integer",
+               3 => "not a list"
+             }
+    end
+
     test "erlang md5: not an iodata term" do
       stacktrace = [{:erlang, :md5, [:a], @error_info}]
 

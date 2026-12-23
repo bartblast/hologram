@@ -520,6 +520,33 @@ defmodule Hologram.Test.Helpers do
   end
 
   @doc """
+  Makes the load of the system's CA certificates fail with `:enoent` for the rest of the test, and
+  puts back the configured path when the test exits.
+
+  `:public_key` caches the certificates once for the whole VM, so only a test in an `async: false`
+  module may call it.
+  """
+  @spec put_missing_system_cacerts() :: :ok
+  def put_missing_system_cacerts do
+    original_path = Application.fetch_env(:public_key, :cacerts_path)
+
+    ExUnit.Callbacks.on_exit(fn ->
+      case original_path do
+        {:ok, path} -> Application.put_env(:public_key, :cacerts_path, path)
+        :error -> Application.delete_env(:public_key, :cacerts_path)
+      end
+
+      :public_key.cacerts_clear()
+    end)
+
+    missing_path = Path.join(System.tmp_dir!(), "hologram_no_such_cacerts.pem")
+    Application.put_env(:public_key, :cacerts_path, missing_path)
+    :public_key.cacerts_clear()
+
+    :ok
+  end
+
+  @doc """
   Sets the given sync limits for the length of the test and goes back to the fixed ones after it.
 
   The limits are one value for the whole node, so a test that sets them cannot be async.

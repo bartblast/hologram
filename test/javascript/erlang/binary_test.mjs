@@ -13,6 +13,7 @@ import {
   buildCantWaitErrorMsg,
   callsInOrder,
   catchAsync,
+  collectGarbage,
   contextFixture,
   countDecodeCalls,
   defineRuntimeGlobals,
@@ -294,6 +295,27 @@ describe("Erlang_Binary", () => {
 
         // Root has children for 'H' (72) and 'l' (108)
         assert.deepEqual(Array.from(saved.rootNode.children.keys()), [72, 108]);
+      });
+
+      it("releases the compiled patterns that are no longer in memory", async () => {
+        ERTS.binaryPatternRegistry.clear();
+        const heldPattern = compilePattern(patternLlo);
+
+        (() => {
+          for (let i = 0; i < 100; i++) {
+            compilePattern(patternHello);
+            compilePattern(Type.list([patternHe, patternLlo]));
+          }
+        })();
+
+        await collectGarbage();
+
+        assert.equal(ERTS.binaryPatternRegistry.size, 1);
+
+        assert.deepStrictEqual(
+          Erlang_Binary["match/2"](patternHello, heldPattern),
+          Type.tuple([Type.integer(2), Type.integer(3)]),
+        );
       });
     });
 
@@ -2992,9 +3014,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("abc");
         const pattern = Bitstring.fromText("a");
         const compiled = Erlang_Binary["compile_pattern/1"](pattern);
-        const ref = Type.tupleGet(compiled, 1);
-        const key = Type.encodeMapKey(ref);
-        ERTS.binaryPatternRegistry.patterns.delete(key);
+        ERTS.binaryPatternRegistry.clear();
 
         assertBoxedError(
           () => matches(subject, compiled, Type.list()),
@@ -6218,7 +6238,7 @@ describe("Erlang_Binary", () => {
 
     describe("compiled pattern behavior", () => {
       beforeEach(() => {
-        ERTS.binaryPatternRegistry.patterns.clear();
+        ERTS.binaryPatternRegistry.clear();
       });
 
       it("splits using compiled Boyer-Moore pattern", () => {
@@ -6262,9 +6282,7 @@ describe("Erlang_Binary", () => {
         const subject = Bitstring.fromText("hello");
         const pattern = Bitstring.fromText("ell");
         const compiledPattern = Erlang_Binary["compile_pattern/1"](pattern);
-        const patternRef = Type.tupleGet(compiledPattern, 1);
-        const patternKey = Type.encodeMapKey(patternRef);
-        ERTS.binaryPatternRegistry.patterns.delete(patternKey);
+        ERTS.binaryPatternRegistry.clear();
 
         const options = Type.list();
 

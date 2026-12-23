@@ -335,6 +335,165 @@ defmodule Hologram.Migration.HistoryTest do
     end
   end
 
+  describe "points_since/2" do
+    test "answers the running build's client digest as current" do
+      history = history()
+
+      assert points_since(history.client_digest, history) == :current
+    end
+
+    test "answers a digest naming no point as unknown" do
+      assert points_since("made-up", history()) == :unknown
+    end
+
+    test "returns the digest's point and the later ones with the steps before each" do
+      migrations = [
+        %{ops: @create, version: "20260101000000000"},
+        %{ops: [@to_score], version: "20260102000000000"},
+        %{ops: [@add_note], version: "20260103000000000"}
+      ]
+
+      # The table lacks the time of the last one, and its digest is the one this Hologram works out.
+      recorded = %{"20260101000000000" => "h1", "20260102000000000" => "h2"}
+
+      applied = %{
+        "20260101000000000" => ~U[2026-01-01 10:00:00.000000Z],
+        "20260102000000000" => ~U[2026-01-02 10:00:00.000000Z]
+      }
+
+      history = build(recorded, migrations, applied)
+
+      renamed = digest_of([@create, [@to_score]])
+      noted = digest_of([@create, [@to_score], [@add_note]])
+
+      assert points_since(at(history, "20260101000000000"), history) ==
+               {:ok,
+                %{
+                  earlier: [],
+                  points: [
+                    %{
+                      applied_at: ~U[2026-01-01 10:00:00.000000Z],
+                      digests: [digest_of([@create]), "h1"],
+                      steps: 0,
+                      version: "20260101000000000"
+                    },
+                    %{
+                      applied_at: ~U[2026-01-02 10:00:00.000000Z],
+                      digests: [renamed, "h2"],
+                      steps: 1,
+                      version: "20260102000000000"
+                    },
+                    %{
+                      applied_at: nil,
+                      digests: [noted],
+                      steps: 2,
+                      version: "20260103000000000"
+                    }
+                  ]
+                }}
+
+      assert {:ok, %{earlier: earlier, points: [%{steps: 0}, %{steps: 1}]}} =
+               points_since(at(history, "20260102000000000"), history)
+
+      assert earlier == [digest_of([@create]), "h1"]
+    end
+
+    # The third file was applied first, so its recorded digest is of a model without the second's rename.
+    test "answers unknown when the later files were applied out of order" do
+      migrations = [
+        %{ops: @create, version: "20260101000000000"},
+        %{ops: [@to_score], version: "20260102000000000"},
+        %{ops: [@add_note], version: "20260103000000000"}
+      ]
+
+      applied = %{
+        "20260101000000000" => ~U[2026-01-01 10:00:00.000000Z],
+        "20260102000000000" => ~U[2026-01-03 10:00:00.000000Z],
+        "20260103000000000" => ~U[2026-01-02 10:00:00.000000Z]
+      }
+
+      history = build(%{"20260101000000000" => "h1"}, migrations, applied)
+      digest = at(history, "20260101000000000")
+
+      assert {:ok, [_rename, _add]} = steps_since(digest, history)
+      assert points_since(digest, history) == :unknown
+    end
+
+    # The second file is still pending, so the third one's recorded digest is of a model without it.
+    test "answers unknown when a file without a time comes before one that has one" do
+      migrations = [
+        %{ops: @create, version: "20260101000000000"},
+        %{ops: [@to_score], version: "20260102000000000"},
+        %{ops: [@add_note], version: "20260103000000000"}
+      ]
+
+      applied = %{
+        "20260101000000000" => ~U[2026-01-01 10:00:00.000000Z],
+        "20260103000000000" => ~U[2026-01-02 10:00:00.000000Z]
+      }
+
+      history = build(%{"20260101000000000" => "h1"}, migrations, applied)
+      digest = at(history, "20260101000000000")
+
+      assert {:ok, [_rename, _add]} = steps_since(digest, history)
+      assert points_since(digest, history) == :unknown
+    end
+
+    # The swap was applied after the third file, which still leaves the model the digest is of.
+    test "answers unknown when the files up to the digest's point were applied out of order" do
+      delete = %{op: :delete_attribute, entity_type: Module39, name: :left}
+
+      migrations =
+        Enum.concat(swap_migrations(), [%{ops: [delete], version: "20260104000000000"}])
+
+      noted =
+        migrations
+        |> Enum.take(3)
+        |> Enum.map(& &1.ops)
+        |> digest_of()
+
+      applied = %{
+        "20260101000000000" => ~U[2026-01-01 10:00:00.000000Z],
+        "20260102000000000" => ~U[2026-01-03 10:00:00.000000Z],
+        "20260103000000000" => ~U[2026-01-02 10:00:00.000000Z],
+        "20260104000000000" => ~U[2026-01-04 10:00:00.000000Z]
+      }
+
+      history = build(%{"20260103000000000" => noted}, migrations, applied)
+      digest = at(history, "20260103000000000")
+
+      assert {:ok, [_delete]} = steps_since(digest, history)
+      assert points_since(digest, history) == :unknown
+    end
+
+    # The first and the third point have one model, whose field was renamed and renamed back.
+    test "gives a digest shared with an earlier point across a rename under neither" do
+      history = history()
+
+      assert {:ok, %{earlier: earlier, points: [own, later]}} =
+               points_since(at(history, "20260103000000000"), history)
+
+      assert earlier == [digest_of([@create, [@to_score]]), "h2"]
+      assert own.digests == []
+      assert "h4" in later.digests
+    end
+
+    test "gives a digest shared with an earlier point under both when no file between renames" do
+      migrations = [
+        %{ops: @create, version: "20260101000000000"},
+        %{ops: [], version: "20260102000000000"},
+        %{ops: [@add_note], version: "20260103000000000"}
+      ]
+
+      history = build(%{}, migrations)
+      digest = digest_of([@create])
+      versions = ["20260101000000000", "20260102000000000"]
+
+      assert {:ok, %{earlier: [^digest], points: [%{digests: [^digest]}, %{steps: 1}]}} =
+               points_since(client_digest(digest, versions), history)
+    end
+  end
+
   describe "steps_before/2" do
     test "returns each op up to the point of the digest with the models around it" do
       [create, add] = @create
