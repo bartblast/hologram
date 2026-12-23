@@ -4454,6 +4454,8 @@ The browser can change a cookie before sending it back, so Hologram refuses some
 
 With the data layer, a query is refused too, and an entity read from a cookie never carries `trust()`, so the access rules judge any write of it.
 
+The data layer also sets a cookie of its own, `hologram_replica`, while a change made with `increment` or `decrement` waits for the server's answer. It holds a random ID of the browser's local data, so that a page loaded in the meantime doesn't count the change twice. Hologram leaves it out of `server.cookies`.
+
 #### Common Use Cases
 
 - **User preferences** - Theme, language, layout settings
