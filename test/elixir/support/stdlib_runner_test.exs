@@ -15,9 +15,11 @@ defmodule Hologram.Test.StdlibRunnerTest do
   @moduletag timeout: 300_000
   @moduletag :tmp_dir
 
-  # What the functions of a hand-written page answer: a promise that never settles, the result of a
-  # case that passed, and the results of an init callback that skipped and of one that returned ok.
+  # What the functions of a hand-written page answer: a promise that never settles, an error that
+  # ChromeDriver reports in place of an answer, the result of a case that passed, and the results of
+  # an init callback that skipped and of one that returned ok.
   @hang_js "new Promise(() => {})"
+  @error_js "(() => { throw new Error('my_error'); })()"
   @ok_result_js ~s/JSON.stringify({ok: {atom: "ok"}})/
   @ok_js "{case: #{@ok_result_js}}"
   @skip_js ~s/JSON.stringify({ok: {tuple: [{atom: "skip"}, {atom: "my_reason"}]}})/
@@ -275,6 +277,42 @@ defmodule Hologram.Test.StdlibRunnerTest do
                run_pages(tmp_dir, first_page, %{
                  open: "group === 'outer' ? {init: #{@skip_js}} : {}"
                })
+    end
+
+    test "keeps the timeout of a case that gives another error in the second browser",
+         %{tmp_dir: tmp_dir} do
+      first_page = %{case: "name === 'in_outer' ? #{@hang_js} : #{@ok_js}"}
+      second_page = %{case: "name === 'in_outer' ? #{@error_js} : #{@ok_js}"}
+
+      assert {[
+                {:in_inner, [:outer, :inner], false, :passed},
+                {:in_outer, [:outer], false, {:failed, {:timeout, 1_000}}},
+                {:top, [], false, :passed}
+              ], _output} = run_pages(tmp_dir, first_page, second_page)
+    end
+
+    test "keeps the timeout of an init callback that gives another error in the second browser",
+         %{tmp_dir: tmp_dir} do
+      first_page = %{open: "group === 'inner' ? #{@hang_js} : {}"}
+      second_page = %{open: "group === 'inner' ? #{@error_js} : {}"}
+
+      assert {[
+                {:init_per_group, [:outer, :inner], true, {:failed, {:timeout, 1_000}}},
+                {:in_outer, [:outer], false, :passed},
+                {:top, [], false, :passed}
+              ], _output} = run_pages(tmp_dir, first_page, second_page)
+    end
+
+    test "gives the timeout of a case that gives another error in the first browser",
+         %{tmp_dir: tmp_dir} do
+      first_page = %{case: "name === 'in_outer' ? #{@error_js} : #{@ok_js}"}
+      second_page = %{case: "name === 'in_outer' ? #{@hang_js} : #{@ok_js}"}
+
+      assert {[
+                {:in_inner, [:outer, :inner], false, :passed},
+                {:in_outer, [:outer], false, {:failed, {:timeout, 1_000}}},
+                {:top, [], false, :passed}
+              ], _output} = run_pages(tmp_dir, first_page, second_page)
     end
 
     test "fails an init callback that fails when its group is opened again", %{tmp_dir: tmp_dir} do

@@ -60,8 +60,9 @@ defmodule Hologram.Test.StdlibRunner do
 
   A case that gives no answer in time is run once more in a new browser before it counts as failed,
   since Chrome itself hangs now and then on CI. When the second run gives an answer, the first one's
-  error is printed and added to `hangs.txt`, since the client runtime may be what hung. The same goes
-  for the init callback of the suite or of a group.
+  error is printed and added to `hangs.txt`, since the client runtime may be what hung. When neither
+  run gives one, the failure is a timeout if the first run timed out, and the second run's error
+  otherwise. The same goes for the init callback of the suite or of a group.
 
   When such an init callback skips, all the cases in the suite or group are skipped. When it fails,
   they get no result.
@@ -281,7 +282,7 @@ defmodule Hologram.Test.StdlibRunner do
       {{:error, message}, time_ms} ->
         state
         |> restart_browser()
-        |> fail_scope(scope, message, time_ms)
+        |> fail_scope(scope, unanswered_failure(first_error, message), time_ms)
     end
   end
 
@@ -361,9 +362,11 @@ defmodule Hologram.Test.StdlibRunner do
         end
 
       {{:error, message}, time_ms} ->
+        status = {:failed, unanswered_failure(first_error, message)}
+
         state
         |> restart_browser()
-        |> add_result(case_result(suite_case, {:failed, message}, time_ms))
+        |> add_result(case_result(suite_case, status, time_ms))
     end
   end
 
@@ -593,6 +596,11 @@ defmodule Hologram.Test.StdlibRunner do
   end
 
   defp step_status(:elixir, result), do: plain_status(result)
+
+  # The failure of a case or a callback that gave no answer in either browser. A timeout in the first
+  # one is kept whatever the second one's error is, since a case listed as failing may not time out.
+  defp unanswered_failure({:timeout, _timeout_ms} = first_error, _second_error), do: first_error
+  defp unanswered_failure(_first_error, second_error), do: second_error
 
   defp failure_message(kind, value, stacktrace) do
     case Exception.normalize(kind, value, stacktrace) do
