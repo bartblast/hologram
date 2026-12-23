@@ -641,6 +641,70 @@ describe("PageRender", () => {
         assert.strictEqual(ComponentRegistry.entries, mountedRegistry);
       });
 
+      describe("components marked for the previous user", () => {
+        const pageCid = Type.bitstring("page");
+        const offPageCid = Type.bitstring("off_page");
+
+        const markedCids = () =>
+          [pageCid, offPageCid].filter((cid) =>
+            ComponentRegistry.isForPreviousUser(cid),
+          );
+
+        beforeEach(() => {
+          ComponentRegistry.entries = Type.map([
+            ...Object.values(mountedRegistry.data),
+            [
+              offPageCid,
+              Type.map([
+                [Type.atom("module"), Type.alias("MyOffPageComponent")],
+                [Type.atom("struct"), Type.componentStruct()],
+              ]),
+            ],
+          ]);
+
+          ComponentRegistry.markForPreviousUser();
+        });
+
+        it("stay marked until the mounted state's render finishes with them", () => {
+          const {renderPageStub} = stubFirstRender();
+          let markedAtMountedRender;
+
+          renderPageStub.callsFake((pageModule) => {
+            if (isServedPageModule(pageModule)) {
+              ComponentRegistry.unmarkForPreviousUser(pageCid);
+              ComponentRegistry.unmarkForPreviousUser(offPageCid);
+
+              return servedVirtualDocument;
+            }
+
+            markedAtMountedRender = markedCids();
+            ComponentRegistry.unmarkForPreviousUser(pageCid);
+
+            return mountedVirtualDocument;
+          });
+
+          PageRender.render();
+
+          assert.deepStrictEqual(markedAtMountedRender, [pageCid, offPageCid]);
+          assert.deepStrictEqual(markedCids(), [offPageCid]);
+        });
+
+        it("stay marked when the served state's render raises", () => {
+          const {renderPageStub} = stubFirstRender();
+          const error = new Error("my error");
+
+          renderPageStub.callsFake(() => {
+            ComponentRegistry.unmarkForPreviousUser(pageCid);
+            ComponentRegistry.unmarkForPreviousUser(offPageCid);
+
+            throw error;
+          });
+
+          assert.throws(() => PageRender.render(), error);
+          assert.deepStrictEqual(markedCids(), [pageCid, offPageCid]);
+        });
+      });
+
       it("is not rendered when the page mounted with it", () => {
         const {mirrorStub, renderPageStub} = stubFirstRender();
         Hologram.isServedStateMounted = true;
