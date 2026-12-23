@@ -29,16 +29,24 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # `Hologram.WriteBatch.Translation.Past`), and a value of it older than that loses its merge, one of the
   # write being filled included. The value wins where the log can't tell, and in a row the acting user may
   # not read or a field that was server-only when it was deleted, as whether it loses tells when the field
-  # last changed. So does a value of another row that a create or a nil is filled from, which could be
-  # refused without it.
+  # last changed. So does a value of another row that a create or a nil is filled from, unless what it lost
+  # to is known, as the write could be refused without it. That's never known after a value of the batch that
+  # can't be read, even where the log can tell what the field held.
   #
   # The log also says what a deleted field held when it was deleted. An update's fill settles the field it
   # fills when that still holds what the migration gave it (see
   # `Hologram.WriteBatch.Translation.Past.as_filled?/3`) and each value the batch has for the fill was weighed
   # against the newer edits: what the batch has no value of is read from the log then, and the value made wins
   # over the revision the row holds. It's read of another row the acting user may read, unless the field was
-  # server-only then. One of the write's own row that was makes the filled one hidden. A fill that can't
-  # settle goes as it would without any of this.
+  # server-only then. One of the write's own row that was makes the filled one hidden.
+  #
+  # A fill that doesn't settle, a create's included, reads the log only for the fields of other rows deleted
+  # since, under the same rules, and the value made is merged as any other. So a new row gets what the
+  # migration gave the rows at rest, whatever became of the other row's values since. But when the batch is
+  # refused, or a nil in it that had to be filled stays one, with no field settled either, the whole batch is
+  # filled again without what the log says of those fields. A create or a nil reads a value of the batch that
+  # lost then, or one sent back unchanged, or can't read its source. A nil is also filled from what a value of
+  # its own row lost to.
   #
   # What a batch settled a field with goes with the value: the edits of deleted fields it was made from, which
   # a later old batch filling the same field of the row counts beside what the log says of them.
@@ -104,18 +112,19 @@ defmodule Hologram.WriteBatch.Translation.Fill do
           target: module
         }
 
-  # Where the walk stands when a write is filled: the acting user, the rows the batch writes as
-  # they're spelled right before the op, the write's type, its key and the model right before the op,
-  # the steps after it and the running model. The hidden fields are, by the key of the write holding
-  # them, those no other row's fill may read, as the batch right before the op spells
-  # them. The unreadable fields are those of the write whose values can't be known: one a fill couldn't
-  # give it, and one holding a value no cast took. The superseded fields are those no fill gave the
-  # write's row, as a newer edit had replaced what they'd be made from. The log is nil when the batch sets
-  # no field deleted since, or its point can't be read in the oplog, and the step is how many steps lead to
-  # the model. The write settles when it's an update of the batch's own whose own field is filled. The fields
-  # given as as_filled are those an earlier translation of the batch settled in its row, under their current
-  # names. The settled fields are, by the key of the write a fill gave them, those winning over the revision
-  # the row holds, and the unsettled ones those any other fill gave a value.
+  # Where the walk stands when a write is filled: the acting user, the rows the batch writes as they're
+  # spelled right before the op, the write's type, its key and the model right before the op, the steps
+  # after it and the running model. The hidden fields are, by the key of the write holding them, those no
+  # other row's fill may read, as the batch right before the op spells them. The unreadable fields are those
+  # of the write whose values can't be known: one a fill couldn't give it, and one holding a value no cast
+  # took. The superseded fields are those no fill gave the write's row, as a newer edit had replaced what
+  # they'd be made from. The log is nil when no step deletes a field an update of the batch sets, or one of
+  # another row that a fill reads, or when its point can't be read in the oplog. The logs_elsewhere? flag says
+  # whether a fill that doesn't settle reads the log for the fields of other rows, and the step is how many
+  # steps lead to the model. The write settles when it's an update of the batch's own whose own field is
+  # filled. The fields given as as_filled are those an earlier translation of the batch settled in its row,
+  # under their current names. The settled fields are, by the key of the write a fill gave them, those
+  # winning over the revision the row holds, and the unsettled ones those any other fill gave a value.
   @type context :: %{
           actor_id: Entity.id() | nil,
           as_filled: list(String.t()),
@@ -126,6 +135,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
           index: BatchRows.key() | nil,
           later: list(History.step()),
           log: Past.log() | nil,
+          logs_elsewhere?: boolean,
           model: %{atom => any},
           settled: %{BatchRows.key() => %{String.t() => settled}},
           settles?: boolean,
@@ -365,6 +375,44 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   end
 
   @doc """
+  Returns whether what the op of the first of the given steps fills is made from a field of another row
+  that a later one of them deletes.
+  """
+  @spec reads_deleted_elsewhere?(list(History.step())) :: boolean
+  def reads_deleted_elsewhere?(
+        [{op, pre_model, _post_model, _chunk_model} = step | _later] = steps
+      ) do
+    terms =
+      case of(step) || created(step) do
+        nil -> []
+        %{columns: columns} -> for %{fill: %{backfill: {:computed, term}}} <- columns, do: term
+        %{backfill: {:computed, term}} -> [term]
+        _constant -> []
+      end
+
+    terms
+    |> Enum.flat_map(&read_paths/1)
+    |> Enum.flat_map(&fields_elsewhere(&1, op.entity_type, pre_model))
+    |> Enum.any?(fn {entity_type, field} -> Past.deleted?(steps, entity_type, field) end)
+  end
+
+  # The fields of other rows the path reads, each with its type, a reference it goes through included.
+  defp fields_elsewhere([{type, _ref} | rest], _entity_type, model),
+    do: fields_at(rest, type, model)
+
+  defp fields_elsewhere([_name], _entity_type, _model), do: []
+
+  defp fields_elsewhere([hop | rest], entity_type, model),
+    do: fields_at(rest, target(model, entity_type, hop), model)
+
+  defp fields_at([], _entity_type, _model), do: []
+
+  defp fields_at([name], entity_type, _model), do: [{entity_type, Atom.to_string(name)}]
+
+  defp fields_at([hop | rest], entity_type, model),
+    do: [{entity_type, "#{hop}_id"} | fields_at(rest, target(model, entity_type, hop), model)]
+
+  @doc """
   Returns whether the running model lets only one row have what the given fill's member holds, alone or
   with other fields.
   """
@@ -447,17 +495,17 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   whether the field is hidden from the fills of other rows: it is server-only in the running model, or
   the fill made it from a field that is, or from a hidden one, and not as the sender set it.
 
-  Returns `:skip` when the write's values, or the values or ids it reads of the batch, don't decode,
-  for the parse to refuse, when an update's row is neither at rest nor made by the batch, and when the
-  fill can't read its source: a field or a row gone since, a row the acting user may not read, a field
-  of another row that is server-only in the running model, at rest or as a fill gave it, or a hidden
-  one, a field of a write of the batch whose value can't be known, or a value at rest no cast takes
-  back to the type the field had, as an enum value that had no label at the op. A fill that raises is
-  skipped too. Returns `:unfillable` instead for a create of a member required right after the op and
-  in the running model, and `:superseded` for an update when each value it carries that calls for the fill
-  is one a newer edit had replaced. A fill of nils alone reads what such a field held when it was deleted
-  instead, and returns `:unsourced` when that isn't known, or is nil and the running model has no optional
-  field for it.
+  Returns `:skip` when the write's values, or the values or ids it reads of the batch, don't decode, for
+  the parse to refuse, when an update's row is neither at rest nor made by the batch, and when the fill
+  can't read its source: a row gone since, a field gone since unless the oplog can tell what another row
+  held of it when it was deleted, a row the acting user may not read, a field of another row that is
+  server-only in the running model, at rest or as a fill gave it, or a hidden one, a field of a write of
+  the batch whose value can't be known, or a value at rest no cast takes back to the type the field had,
+  as an enum value that had no label at the op. A fill that raises is skipped too. Returns `:unfillable`
+  instead for a create of a member required right after the op and in the running model, and
+  `:superseded` for an update when each value it carries that calls for the fill is one a newer edit had
+  replaced. A fill of nils alone reads what such a field held when it was deleted instead, and returns
+  `:unsourced` when that isn't known, or is nil and the running model has no optional field for it.
 
   A fill of nils alone also refills the field of an update that doesn't set it, when that settles it. It
   returns `:not_filled` when it doesn't, or when a required field would get nil.
@@ -605,6 +653,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     context =
       Map.merge(context, %{
         at_rest?: false,
+        create?: entry["op"] == "create",
         hide_own?: false,
         keep_gone?: life.gone,
         keep_sent?: fill.nulls_only or entry["op"] == "create",
@@ -1437,7 +1486,15 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   end
 
   # What the row at rest can't say of a field any more, a write sending it back unchanged does, and then the
-  # log, for a fill that settles, or a nil filled in place of a value a newer edit had replaced.
+  # log. What it sends is what the tab is given now, which can be made from edits newer than the delete. An
+  # update changes a row the tab already has, so it's filled from what the tab has of the other row. A create
+  # makes a new one, which gets what the migration gave the rows at rest, so the log goes first.
+  defp settled_value(:base, source, field, %{create?: true} = context) do
+    with :unreadable <- base_value(source, field, context),
+         :unreadable <- value_at_delete(source, field, context),
+         do: unchanged_value(source, field, context)
+  end
+
   defp settled_value(:base, source, field, context) do
     with :unreadable <- base_value(source, field, context),
          :unreadable <- unchanged_value(source, field, context),
@@ -1446,7 +1503,13 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
   defp settled_value(:unreadable, _source, _field, _context), do: :unreadable
 
-  defp settled_value({:set, value}, _source, _field, _context), do: {:ok, value}
+  defp settled_value({:moved, amount}, source, field, context) do
+    with {:ok, value} <- settled_value(:base, source, field, context),
+         do: {:ok, add(value, amount)}
+  end
+
+  defp settled_value({kind, value}, _source, _field, _context) when kind in [:lost, :set],
+    do: {:ok, value}
 
   defp base_value(%{life: %{base: :created}}, _field, _context), do: {:ok, nil}
 
@@ -1499,12 +1562,15 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     end)
   end
 
+  # What the log says the field held when it was deleted. A fill that doesn't settle reads it of another row
+  # only in a walk that lets it, and of the write's own row only to fill a nil in place of a value a newer edit
+  # had replaced.
   defp value_at_delete(source, field, context) do
     own? = own?({source.id, source.life}, field.entity, context)
 
     with true <-
-           context.settling? or
-             (context.nulls_only? and own? and field.key in context.superseded),
+           context.settling? or (not own? and context.logs_elsewhere?) or
+             (own? and context.nulls_only? and field.key in context.superseded),
          true <- reads_deleted?(source, field, context),
          past when past != nil <- past_of(source, field.entity, own?, context),
          {:ok, value} <- Past.value_at_delete(past, field.key, context.stamp) do
@@ -1579,7 +1645,7 @@ defmodule Hologram.WriteBatch.Translation.Fill do
           own_value({lost_or_unknown, entry}, {set, acc}, source, field, context)
 
         {:ok, false} ->
-          {:ok, if(stands_lost?(source, field, context), do: set, else: acc)}
+          {:ok, put_lost(acc, decoded, source, field, context)}
 
         failed ->
           failed
@@ -1589,6 +1655,43 @@ defmodule Hologram.WriteBatch.Translation.Fill do
       failed -> failed
     end
   end
+
+  # What the field holds after a value of another write lost its merge. Of a deleted field of another row that's
+  # what the value lost to, where it's known, and when it isn't, a create or a nil is filled from the lost value.
+  # So is any fill from a server-only field, which no merge decides on. Any other field holds what it did.
+  # After a value of the batch that can't be read, what the next one lost to isn't known, whatever the log says,
+  # as amounts can have moved it.
+  defp put_lost({value, revision} = acc, lost, source, field, context) do
+    cond do
+      server_only?(context, field.entity, field.name) ->
+        {{:lost, lost}, revision}
+
+      context.settling? or own?({source.id, source.life}, field.entity, context) or
+          not judged?(context, field.entity, field.name) ->
+        acc
+
+      true ->
+        case winner(value, source, field, context) do
+          {:ok, won} -> {{:set, won}, revision}
+          :unreadable when context.keep_sent? -> {{:lost, lost}, revision}
+          :unreadable -> acc
+        end
+    end
+  end
+
+  # The value a deleted field of another row holds before a write, when it's one the batch won it with or one
+  # the log tells, moved by the batch or not. One read though it lost is neither.
+  defp winner(_value, _source, _field, %{logs_elsewhere?: false}), do: :unreadable
+
+  defp winner({:set, value}, _source, _field, _context), do: {:ok, value}
+
+  defp winner(:base, source, field, context), do: value_at_delete(source, field, context)
+
+  defp winner({:moved, amount}, source, field, context) do
+    with {:ok, value} <- value_at_delete(source, field, context), do: {:ok, add(value, amount)}
+  end
+
+  defp winner(_lost_or_unreadable, _source, _field, _context), do: :unreadable
 
   # Whether a value of the batch can go into a settled one, as its own merge can be told: the log has to
   # judge one of a field deleted since. One of the write's own row that still stands is merged only when it
@@ -1623,14 +1726,6 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     end
   end
 
-  # Whether a value of another write is read though it loses its merge.
-  defp stands_lost?(source, field, context) do
-    server_only?(context, field.entity, field.name) or
-      (context.keep_sent? and not context.settling? and
-         not own?({source.id, source.life}, field.entity, context) and
-         judged?(context, field.entity, field.name))
-  end
-
   defp decode_set(value, type) do
     with :error <- Codec.decode_wire(value, type), do: :skip
   end
@@ -1649,18 +1744,28 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # What an amount leaves of the value it moves. A value that can't be known stays one, until a later
   # write sets the field, and a nil stays nil, as it does in the column. What an amount leaves of a
   # field that is no counter can't be known, whatever the field holds, so nothing tells whether it's
-  # nil.
+  # nil. An amount moving what the field held before the batch is kept as one, as a value that loses later on
+  # can call for what the log says of the field instead of what the tab sent.
   defp move(_value, _amount, _source, %{type: type}, _context) when type != :integer,
     do: {:ok, :unreadable}
 
   defp move(value, amount, source, field, context) do
     case settled_value(value, source, field, context) do
-      {:ok, nil} -> {:ok, {:set, nil}}
-      {:ok, number} when is_integer(number) -> {:ok, {:set, number + amount}}
+      {:ok, held} when held == nil or is_integer(held) -> {:ok, moved(value, amount)}
       :unreadable -> {:ok, :unreadable}
       failed -> failed
     end
   end
+
+  defp moved(:base, amount), do: {:moved, amount}
+
+  defp moved({:moved, earlier}, amount), do: {:moved, earlier + amount}
+
+  defp moved({kind, value}, amount), do: {kind, add(value, amount)}
+
+  defp add(nil, _amount), do: nil
+
+  defp add(value, amount), do: value + amount
 
   # Nothing else wrote a row the batch makes, and a client stamps each write above the ones before.
   defp wins?(_entry, _revision, %{life: %{base: :created}}, _field, _context), do: {:ok, true}

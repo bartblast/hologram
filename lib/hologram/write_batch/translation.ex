@@ -227,12 +227,19 @@ defmodule Hologram.WriteBatch.Translation do
   unless the batch's sender set it there: a fill reading it can't read its source, nor can one reading
   what a fill made from it in another row.
 
+  A field of another row deleted since is read as the oplog says the row held it when it was deleted, unless
+  it was server-only then. So is one the batch sets to a value a newer edit had replaced. When the oplog
+  can't tell what the row held, or the batch gave the field a value that can't be known before, like one no
+  cast took, a create, or a nil to be filled, is filled from the replaced value, and any other fill from
+  what the batch sent back unchanged, or it can't read its source. When the batch would be refused, or a nil
+  in it that had to be filled would stay one, even with no field settled, none of its fills reads such a
+  field from the oplog, unless it settles the field it fills, even where the oplog can tell.
+
   A to-one of the write is read through by the reference the write carries, in the type the to-one
-  pointed at then, whatever became of the relationship since. A write whose fill can't read its
-  source, like a field of another row gone since, or whose fill raises, lands without the value,
-  except a create of a member that was required when it was added or made required and still is,
-  that a write may still set and that no later fill gives a value, which answers
-  `{:rejected, index, :backfill_failed}`.
+  pointed at then, whatever became of the relationship since. A write whose fill can't read its source,
+  like a row gone since, or whose fill raises, lands without the value, except a create of a member that
+  was required when it was added or made required and still is, that a write may still set and that no
+  later fill gives a value, which answers `{:rejected, index, :backfill_failed}`.
 
   A field a fill was tried for and couldn't give the write, or that holds a value no cast took, is
   one the later fills of the write can't read either, whatever an update's row holds of it at rest,
@@ -274,6 +281,7 @@ defmodule Hologram.WriteBatch.Translation do
         unchanged = unchanged || Unchanged.find(raw, actor_id)
         entries = take_unchanged(sent, unchanged)
         call_starts = call_starts(entries)
+        logs_elsewhere? = fills_from_deleted?(entries, steps)
 
         walked = %{
           actor_id: actor_id,
@@ -288,7 +296,8 @@ defmodule Hologram.WriteBatch.Translation do
           holds: %{},
           later: steps,
           left_out: %{},
-          log: past_log(raw, entries, steps, points),
+          log: past_log(raw, {entries, logs_elsewhere?}, steps, points),
+          logs_elsewhere?: logs_elsewhere?,
           made: MapSet.new(),
           moves: moves(entries, steps, earlier_steps),
           originals: List.to_tuple(entries),
@@ -357,32 +366,58 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   # What the oplog says can leave the batch without a value it's refused without, or a nil in place of one,
-  # and so can a value that settles a field. It's rewritten without settling any then, and when that's no
-  # better, without the oplog.
+  # and so can a value that settles a field. It's rewritten the next way then, and the last one's answer stands.
   defp walk(start, steps, call_starts) do
-    walked =
-      steps
-      |> Enum.reduce(make_rows_before(start, steps), fn step, acc ->
-        step(step, enter_chunk(%{acc | later: tl(acc.later), step: acc.step + 1}, step))
-      end)
-      |> take_withheld_fills()
-      |> leave_out_withheld(steps)
-      |> drop_partial_rows()
-      |> leave_out_unheld()
-      |> put_refused()
-      |> order_writes(call_starts)
+    start
+    |> ways_to_walk()
+    |> Enum.reduce_while(nil, fn way, _unsure ->
+      walked = walk_steps(way, steps, call_starts)
 
-    cond do
-      start.log == nil or not (walked.unsure or walked.refused != nil) -> walked
-      start.as_filled != nil -> walk(%{start | as_filled: nil}, steps, call_starts)
-      true -> walk(%{start | log: nil}, steps, call_starts)
-    end
+      if walked.unsure or walked.refused != nil,
+        do: {:cont, walked},
+        else: {:halt, walked}
+    end)
   end
 
-  # The oplog is asked only about fields an update sets that a step deletes.
+  # Settling fields, then without settling any, then both again with the fills that don't settle not reading
+  # what other rows' deleted fields held, and then without the oplog. Each way is the whole batch's, so one
+  # write that calls for the next takes what the oplog says from the others too: a create beside it can be
+  # refused though the oplog knows its value.
+  defp ways_to_walk(%{log: nil} = start), do: [start]
+
+  defp ways_to_walk(start) do
+    ways =
+      for logs_elsewhere? <- Enum.uniq([start.logs_elsewhere?, false]),
+          as_filled <- Enum.uniq([start.as_filled, nil]),
+          do: %{start | as_filled: as_filled, logs_elsewhere?: logs_elsewhere?}
+
+    Enum.concat(ways, [%{start | as_filled: nil, log: nil, logs_elsewhere?: false}])
+  end
+
+  defp walk_steps(start, steps, call_starts) do
+    steps
+    |> Enum.reduce(make_rows_before(start, steps), fn step, acc ->
+      step(step, enter_chunk(%{acc | later: tl(acc.later), step: acc.step + 1}, step))
+    end)
+    |> take_withheld_fills()
+    |> leave_out_withheld(steps)
+    |> drop_partial_rows()
+    |> leave_out_unheld()
+    |> put_refused()
+    |> order_writes(call_starts)
+  end
+
+  # The oplog is asked only about fields a step deletes: those an update sets, and those of other rows a
+  # create or an update can be filled from. The types are renamed on the way, so the steps alone say whether
+  # there are any of the latter, not the types the batch writes.
   defp past_log(_raw, _entries, [], _points), do: nil
 
-  defp past_log(raw, entries, [{_op, point_model, _post, _chunk} | _later] = steps, points) do
+  defp past_log(
+         raw,
+         {entries, logs_elsewhere?},
+         [{_op, point_model, _post, _chunk} | _later] = steps,
+         points
+       ) do
     types = types_by_label(point_model)
 
     set =
@@ -392,7 +427,9 @@ defmodule Hologram.WriteBatch.Translation do
           uniq: true,
           do: {entity_type, field}
 
-    with true <- Enum.any?(set, fn {type, field} -> Past.deleted?(steps, type, field) end),
+    with true <-
+           Enum.any?(set, fn {type, field} -> Past.deleted?(steps, type, field) end) or
+             logs_elsewhere?,
          {:ok, found} <- points.() do
       Past.log(found, steps, %{
         copy: raw["copy"],
@@ -402,6 +439,14 @@ defmodule Hologram.WriteBatch.Translation do
     else
       _none_or_unknown -> nil
     end
+  end
+
+  defp fills_from_deleted?(entries, steps) do
+    Enum.any?(entries, &match?(%{"op" => op} when op in ["create", "update"], &1)) and
+      steps
+      |> Stream.iterate(&tl/1)
+      |> Stream.take_while(&(&1 != []))
+      |> Enum.any?(&Fill.reads_deleted_elsewhere?/1)
   end
 
   # The update without its value of the given field.
@@ -1477,6 +1522,7 @@ defmodule Hologram.WriteBatch.Translation do
       index: nil,
       later: walked.later,
       log: walked.log,
+      logs_elsewhere?: walked.logs_elsewhere?,
       model: pre_model,
       settled: before.settled,
       settles?: false,
