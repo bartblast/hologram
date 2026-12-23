@@ -8906,13 +8906,14 @@ describe("Interpreter", () => {
       [undefined],
     );
 
-    const create = (name, external, fieldNames, values) =>
+    const create = (name, external, fieldNames, values, raise = true) =>
       createNativeRecord(
         "create_native_record_test",
         name,
         external,
         fieldNames,
         values,
+        raise,
       );
 
     it("sets the given fields in declaration order", () => {
@@ -9019,6 +9020,36 @@ describe("Interpreter", () => {
         () => create("point", false, ["z"], [Type.integer(1)]),
         "ErlangError",
         "Erlang error: {:badfield, {{:create_native_record_test, :point}, :z}}",
+      );
+    });
+
+    it("external create of an unexported record returns undefined when not raising", () => {
+      assert.isUndefined(
+        create("hidden", true, ["x"], [Type.integer(1)], false),
+      );
+    });
+
+    it("external create of a record not registered returns undefined when not raising", () => {
+      assert.isUndefined(
+        create("absent", true, ["x"], [Type.integer(1)], false),
+      );
+    });
+
+    it("field the definition lacks returns undefined when not raising", () => {
+      assert.isUndefined(
+        create(
+          "point",
+          false,
+          ["y", "z"],
+          [Type.integer(2), Type.integer(3)],
+          false,
+        ),
+      );
+    });
+
+    it("field with neither a given value nor a default returns undefined when not raising", () => {
+      assert.isUndefined(
+        create("point", false, ["x"], [Type.integer(1)], false),
       );
     });
   });
@@ -24290,6 +24321,7 @@ describe("Interpreter", () => {
         nativeRecordFixture(),
         ["y"],
         [Type.integer(9)],
+        true,
       );
 
       assert.deepStrictEqual(Type.nativeRecordValues(result), [
@@ -24300,7 +24332,7 @@ describe("Interpreter", () => {
 
     it("keeps the record's definition", () => {
       const record = nativeRecordFixture(undefined, {isExported: false});
-      const result = updateNativeRecord(record, ["x"], [Type.integer(9)]);
+      const result = updateNativeRecord(record, ["x"], [Type.integer(9)], true);
 
       assert.strictEqual(
         Type.nativeRecordDefinitionOf(result),
@@ -24310,7 +24342,7 @@ describe("Interpreter", () => {
 
     it("leaves the record's values unchanged", () => {
       const record = nativeRecordFixture();
-      updateNativeRecord(record, ["x"], [Type.integer(9)]);
+      updateNativeRecord(record, ["x"], [Type.integer(9)], true);
 
       assert.deepStrictEqual(Type.nativeRecordValues(record), [
         Type.integer(1),
@@ -24325,6 +24357,7 @@ describe("Interpreter", () => {
             Type.tuple([Type.atom("point"), Type.integer(1)]),
             ["x"],
             [Type.integer(9)],
+            true,
           ),
         "ErlangError",
         "Erlang error: {:badrecord, {:point, 1}}",
@@ -24338,9 +24371,32 @@ describe("Interpreter", () => {
             nativeRecordFixture(),
             ["x", "z"],
             [Type.integer(9), Type.integer(9)],
+            true,
           ),
         "ErlangError",
         "Erlang error: {:badfield, {{:nr, :point}, :z}}",
+      );
+    });
+
+    it("non-record returns undefined when not raising", () => {
+      assert.isUndefined(
+        updateNativeRecord(
+          Type.tuple([Type.atom("point"), Type.integer(1)]),
+          ["x"],
+          [Type.integer(9)],
+          false,
+        ),
+      );
+    });
+
+    it("field the record lacks returns undefined when not raising", () => {
+      assert.isUndefined(
+        updateNativeRecord(
+          nativeRecordFixture(),
+          ["x", "z"],
+          [Type.integer(9), Type.integer(9)],
+          false,
+        ),
       );
     });
   });
