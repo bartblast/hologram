@@ -520,6 +520,10 @@ defmodule Hologram.Component do
   The client will navigate to this page asynchronously after the current action finished executing.
   """
   @spec put_page(Component.t(), module) :: Component.t()
+  def put_page(component, page_module)
+
+  def put_page(%Server{}, _page_module), do: raise_put_page_on_server!()
+
   def put_page(component, page_module) do
     %{component | next_page: page_module}
   end
@@ -529,6 +533,10 @@ defmodule Hologram.Component do
   The client will navigate to this page asynchronously after the current action finished executing.
   """
   @spec put_page(Component.t(), module, keyword) :: Component.t()
+  def put_page(component, page_module, params)
+
+  def put_page(%Server{}, _page_module, _params), do: raise_put_page_on_server!()
+
   def put_page(component, page_module, params) do
     %{component | next_page: {page_module, params}}
   end
@@ -687,6 +695,14 @@ defmodule Hologram.Component do
   defp normalize_except({_kind, _id} = identity), do: [identity]
 
   defp normalize_except(list) when is_list(list), do: list
+
+  # Without this, the missing next_page field is all the author would hear about. The server struct
+  # is what a command, middleware and init/3 hold, so the message covers each of them.
+  defp raise_put_page_on_server! do
+    raise Hologram.MisuseError,
+      message:
+        "put_page takes the component struct, but it was given the server struct. To open another page from a command, put an action that calls put_page. In middleware or a page's init/3, use put_redirect."
+  end
 
   defp raise_state_name_taken!(name, holder, module) do
     raise Hologram.CompileError,

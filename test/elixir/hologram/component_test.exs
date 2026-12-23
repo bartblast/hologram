@@ -2220,14 +2220,30 @@ defmodule Hologram.ComponentTest do
            }
   end
 
-  test "put_page/2" do
-    assert put_page(%Component{}, MyPage) == %Component{next_page: MyPage}
+  describe "put_page/2" do
+    test "puts the page module" do
+      assert put_page(%Component{}, MyPage) == %Component{next_page: MyPage}
+    end
+
+    test "raises when given the server struct" do
+      assert_error Hologram.MisuseError,
+                   "put_page takes the component struct, but it was given the server struct. To open another page from a command, put an action that calls put_page. In middleware or a page's init/3, use put_redirect.",
+                   fn -> put_page(@server, MyPage) end
+    end
   end
 
-  test "put_page/3" do
-    assert put_page(%Component{}, MyPage, a: 1, b: 2) == %Component{
-             next_page: {MyPage, a: 1, b: 2}
-           }
+  describe "put_page/3" do
+    test "puts the page module with params" do
+      assert put_page(%Component{}, MyPage, a: 1, b: 2) == %Component{
+               next_page: {MyPage, a: 1, b: 2}
+             }
+    end
+
+    test "raises when given the server struct" do
+      assert_error Hologram.MisuseError,
+                   "put_page takes the component struct, but it was given the server struct. To open another page from a command, put an action that calls put_page. In middleware or a page's init/3, use put_redirect.",
+                   fn -> put_page(@server, MyPage, a: 1, b: 2) end
+    end
   end
 
   describe "put_state/2" do

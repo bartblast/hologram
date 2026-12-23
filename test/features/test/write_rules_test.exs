@@ -138,7 +138,7 @@ defmodule HologramFeatureTests.WriteRulesTest do
   end
 
   feature "refuses a query the browser sends to a command", %{session: session} do
-    assert_js_error session, "command failed: 500", fn ->
+    assert_js_error session, "command failed: 400", fn ->
       session
       |> visit(WriteRulesPage)
       |> click(button("Send trusted query"))
@@ -146,7 +146,7 @@ defmodule HologramFeatureTests.WriteRulesTest do
   end
 
   feature "refuses trusted HTML the browser sends to a command", %{session: session} do
-    assert_js_error session, "command failed: 500", fn ->
+    assert_js_error session, "command failed: 400", fn ->
       session
       |> visit(WriteRulesPage)
       |> click(button("Send trusted HTML"))
