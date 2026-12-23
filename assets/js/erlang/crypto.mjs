@@ -27,7 +27,16 @@ const Erlang_Crypto = {
       );
     }
 
-    const bytes = new Uint8Array(Type.integerToNumber(size));
+    // The BEAM returns false when it can't make the binary, and :crypto.strong_rand_bytes/1 turns that
+    // into a low_entropy error. A native error would get past the rescue of the code that called it.
+    // Any error counts, since Firefox throws the plain string "out of memory".
+    let bytes;
+
+    try {
+      bytes = new Uint8Array(Type.integerToNumber(size));
+    } catch {
+      return Type.boolean(false);
+    }
 
     // One getRandomValues() call fills at most 65,536 bytes and throws for more.
     const maxPartSize = 65_536;

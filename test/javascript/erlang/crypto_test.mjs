@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   defineRuntimeGlobals,
+  sinon,
 } from "../support/helpers.mjs";
 
 import Bitstring from "../../../assets/js/bitstring.mjs";
@@ -62,6 +63,28 @@ describe("Erlang_Crypto", () => {
         const part = bytes.subarray(offset, offset + 65_536);
 
         assert.isTrue(part.some((byte) => byte !== 0));
+      }
+    });
+
+    // Client-only: the BEAM can't be made to run out of memory in a test.
+    it("returns false if the browser can't allocate the bytes", () => {
+      for (const failure of [
+        new RangeError("Array buffer allocation failed"),
+        "out of memory",
+      ]) {
+        const stub = sinon.stub(globalThis, "Uint8Array").callsFake(() => {
+          throw failure;
+        });
+
+        let result;
+
+        try {
+          result = strong_rand_bytes_nif(Type.integer(16));
+        } finally {
+          stub.restore();
+        }
+
+        assert.deepStrictEqual(result, Type.boolean(false));
       }
     });
 
