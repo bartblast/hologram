@@ -34,6 +34,8 @@ export default class SubscriptionReceiptRegistry {
   // one's claim, which is released here. What was granted during the earlier request counts as
   // granted during this one, unless the stream was opened again since. Its receipts are taken over
   // too, since the entries can have lost one to a drop that the server refused (see `mergeReply/3`).
+  // A key with no receipt left in that claim is left out: a handshake removed it after a change of
+  // user (see Sse.#dropRefusedReceipts).
   static claim(previousClaim = null) {
     const claim = new Map($.entries);
     const previous = $.#claimStates.get(previousClaim);
@@ -42,17 +44,19 @@ export default class SubscriptionReceiptRegistry {
       previous !== undefined &&
       previous.lastGrant?.handshakeId === $.lastGrant()?.handshakeId;
 
+    const grantedKeys = continues
+      ? [...previous.grantedKeys].filter((key) => previousClaim.has(key))
+      : [];
+
     $.#claimStates.set(claim, {
       claimedKeys: new Set(claim.keys()),
-      grantedKeys: new Set(continues ? previous.grantedKeys : []),
+      grantedKeys: new Set(grantedKeys),
       lastGrant: continues ? previous.lastGrant : $.lastGrant(),
     });
 
-    if (continues) {
-      for (const key of previous.grantedKeys) {
-        if (!claim.has(key)) {
-          claim.set(key, previousClaim.get(key));
-        }
+    for (const key of grantedKeys) {
+      if (!claim.has(key)) {
+        claim.set(key, previousClaim.get(key));
       }
     }
 

@@ -115,6 +115,27 @@ describe("SubscriptionReceiptRegistry", () => {
       );
     });
 
+    // A handshake after a change of user removes the receipts the server refused, before its stream
+    // opens (see Sse.#dropRefusedReceipts).
+    it("leaves out a granted key whose receipt was removed from the earlier claim", () => {
+      const first = SubscriptionReceiptRegistry.claim();
+      grant(7);
+
+      const encodedKey = encodedSubscriptionReceiptKey(channel, "page");
+      SubscriptionReceiptRegistry.entries.delete(encodedKey);
+      first.delete(encodedKey);
+
+      const second = SubscriptionReceiptRegistry.claim(first);
+
+      assert.isFalse(second.has(encodedKey));
+
+      SubscriptionReceiptRegistry.mount(second, Type.list(), Type.list());
+
+      assert.isFalse(
+        SubscriptionReceiptRegistry.has(channel, Type.bitstring("page")),
+      );
+    });
+
     it("takes over neither when the stream was opened again since", () => {
       const first = SubscriptionReceiptRegistry.claim();
       grant(7);
