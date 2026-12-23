@@ -8,6 +8,10 @@ import Serializer from "./serializer.mjs";
 import Type from "./type.mjs";
 
 export default class Deserializer {
+  // The refs read by the running deserialize() call, by their serialized fields. Null until it reads
+  // one.
+  static #refs = null;
+
   // Reads a value serialized by Serializer.serialize or by the server, given as the serialized
   // text or as the [version, data] array the text parses to, which is how a term arrives as a
   // field of a response the client has already parsed.
@@ -21,7 +25,11 @@ export default class Deserializer {
     const [version, data] =
       typeof serialized === "string" ? JSON.parse(serialized) : serialized;
 
-    return $.#deserializeValue(data, version);
+    try {
+      return $.#deserializeValue(data, version);
+    } finally {
+      $.#refs = null;
+    }
   }
 
   static #deserializeBoxedBitstring(serialized) {
@@ -116,11 +124,7 @@ export default class Deserializer {
       }
 
       case "r":
-        return Type.reference(
-          $.#maybeDeserializeFromString(obj.n, version),
-          obj.c,
-          obj.i,
-        );
+        return $.#deserializeReference(obj, version);
 
       case "t":
         return Type.tuple($.#deserializeValue(obj.d, version));
@@ -131,6 +135,27 @@ export default class Deserializer {
     }
 
     return obj;
+  }
+
+  // Equal refs read in one call become one object. A compiled pattern can be read before the Regex
+  // struct that registers it, and has to keep the entry when the struct is gone.
+  static #deserializeReference(obj, version) {
+    const key = `${obj.c}:${obj.i}:${obj.n}`;
+
+    $.#refs ??= new Map();
+    let ref = $.#refs.get(key);
+
+    if (ref === undefined) {
+      ref = ERTS.copiedReference(
+        $.#maybeDeserializeFromString(obj.n, version),
+        obj.c,
+        obj.i,
+      );
+
+      $.#refs.set(key, ref);
+    }
+
+    return ref;
   }
 
   static #maybeDeserializeFromString(serialized, version) {

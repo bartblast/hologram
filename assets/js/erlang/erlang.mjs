@@ -1262,7 +1262,7 @@ const Erlang = {
       }
 
       return {
-        term: Type.reference(nodeResult.name, creation, idWords),
+        term: ERTS.copiedReference(nodeResult.name, creation, idWords),
         newOffset: currentOffset,
       };
     };
@@ -2926,7 +2926,7 @@ const Erlang = {
       raiseBadarg();
     }
 
-    return Type.reference(refInfo.node, refInfo.creation, idWords);
+    return ERTS.copiedReference(refInfo.node, refInfo.creation, idWords);
   },
   // End list_to_ref/1
   // Deps: []
