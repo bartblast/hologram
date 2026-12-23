@@ -1,5 +1,7 @@
 "use strict";
 
+import HologramRuntimeError from "./errors/runtime_error.mjs";
+
 export default class BrowserLocation {
   // Made public to make tests easier
   //
@@ -17,7 +19,14 @@ export default class BrowserLocation {
   // To a URL only a fragment apart from the address bar's, an assign or a replace would jump within
   // the document and leave this page up. So the URL goes on the entry first and the document is
   // reloaded. An entry's own URL is reloaded the same way.
+  //
+  // The URL can be a redirect's target that came from request params, and the browser would run a
+  // javascript: one as a script in this page, so it is refused.
   static handOver(url, isInEntry) {
+    if ($.#isScript(url)) {
+      throw new HologramRuntimeError("can't navigate to a javascript: URL");
+    }
+
     const isShown = $.#isShown(url);
 
     if (isInEntry && isShown) {
@@ -50,6 +59,12 @@ export default class BrowserLocation {
   // An empty fragment counts: the browser treats a URL ending in # as a jump too.
   static #hasFragment(url) {
     return new URL(url, window.location.href).href.includes("#");
+  }
+
+  // The parsed URL decides rather than the string's prefix: the browser ignores letter case, leading
+  // spaces, and tabs and newlines anywhere in the scheme.
+  static #isScript(url) {
+    return new URL(url, window.location.href).protocol === "javascript:";
   }
 
   // Whether the URL is the one the address bar shows, fragments aside.

@@ -33,6 +33,7 @@ import MountData from "../../assets/js/mount_data.mjs";
 import MountedPage from "../../assets/js/mounted_page.mjs";
 import Navigation from "../../assets/js/navigation.mjs";
 import PageCode from "../../assets/js/page_code.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
 import PageRender from "../../assets/js/page_render.mjs";
 import PageUser from "../../assets/js/page_user.mjs";
 import ScriptRegistry from "../../assets/js/script_registry.mjs";
@@ -95,6 +96,118 @@ describe("Navigation", () => {
       const laterNavigation = Navigation.begin();
       assert.isTrue(Navigation.isTakenOver(navigation));
       assert.isFalse(Navigation.isTakenOver(laterNavigation));
+    });
+  });
+
+  describe("followCommandRedirect()", () => {
+    const module7 = Type.alias("Hologram.Test.Fixtures.Module7");
+    const pageRedirect = redirectTo("/target");
+
+    let loadNewPageStub, navigation;
+
+    beforeEach(() => {
+      PageEpochs.domEpoch = 3;
+      PageEpochs.registryEpoch = 3;
+
+      navigation = Navigation.count;
+
+      loadNewPageStub = sinon.stub(Navigation, "loadNewPage");
+    });
+
+    afterEach(() => {
+      loadNewPageStub.restore();
+      Hologram.dataLayer = null;
+    });
+
+    it("fetches the page the redirect names once and loads it under the redirect's path", async () => {
+      const payload = {type: "page"};
+
+      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) =>
+        onSuccess(payload),
+      );
+
+      await Navigation.followCommandRedirect(pageRedirect, 3, navigation);
+
+      sinon.assert.calledOnce(fetchPageStub);
+
+      assert.deepStrictEqual(
+        fetchPageStub.firstCall.args[0],
+        Type.tuple([module7, Type.map()]),
+      );
+
+      sinon.assert.calledOnceWithExactly(
+        loadNewPageStub,
+        "/target",
+        payload,
+        1,
+        null,
+      );
+
+      assert.deepStrictEqual(assignedUrls, []);
+    });
+
+    it("hands a target that names no page to the browser", async () => {
+      await Navigation.followCommandRedirect(
+        {to: "https://example.com/x", type: "redirect"},
+        3,
+        navigation,
+      );
+
+      assert.deepStrictEqual(assignedUrls, ["https://example.com/x"]);
+      sinon.assert.notCalled(fetchPageStub);
+    });
+
+    it("does nothing once the page the command belongs to is left", async () => {
+      PageEpochs.registryEpoch = 4;
+
+      await Navigation.followCommandRedirect(pageRedirect, 3, navigation);
+
+      assert.equal(Navigation.count, navigation);
+      sinon.assert.notCalled(fetchPageStub);
+      assert.deepStrictEqual(assignedUrls, []);
+    });
+
+    it("does nothing when a navigation began since the command was sent", async () => {
+      Navigation.begin();
+
+      await Navigation.followCommandRedirect(pageRedirect, 3, navigation);
+
+      assert.equal(Navigation.count, navigation + 1);
+      sinon.assert.notCalled(fetchPageStub);
+      assert.deepStrictEqual(assignedUrls, []);
+    });
+
+    // Two commands sent by a double click, each redirected.
+    it("counts as a navigation, so a second redirect of the same moment is dropped", async () => {
+      await Navigation.followCommandRedirect(pageRedirect, 3, navigation);
+      await Navigation.followCommandRedirect(pageRedirect, 3, navigation);
+
+      assert.equal(Navigation.count, navigation + 1);
+      sinon.assert.calledOnce(fetchPageStub);
+    });
+
+    it("gives way to a navigation begun while the page is fetched", async () => {
+      let onPage;
+
+      fetchPageStub.callsFake((_toParam, onSuccess, _onNotPage) => {
+        onPage = onSuccess;
+      });
+
+      await Navigation.followCommandRedirect(pageRedirect, 3, navigation);
+
+      Navigation.begin();
+      onPage({type: "page"});
+
+      sinon.assert.notCalled(loadNewPageStub);
+    });
+
+    it("loads the target afresh with no fetch in a tab the server stopped serving", async () => {
+      Hologram.dataLayer = {saved: async () => null, stopped: () => true};
+
+      await Navigation.followCommandRedirect(pageRedirect, 3, navigation);
+
+      assert.deepStrictEqual(assignedUrls, ["/target"]);
+      sinon.assert.notCalled(fetchPageStub);
     });
   });
 
@@ -233,6 +346,37 @@ describe("Navigation", () => {
 
       Navigation.begin();
       assert.isTrue(isTakenOver());
+    });
+
+    // The server reads such a target as a path, which a route with a param can match.
+    it("refuses a disguised javascript: redirect target whose hop finds no page", async () => {
+      fetchPageStub.callsFake((_toParam, _onSuccess, onNotPage) => onNotPage());
+
+      const unhandledRejections = [];
+      const onUnhandledRejection = (reason) => unhandledRejections.push(reason);
+
+      process.on("unhandledRejection", onUnhandledRejection);
+
+      try {
+        await Navigation.loadNewPage(
+          "/clicked",
+          redirectTo("java\tscript:alert(1)"),
+        );
+
+        await waitForEventLoop();
+      } finally {
+        process.off("unhandledRejection", onUnhandledRejection);
+      }
+
+      sinon.assert.calledOnce(fetchPageStub);
+      assert.deepStrictEqual(assignedUrls, []);
+
+      // Mocha emits a rejection it sees once more, so the same error can come twice.
+      const errors = [...new Set(unhandledRejections)];
+
+      assert.equal(errors.length, 1);
+      assert.instanceOf(errors[0], HologramRuntimeError);
+      assert.equal(errors[0].message, "can't navigate to a javascript: URL");
     });
 
     // The hop was asked for before the server stopped serving the tab, and answered after.
