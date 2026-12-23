@@ -633,9 +633,67 @@ defmodule Hologram.Query.WindowTest do
 
       assert is_list(QueryRunner.run(term, DB.mapping()))
     end
+
+    test "reads every row a quantifier needs beside an included derived field narrowing its set" do
+      put_derived_definitions([Module37, Module38])
+
+      channel =
+        [name: "general"]
+        |> Module37.new()
+        |> DB.create!()
+
+      pinned =
+        [channel_id: channel.id, pinned: true]
+        |> Module38.new()
+        |> DB.create!()
+
+      unpinned =
+        [channel_id: channel.id, pinned: false]
+        |> Module38.new()
+        |> DB.create!()
+
+      term =
+        Module38
+        |> filter(pinned == true and any(m <- channel.messages, m.pinned == false))
+        |> include(channel.pinned_count)
+        |> Stage.normalize()
+        |> embed(false)
+
+      assert [message] = QueryRunner.run(term, DB.mapping())
+
+      message_ids = Enum.map(message.channel.messages, & &1.id)
+
+      assert Enum.sort(message_ids) == Enum.sort([pinned.id, unpinned.id])
+    end
   end
 
   describe "embed/2 - what derived fields read" do
+    defmodule WindowBoard do
+      use Hologram.Entity
+
+      relationship :tasks, [Hologram.Query.WindowTest.WindowTask], inverse: board
+
+      derived :done_count, :integer, fn tasks ->
+        tasks
+        |> filter(done == true)
+        |> count()
+      end
+
+      allow :read
+    end
+
+    defmodule WindowTask do
+      use Hologram.Entity
+
+      attribute :done, :boolean
+      attribute :title, :string
+
+      relationship :board, WindowBoard
+
+      allow :read
+      allow :update, when: any(task <- board.tasks, task.title == "z")
+    end
+
     setup do
       put_derived_definitions([Module32, Module33, Module37, Module38])
     end
@@ -897,6 +955,58 @@ defmodule Hologram.Query.WindowTest do
                messages: %Query{
                  entity: Module38,
                  filter: [{:or, [[{:pinned, :==, false}], [{:pinned, :==, true}]]}]
+               }
+             }
+    end
+
+    test "embeds a set whole for a quantifier beside an included derived field narrowing it" do
+      term =
+        Module38
+        |> filter(any(channel.messages))
+        |> include(channel.pinned_count)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               channel: %Query{
+                 entity: Module37,
+                 include: %{messages: %Query{entity: Module38}, pinned_count: nil}
+               }
+             }
+    end
+
+    test "embeds a set whole for a rule beside an included derived field narrowing it" do
+      put_derived_definitions([WindowBoard])
+
+      term =
+        WindowTask
+        |> include(board.done_count)
+        |> Stage.normalize()
+
+      assert embed(term, true).include == %{
+               board: %Query{
+                 entity: WindowBoard,
+                 include: %{done_count: nil, tasks: %Query{entity: WindowTask}}
+               }
+             }
+    end
+
+    test "joins an included derived field's narrowing and a quantifier's of one set with or" do
+      term =
+        Module38
+        |> filter(any(message <- channel.messages, message.pinned == false))
+        |> include(channel.pinned_count)
+        |> Stage.normalize()
+
+      assert embed(term, false).include == %{
+               channel: %Query{
+                 entity: Module37,
+                 include: %{
+                   messages: %Query{
+                     entity: Module38,
+                     filter: [{:or, [[{:pinned, :==, false}], [{:pinned, :==, true}]]}]
+                   },
+                   pinned_count: nil
+                 }
                }
              }
     end
