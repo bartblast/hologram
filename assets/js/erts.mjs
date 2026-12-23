@@ -71,7 +71,8 @@ export default class ERTS {
   // navigation as long as a term that is kept, like the state of a page, holds its ref.
   static nativeObjectRegistry = NativeObjectRegistry;
 
-  // Entries are released via takePromise() when Task.await/1 is called.
+  // Entries are released via takePromise() when Task.await/1 is called, or once no ref for them is in
+  // memory (see RefTable), so a promise that is never awaited doesn't stay with its result.
   static promiseRegistry = PromiseRegistry;
 
   // Lazy getter to avoid referencing the class binding while the module
@@ -118,6 +119,7 @@ export default class ERTS {
 
       $.binaryPatternRegistry.link(ref, key);
       $.nativeObjectRegistry.link(ref, key);
+      $.promiseRegistry.link(ref, key);
       $.regexPatternRegistry.link(ref, key);
     }
 

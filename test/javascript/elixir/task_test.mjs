@@ -4,6 +4,7 @@ import {
   assert,
   assertBoxedError,
   buildFunctionClauseErrorMsg,
+  collectGarbage,
   defineRuntimeGlobals,
   setDataLayer,
 } from "../support/helpers.mjs";
@@ -48,6 +49,15 @@ describe("Elixir_Task", () => {
     });
 
     it("resolves the promise and returns the boxed result", async () => {
+      const result = await taskAwait(taskStruct);
+
+      assert.deepStrictEqual(result, Type.integer(42));
+    });
+
+    // Client-only, so this one has no consistency twin.
+    it("awaits a task that was held through a garbage collection", async () => {
+      await collectGarbage();
+
       const result = await taskAwait(taskStruct);
 
       assert.deepStrictEqual(result, Type.integer(42));

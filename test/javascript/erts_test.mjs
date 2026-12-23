@@ -29,6 +29,7 @@ describe("ERTS", () => {
     for (const registryName of [
       "binaryPatternRegistry",
       "nativeObjectRegistry",
+      "promiseRegistry",
       "regexPatternRegistry",
     ]) {
       it(`keeps the entry of an equal reference in ${registryName}`, async () => {
@@ -241,6 +242,24 @@ describe("ERTS", () => {
 
       assert.isFalse(Interpreter.isEqual(ref1, ref2));
     });
+
+    it("releases the promises whose Task structs are no longer in memory", async () => {
+      ERTS.promiseRegistry.clear();
+
+      const heldPromise = Promise.resolve(42);
+      const heldTask = ERTS.registerPromise(heldPromise);
+
+      (() => {
+        for (let i = 0; i < 100; i++) {
+          ERTS.registerPromise(Promise.resolve(i));
+        }
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.promiseRegistry.size, 1);
+      assert.strictEqual(ERTS.takePromise(heldTask), heldPromise);
+    });
   });
 
   describe("takePromise()", () => {
@@ -258,6 +277,21 @@ describe("ERTS", () => {
       ERTS.takePromise(task);
 
       assert.isNull(ERTS.takePromise(task));
+    });
+
+    it("returns null for a copy of a Task struct that was taken", () => {
+      const task = ERTS.registerPromise(Promise.resolve(42));
+      const ref = task.data[Type.encodeMapKey(Type.atom("ref"))][1];
+
+      const copiedTask = Type.taskStruct(
+        "dummy_mfa",
+        "dummy_owner",
+        ERTS.copiedReference(ref.node, ref.creation, ref.idWords),
+      );
+
+      ERTS.takePromise(task);
+
+      assert.isNull(ERTS.takePromise(copiedTask));
     });
 
     it("returns null when the ref is not in the registry", () => {
