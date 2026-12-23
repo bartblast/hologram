@@ -1015,9 +1015,19 @@ export default class Batches {
   // proxy's 413 names none, and neither does a server of an older version, so the line can't say
   // who refused it or what the server accepts: a request bigger than this tab's limit allows gets
   // through only when both the proxy and the server's limit cover it.
+  // A server that refused the batch because decoding it took too much memory names that limit instead
+  // (memory_limit). The request's size is within bounds then, so the line names no size and no proxy.
   // Nothing about the batch being kept or dropped, so the line holds whatever became of it.
   // An answer relayed by a tab of an older build has no request size, so the line leaves it out.
   static warnTooLarge(seq, answer) {
+    if (typeof answer.memory_limit === "number") {
+      console.warn(
+        `Hologram: batch ${seq} was refused: decoding it took more than the ${answer.memory_limit} bytes of memory the server allows. Split the writes of the action that made it into several actions.`,
+      );
+
+      return;
+    }
+
     const requestSize = answer.request_size;
     const hasRequestSize = typeof requestSize === "number";
     const serverLimit = answer.server_limit;

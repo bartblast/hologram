@@ -66,17 +66,8 @@ defmodule Hologram.Controller do
   # even the densest JSON of its size takes only a few MB.
   @max_inline_body_size 100_000
 
-  # How many bytes of memory decoding a command may take, the JSON and the term it spells together.
-  # Every command that Plug.Parsers takes with its default limits needs less.
-  @max_command_memory 128_000_000
-
   # How many bytes the body of a command may take.
   @max_command_size 8_000_000
-
-  # How many bytes of memory decoding a sync request may take. Every request that Plug.Parsers takes
-  # with its default limits needs less. One within the limit that Hologram.Sync.Request.too_big?/1
-  # checks can need more when most of its characters are escaped in JSON, and is refused as too big.
-  @max_sync_memory 128_000_000
 
   @typedoc """
   A connection carrying a Hologram command. Its body is unread, or, when it came with a JSON content
@@ -428,9 +419,11 @@ defmodule Hologram.Controller do
 
   # How big a body Plug.Parsers parsed was isn't known, so it always gets the memory cap.
   defp decode_command(source) do
-    case CappedProcess.run(fn -> deserialize_command(source) end, @max_command_memory) do
+    max_memory = CappedProcess.max_decode_memory()
+
+    case CappedProcess.run(fn -> deserialize_command(source) end, max_memory) do
       {:ok, result} -> result
-      {:error, :memory_limit} -> {:error, :too_many_values}
+      {:error, :memory_limit} -> {:error, :memory_limit}
     end
   end
 
@@ -994,8 +987,12 @@ defmodule Hologram.Controller do
     decode_sync_json(body)
   end
 
+  # A request within the limit that Hologram.Sync.Request.too_big?/1 checks can reach the memory cap
+  # when most of its characters are escaped in JSON, and is refused as too big.
   defp decode_sync_body({:raw, body}) do
-    case CappedProcess.run(fn -> decode_sync_json(body) end, @max_sync_memory) do
+    max_memory = CappedProcess.max_decode_memory()
+
+    case CappedProcess.run(fn -> decode_sync_json(body) end, max_memory) do
       {:ok, result} -> result
       {:error, :memory_limit} -> {:error, :too_large}
     end
@@ -2456,15 +2453,15 @@ defmodule Hologram.Controller do
   defp send_command_body_error(conn, reason) do
     message =
       case reason do
+        :memory_limit ->
+          "decoding the command takes more than the limit of " <>
+            "#{div(CappedProcess.max_decode_memory(), 1_000_000)} MB of memory"
+
         :too_large ->
           "the command takes more than the limit of #{@max_command_size} bytes"
 
         :too_many_regexes ->
           "the command holds more than the limit of #{Deserializer.max_client_regexes()} regexes"
-
-        :too_many_values ->
-          "the command holds too many values: decoding it takes more than the limit of " <>
-            "#{div(@max_command_memory, 1_000_000)} MB of memory"
       end
 
     Logger.warning("Command refused: #{message}")
@@ -2483,6 +2480,7 @@ defmodule Hologram.Controller do
   defp send_write_body_error(conn, reason) do
     {status, message} =
       case reason do
+        :memory_limit -> {413, "Content Too Large"}
         :too_large -> {413, "Content Too Large"}
         :timeout -> {408, "Request Timeout"}
         :invalid -> {400, "body must be a JSON object"}
@@ -2495,9 +2493,17 @@ defmodule Hologram.Controller do
     |> Plug.Conn.halt()
   end
 
-  # Names the server's batch limit on its own 413, so a browser can tell it from a proxy's - which
-  # carries none - and say what to change: a tab opened before a deploy lowered the limit still
-  # checks its batches against the old one.
+  # Names the limit the batch went over on the server's own 413, so a browser can tell it from a
+  # proxy's - which carries none - and say what to change.
+  defp put_write_batch_limit_header(conn, :memory_limit) do
+    Plug.Conn.put_resp_header(
+      conn,
+      "hologram-write-batch-memory-limit",
+      Integer.to_string(WriteBatchBody.max_memory())
+    )
+  end
+
+  # A tab opened before a deploy lowered the limit still checks its batches against the old one.
   defp put_write_batch_limit_header(conn, :too_large) do
     Plug.Conn.put_resp_header(
       conn,

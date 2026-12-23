@@ -4,6 +4,18 @@ defmodule Hologram.Runtime.CappedProcess do
   # Decodes what a client sent in a process of its own, whose heap can't grow past a limit. A small
   # body can spell a term many times its size, so a limit on the bytes alone doesn't bound the memory.
 
+  # Every app has the command, sync and write endpoints open, so the most generous one would decide how
+  # much memory a client can make any server take. That's why they share one limit.
+  @max_decode_memory 128_000_000
+
+  @doc """
+  Returns how many bytes the heap of the process that decodes a client request may take (see `run/2`
+  for what isn't counted). For a write request the limit grows with the app's batch limit (see
+  `Hologram.WriteBatch.Body.max_memory/0`).
+  """
+  @spec max_decode_memory() :: pos_integer
+  def max_decode_memory, do: @max_decode_memory
+
   @doc """
   Runs the given function in a process whose heap may take at most the given number of bytes.
 

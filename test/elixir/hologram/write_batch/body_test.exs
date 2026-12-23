@@ -54,7 +54,7 @@ defmodule Hologram.WriteBatch.BodyTest do
       assert count_calls(mfa, fn -> assert {:ok, _map} = decode(object_of_size(100_000)) end) == 1
     end
 
-    test "takes a batch of creates of the biggest size" do
+    test "takes a big batch of ordinary creates" do
       write =
         create_json(%{
           "done" => false,
@@ -63,19 +63,19 @@ defmodule Hologram.WriteBatch.BodyTest do
           "title" => "Buy milk"
         })
 
-      body = batch_of_size(write, Hologram.max_write_batch_size())
+      body = batch_of_size(write, 5_000_000)
 
       assert {:ok, %{"writes" => [_write | _rest]}} = decode(body)
     end
 
-    # The most memory for its size that a batch the browser makes was found to take.
-    test "takes a batch of the biggest size whose creates have many short fields" do
+    # Such creates take about twice the memory of ordinary ones for their size.
+    test "takes a big batch whose creates have many short fields" do
       new_data = for a <- ?a..?l, b <- ?a..?y, into: %{}, do: {<<a, b>>, 1}
 
       body =
         new_data
         |> create_json()
-        |> batch_of_size(Hologram.max_write_batch_size())
+        |> batch_of_size(3_000_000)
 
       assert {:ok, %{"writes" => [_write | _rest]}} = decode(body)
     end
@@ -83,23 +83,16 @@ defmodule Hologram.WriteBatch.BodyTest do
     test "refuses a body within the size limit that takes too much memory" do
       body = batch_of_size("{}", Hologram.max_write_batch_size())
 
-      assert decode(body) == {:error, :too_large}
+      assert decode(body) == {:error, :memory_limit}
     end
 
     test "raises the memory cap with the batch limit" do
-      body = batch_of_size("{}", 1_900_000)
+      body = batch_of_size("{}", 3_000_000)
 
-      put_app_env(:sync, max_write_batch_size: 1_900_000)
-      assert decode(body) == {:error, :too_large}
+      assert decode(body) == {:error, :memory_limit}
 
-      put_app_env(:sync, max_write_batch_size: 8_000_000)
+      put_app_env(:sync, max_write_batch_size: 16_000_000)
       assert {:ok, %{"writes" => [%{} | _rest]}} = decode(body)
-    end
-
-    test "keeps the memory cap from going under its minimum" do
-      put_app_env(:sync, max_write_batch_size: 100_000)
-
-      assert {:ok, %{"writes" => [%{} | _rest]}} = decode(batch_of_size("{}", 164_000))
     end
 
     test "refuses a body that is no JSON" do
@@ -122,6 +115,25 @@ defmodule Hologram.WriteBatch.BodyTest do
   # Always update both together.
   test "envelope_size/0" do
     assert envelope_size() == 64_000
+  end
+
+  describe "max_memory/0" do
+    test "is the limit of every client request by default" do
+      assert max_memory() == 128_000_000
+      assert max_memory() == CappedProcess.max_decode_memory()
+    end
+
+    test "grows with a batch limit the app raised" do
+      put_app_env(:sync, max_write_batch_size: 10_000_000)
+
+      assert max_memory() == 160_000_000
+    end
+
+    test "stays the same with a batch limit the app lowered" do
+      put_app_env(:sync, max_write_batch_size: 1_000_000)
+
+      assert max_memory() == 128_000_000
+    end
   end
 
   describe "validate_compiled_limit!/1" do

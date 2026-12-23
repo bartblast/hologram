@@ -2659,6 +2659,21 @@ describe("Batches", () => {
         );
       });
 
+      it("says to split the writes when decoding them took too much memory", async () => {
+        sendStub.onFirstCall().resolves({
+          ...tooLarge(7_000_000),
+          memory_limit: 128_000_000,
+          server_limit: null,
+        });
+
+        await Batches.flush();
+
+        sinon.assert.calledOnceWithExactly(
+          warning,
+          "Hologram: batch 1 was refused: decoding it took more than the 128000000 bytes of memory the server allows. Split the writes of the action that made it into several actions.",
+        );
+      });
+
       // Another tab of the browser, the one whose action made the batch among them, is told the
       // answer the sending tab got.
       it("says so in a tab told the answer", () => {

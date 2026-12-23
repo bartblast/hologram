@@ -335,6 +335,7 @@ describe("Writes", () => {
       response.text = sinon.spy();
 
       assert.deepStrictEqual(await Writes.send(batch), {
+        memory_limit: null,
         rejection_reason: Serializer.serialize(Type.atom("batch_too_large")),
         rejection_write_index: null,
         request_size: Writes.encodePayload(batch).byteLength,
@@ -353,7 +354,27 @@ describe("Writes", () => {
       const response = await globalThis.fetch();
       response.headers.set("hologram-write-batch-limit", "984576");
 
-      assert.equal((await Writes.send(batch)).server_limit, 984_576);
+      const answer = await Writes.send(batch);
+
+      assert.equal(answer.server_limit, 984_576);
+      assert.isNull(answer.memory_limit);
+    });
+
+    it("answers a 413 with the memory limit the server names", async () => {
+      responding({}, 413);
+
+      const response = await globalThis.fetch();
+      response.headers.set("hologram-write-batch-memory-limit", "128000000");
+
+      const answer = await Writes.send(batch);
+
+      assert.equal(answer.memory_limit, 128_000_000);
+      assert.isNull(answer.server_limit);
+
+      assert.equal(
+        answer.rejection_reason,
+        Serializer.serialize(Type.atom("batch_too_large")),
+      );
     });
 
     it("clears the deadline once the answer is read", async () => {

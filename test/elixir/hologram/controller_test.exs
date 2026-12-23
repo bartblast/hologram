@@ -3994,9 +3994,9 @@ defmodule Hologram.ControllerTest do
   end
 
   describe "handle_command_request/1 body" do
+    @memory_limit_message "decoding the command takes more than the limit of 128 MB of memory"
     @too_large_message "the command takes more than the limit of 8000000 bytes"
     @too_many_regexes_message "the command holds more than the limit of 1000 regexes"
-    @too_many_values_message "the command holds too many values: decoding it takes more than the limit of 128 MB of memory"
 
     setup do
       wait_for_process_cleanup(Tombstone)
@@ -4082,7 +4082,7 @@ defmodule Hologram.ControllerTest do
       ~s({"t":"l","d":[#{items}"i1"]})
       |> command_json()
       |> command_conn()
-      |> assert_command_too_large(@too_many_values_message)
+      |> assert_command_too_large(@memory_limit_message)
     end
 
     test "refuses a command Plug.Parsers parsed that takes too much memory to deserialize" do
@@ -4102,7 +4102,7 @@ defmodule Hologram.ControllerTest do
       :post
       |> conn_with_parsed_json("/hologram/command", [version, %{data | "d" => new_pairs}])
       |> Plug.Conn.put_req_header("x-csrf-token", @masked_csrf_token)
-      |> assert_command_too_large(@too_many_values_message)
+      |> assert_command_too_large(@memory_limit_message)
     end
 
     test "refuses a command with too many regexes, small or big" do

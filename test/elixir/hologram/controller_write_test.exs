@@ -519,24 +519,42 @@ defmodule Hologram.ControllerWriteTest do
       assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == [
                Integer.to_string(Hologram.max_write_batch_size())
              ]
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == []
     end
 
-    test "answers a body that takes too much memory to decode as one over the limit" do
-      put_app_env(:sync, max_write_batch_size: 1_900_000)
+    test "answers a body that takes too much memory to decode as too large, naming the memory limit" do
+      body = ~s({"writes":[) <> String.duplicate("{},", 2_600_000) <> "{}]}"
+      assert byte_size(body) < Hologram.max_write_batch_size()
 
-      conn = post_body(~s({"writes":[) <> String.duplicate("{},", 630_000) <> "{}]}")
+      conn = post_body(body)
 
       assert conn.halted == true
       assert conn.state == :sent
       assert conn.status == 413
       assert conn.resp_body == "Content Too Large"
-      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == ["1900000"]
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == []
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == [
+               "128000000"
+             ]
     end
 
-    test "names no batch limit on a body that is no JSON object" do
+    test "names the memory limit that a raised batch limit gives" do
+      put_app_env(:sync, max_write_batch_size: 8_100_000)
+
+      conn = post_body(~s({"writes":[) <> String.duplicate("{},", 2_600_000) <> "{}]}")
+
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == [
+               "129600000"
+             ]
+    end
+
+    test "names no limit on a body that is no JSON object" do
       conn = post_body("[1]")
 
       assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-limit") == []
+      assert Plug.Conn.get_resp_header(conn, "hologram-write-batch-memory-limit") == []
     end
 
     test "answers a body that stopped arriving as a timeout" do

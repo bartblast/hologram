@@ -20,29 +20,27 @@ defmodule Hologram.WriteBatch.Body do
   # size takes only a few MB.
   @max_inline_size 100_000
 
-  # How many bytes of memory decoding may take for each byte of the batch limit. A batch the browser
-  # can make must always fit, since a refused one loses the user's writes. The densest ones, creates of
-  # entities with hundreds of integer attributes with names of one or two letters, take up to 33, and
-  # creates of a few fields up to 17. JSON made to take the most memory, like a list of empty maps,
-  # takes 45 to 70.
-  @memory_per_byte 40
-
-  # What decoding may take at the least, however low the app set the batch limit.
-  @min_memory_limit 64_000_000
+  # How many bytes of memory decoding may take for each byte of the batch limit, when that's more than
+  # any client request may take. With the default batch limit both are the same, so only an app that
+  # raised it lets a batch take more. Ordinary writes take 10 to 16 bytes for each byte of JSON, so a
+  # batch near the limit can be refused. Creates of entities with hundreds of integer attributes with
+  # names of one or two letters take up to 33, and a long string of characters that JSON escapes, like
+  # line breaks, takes even more.
+  @memory_per_byte 16
 
   @doc """
   Decodes the body of a write request as a JSON object.
 
-  Returns `:invalid` for a body that isn't one, and `:too_large` for one that takes more memory to
-  decode than a batch within the limit can need.
+  Returns `:invalid` for a body that isn't one, and `:memory_limit` for one that takes more memory to
+  decode than `max_memory/0`.
   """
-  @spec decode(binary) :: {:ok, map} | {:error, :too_large | :invalid}
+  @spec decode(binary) :: {:ok, map} | {:error, :invalid | :memory_limit}
   def decode(body) when byte_size(body) < @max_inline_size, do: decode_object(body)
 
   def decode(body) do
-    case CappedProcess.run(fn -> decode_object(body) end, memory_limit()) do
+    case CappedProcess.run(fn -> decode_object(body) end, max_memory()) do
       {:ok, result} -> result
-      {:error, :memory_limit} -> {:error, :too_large}
+      {:error, :memory_limit} -> {:error, :memory_limit}
     end
   end
 
@@ -51,6 +49,14 @@ defmodule Hologram.WriteBatch.Body do
   """
   @spec envelope_size() :: pos_integer
   def envelope_size, do: @envelope_size
+
+  @doc """
+  Returns how many bytes of memory decoding the body of a write request may take.
+  """
+  @spec max_memory() :: pos_integer
+  def max_memory do
+    max(CappedProcess.max_decode_memory(), @memory_per_byte * Hologram.max_write_batch_size())
+  end
 
   @doc """
   Checks that the batch limit the server reads is the one the runtime bundle was compiled with,
@@ -92,9 +98,5 @@ defmodule Hologram.WriteBatch.Body do
       {:ok, payload} when is_map(payload) -> {:ok, payload}
       _fallback -> {:error, :invalid}
     end
-  end
-
-  defp memory_limit do
-    max(@min_memory_limit, @memory_per_byte * Hologram.max_write_batch_size())
   end
 end

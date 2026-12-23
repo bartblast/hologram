@@ -6,6 +6,10 @@ defmodule Hologram.Runtime.CappedProcessTest do
 
   @max_bytes 8_000_000
 
+  test "max_decode_memory/0" do
+    assert max_decode_memory() == 128_000_000
+  end
+
   describe "run/2" do
     test "returns the function's result" do
       assert run(fn -> %{a: [1, "ż"]} end, @max_bytes) == {:ok, %{a: [1, "ż"]}}
