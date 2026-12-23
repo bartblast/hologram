@@ -55,7 +55,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
   `Hologram.Compiler.MFARunners`), with the module, the function and the argument list written
   out. An argument is `:literal` when it is an atom written in the code, `{:param, index}` when it
   is the clause's parameter at that index, and `:other` otherwise. A call in an anonymous function
-  keeps its arguments' kinds, since a closure sees the value its enclosing function was given.
+  keeps its arguments' kinds, since a closure sees the value its enclosing function was given. An
+  argument the called function puts in front of the list, like the state in `Agent.get/4`, is
+  `:other`, with a variable that has no name as its IR.
   """
   @spec call_args(IR.FunctionClause.t(), module, mfa) :: [[{arg_kind, IR.t()}]]
   def call_args(%IR.FunctionClause{params: params, guards: guards, body: body}, module, callee) do
@@ -207,9 +209,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
     new_calls =
       case MFARunners.split(caller_module, caller, caller_args, &atom_ir?/1) do
         {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: args},
-         _other_args}
-        when {module, function, length(args)} == callee ->
-          [args | direct_calls]
+         front_args, _other_args}
+        when {module, function, front_args + length(args)} == callee ->
+          [front_placeholders(front_args) ++ args | direct_calls]
 
         _no_call ->
           direct_calls
@@ -317,8 +319,9 @@ defmodule Hologram.Compiler.DynamicCallSites do
        when is_mfa_runner(caller_module, caller, length(caller_args)) do
     new_calls =
       case MFARunners.split(caller_module, caller, caller_args, &atom_ir?/1) do
-        {module, %IR.AtomType{value: function}, args, _other_args} ->
-          add_indirect_apply(calls, module, function, args, params)
+        {module, %IR.AtomType{value: function}, args, front_args, _other_args} ->
+          all_args = put_front_args(args, front_args)
+          add_indirect_apply(calls, module, function, all_args, params)
 
         _no_call ->
           calls
@@ -402,8 +405,10 @@ defmodule Hologram.Compiler.DynamicCallSites do
        when is_mfa_runner(caller_module, caller, length(caller_args)) do
     new_sites =
       case MFARunners.split(caller_module, caller, caller_args, &atom_ir?/1) do
-        {module, %IR.AtomType{value: function}, args, _other_args} when function in @names ->
-          add_apply_sites(sites, module, function, args, params)
+        {module, %IR.AtomType{value: function}, args, front_args, _other_args}
+        when function in @names ->
+          all_args = put_front_args(args, front_args)
+          add_apply_sites(sites, module, function, all_args, params)
 
         _no_site ->
           sites
@@ -451,6 +456,10 @@ defmodule Hologram.Compiler.DynamicCallSites do
 
   defp collect_sites(_ir, _params, sites), do: sites
 
+  # Stand for the arguments a function in Hologram.Compiler.MFARunners puts in front of the args list,
+  # which the code doesn't show. A variable with no version is taken for anything.
+  defp front_placeholders(front_args), do: List.duplicate(%IR.Variable{}, front_args)
+
   defp kind(module, params) do
     case param_index(module, params) do
       nil -> :open
@@ -473,4 +482,11 @@ defmodule Hologram.Compiler.DynamicCallSites do
   end
 
   defp param_index(_expr, _params), do: nil
+
+  # The argument list the named function is called with. One that isn't written out stays as it is.
+  defp put_front_args(%IR.ListType{data: args} = list, front_args) do
+    %{list | data: front_placeholders(front_args) ++ args}
+  end
+
+  defp put_front_args(args, _front_args), do: args
 end

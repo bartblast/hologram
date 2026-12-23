@@ -59,6 +59,10 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:calls_repeated) == [[{:param, 0}, :other], [:literal, :other]]
     end
 
+    test "functions that put an argument in front of the argument list" do
+      assert call_arg_kinds(:front_arg_calls) == [[:other, {:param, 0}], [:other, {:param, 0}]]
+    end
+
     test "hibernate/3 with the module, the function and the argument list written out" do
       assert call_arg_kinds(:hibernate_call) == [[{:param, 0}, :other]]
     end
@@ -176,6 +180,17 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "dot with the name of a reflection function that has no zero arity" do
       assert list(clause(:dot_with_schema_name)) == []
+    end
+
+    test "functions that put an argument in front of the argument list, with a function name" do
+      assert list(clause(:front_arg_functions_with_function_name)) == [
+               {:__schema__, 1, {:param, 0}},
+               {:__schema__, 2, {:param, 0}}
+             ]
+    end
+
+    test "functions that put an argument in front of the argument list, with another arity" do
+      assert list(clause(:front_arg_functions_with_other_arity)) == []
     end
 
     test "hibernate/3 with a function name and an argument list written out" do
@@ -314,6 +329,22 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
 
     test "capture on a variable" do
       assert indirect_calls(:capture_on_variable) == [{{nil, :build, 1}, [:other]}]
+    end
+
+    test "functions that put an argument in front of the argument list, on a variable" do
+      assert indirect_calls(:front_arg_functions_on_variable) == [
+               {{nil, :async_stream, 2}, [:other, :literal]},
+               {{nil, :get, 2}, [:other, {:param, 1}]},
+               {{nil, :update, 1}, [:other]}
+             ]
+    end
+
+    test "function that puts an argument in front of the argument list, on a literal module" do
+      assert indirect_calls(:front_arg_on_literal_module) == []
+
+      assert indirect_calls(:front_arg_on_literal_module_with_variable_args) == [
+               {{Module2, :build, nil}, nil}
+             ]
     end
 
     test "hibernate/3 on a literal module with an argument list written out" do

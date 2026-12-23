@@ -29,6 +29,7 @@ defmodule Hologram.Compiler.MFARunnersTest do
             {:timer, :send_after, 3},
             {:timer, :spawn, 3},
             {:timer, :tc, 2},
+            {Agent, :get, 3},
             {Task, :async, 1}
           ] do
         refute is_mfa_runner(module, function, arity)
@@ -60,66 +61,84 @@ defmodule Hologram.Compiler.MFARunnersTest do
 
   describe "split/4" do
     test "module argument first" do
-      assert split(:erlang, :spawn, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
-      assert split(:erlang, :spawn_link, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
-      assert split(:erlang, :spawn_monitor, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
+      assert split(:erlang, :spawn, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, []}
+      assert split(:erlang, :spawn_link, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, []}
+      assert split(:erlang, :spawn_monitor, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, []}
 
       assert split(:erlang, :spawn_opt, [:m, :f, [1], [:link]], &atom?/1) ==
-               {:m, :f, [1], [[:link]]}
+               {:m, :f, [1], 0, [[:link]]}
 
-      assert split(:erlang, :spawn_request, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
-      assert split(:erlang, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
-      assert split(:proc_lib, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
-      assert split(:proc_lib, :spawn, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
-      assert split(:timer, :tc, [:m, :f, [1], :second], &atom?/1) == {:m, :f, [1], [:second]}
-      assert split(Process, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
-      assert split(Task, :async, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], []}
+      assert split(:erlang, :spawn_request, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, []}
+      assert split(:erlang, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, []}
+      assert split(:proc_lib, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, []}
+      assert split(:proc_lib, :spawn, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, []}
+      assert split(:timer, :tc, [:m, :f, [1], :second], &atom?/1) == {:m, :f, [1], 0, [:second]}
+      assert split(Process, :hibernate, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, []}
+      assert split(Task, :async, [:m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, []}
     end
 
     test "node argument first" do
-      assert split(:erlang, :spawn, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], [:n]}
-      assert split(:erlang, :spawn_link, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], [:n]}
-      assert split(:erlang, :spawn_monitor, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], [:n]}
+      assert split(:erlang, :spawn, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, [:n]}
+      assert split(:erlang, :spawn_link, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, [:n]}
+      assert split(:erlang, :spawn_monitor, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, [:n]}
 
       assert split(:erlang, :spawn_opt, [:n, :m, :f, [1], [:link]], &atom?/1) ==
-               {:m, :f, [1], [:n, [:link]]}
+               {:m, :f, [1], 0, [:n, [:link]]}
 
       assert split(:erlang, :spawn_request, [:n, :m, :f, [1], [:link]], &atom?/1) ==
-               {:m, :f, [1], [:n, [:link]]}
+               {:m, :f, [1], 0, [:n, [:link]]}
 
-      assert split(:rpc, :call, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], [:n]}
-      assert split(:rpc, :call, [:n, :m, :f, [1], 9], &atom?/1) == {:m, :f, [1], [:n, 9]}
+      assert split(:rpc, :call, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, [:n]}
+      assert split(:rpc, :call, [:n, :m, :f, [1], 9], &atom?/1) == {:m, :f, [1], 0, [:n, 9]}
     end
 
     test "time argument first" do
       for function <- [:apply_after, :apply_interval, :apply_repeatedly] do
-        assert split(:timer, function, [9, :m, :f, [1]], &atom?/1) == {:m, :f, [1], [9]}
+        assert split(:timer, function, [9, :m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, [9]}
       end
     end
 
     test "spawn_request/4 with an atom third argument takes a node first" do
-      assert split(:erlang, :spawn_request, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], [:n]}
+      assert split(:erlang, :spawn_request, [:n, :m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, [:n]}
     end
 
     test "spawn_request/4 with any other third argument takes options last" do
       assert split(:erlang, :spawn_request, [:m, :f, [1], [:link]], &atom?/1) ==
-               {:m, :f, [1], [[:link]]}
+               {:m, :f, [1], 0, [[:link]]}
 
       assert split(:erlang, :spawn_request, [:m, :f, "args", [:link]], &atom?/1) ==
-               {:m, :f, "args", [[:link]]}
+               {:m, :f, "args", 0, [[:link]]}
     end
 
     test "multicall/4 with an atom third argument takes nodes first" do
-      assert split(:rpc, :multicall, [[:n], :m, :f, [1]], &atom?/1) == {:m, :f, [1], [[:n]]}
+      assert split(:rpc, :multicall, [[:n], :m, :f, [1]], &atom?/1) == {:m, :f, [1], 0, [[:n]]}
     end
 
     test "multicall/4 with any other third argument takes a timeout last" do
-      assert split(:rpc, :multicall, [:m, :f, [1], 9], &atom?/1) == {:m, :f, [1], [9]}
+      assert split(:rpc, :multicall, [:m, :f, [1], 9], &atom?/1) == {:m, :f, [1], 0, [9]}
     end
 
     test "supervisor argument first" do
       assert split(Task.Supervisor, :async, [:s, :m, :f, [1], []], &atom?/1) ==
-               {:m, :f, [1], [:s, []]}
+               {:m, :f, [1], 0, [:s, []]}
+    end
+
+    test "front args" do
+      assert split(Agent, :get, [:a, :m, :f, [1]], &atom?/1) == {:m, :f, [1], 1, [:a]}
+      assert split(Agent, :get, [:a, :m, :f, [1], 9], &atom?/1) == {:m, :f, [1], 1, [:a, 9]}
+
+      assert split(Task, :async_stream, [[:e], :m, :f, [1]], &atom?/1) ==
+               {:m, :f, [1], 1, [[:e]]}
+    end
+
+    test "module argument third, with front args" do
+      for function <- [:async_stream, :async_stream_nolink] do
+        assert split(Task.Supervisor, function, [:s, [:e], :m, :f, [1]], &atom?/1) ==
+                 {:m, :f, [1], 1, [:s, [:e]]}
+
+        assert split(Task.Supervisor, function, [:s, [:e], :m, :f, [1], []], &atom?/1) ==
+                 {:m, :f, [1], 1, [:s, [:e], []]}
+      end
     end
 
     test "other functions" do

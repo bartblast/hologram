@@ -2406,26 +2406,44 @@ defmodule Hologram.Compiler.CallGraphTest do
         {Task.Supervisor, [start_child: 4, start_child: 5]}
       ]
 
+      # These put an argument in front of the given ones.
+      module_second_with_front_arg = [
+        {Agent, [cast: 4, get: 4, get: 5, get_and_update: 4, get_and_update: 5]},
+        {Agent, [update: 4, update: 5]},
+        {Task, [async_stream: 4, async_stream: 5]}
+      ]
+
+      module_third_with_front_arg = [
+        {Task.Supervisor, [async_stream: 5, async_stream: 6]},
+        {Task.Supervisor, [async_stream_nolink: 5, async_stream_nolink: 6]}
+      ]
+
       calls =
-        for {before, groups} <- [{[], module_first}, {[other], module_second}],
+        for {before, target_arity, groups} <- [
+              {[], 1, module_first},
+              {[other], 1, module_second},
+              {[other], 2, module_second_with_front_arg},
+              {[other, other], 2, module_third_with_front_arg}
+            ],
             {runner_module, runners} <- groups,
             {runner_function, arity} <- runners do
           named = before ++ [module, function, args]
           rest = List.duplicate(other, arity - length(named))
 
-          {{runner_module, runner_function, arity}, named ++ rest}
+          {{runner_module, runner_function, arity}, named ++ rest, target_arity}
         end
 
       tested_mfas =
         calls
-        |> Enum.map(fn {mfa, _args} -> mfa end)
+        |> Enum.map(fn {mfa, _args, _target_arity} -> mfa end)
         |> Enum.uniq()
         |> Enum.sort()
 
       assert tested_mfas == MFARunners.functions()
 
-      for {{{runner_module, runner_function, _arity} = runner_mfa, runner_args}, index} <-
-            Enum.with_index(calls) do
+      for {{runner_mfa, runner_args, target_arity}, index} <- Enum.with_index(calls) do
+        {runner_module, runner_function, _arity} = runner_mfa
+
         ir = %IR.RemoteFunctionCall{
           module: %IR.AtomType{value: runner_module},
           function: runner_function,
@@ -2437,7 +2455,7 @@ defmodule Hologram.Compiler.CallGraphTest do
 
         edges = for {^from_vertex, to_vertex} <- sorted_edges(call_graph), do: to_vertex
 
-        assert edges == Enum.sort([{DateTime, :utc_now, 1}, runner_mfa])
+        assert edges == Enum.sort([{DateTime, :utc_now, target_arity}, runner_mfa])
       end
     end
 
@@ -2479,6 +2497,28 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert sorted_edges(call_graph) == [
                {{Module1, :my_fun_1, 4}, DateTime},
                {{Module1, :my_fun_1, 4}, {Task, :async, 3}}
+             ]
+    end
+
+    test "remote function call using Agent.get/4, module, function and args are all spelled out",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: Agent},
+        function: :get,
+        args: [
+          %IR.Variable{name: :agent},
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :to_iso8601},
+          %IR.ListType{data: [%IR.AtomType{value: :extended}]}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      # The agent's state comes in front of the given args.
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, {Agent, :get, 4}},
+               {{Module1, :my_fun_1, 4}, {DateTime, :to_iso8601, 2}}
              ]
     end
 

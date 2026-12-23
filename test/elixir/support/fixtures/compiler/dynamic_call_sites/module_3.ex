@@ -18,6 +18,15 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
 
   def calls_repeated(module), do: {target(module, []), target(Module2, [])}
 
+  # The first call passes the parameter after the front arg, the second one calls target/3.
+  def front_arg_calls(module) do
+    {
+      Agent.get(:agent, __MODULE__, :target, [module]),
+      Agent.get(:agent, __MODULE__, :target, [module, []]),
+      Task.Supervisor.async_stream(:supervisor, [], __MODULE__, :target, [module])
+    }
+  end
+
   def hibernate_call(module), do: :erlang.hibernate(__MODULE__, :target, [module, []])
 
   def local_call(module), do: target(module, [])

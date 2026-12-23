@@ -124,8 +124,8 @@ defmodule Hologram.Compiler.Bytecode.NamedTargets do
     args = for index <- 0..(runner_arity - 1), do: known[{:x, index}]
 
     case MFARunners.split(runner_module, runner_function, args, &match?({:atom, _atom}, &1)) do
-      {{:atom, module}, {:atom, function}, {:list, arity}, _other_args} ->
-        [{module, function, arity}]
+      {{:atom, module}, {:atom, function}, {:list, length}, front_args, _other_args} ->
+        [{module, function, front_args + length}]
 
       _unknown ->
         []

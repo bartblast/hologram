@@ -33,6 +33,21 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module1 do
 
   def dot_with_schema_name(module), do: module.__schema__
 
+  def front_arg_functions_with_function_name(module) do
+    {
+      Agent.get(:agent, module, :__schema__, []),
+      Task.async_stream([:type], module, :__schema__, [:field])
+    }
+  end
+
+  # The state in front of the args makes these call __changeset__/1 and __schema__/3.
+  def front_arg_functions_with_other_arity(module) do
+    {
+      Agent.get(:agent, module, :__changeset__, []),
+      Agent.get(:agent, module, :__schema__, [:type, :field])
+    }
+  end
+
   def hibernate_with_function_name(module), do: :erlang.hibernate(module, :__schema__, [:fields])
 
   def make_fun_with_variable_function_name(module, function),

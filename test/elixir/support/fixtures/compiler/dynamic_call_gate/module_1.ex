@@ -5,6 +5,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module1 do
   # Calls __changeset__/0 on its parameter.
   def build(module), do: module.__changeset__()
 
+  # Calls __changeset__/0 on its second parameter. An agent passes its state as the first one.
+  def build_in_agent(_state, module), do: module.__changeset__()
+
   # Names build/1 but not its module, so the graph has no edge to it.
   def calling_indirectly(builder, module), do: builder.build(module)
 
@@ -21,6 +24,12 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module1 do
   def forwarding_with_literal, do: forwarding(Module2)
 
   def forwarding_with_state_value(component), do: forwarding(component.state.module)
+
+  def in_agent(module), do: Agent.get(:agent, __MODULE__, :build_in_agent, [module])
+
+  def in_agent_with_literal, do: in_agent(Module2)
+
+  def in_agent_with_state_value(component), do: in_agent(component.state.module)
 
   # The functions named indirect_* also reach a caller of build/1 that passes a written module.
   def indirect_with_literal(builder), do: {with_literal(), builder.build(Module2)}

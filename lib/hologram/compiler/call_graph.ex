@@ -1274,9 +1274,9 @@ defmodule Hologram.Compiler.CallGraph do
 
     case MFARunners.split(runner_module, runner_function, args, &match?(%IR.AtomType{}, &1)) do
       {%IR.AtomType{value: module}, %IR.AtomType{value: function}, %IR.ListType{data: named_args},
-       other_args} ->
+       front_args, other_args} ->
         call_graph
-        |> add_edge(from_vertex, {module, function, length(named_args)})
+        |> add_edge(from_vertex, {module, function, front_args + length(named_args)})
         |> build([other_args, named_args], from_vertex)
 
       _not_written_out ->

@@ -169,6 +169,11 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
       assert open_from(:forwarding_with_state_value, 1) == MapSet.new([{:__changeset__, 0}])
     end
 
+    test "a parameter passed through Agent.get/4 is followed at its index after the state" do
+      assert open_from(:in_agent_with_literal, 0) == MapSet.new()
+      assert open_from(:in_agent_with_state_value, 1) == MapSet.new([{:__changeset__, 0}])
+    end
+
     test "a recursive chain is followed to an end" do
       assert open_from(:recursive_with_literal, 0) == MapSet.new()
     end

@@ -48,6 +48,20 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def capture_on_variable(module), do: &module.build/1
 
+  def front_arg_on_literal_module(schema), do: Agent.get(:agent, Module2, :build, [schema])
+
+  def front_arg_on_literal_module_with_variable_args(args),
+    do: Agent.get(:agent, Module2, :build, args)
+
+  # Each function name differs, so that each call is listed on its own.
+  def front_arg_functions_on_variable(module, schema) do
+    {
+      Agent.get(:agent, module, :get, [schema]),
+      Agent.update(:agent, module, :update, []),
+      Task.Supervisor.async_stream(:supervisor, [], module, :async_stream, [Module2])
+    }
+  end
+
   def hibernate_on_literal_module(schema), do: :erlang.hibernate(Module2, :build, [schema])
 
   def hibernate_on_literal_module_with_variable_args(args),

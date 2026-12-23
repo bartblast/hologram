@@ -60,6 +60,27 @@ defmodule Hologram.Compiler.Bytecode.NamedTargetsTest do
       end
     end
 
+    test "functions that put an argument in front of the args list" do
+      for {module, function, arity, index} <- [
+            {Agent, :cast, 4, 1},
+            {Agent, :get, 4, 1},
+            {Agent, :get_and_update, 5, 1},
+            {Agent, :update, 4, 1},
+            {Task, :async_stream, 5, 1},
+            {Task.Supervisor, :async_stream, 5, 2},
+            {Task.Supervisor, :async_stream_nolink, 6, 2}
+          ] do
+        instructions = [
+          {:put_list, {:integer, 1}, nil, {:x, index + 2}},
+          {:move, {:atom, :w}, {:x, index + 1}},
+          {:move, {:atom, :m}, {:x, index}},
+          {:call_ext, arity, {:extfunc, module, function, arity}}
+        ]
+
+        assert list(instructions) == [{:m, :w, 2}]
+      end
+    end
+
     test "spawn_request/4 whose third argument is unknown" do
       instructions = [
         {:move, {:atom, :m}, {:x, 0}},
