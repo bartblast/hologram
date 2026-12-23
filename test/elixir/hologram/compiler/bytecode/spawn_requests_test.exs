@@ -428,29 +428,39 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
 
   describe "server calls, to another node and to the own node" do
     # Gives the result or what was raised, and the next message, since nothing may be left behind.
-    defp assert_server_calls_like_beam(module, requests, names_with_results, tmp_dir) do
-      source =
-        source(module, "f/1", """
-        f(Name) ->
-          Result = try request(Name) catch Class:Reason -> {Class, Reason} end,
-          {Result, next()}.
-        #{requests}
-        """)
+    defp server_calls_source(module, requests) do
+      source(module, "f/1", """
+      f(Name) ->
+        Result = try request(Name) catch Class:Reason -> {Class, Reason} end,
+        {Result, next()}.
+      #{requests}
+      """)
+    end
 
-      calls = Enum.map(names_with_results, fn {name, _result} -> {:f, [name]} end)
-      results = Enum.map(names_with_results, fn {_name, result} -> {:ok, {result, :none}} end)
+    defp server_calls_with_results(names_with_results) do
+      Enum.unzip(
+        for {name, result} <- names_with_results do
+          {{:f, [name]}, {:ok, {result, :none}}}
+        end
+      )
+    end
 
+    defp server_call_modules do
       modules =
         [GenServer, Node, Process, :erts_internal, :gen, :gen_server, :lists] ++
           [:net_adm, :net_kernel, :rpc]
 
-      other_modules =
-        Enum.map(modules, fn other_module ->
-          {^other_module, binary, _file} = :code.get_object_code(other_module)
-          binary
-        end)
+      Enum.map(modules, fn module ->
+        {^module, binary, _file} = :code.get_object_code(module)
+        binary
+      end)
+    end
 
-      assert assert_waits_like_beam(source, calls, tmp_dir, other_modules) == results
+    defp assert_server_calls_like_beam(module, requests, names_with_results, tmp_dir) do
+      source = server_calls_source(module, requests)
+      {calls, results} = server_calls_with_results(names_with_results)
+
+      assert assert_waits_like_beam(source, calls, tmp_dir, server_call_modules()) == results
     end
 
     test "GenServer.call/2,3", %{tmp_dir: tmp_dir} do
@@ -518,6 +528,35 @@ defmodule Hologram.Compiler.Bytecode.SpawnRequestsTest do
         names_with_results,
         tmp_dir
       )
+    end
+
+    # Client-only, since the BEAM takes nonode@nohost for its own node.
+    test "to nonode@nohost, the node of a server without distribution", %{tmp_dir: tmp_dir} do
+      requests = """
+      request(gen_server_call) -> 'Elixir.GenServer':call({n, nonode@nohost}, m);
+      request(server_call) -> rpc:server_call(nonode@nohost, n, reply, m);
+      request(multi_server_call) -> rpc:multi_server_call([nonode@nohost], n, m).
+      """
+
+      names_with_results = [
+        gen_server_call:
+          {:exit,
+           {{:nodedown, :nonode@nohost}, {GenServer, :call, [{:n, :nonode@nohost}, :m, 5000]}}},
+        server_call: {:error, :nodedown},
+        multi_server_call: {[], [:nonode@nohost]}
+      ]
+
+      binary =
+        :requests_test_server_call_nonode
+        |> server_calls_source(requests)
+        |> compile_erlang()
+
+      {calls, results} = server_calls_with_results(names_with_results)
+      {:erlang, erlang, _file} = :code.get_object_code(:erlang)
+      other_modules = [erlang | server_call_modules()]
+
+      assert run_js(binary, calls, tmp_dir, pausable: :all, other_modules: other_modules) ==
+               results
     end
   end
 

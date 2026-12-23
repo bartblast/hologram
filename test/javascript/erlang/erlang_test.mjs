@@ -25207,6 +25207,22 @@ describe("Erlang", () => {
       ]);
     });
 
+    // Client-only, since the BEAM takes nonode@nohost for its own node
+    it("sends DOWN with noconnection at once for a name on nonode@nohost, also one a process has here", () => {
+      const item = Type.tuple([name, Type.atom("nonode@nohost")]);
+
+      const ref1 = monitor(processAtom, item);
+      Scheduler.register(name, spawnWaiting());
+      const ref2 = monitor(processAtom, item);
+
+      assert.deepStrictEqual(mailbox(), [
+        downMessage(ref1, processAtom, item, Type.atom("noconnection")),
+        downMessage(ref2, processAtom, item, Type.atom("noconnection")),
+      ]);
+
+      assert.isNull(Scheduler.current().monitors);
+    });
+
     it("monitors a process by its name, also given with the client's node", () => {
       const process = spawnWaiting();
       const namedItem = Type.tuple([name, clientNode]);
@@ -25362,6 +25378,15 @@ describe("Erlang", () => {
           buildArgumentErrorMsg(2, "not a port"),
         );
       }
+    });
+
+    // Client-only, since the BEAM takes nonode@nohost for its own node
+    it("raises ArgumentError if a port item is a name on nonode@nohost", () => {
+      assertBoxedError(
+        () => monitor(port, Type.tuple([name, Type.atom("nonode@nohost")])),
+        "ArgumentError",
+        buildArgumentErrorMsg(2, "not a port"),
+      );
     });
 
     it("raises ArgumentError if a port item is a port of another node", () => {

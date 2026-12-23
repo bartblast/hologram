@@ -1743,9 +1743,21 @@ const Erlang = {
     } else if (
       Type.isTuple(item) &&
       Type.tupleSize(item) === 2 &&
-      Type.isAtom(Type.tupleGet(item, 0)) &&
-      Interpreter.isStrictlyEqual(Type.tupleGet(item, 1), node)
+      Type.tupleToArray(item).every(Type.isAtom)
     ) {
+      const itemNode = Type.atomToString(Type.tupleGet(item, 1));
+
+      // A node without distribution raises badarg for a name on any other node. This one is different,
+      // since OTP code takes it for the own node: rpc:server_call/4 checks for it, and then monitors
+      // the name without expecting an error. It's also the node of a server without distribution.
+      if (typeName === "process" && itemNode === "nonode@nohost") {
+        return sendDown(item, "noconnection");
+      }
+
+      if (itemNode !== ERTS.nodeTable.CLIENT_NODE) {
+        raiseBadarg();
+      }
+
       name = Type.tupleGet(item, 0);
     } else {
       raiseBadarg();
