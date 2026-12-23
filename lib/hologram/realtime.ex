@@ -241,7 +241,7 @@ defmodule Hologram.Realtime do
   # the binding against its own node's registry (emitting a {:sub, channel}
   # zero-crossing), signs a receipt under the user_id it holds at delivery time (so
   # the authorization stamp tracks identity at issue time, per the elevation rule),
-  # and pushes {:add_sub_receipts, [{channel, cid, token}]} to the client. Then
+  # and pushes it to the client in an add_sub_receipts event. Then
   # gossips a cluster-wide tombstone auto-purge for both the binding-level key
   # {identity, channel, cid} and the channel-wide key {identity, channel} - the
   # re-grant supersedes any prior revocation. The purge fires regardless of whether

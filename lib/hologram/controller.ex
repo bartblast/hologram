@@ -829,7 +829,7 @@ defmodule Hologram.Controller do
   def handle_subsequent_page_request(initial_conn, page_module) do
     conn = PlugConnUtils.init_conn(initial_conn)
 
-    {instance_id, client_claimed_sub_keys, client_build, prefetch?, switch_number} =
+    {instance_id, client_claimed_sub_keys, client_build, prefetch?, switch_number, last_grant} =
       extract_page_request_payload(conn)
 
     if other_build?(client_build) do
@@ -841,7 +841,8 @@ defmodule Hologram.Controller do
         instance_id,
         client_claimed_sub_keys,
         prefetch?,
-        switch_number
+        switch_number,
+        last_grant
       )
     end
   end
@@ -852,7 +853,8 @@ defmodule Hologram.Controller do
          instance_id,
          client_claimed_sub_keys,
          prefetch?,
-         switch_number
+         switch_number,
+         last_grant
        ) do
     # The route params travel in the query string here too, since the client asks for the page by
     # its module, not by its URL.
@@ -864,6 +866,7 @@ defmodule Hologram.Controller do
     renderer_opts = [
       initial_page?: false,
       instance_id: instance_id,
+      last_grant: last_grant,
       prefetch?: prefetch?,
       switch_number: switch_number
     ]
@@ -893,6 +896,9 @@ defmodule Hologram.Controller do
   that switches the tab's subscriptions. The connection refuses the replacement when it already knows
   a higher number, from another replacement or from its own start. A client on an earlier release
   sends none, and its replacement always applies.
+
+  Next to the number it can carry the last subscription granted from outside a handler that the client
+  had heard of. The connection keeps the ones granted later, which the client couldn't name.
 
   There is no CSRF check, as the SSE handshake and the page request have none: the receipts are signed
   for the instance, so the request can bind only what they name, and clearing the bindings takes an
@@ -925,7 +931,8 @@ defmodule Hologram.Controller do
             receipts,
             session_id,
             Session.get_user_id(conn),
-            extract_switch_number(payload)
+            extract_switch_number(payload),
+            extract_last_grant(payload)
           )
 
           conn
@@ -1308,17 +1315,26 @@ defmodule Hologram.Controller do
   # behind the replacements can be handled in any order, so each carries the number the client gave to
   # its request, and the connection refuses one lower than the number it already knows. A request of a
   # client on an earlier release has no number, and its replacement always applies. Nothing is awaited.
-  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id, nil) do
+  #
+  # The last grant goes along for the connection to tell which subscriptions the client hadn't heard of
+  # (see `extract_last_grant/1`).
+  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id, nil, _last_grant) do
     broadcast_to_instance(instance_id, {:replace_subscriptions, sub_keys, user_id})
   end
 
   # The second message is a copy for a rolling deploy: a connection on an earlier release ignores the
   # numbered message and applies the copy. A connection on this release ignores the copy, which it
   # tells from a replacement with no number by the keys being a MapSet.
-  defp broadcast_subscription_replacement(instance_id, sub_keys, user_id, switch_number) do
+  defp broadcast_subscription_replacement(
+         instance_id,
+         sub_keys,
+         user_id,
+         switch_number,
+         last_grant
+       ) do
     broadcast_to_instance(
       instance_id,
-      {:replace_subscriptions, sub_keys, user_id, switch_number}
+      {:replace_subscriptions, sub_keys, user_id, switch_number, last_grant}
     )
 
     broadcast_to_instance(
@@ -1349,7 +1365,12 @@ defmodule Hologram.Controller do
     case run_result do
       {:rendered, conn, %{server_struct: rendered_server_struct}} ->
         if !renderer_opts[:prefetch?],
-          do: publish_subscriptions(rendered_server_struct, renderer_opts[:switch_number])
+          do:
+            publish_subscriptions(
+              rendered_server_struct,
+              renderer_opts[:switch_number],
+              renderer_opts[:last_grant]
+            )
 
         publish_identity_change(conn, server_struct, rendered_server_struct)
         Realtime.flush_broadcasts(rendered_server_struct)
@@ -1722,7 +1743,8 @@ defmodule Hologram.Controller do
   # currently hold in its subscription receipt registry, the build the tab runs,
   # which a tab with no data layer doesn't send, whether the page is only prefetched,
   # which a client sends just for a prefetch, under a string key (see `Client.buildPageRequestPayload`),
-  # and the number of the subscription switch (see `extract_switch_number/1`).
+  # the number of the subscription switch (see `extract_switch_number/1`),
+  # and the last grant the client had heard of (see `extract_last_grant/1`).
   defp extract_page_request_payload(%Plug.Conn{body_params: %{"_json" => json}}) do
     %{instance_id: instance_id, client_claimed_sub_keys: client_claimed_sub_keys} =
       payload = Deserializer.deserialize(json)
@@ -1733,7 +1755,23 @@ defmodule Hologram.Controller do
     }
 
     {instance_id, client_claimed_sub_keys, client_build, Map.get(payload, "prefetch?", false),
-     extract_switch_number(payload)}
+     extract_switch_number(payload), extract_last_grant(payload)}
+  end
+
+  # The last subscription granted from outside a handler that the client had heard of when it sent a
+  # request that switches its subscriptions, as `{handshake_id, last_grant_id}`. The ids are comparable
+  # only within one stream, so the handshake id names the stream it heard them on. Nil when either is
+  # missing or malformed, as from a client on an earlier release or one with no stream yet. Under string
+  # keys, for the reason `extract_switch_number/1` gives.
+  defp extract_last_grant(payload) do
+    case payload do
+      %{"last_grant_id" => last_grant_id, "stream_handshake_id" => handshake_id}
+      when is_integer(last_grant_id) and is_binary(handshake_id) ->
+        {handshake_id, last_grant_id}
+
+      _no_last_grant ->
+        nil
+    end
   end
 
   # The number the client gave to a request that switches its subscriptions, nil when it gave none, as
@@ -2146,14 +2184,15 @@ defmodule Hologram.Controller do
   # Replaces the instance's whole set of subscriptions with the ones its new page declares. Not called
   # for a prefetched page, which isn't the tab's page yet. A miss is legitimate on an initial render,
   # where no connection exists yet and the receipts ride the response into the handshake.
-  defp publish_subscriptions(%Server{instance_id: nil}, _switch_number), do: :ok
+  defp publish_subscriptions(%Server{instance_id: nil}, _switch_number, _last_grant), do: :ok
 
-  defp publish_subscriptions(server, switch_number) do
+  defp publish_subscriptions(server, switch_number, last_grant) do
     broadcast_subscription_replacement(
       server.instance_id,
       server.subscriptions,
       server.user_id,
-      switch_number
+      switch_number,
+      last_grant
     )
   end
 
@@ -2272,13 +2311,20 @@ defmodule Hologram.Controller do
 
   # Every binding is tagged with the current user, the ones of anonymous receipts included, as a page
   # request tags them.
-  defp replace_subscriptions(instance_id, receipts, session_id, user_id, switch_number) do
+  defp replace_subscriptions(
+         instance_id,
+         receipts,
+         session_id,
+         user_id,
+         switch_number,
+         last_grant
+       ) do
     {validated_bindings, _refreshed_receipts} =
       verify_and_refresh_receipts(receipts, instance_id, session_id, user_id)
 
     sub_keys = Enum.map(validated_bindings, fn {sub_key, _authorizing_user_id} -> sub_key end)
 
-    broadcast_subscription_replacement(instance_id, sub_keys, user_id, switch_number)
+    broadcast_subscription_replacement(instance_id, sub_keys, user_id, switch_number, last_grant)
   end
 
   # A path param wins over a query param of the same name: the route names it, so the path is

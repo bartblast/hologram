@@ -502,7 +502,7 @@ defmodule Hologram.ControllerTest do
   # numbered replacement, as the connection does.
   defp apply_subscription_replacements(instance_id) do
     receive do
-      {:replace_subscriptions, sub_keys, user_id, switch_number} ->
+      {:replace_subscriptions, sub_keys, user_id, switch_number, _last_grant} ->
         SubscriptionRegistry.replace_bindings(instance_id, sub_keys, user_id, switch_number)
         [sub_keys | apply_subscription_replacements(instance_id)]
 
@@ -673,6 +673,14 @@ defmodule Hologram.ControllerTest do
     )
   end
 
+  # What a client sends of the last grant it heard of, with the id given as the serialized term.
+  defp last_grant_entries(serialized_grant_id) do
+    [
+      last_grant_id: serialized_grant_id,
+      stream_handshake_id: "b0#{binary_to_hex("test-handshake-id")}"
+    ]
+  end
+
   # Sets when the registry entry's bindings were last replaced, so a test can place a command's
   # start before or after it without depending on the clock.
   defp mark_replaced_at(instance_id, replaced_at) do
@@ -683,7 +691,7 @@ defmodule Hologram.ControllerTest do
 
   # The extra entries are the tab's data model digest and protocol version, which a tab with no data
   # layer doesn't send, the prefetch flag, which only a prefetch sends, and the number of the
-  # subscription switch, given as the serialized term.
+  # subscription switch and the last grant, given as serialized terms.
   defp page_request_body(instance_id, client_claimed_sub_keys, extra_entries \\ []) do
     serialized_keys =
       Enum.map(client_claimed_sub_keys, fn {channel, cid} ->
@@ -695,7 +703,7 @@ defmodule Hologram.ControllerTest do
         {:data_model_digest, digest} -> ["adata_model_digest", "b0#{binary_to_hex(digest)}"]
         {:prefetch?, prefetch?} -> ["b0#{binary_to_hex("prefetch?")}", "a#{prefetch?}"]
         {:protocol_version, version} -> ["aprotocol_version", "i#{version}"]
-        {:switch_number, serialized_number} -> switch_number_entry(serialized_number)
+        {_key, _serialized_term} = entry -> string_key_entry(entry)
       end)
 
     [
@@ -959,9 +967,19 @@ defmodule Hologram.ControllerTest do
     :ok
   end
 
+  # A payload entry under a string key, with its value given as the serialized term.
+  defp string_key_entry({key, serialized_term}) do
+    key_hex =
+      key
+      |> to_string()
+      |> binary_to_hex()
+
+    ["b0#{key_hex}", serialized_term]
+  end
+
   # The payload entry of the subscription switch's number, given as the serialized term.
   defp switch_number_entry(serialized_number) do
-    ["b0#{binary_to_hex("switch_number")}", serialized_number]
+    string_key_entry({:switch_number, serialized_number})
   end
 
   setup do
@@ -8793,7 +8811,7 @@ defmodule Hologram.ControllerTest do
       end
 
       assert subscription_replacements() == [
-               {:replace_subscriptions, [], nil, 20},
+               {:replace_subscriptions, [], nil, 20, nil},
                {:replace_subscriptions, MapSet.new(), nil}
              ]
     end
@@ -9191,7 +9209,7 @@ defmodule Hologram.ControllerTest do
       request_module_20(switch_number: "i20")
 
       assert [
-               {:replace_subscriptions, sub_keys, nil, 20},
+               {:replace_subscriptions, sub_keys, nil, 20, nil},
                {:replace_subscriptions, %MapSet{} = copied_sub_keys, nil}
              ] = subscription_replacements()
 
@@ -9202,7 +9220,35 @@ defmodule Hologram.ControllerTest do
     test "asks for a numbered replacement for an error page when the request has a number" do
       request_module_67(switch_number: "i20")
 
-      assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7, 20}
+      assert_received {:replace_subscriptions, [{:room_error_page, "page"}], 7, 20, nil}
+    end
+
+    test "passes on the last grant the client had heard of" do
+      request_module_20([switch_number: "i20"] ++ last_grant_entries("i15"))
+
+      assert [
+               {:replace_subscriptions, _sub_keys, nil, 20, {"test-handshake-id", 15}},
+               {:replace_subscriptions, %MapSet{}, nil}
+             ] = subscription_replacements()
+    end
+
+    test "takes a last grant with a missing or malformed part for none" do
+      handshake_id = "b0#{binary_to_hex("test-handshake-id")}"
+
+      Enum.each(
+        [
+          [last_grant_id: "i15"],
+          [stream_handshake_id: handshake_id],
+          [last_grant_id: "f15.5", stream_handshake_id: handshake_id],
+          [last_grant_id: "b0#{binary_to_hex("15")}", stream_handshake_id: handshake_id],
+          [last_grant_id: "i15", stream_handshake_id: "i1"]
+        ],
+        fn entries ->
+          request_module_20([switch_number: "i20"] ++ entries)
+
+          assert_received {:replace_subscriptions, _sub_keys, nil, 20, nil}
+        end
+      )
     end
 
     test "asks for a replacement with no number when the request has none" do
@@ -9211,7 +9257,7 @@ defmodule Hologram.ControllerTest do
       assert_received {:replace_subscriptions, sub_keys, nil}
       assert is_list(sub_keys)
 
-      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
       refute_received {:replace_subscriptions, _sub_keys, _user_id}
     end
 
@@ -9222,7 +9268,7 @@ defmodule Hologram.ControllerTest do
         assert_received {:replace_subscriptions, sub_keys, nil}
         assert is_list(sub_keys)
 
-        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
         refute_received {:replace_subscriptions, _sub_keys, _user_id}
       end)
     end
@@ -9230,7 +9276,7 @@ defmodule Hologram.ControllerTest do
     test "asks for no replacement for a prefetched page with a number" do
       request_module_14([], prefetch?: true, switch_number: "i20")
 
-      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+      refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
       refute_received {:replace_subscriptions, _sub_keys, _user_id}
     end
 
@@ -9330,9 +9376,18 @@ defmodule Hologram.ControllerTest do
       post_subscriptions("test-instance-id", session, [receipt], [switch_number_entry("i20")])
 
       assert subscription_replacements() == [
-               {:replace_subscriptions, [{:room_a, "page"}], "test-user-id", 20},
+               {:replace_subscriptions, [{:room_a, "page"}], "test-user-id", 20, nil},
                {:replace_subscriptions, MapSet.new([{:room_a, "page"}]), "test-user-id"}
              ]
+    end
+
+    test "passes on the last grant the client had heard of", %{session: session} do
+      extra_entries =
+        Enum.map([switch_number: "i20"] ++ last_grant_entries("i15"), &string_key_entry/1)
+
+      post_subscriptions("test-instance-id", session, [], extra_entries)
+
+      assert_received {:replace_subscriptions, [], "test-user-id", 20, {"test-handshake-id", 15}}
     end
 
     test "takes a number that isn't an integer for none", %{session: session} do
@@ -9344,7 +9399,7 @@ defmodule Hologram.ControllerTest do
         ])
 
         assert_received {:replace_subscriptions, [{:room_a, "page"}], "test-user-id"}
-        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number}
+        refute_received {:replace_subscriptions, _sub_keys, _user_id, _switch_number, _last_grant}
         refute_received {:replace_subscriptions, _sub_keys, _user_id}
       end)
     end

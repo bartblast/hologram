@@ -311,15 +311,6 @@ defmodule Hologram.Realtime.SSE do
     sync_session = Keyword.get(opts, :sync_session)
 
     receive do
-      {:add_sub_receipts, receipts} ->
-        id = System.unique_integer([:positive, :monotonic])
-        chunk_data = encode_add_sub_receipts_envelope(id, receipts)
-
-        case Plug.Conn.chunk(conn, chunk_data) do
-          {:ok, conn} -> {:cont, conn}
-          {:error, _reason} -> {:halt, conn}
-        end
-
       # A frame or marker of the sync session, encoded by the session (see `Hologram.Sync.Outbox`)
       # and written as it came. The session is told once it is written, since it sends no more than
       # a few ahead of what this stream has written.
@@ -397,14 +388,18 @@ defmodule Hologram.Realtime.SSE do
       # A subscription granted from outside any handler. The binding is registered and
       # its receipt signed here rather than by the grantor, so the authorization carries
       # the identity this connection holds at delivery time.
+      #
+      # The event's id is recorded with the binding. The client names the last such id it heard of
+      # when it asks for a page, which tells a later switch whether the client knew of this
+      # subscription.
       {:add_subscription, channel, cid} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
+        id = System.unique_integer([:positive, :monotonic])
 
-        SubscriptionRegistry.apply_deltas(instance_id, [{channel, cid}], [], user_id)
+        SubscriptionRegistry.grant_binding(instance_id, {channel, cid}, user_id, id, self())
 
         token = Receipt.issue(channel, cid, instance_id, user_id)
-        id = System.unique_integer([:positive, :monotonic])
         chunk_data = encode_add_sub_receipts_envelope(id, [{channel, cid, token}])
 
         case Plug.Conn.chunk(conn, chunk_data) do
@@ -631,23 +626,29 @@ defmodule Hologram.Realtime.SSE do
         end
 
       # A page render declares the complete subscription set, and so does a prefetched
-      # page when it mounts, so the bindings are replaced rather than folded. Nothing is
-      # answered - the renderer computed the client's diff without the registry.
+      # page when it mounts, so the bindings are replaced rather than folded. The renderer
+      # computed the client's diff without the registry.
       #
       # The number is the one the client gave to the request, and the registry refuses a
       # switch that arrives after one with a higher number.
-      {:replace_subscriptions, new_sub_keys, authorizing_user_id, switch_number} ->
+      #
+      # The last grant is what the client had heard of when it sent the request. A subscription
+      # granted later is kept, which the client expects. So it's told only of the ones that were
+      # refused, since they were made for another user than the page was requested as.
+      {:replace_subscriptions, new_sub_keys, authorizing_user_id, switch_number, last_grant} ->
         conn = Plug.Conn.fetch_query_params(conn)
         instance_id = conn.query_params["instance_id"]
 
-        SubscriptionRegistry.replace_bindings(
-          instance_id,
-          new_sub_keys,
-          authorizing_user_id,
-          switch_number
-        )
+        refused_keys =
+          SubscriptionRegistry.replace_bindings(
+            instance_id,
+            new_sub_keys,
+            authorizing_user_id,
+            switch_number,
+            own_last_grant_id(conn, last_grant)
+          )
 
-        {:cont, conn}
+        emit_sub_receipt_drops(conn, refused_keys)
 
       # The copy of a numbered switch, sent during a rolling deploy for connections on an
       # earlier release, which don't know the numbered message. The numbered one came for this
@@ -1218,6 +1219,12 @@ defmodule Hologram.Realtime.SSE do
       Phoenix.PubSub.unsubscribe(Hologram.PubSub, topic)
     end)
 
+    emit_sub_receipt_drops(conn, keys)
+  end
+
+  defp emit_sub_receipt_drops(conn, []), do: {:cont, conn}
+
+  defp emit_sub_receipt_drops(conn, keys) do
     id = System.unique_integer([:positive, :monotonic])
     chunk_data = encode_drop_sub_receipts_envelope(id, keys)
 
@@ -1304,19 +1311,7 @@ defmodule Hologram.Realtime.SSE do
       Phoenix.PubSub.unsubscribe(Hologram.PubSub, topic)
     end)
 
-    case dropped_keys do
-      [] ->
-        {:cont, conn}
-
-      _keys ->
-        id = System.unique_integer([:positive, :monotonic])
-        chunk_data = encode_drop_sub_receipts_envelope(id, dropped_keys)
-
-        case Plug.Conn.chunk(conn, chunk_data) do
-          {:ok, conn} -> {:cont, conn}
-          {:error, _reason} -> {:halt, conn}
-        end
-    end
+    emit_sub_receipt_drops(conn, dropped_keys)
   end
 
   defp maybe_send_resync(nil), do: :ok
@@ -1439,6 +1434,14 @@ defmodule Hologram.Realtime.SSE do
       nil -> base
       user_id -> [{:user, user_id} | base]
     end
+  end
+
+  # The id of the last grant the client had heard of, or nil when it heard it on another stream, whose
+  # ids say nothing about what this one sent.
+  defp own_last_grant_id(_conn, nil), do: nil
+
+  defp own_last_grant_id(conn, {handshake_id, last_grant_id}) do
+    if conn.query_params["handshake_id"] == handshake_id, do: last_grant_id
   end
 
   # Kept beside the session it is of: one replaced on a change of identity takes its requests with
