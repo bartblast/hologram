@@ -5,6 +5,7 @@ defmodule Hologram.Realtime.SSE do
 
   alias Hologram.Assets.ChunkRegistry
   alias Hologram.Assets.PathRegistry, as: AssetPathRegistry
+  alias Hologram.Auth
   alias Hologram.Component.Action
   alias Hologram.DB.Instance
   alias Hologram.DB.Instance.Store
@@ -21,6 +22,7 @@ defmodule Hologram.Realtime.SSE do
   alias Hologram.Runtime.ReplicaIdentity
   alias Hologram.Runtime.Serializer
   alias Hologram.Runtime.Session
+  alias Hologram.Server
   alias Hologram.StaleDataModelError
   alias Hologram.Sync.Catchup
   alias Hologram.Sync.Cursor
@@ -96,13 +98,37 @@ defmodule Hologram.Realtime.SSE do
   the struct types in the params need under `chunks` (see
   `Hologram.Assets.ChunkRegistry`), which the client loads before it runs the actions.
 
+  The object also holds the broadcast's own id under `id`, the same on every stream that
+  carries the broadcast and nil when a node on an earlier release sent it, and under
+  `owner` the user who authorized the cids' subscriptions, as `Hologram.Auth.actor_key/1`
+  writes it, nil when nobody was logged in.
+
   The cids list lets the client iterate per-cid dispatch from a single
   bundled chunk rather than receiving one `event: action` per matching cid.
   """
-  @spec encode_broadcast_envelope(integer, atom, map, [String.t()]) :: String.t()
-  def encode_broadcast_envelope(id, action_name, params, cids) do
-    serialized_tuple = serialize_to_fragment({action_name, params, cids})
-    data = Jason.encode!(%{chunks: ChunkRegistry.lookup_term(params), data: serialized_tuple})
+  @spec encode_broadcast_envelope(
+          integer,
+          String.t() | nil,
+          Server.identity_id() | nil,
+          atom,
+          map,
+          [String.t()]
+        ) :: String.t()
+  def encode_broadcast_envelope(
+        id,
+        broadcast_id,
+        authorizing_user_id,
+        action_name,
+        params,
+        cids
+      ) do
+    data =
+      Jason.encode!(%{
+        chunks: ChunkRegistry.lookup_term(params),
+        data: serialize_to_fragment({action_name, params, cids}),
+        id: broadcast_id,
+        owner: Auth.actor_key(authorizing_user_id)
+      })
 
     "event: broadcast\nid: #{id}\ndata: #{data}\n\n"
   end
@@ -460,10 +486,34 @@ defmodule Hologram.Realtime.SSE do
         else
           bindings = SubscriptionRegistry.bindings_of(instance_id) || %{}
 
-          matching_cids =
-            for {{ch, cid}, _user_id} <- bindings, ch == channel, do: cid
+          # One event per authorizing user, as each event names one owner.
+          cids_by_authorizing_user_id =
+            bindings
+            |> Enum.filter(fn {{ch, _cid}, _user_id} -> ch == channel end)
+            |> Enum.group_by(
+              fn {_sub_key, authorizing_user_id} -> authorizing_user_id end,
+              fn {{_channel, cid}, _user_id} -> cid end
+            )
 
-          dispatch_broadcast_to_cids(conn, action_name, params, matching_cids)
+          broadcast_id = broadcast_id(excluded_identities)
+
+          Enum.reduce_while(
+            cids_by_authorizing_user_id,
+            {:cont, conn},
+            fn {authorizing_user_id, cids}, {:cont, acc_conn} ->
+              result =
+                dispatch_broadcast_to_cids(
+                  acc_conn,
+                  broadcast_id,
+                  authorizing_user_id,
+                  action_name,
+                  params,
+                  cids
+                )
+
+              {elem(result, 0), result}
+            end
+          )
         end
 
       {:close, _reason} ->
@@ -1169,6 +1219,12 @@ defmodule Hologram.Realtime.SSE do
 
   defp adapter_for(_conn), do: Adapters.Passive
 
+  # Nil for a broadcast from a node on an earlier release, which sends no id
+  # (see `Hologram.Realtime.publish/4`).
+  defp broadcast_id([{:broadcast, id} | _excluded_identities]), do: id
+
+  defp broadcast_id(_excluded_identities), do: nil
+
   defp claimed_identity(conn) do
     {
       conn.query_params["instance_id"],
@@ -1177,11 +1233,18 @@ defmodule Hologram.Realtime.SSE do
     }
   end
 
-  defp dispatch_broadcast_to_cids(conn, _action_name, _params, []), do: {:cont, conn}
-
-  defp dispatch_broadcast_to_cids(conn, action_name, params, cids) do
+  defp dispatch_broadcast_to_cids(
+         conn,
+         broadcast_id,
+         authorizing_user_id,
+         action_name,
+         params,
+         cids
+       ) do
     id = System.unique_integer([:positive, :monotonic])
-    chunk = encode_broadcast_envelope(id, action_name, params, cids)
+
+    chunk =
+      encode_broadcast_envelope(id, broadcast_id, authorizing_user_id, action_name, params, cids)
 
     case Plug.Conn.chunk(conn, chunk) do
       {:ok, conn} -> {:cont, conn}

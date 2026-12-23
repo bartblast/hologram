@@ -355,9 +355,16 @@ defmodule Hologram.Realtime do
 
   defp prepend_identity(identities, kind, id), do: [{kind, id} | identities]
 
+  # Each broadcast has an id of its own, by which a client that gets it on two streams runs it
+  # once. The id travels as the first of the excluded identities rather than in a slot of its own,
+  # because a node on an earlier release ignores a message of another shape, which would lose the
+  # broadcast during a rolling deploy. Such a node only looks for its connection's identities in
+  # the list, so the extra entry changes nothing there.
   defp publish(channel, action_name, params, excluded_identities) do
     topic = channel_topic(channel)
-    message = {:broadcast_action, channel, action_name, Map.new(params), excluded_identities}
+    exclusions = [{:broadcast, UUID.uuid4()} | excluded_identities]
+    message = {:broadcast_action, channel, action_name, Map.new(params), exclusions}
+
     Phoenix.PubSub.broadcast(Hologram.PubSub, topic, message)
   end
 

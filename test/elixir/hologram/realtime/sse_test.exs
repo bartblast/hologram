@@ -304,19 +304,21 @@ defmodule Hologram.Realtime.SSETest do
     end
   end
 
-  describe "encode_broadcast_envelope/4" do
+  describe "encode_broadcast_envelope/6" do
     test "names the chunks the struct types in the params need" do
       params = %{time: ~T[12:34:56]}
       serialized = Serializer.serialize!({:append, params, ["chat"]})
       expected = Jason.decode!(serialized)
 
       assert 42
-             |> encode_broadcast_envelope(:append, params, ["chat"])
+             |> encode_broadcast_envelope(nil, nil, :append, params, ["chat"])
              |> decode_envelope() ==
                {"broadcast", 42,
                 %{
                   "chunks" => ["AAAAAAAA", "CCCCCCCC"],
-                  "data" => expected
+                  "data" => expected,
+                  "id" => nil,
+                  "owner" => nil
                 }}
     end
 
@@ -325,8 +327,10 @@ defmodule Hologram.Realtime.SSETest do
       expected = Jason.decode!(serialized)
 
       assert 42
-             |> encode_broadcast_envelope(:append, %{text: "hi"}, ["chat"])
-             |> decode_envelope() == {"broadcast", 42, %{"chunks" => [], "data" => expected}}
+             |> encode_broadcast_envelope(nil, nil, :append, %{text: "hi"}, ["chat"])
+             |> decode_envelope() ==
+               {"broadcast", 42,
+                %{"chunks" => [], "data" => expected, "id" => nil, "owner" => nil}}
     end
 
     test "wraps a multi-cid payload in a broadcast SSE event envelope" do
@@ -335,8 +339,10 @@ defmodule Hologram.Realtime.SSETest do
       expected = Jason.decode!(serialized)
 
       assert 42
-             |> encode_broadcast_envelope(:append, %{text: "hi"}, cids)
-             |> decode_envelope() == {"broadcast", 42, %{"chunks" => [], "data" => expected}}
+             |> encode_broadcast_envelope(nil, nil, :append, %{text: "hi"}, cids)
+             |> decode_envelope() ==
+               {"broadcast", 42,
+                %{"chunks" => [], "data" => expected, "id" => nil, "owner" => nil}}
     end
 
     test "handles empty params" do
@@ -344,8 +350,17 @@ defmodule Hologram.Realtime.SSETest do
       expected = Jason.decode!(serialized)
 
       assert 1
-             |> encode_broadcast_envelope(:ping, %{}, ["page"])
-             |> decode_envelope() == {"broadcast", 1, %{"chunks" => [], "data" => expected}}
+             |> encode_broadcast_envelope(nil, nil, :ping, %{}, ["page"])
+             |> decode_envelope() ==
+               {"broadcast", 1,
+                %{"chunks" => [], "data" => expected, "id" => nil, "owner" => nil}}
+    end
+
+    test "carries the broadcast's id and the key of the user who authorized the subscriptions" do
+      envelope = encode_broadcast_envelope(42, "my-broadcast-id", 7, :ping, %{}, ["page"])
+
+      assert {"broadcast", 42, %{"id" => "my-broadcast-id", "owner" => "i7"}} =
+               decode_envelope(envelope)
     end
 
     test "replaces server-only attribute values in the broadcast params with the sentinel" do
@@ -356,7 +371,7 @@ defmodule Hologram.Realtime.SSETest do
         token: "tok_M6zY"
       }
 
-      envelope = encode_broadcast_envelope(42, :append, %{row: row}, ["chat"])
+      envelope = encode_broadcast_envelope(42, nil, nil, :append, %{row: row}, ["chat"])
 
       assert String.contains?(envelope, @server_only_token)
       refute String.contains?(envelope, "note_secret_v2")
@@ -1289,6 +1304,70 @@ defmodule Hologram.Realtime.SSETest do
                decode_envelope(updated_conn.resp_body)
     end
 
+    test "emits one event per authorizing user, all with the broadcast's id" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id, user_id: 7)
+      channel = {:room, 1}
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        nil,
+        7,
+        self(),
+        [{{channel, "chat"}, nil}, {{channel, "minimap"}, 7}, {{channel, "sidebar"}, 7}]
+      )
+
+      send(
+        self(),
+        {:broadcast_action, channel, :my_action, %{}, [{:broadcast, "my-broadcast-id"}]}
+      )
+
+      {:cont, updated_conn} = process_message(conn, nil, 7)
+
+      events =
+        updated_conn.resp_body
+        |> String.split(~r/(?<=\n\n)/, trim: true)
+        |> Enum.map(fn chunk ->
+          {"broadcast", _id, data} = decode_envelope(chunk)
+          {data["owner"], data["id"], data["data"]}
+        end)
+        |> Enum.sort()
+
+      serialized_anonymous_data = Serializer.serialize!({:my_action, %{}, ["chat"]})
+      anonymous_data = Jason.decode!(serialized_anonymous_data)
+
+      serialized_user_data = Serializer.serialize!({:my_action, %{}, ["minimap", "sidebar"]})
+      user_data = Jason.decode!(serialized_user_data)
+
+      assert events == [
+               {nil, "my-broadcast-id", anonymous_data},
+               {"i7", "my-broadcast-id", user_data}
+             ]
+    end
+
+    test "emits a null id for a broadcast sent without one" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        nil,
+        nil,
+        self(),
+        [{{{:room, 1}, "chat"}, nil}]
+      )
+
+      # A node on an earlier release sends only the excluded identities.
+      send(
+        self(),
+        {:broadcast_action, {:room, 1}, :my_action, %{}, [{:instance, "other-instance"}]}
+      )
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
+
+      assert {"broadcast", _id, %{"id" => nil}} = decode_envelope(updated_conn.resp_body)
+    end
+
     test "emits nothing when no binding matches the broadcast's channel" do
       instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
       conn = prepared_test_conn_with_identities(instance_id: instance_id)
@@ -1374,6 +1453,26 @@ defmodule Hologram.Realtime.SSETest do
       send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, [{:user, user_id}]})
 
       {:cont, updated_conn} = process_message(conn, nil, user_id)
+
+      assert updated_conn.resp_body == ""
+    end
+
+    test "drops the broadcast when an excluded identity follows the broadcast's id" do
+      instance_id = "test-instance-#{:erlang.unique_integer([:positive])}"
+      conn = prepared_test_conn_with_identities(instance_id: instance_id)
+
+      SubscriptionRegistry.attach_connection(
+        instance_id,
+        nil,
+        nil,
+        self(),
+        [{{{:room, 1}, "chat"}, nil}]
+      )
+
+      excluded = [{:broadcast, "my-broadcast-id"}, {:instance, instance_id}]
+      send(self(), {:broadcast_action, {:room, 1}, :my_action, %{}, excluded})
+
+      {:cont, updated_conn} = process_message(conn, nil, nil)
 
       assert updated_conn.resp_body == ""
     end
@@ -2692,7 +2791,7 @@ defmodule Hologram.Realtime.SSETest do
         Realtime.subscribe({:user, 7}, :notifications, "c2")
       end)
 
-      assert_receive {:broadcast_action, :notifications, :ping, %{}, []}
+      assert_receive {:broadcast_action, :notifications, :ping, %{}, [{:broadcast, _id}]}
       assert_receive {:add_subscription, :notifications, "c2"}
     end
 

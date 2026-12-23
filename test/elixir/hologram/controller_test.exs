@@ -651,7 +651,7 @@ defmodule Hologram.ControllerTest do
              ])
 
     assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"},
-                    [{:instance, "my-instance-id"}]}
+                    [{:broadcast, _id}, {:instance, "my-instance-id"}]}
   end
 
   defp assert_subscription_changes_applied(conn) do
@@ -3292,7 +3292,7 @@ defmodule Hologram.ControllerTest do
       execute_command_request(payload)
 
       assert_receive {:broadcast_action, _channel, :my_broadcast_action, %{text: "hi"},
-                      [{:instance, ^instance_id}]}
+                      [{:broadcast, _id}, {:instance, ^instance_id}]}
     end
 
     test "does not fire broadcasts when command raises" do
@@ -3338,7 +3338,7 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 403
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
-                      %{text: "hi"}, []}
+                      %{text: "hi"}, [{:broadcast, _id}]}
     end
 
     test "fires broadcasts queued by middleware that redirects the command, with no self-echoes" do
@@ -3352,7 +3352,7 @@ defmodule Hologram.ControllerTest do
       assert Jason.decode!(conn.resp_body)["selfEchoes"] == serialized_term([])
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
-                      %{text: "hi"}, []}
+                      %{text: "hi"}, [{:broadcast, _id}]}
     end
 
     test "fires a broadcast on a channel subscribed by the middleware that redirects the command, with no self-echoes" do
@@ -3363,7 +3363,8 @@ defmodule Hologram.ControllerTest do
       assert response["selfEchoChannels"] == serialized_term([])
       assert response["selfEchoes"] == serialized_term([])
 
-      assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"}, []}
+      assert_receive {:broadcast_action, :room_b, :my_broadcast_action, %{text: "hi"},
+                      [{:broadcast, _id}]}
     end
 
     test "echoes a broadcast of middleware that ends the command with a 204, and skips the sender" do
@@ -5592,7 +5593,7 @@ defmodule Hologram.ControllerTest do
       |> handle_initial_page_request(Module12)
 
       assert_receive {:broadcast_action, _channel, :page_init_broadcast, %{text: "hi"},
-                      [{:instance, _instance_id}]}
+                      [{:broadcast, _id}, {:instance, _instance_id}]}
     end
 
     test "keeps a content type a plug ahead of Hologram set" do
@@ -7263,7 +7264,7 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 403
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :my_broadcast_action,
-                      %{text: "hi"}, []}
+                      %{text: "hi"}, [{:broadcast, _id}]}
     end
 
     test "fires broadcasts queued by page middleware that ends the request" do
@@ -7274,7 +7275,7 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 403
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :terminal_action,
-                      %{text: "terminal"}, []}
+                      %{text: "terminal"}, [{:broadcast, _id}]}
     end
 
     test "fires broadcasts queued by earlier page middleware when a later one ends the request" do
@@ -7285,7 +7286,7 @@ defmodule Hologram.ControllerTest do
       assert conn.status == 403
 
       assert_receive {:broadcast_action, {:instance, ^instance_id}, :earlier_action,
-                      %{text: "earlier"}, []}
+                      %{text: "earlier"}, [{:broadcast, _id}]}
     end
 
     test "does not fire broadcasts when init/3 raises" do
@@ -7532,11 +7533,14 @@ defmodule Hologram.ControllerTest do
 
       channel = {:instance, instance_id}
 
-      assert broadcasts == [
-               {:broadcast_action, channel, :middleware_action, %{text: "middleware"}, [channel]},
-               {:broadcast_action, channel, :init_action, %{text: "init"}, [channel]},
-               {:broadcast_action, channel, :error_page_action, %{text: "error page"}, [channel]}
-             ]
+      assert [
+               {:broadcast_action, ^channel, :middleware_action, %{text: "middleware"},
+                [{:broadcast, _id_1}, ^channel]},
+               {:broadcast_action, ^channel, :init_action, %{text: "init"},
+                [{:broadcast, _id_2}, ^channel]},
+               {:broadcast_action, ^channel, :error_page_action, %{text: "error page"},
+                [{:broadcast, _id_3}, ^channel]}
+             ] = broadcasts
     end
 
     test "carries self-echoes of the requested page's broadcasts for the error page's subscriptions" do
