@@ -2484,6 +2484,7 @@ export default class Hologram {
       requestedPage,
       scrollPosition,
       subscriptionReceipts,
+      switchNumber,
     } = pageSnapshot;
 
     // A restore swaps the registry while the previous page is still on screen - the mirror of a
@@ -2500,6 +2501,11 @@ export default class Hologram {
 
     App.instanceId = instanceId;
     App.subscriptionReceiptRegistry.populate(subscriptionReceipts);
+
+    // The clock can have gone back since the document that saved the snapshot, whose stream can
+    // still be registered under the same instance id with that document's number. A snapshot taken
+    // before snapshots saved the number has none.
+    Client.switchNumber = Math.max(Client.switchNumber, switchNumber ?? 0);
 
     Hologram.#pageModule = pageModule;
     Hologram.loadingPageModule = null;

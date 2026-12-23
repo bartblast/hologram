@@ -27,7 +27,8 @@ export default class Client {
   // The number of the last request that switched the tab's subscriptions (see #nextSwitchNumber).
   // Starts at the current time, not at 0: a reloaded document can take its instance id from a
   // snapshot while the previous document's stream is still registered on the server, which would
-  // refuse its switches as older ones.
+  // refuse its switches as older ones. The snapshot brings the number it was saved with too, for
+  // when the clock went back in between (see Hologram.restorePageState).
   static switchNumber = Date.now();
 
   // The run that binds the mounted page's subscriptions on the server, if any (see

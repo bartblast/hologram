@@ -883,6 +883,9 @@ export default class BackForward {
       subscriptionReceipts: Array.from(
         App.subscriptionReceiptRegistry.entries.entries(),
       ),
+      // A document that restores the page numbers its requests on from here (see
+      // Client.switchNumber).
+      switchNumber: Client.switchNumber,
       url: $.pageUrl,
     };
 
