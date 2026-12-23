@@ -984,6 +984,24 @@ describe("Erlang_Ets", () => {
       assert.deepStrictEqual(info(table, "owner"), atom("undefined"));
     });
 
+    // Client-only, since on the BEAM the device is the test VM's own.
+    it("a standard output device as the new owner or the heir", () => {
+      const devicePid = ERTS.standardDevices.userPid;
+      const table1 = newTable();
+
+      assertBoxedTrue(ets_give_away(table1, devicePid, gift));
+      assert.deepStrictEqual(info(table1, "owner"), devicePid);
+
+      const {process, result: table2} = runInProcess(() =>
+        newTable([tuple([atom("heir"), devicePid, gift])]),
+      );
+
+      end(process);
+
+      assert.deepStrictEqual(info(table2, "owner"), devicePid);
+      assert.deepStrictEqual(messages(Scheduler.lookup(devicePid)), []);
+    });
+
     it("raises ArgumentError if the process isn't alive", () => {
       const table = newTable();
 

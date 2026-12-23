@@ -776,7 +776,7 @@ defmodule Hologram.Compiler.CallGraphTest do
       refute has_edge?(call_graph, {:proc_lib, :init_p, 5}, {:gen, :init_it, 7})
     end
 
-    test "adds no edges of OTP servers when pausable execution is off", %{
+    test "adds no edges only pausable execution needs when it's off", %{
       empty_call_graph: call_graph
     } do
       pausable_call_graph = %{start() | pausable_execution?: true}
@@ -797,6 +797,7 @@ defmodule Hologram.Compiler.CallGraphTest do
                :gen,
                :gen_server,
                :hologram_kernel,
+               :io,
                :net_kernel,
                :supervisor,
                :timer
@@ -6377,8 +6378,13 @@ defmodule Hologram.Compiler.CallGraphTest do
       assert {Hologram.WriteError, :message, 1} in result
     end
 
-    # Only an app that calls IO.inspect/3 or prints through :io itself pays for it.
-    test "excludes the :io function the port of IO.inspect/3 calls", %{runtime_mfas: result} do
+    # Only an app that calls IO.inspect/3, sets a group leader, unregisters a name or prints through
+    # :io itself pays for it.
+    test "excludes the :io function the ports of IO.inspect/3 and IO.warn/2 call", %{
+      runtime_mfas: result
+    } do
+      refute {:erlang, :unregister, 1} in result
+      refute {:erts_internal, :group_leader, 2} in result
       refute {:io, :put_chars, 2} in result
     end
 
@@ -8256,6 +8262,42 @@ defmodule Hologram.Compiler.CallGraphTest do
       end
 
       assert Enum.filter(1..3, &reaches?.({Module5, :my_fun, &1})) == [3]
+    end
+
+    test "reaches :io.put_chars/2 from the callers of Process.group_leader/2, but not of Process.group_leader/0",
+         %{full_call_graph: full_call_graph, module_info_plt: module_info_plt} do
+      graph =
+        full_call_graph
+        |> clone()
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {:io, :put_chars, 2} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert reaches?.({Process, :group_leader, 2})
+      assert reaches?.({:erts_internal, :group_leader, 2})
+      refute reaches?.({Process, :group_leader, 0})
+    end
+
+    test "reaches :io.put_chars/2 from the callers of Process.unregister/1, but not of IO.warn/1,2 and Process.register/2",
+         %{full_call_graph: full_call_graph, module_info_plt: module_info_plt} do
+      graph =
+        full_call_graph
+        |> clone()
+        |> add_edge({Module5, :my_fun, 1}, {IO, :warn, 1})
+        |> add_edge({Module5, :my_fun, 2}, {IO, :warn, 2})
+        |> remove_manually_ported_mfas()
+        |> get_graph()
+
+      reaches? = fn mfa ->
+        {:io, :put_chars, 2} in reachable_mfas(graph, [mfa], MapSet.new(), module_info_plt)
+      end
+
+      assert reaches?.({Process, :unregister, 1})
+      refute reaches?.({Process, :register, 2})
+      refute Enum.any?(1..2, &reaches?.({Module5, :my_fun, &1}))
     end
 
     test "drops every Elixir-named MFA without a module info PLT" do

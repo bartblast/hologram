@@ -5552,14 +5552,30 @@ const Erlang = {
   // End get_keys/1
   // Deps: []
 
-  // All processes have the same group leader.
-  // TODO: in #2733, give each process its own.
   // Start group_leader/0
   "group_leader/0": () => {
-    return ERTS.standardDevices.groupLeader;
+    return ERTS.groupLeader;
   },
   // End group_leader/0
   // Deps: []
+
+  // OTP's Erlang code has a receive, for when :erts_internal.group_leader/2 gives false. The client's
+  // never does, so there's never a message to wait for.
+  // Start group_leader/2
+  "group_leader/2": (groupLeader, pid) => {
+    const result = Erlang_Erts_Internal["group_leader/2"](groupLeader, pid);
+
+    if (!Type.isTrue(result)) {
+      Interpreter.raiseBifError("badarg", "erlang", "group_leader", [
+        groupLeader,
+        pid,
+      ]);
+    }
+
+    return result;
+  },
+  // End group_leader/2
+  // Deps: [:erts_internal.group_leader/2]
 
   // Start hd/1
   "hd/1": (list) => {
@@ -7929,10 +7945,7 @@ const Erlang = {
       raiseBadarg("registered_name");
     }
 
-    if (
-      ERTS.standardDevices.lookup(name) !== null ||
-      scheduler.lookupName(name) !== null
-    ) {
+    if (scheduler.lookupName(name) !== null) {
       raiseBadarg("none");
     }
 
@@ -7947,10 +7960,10 @@ const Erlang = {
   // name.
   // Start registered/0
   "registered/0": () => {
-    return Type.list([
-      ...ERTS.standardDevices.registeredNames(),
-      ...(ERTS.scheduler?.registeredNames() ?? []),
-    ]);
+    // The scheduler has the standard output devices too.
+    const names = ERTS.scheduler ?? ERTS.standardDevices;
+
+    return Type.list(names.registeredNames());
   },
   // End registered/0
   // Deps: []
@@ -8734,6 +8747,9 @@ const Erlang = {
   // End unlink/1
   // Deps: []
 
+  // It doesn't call :io.put_chars/2 itself. IO.warn/1,2 do, once the name standard_error isn't the
+  // browser's own device's, and only this function can take it from the device. So the dependency is
+  // here, and the apps that never unregister a name don't ship OTP's :io module for it.
   // Start unregister/1
   "unregister/1": (name) => {
     const scheduler = Interpreter.scheduler();
@@ -8745,7 +8761,7 @@ const Erlang = {
     return Type.boolean(true);
   },
   // End unregister/1
-  // Deps: []
+  // Deps: [:io.put_chars/2]
 
   // A build without pausable execution has no scheduler, so only the standard output devices have a
   // name.
@@ -8755,11 +8771,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "whereis", [name]);
     }
 
-    return (
-      ERTS.standardDevices.lookup(name) ??
-      ERTS.scheduler?.lookupName(name)?.pid ??
-      Type.atom("undefined")
-    );
+    return ERTS.lookupName(name) ?? Type.atom("undefined");
   },
   // End whereis/1
   // Deps: []

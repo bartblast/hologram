@@ -441,6 +441,7 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :float_to_list, 2}, {:erlang, :float_to_binary, 2}},
     {{:erlang, :fun_info, 2}, {:erlang, :_fun_identity, 1}},
     {{:erlang, :fun_info_mfa, 1}, {:erlang, :fun_info, 2}},
+    {{:erlang, :group_leader, 2}, {:erts_internal, :group_leader, 2}},
     {{:erlang, :integer_to_binary, 1}, {:erlang, :integer_to_binary, 2}},
     {{:erlang, :integer_to_list, 1}, {:erlang, :integer_to_list, 2}},
     {{:erlang, :iolist_to_binary, 1}, {:erlang, :list_to_binary, 1}},
@@ -515,6 +516,8 @@ defmodule Hologram.Compiler.CallGraph do
     {{:erlang, :universaltime, 0}, {:os, :system_time, 0}},
     {{:erlang, :universaltime_to_localtime, 1}, {:erlang, :_parse_datetime, 2}},
     {{:erlang, :universaltime_to_posixtime, 1}, {:erlang, :_parse_datetime, 2}},
+    {{:erlang, :unregister, 1}, {:io, :put_chars, 2}},
+    {{:erts_internal, :group_leader, 2}, {:io, :put_chars, 2}},
     {{:ets, :_ms_compile, 1}, {:erlang, :*, 2}},
     {{:ets, :_ms_compile, 1}, {:erlang, :+, 1}},
     {{:ets, :_ms_compile, 1}, {:erlang, :+, 2}},
@@ -993,6 +996,14 @@ defmodule Hologram.Compiler.CallGraph do
     {Regex, :safe_run, 3}
   ]
 
+  # The edges only a build with pausable execution on needs. The error formatter of :io, which is in
+  # every app's runtime, explains a POSIX error with :erl_posix_msg. Only a device process the app
+  # wrote answers with such an error, and :io.execute_request/3 is what waits for its answer.
+  # TODO: in #2304, move these edges to @erlang_mfa_edges once pausable execution is always on.
+  @pausable_execution_edges [
+    {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
+  ]
+
   # The functions that run only on the server: the SQL surface, which reads the database through
   # the driver and hands back names for SQL text. A page whose client code reaches one would have
   # its server call tree transpiled into the bundle, down to the driver, so the build refuses it (see
@@ -1042,8 +1053,9 @@ defmodule Hologram.Compiler.CallGraph do
   shows them in the browser's console, edges from the functions of :io that take
   a format to the port that explains their errors, and an edge from each ported
   Erlang function that calls callbacks to the callback call vertex (see
-  `callback_call_vertex/0`). With pausable execution on, also the dynamic calls
-  of OTP's servers, which can't run without it.
+  `callback_call_vertex/0`). With pausable execution on, also the edges only such
+  a build needs, like the dynamic calls of OTP's servers, which can't run without
+  it.
   """
   @spec add_non_discoverable_edges(t) :: t
   def add_non_discoverable_edges(%{pid: pid} = call_graph) do
@@ -1052,6 +1064,9 @@ defmodule Hologram.Compiler.CallGraph do
 
     callback_call_edges = Enum.map(@async_ported_erlang_mfas, &{&1, @callback_call_vertex})
     otp_server_edges = if call_graph.pausable_execution?, do: @otp_server_edges, else: []
+
+    pausable_execution_edges =
+      if call_graph.pausable_execution?, do: @pausable_execution_edges, else: []
 
     update_graph(pid, fn graph ->
       graph
@@ -1062,6 +1077,7 @@ defmodule Hologram.Compiler.CallGraph do
       |> Digraph.add_edges(@io_format_edges)
       |> Digraph.add_edges(callback_call_edges)
       |> Digraph.add_edges(otp_server_edges)
+      |> Digraph.add_edges(pausable_execution_edges)
     end)
 
     call_graph

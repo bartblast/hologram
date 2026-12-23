@@ -5,7 +5,8 @@ defmodule Hologram.Compiler.CompiledErlang do
 
   Every function is compiled, unless:
 
-    1. it has a hand port in the module's file in the Erlang JS dir, which is used instead,
+    1. it has a hand port in the module's file in the Erlang JS dir, which is used instead (see
+       `hand_ported_functions/2`),
     2. it's implemented in C, or there is no BEAM code for it: the module has no BEAM file or
        doesn't define the function,
     3. the bytecode compiler can't compile it yet.
@@ -76,6 +77,11 @@ defmodule Hologram.Compiler.CompiledErlang do
     UnicodeDifferences,
     UnicodeRuns
   ]
+
+  # The ports that stand in for functions that wait for a message, which only a build with pausable
+  # execution can do. Such a build compiles the functions instead.
+  # TODO: in #2304, remove these ports once pausable execution is always on.
+  @ports_without_pausable_execution [{:io, :execute_request, 3}]
 
   # compiled maps each compiled function to what it calls or refers to, pause_targets maps each one to
   # the functions it calls, or to :pauses (see Hologram.Compiler.Bytecode.PauseTargets), skipped holds
@@ -225,6 +231,8 @@ defmodule Hologram.Compiler.CompiledErlang do
   the ones its file marks with `// Start <function>/<arity>`. The set is empty when the module
   has no file there.
 
+  With pausable execution on, the ports used only without it are left out.
+
   An async version of a port (see `Hologram.Compiler.CallGraph.async_ported_erlang_mfas/0`)
   isn't a ported function of its own.
   """
@@ -242,12 +250,15 @@ defmodule Hologram.Compiler.CompiledErlang do
         {:error, reason} -> raise File.Error, reason: reason, action: "read file", path: path
       end
 
-    ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
-    |> Regex.scan(content)
-    |> MapSet.new(fn [_full, name, arity] ->
-      # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
-      {String.to_atom(name), String.to_integer(arity)}
-    end)
+    ported =
+      ~r/\/\/ Start (?!async )(.+?)\/(\d+)/
+      |> Regex.scan(content)
+      |> MapSet.new(fn [_full, name, arity] ->
+        # credo:disable-for-next-line Credo.Check.Warning.UnsafeToAtom
+        {String.to_atom(name), String.to_integer(arity)}
+      end)
+
+    MapSet.difference(ported, unused_ports(module))
   end
 
   @doc """
@@ -439,6 +450,17 @@ defmodule Hologram.Compiler.CompiledErlang do
       expand_path(consolidated_path)
     else
       beam_path(module)
+    end
+  end
+
+  # The ports of the module that this build doesn't use.
+  defp unused_ports(module) do
+    if Hologram.pausable_execution?() do
+      for {^module, function, arity} <- @ports_without_pausable_execution,
+          into: MapSet.new(),
+          do: {function, arity}
+    else
+      MapSet.new()
     end
   end
 end

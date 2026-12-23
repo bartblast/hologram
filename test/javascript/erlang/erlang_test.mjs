@@ -40,6 +40,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import CallStack from "../../../assets/js/erts/call_stack.mjs";
 import Deserializer from "../../../assets/js/deserializer.mjs";
 import Erlang from "../../../assets/js/erlang/erlang.mjs";
+import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
 import Erlang_Os from "../../../assets/js/erlang/os.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
@@ -17689,10 +17690,198 @@ describe("Erlang", () => {
     });
 
     // Client-only
-    it("returns the group leader that was set", () => {
-      StandardDevices.groupLeader = ERTS.INIT_PID;
-
+    it("returns the group leader that was set, with and without the scheduler", () => {
+      ERTS.groupLeader = ERTS.INIT_PID;
       assert.strictEqual(group_leader(), ERTS.INIT_PID);
+
+      StandardDevices.reset();
+      ERTS.scheduler = Scheduler;
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
+
+      ERTS.groupLeader = ERTS.INIT_PID;
+      assert.strictEqual(group_leader(), ERTS.INIT_PID);
+    });
+
+    // Client-only
+    it("returns the group leader of the spawned process that calls it", () => {
+      ERTS.scheduler = Scheduler;
+
+      const results = [];
+
+      const pid = Erlang["spawn/1"](
+        syncFunFixture([], (_context) => {
+          results.push(group_leader());
+          ERTS.groupLeader = StandardDevices.standardErrorPid;
+          results.push(group_leader());
+
+          return Type.atom("ok");
+        }),
+      );
+
+      Scheduler.lookup(pid).groupLeader = ERTS.INIT_PID;
+      Scheduler.run();
+
+      assert.deepStrictEqual(results, [
+        ERTS.INIT_PID,
+        StandardDevices.standardErrorPid,
+      ]);
+
+      assert.strictEqual(group_leader(), StandardDevices.userPid);
+    });
+  });
+
+  describe("group_leader/2", () => {
+    const group_leader = Erlang["group_leader/2"];
+
+    const deadPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      99999,
+      0,
+      ERTS.nodeTable.clientCreation,
+    ]);
+
+    const otherCreationPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]);
+
+    afterEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    for (const [name, scheduler] of [
+      ["with the scheduler", Scheduler],
+      ["without the scheduler", null],
+    ]) {
+      describe(name, () => {
+        beforeEach(() => {
+          StandardDevices.reset();
+          Scheduler.reset();
+          ERTS.scheduler = scheduler;
+        });
+
+        it("sets the group leader of the caller", () => {
+          assertBoxedTrue(group_leader(deadPid, ERTS.INIT_PID));
+          assert.strictEqual(Erlang["group_leader/0"](), deadPid);
+        });
+
+        it("sets a group leader of another node or of another creation of the local node", () => {
+          for (const leader of [pid1, otherCreationPid]) {
+            assertBoxedTrue(group_leader(leader, ERTS.INIT_PID));
+            assert.strictEqual(Erlang["group_leader/0"](), leader);
+          }
+        });
+
+        it("does nothing for a process of another node", () => {
+          assertBoxedTrue(group_leader(pid1, pid2));
+
+          assert.strictEqual(
+            Erlang["group_leader/0"](),
+            StandardDevices.userPid,
+          );
+        });
+
+        it("raises ArgumentError if the group leader is not a PID", () => {
+          assertBoxedError(
+            () => group_leader(atomAbc, ERTS.INIT_PID),
+            "ArgumentError",
+            buildArgumentErrorMsg(1, "not a pid"),
+          );
+        });
+
+        it("raises ArgumentError if the second argument is not a PID, also for a port", () => {
+          for (const term of [atomAbc, closedPort]) {
+            assertBoxedError(
+              () => group_leader(pid1, term),
+              "ArgumentError",
+              buildArgumentErrorMsg(2, "not a pid"),
+            );
+          }
+        });
+
+        it("raises ArgumentError if neither argument is a PID", () => {
+          assertBoxedError(
+            () => group_leader(atomAbc, integer1),
+            "ArgumentError",
+            buildMultiArgumentErrorMsg([
+              [1, "not a pid"],
+              [2, "not a pid"],
+            ]),
+          );
+        });
+
+        it("raises ArgumentError for a process that has ended", () => {
+          assertBoxedError(
+            () => group_leader(pid1, deadPid),
+            "ArgumentError",
+            "argument error",
+          );
+        });
+
+        it("raises ArgumentError for a PID of the local node from another creation", () => {
+          assertBoxedError(
+            () => group_leader(pid1, otherCreationPid),
+            "ArgumentError",
+            "argument error",
+          );
+        });
+      });
+    }
+
+    it("sets the group leader of another process", () => {
+      ERTS.scheduler = Scheduler;
+
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+      assertBoxedTrue(group_leader(pid1, process.pid));
+      assert.strictEqual(process.groupLeader, pid1);
+
+      assert.strictEqual(Erlang["group_leader/0"](), StandardDevices.userPid);
+    });
+
+    it("stacktrace for a PID of the local node from another creation", () => {
+      const inner = Erlang_Erts_Internal["group_leader/2"];
+
+      // As in a bundle, where the port it calls has a frame too.
+      Erlang_Erts_Internal["group_leader/2"] = Interpreter.defineErlangFunction(
+        "erts_internal",
+        "group_leader",
+        2,
+        inner,
+        false,
+      );
+
+      let error;
+
+      try {
+        error = raiseWithFrames(() =>
+          wrapPort("group_leader", 2)(pid1, otherCreationPid),
+        );
+      } finally {
+        Erlang_Erts_Internal["group_leader/2"] = inner;
+      }
+
+      assert.deepStrictEqual(
+        error.stacktrace.map((frame) => [
+          frame.module,
+          frame.function,
+          frame.arityOrArgs,
+        ]),
+        [
+          [
+            "erts_internal",
+            "group_leader",
+            Type.list([pid1, otherCreationPid]),
+          ],
+          ["erlang", "group_leader", 2],
+        ],
+      );
+    });
+
+    it("error frame carries args and error_info", () => {
+      const error = catchError(() => group_leader(atomAbc, integer1));
+
+      assert.deepStrictEqual(error.stacktrace, [
+        ertsErrorFrame("group_leader", Type.list([atomAbc, integer1])),
+      ]);
     });
   });
 
@@ -31627,6 +31816,25 @@ describe("Erlang", () => {
       }
     });
 
+    // Client-only: on the BEAM it would take the name from the test VM's own device.
+    it("registers a process under a standard output device's name once it's unregistered", () => {
+      const pid = waitingPid();
+      const deviceName = Type.atom("user");
+
+      Erlang["unregister/1"](deviceName);
+      assert.deepStrictEqual(whereis(deviceName), Type.atom("undefined"));
+
+      assertBoxedTrue(register(deviceName, pid));
+      assert.strictEqual(whereis(deviceName), pid);
+    });
+
+    it("raises ArgumentError if a standard output device is given a second name", () => {
+      assertInvalid(
+        [name, StandardDevices.userPid],
+        [[2, "this process or port already has a name"]],
+      );
+    });
+
     it("blames the name if it's invalid and the process has ended", () => {
       assertInvalid(
         [Type.atom("undefined"), endedPid()],
@@ -31777,6 +31985,16 @@ describe("Erlang", () => {
     // Client-only: more processes always have a name on the BEAM.
     it("returns only the standard output devices when no process has a name", () => {
       assert.deepStrictEqual(registered(), Type.list(deviceNames));
+    });
+
+    // Client-only: on the BEAM it would take the name from the test VM's own device.
+    it("leaves out the unregistered name of a standard output device", () => {
+      Erlang["unregister/1"](Type.atom("user"));
+
+      assert.deepStrictEqual(
+        registered(),
+        Type.list([Type.atom("standard_error")]),
+      );
     });
 
     // Client-only

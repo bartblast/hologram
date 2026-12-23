@@ -11,6 +11,7 @@ import Bitstring from "../../../assets/js/bitstring.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
 import Scheduler from "../../../assets/js/erts/scheduler.mjs";
+import StandardDevices from "../../../assets/js/erts/standard_devices.mjs";
 import Type from "../../../assets/js/type.mjs";
 
 defineRuntimeGlobals();
@@ -383,6 +384,130 @@ describe("Erlang_Erts_Internal", () => {
       const result = Erlang_Erts_Internal["get_creation/0"]();
 
       assert.deepStrictEqual(result, Type.atom("undefined"));
+    });
+  });
+
+  describe("group_leader/2", () => {
+    const groupLeader = Erlang_Erts_Internal["group_leader/2"];
+
+    const badarg = Type.atom("badarg");
+    const leader = Type.pid("a@host", [6, 0, 7]);
+    const otherCreationPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [5, 0, 7]);
+    const remotePid = Type.pid("a@host", [5, 0, 7]);
+
+    // The number is higher than any the tests spawn.
+    const neverSpawnedPid = Type.pid(ERTS.nodeTable.CLIENT_NODE, [
+      99999,
+      0,
+      ERTS.nodeTable.clientCreation,
+    ]);
+
+    afterEach(() => {
+      StandardDevices.reset();
+      Scheduler.reset();
+      ERTS.scheduler = null;
+    });
+
+    for (const [name, scheduler] of [
+      ["with the scheduler", Scheduler],
+      ["without the scheduler", null],
+    ]) {
+      describe(name, () => {
+        beforeEach(() => {
+          StandardDevices.reset();
+          Scheduler.reset();
+          ERTS.scheduler = scheduler;
+        });
+
+        it("sets the group leader of the caller", () => {
+          assert.deepStrictEqual(
+            groupLeader(leader, ERTS.INIT_PID),
+            Type.boolean(true),
+          );
+
+          assert.strictEqual(ERTS.groupLeader, leader);
+        });
+
+        it("sets a group leader that has ended or is of another creation of the local node", () => {
+          for (const pid of [neverSpawnedPid, otherCreationPid]) {
+            assert.deepStrictEqual(
+              groupLeader(pid, ERTS.INIT_PID),
+              Type.boolean(true),
+            );
+
+            assert.strictEqual(ERTS.groupLeader, pid);
+          }
+        });
+
+        it("does nothing for a process of another node", () => {
+          assert.deepStrictEqual(
+            groupLeader(leader, remotePid),
+            Type.boolean(true),
+          );
+
+          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+        });
+
+        // Client-only
+        it("returns true for a standard output device", () => {
+          for (const pid of [
+            StandardDevices.userPid,
+            StandardDevices.standardErrorPid,
+          ]) {
+            assert.deepStrictEqual(
+              groupLeader(leader, pid),
+              Type.boolean(true),
+            );
+          }
+
+          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+        });
+
+        it("returns badarg for a process that has ended", () => {
+          assert.deepStrictEqual(groupLeader(leader, neverSpawnedPid), badarg);
+        });
+
+        it("returns badarg if the group leader is not a PID", () => {
+          for (const pid of [
+            ERTS.INIT_PID,
+            neverSpawnedPid,
+            otherCreationPid,
+            remotePid,
+          ]) {
+            assert.deepStrictEqual(groupLeader(nonPort, pid), badarg);
+          }
+
+          assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
+        });
+
+        it("returns badarg if the second argument is not a PID", () => {
+          for (const term of [nonPort, closedPort, unknownName]) {
+            assert.deepStrictEqual(groupLeader(leader, term), badarg);
+          }
+        });
+
+        it("raises ArgumentError for a PID of the local node from another creation", () => {
+          assertBoxedError(
+            () => groupLeader(leader, otherCreationPid),
+            "ArgumentError",
+            "argument error",
+          );
+        });
+      });
+    }
+
+    it("sets the group leader of another process", () => {
+      ERTS.scheduler = Scheduler;
+
+      const process = Scheduler.spawn(() => Scheduler.state.stack.pop(), []);
+
+      assert.deepStrictEqual(
+        groupLeader(leader, process.pid),
+        Type.boolean(true),
+      );
+
+      assert.strictEqual(process.groupLeader, leader);
+      assert.strictEqual(ERTS.groupLeader, StandardDevices.userPid);
     });
   });
 
