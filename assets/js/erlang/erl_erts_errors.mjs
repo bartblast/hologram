@@ -506,6 +506,7 @@ const Erlang_Erl_Erts_Errors = {
       }
 
       case "bit_size":
+      case "bitstring_to_list":
       case "byte_size":
         return args?.length === 1 ? ["not_bitstring"] : [];
 

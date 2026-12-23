@@ -4456,6 +4456,34 @@ const Erlang = {
   // End bit_size/1
   // Deps: []
 
+  // Start bitstring_to_list/1
+  "bitstring_to_list/1": (bitstring) => {
+    if (!Type.isBitstring(bitstring)) {
+      Interpreter.raiseBifError("badarg", "erlang", "bitstring_to_list", [
+        bitstring,
+      ]);
+    }
+
+    const bitCount = Bitstring.calculateBitCount(bitstring);
+    const leftoverBitCount = bitCount % 8;
+    const wholeByteCount = (bitCount - leftoverBitCount) / 8;
+
+    const items = Array.from(
+      Bitstring.toBytes(bitstring).subarray(0, wholeByteCount),
+      (byte) => Type.integer(byte),
+    );
+
+    if (leftoverBitCount !== 0) {
+      items.push(
+        Bitstring.takeChunk(bitstring, 8 * wholeByteCount, leftoverBitCount),
+      );
+    }
+
+    return Type.list(items);
+  },
+  // End bitstring_to_list/1
+  // Deps: []
+
   // Start bnot/1
   "bnot/1": (integer) => {
     if (!Type.isInteger(integer)) {

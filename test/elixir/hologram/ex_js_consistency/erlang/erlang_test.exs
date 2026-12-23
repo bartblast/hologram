@@ -5417,6 +5417,55 @@ defmodule Hologram.ExJsConsistency.Erlang.ErlangTest do
     end
   end
 
+  describe "bitstring_to_list/1" do
+    test "bytes-based binary" do
+      assert :erlang.bitstring_to_list(<<1, 2, 255>>) === [1, 2, 255]
+    end
+
+    test "text-based binary" do
+      assert :erlang.bitstring_to_list("ał") === [97, 197, 130]
+    end
+
+    test "empty binary" do
+      assert :erlang.bitstring_to_list("") === []
+    end
+
+    test "whole bytes and leftover bits" do
+      assert :erlang.bitstring_to_list(<<1, 2, 5::4>>) === [1, 2, <<5::4>>]
+    end
+
+    test "only leftover bits" do
+      assert :erlang.bitstring_to_list(<<5::3>>) === [<<5::3>>]
+    end
+
+    test "part of a bitstring that starts in the middle of a byte" do
+      <<_skipped::4, part::bitstring-size(15), _rest::bitstring>> = <<0xF0, 0x1A, 0xBC>>
+
+      # 0x01, then the first 7 bits of 0xab
+      assert :erlang.bitstring_to_list(part) === [1, <<0b1010101::7>>]
+    end
+
+    test "raises ArgumentError if the argument is not a bitstring" do
+      assert_error ArgumentError,
+                   build_argument_error_msg(1, "not a bitstring"),
+                   {:erlang, :bitstring_to_list, [:abc]}
+    end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erlang.bitstring_to_list(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erlang, :bitstring_to_list, [:abc], [error_info: %{module: :erl_erts_errors}]}
+    end
+  end
+
   describe "bnot/1" do
     test "positive integer" do
       # 2 = 0b00000010, -3 = 0b11111101

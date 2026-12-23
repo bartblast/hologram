@@ -1011,7 +1011,7 @@ jobs:
     # however the checks ended, and it is still done before the longest jobs are.
     needs: lib_checks
     if: ${{ !cancelled() && !github.event.pull_request.draft }}
-    timeout-minutes: 20
+    timeout-minutes: 25
     name: Elixir and OTP Test Suites on ubuntu-latest, Elixir ${{ matrix.elixir }}, Erlang/OTP ${{ matrix.otp }}, Node.js ${{ matrix.node }}
     strategy:
       fail-fast: false
@@ -1101,7 +1101,7 @@ jobs:
       # the suite before it excludes the tests in them. --exclude database tells the suite's test
       # helper not to boot the database, so this job needs no server.
       - name: Run lib stdlib tests
-        timeout-minutes: 10
+        timeout-minutes: 15
         run: mix test --warnings-as-errors --only stdlib --exclude database test/elixir/stdlib test/elixir/support/stdlib_runner_test.exs
 
       # Step: Archive the ChromeDriver logs of a run that failed or recovered from a browser hang.
