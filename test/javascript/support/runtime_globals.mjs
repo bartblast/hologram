@@ -13,6 +13,7 @@ import Erlang from "../../../assets/js/erlang/erlang.mjs";
 import Erlang_Application from "../../../assets/js/erlang/application.mjs";
 import Erlang_Binary from "../../../assets/js/erlang/binary.mjs";
 import Erlang_Code from "../../../assets/js/erlang/code.mjs";
+import Erlang_Elixir_Erl_Pass from "../../../assets/js/erlang/elixir_erl_pass.mjs";
 import Erlang_Erl_Erts_Errors from "../../../assets/js/erlang/erl_erts_errors.mjs";
 import Erlang_Erl_Kernel_Errors from "../../../assets/js/erlang/erl_kernel_errors.mjs";
 import Erlang_Erl_Stdlib_Errors from "../../../assets/js/erlang/erl_stdlib_errors.mjs";
@@ -20,9 +21,11 @@ import Erlang_Erts_Debug from "../../../assets/js/erlang/erts_debug.mjs";
 import Erlang_Erts_Internal from "../../../assets/js/erlang/erts_internal.mjs";
 import Erlang_Ets from "../../../assets/js/erlang/ets.mjs";
 import Erlang_File from "../../../assets/js/erlang/file.mjs";
+import Erlang_Inet_Config from "../../../assets/js/erlang/inet_config.mjs";
 import Erlang_Init from "../../../assets/js/erlang/init.mjs";
 import Erlang_Io from "../../../assets/js/erlang/io.mjs";
 import Erlang_Lists from "../../../assets/js/erlang/lists.mjs";
+import Erlang_Logger from "../../../assets/js/erlang/logger.mjs";
 import Erlang_Maps from "../../../assets/js/erlang/maps.mjs";
 import Erlang_Math from "../../../assets/js/erlang/math.mjs";
 import Erlang_Net_Kernel from "../../../assets/js/erlang/net_kernel.mjs";
@@ -31,6 +34,7 @@ import Erlang_Persistent_Term from "../../../assets/js/erlang/persistent_term.mj
 import Erlang_Rand from "../../../assets/js/erlang/rand.mjs";
 import Erlang_Re from "../../../assets/js/erlang/re.mjs";
 import Erlang_Sets from "../../../assets/js/erlang/sets.mjs";
+import Erlang_String from "../../../assets/js/erlang/string.mjs";
 import Erlang_Unicode from "../../../assets/js/erlang/unicode.mjs";
 import Erlang_Zlib from "../../../assets/js/erlang/zlib.mjs";
 import ERTS from "../../../assets/js/erts.mjs";
@@ -200,6 +204,23 @@ function defineElixirExceptionModule() {
       return Type.tuple([struct, stacktrace]);
     },
 
+    // Mirrors Exception.format_exit/1 (only the reasons exercised by tests are
+    // mirrored).
+    "format_exit/1": (reason) => {
+      if (
+        Type.isTuple(reason) &&
+        Type.tupleSize(reason) === 2 &&
+        Type.isAtom(Type.tupleGet(reason, 0)) &&
+        Type.atomToString(Type.tupleGet(reason, 0)) === "bad_return_value"
+      ) {
+        const value = Interpreter.inspect(Type.tupleGet(reason, 1));
+
+        return Type.bitstring(`bad return value: ${value}`);
+      }
+
+      return Type.bitstring(Interpreter.inspect(reason));
+    },
+
     // Mirrors Exception.format_mfa/3, which spells a call the way source
     // would.
     "format_mfa/3": (module, fun, arity) =>
@@ -236,7 +257,10 @@ function defineElixirExceptionModule() {
     // by tests are mirrored), and any other bare reason is wrapped in an
     // ErlangError struct.
     "normalize/3": (_kind, reason, stacktrace) => {
-      if (Type.isStruct(reason)) {
+      if (
+        Type.isStruct(reason) &&
+        Type.mapHas(reason, Type.atom("__exception__"))
+      ) {
         return reason;
       }
 
@@ -672,6 +696,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Application", Erlang_Application);
   defineGlobalModule("Erlang_Binary", Erlang_Binary);
   defineGlobalModule("Erlang_Code", Erlang_Code);
+  defineGlobalModule("Erlang_Elixir_Erl_Pass", Erlang_Elixir_Erl_Pass);
   defineGlobalModule("Erlang_Erl_Erts_Errors", Erlang_Erl_Erts_Errors);
   defineGlobalModule("Erlang_Erl_Kernel_Errors", Erlang_Erl_Kernel_Errors);
   defineGlobalModule("Erlang_Erl_Stdlib_Errors", Erlang_Erl_Stdlib_Errors);
@@ -679,9 +704,11 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Erts_Internal", Erlang_Erts_Internal);
   defineGlobalModule("Erlang_Ets", Erlang_Ets);
   defineGlobalModule("Erlang_File", Erlang_File);
+  defineGlobalModule("Erlang_Inet_Config", Erlang_Inet_Config);
   defineGlobalModule("Erlang_Init", Erlang_Init);
   defineGlobalModule("Erlang_Io", Erlang_Io);
   defineGlobalModule("Erlang_Lists", Erlang_Lists);
+  defineGlobalModule("Erlang_Logger", Erlang_Logger);
   defineGlobalModule("Erlang_Maps", Erlang_Maps);
   defineGlobalModule("Erlang_Math", Erlang_Math);
   defineGlobalModule("Erlang_Net_Kernel", Erlang_Net_Kernel);
@@ -690,6 +717,7 @@ export function defineRuntimeGlobals() {
   defineGlobalModule("Erlang_Rand", Erlang_Rand);
   defineGlobalModule("Erlang_Re", Erlang_Re);
   defineGlobalModule("Erlang_Sets", Erlang_Sets);
+  defineGlobalModule("Erlang_String", Erlang_String);
   defineGlobalModule("Erlang_Unicode", Erlang_Unicode);
   defineGlobalModule("Erlang_Zlib", Erlang_Zlib);
 

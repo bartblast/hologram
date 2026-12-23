@@ -1,12 +1,16 @@
 # credo:disable-for-this-file Credo.Check.Readability.Specs
 defmodule Hologram.Test.Fixtures.Compiler.CallGraph.Module50 do
-  def by_name(module, args), do: module.format("~p", args)
+  @compile {:inline, my_fun_4: 1}
 
-  def heavy_capitalize(string, mode), do: String.capitalize(string, mode)
+  def my_fun_1(value) when is_number(value) or is_binary(value), do: my_fun_2(value)
 
-  def heavy_format(arg), do: :io_lib.format("~p", [arg])
+  def my_fun_3(value), do: {:ok, my_fun_4(value)}
 
-  def light_capitalize(string), do: String.capitalize(string, :ascii)
+  def my_fun_5(<<size, data::binary-size(size)>>), do: data
 
-  def light_format(arg), do: :io_lib.format("~s", [arg])
+  def my_fun_6(<<codepoint::utf16, _rest::binary>>), do: codepoint
+
+  defp my_fun_2(<<first, _rest::binary>> = value) when first > 9, do: value
+
+  defp my_fun_4(value) when is_pid(value), do: value
 end

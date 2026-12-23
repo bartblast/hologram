@@ -30,7 +30,7 @@ defmodule Hologram.Compiler.FixedOptions do
   # Two kinds of calls by name don't count, since they never call a guarded function: the dispatch of
   # a protocol's function to the implementation, and the calls of @safe_by_name_callers.
 
-  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 2]
+  import Hologram.Compiler.SpawnFunctions, only: [is_spawn: 3]
 
   alias Hologram.Compiler.Bytecode.NamedTargets
   alias Hologram.Compiler.IR
@@ -165,7 +165,7 @@ defmodule Hologram.Compiler.FixedOptions do
   @applying_mfas [
     {:erlang, :apply, 3}
     | Enum.reject(NamedTargets.naming_mfas(), fn {module, function, arity} ->
-        module == :erlang and is_spawn(function, arity)
+        is_spawn(module, function, arity)
       end)
   ]
 
@@ -358,11 +358,17 @@ defmodule Hologram.Compiler.FixedOptions do
   name and the args the named function gets. Returns nil for any other function.
   """
   @spec split_named(mfa, [value]) :: {value, value, [value] | :unknown} | nil
-  def split_named({:erlang, function, arity}, args) when is_spawn(function, arity) do
-    {module, spawned_function, args_list, _other_args} =
-      SpawnFunctions.split(function, args, &match?({:fixed, atom} when is_atom(atom), &1))
+  def split_named({spawn_module, spawn_function, arity}, args)
+      when is_spawn(spawn_module, spawn_function, arity) do
+    {module, function, args_list, _other_args} =
+      SpawnFunctions.split(
+        spawn_module,
+        spawn_function,
+        args,
+        &match?({:fixed, atom} when is_atom(atom), &1)
+      )
 
-    {module, spawned_function, list_values(args_list)}
+    {module, function, list_values(args_list)}
   end
 
   def split_named(mfa, [module, function, args_list]) when mfa in @applying_mfas,

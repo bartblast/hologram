@@ -1855,6 +1855,29 @@ describe("Bitstring", () => {
       assert.deepStrictEqual(result, expected);
     });
 
+    it("joins the bits of bitstrings with leftover bits whose text was already read", () => {
+      const bs1 = Bitstring.fromBytes([0x40], 4);
+      const bs2 = Bitstring.fromBytes([0x40], 4);
+
+      assert.equal(Bitstring.toText(bs1), "@");
+      assert.equal(Bitstring.toText(bs2), "@");
+
+      const result = Bitstring.concat([bs1, bs2]);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([0x44]));
+    });
+
+    it("joins the bits of a text and a bitstring with leftover bits whose text was already read", () => {
+      const bs1 = Bitstring.fromText("a");
+      const bs2 = Bitstring.fromBytes([0x40], 4);
+
+      assert.equal(Bitstring.toText(bs2), "@");
+
+      const result = Bitstring.concat([bs1, bs2]);
+
+      assert.deepStrictEqual(result, Bitstring.fromBytes([97, 0x40], 4));
+    });
+
     it("keeps the byte order mark of a bitstring whose text was decoded from its bytes", () => {
       const bs1 = Bitstring.fromBytes([0xef, 0xbb, 0xbf, 97]);
       Bitstring.maybeSetTextFromBytes(bs1);

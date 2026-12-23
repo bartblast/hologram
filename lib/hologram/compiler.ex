@@ -128,6 +128,10 @@ defmodule Hologram.Compiler do
   # server does. Their clause heads are rendered too.
   @clause_error_private_functions [{String.Tokenizer, :continue}]
 
+  # The manually ported modules whose clause heads aren't rendered. The ones of String.Unicode take
+  # 0.8 KB on every page, and its callers only give it binaries, which its functions always take.
+  @modules_without_clause_heads [String.Unicode]
+
   # The key of a struct's type in the pairs of a map literal's IR.
   @struct_key_ir %IR.AtomType{value: :__struct__}
 
@@ -2633,12 +2637,12 @@ defmodule Hologram.Compiler do
 
   @doc """
   Lists the modules whose IR the entry files rendered from the given MFAs read: the modules of those MFAs and
-  of the manually ported MFAs (the runtime entry file renders their clause heads), each once. Only the modules
+  of the manually ported MFAs whose clause heads the runtime entry file renders, each once. Only the modules
   the module info PLT holds are listed, since the IR PLT is built for those alone (an Erlang module has no IR).
   """
   @spec list_ir_modules([mfa], PLT.t()) :: [module]
   def list_ir_modules(mfas, module_info_plt) do
-    [mfas, CallGraph.manually_ported_elixir_mfas()]
+    [mfas, manually_ported_mfas_with_clause_heads()]
     |> Stream.concat()
     |> Stream.map(fn {module, _function, _arity} -> module end)
     |> Stream.uniq()
@@ -3594,7 +3598,8 @@ defmodule Hologram.Compiler do
   ports stand in for. The clauses of a port aren't encoded, so without the heads its raise sites have
   no attempted clauses to report. The heads of the private functions that ports raise errors for are
   rendered for the same reason. The heads of the ports an optional subsystem defines are rendered only
-  when it's among the given ones, since without it those ports are never defined.
+  when it's among the given ones, since without it those ports are never defined. The heads of
+  `String.Unicode` are left out, because they are big and its callers never give it a wrong argument.
   """
   @spec render_manually_ported_clause_heads(PLT.t(), [map]) :: String.t()
   def render_manually_ported_clause_heads(ir_plt, subsystems) do
@@ -3605,7 +3610,7 @@ defmodule Hologram.Compiler do
         subsystem.ported_modules
       end)
 
-    CallGraph.manually_ported_elixir_mfas()
+    manually_ported_mfas_with_clause_heads()
     |> Enum.reject(fn {module, _function, _arity} ->
       module in optional_modules and module not in shipped_modules
     end)
@@ -5673,6 +5678,12 @@ defmodule Hologram.Compiler do
     |> binary_part(0, 8)
   end
 
+  defp manually_ported_mfas_with_clause_heads do
+    Enum.reject(CallGraph.manually_ported_elixir_mfas(), fn {module, _function, _arity} ->
+      module in @modules_without_clause_heads
+    end)
+  end
+
   defp maybe_ensure_bundle_within_size_limit!("chunk", _entry_name, _bundle_path), do: :ok
 
   defp maybe_ensure_bundle_within_size_limit!(_bundle_name, entry_name, bundle_path) do
@@ -5707,7 +5718,7 @@ defmodule Hologram.Compiler do
   # implementation loaded. A clause for a built-in type stays only when its implementation ships
   # in the same bundle, so dispatch on a built-in type the bundle has no implementation for falls
   # through to the catch-all clause. A protocol compiled from its BEAM file is pruned by the same
-  # implementations, in render_compiled_erlang_module/3.
+  # implementations, in render_compiled_erlang_module/4.
   defp maybe_prune_protocol_dispatcher_function_defs(
          function_defs,
          module,
@@ -7623,11 +7634,72 @@ defmodule Hologram.Compiler do
       end)
   end
 
+  # The registration statements of the clause heads of every function in the given definition of the
+  # module, sorted by function.
+  defp render_clause_heads(module, module_def) do
+    module_name = Reflection.module_name(module)
+
+    module_def
+    |> IR.aggregate_module_funs()
+    |> Enum.map(fn {{name, arity}, {visibility, clauses}} ->
+      Encoder.encode_elixir_function_clause_heads(
+        module_name,
+        name,
+        arity,
+        visibility,
+        clauses,
+        %Context{module: module}
+      )
+    end)
+  end
+
+  # The clause heads of the given functions of a module compiled from its BEAM file, one statement
+  # per function, from the module's IR. The compiled code has no clauses, so without the heads an
+  # error it raises has no attempted clauses to report. Only an Elixir module has IR. With client
+  # stacktraces off the errors report none, so nothing is rendered. A protocol's dispatcher heads name
+  # none of the given dropped implementations, like its compiled code.
+  #
+  # A function with a pattern the client can't match gets none (see unmatchable_segment?/1): trying to
+  # match it would fail, and the error report would lose the message and the arguments too.
+  # TODO: in #2484 (sizes) and #866 (computed sizes, UTF-16 and UTF-32), render these heads too, and give
+  # their functions edges to what the sizes call (see CallGraph.build_beam_module/4).
+  defp render_compiled_clause_heads(module, functions, dropped_impls, ir_plt) do
+    with true <- Reflection.alias?(module) and Hologram.client_stacktraces?(),
+         {:ok, module_def} <- PLT.get(ir_plt, module) do
+      functions = MapSet.new(functions)
+
+      function_defs =
+        Enum.filter(module_def.body.expressions, fn
+          %IR.FunctionDefinition{name: name, arity: arity} = function_def ->
+            MapSet.member?(functions, {name, arity}) and
+              keep_protocol_dispatcher_function_def?(function_def, dropped_impls)
+
+          _expression ->
+            false
+        end)
+
+      unmatchable_functions =
+        for %{name: name, arity: arity, clause: clause} <- function_defs,
+            unmatchable_segment?(clause.params),
+            into: MapSet.new(),
+            do: {name, arity}
+
+      function_defs =
+        Enum.reject(function_defs, &MapSet.member?(unmatchable_functions, {&1.name, &1.arity}))
+
+      render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})
+    else
+      _no_heads -> []
+    end
+  end
+
   # The JS of the given functions of an Erlang module and the local functions they call, compiled
   # from the module's BEAM file, with the module's native records, the ones in the given async set
   # compiled in waiting mode, the ones in the given pausable set in pausable mode and the ones in the
   # given copy set followed by their waiting copies. The whole copy set is given rather than a page's,
   # since a page's copy can call a local function the page holds only because another bundle owns it.
+  # An Elixir module's code is followed by the clause heads of the given functions (see
+  # render_compiled_clause_heads/4).
   # A build passes a PLT to keep the read BEAM files and the JS in, since many bundles hold the same
   # functions. A protocol's dispatcher names no implementation among the given dropped ones, which
   # differ from bundle to bundle, so they are a part of the keys. The external functions follow from
@@ -7636,12 +7708,15 @@ defmodule Hologram.Compiler do
   # lifetime. Returns the JS with the names it needs declared before it (see SharedNames.extract/1).
   defp render_compiled_erlang_module(
          {module, source, functions, external, dropped_impls},
+         ir_plt,
          mfa_sets,
          compiled_erlang_plt
        ) do
     dropped_key = Enum.sort(dropped_impls)
 
     fetch_or_put(compiled_erlang_plt, {:js, module, Enum.sort(functions), dropped_key}, fn ->
+      clause_heads = render_compiled_clause_heads(module, functions, dropped_impls, ir_plt)
+
       compiled_erlang_plt
       |> fetch_or_put({:beam_file, module, dropped_key}, fn ->
         source.beam_path
@@ -7659,6 +7734,7 @@ defmodule Hologram.Compiler do
       )
       |> String.trim_trailing()
       |> SharedNames.extract()
+      |> then(fn {js, names} -> {Enum.join([js | clause_heads], "\n"), names} end)
     end)
   end
 
@@ -7668,7 +7744,7 @@ defmodule Hologram.Compiler do
   #
   # The given copy MFAs are the bundle's: the functions whose waiting copy it holds (see
   # list_page_copy_mfas/3). The modules rendered from their BEAM files are left out (see
-  # render_erlang_function_defs/5).
+  # render_erlang_function_defs/6).
   defp render_elixir_function_defs(
          mfas,
          reachable_modules,
@@ -7707,24 +7783,15 @@ defmodule Hologram.Compiler do
   # argument makes differ from the arity the port replaces - Task.await/1 is
   # ported, but its clause is await/2 - so every arity is registered.
   defp render_manually_ported_clause_heads(ir_plt, module, function) do
-    module_name = Reflection.module_name(module)
-
     case PLT.get(ir_plt, module) do
       {:ok, module_def} ->
-        module_def
-        |> IR.aggregate_module_funs()
-        |> Enum.filter(fn {{name, _arity}, _fun} -> name == function end)
-        |> Enum.sort()
-        |> Enum.map(fn {{name, arity}, {visibility, clauses}} ->
-          Encoder.encode_elixir_function_clause_heads(
-            module_name,
-            name,
-            arity,
-            visibility,
-            clauses,
-            %Context{module: module}
+        function_defs =
+          Enum.filter(
+            module_def.body.expressions,
+            &match?(%IR.FunctionDefinition{name: ^function}, &1)
           )
-        end)
+
+        render_clause_heads(module, %{module_def | body: %IR.Block{expressions: function_defs}})
 
       :error ->
         []
@@ -7735,7 +7802,7 @@ defmodule Hologram.Compiler do
   # maybe_prune_protocol_dispatcher_function_defs/4, so their JavaScript depends on the entry
   # file being built and cannot be keyed by MFA alone. The same goes for a protocol compiled from
   # its BEAM file, whose JavaScript is keyed by the dropped implementations too (see
-  # render_compiled_erlang_module/3). Every other module's functions encode the same wherever they
+  # render_compiled_erlang_module/4). Every other module's functions encode the same wherever they
   # are reached from, so each is encoded once per compile in the common case, and never
   # differently. The module info PLT answers whether a module is a protocol and which protocol a
   # module implements, so no module is asked, or loaded, once per entry file.
@@ -7904,6 +7971,7 @@ defmodule Hologram.Compiler do
          erlang_mfas,
          compiled_modules,
          reachable_modules,
+         ir_plt,
          mfa_sets,
          opts
        ) do
@@ -7930,7 +7998,7 @@ defmodule Hologram.Compiler do
       compiled_modules
       |> Enum.map(&prepare_dispatch(&1, reachable_modules, opts[:module_info_plt]))
       |> TaskUtils.map_concurrently(
-        &render_compiled_erlang_module(&1, mfa_sets, compiled_erlang_plt)
+        &render_compiled_erlang_module(&1, ir_plt, mfa_sets, compiled_erlang_plt)
       )
       |> Enum.unzip()
 
@@ -7955,7 +8023,7 @@ defmodule Hologram.Compiler do
 
     erlang_function_defs =
       erlang_mfas
-      |> render_erlang_function_defs(compiled_modules, reachable_modules, mfa_sets, opts)
+      |> render_erlang_function_defs(compiled_modules, reachable_modules, ir_plt, mfa_sets, opts)
       |> render_block()
 
     elixir_function_defs =
@@ -8231,6 +8299,35 @@ defmodule Hologram.Compiler do
 
   defp template_ref_components({_kind, parts}),
     do: Enum.flat_map(parts, &template_ref_components/1)
+
+  # Whether a bitstring pattern anywhere in the given IR has a segment the client can't match yet: one
+  # with a size that isn't a literal, or a UTF-16 or UTF-32 one.
+  defp unmatchable_segment?(%IR.BitstringSegment{value: value, modifiers: modifiers}) do
+    size = modifiers[:size]
+
+    (size != nil and not is_struct(size, IR.IntegerType)) or
+      modifiers[:type] in [:utf16, :utf32] or
+      unmatchable_segment?(value)
+  end
+
+  defp unmatchable_segment?(%_struct{} = ir) do
+    ir
+    |> Map.from_struct()
+    |> Map.values()
+    |> unmatchable_segment?()
+  end
+
+  defp unmatchable_segment?(list) when is_list(list) do
+    Enum.any?(list, &unmatchable_segment?/1)
+  end
+
+  defp unmatchable_segment?(tuple) when is_tuple(tuple) do
+    tuple
+    |> Tuple.to_list()
+    |> unmatchable_segment?()
+  end
+
+  defp unmatchable_segment?(_ir), do: false
 
   defp validate_atom_ref(name, occurrences, root_label) do
     # A loop in a branch that doesn't count still repeats the ref whenever that branch renders.

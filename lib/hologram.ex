@@ -3,6 +3,8 @@ defmodule Hologram do
 
   @build_env_key {__MODULE__, :build_env}
 
+  @std_lib_elixir_modules_key {__MODULE__, :std_lib_elixir_modules}
+
   # In bytes of the JSON of a batch's writes.
   # IMPORTANT: Config.maxBatchSize in assets/js/config.mjs is the hand-ported twin, pinned on both
   # tiers - always update both together ("max_write_batch_size/0" in test/elixir/hologram_test.exs,
@@ -61,7 +63,7 @@ defmodule Hologram do
   Enabling it outside of `:dev`/`:test` has trade-offs: argument values appear
   in stacktrace frames and can leave the device via screenshots, support tickets
   or pasted console output, source paths reveal the project's file layout, and
-  the compiled Elixir in a bundle is roughly a third larger over the wire.
+  the compiled Elixir in a bundle is roughly a quarter larger over the wire.
 
   The value is read at compile time, so changing it requires recompiling the
   bundles.
@@ -178,16 +180,19 @@ defmodule Hologram do
     Application.get_env(:hologram, :pausable_execution, false)
   end
 
-  # The Elixir modules whose JavaScript is made from their BEAM files rather than from their IR.
-  # Internal: it picks the compiler per module while both exist. A listed module that doesn't exist
-  # or that nothing reaches has no effect. Read when called, not at compile time, so that tests can
-  # change it.
+  # The Elixir modules whose JavaScript is made from their BEAM files rather than from their IR: the
+  # standard library's, then the ones the :bytecode_elixir_modules setting adds, each once. The
+  # setting is internal: it picks the compiler per module while both exist. A module in it that
+  # doesn't exist or that nothing reaches has no effect. Read when called, not at compile time, so
+  # that tests can change it.
   # TODO: in #2300, when every module compiles from bytecode, remove this setting with
   # everything that reads it.
   @doc false
   @spec bytecode_elixir_modules() :: [module]
   def bytecode_elixir_modules do
-    Application.get_env(:hologram, :bytecode_elixir_modules, [])
+    added_modules = Application.get_env(:hologram, :bytecode_elixir_modules, [])
+
+    Enum.uniq(std_lib_elixir_modules() ++ added_modules)
   end
 
   @doc """
@@ -333,6 +338,20 @@ defmodule Hologram do
       end
 
       to_env_atom(build_env)
+    end
+  end
+
+  # Cached, since listing the modules reads their beams, which takes 20 to 30 ms, a build asks for them
+  # several times, and they can't change while the VM runs.
+  defp std_lib_elixir_modules do
+    case :persistent_term.get(@std_lib_elixir_modules_key, nil) do
+      nil ->
+        modules = Reflection.list_std_lib_elixir_modules()
+        :persistent_term.put(@std_lib_elixir_modules_key, modules)
+        modules
+
+      modules ->
+        modules
     end
   end
 

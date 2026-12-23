@@ -457,6 +457,13 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
       assert code_signs(~s|:erlang.spawn_request(:io, :format, ["~p", x], [])|) ==
                [option: :pretty_print]
+
+      for name <- ["apply_after", "apply_interval", "apply_repeatedly"] do
+        assert {name, code_signs(~s|:timer.#{name}(10, :io, :format, ["~s", x])|)} == {name, []}
+
+        assert {name, code_signs(~s|:timer.#{name}(10, :io, :format, ["~p", x])|)} ==
+                 {name, [option: :pretty_print]}
+      end
     end
 
     test "call on a module that isn't written out" do
@@ -641,6 +648,13 @@ defmodule Hologram.Compiler.FixedOptionsTest do
 
       assert split_named(mfa, [:n, :m, {:fixed, :f}, {:fixed, []}]) == {:m, {:fixed, :f}, []}
       assert split_named(mfa, [:m, {:fixed, :f}, {:fixed, []}, :o]) == {:m, {:fixed, :f}, []}
+    end
+
+    test "timer function, whose first arg is the time" do
+      for function <- [:apply_after, :apply_interval, :apply_repeatedly] do
+        assert {function, split_named({:timer, function, 4}, [:t, :m, :f, {:fixed, []}])} ==
+                 {function, {:m, :f, []}}
+      end
     end
 
     test "a function that makes a fun" do

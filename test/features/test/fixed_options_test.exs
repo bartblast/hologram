@@ -12,7 +12,7 @@ defmodule HologramFeatureTests.FixedOptionsTest do
   # need it. Each case has a page of its own, so that no other call brings that code into its bundle.
   #
   # Every page of this app preloads a chunk that has the pretty printer too, so a page whose bundle
-  # lacks it by mistake still prints right. The test that reads the bundles is what catches that.
+  # lacks it by mistake still prints right. The tests that read the bundles are what catch that.
 
   # Too long for one line, so the pretty printer has to break it.
   @long_term {:numbers, Enum.to_list(1..40)}
@@ -31,10 +31,12 @@ defmodule HologramFeatureTests.FixedOptionsTest do
     |> String.contains?(~s/"io_lib_pretty.erl"/)
   end
 
+  # The definition of String.Unicode.downcase_greek/3 as built from the module's BEAM file. The code
+  # that calls the function names it as "downcase_greek/3".
   defp has_greek_casing?(page_module) do
     page_module
     |> read_page_bundle()
-    |> bundle_defines?({String.Unicode, :downcase_greek, 3})
+    |> String.contains?(~s/"downcase_greek",3,(/)
   end
 
   describe ":io_lib.format/2" do

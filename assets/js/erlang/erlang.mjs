@@ -840,6 +840,66 @@ const Erlang = {
   // End _fun_identity/1
   // Deps: []
 
+  // Shared by list_to_binary/1 and list_to_bitstring/1. Returns the bitstrings the given iolist is made
+  // of, in order, as an array, or null when the term isn't an iolist. isChunk tells which terms count
+  // as a bitstring in it, as only list_to_bitstring/1 takes the ones with leftover bits.
+  // Start _iolist_chunks/2
+  "_iolist_chunks/2": (ioList, isChunk) => {
+    if (!Type.isList(ioList)) {
+      return null;
+    }
+
+    const chunks = [];
+
+    // What's left of the lists that are still open, the innermost last. The walk
+    // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
+    const pending = [ioList];
+
+    while (pending.length > 0) {
+      let rest = pending.pop();
+
+      while (Type.isList(rest) && !Type.isEmptyList(rest)) {
+        const item = Type.listHead(rest);
+        rest = Type.listTail(rest);
+
+        if (Type.isInteger(item)) {
+          const value = Type.integerToBigInt(item);
+
+          if (value < 0n || value > 255n) {
+            return null;
+          }
+
+          const segment = Type.bitstringSegment(item, {
+            type: "integer",
+            size: Type.integer(8),
+            unit: 1n,
+            endianness: "big",
+          });
+
+          chunks.push(Bitstring.fromSegmentWithIntegerValue(segment));
+        } else if (isChunk(item)) {
+          chunks.push(item);
+        } else if (Type.isList(item)) {
+          pending.push(rest);
+          rest = item;
+        } else {
+          return null;
+        }
+      }
+
+      // An improper list's tail is never a list, so only a bitstring is allowed there.
+      if (isChunk(rest)) {
+        chunks.push(rest);
+      } else if (!Type.isList(rest)) {
+        return null;
+      }
+    }
+
+    return chunks;
+  },
+  // End _iolist_chunks/2
+  // Deps: []
+
   // Start _is_valid_node_info_opts/1
   "_is_valid_node_info_opts/1": (opts) =>
     Type.isMap(opts) &&
@@ -4396,6 +4456,34 @@ const Erlang = {
   // End bit_size/1
   // Deps: []
 
+  // Start bitstring_to_list/1
+  "bitstring_to_list/1": (bitstring) => {
+    if (!Type.isBitstring(bitstring)) {
+      Interpreter.raiseBifError("badarg", "erlang", "bitstring_to_list", [
+        bitstring,
+      ]);
+    }
+
+    const bitCount = Bitstring.calculateBitCount(bitstring);
+    const leftoverBitCount = bitCount % 8;
+    const wholeByteCount = (bitCount - leftoverBitCount) / 8;
+
+    const items = Array.from(
+      Bitstring.toBytes(bitstring).subarray(0, wholeByteCount),
+      (byte) => Type.integer(byte),
+    );
+
+    if (leftoverBitCount !== 0) {
+      items.push(
+        Bitstring.takeChunk(bitstring, 8 * wholeByteCount, leftoverBitCount),
+      );
+    }
+
+    return Type.list(items);
+  },
+  // End bitstring_to_list/1
+  // Deps: []
+
   // Start bnot/1
   "bnot/1": (integer) => {
     if (!Type.isInteger(integer)) {
@@ -5369,6 +5457,21 @@ const Erlang = {
   // End fun_info/2
   // Deps: [:erlang._fun_identity/1]
 
+  // Start fun_info_mfa/1
+  "fun_info_mfa/1": (fun) => {
+    if (!Type.isAnonymousFunction(fun)) {
+      Interpreter.raiseBifError("badarg", "erlang", "fun_info_mfa", [fun]);
+    }
+
+    return Type.tuple(
+      ["module", "name", "arity"].map((item) =>
+        Type.tupleGet(Erlang["fun_info/2"](fun, Type.atom(item)), 1),
+      ),
+    );
+  },
+  // End fun_info_mfa/1
+  // Deps: [:erlang.fun_info/2]
+
   // Start function_exported/3
   "function_exported/3": (module, functionName, arity) => {
     const raiseBadarg = () => {
@@ -5449,14 +5552,30 @@ const Erlang = {
   // End get_keys/1
   // Deps: []
 
-  // All processes have the same group leader.
-  // TODO: in #2733, give each process its own.
   // Start group_leader/0
   "group_leader/0": () => {
-    return ERTS.standardDevices.groupLeader;
+    return ERTS.groupLeader;
   },
   // End group_leader/0
   // Deps: []
+
+  // OTP's Erlang code has a receive, for when :erts_internal.group_leader/2 gives false. The client's
+  // never does, so there's never a message to wait for.
+  // Start group_leader/2
+  "group_leader/2": (groupLeader, pid) => {
+    const result = Erlang_Erts_Internal["group_leader/2"](groupLeader, pid);
+
+    if (!Type.isTrue(result)) {
+      Interpreter.raiseBifError("badarg", "erlang", "group_leader", [
+        groupLeader,
+        pid,
+      ]);
+    }
+
+    return result;
+  },
+  // End group_leader/2
+  // Deps: [:erts_internal.group_leader/2]
 
   // Start hd/1
   "hd/1": (list) => {
@@ -5987,64 +6106,31 @@ const Erlang = {
 
   // Start list_to_binary/1
   "list_to_binary/1": (ioList) => {
-    const raiseBadarg = () => {
+    const chunks = Erlang["_iolist_chunks/2"](ioList, Type.isBinary);
+
+    if (chunks === null) {
       Interpreter.raiseBifError("badarg", "erlang", "list_to_binary", [ioList]);
-    };
-
-    if (!Type.isList(ioList)) {
-      raiseBadarg();
-    }
-
-    const chunks = [];
-
-    // What's left of the lists that are still open, the innermost last. The walk
-    // doesn't recurse, as an iolist can nest deeper than the JS stack allows.
-    const pending = [ioList];
-
-    while (pending.length > 0) {
-      let rest = pending.pop();
-
-      while (Type.isList(rest) && !Type.isEmptyList(rest)) {
-        const item = Type.listHead(rest);
-        rest = Type.listTail(rest);
-
-        if (Type.isInteger(item)) {
-          const value = Type.integerToBigInt(item);
-
-          if (value < 0n || value > 255n) {
-            raiseBadarg();
-          }
-
-          const segment = Type.bitstringSegment(item, {
-            type: "integer",
-            size: Type.integer(8),
-            unit: 1n,
-            endianness: "big",
-          });
-
-          chunks.push(Bitstring.fromSegmentWithIntegerValue(segment));
-        } else if (Type.isBinary(item)) {
-          chunks.push(item);
-        } else if (Type.isList(item)) {
-          pending.push(rest);
-          rest = item;
-        } else {
-          raiseBadarg();
-        }
-      }
-
-      // An improper list's tail is never a list, so only a binary is allowed there.
-      if (Type.isBinary(rest)) {
-        chunks.push(rest);
-      } else if (!Type.isList(rest)) {
-        raiseBadarg();
-      }
     }
 
     return Bitstring.concat(chunks);
   },
   // End list_to_binary/1
-  // Deps: []
+  // Deps: [:erlang._iolist_chunks/2]
+
+  // Start list_to_bitstring/1
+  "list_to_bitstring/1": (ioList) => {
+    const chunks = Erlang["_iolist_chunks/2"](ioList, Type.isBitstring);
+
+    if (chunks === null) {
+      Interpreter.raiseBifError("badarg", "erlang", "list_to_bitstring", [
+        ioList,
+      ]);
+    }
+
+    return Bitstring.concat(chunks);
+  },
+  // End list_to_bitstring/1
+  // Deps: [:erlang._iolist_chunks/2]
 
   // Note: due to practical reasons the behaviour of the client version is inconsistent with the server version.
   // The client version works exactly the same as list_to_atom/1.
@@ -7540,6 +7626,193 @@ const Erlang = {
   // End process_flag/2
   // Deps: [:erlang._process_flag_value/2]
 
+  // TODO: in #2312, port the other items, and give real values for current_function, heap_size,
+  // initial_call, reductions and stack_size, which are the same for every process here.
+  // The links come in the order they were made, while the BEAM gives them in the order of its own
+  // link table.
+  // Start process_info/2
+  "process_info/2": (pid, itemOrItems) => {
+    const scheduler = Interpreter.scheduler();
+
+    const raiseBadarg = () =>
+      Interpreter.raiseBifError("badarg", "erlang", "process_info", [
+        pid,
+        itemOrItems,
+      ]);
+
+    // Valid on the BEAM, but not ported.
+    const otherItems = [
+      "async_dist",
+      "backtrace",
+      "binary",
+      "catchlevel",
+      "current_location",
+      "error_handler",
+      "fullsweep_after",
+      "garbage_collection",
+      "garbage_collection_info",
+      "group_leader",
+      "label",
+      "last_calls",
+      "magic_ref",
+      "max_heap_size",
+      "memory",
+      "message_queue_data",
+      "min_bin_vheap_size",
+      "min_heap_size",
+      "monitored_by",
+      "monitors",
+      "parent",
+      "priority",
+      "priority_messages",
+      "sequential_trace_token",
+      "suspending",
+      "total_heap_size",
+      "trace",
+    ];
+
+    const isCurrent = (process) => process === scheduler.current();
+
+    const dictionaryOf = (process) =>
+      isCurrent(process)
+        ? ERTS.processDictionary.current()
+        : process.dictionary;
+
+    const getters = {
+      current_function: (_process) => Type.atom("undefined"),
+      // Empty with client stacktraces off, since there are no frames then.
+      current_stacktrace: (process) => {
+        if (isCurrent(process)) {
+          // The BEAM gives no frame for process_info/2 itself.
+          ERTS.callStack.hideErlangFrame("process_info");
+        }
+
+        const frames = isCurrent(process)
+          ? ERTS.callStack.frames()
+          : process.frames;
+
+        // The BEAM gives at most 8 entries (the default of the backtrace_depth system flag), and one
+        // entry for the frames in a row that the same recursive call made. Equal entries are merged
+        // here, so two such calls on one line give one entry too, while the BEAM keeps both.
+        return Type.list(
+          ERTS.callStack
+            .snapshot(frames)
+            .map(ERTS.callStack.boxFrame)
+            .filter(
+              (entry, index, entries) =>
+                index === 0 ||
+                !Interpreter.isStrictlyEqual(entry, entries[index - 1]),
+            )
+            .slice(0, 8),
+        );
+      },
+      dictionary: (process) =>
+        Type.list(
+          ERTS.processDictionary
+            .entries(dictionaryOf(process))
+            .map((entry) => Type.tuple(entry)),
+        ),
+      heap_size: (_process) => Type.integer(0),
+      initial_call: (_process) =>
+        Type.tuple([Type.atom("erlang"), Type.atom("apply"), Type.integer(2)]),
+      links: (process) =>
+        Type.list([...(process.links?.values() ?? [])].map(({pid}) => pid)),
+      message_queue_len: (process) =>
+        Type.integer(process.mailbox.length - process.mailboxHead),
+      messages: (process) =>
+        Type.list(process.mailbox.slice(process.mailboxHead)),
+      reductions: (_process) => Type.integer(0),
+      registered_name: (process) => process.registeredName ?? Type.list(),
+      stack_size: (_process) => Type.integer(0),
+      // The root process always has the running status, but it has nothing to run while another
+      // process runs.
+      status: (process) => {
+        if (isCurrent(process)) {
+          return Type.atom("running");
+        }
+
+        return Type.atom(
+          process.status === "running" ? "waiting" : process.status,
+        );
+      },
+      trap_exit: (process) => Type.boolean(process.trapExit),
+    };
+
+    const isPortedAtom = (item) =>
+      Type.isAtom(item) && Object.hasOwn(getters, Type.atomToString(item));
+
+    // {dictionary, Key}, with any term as the key.
+    const isDictionaryKeyItem = (item) =>
+      Type.isTuple(item) &&
+      Type.tupleSize(item) === 2 &&
+      Type.isAtom(Type.tupleGet(item, 0)) &&
+      Type.atomToString(Type.tupleGet(item, 0)) === "dictionary";
+
+    const isValidItem = (item) =>
+      isPortedAtom(item) ||
+      isDictionaryKeyItem(item) ||
+      (Type.isAtom(item) && otherItems.includes(Type.atomToString(item)));
+
+    if (!Type.isPid(pid) || pid.node !== ERTS.nodeTable.CLIENT_NODE) {
+      raiseBadarg();
+    }
+
+    const isList = Type.isList(itemOrItems);
+
+    if (isList && !Type.isProperList(itemOrItems)) {
+      raiseBadarg();
+    }
+
+    const items = isList ? Type.listToArray(itemOrItems) : [itemOrItems];
+
+    // The BEAM checks the items first, also for a process that has ended.
+    if (!items.every(isValidItem)) {
+      raiseBadarg();
+    }
+
+    // A PID of the client's node from another creation has no process, as on the BEAM.
+    const process = scheduler.lookup(pid);
+
+    if (process === null) {
+      return Type.atom("undefined");
+    }
+
+    const infos = items.map((item) => {
+      if (isDictionaryKeyItem(item)) {
+        const value = ERTS.processDictionary.get(
+          Type.tupleGet(item, 1),
+          dictionaryOf(process),
+        );
+
+        return Type.tuple([item, value ?? Type.atom("undefined")]);
+      }
+
+      if (!isPortedAtom(item)) {
+        Interpreter.raiseNotYetPortedError(
+          "erlang",
+          "process_info",
+          2,
+          `the ${Interpreter.inspect(item)} item`,
+        );
+      }
+
+      return Type.tuple([item, getters[Type.atomToString(item)](process)]);
+    });
+
+    if (isList) {
+      return Type.list(infos);
+    }
+
+    // Only without a list, a process with no name gives [] instead of {registered_name, []}.
+    return Type.isAtom(itemOrItems) &&
+      Type.atomToString(itemOrItems) === "registered_name" &&
+      process.registeredName === null
+      ? Type.list()
+      : infos[0];
+  },
+  // End process_info/2
+  // Deps: []
+
   // Start put/2
   "put/2": (key, value) => {
     return ERTS.processDictionary.put(key, value) ?? Type.atom("undefined");
@@ -7672,10 +7945,7 @@ const Erlang = {
       raiseBadarg("registered_name");
     }
 
-    if (
-      ERTS.standardDevices.lookup(name) !== null ||
-      scheduler.lookupName(name) !== null
-    ) {
+    if (scheduler.lookupName(name) !== null) {
       raiseBadarg("none");
     }
 
@@ -7690,10 +7960,10 @@ const Erlang = {
   // name.
   // Start registered/0
   "registered/0": () => {
-    return Type.list([
-      ...ERTS.standardDevices.registeredNames(),
-      ...(ERTS.scheduler?.registeredNames() ?? []),
-    ]);
+    // The scheduler has the standard output devices too.
+    const names = ERTS.scheduler ?? ERTS.standardDevices;
+
+    return Type.list(names.registeredNames());
   },
   // End registered/0
   // Deps: []
@@ -8477,6 +8747,9 @@ const Erlang = {
   // End unlink/1
   // Deps: []
 
+  // It doesn't call :io.put_chars/2 itself. IO.warn/1,2 do, once the name standard_error isn't the
+  // browser's own device's, and only this function can take it from the device. So the dependency is
+  // here, and the apps that never unregister a name don't ship OTP's :io module for it.
   // Start unregister/1
   "unregister/1": (name) => {
     const scheduler = Interpreter.scheduler();
@@ -8488,7 +8761,7 @@ const Erlang = {
     return Type.boolean(true);
   },
   // End unregister/1
-  // Deps: []
+  // Deps: [:io.put_chars/2]
 
   // A build without pausable execution has no scheduler, so only the standard output devices have a
   // name.
@@ -8498,11 +8771,7 @@ const Erlang = {
       Interpreter.raiseBifError("badarg", "erlang", "whereis", [name]);
     }
 
-    return (
-      ERTS.standardDevices.lookup(name) ??
-      ERTS.scheduler?.lookupName(name)?.pid ??
-      Type.atom("undefined")
-    );
+    return ERTS.lookupName(name) ?? Type.atom("undefined");
   },
   // End whereis/1
   // Deps: []
