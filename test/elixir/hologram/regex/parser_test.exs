@@ -862,6 +862,37 @@ defmodule Hologram.Regex.ParserTest do
                {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
     end
 
+    test "\\g with a relative number without delimiters" do
+      assert parse("(a)(b)\\g-1", []) ==
+               {:ok,
+                concat([
+                  {:group, 1, nil, lit(?a)},
+                  {:group, 2, nil, lit(?b)},
+                  {:backreference, 2, nil}
+                ])}
+    end
+
+    test "\\g with a relative number in a branch reset" do
+      assert parse("(?|(a)(b)|(c)\\g-1)", []) ==
+               {:ok,
+                {:branch_reset_group,
+                 {:alternation,
+                  [
+                    concat([{:group, 1, nil, lit(?a)}, {:group, 2, nil, lit(?b)}]),
+                    concat([{:group, 1, nil, lit(?c)}, {:backreference, 1, nil}])
+                  ]}}}
+    end
+
+    test "\\g with spaces and tabs around a braced number" do
+      assert parse("(a)\\g{ \t1\t }", []) ==
+               {:ok, concat([{:group, 1, nil, lit(?a)}, {:backreference, 1, nil}])}
+    end
+
+    test "\\g with spaces around a braced name" do
+      assert parse("(?<n>a)\\g{ n }", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
+    end
+
     test "\\g with an angle-bracketed number" do
       assert parse("(a)\\g<1>", []) ==
                {:ok, concat([{:group, 1, nil, lit(?a)}, {:subroutine, 1, nil}])}
@@ -884,6 +915,11 @@ defmodule Hologram.Regex.ParserTest do
 
     test "\\k with a braced name" do
       assert parse("(?<n>a)\\k{n}", []) ==
+               {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
+    end
+
+    test "\\k with spaces and tabs around a braced name" do
+      assert parse("(?<n>a)\\k{ n\t}", []) ==
                {:ok, concat([{:group, 1, "n", lit(?a)}, {:backreference, nil, "n"}])}
     end
 

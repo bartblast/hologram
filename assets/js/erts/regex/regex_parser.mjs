@@ -337,6 +337,17 @@ export default class RegexParser {
     return this.#position >= this.#source.length;
   }
 
+  // Builds the node of a numbered \g backreference, with the position past it.
+  // PCRE2 rejects 0 right away, not after the whole pattern has been parsed.
+  #buildGBackreference(number) {
+    if (number === 0) this.#raiseMissingGroup(this.#position);
+
+    return this.#recordReference(
+      {type: "backreference", number: number, name: null},
+      this.#position,
+    );
+  }
+
   // Builds the node of the [:name:] or [:^name:] element that starts at the given
   // position and ends at the current one. [.name.] and [=name=] are never valid.
   #buildPosixClass(elementStart) {
@@ -498,10 +509,7 @@ export default class RegexParser {
     }
 
     if (content === undefined) {
-      throw new RegexParseError(
-        "reference to non-existent subpattern",
-        this.#referencePositions.get(node),
-      );
+      this.#raiseMissingGroup(this.#referencePositions.get(node));
     }
 
     if (activeGroups.has(content)) return unbounded;
@@ -1147,10 +1155,7 @@ export default class RegexParser {
       this.#requireConditionClose();
 
       if (isRelative && number <= 0) {
-        throw new RegexParseError(
-          "reference to non-existent subpattern",
-          signPosition,
-        );
+        this.#raiseMissingGroup(signPosition);
       }
 
       return this.#recordReference(
@@ -1394,141 +1399,65 @@ export default class RegexParser {
     this.#raiseEscapeError();
   }
 
-  // Parses a \g reference (\gn, \g{n}, \g{-n}, \g{+n} or \g{name}),
-  // with the position at the g.
+  // Parses a \g reference, with the position at the g: a backreference (\gn,
+  // \g{n} or \g{name}) or a subroutine call (\g<n>, \g'n', \g<name> or
+  // \g'name'). A number can have a + or - sign, which makes it relative.
   #parseGReference() {
     this.#position++;
 
-    const afterG = this.#position;
+    const delimiter = this.#peek();
 
-    if (this.#isDigit(this.#peek())) {
-      const digitsStart = this.#position;
+    if (delimiter === "{") return this.#parseGReferenceInBraces();
 
-      while (this.#isDigit(this.#peek())) this.#position++;
+    if (delimiter === "<" || delimiter === "'") {
+      const terminator = delimiter === "<" ? ">" : "'";
+      const delimiterPosition = this.#position;
 
-      const number = Number(this.#source.slice(digitsStart, this.#position));
+      this.#position++;
+
+      const number = this.#tryParseGroupNumber(delimiterPosition);
+
+      if (number === null) {
+        return this.#parseNamedReference("subroutine", terminator);
+      }
+
+      this.#requireNumberTerminator(terminator);
 
       return this.#recordReference(
-        {type: "backreference", number: number, name: null},
+        {type: "subroutine", number: number, name: null},
         this.#position,
       );
     }
 
-    if (this.#peek() === "{") {
-      this.#position++;
+    const number = this.#tryParseGroupNumber();
 
-      const sign = this.#peek();
+    if (number === null) {
+      throw new RegexParseError(
+        "\\g is not followed by a braced, angle-bracketed, or quoted name/number or by a plain number",
+        this.#position,
+      );
+    }
 
-      if (sign === "-" || sign === "+") {
-        this.#position++;
+    return this.#buildGBackreference(number);
+  }
 
-        const digitsStart = this.#position;
+  // Parses the \g{n} and \g{name} forms, with the position at the {.
+  #parseGReferenceInBraces() {
+    const bracePosition = this.#position;
 
-        while (this.#isDigit(this.#peek())) this.#position++;
+    this.#position++;
+    this.#skipSpacesAndTabs();
 
-        if (this.#position === digitsStart) {
-          throw new RegexParseError("subpattern name expected", this.#position);
-        }
+    const number = this.#tryParseGroupNumber(bracePosition);
 
-        const offset = Number(this.#source.slice(digitsStart, this.#position));
-
-        // Relative references resolve against the groups opened so far
-        const number =
-          sign === "-"
-            ? this.#groupCount + 1 - offset
-            : this.#groupCount + offset;
-
-        if (this.#peek() !== "}") {
-          throw new RegexParseError(
-            "syntax error in subpattern name (missing terminator?)",
-            this.#position,
-          );
-        }
-
-        this.#position++;
-
-        if (number <= 0) {
-          throw new RegexParseError(
-            "reference to non-existent subpattern",
-            afterG,
-          );
-        }
-
-        return this.#recordReference(
-          {type: "backreference", number: number, name: null},
-          this.#position,
-        );
-      }
-
-      if (this.#isDigit(sign)) {
-        const digitsStart = this.#position;
-
-        while (this.#isDigit(this.#peek())) this.#position++;
-
-        const number = Number(this.#source.slice(digitsStart, this.#position));
-
-        if (this.#peek() !== "}") {
-          throw new RegexParseError(
-            "syntax error in subpattern name (missing terminator?)",
-            this.#position,
-          );
-        }
-
-        this.#position++;
-
-        return this.#recordReference(
-          {type: "backreference", number: number, name: null},
-          this.#position,
-        );
-      }
-
+    if (number === null) {
       return this.#parseNamedReference("backreference", "}");
     }
 
-    if (this.#peek() === "<" || this.#peek() === "'") {
-      const terminator = this.#peek() === "<" ? ">" : "'";
+    this.#skipSpacesAndTabs();
+    this.#requireNumberTerminator("}");
 
-      this.#position++;
-
-      const next = this.#peek();
-
-      if (
-        this.#isDigit(next) ||
-        ((next === "+" || next === "-") &&
-          this.#isDigit(this.#source[this.#position + 1]))
-      ) {
-        const isRelative = !this.#isDigit(next);
-        const number = this.#parseSubroutineNumber();
-
-        if (this.#peek() !== terminator) {
-          throw new RegexParseError(
-            "syntax error in subpattern number (missing terminator?)",
-            this.#position,
-          );
-        }
-
-        this.#position++;
-
-        if (isRelative && number <= 0) {
-          throw new RegexParseError(
-            "reference to non-existent subpattern",
-            this.#position,
-          );
-        }
-
-        return this.#recordReference(
-          {type: "subroutine", number: number, name: null},
-          this.#position,
-        );
-      }
-
-      return this.#parseNamedReference("subroutine", terminator);
-    }
-
-    throw new RegexParseError(
-      "\\g is not followed by a braced, angle-bracketed, or quoted name/number or by a plain number",
-      afterG,
-    );
+    return this.#buildGBackreference(number);
   }
 
   #parseGroup() {
@@ -1625,7 +1554,7 @@ export default class RegexParser {
       if (nextChar === ">") {
         this.#position += 2;
 
-        return this.#parseNamedReference("subroutine", ")");
+        return this.#parseNamedCall();
       }
 
       this.#position += 2;
@@ -1650,40 +1579,40 @@ export default class RegexParser {
       return {type: "subroutine", number: 0, name: null};
     }
 
-    if (
-      this.#isDigit(char) ||
-      ((char === "+" || char === "-") &&
-        this.#isDigit(this.#source[this.#position + 1]))
-    ) {
-      const isRelative = !this.#isDigit(char);
-      const number = this.#parseSubroutineNumber();
+    const number = this.#tryParseGroupNumber();
 
-      if (this.#peek() !== ")") {
+    if (number !== null) {
+      const numberEnd = this.#position;
+
+      this.#requireGroupClose();
+
+      return this.#recordReference(
+        {type: "subroutine", number: number, name: null},
+        numberEnd,
+      );
+    }
+
+    // Unlike (?-, which can be an option setting, (?+ is always a call
+    if (char === "+") {
+      this.#position++;
+
+      if (this.#atEnd()) {
         throw new RegexParseError(
           "missing closing parenthesis",
           this.#position,
         );
       }
 
-      if (isRelative && number <= 0) {
-        throw new RegexParseError(
-          "reference to non-existent subpattern",
-          this.#position,
-        );
-      }
+      // The error is reported after the offending char
+      this.#takeCodePoint();
 
-      this.#position++;
-
-      return this.#recordReference(
-        {type: "subroutine", number: number, name: null},
-        this.#position - 1,
-      );
+      throw new RegexParseError("digit expected after (?+", this.#position);
     }
 
     if (char === "&") {
       this.#position++;
 
-      return this.#parseNamedReference("subroutine", ")");
+      return this.#parseNamedCall();
     }
 
     if (char === "(") return this.#parseConditional();
@@ -1791,6 +1720,16 @@ export default class RegexParser {
     };
   }
 
+  // Parses the name and the closing parenthesis of a (?&name) or (?P>name)
+  // call, with the position at the name start.
+  #parseNamedCall() {
+    const node = this.#parseNamedReference("subroutine", null);
+
+    this.#requireGroupClose();
+
+    return node;
+  }
+
   // Parses a named capturing group, with the position at the name start.
   #parseNamedGroup(terminator) {
     const {name} = this.#parseSubpatternName(terminator);
@@ -1807,8 +1746,9 @@ export default class RegexParser {
     return this.#parseCapturingGroup(name);
   }
 
-  // Parses a subpattern name followed by the given terminator into
-  // a reference node of the given type, with the position at the name start.
+  // Parses a subpattern name followed by the given terminator, if any, into
+  // a reference node of the given type, with the position where the name, or
+  // the spaces and tabs before a name in braces, start.
   #parseNamedReference(type, terminator) {
     const {name, nameStart} = this.#parseSubpatternName(terminator);
 
@@ -2013,9 +1953,14 @@ export default class RegexParser {
     return options;
   }
 
-  // Parses a subpattern name followed by the given terminator,
-  // with the position at the name start.
+  // Parses a subpattern name followed by the given terminator, or by anything
+  // when it's null. Like in PCRE2, spaces and tabs can stand around a name in
+  // braces, and the position is at the first of them, or at the name start.
   #parseSubpatternName(terminator) {
+    const isBraced = terminator === "}";
+
+    if (isBraced) this.#skipSpacesAndTabs();
+
     const nameStart = this.#position;
     const firstCodePoint = this.#source.codePointAt(this.#position);
 
@@ -2054,21 +1999,25 @@ export default class RegexParser {
       );
     }
 
-    if (this.#peek() !== terminator) {
-      throw new RegexParseError(
-        "syntax error in subpattern name (missing terminator?)",
-        this.#position,
-      );
-    }
+    if (isBraced) this.#skipSpacesAndTabs();
 
-    this.#position++;
+    if (terminator !== null) {
+      if (this.#peek() !== terminator) {
+        throw new RegexParseError(
+          "syntax error in subpattern name (missing terminator?)",
+          this.#position,
+        );
+      }
+
+      this.#position++;
+    }
 
     return {name: name, nameStart: nameStart};
   }
 
-  // Scans an optional +/- sign and digits, resolving relative numbers
-  // against the groups opened so far, with the position at the sign or
-  // first digit.
+  // Scans the optional +/- sign and digits of a condition's group number,
+  // resolving relative numbers against the groups opened so far, with the
+  // position at the sign or first digit.
   #parseSubroutineNumber() {
     const char = this.#peek();
     const sign = char === "+" || char === "-" ? char : null;
@@ -2317,6 +2266,10 @@ export default class RegexParser {
     );
   }
 
+  #raiseMissingGroup(position) {
+    throw new RegexParseError("reference to non-existent subpattern", position);
+  }
+
   // Raises on the \N{name} form, with the position at the {.
   #raiseNamedCharError() {
     throw new RegexParseError(
@@ -2382,10 +2335,7 @@ export default class RegexParser {
     }
 
     if (missingPosition !== null) {
-      throw new RegexParseError(
-        "reference to non-existent subpattern",
-        missingPosition,
-      );
+      this.#raiseMissingGroup(missingPosition);
     }
   }
 
@@ -2404,6 +2354,18 @@ export default class RegexParser {
   #requireGroupClose() {
     if (this.#peek() !== ")") {
       throw new RegexParseError("missing closing parenthesis", this.#position);
+    }
+
+    this.#position++;
+  }
+
+  // Consumes the terminator of a delimited group number, raising when absent.
+  #requireNumberTerminator(terminator) {
+    if (this.#peek() !== terminator) {
+      throw new RegexParseError(
+        "syntax error in subpattern number (missing terminator?)",
+        this.#position,
+      );
     }
 
     this.#position++;
@@ -2648,6 +2610,49 @@ export default class RegexParser {
     if (!this.#isAlphanumeric(char)) return this.#takeCodePoint();
 
     return null;
+  }
+
+  // Parses a group number with an optional + or - sign, which makes it relative
+  // to the groups opened so far, with the position at the sign or first digit.
+  // Returns null (without consuming) when there's no number. Errors are
+  // reported at the given position, or by default after the digits.
+  #tryParseGroupNumber(errorPosition = null) {
+    const start = this.#position;
+    const char = this.#peek();
+    const sign = char === "+" || char === "-" ? char : null;
+
+    if (sign !== null) this.#position++;
+
+    const digitsStart = this.#position;
+
+    while (this.#isDigit(this.#peek())) this.#position++;
+
+    if (this.#position === digitsStart) {
+      this.#position = start;
+      return null;
+    }
+
+    const value = Number(this.#source.slice(digitsStart, this.#position));
+    const base = sign === "+" ? this.#groupCount : 0;
+
+    errorPosition ??= this.#position;
+
+    if (base + value > MAX_GROUP_NUMBER) {
+      throw new RegexParseError("subpattern number is too big", errorPosition);
+    }
+
+    if (sign !== null && value === 0) {
+      throw new RegexParseError(
+        "a relative value of zero is not allowed",
+        errorPosition,
+      );
+    }
+
+    if (sign !== "-") return base + value;
+
+    if (value > this.#groupCount) this.#raiseMissingGroup(errorPosition);
+
+    return this.#groupCount + 1 - value;
   }
 
   // Parses the \N{U+hhh...} form of \N and returns its code point, with the

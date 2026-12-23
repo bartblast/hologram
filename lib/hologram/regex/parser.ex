@@ -366,7 +366,7 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp parse_condition(chars, state) do
-    case try_parse_subroutine_number(chars, state) do
+    case try_parse_group_number(chars, state) do
       nil ->
         {word, rest} = Enum.split_while(chars, &word_char?/1)
         parse_word_condition(word, rest, state)
@@ -646,40 +646,31 @@ defmodule Hologram.Regex.Parser do
     end)
   end
 
-  # Parses a \g reference (\gn, \g{n}, \g{-n}, \g{+n}, \g{name}, or a \g<...> or \g'...'
-  # subroutine call), with the chars past the g.
-  defp parse_g_reference([char | _rest] = chars, state) when char in ?0..?9 do
-    {digits, rest} = Enum.split_while(chars, &digit?/1)
-    {{:backreference, List.to_integer(digits), nil}, rest, state}
-  end
-
-  defp parse_g_reference([?{, sign | rest], state) when sign in [?-, ?+] do
-    case Enum.split_while(rest, &digit?/1) do
-      {[_digit | _digits] = digits, [?} | rest]} ->
-        number = relative_group_number(sign, List.to_integer(digits), state)
-        {{:backreference, number, nil}, rest, state}
-
-      _invalid ->
-        unsupported()
-    end
-  end
-
-  defp parse_g_reference([?{ | [char | _rest] = chars], state) when char in ?0..?9 do
-    case Enum.split_while(chars, &digit?/1) do
-      {digits, [?} | rest]} -> {{:backreference, List.to_integer(digits), nil}, rest, state}
-      _invalid -> unsupported()
-    end
-  end
-
+  # Parses a \g reference (\gn, \g{n} or \g{name}, or a \g<...> or \g'...' subroutine call), with
+  # the chars past the g. A number can have a + or - sign, which makes it relative.
   defp parse_g_reference([?{ | rest], state) do
-    {name, rest} = parse_subpattern_name(rest, state, ?})
-    {{:backreference, nil, name}, rest, state}
+    number_result =
+      rest
+      |> skip_spaces_and_tabs()
+      |> try_parse_group_number(state)
+
+    case number_result do
+      nil ->
+        {name, rest} = parse_subpattern_name(rest, state, ?})
+        {{:backreference, nil, name}, rest, state}
+
+      {number, rest} ->
+        case skip_spaces_and_tabs(rest) do
+          [?} | rest] -> {{:backreference, number, nil}, rest, state}
+          _invalid -> unsupported()
+        end
+    end
   end
 
   defp parse_g_reference([delimiter | rest], state) when delimiter in [?<, ?'] do
     terminator = if delimiter == ?<, do: ?>, else: ?'
 
-    case try_parse_subroutine_number(rest, state) do
+    case try_parse_group_number(rest, state) do
       nil ->
         {name, rest} = parse_subpattern_name(rest, state, terminator)
         {{:subroutine, nil, name}, rest, state}
@@ -692,7 +683,12 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
-  defp parse_g_reference(_chars, _state), do: unsupported()
+  defp parse_g_reference(chars, state) do
+    case try_parse_group_number(chars, state) do
+      nil -> unsupported()
+      {number, rest} -> {{:backreference, number, nil}, rest, state}
+    end
+  end
 
   # Parses a group form starting with (?, with the chars past the ?.
   defp parse_group_extension([?: | rest], state) do
@@ -817,7 +813,7 @@ defmodule Hologram.Regex.Parser do
   end
 
   defp parse_numbered_subroutine(chars, state) do
-    {number, rest} = try_parse_subroutine_number(chars, state)
+    {number, rest} = try_parse_group_number(chars, state)
     {{:subroutine, number, nil}, require_group_close(rest), state}
   end
 
@@ -885,14 +881,25 @@ defmodule Hologram.Regex.Parser do
     end
   end
 
-  # Parses a subpattern name followed by the given terminator, with the chars at the name start.
+  # Parses a subpattern name followed by the given terminator. Like in PCRE2, spaces and tabs can
+  # stand around a name in braces, and the chars are at the first of them, or at the name start.
   # PCRE2 has already checked the name, so in UTF mode any non-ASCII code point counts as a name
   # char.
-  defp parse_subpattern_name(chars, state, terminator) do
-    name_char? = fn char -> word_char?(char) or (state.unicode and char > 127) end
+  defp parse_subpattern_name(chars, state, ?}) do
+    {name, rest} =
+      chars
+      |> skip_spaces_and_tabs()
+      |> take_subpattern_name(state)
 
-    case Enum.split_while(chars, name_char?) do
-      {[_char | _chars] = name, [^terminator | rest]} -> {List.to_string(name), rest}
+    case skip_spaces_and_tabs(rest) do
+      [?} | rest] -> {name, rest}
+      _invalid -> unsupported()
+    end
+  end
+
+  defp parse_subpattern_name(chars, state, terminator) do
+    case take_subpattern_name(chars, state) do
+      {name, [^terminator | rest]} -> {name, rest}
       _invalid -> unsupported()
     end
   end
@@ -1235,6 +1242,22 @@ defmodule Hologram.Regex.Parser do
     {min, max, rest}
   end
 
+  # Scans a group number, absolute or relative to the groups opened so far, with the chars at its
+  # sign or first digit. Returns nil when the chars don't start one. A port of the client's
+  # #tryParseGroupNumber.
+  defp try_parse_group_number([sign, digit | rest], state)
+       when sign in [?+, ?-] and digit in ?0..?9 do
+    {digits, rest} = Enum.split_while([digit | rest], &digit?/1)
+    {relative_group_number(sign, List.to_integer(digits), state), rest}
+  end
+
+  defp try_parse_group_number([digit | _rest] = chars, _state) when digit in ?0..?9 do
+    {digits, rest} = Enum.split_while(chars, &digit?/1)
+    {List.to_integer(digits), rest}
+  end
+
+  defp try_parse_group_number(_chars, _state), do: nil
+
   # Parses the \N{U+hhh...} form of \N, with the chars past the N. Returns nil for the other forms.
   defp try_parse_named_code_point([?{ | rest]) do
     case skip_spaces_and_tabs(rest) do
@@ -1261,22 +1284,6 @@ defmodule Hologram.Regex.Parser do
       _no_posix_class -> nil
     end
   end
-
-  # Scans a group number, absolute or relative to the groups opened so far, with the chars at its
-  # sign or first digit. Returns nil when the chars don't start one. A port of the client's
-  # #parseSubroutineNumber together with the digit check its callers run first.
-  defp try_parse_subroutine_number([sign, digit | rest], state)
-       when sign in [?+, ?-] and digit in ?0..?9 do
-    {digits, rest} = Enum.split_while([digit | rest], &digit?/1)
-    {relative_group_number(sign, List.to_integer(digits), state), rest}
-  end
-
-  defp try_parse_subroutine_number([digit | _rest] = chars, _state) when digit in ?0..?9 do
-    {digits, rest} = Enum.split_while(chars, &digit?/1)
-    {List.to_integer(digits), rest}
-  end
-
-  defp try_parse_subroutine_number(_chars, _state), do: nil
 
   defp try_parse_quantifier(chars, state) do
     case quantifier_bounds(chars) do
@@ -1368,6 +1375,15 @@ defmodule Hologram.Regex.Parser do
       |> length()
 
     Enum.split(chars, count)
+  end
+
+  defp take_subpattern_name(chars, state) do
+    name_char? = fn char -> word_char?(char) or (state.unicode and char > 127) end
+
+    case Enum.split_while(chars, name_char?) do
+      {[], _rest} -> unsupported()
+      {name, rest} -> {List.to_string(name), rest}
+    end
   end
 
   @spec unsupported() :: no_return

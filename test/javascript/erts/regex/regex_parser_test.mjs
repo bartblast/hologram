@@ -449,6 +449,77 @@ describe("RegexParser", () => {
         );
       });
 
+      it("resolves \\g with a negative relative number without delimiters", () => {
+        assert.deepEqual(
+          RegexParser.parse("(a)(b)\\g-1"),
+          concat(grp(1, lit("a")), grp(2, lit("b")), {
+            type: "backreference",
+            number: 2,
+            name: null,
+          }),
+        );
+      });
+
+      it("resolves \\g with a positive relative number without delimiters", () => {
+        assert.deepEqual(
+          RegexParser.parse("\\g+1(a)"),
+          concat(
+            {type: "backreference", number: 1, name: null},
+            grp(1, lit("a")),
+          ),
+        );
+      });
+
+      it("resolves a relative \\g number against the running count in a branch reset", () => {
+        assert.deepEqual(RegexParser.parse("(?|(a)(b)|(c)\\g-1)"), {
+          type: "branchResetGroup",
+          content: {
+            type: "alternation",
+            branches: [
+              concat(grp(1, lit("a")), grp(2, lit("b"))),
+              concat(grp(1, lit("c")), {
+                type: "backreference",
+                number: 1,
+                name: null,
+              }),
+            ],
+          },
+        });
+      });
+
+      it("parses \\g with spaces and tabs around a braced number", () => {
+        assert.deepEqual(
+          RegexParser.parse("(a)\\g{ \t1\t }"),
+          concat(grp(1, lit("a")), {
+            type: "backreference",
+            number: 1,
+            name: null,
+          }),
+        );
+      });
+
+      it("parses \\g with spaces around a braced name", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?<x>a)\\g{ x }"),
+          concat(grp(1, lit("a"), "x"), {
+            type: "backreference",
+            number: null,
+            name: "x",
+          }),
+        );
+      });
+
+      it("parses \\k with spaces around a braced name", () => {
+        assert.deepEqual(
+          RegexParser.parse("(?<x>a)\\k{ x }"),
+          concat(grp(1, lit("a"), "x"), {
+            type: "backreference",
+            number: null,
+            name: "x",
+          }),
+        );
+      });
+
       it("parses \\k with angle-bracketed name", () => {
         assert.deepEqual(
           RegexParser.parse("(?<x>a)\\k<x>"),
@@ -560,6 +631,102 @@ describe("RegexParser", () => {
           "\\g{-1}",
           "reference to non-existent subpattern",
           2,
+        );
+      });
+
+      it("raises on \\g{0} before other missing groups", () => {
+        assertRegexParseError(
+          "(a)\\g{0}\\5",
+          "reference to non-existent subpattern",
+          8,
+        );
+      });
+
+      it("raises on \\g with a number without delimiters before the first group", () => {
+        assertRegexParseError(
+          "(a)\\g-2",
+          "reference to non-existent subpattern",
+          7,
+        );
+      });
+
+      it("raises on a relative zero in braced \\g", () => {
+        assertRegexParseError(
+          "(a)\\g{-0}",
+          "a relative value of zero is not allowed",
+          5,
+        );
+      });
+
+      it("raises on a relative zero in \\g without delimiters", () => {
+        assertRegexParseError(
+          "(a)\\g+0",
+          "a relative value of zero is not allowed",
+          7,
+        );
+      });
+
+      it("raises on a too big number in braced \\g", () => {
+        assertRegexParseError(
+          "(a)\\g{99999}",
+          "subpattern number is too big",
+          5,
+        );
+      });
+
+      it("raises on a too big number in \\g without delimiters", () => {
+        assertRegexParseError(
+          "(a)\\g99999",
+          "subpattern number is too big",
+          10,
+        );
+      });
+
+      it("raises on a relative \\g number too big with the groups so far", () => {
+        assertRegexParseError(
+          "(a)\\g{+65535}",
+          "subpattern number is too big",
+          5,
+        );
+      });
+
+      it("raises on braced \\g number without closing brace", () => {
+        assertRegexParseError(
+          "(a)\\g{1",
+          "syntax error in subpattern number (missing terminator?)",
+          7,
+        );
+      });
+
+      it("raises on a sign without a number in braced \\g", () => {
+        assertRegexParseError("(a)\\g{-}", "subpattern name expected", 6);
+      });
+
+      it("raises on braced \\k with only spaces", () => {
+        assertRegexParseError("\\k{ }", "subpattern name expected", 4);
+      });
+
+      it("raises on a digit after a space in braced \\k", () => {
+        assertRegexParseError(
+          "\\k{ 1}",
+          "subpattern name must start with a non-digit",
+          5,
+        );
+      });
+
+      it("raises on invalid character after a space in braced \\k", () => {
+        assertRegexParseError(
+          "(?<n>a)\\k{n x}",
+          "syntax error in subpattern name (missing terminator?)",
+          12,
+        );
+      });
+
+      it("reports a missing name in braces past the spaces", () => {
+        assertRegexParseError(
+          "\\k{ x}",
+          "reference to non-existent subpattern",
+          4,
         );
       });
 
@@ -3851,6 +4018,64 @@ describe("RegexParser", () => {
           "reference to non-existent subpattern",
           4,
         );
+      });
+
+      it("raises on a relative zero call", () => {
+        assertRegexParseError(
+          "(a)(?+0)",
+          "a relative value of zero is not allowed",
+          7,
+        );
+      });
+
+      it("raises on a relative zero \\g call", () => {
+        assertRegexParseError(
+          "(a)\\g<-0>",
+          "a relative value of zero is not allowed",
+          5,
+        );
+      });
+
+      it("raises on a too big call number", () => {
+        assertRegexParseError("(?99999)", "subpattern number is too big", 7);
+      });
+
+      it("raises on a too big \\g call number", () => {
+        assertRegexParseError(
+          "(a)\\g'+65535'",
+          "subpattern number is too big",
+          5,
+        );
+      });
+
+      it("raises on relative \\g call before first group", () => {
+        assertRegexParseError(
+          "(a)\\g<-2>",
+          "reference to non-existent subpattern",
+          5,
+        );
+      });
+
+      it("raises on (?+ at end of pattern", () => {
+        assertRegexParseError("(?+", "missing closing parenthesis", 3);
+      });
+
+      it("raises on (?+ without a digit", () => {
+        assertRegexParseError("(a)(?+ 1)", "digit expected after (?+", 7);
+      });
+
+      it("raises past a non-BMP character after (?+", () => {
+        assertRegexParseError("(?+😀)", "digit expected after (?+", 5, {
+          unicode: true,
+        });
+      });
+
+      it("raises on (?&name without closing parenthesis", () => {
+        assertRegexParseError("(?&n", "missing closing parenthesis", 4);
+      });
+
+      it("raises on (?P>name without closing parenthesis", () => {
+        assertRegexParseError("(?P>n x)", "missing closing parenthesis", 5);
       });
 
       it("raises on numeric call without closing parenthesis", () => {
