@@ -63,7 +63,7 @@ export default class Deltas {
   // screen: the fold would skip a write whose row the base does not carry, and nothing would put
   // it back until the answer arrived.
   static apply(deltas, opts = {}) {
-    LocalDatabase.takeStoredFactRemovals();
+    LocalDatabase.discardUnstored();
 
     const written = new Set();
     const dropped = new Map();

@@ -317,6 +317,57 @@ describe("LocalDatabase", () => {
       assert.equal(LocalDatabase.logSeq(TAG, "g1"), 5);
     });
 
+    it("are named once by takeMovedInverseKeys() when they change", () => {
+      LocalDatabase.addFact(POST, "tags", "p1", "g1");
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+      LocalDatabase.deleteFact(POST, "tags", "p1", "g1");
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), [
+        `${TAG} g1`,
+      ]);
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+    });
+
+    it("are named by takeMovedInverseKeys() when a pair told again was moved by an answer", () => {
+      LocalDatabase.markAnswered(TAG, "g1");
+      LocalDatabase.addFact(POST, "tags", "p1", "g1");
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), [
+        `${TAG} g1`,
+      ]);
+
+      LocalDatabase.deleteFact(POST, "tags", "p2", "g1");
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), [
+        `${TAG} g1`,
+      ]);
+    });
+
+    it("aren't named by takeMovedInverseKeys() after discardUnstored()", () => {
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+      LocalDatabase.discardUnstored();
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+    });
+
+    it("aren't named by takeMovedInverseKeys() once their row is gone", () => {
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+      LocalDatabase.deleteRow(TAG, "g1");
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+    });
+
+    it("aren't named by takeMovedInverseKeys() after a reset", () => {
+      LocalDatabase.addFact(POST, "tags", "p2", "g1");
+      LocalDatabase.reset();
+      LocalDatabase.putRow(TAG, {id: "g1"});
+
+      assert.deepStrictEqual(LocalDatabase.takeMovedInverseKeys(), []);
+    });
+
     it("aren't started by a pair the stream didn't tell", () => {
       globalThis.Hologram.sync.lazyTypes = [POST];
       LocalDatabase.putRow(TAG, {id: "g2"});

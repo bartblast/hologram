@@ -204,6 +204,10 @@ export default class LocalDatabase {
   // the left page's. Null with none being restored. Wiped as #answers is.
   static #restoredAnswers = null;
 
+  // The rows whose inverse sets the current frame moved with a pair of a to-many (see
+  // #addToInverses), each keyed "<type> <id>", for this tab to store (see takeMovedInverseKeys).
+  static #movedInverseKeys = new Set();
+
   // The numbers the server counted for the lazy count queries this tab subscribes to, by key. Each
   // is kept current over the stream, so it comes before one a page's render carried (syncCounts).
   static #liveCounts = new Map();
@@ -594,6 +598,15 @@ export default class LocalDatabase {
     }
 
     LocalDatabase.#deleteFromInverses(type, relationship, sourceId, targetId);
+  }
+
+  // Forgets what is noted for the tab storing a frame, which each frame starts by. A tab that
+  // doesn't store frames never takes it. Kept, a removal could take out a pair told again since,
+  // and a row whose inverse set an answer moved could be stored before the row at the pair's other
+  // end, which waits for the frame telling the pair.
+  static discardUnstored() {
+    LocalDatabase.#movedInverseKeys = new Set();
+    LocalDatabase.takeStoredFactRemovals();
   }
 
   // Drops the last ready answer kept for the given field slot (see #answers).
@@ -1099,7 +1112,7 @@ export default class LocalDatabase {
     logSeq,
     held = LocalDatabase.logSeq(type, id),
   ) {
-    if (LocalDatabase.#answeredRows.has(`${type}${SEPARATOR}${id}`)) {
+    if (LocalDatabase.#isAnswered(type, id)) {
       return;
     }
 
@@ -1544,15 +1557,49 @@ export default class LocalDatabase {
     return rowKeys;
   }
 
-  // Answers what the last frame took out of stored sets, for the tab storing it, and forgets it. A
-  // tab that doesn't store frames never takes it, so each frame starts by discarding what the one
-  // before left: kept, it could take out a pair a later frame told again.
+  // Answers the rows whose inverse sets the last frame moved with a pair of a to-many, keyed as
+  // `records` takes them, for the tab storing the frame, and forgets them. The frame needn't name
+  // such a row, so they aren't among the rows it wrote, and no pending write lands by them. A row
+  // held only as a page carried it isn't stored, and one no longer held is left to whatever took it
+  // away.
+  static takeMovedInverseKeys() {
+    const keys = LocalDatabase.#movedInverseKeys;
+
+    LocalDatabase.#movedInverseKeys = new Set();
+
+    return Array.from(keys).filter((key) => {
+      const separator = key.indexOf(" ");
+      const type = key.slice(0, separator);
+      const id = key.slice(separator + 1);
+
+      return (
+        LocalDatabase.baseRow(type, id) !== null &&
+        !LocalDatabase.isCarried(type, id)
+      );
+    });
+  }
+
+  // Answers what the last frame took out of stored sets, for the tab storing it, and forgets it
+  // (see discardUnstored).
+  //
+  // A pair back in its set by now stays in the stored one too. An inverse set gets one back from
+  // the other end of the pair, which can come after the pair was taken out (see
+  // SyncStream.#relink).
   static takeStoredFactRemovals() {
     const removals = LocalDatabase.#storedFactRemovals;
 
     LocalDatabase.#storedFactRemovals = [];
 
-    return removals;
+    return removals
+      .map((removal) => {
+        const {id, relationship, targetIds, type} = removal;
+        const held = LocalDatabase.baseTargetIds(type, relationship, id);
+
+        return Object.assign({}, removal, {
+          targetIds: targetIds.filter((targetId) => !held.has(targetId)),
+        });
+      })
+      .filter(({targetIds}) => targetIds.length > 0);
   }
 
   // The whole current target set for one (source, relationship) - the snapshot statement a row's
@@ -2067,6 +2114,7 @@ export default class LocalDatabase {
     LocalDatabase.#finalSeq = null;
     LocalDatabase.#liveCounts = new Map();
     LocalDatabase.#logSeqs = {};
+    LocalDatabase.#movedInverseKeys = new Set();
     LocalDatabase.#promotedSeqs = new Map();
     LocalDatabase.#queries = new Map();
     LocalDatabase.#refilled = new Set();
@@ -2084,7 +2132,9 @@ export default class LocalDatabase {
 
   // Adds the source of a pair of a to-many to the inverse sets reversing it under the target, where
   // they are filed. A target whose set changed forgets its log seq, since nothing says the seq covers
-  // the pair, and one whose set has the source already keeps it.
+  // the pair, and one whose set has the source already keeps it. A changed one is noted to be
+  // stored too (see takeMovedInverseKeys), and so is one an answer changed: the answer can have
+  // moved the set before the frame telling the pair, which then finds nothing left to move.
   //
   // A set not filed is started only for a source of a lazy type, whose rows come with links rather
   // than in the target's set, so nothing else would start it. `startsInverseOf` says whether the set
@@ -2123,7 +2173,10 @@ export default class LocalDatabase {
       if (!sources.has(sourceId)) {
         LocalDatabase.#filings += 1;
         LocalDatabase.#forgetLogSeq(inverse.type, targetId);
+        LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
         sources.add(sourceId);
+      } else if (LocalDatabase.#isAnswered(inverse.type, targetId)) {
+        LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
       }
     }
   }
@@ -2138,6 +2191,12 @@ export default class LocalDatabase {
       if (sources?.delete(sourceId)) {
         LocalDatabase.#removals += 1;
         LocalDatabase.#forgetLogSeq(inverse.type, targetId);
+        LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
+      } else if (
+        sources !== undefined &&
+        LocalDatabase.#isAnswered(inverse.type, targetId)
+      ) {
+        LocalDatabase.#movedInverseKeys.add(`${inverse.type} ${targetId}`);
       }
     }
   }
@@ -2300,6 +2359,12 @@ export default class LocalDatabase {
 
   static #forgetLogSeq(type, id) {
     delete LocalDatabase.#logSeqs[type]?.[id];
+  }
+
+  // Whether an answer to one of this client's own batches can have changed the row since its seq
+  // was last noted (see #answeredRows).
+  static #isAnswered(type, id) {
+    return LocalDatabase.#answeredRows.has(`${type}${SEPARATOR}${id}`);
   }
 
   // A count reading a lazy type is never countable: the client holds only part of the type.
