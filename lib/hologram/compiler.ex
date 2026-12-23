@@ -1235,20 +1235,22 @@ defmodule Hologram.Compiler do
   was loaded from, in posix seconds), reuses that entry without reading the BEAM. Pass nil as `dumped_at` to
   read every BEAM. A module with a consolidated beam (see `Hologram.Reflection.list_consolidated_beams/0`) is
   read from it, whatever beam the VM loaded the module from, and whether or not the consolidated directory is
-  on the code path yet.
+  on the code path yet. The modules in the `:ignored_modules` option, a `MapSet`, get no entry.
   """
   @spec build_module_info_plt!(PLT.t(), non_neg_integer | nil, T.opts()) :: PLT.t()
   def build_module_info_plt!(old_plt, dumped_at, opts \\ []) do
     new_plt = PLT.start(opts)
     consolidated_beams = Reflection.list_consolidated_beams()
+    ignored_modules = opts[:ignored_modules] || MapSet.new()
 
     # TODO: Remove this flag and the argument it feeds to
     # rebuild_module_info_plt_entry!/6 when resolve_beam_source/2 goes (see
     # the removal note there).
     umbrella? = Reflection.umbrella?()
 
-    TaskUtils.map_concurrently(
-      Reflection.list_candidate_modules(),
+    Reflection.list_candidate_modules()
+    |> Enum.reject(&MapSet.member?(ignored_modules, &1))
+    |> TaskUtils.map_concurrently(
       &rebuild_module_info_plt_entry!(
         &1,
         old_plt,

@@ -134,7 +134,124 @@ defmodule Mix.Tasks.Compile.HologramTest do
   @called_erlang_module :compile_task_test_called_erlang_module
   @erlang_module :compile_task_test_erlang_module
 
-  @num_pages Enum.count(Reflection.list_pages())
+  # The compiles leave out most of the test project, which is what keeps them cheap: every page, struct
+  # type and module left in is paid for by each of the hundreds of compiles the tests make.
+
+  # The fixtures the tests use, and the ones those refer to, by namespace where the tests use all of it.
+  # Every other fixture is ignored, so a fixture a new test uses has to be here, with what it refers to.
+  # The names are relative to Hologram.Test.Fixtures. A module nested in a listed one is kept with it.
+  @kept_fixtures ~w(
+    Compiler.DynamicCallGate
+    Compiler.ImplReach
+    Mix.Tasks.Compile.Hologram
+    Compiler.CallGraph.Module9
+    Compiler.CallGraph.Module12
+    Compiler.CallGraph.Module17
+    Compiler.CallGraph.Module18
+    Compiler.CallGraph.Module23
+    Compiler.CallGraph.Module24
+    Compiler.CallGraph.Module25
+    Compiler.CallGraph.Module32
+    Compiler.CallGraph.Module33
+    Compiler.CallGraph.Module34
+    Compiler.CallGraph.Module35
+    Compiler.CallGraph.Module36
+    Compiler.CallGraph.Module37
+    Compiler.CallGraph.Module43
+    Compiler.CallGraph.Module44
+    Compiler.CallGraph.Module51
+    Compiler.CallGraph.Module52
+    Compiler.CallGraph.Module53
+    Compiler.CallGraph.Module54
+    Compiler.CallGraph.Module55
+    Compiler.CallGraph.Module56
+    Compiler.CallGraph.Module57
+    Compiler.CallGraph.Protocol2
+    Compiler.Module41
+    Compiler.Module47
+    Compiler.QueryExtractor.Module53
+    Compiler.QueryExtractor.Module55
+    Component.Module40
+    Component.Module43
+    Component.Module54
+    Component.Module55
+    Entity.Module1
+    Entity.Module2
+    Entity.Module10
+    Entity.Module14
+    Entity.Module15
+    Entity.Module32
+    Entity.Module33
+    Entity.Module34
+    Entity.Module36
+    Entity.Module39
+    Entity.Module40
+    Entity.Module41
+    Entity.Module53
+    Entity.Module54
+    Job.Module5
+    LayoutFixture
+    Page.Module2
+    Page.Module4
+    Page.Module5
+    Page.Module18
+    Page.Module23
+    Query.Shape.Module1
+    Query.Shape.Module2
+    Reflection.Module5
+    Reflection.Module7
+    Reflection.Module9
+    Template.Renderer.Module202
+    UI.Link.Module3
+  )
+
+  # The dependencies that are build tools, test tools or servers, whose modules no page reaches.
+  @ignored_apps [
+    :bandit,
+    :credo,
+    :db_connection,
+    :dialyxir,
+    :doctor,
+    :ex_check,
+    :ex_unit,
+    :httpoison,
+    :mix_audit,
+    :phoenix,
+    :plug,
+    :postgrex,
+    :sobelow,
+    :tesla,
+    :thousand_island,
+    :wallaby,
+    :web_driver_client,
+    :websock_adapter
+  ]
+
+  # A protocol implementation's name holds its protocol's and its type's, so it can name two fixtures.
+  # It's ignored when either is, and kept otherwise.
+  @ignored_fixtures [:hologram]
+                    |> Reflection.list_candidate_modules()
+                    |> Enum.filter(fn module ->
+                      [_before | named_fixtures] =
+                        module
+                        |> inspect()
+                        |> String.split("Hologram.Test.Fixtures.")
+
+                      not Enum.all?(named_fixtures, fn named_fixture ->
+                        Enum.any?(
+                          @kept_fixtures,
+                          &String.starts_with?(named_fixture <> ".", &1 <> ".")
+                        )
+                      end)
+                    end)
+
+  @ignored_modules @ignored_apps
+                   |> Reflection.list_candidate_modules()
+                   |> Enum.concat(@ignored_fixtures)
+                   |> MapSet.new()
+
+  # See list_test_pages/0.
+  @num_pages Enum.count(Reflection.list_pages(), &(&1 not in @ignored_modules))
 
   @uncovered_data_model_msg "warning: the data model has changes the migrations and the draft don't cover - run mix holo.db.migrate"
 
@@ -662,6 +779,20 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     assert count_calls({CallGraph, :list_page_mfas, 5}, fn -> run(opts) end) >= @num_pages
     assert cache_state().data_layer.pages == pages
+  end
+
+  # A fixture the compiled ones refer to has to be compiled too, or the tests check code that can't
+  # run (see @kept_fixtures).
+  defp assert_names_no_ignored_fixture do
+    named_modules =
+      cache_state().call_graph
+      |> CallGraph.vertices()
+      |> MapSet.new(fn
+        {module, _function, _arity} -> module
+        module -> module
+      end)
+
+    assert Enum.filter(@ignored_fixtures, &(&1 in named_modules)) == []
   end
 
   defp count_pages_holding_impl_module(module) do
@@ -1242,6 +1373,16 @@ defmodule Mix.Tasks.Compile.HologramTest do
   end
 
   # The state kept for the given page.
+  # The components the compiles take in: the ones of the test project without the ignored ones.
+  defp list_test_components do
+    Enum.reject(Reflection.list_components(), &(&1 in @ignored_modules))
+  end
+
+  # The pages the compiles take in: the ones of the test project without the ignored ones.
+  defp list_test_pages do
+    Enum.reject(Reflection.list_pages(), &(&1 in @ignored_modules))
+  end
+
   defp page_state(page_module), do: PLT.get!(cache_state().pages_plt, page_module)
 
   # Makes the first kept pages by name pending, so that a run rebuilds them with no edit, and
@@ -1644,7 +1785,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> Enum.map(&Path.basename(&1, ".js"))
       |> Enum.map(&String.replace_prefix(&1, "chunk-", ""))
 
-    assert Enum.sort(page_modules) == Enum.sort(Reflection.list_pages())
+    assert Enum.sort(page_modules) == Enum.sort(list_test_pages())
     assert Enum.sort(type_digests) == Enum.sort(served_digests)
     assert page_digests -- served_digests == []
   end
@@ -1913,7 +2054,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
   defp put_incremental_pages(opts) do
     incremental_pages =
       Enum.filter(
-        Reflection.list_pages(),
+        list_test_pages(),
         &String.starts_with?(inspect(&1), "#{inspect(IncrementalBuild)}.")
       )
 
@@ -2560,8 +2701,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
     opts = [
       build_dir: @build_dir,
       build_lib_dir: @build_lib_dir,
-      component_modules: Reflection.list_components(),
+      component_modules: list_test_components(),
       esbuild_bin_path: Esbuild.bin_path(Reflection.esbuild_dir()),
+      ignored_modules: @ignored_modules,
       js_dir: @lib_js_dir,
       legacy_bundles_dir: @legacy_bundles_dir,
       static_dir: @static_dir,
@@ -2570,6 +2712,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
 
     # One finished compile, which every test starts from (see restore_snapshot/0).
     run(opts)
+    assert_names_no_ignored_fixture()
     take_snapshot()
 
     [opts: opts]
@@ -2615,6 +2758,50 @@ defmodule Mix.Tasks.Compile.HologramTest do
       |> MapSet.new()
 
     assert MapSet.difference(macro_fields, fixture_fields) == MapSet.new()
+  end
+
+  # The one test that leaves nothing of the test project out (see @kept_fixtures).
+  @tag timeout: 600_000
+  test "builds every page and every struct type of the whole test project", %{opts: opts} do
+    whole_opts = Keyword.drop(opts, [:component_modules, :ignored_modules, :page_modules])
+
+    start_cold(whole_opts)
+    assert run(whole_opts) == :ok
+
+    pages = Reflection.list_pages()
+    page_digests = load_page_digest_items(whole_opts)
+
+    assert length(pages) > @num_pages
+    assert MapSet.new(page_digests, &elem(&1, 0)) == MapSet.new(pages)
+
+    static_files = File.ls!(whole_opts[:static_dir])
+
+    missing_page_bundles =
+      Enum.reject(page_digests, fn {_page_module, digest} ->
+        Enum.any?(static_files, &String.ends_with?(&1, "-#{digest}.js"))
+      end)
+
+    assert missing_page_bundles == []
+
+    struct_types =
+      for {module, %{struct?: true}} <- load_module_info_items(whole_opts), do: module
+
+    chunk_registry_items = load_chunk_registry_items(whole_opts)
+
+    types_with_chunk =
+      for type <- struct_types,
+          digests = Map.get(chunk_registry_items, {:type, type}, []),
+          Enum.any?(digests, &("chunk-#{&1}.js" in static_files)),
+          do: type
+
+    # A type the runtime bundle holds whole has no chunk.
+    runtime_mfas = MapSet.new(cache_state().runtime.mfas)
+
+    lost_types =
+      Enum.reject(struct_types -- types_with_chunk, &({&1, :__struct__, 0} in runtime_mfas))
+
+    assert lost_types == []
+    assert length(types_with_chunk) > 500
   end
 
   describe "migrations directory check" do
@@ -4682,7 +4869,9 @@ defmodule Mix.Tasks.Compile.HologramTest do
       editable_modules = cache_state().editable_modules
 
       assert editable_modules ==
-               MapSet.new(Reflection.list_editable_beams(), fn {module, _beam_path} -> module end)
+               Reflection.list_editable_beams()
+               |> MapSet.new(fn {module, _beam_path} -> module end)
+               |> MapSet.difference(@ignored_modules)
 
       assert MapSet.member?(editable_modules, Module1)
     end
@@ -9620,7 +9809,7 @@ defmodule Mix.Tasks.Compile.HologramTest do
       # Listed again, since setup_all lists the components before the fake app exists.
       new_opts =
         opts
-        |> Keyword.put(:component_modules, Reflection.list_components())
+        |> Keyword.put(:component_modules, list_test_components())
         |> put_incremental_pages()
 
       [opts: new_opts]
