@@ -26,6 +26,8 @@ defmodule HologramFeatureTests.RealtimeTest do
   alias HologramFeatureTests.Realtime.Page28
   alias HologramFeatureTests.Realtime.Page29
   alias HologramFeatureTests.Realtime.Page3
+  alias HologramFeatureTests.Realtime.Page30
+  alias HologramFeatureTests.Realtime.Page32
   alias HologramFeatureTests.Realtime.Page4
   alias HologramFeatureTests.Realtime.Page5
   alias HologramFeatureTests.Realtime.Page6
@@ -44,6 +46,8 @@ defmodule HologramFeatureTests.RealtimeTest do
   @channel_31 {:room, 31}
   @channel_32 {:room, 32}
   @channel_33 {:room, 33}
+  @channel_34 {:room, 34}
+  @channel_35 {:room, 35}
   @channel_9 {:room, 9}
 
   # Counts the page requests that were answered, since a request is listed once its response is in.
@@ -54,11 +58,19 @@ defmodule HologramFeatureTests.RealtimeTest do
     .length;
   """
 
-  # Presses the link to Page 29, which prefetches it, and waits until the prefetch is answered. The
-  # button stays down.
-  defp press_page_29_link(session) do
+  # Counts the requests that switched the tab to the subscriptions of a prefetched page.
+  @subscriptions_posts_script """
+  return performance
+    .getEntriesByType("resource")
+    .filter((entry) => new URL(entry.name).pathname === "/hologram/subscriptions")
+    .length;
+  """
+
+  # Presses the link with the given text, which prefetches its page, and waits until the prefetch is
+  # answered. The button stays down.
+  defp press_link(session, text) do
     session
-    |> hover(link("Go to Page 29"))
+    |> hover(link(text))
     |> button_down(:left)
     |> await_script_result(@page_fetches_script, 1)
   end
@@ -641,7 +653,7 @@ defmodule HologramFeatureTests.RealtimeTest do
       session
       |> visit(Page28)
       |> wait_for_own_subscription(@channel_30)
-      |> press_page_29_link()
+      |> press_link("Go to Page 29")
       |> release_off_link()
 
       Realtime.broadcast_action(@channel_30, :show, message: "delivered after the press")
@@ -654,7 +666,7 @@ defmodule HologramFeatureTests.RealtimeTest do
       session
       |> visit(Page28)
       |> wait_for_own_subscription(@channel_30)
-      |> press_page_29_link()
+      |> press_link("Go to Page 29")
       |> release_off_link()
 
       Realtime.broadcast_action(@channel_32, :show, message: "for the next page")
@@ -675,7 +687,7 @@ defmodule HologramFeatureTests.RealtimeTest do
       |> visit(Page28)
       |> wait_for_own_subscription(@channel_31)
       |> click(button("Unsubscribe slowly"))
-      |> press_page_29_link()
+      |> press_link("Go to Page 29")
       |> assert_text(css("#result"), "none")
       |> release_off_link()
       |> assert_text(css("#result"), "unsubscribed")
@@ -690,7 +702,7 @@ defmodule HologramFeatureTests.RealtimeTest do
       session
       |> visit(Page28)
       |> wait_for_own_subscription(@channel_30)
-      |> press_page_29_link()
+      |> press_link("Go to Page 29")
       |> button_up(:left)
       |> assert_page(Page29)
       |> wait_for_own_subscription(@channel_32)
@@ -712,7 +724,7 @@ defmodule HologramFeatureTests.RealtimeTest do
       session
       |> visit(Page28)
       |> wait_for_own_subscription(@channel_30)
-      |> press_page_29_link()
+      |> press_link("Go to Page 29")
       |> button_up(:left)
       |> assert_page(Page29)
       |> wait_for_own_subscription(@channel_32)
@@ -723,6 +735,50 @@ defmodule HologramFeatureTests.RealtimeTest do
       )
 
       assert_text(session, css("#received"), "delivered on the added subscription")
+    end
+
+    # Page 31 is slow to answer, so its request, sent first, is handled after Page 32's. The server
+    # switches the subscriptions before it answers, so once both requests are answered the late
+    # switch is on its way.
+    feature "stay the shown page's when the request of a page left meanwhile is handled late",
+            %{session: session} do
+      session
+      |> visit(Page30)
+      |> click(button("Put Page 31"))
+      |> click(button("Put Page 32"))
+      |> assert_page(Page32)
+      |> wait_for_own_subscription(@channel_35)
+      |> await_script_result(@page_fetches_script, 2)
+
+      Realtime.broadcast_action(@channel_34, :show, message: "for the left page")
+
+      refute_text(session, css("#received"), "for the left page", wait_time: 1_000)
+
+      Realtime.broadcast_action(@channel_35, :show, message: "for the shown page")
+
+      assert_text(session, css("#received"), "for the shown page")
+    end
+
+    # The same, but Page 32 is prefetched, so the newer switch is the one its mount asks for.
+    feature "stay the shown prefetched page's when the request of a page left meanwhile is handled late",
+            %{session: session} do
+      session
+      |> visit(Page30)
+      |> click(button("Put Page 31"))
+      |> press_link("Go to Page 32")
+      |> button_up(:left)
+      |> assert_page(Page32)
+      |> wait_for_own_subscription(@channel_35)
+      |> await_script_result(@subscriptions_posts_script, 1)
+      |> await_script_result(@page_fetches_script, 2)
+
+      Realtime.broadcast_action(@channel_34, :show, message: "for the left page")
+
+      refute_text(session, css("#received"), "for the left page", wait_time: 1_000)
+
+      Realtime.broadcast_action(@channel_35, :show, message: "for the shown page")
+
+      assert_text(session, css("#received"), "for the shown page")
     end
   end
 
