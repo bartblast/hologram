@@ -1803,9 +1803,21 @@ const Erlang = {
     } else if (
       Type.isTuple(item) &&
       Type.tupleSize(item) === 2 &&
-      Type.isAtom(Type.tupleGet(item, 0)) &&
-      Interpreter.isStrictlyEqual(Type.tupleGet(item, 1), node)
+      Type.tupleToArray(item).every(Type.isAtom)
     ) {
+      const itemNode = Type.atomToString(Type.tupleGet(item, 1));
+
+      // A node without distribution raises badarg for a name on any other node. This one is different,
+      // since OTP code takes it for the own node: rpc:server_call/4 checks for it, and then monitors
+      // the name without expecting an error. It's also the node of a server without distribution.
+      if (typeName === "process" && itemNode === "nonode@nohost") {
+        return sendDown(item, "noconnection");
+      }
+
+      if (itemNode !== ERTS.nodeTable.CLIENT_NODE) {
+        raiseBadarg();
+      }
+
       name = Type.tupleGet(item, 0);
     } else {
       raiseBadarg();
@@ -2216,110 +2228,122 @@ const Erlang = {
   // End _send/3
   // Deps: []
 
-  // Spawns a process that applies module:fun to args, for the public function with the given name
-  // (a JS string), and returns its PID, or {Pid, Ref} with the monitor option. options is a boxed
-  // list of spawn_opt options, or JS null for spawn_link, which links and takes none. The link and
-  // the monitor are made before the new process runs. The other options become flags of the new
-  // process, which inherits none from its parent, and like the flags they change nothing else (see
-  // process_flag/2).
-  // Start _spawn_with_options/5
-  "_spawn_with_options/5": (functionName, module, fun, args, options) => {
-    const scheduler = Interpreter.scheduler();
-
-    const raiseBadarg = (cause) => {
-      const errorArgs = [module, fun, args];
-
-      if (options !== null) {
-        errorArgs.push(options);
-      }
-
-      Interpreter.raiseBifError(
-        "badarg",
-        "erlang",
-        functionName,
-        errorArgs,
-        undefined,
-        cause,
-      );
-    };
-
-    const raiseBadopt = () => raiseBadarg("badopt");
+  // Reads a boxed list of spawn_opt options and returns what it says, or null when the list isn't
+  // proper. The whole list is always read, also past a bad option:
+  // - isValid: false when an option is bad, or when max_heap_size is below min_heap_size. Only reply
+  //   and replyTag can be relied on then.
+  // - isLink, isPriorityLink: whether to link, and whether the link has priority.
+  // - monitorOptions: what _monitor_options/1 returns, {} for a plain monitor, null for no monitor.
+  // - flags: a map from the names of the process flags to their values, or null when no flag is given.
+  //   It's empty when min_bin_vheap_size is the only one and gets dropped.
+  // - reply, replyTag: when to send the reply of a spawn request (a JS string) and the reply's first
+  //   element. Their options are known only when isRequest is true.
+  // Start _spawn_options/2
+  "_spawn_options/2": (options, isRequest) => {
+    if (!Type.isProperList(options)) {
+      return null;
+    }
 
     const isAtomIn = (term, names) =>
       Type.isAtom(term) && names.includes(Type.atomToString(term));
 
-    const itemsOf = (list) => {
-      if (!Type.isProperList(list)) {
-        raiseBadopt();
-      }
-
-      return Type.listToArray(list);
-    };
-
-    let isLink = options === null;
+    let isValid = true;
+    let isLink = false;
     let isPriorityLink = false;
     let monitorOptions = null;
     let flags = null;
+    let reply = "yes";
+    let replyTag = Type.atom("spawn_reply");
 
-    if (options !== null) {
-      for (const option of itemsOf(options)) {
-        if (isAtomIn(option, ["link"])) {
-          isLink = true;
-          continue;
-        }
+    for (const option of Type.listItems(options)) {
+      if (isAtomIn(option, ["link"])) {
+        isLink = true;
+        continue;
+      }
 
-        if (isAtomIn(option, ["monitor"])) {
-          monitorOptions = {};
-          continue;
-        }
+      if (isAtomIn(option, ["monitor"])) {
+        monitorOptions = {};
+        continue;
+      }
 
-        if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
-          raiseBadopt();
-        }
+      if (!Type.isTuple(option) || Type.tupleSize(option) !== 2) {
+        isValid = false;
+        continue;
+      }
 
-        const [key, value] = Type.tupleToArray(option);
-        let isValid;
+      const [key, value] = Type.tupleToArray(option);
+      let isValidOption;
 
-        switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
-          // The last link option with a list says whether the link has priority. A plain link leaves
-          // that as it is.
-          case "link": {
-            const items = itemsOf(value);
-            isValid = items.every((item) => isAtomIn(item, ["priority"]));
+      switch (Type.isAtom(key) ? Type.atomToString(key) : null) {
+        // The last link option with a list says whether the link has priority. A plain link leaves
+        // that as it is.
+        case "link":
+          isValidOption =
+            Type.isProperList(value) &&
+            Type.listToArray(value).every((item) =>
+              isAtomIn(item, ["priority"]),
+            );
+
+          if (isValidOption) {
             isLink = true;
-            isPriorityLink = items.length > 0;
-            break;
+            isPriorityLink = Type.listToArray(value).length > 0;
           }
 
-          // The last monitor option replaces an earlier one whole.
-          case "monitor":
-            monitorOptions = Erlang["_monitor_options/1"](value);
-            isValid = monitorOptions !== null;
-            break;
+          break;
 
-          case "async_dist":
-          case "fullsweep_after":
-          case "max_heap_size":
-          case "message_queue_data":
-          case "min_bin_vheap_size":
-          case "min_heap_size":
-          case "priority":
-          case "scheduler": {
-            const name = Type.atomToString(key);
-            const flagValue = Erlang["_process_flag_value/2"](name, value);
-            isValid = flagValue !== null;
+        // The last monitor option replaces an earlier one whole.
+        case "monitor":
+          monitorOptions = Erlang["_monitor_options/1"](value);
+          isValidOption = monitorOptions !== null;
+          break;
+
+        case "async_dist":
+        case "fullsweep_after":
+        case "max_heap_size":
+        case "message_queue_data":
+        case "min_bin_vheap_size":
+        case "min_heap_size":
+        case "priority":
+        case "scheduler": {
+          const name = Type.atomToString(key);
+          const flagValue = Erlang["_process_flag_value/2"](name, value);
+          isValidOption = flagValue !== null;
+
+          if (isValidOption) {
             flags ??= new Map();
             flags.set(name, flagValue);
-            break;
           }
 
-          default:
-            isValid = false;
+          break;
         }
 
-        if (!isValid) {
-          raiseBadopt();
-        }
+        // A bad value leaves the setting as it was.
+        case "reply":
+          isValidOption =
+            isRequest &&
+            isAtomIn(value, ["yes", "no", "error_only", "success_only"]);
+
+          if (isValidOption) {
+            reply = Type.atomToString(value);
+          }
+
+          break;
+
+        case "reply_tag":
+          isValidOption = isRequest;
+
+          if (isValidOption) {
+            replyTag = value;
+          }
+
+          break;
+
+        default:
+          isValidOption = false;
+      }
+
+      if (!isValidOption) {
+        isValid = false;
       }
     }
 
@@ -2349,45 +2373,82 @@ const Erlang = {
       );
 
       if (maxSize !== 0n && maxSize < minSize) {
-        raiseBadopt();
+        isValid = false;
       }
+    }
+
+    return {
+      isValid,
+      isLink,
+      isPriorityLink,
+      monitorOptions,
+      flags,
+      reply,
+      replyTag,
+    };
+  },
+  // End _spawn_options/2
+  // Deps: [:erlang._monitor_options/1, :erlang._process_flag_value/2]
+
+  // Spawns a process that applies module:fun to args, for the public function with the given name
+  // (a JS string), and returns its PID, or {Pid, Ref} with the monitor option. options is a boxed
+  // list of spawn_opt options, or JS null for spawn_link, which links and takes none.
+  // Start _spawn_with_options/5
+  "_spawn_with_options/5": (functionName, module, fun, args, options) => {
+    // First, so that a build without the scheduler raises for bad arguments too.
+    Interpreter.scheduler();
+
+    const raiseBadarg = (cause) => {
+      const errorArgs = [module, fun, args];
+
+      if (options !== null) {
+        errorArgs.push(options);
+      }
+
+      Interpreter.raiseBifError(
+        "badarg",
+        "erlang",
+        functionName,
+        errorArgs,
+        undefined,
+        cause,
+      );
+    };
+
+    const spawnOptions =
+      options === null
+        ? {
+            isValid: true,
+            isLink: true,
+            isPriorityLink: false,
+            monitorOptions: null,
+            flags: null,
+          }
+        : Erlang["_spawn_options/2"](options, false);
+
+    if (!spawnOptions?.isValid) {
+      raiseBadarg("badopt");
     }
 
     if (!Type.isAtom(module) || !Type.isAtom(fun) || !Type.isProperList(args)) {
       raiseBadarg();
     }
 
-    const current = scheduler.current();
-    const process = scheduler.spawn(
-      () => scheduler.apply(module, fun, args),
-      [],
-    );
+    const ref =
+      spawnOptions.monitorOptions === null ? null : ERTS.uniqueReference();
 
-    process.flags = flags;
-
-    if (isLink) {
-      scheduler.link(current, process, isPriorityLink);
-    }
-
-    if (monitorOptions === null) {
-      return process.pid;
-    }
-
-    const ref = ERTS.uniqueReference();
-
-    scheduler.monitor(
-      current,
-      process,
+    const {pid} = Erlang["_start_with_options/5"](
+      module,
+      fun,
+      args,
+      spawnOptions,
       ref,
-      Type.atom("process"),
-      process.pid,
-      monitorOptions,
     );
 
-    return Type.tuple([process.pid, ref]);
+    return ref === null ? pid : Type.tuple([pid, ref]);
   },
   // End _spawn_with_options/5
-  // Deps: [:erlang._monitor_options/1, :erlang._process_flag_value/2]
+  // Deps: [:erlang._spawn_options/2, :erlang._start_with_options/5]
 
   // Sets a timer that sends the message to dest, for the public function with the given name (a JS
   // string), and returns the timer's reference. start_timer sends {timeout, Ref, Message} instead of
@@ -2481,6 +2542,43 @@ const Erlang = {
     return ref;
   },
   // End _start_timer/5
+  // Deps: []
+
+  // Starts a process that applies module:fun to args, and returns the process. options is what
+  // _spawn_options/2 returns for valid options, and ref becomes the reference of the monitor, if they
+  // ask for one. The link and the monitor are made before the new process runs. The other options
+  // become flags of the new process, which inherits none from its parent, and like the flags they
+  // change nothing else (see process_flag/2).
+  // Start _start_with_options/5
+  "_start_with_options/5": (module, fun, args, options, ref) => {
+    const scheduler = Interpreter.scheduler();
+    const current = scheduler.current();
+
+    const process = scheduler.spawn(
+      () => scheduler.apply(module, fun, args),
+      [],
+    );
+
+    process.flags = options.flags;
+
+    if (options.isLink) {
+      scheduler.link(current, process, options.isPriorityLink);
+    }
+
+    if (options.monitorOptions !== null) {
+      scheduler.monitor(
+        current,
+        process,
+        ref,
+        Type.atom("process"),
+        process.pid,
+        options.monitorOptions,
+      );
+    }
+
+    return process;
+  },
+  // End _start_with_options/5
   // Deps: []
 
   // Stops or reads the timer with the given reference, for the public function with the given name
@@ -5812,8 +5910,8 @@ const Erlang = {
   // End iolist_to_binary/1
   // Deps: [:erlang.list_to_binary/1]
 
-  // OTP's version is Erlang code that compares the node name with nonode@nohost, so compiled it would
-  // return true for the client's node name.
+  // OTP's version is Erlang code that gives the same when compiled, but it reaches
+  // erts_internal:dynamic_node_name/0 and persistent_term, which a constant answer doesn't need.
   // Start is_alive/0
   "is_alive/0": () => {
     return Type.boolean(false);
@@ -8060,8 +8158,8 @@ const Erlang = {
   // End send_after/4
   // Deps: [:erlang._start_timer/5]
 
-  // OTP's version is Erlang code whose guard compares the node with nonode@nohost, so compiled it
-  // would accept the client's node name. Both names are refused here.
+  // OTP's version is Erlang code, but compiled it would reach the auth server, which the client doesn't
+  // have. Both nonode@nohost and the client's node name are refused.
   // Start set_cookie/2
   "set_cookie/2": (node, cookie) => {
     if (
@@ -8203,6 +8301,21 @@ const Erlang = {
   },
   // End spawn_opt/4
   // Deps: [:erlang._spawn_with_options/5]
+
+  // Returns false for every reference, since a spawn request on the client is always answered before
+  // its function returns, so there is never one to abandon.
+  // Start spawn_request_abandon/1
+  "spawn_request_abandon/1": (requestId) => {
+    if (!Type.isReference(requestId)) {
+      Interpreter.raiseBifError("badarg", "erlang", "spawn_request_abandon", [
+        requestId,
+      ]);
+    }
+
+    return Type.boolean(false);
+  },
+  // End spawn_request_abandon/1
+  // Deps: []
 
   // Start split_binary/2
   "split_binary/2": (binary, position) => {

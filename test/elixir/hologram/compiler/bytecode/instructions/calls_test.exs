@@ -608,6 +608,16 @@ defmodule Hologram.Compiler.Bytecode.Instructions.CallsTest do
       end
     end
 
+    test "exact comparison bifs with nonode@nohost match the client's node name too" do
+      for {name, condition} <- [
+            "=:=": "(x0 === c0 || x0 === c1)",
+            "=/=": "(x0 !== c0 && x0 !== c1)"
+          ] do
+        body = [{:bif, name, {:f, 0}, [{:x, 0}, {:atom, :nonode@nohost}], {:x, 0}}, :return]
+        assert compile(body) =~ "\nreturn Type.boolean(#{condition});\n"
+      end
+    end
+
     test "exact comparison bifs with an empty list or a small tuple compare in place" do
       tuple_check =
         "Type.isTupleOfSize(x0, 2) && " <>

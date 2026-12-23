@@ -971,8 +971,9 @@ defmodule Hologram.Test.BytecodeRunner do
     run_js = "await runCalls(#{Jason.encode!(Atom.to_string(module))}, calls());"
 
     # The args are made again for each run, since a fun in them holds a function of the run's code.
-    # console.error writes to stdout too, since the scheduler reports each failed process with it,
-    # and a write to stderr can land inside a long result line that's still being written.
+    # console.error and console.warn write to stdout too, since the scheduler reports each failed
+    # process with the first and a spawn on another node warns with the second, and a write to stderr
+    # can land inside a long result line that's still being written.
     """
     import "#{import_url("test/javascript/support/minimal_window.mjs")}";
     import Bitstring from "#{import_url("assets/js/bitstring.mjs")}";
@@ -985,6 +986,7 @@ defmodule Hologram.Test.BytecodeRunner do
     import {installMissingImportStubs, runCalls} from "#{import_url("test/javascript/support/bytecode_runner.mjs")}";
 
     console.error = console.log;
+    console.warn = console.log;
 
     defineRuntimeGlobals();
     ERTS.pcre2Version = #{Jason.encode!(:re.version())};
