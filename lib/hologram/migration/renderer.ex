@@ -76,18 +76,19 @@ defmodule Hologram.Migration.Renderer do
   it held - all but a widened to-one's column, whose values move to the join table - and the role
   grant store when the file empties it. The grants a file deletes with a role or an entity type are
   named by the labels they held then. A dropped table's removal takes the place of its columns'
-  and its rows' the file removed before it, as an emptied store's does of its grants'. A widened to-one whose join table the file drops again
-  is removed as its column, since its values go with the join table. :filled names each step that
-  writes a column's values, numbered in the order they apply, under the names the file leaves, for
-  the log entries of the rows it wrote: the :scope of rows it writes, :all for a constant or
-  computed fill of every row, :non_null for a type change and :ids for a fill of the rows holding
-  nil, whose op carries the step's number as its :fill_number, for the migrator to keep the ids of
-  the rows it filled under, and :old_nil, whether every row it writes held nil before it, because
-  the file added the column or the step fills only the rows holding nil. A column or table the
-  file drops again takes its steps with it. :widened names the join table of each to-one the file
-  widens to a to-many, as the file leaves it, for the log entries of the pairs the widening put in
-  it, with the numbers of the create backfills whose link it is as its :link_numbers, whose own
-  entries hold those pairs. A join table the file drops again isn't named.
+  and its rows' the file removed before it, as an emptied store's does of its grants'. A widened
+  to-one whose join table the file drops again is removed as its column, since its values go with
+  the join table. :filled names each step that writes a column's values, numbered in the order
+  they apply, under the names the file leaves, for the log entries of the rows it wrote: the
+  :scope of rows it writes, :all for a constant or computed fill of every row, :non_null for a
+  type change and :ids for a fill of the rows holding nil, whose op carries the step's number as
+  its :fill_number, for the migrator to keep the ids of the rows it filled under, and :old_nil,
+  whether every row it writes held nil before it, because the file added the column or the step
+  fills only the rows holding nil. A column or table the file drops again takes its steps with it.
+  :widened names the join table of each to-one the file widens to a to-many, as the file leaves
+  it, for the log entries of the pairs the widening put in it, with the numbers of the create
+  backfills whose link it is as its :link_numbers, whose own entries hold those pairs. A join
+  table the file drops again isn't named.
 
   A required column added without a backfill carries its declared default as one, and a
   column turning required carries it as its :fill, so what the rows that predate it

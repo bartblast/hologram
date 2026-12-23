@@ -22,8 +22,8 @@ defmodule Hologram.Migration.Value.RemovalLog do
   file's transaction before its ops run. The entries go in four parts: the updates of the dropped
   fields, all of a table's where its first one comes in the removals, then the pairs of the join
   tables dropped on their own, then the rows of the role grant store the file deletes, then the rows
-  of the deleted entity types. Every grant points at a user row, and a file changing the user entity type
-  may delete the old one, so the grants go ahead of the types. Of two deleted types, the one
+  of the deleted entity types. Every grant points at a user row, and a file changing the user entity
+  type may delete the old one, so the grants go ahead of the types. Of two deleted types, the one
   pointing at the other goes first, as app code would have to delete them.
 
   A row holding a value in a field the file drops gets one `update` for all its dropped fields, with
