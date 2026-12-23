@@ -10038,7 +10038,7 @@ Everything a request carries comes from the client and can be faked: a page's pa
 
 A command can be sent to any component, not only through the buttons a page shows, and only the middleware of the component it names runs. A gate on a page doesn't cover its components' commands, so attach it to each component that needs it. The Middleware documentation shows how.
 
-Some values can't come from the client. A command whose params hold HTML marked with `trust_html/1` fails before it runs. Send the HTML as a string instead, and mark it in the command after sanitizing what users wrote. Hologram leaves a cookie out of `server.cookies` and logs a warning when it can't decode it or when it holds a function, a dropped file or trusted HTML. See the Cookies documentation.
+Some values can't come from the client. A command whose params hold HTML marked with `trust_html/1` fails before it runs. Send the HTML as a string instead, and mark it in the command after sanitizing what users wrote. A command whose params hold a function, even a capture like `&String.length/1`, or a stream over something the server holds, like a `%File.Stream{}`, fails the same way. Send an atom the command maps to a function, or the data itself. Hologram leaves a cookie out of `server.cookies` and logs a warning when it can't decode it or when it holds a function, a dropped file, trusted HTML or such a stream. See the Cookies documentation.
 
 With the data layer, an entity a command gets in its params or reads from a cookie never carries `trust()`, so the access rules judge any write of it. A query can't come from the client at all. A command whose params hold one fails before it runs. Send the values the query is built from and build it in the command.
 
