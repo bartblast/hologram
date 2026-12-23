@@ -71,8 +71,11 @@ defmodule Hologram.Runtime.Deserializer do
   @delimiter "\x7F"
 
   # A compiled regex lives outside the process heap, so no cap on the heap bounds how much memory the
-  # regexes of a term take. One takes up to about 64 KB, so this many take up to about 64 MB.
-  @max_client_regexes 1_000
+  # regexes of a term take. Both limits are needed: a regex of a few bytes can compile to about 64 KB,
+  # and one with named groups takes many times its source, since they add a table whose entries are
+  # as wide as the longest name. Together they keep the regexes to about 50 MB (measured on OTP 29).
+  @max_client_regexes 500
+  @max_client_regex_bytes 1_000_000
 
   # The versions of the format that terms have been stored in. Rows outlive the code that wrote them,
   # so no version ever leaves this list.
@@ -106,7 +109,8 @@ defmodule Hologram.Runtime.Deserializer do
 
   This is the entry point for deserializing, which then deserializes nested structures recursively.
 
-  Raises `Hologram.Runtime.RegexLimitError` for a term that holds more than 1000 regexes.
+  Raises `Hologram.Runtime.RegexLimitError` for a term that holds more than 500 regexes,
+  or more than 1,000,000 bytes of regex source in total.
   """
   @spec deserialize(binary() | list()) :: any
   def deserialize(json_or_list)
@@ -124,12 +128,13 @@ defmodule Hologram.Runtime.Deserializer do
   @doc """
   Deserializes a term serialized by the client and pre-decoded from JSON.
 
-  Raises `Hologram.Runtime.RegexLimitError` for a term that holds more than 1000 regexes.
+  Raises `Hologram.Runtime.RegexLimitError` for a term that holds more than 500 regexes,
+  or more than 1,000,000 bytes of regex source in total.
   """
   @spec deserialize(integer, map | String.t()) :: any
   def deserialize(version, data) do
-    # Counts the regexes compiled so far, across the whole term.
-    regex_counter = :counters.new(1, [])
+    # Counts the regexes of the whole term (index 1) and the bytes of their sources (index 2).
+    regex_counter = :counters.new(2, [])
 
     deserialize_term(version, data, {:client, regex_counter})
   end
@@ -165,17 +170,32 @@ defmodule Hologram.Runtime.Deserializer do
   end
 
   @doc """
+  Returns how many bytes the sources of all regexes in a term a client sent may take together.
+  """
+  @spec max_client_regex_bytes() :: pos_integer
+  def max_client_regex_bytes, do: @max_client_regex_bytes
+
+  @doc """
   Returns how many regexes a term a client sent may hold.
   """
   @spec max_client_regexes() :: pos_integer
   def max_client_regexes, do: @max_client_regexes
 
-  defp count_regex!(regex_counter) do
+  defp count_regex!(regex_counter, source) do
     :counters.add(regex_counter, 1, 1)
+    :counters.add(regex_counter, 2, byte_size(source))
 
     if :counters.get(regex_counter, 1) > @max_client_regexes do
       raise RegexLimitError,
+        reason: :too_many_regexes,
         message: "the term holds more than the limit of #{@max_client_regexes} regexes"
+    end
+
+    if :counters.get(regex_counter, 2) > @max_client_regex_bytes do
+      raise RegexLimitError,
+        reason: :too_many_regex_bytes,
+        message:
+          "the term holds more than the limit of #{@max_client_regex_bytes} bytes of regexes"
     end
   end
 
@@ -505,7 +525,7 @@ defmodule Hologram.Runtime.Deserializer do
          %{__struct__: Regex, source: source, opts: opts},
          {:client, regex_counter}
        ) do
-    count_regex!(regex_counter)
+    count_regex!(regex_counter, source)
 
     {:ok, regex} = Regex.compile(source, opts)
     regex

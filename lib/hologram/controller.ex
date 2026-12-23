@@ -306,10 +306,10 @@ defmodule Hologram.Controller do
   Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
   unread, and decodes it only once the CSRF token checks out. A tab opened before a deploy that
   brought this sends a content type, so its body comes parsed and isn't read again. Answers 413 when
-  the body is over the limit, takes too much memory to decode or holds too many regexes, with a header
-  that tells it from a proxy's 413 and a text that names the limit, 408 when the body stopped arriving
-  (unless the web server raises or closes the connection first), and 400 when it isn't JSON. In dev,
-  answers 503 while the dev database isn't in step with the code (see
+  the body is over the limit, takes too much memory to decode or holds too many regexes or too many
+  bytes of them, with a header that tells it from a proxy's 413 and a text that names the limit, 408
+  when the body stopped arriving (unless the web server raises or closes the connection first), and
+  400 when it isn't JSON. In dev, answers 503 while the dev database isn't in step with the code (see
   `Hologram.Migrator.DevNotice.paused?/0`), which takes precedence over the CSRF check and those body
   errors.
 
@@ -438,7 +438,7 @@ defmodule Hologram.Controller do
   defp deserialize_command({:parsed, parsed_json}) do
     {:ok, Deserializer.deserialize(parsed_json)}
   rescue
-    RegexLimitError -> {:error, :too_many_regexes}
+    error in RegexLimitError -> {:error, error.reason}
   end
 
   # Returns true when the registry has no entry for the `instance_id` (the
@@ -2459,6 +2459,10 @@ defmodule Hologram.Controller do
 
         :too_large ->
           "the command takes more than the limit of #{@max_command_size} bytes"
+
+        :too_many_regex_bytes ->
+          "the command holds more than the limit of " <>
+            "#{Deserializer.max_client_regex_bytes()} bytes of regexes"
 
         :too_many_regexes ->
           "the command holds more than the limit of #{Deserializer.max_client_regexes()} regexes"

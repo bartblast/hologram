@@ -3996,7 +3996,8 @@ defmodule Hologram.ControllerTest do
   describe "handle_command_request/1 body" do
     @memory_limit_message "decoding the command takes more than the limit of 128 MB of memory"
     @too_large_message "the command takes more than the limit of 8000000 bytes"
-    @too_many_regexes_message "the command holds more than the limit of 1000 regexes"
+    @too_many_regex_bytes_message "the command holds more than the limit of 1000000 bytes of regexes"
+    @too_many_regexes_message "the command holds more than the limit of 500 regexes"
 
     setup do
       wait_for_process_cleanup(Tombstone)
@@ -4109,7 +4110,7 @@ defmodule Hologram.ControllerTest do
       regex =
         ~s({"t":"m","d":[["a__struct__","aElixir.Regex"],["asource","sab"],["aopts",{"t":"l","d":[]}]]})
 
-      regexes = String.duplicate(regex <> ",", 1_000) <> regex
+      regexes = String.duplicate(regex <> ",", 500) <> regex
 
       small_body = command_json(~s({"t":"l","d":[#{regexes}]}))
       big_body = command_json(~s({"t":"l","d":["s#{String.duplicate("a", 100_000)}",#{regexes}]}))
@@ -4118,6 +4119,20 @@ defmodule Hologram.ControllerTest do
 
       assert_command_too_large(command_conn(small_body), @too_many_regexes_message)
       assert_command_too_large(command_conn(big_body), @too_many_regexes_message)
+    end
+
+    test "refuses a command with too many bytes of regexes" do
+      source = String.duplicate("a", 20_000)
+
+      regex =
+        ~s({"t":"m","d":[["a__struct__","aElixir.Regex"],["asource","s#{source}"],["aopts",{"t":"l","d":[]}]]})
+
+      regexes = String.duplicate(regex <> ",", 50) <> regex
+
+      ~s({"t":"l","d":[#{regexes}]})
+      |> command_json()
+      |> command_conn()
+      |> assert_command_too_large(@too_many_regex_bytes_message)
     end
 
     test "decodes a big command in a process with a memory cap, and a small one in place" do

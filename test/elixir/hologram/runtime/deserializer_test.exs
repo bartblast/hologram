@@ -10,7 +10,8 @@ defmodule Hologram.Runtime.DeserializerTest do
 
   @delimiter delimiter()
 
-  @regex_limit_message "the term holds more than the limit of 1000 regexes"
+  @regex_bytes_limit_message "the term holds more than the limit of 1000000 bytes of regexes"
+  @regex_limit_message "the term holds more than the limit of 500 regexes"
 
   # Far past anything a node's clock would answer.
   @stamp 4_000_000_000_000_000
@@ -27,8 +28,8 @@ defmodule Hologram.Runtime.DeserializerTest do
     %{"t" => "l", "d" => List.duplicate(regex_struct(), count)}
   end
 
-  defp regex_struct do
-    %{"t" => "m", "d" => regex_struct_entries("anil", "sab", [])}
+  defp regex_struct(source \\ "ab") do
+    %{"t" => "m", "d" => regex_struct_entries("anil", "s#{source}", [])}
   end
 
   defp regex_struct_entries(client_re_pattern, source_hex, opts_data) do
@@ -76,25 +77,25 @@ defmodule Hologram.Runtime.DeserializerTest do
 
   describe "deserialize/1, number of regexes" do
     test "takes as many as the limit" do
-      regexes = deserialize([4, regex_list(1_000)])
+      regexes = deserialize([4, regex_list(500)])
 
-      assert length(regexes) == 1_000
+      assert length(regexes) == 500
       assert Enum.all?(regexes, &match?(%Regex{source: "ab"}, &1))
     end
 
     test "refuses one more" do
       assert_error RegexLimitError, @regex_limit_message, fn ->
-        deserialize([4, regex_list(1_001)])
+        deserialize([4, regex_list(501)])
       end
     end
 
     test "counts the regexes nested in every kind of term together" do
-      map = %{"t" => "m", "d" => [["aa", regex_list(250)], [regex_struct(), "i1"]]}
-      tuple = %{"t" => "t", "d" => [regex_list(250), "i1"]}
-      improper_list = %{"t" => "il", "d" => [regex_list(250), regex_struct()]}
+      map = %{"t" => "m", "d" => [["aa", regex_list(125)], [regex_struct(), "i1"]]}
+      tuple = %{"t" => "t", "d" => [regex_list(125), "i1"]}
+      improper_list = %{"t" => "il", "d" => [regex_list(125), regex_struct()]}
 
-      at_limit = %{"t" => "l", "d" => [map, tuple, improper_list, regex_list(248)]}
-      over_limit = %{"t" => "l", "d" => [map, tuple, improper_list, regex_list(249)]}
+      at_limit = %{"t" => "l", "d" => [map, tuple, improper_list, regex_list(123)]}
+      over_limit = %{"t" => "l", "d" => [map, tuple, improper_list, regex_list(124)]}
 
       assert [%{a: _regexes}, {_more_regexes, 1}, _improper_list, _last_regexes] =
                deserialize([4, at_limit])
@@ -105,16 +106,72 @@ defmodule Hologram.Runtime.DeserializerTest do
     test "refuses the regex over the limit before compiling it" do
       # Compiling it would raise a MatchError.
       invalid_regex = %{"t" => "m", "d" => regex_struct_entries("anil", "s(", [])}
-      data = %{"t" => "l", "d" => [regex_list(1_000), invalid_regex]}
+      data = %{"t" => "l", "d" => [regex_list(500), invalid_regex]}
 
       assert_error RegexLimitError, @regex_limit_message, fn -> deserialize([4, data]) end
     end
 
     test "starts over on each call" do
-      json = Jason.encode!([4, regex_list(600)])
+      json = Jason.encode!([4, regex_list(300)])
 
-      assert length(deserialize(json)) == 600
-      assert length(deserialize(json)) == 600
+      assert length(deserialize(json)) == 300
+      assert length(deserialize(json)) == 300
+    end
+  end
+
+  describe "deserialize/1, bytes of regexes" do
+    setup do
+      # 20,000 bytes, so 50 of them take exactly the limit.
+      [regex: regex_struct(String.duplicate("a", 20_000))]
+    end
+
+    test "takes as many as the limit", %{regex: regex} do
+      regexes = deserialize([4, %{"t" => "l", "d" => List.duplicate(regex, 50)}])
+
+      assert length(regexes) == 50
+      assert Enum.all?(regexes, &is_struct(&1, Regex))
+    end
+
+    test "refuses one more", %{regex: regex} do
+      longer_regex = regex_struct(String.duplicate("a", 20_001))
+      data = %{"t" => "l", "d" => [longer_regex | List.duplicate(regex, 49)]}
+
+      error = assert_raise RegexLimitError, fn -> deserialize([4, data]) end
+
+      assert error.message == @regex_bytes_limit_message
+      assert error.reason == :too_many_regex_bytes
+    end
+
+    test "counts the regexes nested in every kind of term together", %{regex: regex} do
+      list = %{"t" => "l", "d" => List.duplicate(regex, 12)}
+      map = %{"t" => "m", "d" => [["aa", list], [regex, "i1"]]}
+      tuple = %{"t" => "t", "d" => [list, "i1"]}
+      improper_list = %{"t" => "il", "d" => [list, regex]}
+
+      at_limit = %{"t" => "l", "d" => [map, tuple, improper_list, list]}
+      over_limit = %{"t" => "l", "d" => [map, tuple, improper_list, list, regex_struct("a")]}
+
+      assert [%{a: _regexes}, {_more_regexes, 1}, _improper_list, _last_regexes] =
+               deserialize([4, at_limit])
+
+      assert_error RegexLimitError, @regex_bytes_limit_message, fn ->
+        deserialize([4, over_limit])
+      end
+    end
+
+    test "refuses the regex over the limit before compiling it", %{regex: regex} do
+      # Compiling it would raise a MatchError.
+      regexes = %{"t" => "l", "d" => List.duplicate(regex, 50)}
+      data = %{"t" => "l", "d" => [regexes, regex_struct("(")]}
+
+      assert_error RegexLimitError, @regex_bytes_limit_message, fn -> deserialize([4, data]) end
+    end
+
+    test "starts over on each call", %{regex: regex} do
+      json = Jason.encode!([4, %{"t" => "l", "d" => List.duplicate(regex, 30)}])
+
+      assert length(deserialize(json)) == 30
+      assert length(deserialize(json)) == 30
     end
   end
 
@@ -207,9 +264,16 @@ defmodule Hologram.Runtime.DeserializerTest do
 
     test "has no limit on the number of regexes" do
       regex = %{"t" => "t", "d" => ["aregex", "s@", %{"t" => "l", "d" => []}]}
-      json = Jason.encode!([4, %{"t" => "l", "d" => List.duplicate(regex, 1_001)}])
+      json = Jason.encode!([4, %{"t" => "l", "d" => List.duplicate(regex, 501)}])
 
-      assert deserialize_stored(json) == List.duplicate({:regex, "@", []}, 1_001)
+      assert deserialize_stored(json) == List.duplicate({:regex, "@", []}, 501)
+    end
+
+    test "has no limit on the bytes of regexes" do
+      source = String.duplicate("a", 1_000_001)
+      regex = %{"t" => "t", "d" => ["aregex", "s#{source}", %{"t" => "l", "d" => []}]}
+
+      assert deserialize_stored(Jason.encode!([4, regex])) == {:regex, source, []}
     end
 
     # Rows hold this text for good, so it must never change, only get a sibling for a newer version.
@@ -273,8 +337,12 @@ defmodule Hologram.Runtime.DeserializerTest do
     end
   end
 
+  test "max_client_regex_bytes/0" do
+    assert max_client_regex_bytes() == 1_000_000
+  end
+
   test "max_client_regexes/0" do
-    assert max_client_regexes() == 1_000
+    assert max_client_regexes() == 500
   end
 
   describe "version 4" do
