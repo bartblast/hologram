@@ -6,6 +6,7 @@ defmodule Hologram.Runtime.Deserializer do
   alias Hologram.Commons.BitstringUtils
   alias Hologram.Commons.IntegerUtils
   alias Hologram.Runtime.ClientTerm
+  alias Hologram.Runtime.RegexLimitError
 
   # This is added only to make String.to_existing_atom/1 recognize atoms related to client DOM events
   @atoms_whitelist [
@@ -69,6 +70,10 @@ defmodule Hologram.Runtime.Deserializer do
   # Using \x7F (DEL character) which is practically unused.
   @delimiter "\x7F"
 
+  # A compiled regex lives outside the process heap, so no cap on the heap bounds how much memory the
+  # regexes of a term take. One takes up to about 64 KB, so this many take up to about 64 MB.
+  @max_client_regexes 1_000
+
   # The versions of the format that terms have been stored in. Rows outlive the code that wrote them,
   # so no version ever leaves this list.
   @stored_versions [4]
@@ -100,6 +105,8 @@ defmodule Hologram.Runtime.Deserializer do
   external term format writes for it, beside the older form that ends in an origin.
 
   This is the entry point for deserializing, which then deserializes nested structures recursively.
+
+  Raises `Hologram.Runtime.RegexLimitError` for a term that holds more than 1000 regexes.
   """
   @spec deserialize(binary() | list()) :: any
   def deserialize(json_or_list)
@@ -116,10 +123,15 @@ defmodule Hologram.Runtime.Deserializer do
 
   @doc """
   Deserializes a term serialized by the client and pre-decoded from JSON.
+
+  Raises `Hologram.Runtime.RegexLimitError` for a term that holds more than 1000 regexes.
   """
   @spec deserialize(integer, map | String.t()) :: any
   def deserialize(version, data) do
-    deserialize_term(version, data, :client)
+    # Counts the regexes compiled so far, across the whole term.
+    regex_counter = :counters.new(1, [])
+
+    deserialize_term(version, data, {:client, regex_counter})
   end
 
   @doc """
@@ -150,6 +162,15 @@ defmodule Hologram.Runtime.Deserializer do
     end
 
     deserialize_term(version, data, :storage)
+  end
+
+  defp count_regex!(regex_counter) do
+    :counters.add(regex_counter, 1, 1)
+
+    if :counters.get(regex_counter, 1) > @max_client_regexes do
+      raise RegexLimitError,
+        message: "the term holds more than the limit of #{@max_client_regexes} regexes"
+    end
   end
 
   # A PID or port in the form the server writes since PIDs and ports follow the external term
@@ -183,7 +204,7 @@ defmodule Hologram.Runtime.Deserializer do
     |> Enum.map(&IntegerUtils.parse!/1)
   end
 
-  defp deserialize_atom(name, :client), do: String.to_existing_atom(name)
+  defp deserialize_atom(name, {:client, _regex_counter}), do: String.to_existing_atom(name)
 
   # The names are the ones the app's own models and migrations hold, as many as its history names.
   # sobelow_skip ["DOS.StringToAtom"]
@@ -199,7 +220,9 @@ defmodule Hologram.Runtime.Deserializer do
     deserialize_atom(name, source)
   end
 
-  defp deserialize_module(elixir_module, :client), do: Module.safe_concat([elixir_module])
+  defp deserialize_module(elixir_module, {:client, _regex_counter}) do
+    Module.safe_concat([elixir_module])
+  end
 
   # The names are as many as with the atoms above.
   # sobelow_skip ["DOS.ModuleConcat"]
@@ -472,14 +495,19 @@ defmodule Hologram.Runtime.Deserializer do
   # The pattern is the client's, so it can be a slow one. That costs something only when the app
   # runs it, and the regex engine's match limit stops such a match early.
   # sobelow_skip ["DOS.Regex"]
-  defp maybe_recompile_regex(%{__struct__: Regex, source: source, opts: opts}, :client) do
+  defp maybe_recompile_regex(
+         %{__struct__: Regex, source: source, opts: opts},
+         {:client, regex_counter}
+       ) do
+    count_regex!(regex_counter)
+
     {:ok, regex} = Regex.compile(source, opts)
     regex
   end
 
   defp maybe_recompile_regex(map, _source), do: map
 
-  defp maybe_sanitize(map, :client), do: ClientTerm.sanitize(map)
+  defp maybe_sanitize(map, {:client, _regex_counter}), do: ClientTerm.sanitize(map)
 
   defp maybe_sanitize(map, :storage), do: map
 end
