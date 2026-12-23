@@ -43,10 +43,10 @@ defmodule Hologram.WriteBatch.Translation.Fill do
   # A fill that doesn't settle, a create's included, reads the log only for the fields of other rows deleted
   # since, under the same rules, and the value made is merged as any other. So a new row gets what the
   # migration gave the rows at rest, whatever became of the other row's values since. But when the batch is
-  # refused, or a nil in it that had to be filled stays one, with no field settled either, the whole batch is
-  # filled again without what the log says of those fields. A create or a nil reads a value of the batch that
-  # lost then, or one sent back unchanged, or can't read its source. A nil is also filled from what a value of
-  # its own row lost to.
+  # refused, a nil in it that had to be filled stays one, or a value in it breaks a rule its field checks on the
+  # value alone, with no field settled either, the whole batch is filled again without what the log says of
+  # those fields. A create or a nil reads a value of the batch that lost then, or one sent back unchanged, or
+  # can't read its source. A nil is also filled from what a value of its own row lost to.
   #
   # What a batch settled a field with goes with the value: the edits of deleted fields it was made from, which
   # a later old batch filling the same field of the row counts beside what the log says of them.
@@ -396,9 +396,10 @@ defmodule Hologram.WriteBatch.Translation.Fill do
     |> Enum.any?(fn {entity_type, field} -> Past.deleted?(steps, entity_type, field) end)
   end
 
-  # The fields of other rows the path reads, each with its type, a reference it goes through included.
-  defp fields_elsewhere([{type, _ref} | rest], _entity_type, model),
-    do: fields_at(rest, type, model)
+  # The fields of other rows the path reads, each with its type, a reference it goes through included, and the
+  # one the rows of a set point by.
+  defp fields_elsewhere([{type, ref} | rest], _entity_type, model),
+    do: [{type, "#{ref}_id"} | fields_at(rest, type, model)]
 
   defp fields_elsewhere([_name], _entity_type, _model), do: []
 
@@ -411,6 +412,24 @@ defmodule Hologram.WriteBatch.Translation.Fill do
 
   defp fields_at([hop | rest], entity_type, model),
     do: [{entity_type, "#{hop}_id"} | fields_at(rest, target(model, entity_type, hop), model)]
+
+  @doc """
+  Returns whether one of the given wire values, by field, doesn't decode, or breaks a rule its field of the
+  given entity type of the given running model checks on the value alone. A field the type doesn't have is
+  passed over.
+  """
+  @spec breaks_rules?(%{atom => any}, module, %{String.t() => any}) :: boolean
+  def breaks_rules?(model, entity_type, values) do
+    own = own_fields(model, entity_type)
+
+    Enum.any?(values, fn {field, value} ->
+      case decode_carried(own, field, value) do
+        {:ok, name, decoded} -> Entity.validate(entity_type, %{name => decoded}) != :ok
+        :unknown -> false
+        :error -> true
+      end
+    end)
+  end
 
   @doc """
   Returns whether the running model lets only one row have what the given fill's member holds, alone or

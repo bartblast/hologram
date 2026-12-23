@@ -8101,6 +8101,323 @@ defmodule Hologram.WriteBatch.OldModelTest do
     assert EntityOperations.get(Visit, id).title == "old"
   end
 
+  # A stop's city, which holds eight characters, is made under the given name from the code of its area,
+  # deleted by the same file.
+  defp stand_logged_city(name, later \\ []) do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+    fill = %Value{term: {:name, [:area, :code]}}
+
+    stand_logged(
+      Enum.concat(base, [visit_member(Stop, :code, :string, optional: true)]),
+      [
+        visit_member(Stop, name, :string, backfill: fill, optional: true),
+        %{op: :delete_attribute, entity_type: Stop, name: :code}
+        | later
+      ]
+    )
+  end
+
+  # The answer to an old create of a stop in the given area, and the stop.
+  defp answer_city(area) do
+    id = Entity.generate_id()
+    write = typed_write("create", Stop, id, %{"area_id" => area.id}, stamp: stamp_ago(29))
+
+    {answer, _log} = with_log(fn -> run(envelope([write]), server()) end)
+
+    {answer, stored_stop(%{id: id})}
+  end
+
+  # The oplog knows nothing of the second area, so its stop is what a batch gets with no value from the log.
+  test "lands an old create without another row's deleted value that breaks the filled field's rules" do
+    stand_logged_city(:city)
+
+    [long, unknown, short] = for label <- ["A", "B", "C"], do: create_stop(%{label: label})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+    log_removal(Stop, short.id, %{"code" => "Oslo"})
+
+    assert {answer, %Stop{city: nil}} = answer_city(long)
+    assert {^answer, %Stop{city: nil}} = answer_city(unknown)
+    assert answer == confirmed(%{})
+    assert {^answer, %Stop{city: "Oslo"}} = answer_city(short)
+  end
+
+  test "judges another row's deleted value by the rules of the field it's in once the later steps ran" do
+    stand_logged_city(:town, [
+      %{op: :rename_attribute, entity_type: Stop, from: :town, to: :city}
+    ])
+
+    area = create_stop(%{label: "North"})
+    log_removal(Stop, area.id, %{"code" => "Longer than eight"})
+
+    assert {answer, %Stop{city: nil}} = answer_city(area)
+    assert answer == confirmed(%{})
+  end
+
+  test "lands an old create without a value made in two steps from another row's deleted one" do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+
+    stand_logged(
+      Enum.concat(base, [visit_member(Stop, :code, :string, optional: true)]),
+      [
+        visit_member(Stop, :draft, :string,
+          backfill: %Value{term: {:name, [:area, :code]}},
+          optional: true
+        ),
+        visit_member(Stop, :city, :string,
+          backfill: %Value{term: {:name, [:draft]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :draft},
+        %{op: :delete_attribute, entity_type: Stop, name: :code}
+      ]
+    )
+
+    [long, unknown, short] = for label <- ["A", "B", "C"], do: create_stop(%{label: label})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+    log_removal(Stop, short.id, %{"code" => "Oslo"})
+
+    assert {answer, %Stop{city: nil}} = answer_city(long)
+    assert {^answer, %Stop{city: nil}} = answer_city(unknown)
+    assert {^answer, %Stop{city: "Oslo"}} = answer_city(short)
+  end
+
+  test "refuses an old create whose required field another row's deleted value breaks the rules of" do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :city, :string, optional: true),
+        visit_member(Stop, :code, :string, optional: true),
+        %{op: :create_entity_type, entity_type: Place},
+        visit_member(Place, :city, :string, optional: true),
+        visit_member(Place, :spot, Stop, optional: true)
+      ]),
+      [
+        visit_member(Place, :street, :string, backfill: %Value{term: {:name, [:spot, :code]}}),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Place, name: :spot}
+      ]
+    )
+
+    [long, unknown, short] = for label <- ["A", "B", "C"], do: create_stop(%{label: label})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+    log_removal(Stop, short.id, %{"code" => "Main"})
+
+    answer = fn spot ->
+      id = Entity.generate_id()
+      write = typed_write("create", Place, id, %{"spot_id" => spot.id}, stamp: stamp_ago(29))
+      {answer, _log} = with_log(fn -> run(envelope([write]), server()) end)
+
+      {answer, EntityOperations.get(Place, id)}
+    end
+
+    assert answer.(long) == {rejected(0, :backfill_failed), nil}
+    assert answer.(unknown) == answer.(long)
+    assert {{:ok, %{"status" => "confirmed"}}, %Place{street: "Main"}} = answer.(short)
+  end
+
+  test "lands the row made for an old create without another row's deleted value that breaks its rules" do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+    [add_city, add_keeper] = add_stop_fields()
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Visit, :spot, Stop, optional: true)
+      ]),
+      [
+        add_city,
+        add_keeper,
+        visit_member(Visit, :stop, Stop,
+          backfill: %Value{
+            term: {:create, [city: {:name, [:spot, :code]}, label: {:name, [:title]}]}
+          },
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Stop, name: :code},
+        %{op: :delete_relationship, entity_type: Visit, name: :spot}
+      ]
+    )
+
+    [long, unknown] = for label <- ["A", "B"], do: create_stop(%{label: label})
+    log_removal(Stop, long.id, %{"code" => "Longer than eight"})
+
+    [made, same] =
+      for spot <- [long, unknown] do
+        id = Entity.generate_id()
+        new_data = %{"spot_id" => spot.id, "title" => "North"}
+        write = typed_write("create", Visit, id, new_data, stamp: stamp_ago(29))
+
+        {answer, _log} = with_log(fn -> run(envelope([write]), server()) end)
+        assert {:ok, %{"status" => "confirmed"}} = answer
+
+        made_id = EntityOperations.get(Visit, id).stop_id
+
+        %{id: made_id}
+        |> stored_stop()
+        |> Map.take([:city, :label])
+      end
+
+    assert made == %{city: nil, label: "North"}
+    assert same == made
+  end
+
+  # The note is made from another row's deleted code, so the oplog is asked.
+  test "refuses an old create whose own row's value breaks the rules of the field filled from it" do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+    deleted = &%{op: :delete_attribute, entity_type: Stop, name: &1}
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Stop, :code, :string, optional: true),
+        visit_member(Stop, :first, :string, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      [
+        visit_member(Stop, :city, :string,
+          backfill: %Value{term: {:name, [:first]}},
+          optional: true
+        ),
+        visit_member(Visit, :note, :string,
+          backfill: %Value{term: {:name, [:stop, :code]}},
+          optional: true
+        ),
+        %{op: :delete_attribute, entity_type: Visit, name: :note},
+        deleted.(:code),
+        deleted.(:first)
+      ]
+    )
+
+    write =
+      typed_write("create", Stop, Entity.generate_id(), %{"first" => "Longer than eight"},
+        stamp: stamp_ago(29)
+      )
+
+    {:error, violations} = Entity.validate(Stop, %{city: "Longer than eight"})
+
+    capture_log(fn -> assert run(envelope([write]), server()) == rejected(0, violations) end)
+  end
+
+  # The visits' note, made from the stop's deleted code, has the oplog asked about other rows. The city made is
+  # too long, so the batch is translated again without settling it.
+  test "leaves out an old update's value too long for the field it settles, other rows' fields read or not" do
+    base = Enum.reject(visit_base(), &(&1[:name] == :city))
+    deleted = &%{op: :delete_attribute, entity_type: &1, name: &2}
+    full = {:concat, [name: [:first], value: " ", name: [:last]]}
+    note = %Value{term: {:name, [:stop, :code]}}
+
+    from_other_row = [
+      visit_member(Visit, :note, :string, backfill: note, optional: true),
+      deleted.(Visit, :note)
+    ]
+
+    for ops <- [[], from_other_row] do
+      stand_logged(
+        Enum.concat(base, [
+          visit_member(Stop, :code, :string, optional: true),
+          visit_member(Stop, :first, :string, optional: true),
+          visit_member(Stop, :last, :string, optional: true),
+          visit_member(Visit, :stop, Stop, optional: true)
+        ]),
+        Enum.concat([
+          [visit_member(Stop, :city, :string, backfill: %Value{term: full}, optional: true)],
+          ops,
+          Enum.map([:code, :first, :last], &deleted.(Stop, &1))
+        ])
+      )
+
+      [short, long] =
+        for first <- ["Bo", "Maximilian"] do
+          stop = create_stop(%{city: "Ann Lee"})
+          set_revisions(Stop, stop.id, %{"city" => stamp_ago(10)})
+          log_removal(Stop, stop.id, %{"first" => "Ann", "last" => "Lee"})
+          log_fill(Stop, stop.id, %{"city" => "Ann Lee"})
+
+          write = stop_update(stop, %{"first" => first})
+          batch = envelope([write])
+          {answer, _log} = with_log(fn -> run(batch, server()) end)
+
+          assert run(batch, server()) == answer
+          {answer, stored_stop(stop).city}
+        end
+
+      # A value within the rules settles the city.
+      assert short == {confirmed(%{}), "Bo Lee"}
+
+      left_out = %{"0" => %{"first" => "Maximilian"}}
+      assert {{:ok, answer}, "Ann Lee"} = long
+
+      assert %{
+               "overridden_values" => ^left_out,
+               "status" => "confirmed",
+               "untranslated_values" => ^left_out
+             } = answer
+    end
+  end
+
+  # The given steps make a stop's city from the visits whose `spot` points at it, and the reference alone is
+  # deleted of what they read.
+  defp stand_logged_spot_set(steps) do
+    base = Enum.reject(visit_base(), &(&1[:name] in [:city, :keeper]))
+
+    stand_logged(
+      Enum.concat(base, [
+        visit_member(Visit, :spot, Stop, optional: true),
+        visit_member(Visit, :stop, Stop, optional: true)
+      ]),
+      Enum.concat(steps, [%{op: :delete_relationship, entity_type: Visit, name: :spot}])
+    )
+  end
+
+  test "fills an old create from the rows pointing at it, not those a newer edit had pointed elsewhere" do
+    set = {:referencing, Visit, :spot}
+    city = &visit_member(Stop, :city, :string, backfill: %Value{term: &1}, optional: true)
+
+    tally = %{
+      op: :add_attribute,
+      entity_type: Stop,
+      line: 1,
+      name: :tally,
+      opts: [backfill: %Value{term: {:count, set}}],
+      type: :integer
+    }
+
+    for {steps, lost, won} <- [
+          {[city.({:most_common, set, :title})], nil, "Moss"},
+          {[
+             tally,
+             city.({:function, __MODULE__, :counted, [:tally]}),
+             %{op: :delete_attribute, entity_type: Stop, name: :tally}
+           ], "0", "1"}
+        ] do
+      stand_logged_spot_set(steps)
+
+      other = create_stop(%{label: "Other"})
+
+      for {newer_edit?, city} <- [{true, lost}, {false, won}] do
+        visit = create_visit(%{title: "Moss"})
+
+        if newer_edit? do
+          log_old_edit(Visit, visit.id, 20, %{"spot_id" => other.id})
+          log_removal(Visit, visit.id, %{"spot_id" => other.id})
+        end
+
+        id = Entity.generate_id()
+
+        writes = [
+          typed_write("create", Stop, id, %{"label" => "New"}, stamp: stamp_ago(31)),
+          visit_update(visit, %{"spot_id" => id}, stamp: stamp_ago(30))
+        ]
+
+        capture_log(fn ->
+          assert {:ok, %{"status" => "confirmed"}} = run(envelope(writes), server())
+        end)
+
+        assert stored_stop(%{id: id}).city == city
+      end
+    end
+  end
+
   # A label made required, its nils filled from the given field, between the given ops of the same file,
   # and the field deleted.
   defp stand_logged_label(source, ops \\ [], later \\ []) do

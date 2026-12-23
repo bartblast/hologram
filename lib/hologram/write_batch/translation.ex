@@ -231,9 +231,11 @@ defmodule Hologram.WriteBatch.Translation do
   it was server-only then. So is one the batch sets to a value a newer edit had replaced. When the oplog
   can't tell what the row held, or the batch gave the field a value that can't be known before, like one no
   cast took, a create, or a nil to be filled, is filled from the replaced value, and any other fill from
-  what the batch sent back unchanged, or it can't read its source. When the batch would be refused, or a nil
-  in it that had to be filled would stay one, even with no field settled, none of its fills reads such a
-  field from the oplog, unless it settles the field it fills, even where the oplog can tell.
+  what the batch sent back unchanged, or it can't read its source. When the batch would be refused, a nil in
+  it that had to be filled would stay one, or a value of it would break a rule its field checks on the value
+  alone, even with no field settled, none of its fills reads such a field from the oplog, unless it settles the
+  field it fills, even where the oplog can tell. A value refused only when the batch is applied, like one another
+  row has of a unique field, isn't known here, so it refuses the batch.
 
   A to-one of the write is read through by the reference the write carries, in the type the to-one
   pointed at then, whatever became of the relationship since. A write whose fill can't read its source,
@@ -366,7 +368,9 @@ defmodule Hologram.WriteBatch.Translation do
   end
 
   # What the oplog says can leave the batch without a value it's refused without, or a nil in place of one,
-  # and so can a value that settles a field. It's rewritten the next way then, and the last one's answer stands.
+  # and so can a value that settles a field. A value made from another row's field in it can also break a rule
+  # its field checks on the value alone, as no deploy checked it there. The batch is rewritten the next way in
+  # each case, and the last one's answer stands.
   defp walk(start, steps, call_starts) do
     start
     |> ways_to_walk()
@@ -403,6 +407,7 @@ defmodule Hologram.WriteBatch.Translation do
     |> leave_out_withheld(steps)
     |> drop_partial_rows()
     |> leave_out_unheld()
+    |> judge_values()
     |> put_refused()
     |> order_writes(call_starts)
   end
@@ -1299,6 +1304,34 @@ defmodule Hologram.WriteBatch.Translation do
       | refused: first_refused(walked.refused, refused),
         writes: Enum.reject(walked.writes, fn {entry, _index} -> reason_of.(entry) end)
     }
+  end
+
+  # A value the oplog has of another row's field can go through fills that read nothing deleted, so every value
+  # is judged, once every step has renamed and cast it. A broken one no such field was behind refuses the batch
+  # any way, unless its write is dropped when the batch is applied, as its row was deleted. The other writes go
+  # without what the oplog says then. What only shows when the batch is applied, like a unique clash, isn't
+  # known here. One that settles its field isn't judged: a batch refused for it is translated again without
+  # settling any (see `WriteBatch`).
+  defp judge_values(%{log: log, logs_elsewhere?: elsewhere?} = walked)
+       when log == nil or not elsewhere?,
+       do: walked
+
+  defp judge_values(walked) do
+    types = types_by_label(walked.current)
+
+    broken? =
+      Enum.any?(walked.writes, fn {entry, key} ->
+        with %{"new_data" => %{} = new_data} <- entry,
+             {:ok, entity_type} <- Map.fetch(types, type_label(entry)) do
+          settled = Map.get(walked.settled, key, %{})
+
+          Fill.breaks_rules?(walked.current, entity_type, Map.drop(new_data, Map.keys(settled)))
+        else
+          _none_or_gone -> false
+        end
+      end)
+
+    put_unsure(walked, broken?)
   end
 
   # The first write the batch is refused for. One a fill couldn't give a required field is judged
