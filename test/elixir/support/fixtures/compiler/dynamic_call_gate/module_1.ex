@@ -19,6 +19,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallGate.Module1 do
 
   def capturing, do: Enum.map([Module2], &build/1)
 
+  # Also calls build/1 with a written module, which alone would keep its site closed.
+  def capturing_by_name, do: {build(Module2), Function.capture(__MODULE__, :build, 1)}
+
   def forwarding(module), do: build(module)
 
   def forwarding_with_literal, do: forwarding(Module2)

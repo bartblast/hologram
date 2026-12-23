@@ -2705,6 +2705,85 @@ defmodule Hologram.Compiler.CallGraphTest do
              ]
     end
 
+    test "remote function call using :erlang.make_fun/3, module, function and arity are all spelled out",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :make_fun,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.IntegerType{value: 1}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, {DateTime, :utc_now, 1}},
+               {{Module1, :my_fun_1, 4}, {:erlang, :make_fun, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.make_fun/3, arity field is not an integer",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :make_fun,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.AtomType{value: :utc_now},
+          %IR.Variable{name: :arity}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {:erlang, :make_fun, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.make_fun/3, function field is not an atom",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :make_fun,
+        args: [
+          %IR.AtomType{value: DateTime},
+          %IR.Variable{name: :function},
+          %IR.IntegerType{value: 1}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, DateTime},
+               {{Module1, :my_fun_1, 4}, {:erlang, :make_fun, 3}}
+             ]
+    end
+
+    test "remote function call using :erlang.make_fun/3, module field is not an atom",
+         %{empty_call_graph: call_graph} do
+      ir = %IR.RemoteFunctionCall{
+        module: %IR.AtomType{value: :erlang},
+        function: :make_fun,
+        args: [
+          %IR.Variable{name: :module},
+          %IR.AtomType{value: :utc_now},
+          %IR.IntegerType{value: 1}
+        ]
+      }
+
+      build(call_graph, ir, {Module1, :my_fun_1, 4})
+
+      assert sorted_edges(call_graph) == [
+               {{Module1, :my_fun_1, 4}, {:erlang, :make_fun, 3}}
+             ]
+    end
+
     test "remote function call using spawn_request/4 whose third argument is not spelled out",
          %{empty_call_graph: call_graph} do
       ir = %IR.RemoteFunctionCall{

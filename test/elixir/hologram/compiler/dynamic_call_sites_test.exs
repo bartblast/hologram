@@ -71,6 +71,10 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
       assert call_arg_kinds(:local_call) == [[{:param, 0}, :other]]
     end
 
+    test "make_fun/3 with the module, the function and the arity written out" do
+      assert call_arg_kinds(:make_fun_calls) == [[:other, :other]]
+    end
+
     test "remote call, with each argument's IR" do
       assert [[{:literal, literal_ir}, {{:param, 0}, param_ir}]] =
                :remote_call
@@ -397,7 +401,13 @@ defmodule Hologram.Compiler.DynamicCallSitesTest do
     end
 
     test "make_fun/3 on a literal module" do
-      assert indirect_calls(:make_fun_on_literal_module) == [{{Module2, :build, 1}, nil}]
+      assert indirect_calls(:make_fun_on_literal_module) == []
+    end
+
+    test "make_fun/3 on a literal module with a variable arity" do
+      assert indirect_calls(:make_fun_on_literal_module_with_variable_arity) == [
+               {{Module2, :build, nil}, nil}
+             ]
     end
 
     test "make_fun/3 on a variable" do

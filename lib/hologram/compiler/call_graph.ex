@@ -1278,6 +1278,27 @@ defmodule Hologram.Compiler.CallGraph do
     build(call_graph, other_args, from_vertex)
   end
 
+  # Function.capture/3 is compiled to :erlang.make_fun/3. A call with the module, the function and the
+  # arity written out makes the same function as a &Module.function/arity capture, so it gets the same
+  # edge. The edge to :erlang.make_fun/3 stays, because the encoder calls it as a normal function.
+  def build(
+        call_graph,
+        %IR.RemoteFunctionCall{
+          module: %IR.AtomType{value: :erlang},
+          function: :make_fun,
+          args: [
+            %IR.AtomType{value: module},
+            %IR.AtomType{value: function},
+            %IR.IntegerType{value: arity}
+          ]
+        },
+        from_vertex
+      ) do
+    call_graph
+    |> add_edge(from_vertex, {:erlang, :make_fun, 3})
+    |> add_edge(from_vertex, {module, function, arity})
+  end
+
   # An :erlang.error/3 raise site with an error_info option makes the runtime
   # call the named format module when deriving the error message, as specified
   # by EEP-54 (Erlang Enhancement Proposal 54, "Provide more information about

@@ -182,6 +182,10 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
       assert open_from(:capturing, 0) == MapSet.new([{:__changeset__, 0}])
     end
 
+    test "a Function.capture/3 of the function next to a call with a written module opens a site on its parameter" do
+      assert open_from(:capturing_by_name, 0) == MapSet.new([{:__changeset__, 0}])
+    end
+
     test "an entry opens a site on its parameter" do
       assert open_from(:build, 1) == MapSet.new([{:__changeset__, 0}])
     end
@@ -464,6 +468,7 @@ defmodule Hologram.Compiler.DynamicCallGateTest do
                page_callers: %{
                  @build => [
                    {Module1, :capturing, 0},
+                   {Module1, :capturing_by_name, 0},
                    {Module1, :forwarding, 1},
                    {Module1, :recursive, 2},
                    {Module1, :with_state_value, 1}

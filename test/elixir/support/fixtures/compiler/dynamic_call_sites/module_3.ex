@@ -3,6 +3,9 @@
 defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
   alias Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module2
 
+  # Module3 has no target/3: the fixture's calls are read, never run.
+  @dialyzer {:no_missing_calls, make_fun_calls: 0}
+
   def apply_call(module), do: apply(__MODULE__, :target, [module, []])
 
   def call_in_anonymous_function(module), do: fn -> target(module, []) end
@@ -30,6 +33,14 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module3 do
   def hibernate_call(module), do: :erlang.hibernate(__MODULE__, :target, [module, []])
 
   def local_call(module), do: target(module, [])
+
+  # The second one makes target/3.
+  def make_fun_calls do
+    {
+      Function.capture(__MODULE__, :target, 2),
+      Function.capture(__MODULE__, :target, 3)
+    }
+  end
 
   def other(module), do: module
 

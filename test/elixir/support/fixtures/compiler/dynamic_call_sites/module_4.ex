@@ -81,6 +81,9 @@ defmodule Hologram.Test.Fixtures.Compiler.DynamicCallSites.Module4 do
 
   def make_fun_on_literal_module, do: :erlang.make_fun(Module2, :build, 1)
 
+  def make_fun_on_literal_module_with_variable_arity(arity),
+    do: :erlang.make_fun(Module2, :build, arity)
+
   def make_fun_on_variable(module), do: :erlang.make_fun(module, :build, 1)
 
   def make_fun_with_variable_arity(module, arity), do: :erlang.make_fun(module, :build, arity)
