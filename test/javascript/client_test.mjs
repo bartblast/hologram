@@ -1091,11 +1091,12 @@ describe("Client", () => {
       assert.equal(opts.method, "POST");
 
       assert.deepStrictEqual(opts.headers, {
-        "Content-Type": "application/json",
         "X-Csrf-Token": "test-csrf-token-123",
       });
 
-      assert.deepStrictEqual(JSON.parse(opts.body), {
+      assert.instanceOf(opts.body, Uint8Array);
+
+      assert.deepStrictEqual(JSON.parse(new TextDecoder().decode(opts.body)), {
         instance_id: "test-instance-id",
         number: 3,
         ops: OPS,
@@ -1107,9 +1108,9 @@ describe("Client", () => {
     it("spells half of a surrogate pair as its bytes are", async () => {
       await Client.sendSyncOps("my_token", REQUEST, [["release", "\ud800"]]);
 
-      assert.deepStrictEqual(JSON.parse(fetching.firstCall.args[1].body).ops, [
-        ["release", "\ufffd"],
-      ]);
+      const body = new TextDecoder().decode(fetching.firstCall.args[1].body);
+
+      assert.deepStrictEqual(JSON.parse(body).ops, [["release", "\ufffd"]]);
     });
 
     it("answers the status of a reply that refused it", async () => {
@@ -1167,7 +1168,6 @@ describe("Client", () => {
       await Client.sendSyncOps("my_token", REQUEST, OPS);
 
       assert.deepStrictEqual(fetching.firstCall.args[1].headers, {
-        "Content-Type": "application/json",
         "X-Csrf-Token": "test-csrf-token-123",
         "X-Hologram-User-Seal": "seal-1",
       });

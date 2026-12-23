@@ -62,9 +62,9 @@ defmodule Hologram.Controller do
     "repr-digest"
   ]
 
-  # A command's body smaller than this is decoded in the request's process, since even the densest
-  # JSON of its size takes only a few MB.
-  @max_inline_command_size 100_000
+  # A body of a command or a sync request smaller than this is decoded in the request's process, since
+  # even the densest JSON of its size takes only a few MB.
+  @max_inline_body_size 100_000
 
   # How many bytes of memory decoding a command may take, the JSON and the term it spells together.
   # Every command that Plug.Parsers takes with its default limits needs less.
@@ -73,6 +73,11 @@ defmodule Hologram.Controller do
   # How many bytes the body of a command may take.
   @max_command_size 8_000_000
 
+  # How many bytes of memory decoding a sync request may take. Every request that Plug.Parsers takes
+  # with its default limits needs less. One within the limit that Hologram.Sync.Request.too_big?/1
+  # checks can need more when most of its characters are escaped in JSON, and is refused as too big.
+  @max_sync_memory 128_000_000
+
   @typedoc """
   A connection carrying a Hologram command. Its body is unread, or, when it came with a JSON content
   type, already parsed by `Plug.Parsers` into body_params of `%{"_json" => [version, data]}`.
@@ -80,9 +85,10 @@ defmodule Hologram.Controller do
   @type command_conn :: %Plug.Conn{body_params: map | Plug.Conn.Unfetched.t()}
 
   @typedoc """
-  A connection with a parsed JSON body carrying what a client asks of its sync session.
+  A connection carrying what a client asks of its sync session. Its body is unread, or, when it came
+  with a JSON content type, already parsed by `Plug.Parsers` into body_params.
   """
-  @type sync_conn :: %Plug.Conn{body_params: map}
+  @type sync_conn :: %Plug.Conn{body_params: map | Plug.Conn.Unfetched.t()}
 
   @doc """
   Applies a map of cookie operations to the given Plug.Conn struct.
@@ -416,7 +422,7 @@ defmodule Hologram.Controller do
     end
   end
 
-  defp decode_command({:raw, body} = source) when byte_size(body) < @max_inline_command_size do
+  defp decode_command({:raw, body} = source) when byte_size(body) < @max_inline_body_size do
     deserialize_command(source)
   end
 
@@ -942,6 +948,12 @@ defmodule Hologram.Controller do
   Handles an HTTP POST carrying what a client asks of its sync session (see
   `Hologram.Sync.Request`).
 
+  Reads the body itself, since the client sends it with no content type and Plug.Parsers leaves it
+  unread, and decodes it only once the CSRF token checks out. A tab opened before a deploy that
+  brought this sends a content type, so its body comes parsed and isn't read again. Answers 413 when
+  the body is over the limit or takes too much memory to decode, 408 when it stopped arriving (unless
+  the web server raises or closes the connection first), and 400 when it isn't a sync request.
+
   Checks the CSRF token and the instance cross-check exactly as a command request does, and passes
   the ops on to the stream of the client's instance, whichever node holds it, which hands them to
   its session. The token names the session they are for, as the client heard it. Answers with no
@@ -949,7 +961,10 @@ defmodule Hologram.Controller do
   """
   @spec handle_sync_request(sync_conn()) :: Plug.Conn.t()
   def handle_sync_request(initial_conn) do
-    initialized_conn = PlugConnUtils.init_conn(initial_conn)
+    # The body is read before anything else, for the reasons handle_write_request/1 gives.
+    {outcome, body_or_reason, conn_after_read} = read_sync_body(initial_conn)
+
+    initialized_conn = PlugConnUtils.init_conn(conn_after_read)
 
     # Every reply names the identity, as a write request's does.
     conn =
@@ -961,15 +976,63 @@ defmodule Hologram.Controller do
       not validate_csrf_token(conn) ->
         refuse_csrf(conn, Session.get_session_id(initialized_conn) != nil)
 
-      SyncRequest.too_big?(conn.body_params) ->
-        send_text(conn, 413, "Content Too Large")
+      outcome == :error ->
+        send_sync_body_error(conn, body_or_reason)
 
-      not caller_owns_instance_id?(conn, conn.body_params["instance_id"]) ->
-        forbid(conn, "instance_id cross-check failed")
-
+      # Decoded last, so that a request with no valid token costs only its bytes.
       true ->
-        route_sync_request(conn)
+        case decode_sync_body(body_or_reason) do
+          {:ok, payload} -> handle_decoded_sync_request(%{conn | body_params: payload})
+          {:error, reason} -> send_sync_body_error(conn, reason)
+        end
     end
+  end
+
+  defp decode_sync_body({:parsed, payload}), do: validate_sync_size(payload)
+
+  defp decode_sync_body({:raw, body}) when byte_size(body) < @max_inline_body_size do
+    decode_sync_json(body)
+  end
+
+  defp decode_sync_body({:raw, body}) do
+    case CappedProcess.run(fn -> decode_sync_json(body) end, @max_sync_memory) do
+      {:ok, result} -> result
+      {:error, :memory_limit} -> {:error, :too_large}
+    end
+  end
+
+  # The size is checked here, in the capped process for a big body, so that a payload that is too big
+  # isn't copied to the request's process.
+  defp decode_sync_json(body) do
+    case Jason.decode(body) do
+      {:ok, payload} when is_map(payload) -> validate_sync_size(payload)
+      _fallback -> {:error, :invalid}
+    end
+  end
+
+  defp handle_decoded_sync_request(conn) do
+    if caller_owns_instance_id?(conn, conn.body_params["instance_id"]) do
+      route_sync_request(conn)
+    else
+      forbid(conn, "instance_id cross-check failed")
+    end
+  end
+
+  # An empty map is what Plug.Parsers leaves for a body it didn't parse.
+  defp read_sync_body(%{body_params: body_params} = conn)
+       when not is_struct(body_params) and body_params != %{} do
+    {:ok, {:parsed, body_params}, conn}
+  end
+
+  defp read_sync_body(conn) do
+    case RequestBody.read(conn, SyncRequest.max_body_size()) do
+      {:ok, body, new_conn} -> {:ok, {:raw, body}, new_conn}
+      {:error, reason, new_conn} -> {:error, reason, new_conn}
+    end
+  end
+
+  defp validate_sync_size(payload) do
+    if SyncRequest.too_big?(payload), do: {:error, :too_large}, else: {:ok, payload}
   end
 
   @doc """
@@ -2127,7 +2190,7 @@ defmodule Hologram.Controller do
       |> Plug.Conn.send_resp(204, "")
       |> Plug.Conn.halt()
     else
-      _malformed -> send_text(conn, 400, "Bad Request")
+      _malformed -> send_sync_body_error(conn, :invalid)
     end
   end
 
@@ -2410,6 +2473,12 @@ defmodule Hologram.Controller do
     |> Plug.Conn.put_resp_header("hologram-command-too-large", "true")
     |> send_text(413, message)
   end
+
+  defp send_sync_body_error(conn, :invalid), do: send_text(conn, 400, "Bad Request")
+
+  defp send_sync_body_error(conn, :timeout), do: send_text(conn, 408, "Request Timeout")
+
+  defp send_sync_body_error(conn, :too_large), do: send_text(conn, 413, "Content Too Large")
 
   defp send_write_body_error(conn, reason) do
     {status, message} =

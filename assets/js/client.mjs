@@ -406,7 +406,6 @@ export default class Client {
     const sentToken = globalThis.Hologram.csrfToken;
 
     const headers = {
-      "Content-Type": "application/json",
       "X-Csrf-Token": sentToken,
     };
 
@@ -417,16 +416,22 @@ export default class Client {
       headers["X-Hologram-User-Seal"] = sentSeal;
     }
 
-    const opts = {
-      method: "POST",
-      headers,
-      body: Utils.stringifyWellFormed({
+    // Sent as bytes, so that the browser adds no content type and the server's sync endpoint reads
+    // the body itself (see sendCommand).
+    const body = new TextEncoder().encode(
+      Utils.stringifyWellFormed({
         instance_id: App.instanceId,
         number,
         ops,
         replaces,
         token,
       }),
+    );
+
+    const opts = {
+      method: "POST",
+      headers,
+      body,
       signal: controller.signal,
     };
 

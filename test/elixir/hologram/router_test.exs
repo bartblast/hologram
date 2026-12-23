@@ -502,7 +502,31 @@ defmodule Hologram.RouterTest do
   end
 
   describe "/hologram/sync" do
-    test "routes POST sync request" do
+    test "routes POST sync request whose body Plug.Parsers left unread" do
+      Phoenix.PubSub.subscribe(
+        Hologram.PubSub,
+        Realtime.instance_announce_topic("my_instance_id")
+      )
+
+      {masked_csrf_token, unmasked_csrf_token} = CSRFProtection.generate_tokens()
+
+      body =
+        ~s({"instance_id":"my_instance_id","number":1,"ops":[["release","my_key"]],) <>
+          ~s("replaces":[],"token":"my_token"})
+
+      conn =
+        :post
+        |> Plug.Test.conn("/hologram/sync", body)
+        |> Plug.Test.init_test_session(%{CSRFProtection.session_key() => unmasked_csrf_token})
+        |> Plug.Conn.put_req_header("x-csrf-token", masked_csrf_token)
+        |> call([])
+
+      assert conn.halted == true
+      assert conn.status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "routes POST sync request whose body Plug.Parsers parsed" do
       Phoenix.PubSub.subscribe(
         Hologram.PubSub,
         Realtime.instance_announce_topic("my_instance_id")

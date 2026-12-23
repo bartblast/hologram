@@ -199,6 +199,27 @@ defmodule Hologram.Sync.RequestTest do
     end
   end
 
+  describe "max_body_size/0" do
+    test "8 MB" do
+      assert max_body_size() == 8_000_000
+    end
+
+    # A control character is what takes the most characters of JSON for a byte.
+    test "fits the longest spelling of a request that isn't too big" do
+      request = %{"ops" => String.duplicate(<<1>>, 999_980)}
+
+      refute too_big?(request)
+
+      json_size =
+        request
+        |> Jason.encode!()
+        |> byte_size()
+
+      assert json_size > 5_900_000
+      assert json_size <= max_body_size()
+    end
+  end
+
   describe "number/1" do
     test "the number the request was encoded with" do
       {:ok, request} = encode(300, [298, 299], [["release", "my_key"]])

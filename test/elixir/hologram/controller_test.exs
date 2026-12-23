@@ -597,6 +597,13 @@ defmodule Hologram.ControllerTest do
   end
 
   defp stalled_command_conn do
+    ""
+    |> command_conn()
+    |> stall_body()
+  end
+
+  # Makes the conn's body stop arriving, and reports when it is read and when the session is fetched.
+  defp stall_body(conn) do
     test_pid = self()
 
     fetch_session = fn conn ->
@@ -605,8 +612,7 @@ defmodule Hologram.ControllerTest do
       conn
     end
 
-    ""
-    |> command_conn()
+    conn
     |> Plug.Conn.put_private(:plug_session_fetch, fetch_session)
     |> Map.put(:adapter, {StalledAdapter, nil})
   end
@@ -9335,6 +9341,14 @@ defmodule Hologram.ControllerTest do
     end
 
     defp post_sync(body, opts \\ []) do
+      body
+      |> Jason.encode!()
+      |> sync_conn(opts)
+      |> handle_sync_request()
+    end
+
+    # A sync request as the browser sends it: its body unread, with no content type.
+    defp sync_conn(json, opts \\ []) do
       session = Keyword.get(opts, :session, @session)
       csrf_token = Keyword.get(opts, :csrf_token, @masked_csrf_token)
       seal = Keyword.get(opts, :seal)
@@ -9342,12 +9356,17 @@ defmodule Hologram.ControllerTest do
       seal_headers = if seal, do: [{"x-hologram-user-seal", seal}], else: []
 
       :post
-      |> Plug.Test.conn("/hologram/sync", "")
+      |> Plug.Test.conn("/hologram/sync", json)
       |> Plug.Test.init_test_session(session)
-      |> Map.put(:body_params, body)
       |> Plug.Conn.put_req_header("x-csrf-token", csrf_token)
       |> Map.update!(:req_headers, &(seal_headers ++ &1))
-      |> handle_sync_request()
+    end
+
+    # The JSON of a sync request, padded with spaces to take the given number of bytes.
+    defp sync_json_of_size(size) do
+      sync_body()
+      |> Jason.encode!()
+      |> String.pad_trailing(size)
     end
 
     # A sync request whose token is for another session than the one it comes with.
@@ -9545,8 +9564,177 @@ defmodule Hologram.ControllerTest do
       refute_received {:sync_request, _token, _request}
     end
 
+    # Newlines take twice the bytes in JSON that they take in the external format.
+    test "passes on ops of over a megabyte of JSON behind a Plug.Parsers with a smaller limit" do
+      ops = [["release", String.duplicate("\n", 600_000)]]
+
+      json =
+        %{"ops" => ops}
+        |> sync_body()
+        |> Jason.encode!()
+
+      assert byte_size(json) > 1_200_000
+
+      conn =
+        json
+        |> sync_conn()
+        |> parse_body(10)
+        |> handle_sync_request()
+
+      assert conn.status == 204
+
+      {:ok, request} = SyncRequest.encode(3, [1, 2], ops)
+      assert_received {:sync_request, "my_token", ^request}
+    end
+
+    # A tab opened before a deploy that brought the unread bodies sends a content type.
+    test "passes on the ops of a body Plug.Parsers parsed" do
+      conn =
+        sync_body()
+        |> Jason.encode!()
+        |> sync_conn()
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> parse_body(1_000_000)
+
+      assert conn.body_params == sync_body()
+
+      assert handle_sync_request(conn).status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "passes on the ops of a body of exactly the size limit" do
+      conn =
+        SyncRequest.max_body_size()
+        |> sync_json_of_size()
+        |> sync_conn()
+        |> handle_sync_request()
+
+      assert conn.status == 204
+      assert_received {:sync_request, "my_token", _request}
+    end
+
+    test "returns 413 when the body is one byte over the size limit" do
+      conn =
+        (SyncRequest.max_body_size() + 1)
+        |> sync_json_of_size()
+        |> sync_conn()
+        |> handle_sync_request()
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 413 when decoding the body takes too much memory" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(SyncRequest)
+
+      json = ~s({"ops":[) <> String.duplicate("{},", 2_600_000) <> "{}]}"
+      assert byte_size(json) < SyncRequest.max_body_size()
+
+      # Refused by the memory cap, before the size of the decoded body is checked.
+      assert count_calls({SyncRequest, :too_big?, 1}, fn ->
+               conn = handle_sync_request(sync_conn(json))
+
+               assert conn.halted == true
+               assert conn.status == 413
+               assert conn.resp_body == "Content Too Large"
+             end) == 0
+    end
+
+    test "decodes a big body in a process with a memory cap, and a small one in place" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(CappedProcess)
+
+      mfa = {CappedProcess, :run, 2}
+
+      assert count_calls(mfa, fn ->
+               handle_sync_request(sync_conn(sync_json_of_size(99_999)))
+             end) == 0
+
+      assert count_calls(mfa, fn ->
+               handle_sync_request(sync_conn(sync_json_of_size(100_000)))
+             end) == 1
+    end
+
+    test "returns 408 when the body stopped arriving" do
+      conn =
+        ""
+        |> sync_conn()
+        |> stall_body()
+        |> handle_sync_request()
+
+      assert conn.halted == true
+      assert conn.state == :sent
+      assert conn.status == 408
+      assert conn.resp_body == "Request Timeout"
+    end
+
+    # The upload can take minutes, and the session may change meanwhile.
+    test "reads the body before it fetches the session" do
+      ""
+      |> sync_conn()
+      |> stall_body()
+      |> handle_sync_request()
+
+      assert {:messages, [:body_read, :session_fetched | _rest]} = Process.info(self(), :messages)
+    end
+
+    test "returns 403 when a body over the size limit comes with no valid CSRF token" do
+      conn =
+        (SyncRequest.max_body_size() + 1)
+        |> sync_json_of_size()
+        |> sync_conn(csrf_token: "")
+        |> handle_sync_request()
+
+      assert conn.status == 403
+      assert conn.resp_body == "Forbidden"
+    end
+
+    test "decodes no body without a valid CSRF token" do
+      # Only the calls of a loaded module are counted.
+      Code.ensure_loaded!(CappedProcess)
+
+      json = sync_json_of_size(100_000)
+
+      assert count_calls({CappedProcess, :run, 2}, fn ->
+               assert handle_sync_request(sync_conn(json, csrf_token: "")).status == 403
+             end) == 0
+    end
+
+    test "returns 400 when the body isn't a JSON object" do
+      for json <- ["", ~s({"ops":), "[]", "1", String.duplicate("a", 100_000)] do
+        conn = handle_sync_request(sync_conn(json))
+
+        assert conn.halted == true
+        assert conn.state == :sent
+        assert conn.status == 400
+        assert conn.resp_body == "Bad Request"
+      end
+
+      refute_received {:sync_request, _token, _request}
+    end
+
     test "returns 413 when the body is over the cap" do
       conn = post_sync(sync_body(%{"ops" => [["release", String.duplicate("a", 1_000_001)]]}))
+
+      assert conn.halted == true
+      assert conn.status == 413
+      assert conn.resp_body == "Content Too Large"
+      refute_received {:sync_request, _token, _request}
+    end
+
+    test "returns 413 when a body Plug.Parsers parsed is over the cap" do
+      conn =
+        %{"ops" => [["release", String.duplicate("a", 1_000_001)]]}
+        |> sync_body()
+        |> Jason.encode!()
+        |> sync_conn()
+        |> Plug.Conn.put_req_header("content-type", "application/json")
+        |> parse_body(8_000_000)
+        |> handle_sync_request()
 
       assert conn.halted == true
       assert conn.status == 413
