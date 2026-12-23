@@ -2644,6 +2644,9 @@ describe("Scheduler", () => {
     const name = Type.atom("my_name");
     const otherName = Type.atom("other_name");
 
+    // The standard output devices always have a name.
+    const deviceNames = StandardDevices.registeredNames();
+
     // A block that throws a JS error.
     const thrower = buildThrower(new Error("my error"));
 
@@ -2654,7 +2657,10 @@ describe("Scheduler", () => {
 
       assert.strictEqual(process.registeredName, name);
       assert.strictEqual(Scheduler.lookupName(name), process);
-      assert.deepStrictEqual(Scheduler.registeredNames(), [name]);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [
+        ...deviceNames,
+        name,
+      ]);
     });
 
     it("registers the root process", () => {
@@ -2664,7 +2670,10 @@ describe("Scheduler", () => {
 
       assert.strictEqual(root.registeredName, name);
       assert.strictEqual(Scheduler.lookupName(name), root);
-      assert.deepStrictEqual(Scheduler.registeredNames(), [name]);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [
+        ...deviceNames,
+        name,
+      ]);
     });
 
     it("keeps several names at once", () => {
@@ -2676,12 +2685,16 @@ describe("Scheduler", () => {
 
       assert.strictEqual(Scheduler.lookupName(name), process);
       assert.strictEqual(Scheduler.lookupName(otherName), otherProcess);
-      assert.sameMembers(Scheduler.registeredNames(), [name, otherName]);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [
+        ...deviceNames,
+        name,
+        otherName,
+      ]);
     });
 
-    it("lookupName() gives null and registeredNames() an empty array when nobody has a name", () => {
+    it("lookupName() gives null and registeredNames() only the standard output devices when nobody else has a name", () => {
       assert.isNull(Scheduler.lookupName(name));
-      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
     });
 
     it("unregister() frees the name", () => {
@@ -2692,7 +2705,7 @@ describe("Scheduler", () => {
 
       assert.isNull(process.registeredName);
       assert.isNull(Scheduler.lookupName(name));
-      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
     });
 
     it("unregister() gives false for a name nobody has", () => {
@@ -2771,7 +2784,7 @@ describe("Scheduler", () => {
         assert.strictEqual(process.status, status);
         assert.isNull(process.registeredName);
         assert.isNull(Scheduler.lookupName(name));
-        assert.deepStrictEqual(Scheduler.registeredNames(), []);
+        assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
 
         const nextProcess = Scheduler.spawn(pauser, []);
         Scheduler.register(name, nextProcess);
@@ -2803,7 +2816,7 @@ describe("Scheduler", () => {
       assert.strictEqual(process.status, "exited");
       assert.isTrue(isNameFree);
       assert.isNull(process.registeredName);
-      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
     });
 
     it("keeps the names of the others when a process without a name ends", () => {
@@ -2833,7 +2846,592 @@ describe("Scheduler", () => {
     });
   });
 
+  describe("group leaders", () => {
+    const pid1 = clientPid(100);
+    const pid2 = clientPid(101);
+
+    afterEach(() => {
+      StandardDevices.reset();
+    });
+
+    it("the root process has the user device by default", () => {
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
+    });
+
+    it("the root process starts with the one of the standard output devices", () => {
+      StandardDevices.groupLeader = pid1;
+      assert.strictEqual(Scheduler.current().groupLeader, pid1);
+
+      StandardDevices.groupLeader = pid2;
+      assert.strictEqual(Scheduler.current().groupLeader, pid1);
+    });
+
+    it("the standard output devices have the user device", () => {
+      StandardDevices.groupLeader = pid1;
+
+      for (const pid of [
+        StandardDevices.userPid,
+        StandardDevices.standardErrorPid,
+      ]) {
+        assert.strictEqual(
+          Scheduler.lookup(pid).groupLeader,
+          StandardDevices.userPid,
+        );
+      }
+    });
+
+    it("a process spawned outside the loop has the one of the root process", () => {
+      Scheduler.current().groupLeader = pid1;
+
+      assert.strictEqual(Scheduler.spawn(identity, []).groupLeader, pid1);
+    });
+
+    it("a process spawned by another has the one of its parent", () => {
+      let child = null;
+
+      const parent = Scheduler.spawn((stack) => {
+        child = Scheduler.spawn(identity, []);
+        return stack.pop();
+      }, []);
+
+      parent.groupLeader = pid1;
+      Scheduler.run();
+
+      assert.strictEqual(child.groupLeader, pid1);
+
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
+    });
+
+    it("a process spawned in a call from JS has the one of the process that makes the call", () => {
+      let child = null;
+
+      const parent = Scheduler.spawn((stack) => {
+        Scheduler.callEntry((innerStack) => {
+          child = Scheduler.spawn(identity, []);
+          return innerStack.pop();
+        }, []);
+
+        return stack.pop();
+      }, []);
+
+      parent.groupLeader = pid1;
+      Scheduler.run();
+
+      assert.strictEqual(child.groupLeader, pid1);
+    });
+
+    it("a later change of the parent's doesn't reach the child, nor the other way", () => {
+      const root = Scheduler.current();
+      const child = Scheduler.spawn(identity, []);
+
+      root.groupLeader = pid1;
+      assert.strictEqual(child.groupLeader, StandardDevices.userPid);
+
+      child.groupLeader = pid2;
+      assert.strictEqual(root.groupLeader, pid1);
+    });
+
+    it("reset() gives the root process the user device again", () => {
+      Scheduler.current().groupLeader = pid1;
+
+      Scheduler.reset();
+
+      assert.strictEqual(
+        Scheduler.current().groupLeader,
+        StandardDevices.userPid,
+      );
+    });
+  });
+
+  describe("standard output devices", () => {
+    const userName = Type.atom("user");
+    const standardErrorName = Type.atom("standard_error");
+    const ok = Type.atom("ok");
+    const replyAs = Type.atom("my_ref");
+
+    // Each device's name, and a function for its PID, since the page load's creation can still change.
+    const devices = [
+      ["user", userName, () => StandardDevices.userPid],
+      [
+        "standard_error",
+        standardErrorName,
+        () => StandardDevices.standardErrorPid,
+      ],
+    ];
+
+    let printed;
+
+    beforeEach(() => {
+      printed = [];
+      StandardDevices.reset();
+
+      StandardDevices.terminal = {
+        write: (text, device) => printed.push([device, text]),
+      };
+    });
+
+    afterEach(() => {
+      StandardDevices.reset();
+    });
+
+    function ioReply(reply) {
+      return Type.tuple([Type.atom("io_reply"), replyAs, reply]);
+    }
+
+    function ioRequest(from, request) {
+      return Type.tuple([Type.atom("io_request"), from, replyAs, request]);
+    }
+
+    function putChars(text) {
+      return Type.tuple([
+        Type.atom("put_chars"),
+        Type.atom("unicode"),
+        Type.bitstring(text),
+      ]);
+    }
+
+    function spawnWaiter() {
+      const process = Scheduler.spawn(
+        receiver(() => false),
+        [],
+      );
+
+      Scheduler.run();
+      assert.strictEqual(process.status, "waiting");
+
+      return process;
+    }
+
+    function assertDeviceLives(name, pid) {
+      const device = Scheduler.lookup(pid);
+
+      assert.isNotNull(device);
+      assert.strictEqual(Scheduler.lookupName(name), device);
+      assert.isNull(device.exitReason);
+      assert.deepStrictEqual(device.mailbox, []);
+
+      Scheduler.send(pid, ioRequest(ERTS.INIT_PID, putChars("alive")));
+      assert.deepStrictEqual(printed.pop(), [Type.atomToString(name), "alive"]);
+    }
+
+    for (const [title, name, getPid] of devices) {
+      describe(title, () => {
+        it("is found by its PID first", () => {
+          const device = Scheduler.lookup(getPid());
+
+          assert.strictEqual(device.pid, getPid());
+          assert.strictEqual(Type.atomToString(device.registeredName), title);
+          assert.strictEqual(Scheduler.lookupName(name), device);
+        });
+
+        it("is found by its name first", () => {
+          const device = Scheduler.lookupName(name);
+
+          assert.strictEqual(device.pid, getPid());
+          assert.strictEqual(Scheduler.lookup(getPid()), device);
+        });
+
+        it("is found again after reset()", () => {
+          const device = Scheduler.lookup(getPid());
+          Scheduler.unregister(name);
+
+          Scheduler.reset();
+
+          assert.notStrictEqual(Scheduler.lookup(getPid()), device);
+          assertDeviceLives(name, getPid());
+        });
+
+        it("replies to the root process before the send returns", () => {
+          Scheduler.send(getPid(), ioRequest(ERTS.INIT_PID, putChars("abc")));
+
+          assert.deepStrictEqual(printed, [[title, "abc"]]);
+          assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+            ioReply(ok),
+          ]);
+        });
+
+        it("replies to a message sent to its name", () => {
+          const isSent = Scheduler.sendToName(
+            name,
+            ioRequest(ERTS.INIT_PID, putChars("abc")),
+          );
+
+          assert.isTrue(isSent);
+          assert.deepStrictEqual(printed, [[title, "abc"]]);
+          assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+            ioReply(ok),
+          ]);
+        });
+
+        it("replies to a spawned process before the send returns", () => {
+          let messages = null;
+
+          const process = Scheduler.spawn(() => {
+            Scheduler.send(
+              getPid(),
+              ioRequest(state.process.pid, putChars("abc")),
+            );
+            messages = liveMessages(state.process);
+
+            return state.stack.pop();
+          }, []);
+
+          Scheduler.run();
+
+          assert.strictEqual(process.status, "done");
+          assert.deepStrictEqual(printed, [[title, "abc"]]);
+          assert.deepStrictEqual(messages, [ioReply(ok)]);
+        });
+
+        it("isn't ended by an exit signal", () => {
+          const device = Scheduler.lookup(getPid());
+
+          for (const reason of ["kill", "normal", "my_reason"]) {
+            Scheduler.exitSignal(
+              ERTS.INIT_PID,
+              device,
+              Type.atom(reason),
+              "exit",
+            );
+          }
+
+          assertDeviceLives(name, getPid());
+          sinon.assert.notCalled(consoleErrorStub);
+        });
+
+        it("isn't ended by a process linked to it, which ends cleanly", () => {
+          const device = Scheduler.lookup(getPid());
+          const process = spawnWaiter();
+          Scheduler.link(process, device);
+          assert.strictEqual(device.links.size, 1);
+
+          Scheduler.exitSignal(
+            ERTS.INIT_PID,
+            process,
+            Type.atom("my_reason"),
+            "exit",
+          );
+
+          assert.strictEqual(process.status, "exited");
+          assert.strictEqual(device.links.size, 0);
+          assertDeviceLives(name, getPid());
+        });
+
+        it("has monitors that don't fire, and go when their owner ends", () => {
+          const device = Scheduler.lookup(getPid());
+          const owner = spawnWaiter();
+
+          Scheduler.monitor(
+            owner,
+            device,
+            ERTS.uniqueReference(),
+            Type.atom("process"),
+            device.pid,
+          );
+
+          Scheduler.exitSignal(
+            ERTS.INIT_PID,
+            device,
+            Type.atom("kill"),
+            "exit",
+          );
+
+          assert.deepStrictEqual(liveMessages(owner), []);
+          assert.strictEqual(device.monitoredBy.size, 1);
+
+          Scheduler.exitSignal(ERTS.INIT_PID, owner, Type.atom("kill"), "exit");
+
+          assert.strictEqual(owner.status, "exited");
+          assert.strictEqual(device.monitoredBy.size, 0);
+        });
+      });
+    }
+
+    it("reply to the process the request names, and wake it", () => {
+      const process = Scheduler.spawn(
+        receiver(() => true),
+        [],
+      );
+
+      Scheduler.run();
+      Scheduler.send(
+        StandardDevices.userPid,
+        ioRequest(process.pid, putChars("abc")),
+      );
+      Scheduler.run();
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, ioReply(ok));
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    it("drop the reply to a process that ended or is a device", () => {
+      const process = Scheduler.spawn(identity, []);
+      Scheduler.run();
+      assert.strictEqual(process.status, "done");
+
+      for (const from of [process.pid, StandardDevices.standardErrorPid]) {
+        Scheduler.send(
+          StandardDevices.userPid,
+          ioRequest(from, putChars("abc")),
+        );
+      }
+
+      assert.deepStrictEqual(printed, [
+        ["user", "abc"],
+        ["user", "abc"],
+      ]);
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+    });
+
+    it("drop other messages", () => {
+      const from = ERTS.INIT_PID;
+      const request = putChars("abc");
+
+      for (const message of [
+        Type.atom("io_request"),
+        Type.tuple([]),
+        Type.tuple([Type.atom("io_request"), from, replyAs]),
+        Type.tuple([Type.atom("my_request"), from, replyAs, request]),
+        Type.tuple([Type.integer(1), from, replyAs, request]),
+      ]) {
+        Scheduler.send(StandardDevices.userPid, message);
+      }
+
+      assert.deepStrictEqual(printed, []);
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+
+      assert.deepStrictEqual(
+        Scheduler.lookup(StandardDevices.userPid).mailbox,
+        [],
+      );
+    });
+
+    describe("a request that doesn't give its sender by a PID", () => {
+      const clientNode = Type.atom("hologram_client");
+      const myName = Type.atom("my_name");
+
+      beforeEach(() => {
+        Scheduler.register(myName, Scheduler.current());
+      });
+
+      it("is answered by user when it gives a name", () => {
+        for (const from of [myName, Type.tuple([myName, clientNode])]) {
+          Scheduler.send(
+            StandardDevices.userPid,
+            ioRequest(from, putChars("abc")),
+          );
+        }
+
+        assert.deepStrictEqual(printed, [
+          ["user", "abc"],
+          ["user", "abc"],
+        ]);
+
+        assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+          ioReply(ok),
+          ioReply(ok),
+        ]);
+      });
+
+      it("is answered by user when it gives an alias", () => {
+        const alias = ERTS.uniqueReference();
+        Scheduler.alias(Scheduler.current(), alias, "reply");
+
+        // The first reply takes the alias away.
+        for (const text of ["abc", "xyz"]) {
+          Scheduler.send(
+            StandardDevices.userPid,
+            ioRequest(alias, putChars(text)),
+          );
+        }
+
+        assert.deepStrictEqual(printed, [
+          ["user", "abc"],
+          ["user", "xyz"],
+        ]);
+
+        assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+          ioReply(ok),
+        ]);
+      });
+
+      it("is printed by user also when the reply can't be sent", () => {
+        const otherName = Type.atom("other_name");
+
+        const senders = [
+          otherName,
+          Type.tuple([otherName, clientNode]),
+          Type.tuple([myName, Type.atom("a@b")]),
+          Type.tuple([myName, Type.integer(1)]),
+          Type.tuple([Type.integer(1), clientNode]),
+          Type.tuple([myName]),
+          ERTS.uniqueReference(),
+          Type.integer(1),
+          userName,
+          standardErrorName,
+        ];
+
+        for (const from of senders) {
+          Scheduler.send(
+            StandardDevices.userPid,
+            ioRequest(from, putChars("abc")),
+          );
+        }
+
+        assert.deepStrictEqual(
+          printed,
+          senders.map(() => ["user", "abc"]),
+        );
+
+        assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      });
+
+      it("can't ask user for input", () => {
+        const request = Type.tuple([
+          Type.atom("get_line"),
+          Type.atom("unicode"),
+          Type.bitstring("> "),
+        ]);
+
+        Scheduler.send(StandardDevices.userPid, ioRequest(myName, request));
+
+        assert.deepStrictEqual(printed, []);
+        assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+          ioReply(Type.tuple([Type.atom("error"), Type.atom("request")])),
+        ]);
+      });
+
+      it("is dropped by standard_error", () => {
+        for (const from of [
+          myName,
+          Type.tuple([myName, clientNode]),
+          ERTS.uniqueReference(),
+        ]) {
+          Scheduler.send(
+            StandardDevices.standardErrorPid,
+            ioRequest(from, putChars("abc")),
+          );
+        }
+
+        assert.deepStrictEqual(printed, []);
+        assert.deepStrictEqual(liveMessages(Scheduler.current()), []);
+      });
+    });
+
+    it("run a compiled function that a request names inside the block that sends", () => {
+      const calls = [];
+
+      const entry = () => {
+        calls.push(state.process?.pid ?? null);
+        state.stack.push(x[0], (stack) => {
+          x[0] = Type.list([stack.pop(), x[0]]);
+          return stack.pop();
+        });
+        x[0] = Type.bitstring("b");
+
+        return identity;
+      };
+
+      const applyStub = sinon
+        .stub(Interpreter, "applySync")
+        .callsFake((_module, _fun, args) =>
+          Scheduler.callEntry(entry, Type.listToArray(args)),
+        );
+
+      const request = Type.tuple([
+        Type.atom("put_chars"),
+        Type.atom("unicode"),
+        Type.atom("my_module"),
+        Type.atom("my_fun"),
+        Type.list([Type.bitstring("a")]),
+      ]);
+
+      const process = Scheduler.spawn((stack) => {
+        const depth = stack.length;
+        Scheduler.send(
+          StandardDevices.userPid,
+          ioRequest(state.process.pid, request),
+        );
+        assert.strictEqual(state.stack, stack);
+        assert.strictEqual(stack.length, depth);
+
+        return receiver(() => true);
+      }, []);
+
+      Scheduler.run();
+      Scheduler.send(
+        StandardDevices.userPid,
+        ioRequest(ERTS.INIT_PID, request),
+      );
+
+      sinon.assert.calledTwice(applyStub);
+      assert.deepStrictEqual(calls, [process.pid, null]);
+
+      assert.deepStrictEqual(printed, [
+        ["user", "ab"],
+        ["user", "ab"],
+      ]);
+
+      assert.strictEqual(process.status, "done");
+      assert.deepStrictEqual(process.result, ioReply(ok));
+
+      assert.deepStrictEqual(liveMessages(Scheduler.current()), [ioReply(ok)]);
+    });
+
+    it("answer a message timer's message", () => {
+      const clock = sinon.useFakeTimers({
+        toFake: ["setTimeout", "clearTimeout", "performance"],
+      });
+
+      try {
+        Scheduler.startTimer(
+          ERTS.uniqueReference(),
+          StandardDevices.userPid,
+          ioRequest(ERTS.INIT_PID, putChars("abc")),
+          100,
+        );
+
+        clock.tick(101);
+
+        assert.deepStrictEqual(printed, [["user", "abc"]]);
+
+        assert.deepStrictEqual(liveMessages(Scheduler.current()), [
+          ioReply(ok),
+        ]);
+      } finally {
+        Scheduler.reset();
+        clock.restore();
+      }
+    });
+
+    it("lose a name that is unregistered before anything looked for them", () => {
+      assert.isTrue(Scheduler.unregister(userName));
+      assert.isNull(Scheduler.lookupName(userName));
+    });
+
+    it("lose a name to another process once it's unregistered", () => {
+      const process = Scheduler.spawn(pauser, []);
+
+      assert.isTrue(Scheduler.unregister(userName));
+      assert.isNull(Scheduler.lookupName(userName));
+      assert.isNotNull(Scheduler.lookup(StandardDevices.userPid));
+
+      Scheduler.register(userName, process);
+
+      assert.strictEqual(Scheduler.lookupName(userName), process);
+    });
+  });
+
   describe("kernel_sup", () => {
+    const deviceNames = StandardDevices.registeredNames();
     const kernelSup = Type.atom("kernel_sup");
     const message = Type.atom("my_message");
     const moduleJsName = Interpreter.moduleJsName("hologram_kernel");
@@ -2874,18 +3472,30 @@ describe("Scheduler", () => {
 
     it("starts registered when it's looked up, with the root process as its parent", () => {
       defineKernel();
-      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
 
       const process = Scheduler.lookupName(kernelSup);
 
       assert.strictEqual(process.status, "runnable");
       assert.strictEqual(Scheduler.lookup(process.pid), process);
-      assert.deepStrictEqual(Scheduler.registeredNames(), [kernelSup]);
+      assert.deepStrictEqual(Scheduler.registeredNames(), [
+        ...deviceNames,
+        kernelSup,
+      ]);
 
       Scheduler.run();
 
       assert.strictEqual(process.status, "waiting");
       assert.deepStrictEqual(startArgs, [[ERTS.INIT_PID]]);
+    });
+
+    it("has user as its group leader, whatever the asker's is", () => {
+      defineKernel();
+      Scheduler.current().groupLeader = Scheduler.spawn(pauser, []).pid;
+
+      const process = Scheduler.lookupName(kernelSup);
+
+      assert.strictEqual(process.groupLeader, StandardDevices.userPid);
     });
 
     it("starts once", () => {
@@ -2914,14 +3524,14 @@ describe("Scheduler", () => {
       defineKernel();
 
       assert.isNull(Scheduler.lookupName(Type.atom("my_name")));
-      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
     });
 
     it("doesn't start when its name is unregistered", () => {
       defineKernel();
 
       assert.isFalse(Scheduler.unregister(kernelSup));
-      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
 
       Scheduler.run();
 
@@ -2949,7 +3559,7 @@ describe("Scheduler", () => {
 
       Scheduler.exitSignal(ERTS.INIT_PID, process, Type.atom("kill"), "exit");
       assert.strictEqual(process.status, "exited");
-      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.deepStrictEqual(Scheduler.registeredNames(), deviceNames);
 
       const nextProcess = Scheduler.lookupName(kernelSup);
 
@@ -7531,7 +8141,10 @@ describe("Scheduler", () => {
 
       assert.isNull(Scheduler.lookupName(name));
       assert.isNull(Scheduler.lookupName(rootName));
-      assert.deepStrictEqual(Scheduler.registeredNames(), []);
+      assert.deepStrictEqual(
+        Scheduler.registeredNames(),
+        StandardDevices.registeredNames(),
+      );
       assert.isNull(Scheduler.current().registeredName);
     });
 

@@ -1123,4 +1123,59 @@ describe("ErlangTermPrinter", () => {
       );
     });
   });
+
+  // Every expected string is what :io_lib.format(text <> "~p", [term]) prints after the text.
+  describe("printAfter()", () => {
+    const list = Type.list(
+      Array.from({length: 15}, (_item, index) => Type.integer(1000 + index)),
+    );
+
+    const oneLine =
+      "[1000,1001,1002,1003,1004,1005,1006,1007,1008,1009,1010,1011,1012,1013,1014]";
+
+    it("a term that fits on the line", () => {
+      assert.equal(ErlangTermPrinter.printAfter("ab", list), oneLine);
+    });
+
+    it("a term that doesn't fit on the rest of the line", () => {
+      assert.equal(
+        ErlangTermPrinter.printAfter("abc", list),
+        "[1000,1001,1002,1003,1004,1005,1006,1007,1008,1009,1010,1011,1012,1013,\n    1014]",
+      );
+    });
+
+    it("counts the column from the last line break in the text", () => {
+      assert.equal(ErlangTermPrinter.printAfter("abc\nab", list), oneLine);
+    });
+
+    it("doesn't decode bytes as UTF-8", () => {
+      assert.equal(
+        ErlangTermPrinter.printAfter("", Type.bitstring("é")),
+        '<<"Ã©">>',
+      );
+    });
+  });
+
+  // Every expected string is what :io_lib.format("~tp", [atom]) prints.
+  describe("printAtom()", () => {
+    const testCases = [
+      ["abc", "abc"],
+      ["fooBar_1@x", "fooBar_1@x"],
+      ["Foo bar", "'Foo bar'"],
+      ["Elixir.Foo", "'Elixir.Foo'"],
+      ["", "''"],
+      ["and", "'and'"],
+      ["it's", "'it\\'s'"],
+      ["a\nb", "'a\\nb'"],
+      ["élan", "élan"],
+      ["zażółć", "'zażółć'"],
+      ["😀", "'😀'"],
+    ];
+
+    for (const [name, expected] of testCases) {
+      it(JSON.stringify(name), () => {
+        assert.equal(ErlangTermPrinter.printAtom(Type.atom(name)), expected);
+      });
+    }
+  });
 });

@@ -9,6 +9,7 @@ import {
   defineRuntimeGlobals,
   freshAtomName,
   nativeRecordFixture,
+  resetNodeTable,
 } from "./support/helpers.mjs";
 
 import Bitstring from "../../assets/js/bitstring.mjs";
@@ -890,6 +891,50 @@ describe("Type", () => {
       assert.equal(result, "anonymous_function(1)");
     });
 
+    it("encodes different boxed anonymous function values as different map keys", () => {
+      const fun1 = Type.anonymousFunction(1, [], contextFixture());
+      const fun2 = Type.anonymousFunction(1, [], contextFixture());
+
+      assert.notEqual(Type.encodeMapKey(fun1), Type.encodeMapKey(fun2));
+    });
+
+    it("encodes boxed captures of the same function as the same map key", () => {
+      const context = contextFixture();
+      const capture1 = Type.functionCapture(
+        "MyModule",
+        "my_fun",
+        2,
+        [],
+        context,
+      );
+
+      const capture2 = Type.functionCapture(
+        "MyModule",
+        "my_fun",
+        2,
+        [],
+        context,
+      );
+
+      const expected = 'function_capture(["MyModule","my_fun",2])';
+
+      assert.equal(Type.encodeMapKey(capture1), expected);
+      assert.equal(Type.encodeMapKey(capture2), expected);
+    });
+
+    it("encodes boxed captures that differ in module, function or arity as different map keys", () => {
+      const context = contextFixture();
+
+      const encodedKeys = [
+        Type.functionCapture("MyModule", "my_fun", 2, [], context),
+        Type.functionCapture("OtherModule", "my_fun", 2, [], context),
+        Type.functionCapture("MyModule", "other_fun", 2, [], context),
+        Type.functionCapture("MyModule", "my_fun", 3, [], context),
+      ].map((capture) => Type.encodeMapKey(capture));
+
+      assert.equal(new Set(encodedKeys).size, 4);
+    });
+
     it("encodes boxed atom value as map key", () => {
       const atom = Type.atom("abc");
       const result = Type.encodeMapKey(atom);
@@ -909,6 +954,14 @@ describe("Type", () => {
       const result = Type.encodeMapKey(float);
 
       assert.equal(result, "float(1.23)");
+    });
+
+    it("encodes boxed tuple values holding 0.0 and -0.0 as different map keys", () => {
+      const tuple1 = Type.tuple([Type.float(0.0)]);
+      const tuple2 = Type.tuple([Type.float(-0.0)]);
+
+      assert.equal(Type.encodeMapKey(tuple1), "tuple(float(0))");
+      assert.equal(Type.encodeMapKey(tuple2), "tuple(float(-0))");
     });
 
     it("encodes boxed integer value as map key", () => {
@@ -1110,6 +1163,31 @@ describe("Type", () => {
       );
     });
 
+    it("encodes boxed map values whose atoms would join the same way as different map keys", () => {
+      const map1 = Type.map([
+        [Type.atom("a"), Type.atom("b")],
+        [Type.atom("c"), Type.atom("d")],
+      ]);
+
+      const map2 = Type.map([[Type.atom("a"), Type.atom("b),atom(c):atom(d")]]);
+
+      assert.equal(Type.encodeMapKey(map1), "map(a1:a:a1:b,a1:c:a1:d)");
+
+      assert.equal(Type.encodeMapKey(map2), "map(a1:a:a17:b),atom(c):atom(d)");
+    });
+
+    it("encodes boxed map values holding tuples whose atoms would join the same way as different map keys", () => {
+      const map1 = Type.map([
+        [Type.atom("k"), Type.tuple([Type.atom("a"), Type.atom("b")])],
+      ]);
+
+      const map2 = Type.map([
+        [Type.atom("k"), Type.tuple([Type.atom("a),atom(b")])],
+      ]);
+
+      assert.notEqual(Type.encodeMapKey(map1), Type.encodeMapKey(map2));
+    });
+
     it("encodes boxed pid value as map key", () => {
       const pid = Type.pid("my_node@my_host", [11, 222, 3]);
       const result = Type.encodeMapKey(pid);
@@ -1166,7 +1244,7 @@ describe("Type", () => {
     });
 
     it("reference type", () => {
-      ERTS.nodeTable.reset();
+      resetNodeTable();
 
       const node = ERTS.nodeTable.CLIENT_NODE;
       const creation = ERTS.nodeTable.clientCreation;
@@ -1223,6 +1301,25 @@ describe("Type", () => {
         Type.encodeMapKey(Type.tuple(items)),
         Type.encodeMapKey(Type.list(items)),
       );
+    });
+
+    it("encodes boxed tuple values whose atom and integer would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([Type.atom("x"), Type.integer(1)]);
+      const tuple2 = Type.tuple([Type.atom("x),integer(1")]);
+
+      assert.equal(Type.encodeMapKey(tuple1), "tuple(a1:x,integer(1))");
+      assert.equal(Type.encodeMapKey(tuple2), "tuple(a12:x),integer(1)");
+    });
+
+    it("encodes boxed tuple values whose pids would join the same way as different map keys", () => {
+      const tuple1 = Type.tuple([
+        Type.pid("a@b", [1, 2, 3]),
+        Type.pid("c@d", [4, 5, 6]),
+      ]);
+
+      const tuple2 = Type.tuple([Type.pid("a@b),pid(4.5.6,c@d", [1, 2, 3])]);
+
+      assert.notEqual(Type.encodeMapKey(tuple1), Type.encodeMapKey(tuple2));
     });
 
     it("encodes boxed list values whose atom names would join the same way as different map keys", () => {

@@ -220,7 +220,7 @@ defmodule Hologram.Sync.SessionTest do
       |> Keyword.put_new(:page, @page)
       |> Keyword.put_new(:final_checked, fn -> true end)
       |> Keyword.put_new(:read_final, fn -> 0 end)
-      |> Keyword.put_new(:read_sync_tokens_digest, fn -> @sync_tokens_digest end)
+      |> put_read_log_head()
       |> Keyword.put_new(:policy_digest, @policy_digest)
       |> Keyword.put_new(:rebuild_seq, 0)
       |> Keyword.put_new(:types_digest, @types_digest)
@@ -279,6 +279,15 @@ defmodule Hologram.Sync.SessionTest do
       :ok -> :ok
       {:already, :allowed} -> :ok
     end
+  end
+
+  # A test about the digest of the sync tokens alone gives its read as `:read_sync_tokens_digest`, and
+  # the log then has no entry.
+  defp put_read_log_head(opts) do
+    {read_sync_tokens_digest, rest} =
+      Keyword.pop(opts, :read_sync_tokens_digest, fn -> @sync_tokens_digest end)
+
+    Keyword.put_new(rest, :read_log_head, fn -> {read_sync_tokens_digest.(), 0} end)
   end
 
   # The fill and a catch-up's reading again read in a snapshot of their own, which the test's
@@ -2601,7 +2610,7 @@ defmodule Hologram.Sync.SessionTest do
           read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
           read_fill: fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end,
           read_final: fn -> 0 end,
-          read_sync_tokens_digest: fn -> @other_sync_tokens_digest end,
+          read_log_head: fn -> {@other_sync_tokens_digest, 0} end,
           rebuild_seq: 0,
           types_digest: @types_digest
         )
@@ -2726,7 +2735,7 @@ defmodule Hologram.Sync.SessionTest do
           read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
           read_fill: fn _entity_type, _actor_user_id, _replica_id, _synced_types -> {[], nil} end,
           read_final: fn -> 0 end,
-          read_sync_tokens_digest: fn -> @sync_tokens_digest end,
+          read_log_head: fn -> {@sync_tokens_digest, 0} end,
           rebuild_seq: 0,
           types_digest: @types_digest
         )
@@ -2860,7 +2869,7 @@ defmodule Hologram.Sync.SessionTest do
            policy_digest: @policy_digest,
            read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
            read_fill: fn Module3, _actor_user_id, _replica_id, _synced_types -> {rows, nil} end,
-           read_sync_tokens_digest: fn -> @sync_tokens_digest end,
+           read_log_head: fn -> {@sync_tokens_digest, 0} end,
            rebuild_seq: 0,
            types_digest: @types_digest}
         )
@@ -4087,6 +4096,7 @@ defmodule Hologram.Sync.SessionTest do
       part = %{
         checked: %{},
         final_seq: Oplog.last_serial() + 1,
+        log_seq: 0,
         moved: %{},
         overtaking_seqs: %{},
         own_creates: %{},
@@ -7174,6 +7184,26 @@ defmodule Hologram.Sync.SessionTest do
       refute_received {:sync_deltas, _cursor, _deltas, _claim, _final_seq}
     end
 
+    # The related rows are read after the part, so its own number can be too low for them.
+    test "names the last entry read after the related rows in a live part's frames" do
+      {trip, _place} = create_trip()
+      swap = %Value{args: [:name], term: {:function, LogSwap, :run, [:name]}}
+      above_every_serial = 9_000_000_000_000
+
+      start_reading_session!([city_member(), {:label, :string, [], swap}],
+        outbox: [],
+        read_log_head: fn ->
+          {@sync_tokens_digest, if(LogSwap.swapped?(), do: above_every_serial, else: 0)}
+        end
+      )
+
+      await_chunk(~s("scope":"all"))
+
+      route([update_related(trip, name: "swap")])
+
+      assert chunk_payload(await_chunk("swap"))["log_seq"] == above_every_serial
+    end
+
     # What the values are read from can be gone.
     test "reads nothing for a tab through a lens of a model no longer running" do
       {trip, _place} = create_trip()
@@ -7221,7 +7251,7 @@ defmodule Hologram.Sync.SessionTest do
           read_edge: fn -> {at_seq(0), @sync_tokens_digest} end,
           read_fill: read_fill,
           read_final: fn -> 0 end,
-          read_sync_tokens_digest: fn -> @sync_tokens_digest end,
+          read_log_head: fn -> {@sync_tokens_digest, 0} end,
           rebuild_seq: 0,
           synced_types: [RelatedTrip],
           types_digest: @types_digest
@@ -8234,6 +8264,223 @@ defmodule Hologram.Sync.SessionTest do
     end
   end
 
+  describe "how far the log went when the rows were read" do
+    setup do
+      page_types(%{})
+
+      :ok
+    end
+
+    # A read of the log's head that finds its last entry at the seq the given counter holds.
+    defp read_log_head(last_seq) do
+      fn -> {@sync_tokens_digest, :atomics.get(last_seq, 1)} end
+    end
+
+    defp last_seq(seq) do
+      last_seq = :atomics.new(1, [])
+      :atomics.put(last_seq, 1, seq)
+
+      last_seq
+    end
+
+    test "names the last entry read after a fill's rows in their frames" do
+      create("first")
+      last_seq = last_seq(500)
+
+      start_session!(
+        outbox: [],
+        read_fill: fn entity_type, actor_user_id, replica_id, synced_types ->
+          read = read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+
+          # An entry is logged while the type is read.
+          if entity_type == Module2, do: :atomics.put(last_seq, 1, 501)
+
+          read
+        end,
+        read_log_head: read_log_head(last_seq),
+        synced_types: [Module2]
+      )
+
+      assert {[%{"deltas" => %{"put_entity" => _rows}, "log_seq" => 501}], _markers} =
+               told_chunks()
+    end
+
+    # A frame's verdicts are read as it's built, after the rows.
+    test "names the last entry read after each frame's verdicts in it" do
+      verdict_rows(%{})
+
+      %{public: true}
+      |> PolicyProject.new()
+      |> DB.create!()
+
+      put_sync_limits(rows_per_frame: 1)
+      last_seq = last_seq(500)
+
+      start_session!(
+        outbox: [],
+        read_log_head: fn -> {@sync_tokens_digest, :atomics.add_get(last_seq, 1, 1)} end,
+        synced_types: [PolicyProject]
+      )
+
+      assert {deltas, _markers} = told_chunks()
+
+      seqs = for %{"deltas" => %{"put_entity" => _rows}, "log_seq" => seq} <- deltas, do: seq
+      assert Enum.sort(seqs) == [501, 502]
+    end
+
+    test "names the last entry read after a type read again whole in its frames" do
+      last_seq = last_seq(500)
+
+      session =
+        start_session!(
+          outbox: [],
+          read_fill: fn entity_type, actor_user_id, replica_id, synced_types ->
+            read = read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+            :atomics.add(last_seq, 1, 1)
+
+            read
+          end,
+          read_log_head: read_log_head(last_seq),
+          synced_types: [Module2]
+        )
+
+      told_chunks()
+      create("arrived")
+
+      part = hand_built_part(log_seq: 400, synced_types: [Module2], whole_types: [Module2])
+      send(session, {:live, part})
+
+      assert chunk_payload(await_chunk("put_entity"))["log_seq"] == 502
+    end
+
+    test "names the last entry read with a live part in its frames" do
+      session =
+        start_session!(
+          outbox: [],
+          read_log_head: read_log_head(last_seq(500)),
+          synced_types: [Module2]
+        )
+
+      told_chunks()
+
+      row = DB.read(Module2, create("arrived").id)
+
+      part =
+        hand_built_part(
+          checked: %{Module2 => PackedIds.pack([row.id])},
+          log_seq: 700,
+          readable: %{Module2 => %{row.id => row}},
+          synced_types: [Module2]
+        )
+
+      send(session, {:live, part})
+
+      assert chunk_payload(await_chunk("put_entity"))["log_seq"] == 700
+    end
+
+    test "names the last entry read after a chunk of the gap in its frames" do
+      renamed = create("renamed")
+      last_seq = last_seq(500)
+      read_part = read_part_in_sandbox()
+
+      start_session!(
+        gap: [logged(:update, Module2, renamed.id, %{"c" => "renamed"}, 301)],
+        outbox: [],
+        read_log_head: read_log_head(last_seq),
+        read_part: fn effects, actor_user_id, edges, synced_types, place, overtaken_above ->
+          part = read_part.(effects, actor_user_id, edges, synced_types, place, overtaken_above)
+          :atomics.put(last_seq, 1, 501)
+
+          %{part | log_seq: 400}
+        end,
+        synced_types: [Module2]
+      )
+
+      assert chunk_payload(await_chunk("put_entity"))["log_seq"] == 501
+    end
+
+    test "names the last entry read after a lazy query in the frames handing its rows over" do
+      catalog("shoes")
+      last_seq = last_seq(500)
+
+      session =
+        start_session!(
+          outbox: [],
+          read_log_head: read_log_head(last_seq),
+          read_query: fn read_term, actor_user_id, replica_id ->
+            result = Subscription.read_now(read_term, actor_user_id, replica_id)
+            :atomics.put(last_seq, 1, 501)
+
+            result
+          end,
+          synced_types: [LazyModule]
+        )
+
+      await_chunk(~s("scope":"all"))
+
+      ask(session, [subscribe(LazyModule, "all")])
+
+      assert chunk_payload(await_chunk("put_entity"))["log_seq"] == 501
+    end
+
+    test "names the last entry read after the rows a client presents in the answer" do
+      row = catalog("shoes")
+      last_seq = last_seq(500)
+
+      session =
+        start_session!(
+          outbox: [],
+          read_log_head: read_log_head(last_seq),
+          read_held_rows: fn entity_type, ids, actor_user_id, replica_id, types ->
+            read = Fill.read_held_rows_now(entity_type, ids, actor_user_id, replica_id, types)
+            :atomics.put(last_seq, 1, 501)
+
+            read
+          end,
+          synced_types: [LazyModule]
+        )
+
+      await_chunk(~s("scope":"all"))
+
+      ask(session, [{:hold, %{LazyModule => [{row.id, nil}]}}])
+
+      assert chunk_payload(await_chunk(~s("scope":"held")))["log_seq"] == 501
+    end
+
+    test "reads the log's last entry from the database unless given another way" do
+      create("first")
+      {sync_tokens_digest, last_seq} = Oplog.head()
+      test_pid = self()
+
+      # Started here, as the helper gives every session a read of its own.
+      start_supervised!(
+        {Session,
+         client: self(),
+         final_checked: fn -> true end,
+         page: @page,
+         policy_digest: @policy_digest,
+         read_edge: fn ->
+           allow_into_sandbox(self(), test_pid)
+
+           {at_seq(0), sync_tokens_digest}
+         end,
+         read_fill: fn entity_type, actor_user_id, replica_id, synced_types ->
+           Process.flag(:trap_exit, true)
+           allow_into_sandbox(self(), test_pid)
+           read_in_sandbox()
+
+           read_fill_in_sandbox(entity_type, actor_user_id, replica_id, synced_types)
+         end,
+         read_final: fn -> 0 end,
+         rebuild_seq: 0,
+         synced_types: [Module2],
+         types_digest: @types_digest}
+      )
+
+      assert {[%{"log_seq" => ^last_seq}], _markers} = told_chunks()
+    end
+  end
+
   describe "how far the numbers are final" do
     # Mid-type the client holds only part of what a number would vouch for, so the rows say
     # nothing of it, and each type's marker and the fill's end say the edge.
@@ -8895,6 +9142,7 @@ defmodule Hologram.Sync.SessionTest do
       part = %{
         checked: %{},
         final_seq: seq,
+        log_seq: 0,
         moved: %{},
         overtaking_seqs: %{},
         own_creates: %{},
@@ -9941,6 +10189,7 @@ defmodule Hologram.Sync.SessionTest do
   defp hand_built_part(fields) do
     %{
       checked: %{},
+      log_seq: 0,
       moved: %{},
       overtaking_seqs: %{},
       own_seqs: %{},
@@ -10045,6 +10294,7 @@ defmodule Hologram.Sync.SessionTest do
     %{
       checked: %{PolicyProject => PackedIds.pack([project.id])},
       final_seq: elem(place, 0),
+      log_seq: 0,
       overtaking_seqs: %{},
       own_creates: %{},
       own_seqs: %{},
@@ -10067,6 +10317,7 @@ defmodule Hologram.Sync.SessionTest do
     %{
       checked: %{},
       final_seq: elem(place, 0),
+      log_seq: 0,
       overtaking_seqs: %{},
       own_creates: %{},
       own_seqs: %{},

@@ -7,15 +7,19 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
   use Hologram.Test.BasicCase, async: true
 
+  import ExUnit.CaptureLog
+
   @moduletag :consistency
 
   @missing_program {:spawn_executable, "/nosuch_hologram"}
 
   defp closed_port, do: port("0.99999")
 
-  # A port of another node
-  defp remote_port do
-    :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
+  defp dead_pid do
+    {pid, monitor} = spawn_monitor(fn -> :ok end)
+    assert_receive {:DOWN, ^monitor, :process, ^pid, :normal}
+
+    pid
   end
 
   # A PID of another node
@@ -27,11 +31,9 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     )
   end
 
-  defp dead_pid do
-    {pid, ref} = spawn_monitor(fn -> :ok end)
-    assert_receive {:DOWN, ^ref, :process, ^pid, :normal}
-
-    pid
+  # A port of another node
+  defp remote_port do
+    :erlang.binary_to_term(<<131, 120, 119, 6, "a@host", 5::64, 7::32>>)
   end
 
   # For a process other than the caller, the BEAM returns a reference and sends the answer. The client
@@ -234,6 +236,242 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
     end
   end
 
+  describe "crasher/6" do
+    defp assert_crash(args, options, expected_text) do
+      reason = {:my_reason, 1}
+
+      log =
+        capture_log(fn ->
+          assert catch_exit(
+                   :erts_internal.crasher(:my_node, Aaa.Bbb, :my_fun, args, options, reason)
+                 ) ==
+                   reason
+        end)
+
+      assert log =~ expected_text
+    end
+
+    test "without options" do
+      assert_crash([1, "abc"], [], ~s'** Can not start Aaa.Bbb::my_fun,[1, "abc"] on :my_node **')
+    end
+
+    test "with options" do
+      assert_crash(
+        [1],
+        [:link, {:priority, :low}],
+        "** Can not start Aaa.Bbb::my_fun,[1] ([:link, {:priority, :low}]) on :my_node **"
+      )
+    end
+  end
+
+  describe "dist_spawn_request/4" do
+    # The client-only tests have no counterpart here:
+    # "nonode@nohost is another node"
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    @mfa {:erlang, :is_atom, [:a]}
+
+    defp dist_request(options, type) do
+      :erts_internal.dist_spawn_request(:a@b, @mfa, options, type)
+    end
+
+    # The BEAM answers a later request of the same process after the earlier ones.
+    defp refute_more_dist_messages do
+      ref = dist_request([reply_tag: :last], :spawn_request)
+
+      assert_receive message
+      assert message == {:last, ref, :error, :noconnection}
+    end
+
+    defp assert_request_answer(options, tag, reason) do
+      ref = dist_request(options, :spawn_request)
+
+      assert is_reference(ref)
+      assert_receive message
+      assert message == {tag, ref, :error, reason}
+    end
+
+    defp assert_spawn_opt_answer(type, options, monitor?) do
+      assert {ref, ^monitor?} = dist_request(options, type)
+      assert is_reference(ref)
+      assert_receive message
+      assert message == {:spawn_reply, ref, :error, :noconnection}
+    end
+
+    test "sends noconnection, and says whether there's a monitor option for spawn_opt" do
+      for {options, monitor?} <- [
+            {[], false},
+            {[:link], false},
+            {[link: []], false},
+            {[link: [:priority]], false},
+            {[:monitor], true},
+            {[:monitor, :link], true},
+            {[monitor: []], true},
+            {[monitor: [tag: :my_tag]], true}
+          ] do
+        assert_spawn_opt_answer(:spawn_opt, options, monitor?)
+        assert_request_answer(options, :spawn_reply, :noconnection)
+      end
+
+      refute_more_dist_messages()
+    end
+
+    test "makes no link, monitor or alias" do
+      options = [:link, {:monitor, [alias: :explicit_unalias]}]
+      {spawn_opt_ref, true} = dist_request(options, :spawn_opt)
+
+      for ref <- [spawn_opt_ref, dist_request(options, :spawn_request)] do
+        assert_receive {:spawn_reply, ^ref, :error, :noconnection}
+        refute :erlang.unalias(ref)
+      end
+
+      assert Process.info(self(), :links) == {:links, []}
+      assert Process.info(self(), :monitors) == {:monitors, []}
+    end
+
+    test "doesn't notice unknown options and bad flag values" do
+      for option <- [
+            :unknown,
+            1,
+            {1, 2},
+            {:unknown, 1},
+            {:priority, :unknown},
+            {:max_heap_size, 1},
+            :reply,
+            {:reply, :no, 1},
+            {:link, :unknown, 1},
+            {:monitor, :unknown, 1}
+          ] do
+        assert_spawn_opt_answer(:spawn_opt, [option], false)
+        assert_spawn_opt_answer(:spawn_opt, [option, :monitor], true)
+        assert_request_answer([option], :spawn_reply, :noconnection)
+      end
+    end
+
+    test "gives badarg for spawn_opt and sends badopt for spawn_request for a bad list inside link or monitor" do
+      for bad_option <- [
+            {:link, [:unknown]},
+            {:link, :unknown},
+            {:link, [:priority | :unknown]},
+            {:monitor, [:unknown]},
+            {:monitor, :unknown},
+            {:monitor, [:priority | :unknown]},
+            {:monitor, [alias: :unknown]}
+          ],
+          options <- [[bad_option], [:monitor, bad_option], [bad_option, :monitor]] do
+        assert dist_request(options, :spawn_opt) == :badarg
+        assert_request_answer(options, :spawn_reply, :badopt)
+      end
+
+      refute_more_dist_messages()
+    end
+
+    test "the reply option says whether spawn_request sends the error" do
+      for {value, sent?} <- [yes: true, no: false, error_only: true, success_only: false],
+          {options, reason} <- [
+            {[reply: value], :noconnection},
+            {[reply: value, link: [:unknown]], :badopt}
+          ] do
+        if sent? do
+          assert_request_answer(options, :spawn_reply, reason)
+        else
+          assert is_reference(dist_request(options, :spawn_request))
+        end
+
+        refute_more_dist_messages()
+      end
+    end
+
+    test "the reply_tag option replaces the first element of the spawn_request reply" do
+      for tag <- [:my_tag, {1, [:a]}] do
+        assert_request_answer([reply_tag: tag], tag, :noconnection)
+        assert_request_answer([reply_tag: tag, link: [:unknown]], tag, :badopt)
+      end
+    end
+
+    test "the last reply and reply_tag options win for spawn_request" do
+      assert is_reference(dist_request([reply: :yes, reply: :no], :spawn_request))
+      refute_more_dist_messages()
+
+      assert_request_answer([reply: :no, reply: :yes], :spawn_reply, :noconnection)
+      assert_request_answer([reply_tag: :a, reply_tag: :my_tag], :my_tag, :noconnection)
+    end
+
+    test "a bad reply value is a bad option for spawn_request" do
+      for value <- [:a, 1] do
+        assert_request_answer([reply: value], :spawn_reply, :badopt)
+
+        assert is_reference(dist_request([reply: :no, reply: value], :spawn_request))
+        refute_more_dist_messages()
+      end
+    end
+
+    test "spawn_request doesn't read the options behind a bad one" do
+      for bad_option <- [{:link, [:unknown]}, {:reply, :a}] do
+        options = [bad_option, {:reply, :no}, {:reply_tag, :my_tag}]
+
+        assert_request_answer(options, :spawn_reply, :badopt)
+        assert_request_answer([bad_option | :monitor], :spawn_reply, :badopt)
+      end
+    end
+
+    test "gives badarg for any reply and reply_tag option of spawn_opt" do
+      for option <- [reply: :yes, reply: :no, reply: :a, reply_tag: :my_tag] do
+        assert dist_request([option], :spawn_opt) == :badarg
+      end
+
+      refute_more_dist_messages()
+    end
+
+    test "returns badarg for options that are not a proper list" do
+      for type <- [:spawn_opt, :spawn_request],
+          options <- [
+            :link,
+            [:link | :monitor],
+            [:link | {:link, [:unknown]}],
+            [:unknown | :monitor]
+          ] do
+        assert dist_request(options, type) == :badarg
+      end
+
+      assert dist_request([{:reply, :no} | :monitor], :spawn_request) == :badarg
+      assert dist_request([{:link, [:unknown]} | :monitor], :spawn_opt) == :badarg
+
+      refute_more_dist_messages()
+    end
+
+    test "returns badarg for a bad node, module, function or args, also with a bad option" do
+      for {node, mfa} <- [
+            {1, @mfa},
+            {node(), @mfa},
+            {:a@b, :erlang},
+            {:a@b, {:erlang, :is_atom}},
+            {:a@b, {:erlang, :is_atom, [:a], [:a]}},
+            {:a@b, {1, :is_atom, [:a]}},
+            {:a@b, {:erlang, 1, [:a]}},
+            {:a@b, {:erlang, :is_atom, 1}},
+            {:a@b, {:erlang, :is_atom, [1 | 2]}}
+          ],
+          type <- [:spawn_opt, :spawn_request],
+          options <- [[], [link: [:unknown]]] do
+        assert :erts_internal.dist_spawn_request(node, mfa, options, type) == :badarg
+      end
+
+      refute_more_dist_messages()
+    end
+
+    test "any other type counts as spawn_opt" do
+      for type <- [:unknown, 1] do
+        assert_spawn_opt_answer(type, [], false)
+        assert_spawn_opt_answer(type, [:monitor], true)
+        assert dist_request([link: [:unknown]], type) == :badarg
+        assert dist_request([reply: :yes], type) == :badarg
+      end
+
+      refute_more_dist_messages()
+    end
+  end
+
   describe "garbage_collect/1" do
     test "major" do
       assert :erts_internal.garbage_collect(:major) == true
@@ -248,11 +486,96 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
         assert_error ArgumentError, "argument error", {:erts_internal, :garbage_collect, [mode]}
       end
     end
+
+    test "error frame carries args and error_info" do
+      arg = wrap_term(:abc)
+
+      top_frame =
+        try do
+          :erts_internal.garbage_collect(arg)
+        rescue
+          _error -> hd(wrap_term(__STACKTRACE__))
+        end
+
+      assert top_frame ==
+               {:erts_internal, :garbage_collect, [:abc],
+                [error_info: %{module: :erl_erts_errors}]}
+    end
   end
 
   describe "get_creation/0" do
     test "returns undefined" do
       assert :erts_internal.get_creation() == :undefined
+    end
+  end
+
+  describe "group_leader/2" do
+    # The client-only test has no counterpart here:
+    # "returns true for a standard output device"
+
+    # Each test process has a group leader of its own, so no other test sees the change.
+    setup do
+      [group_leader: Process.group_leader(), other_creation: :erlang.system_info(:creation) + 1]
+    end
+
+    test "sets the group leader of the caller" do
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, self()) == true
+      assert Process.group_leader() == leader
+    end
+
+    test "sets a group leader that has ended or is of another creation of the local node", %{
+      other_creation: other_creation
+    } do
+      for leader <- [dead_pid(), remote_pid(node(), other_creation)] do
+        assert :erts_internal.group_leader(leader, self()) == true
+        assert Process.group_leader() == leader
+      end
+    end
+
+    test "does nothing for a process of another node", %{group_leader: group_leader} do
+      assert :erts_internal.group_leader(remote_pid(), remote_pid()) == true
+      assert Process.group_leader() == group_leader
+    end
+
+    test "returns badarg for a process that has ended", %{group_leader: group_leader} do
+      assert :erts_internal.group_leader(group_leader, dead_pid()) == :badarg
+    end
+
+    test "returns badarg if the group leader is not a PID", %{
+      group_leader: group_leader,
+      other_creation: other_creation
+    } do
+      for pid <- [self(), dead_pid(), remote_pid(node(), other_creation), remote_pid()] do
+        assert :erts_internal.group_leader(1, pid) == :badarg
+      end
+
+      assert Process.group_leader() == group_leader
+    end
+
+    test "returns badarg if the second argument is not a PID", %{group_leader: group_leader} do
+      for term <- [1, closed_port(), :nosuch_hologram] do
+        assert :erts_internal.group_leader(group_leader, term) == :badarg
+      end
+    end
+
+    test "raises ArgumentError for a PID of the local node from another creation", %{
+      group_leader: group_leader,
+      other_creation: other_creation
+    } do
+      assert_error ArgumentError,
+                   "argument error",
+                   {:erts_internal, :group_leader,
+                    [group_leader, remote_pid(node(), other_creation)]}
+    end
+
+    # The BEAM can give false here, when the other process has to set it itself.
+    test "sets the group leader of another process" do
+      pid = spawn_link(fn -> Process.sleep(:infinity) end)
+      leader = remote_pid()
+
+      assert :erts_internal.group_leader(leader, pid) in [true, false]
     end
   end
 
@@ -1415,6 +1738,255 @@ defmodule Hologram.ExJsConsistency.Erlang.ErtsInternalTest do
 
     test "process that has ended, with a bad flag and value" do
       assert :erts_internal.process_flag(dead_pid(), :priority, -1) == :badtype
+    end
+  end
+
+  describe "spawn_request/4" do
+    # The client-only tests have no counterpart here:
+    # "throws when the build doesn't ship the scheduler, also for invalid arguments"
+
+    defp request(options) do
+      :erts_internal.spawn_request(:erlang, :is_atom, [:a], options)
+    end
+
+    # The messages come in a fixed order, but the BEAM can deliver them after the function returns.
+    defp receive_messages(count) do
+      Enum.map(1..count//1, fn _index ->
+        assert_receive message
+        message
+      end)
+    end
+
+    # The caller gets nothing more once the BEAM has answered a later request.
+    defp refute_more_messages do
+      ref = request([])
+
+      assert [{:spawn_reply, ^ref, :ok, _pid}] = receive_messages(1)
+      refute_received _message
+    end
+
+    test "returns a reference, and sends the caller the PID of the new process" do
+      test_pid = self()
+      ref = :erts_internal.spawn_request(:erlang, :send, [test_pid, :ran], [])
+
+      assert is_reference(ref)
+      assert_receive {:spawn_reply, ^ref, :ok, pid}
+      assert is_pid(pid)
+      assert_receive :ran
+      assert Process.info(self(), :links) == {:links, []}
+      assert Process.info(self(), :monitors) == {:monitors, []}
+      refute_more_messages()
+    end
+
+    test "the reply option says which replies are sent" do
+      for {value, sent_on_success?, sent_on_error?} <- [
+            {:yes, true, true},
+            {:no, false, false},
+            {:error_only, false, true},
+            {:success_only, true, false}
+          ] do
+        ref = request([{:reply, value}, :monitor])
+
+        # The DOWN shows that the process was started also without a reply.
+        if sent_on_success? do
+          assert [{:spawn_reply, ^ref, :ok, pid}, {:DOWN, ^ref, :process, pid, :normal}] =
+                   receive_messages(2)
+        else
+          assert [{:DOWN, ^ref, :process, _pid, :normal}] = receive_messages(1)
+        end
+
+        # It counts on either side of the bad option.
+        for options <- [[{:reply, value}, :unknown], [:unknown, {:reply, value}]] do
+          error_ref = request(options)
+
+          assert is_reference(error_ref)
+
+          if sent_on_error? do
+            assert receive_messages(1) == [{:spawn_reply, error_ref, :error, :badopt}]
+          end
+
+          refute_more_messages()
+        end
+      end
+    end
+
+    test "the reply_tag option replaces the first element of the reply" do
+      for tag <- [:my_tag, {1, [:a]}] do
+        ref = request(reply_tag: tag)
+
+        assert [{^tag, ^ref, :ok, pid}] = receive_messages(1)
+        assert is_pid(pid)
+
+        for options <- [[{:reply_tag, tag}, :unknown], [:unknown, {:reply_tag, tag}]] do
+          error_ref = request(options)
+
+          assert receive_messages(1) == [{tag, error_ref, :error, :badopt}]
+        end
+      end
+    end
+
+    test "the last reply and reply_tag options win" do
+      assert is_reference(request(reply: :yes, reply: :no))
+      refute_more_messages()
+
+      ref_1 = request(reply: :no, reply: :yes)
+      assert [{:spawn_reply, ^ref_1, :ok, _pid}] = receive_messages(1)
+
+      ref_2 = request(reply_tag: :a, reply_tag: :my_tag)
+      assert [{:my_tag, ^ref_2, :ok, _pid}] = receive_messages(1)
+    end
+
+    test "a bad reply value is a bad option, and leaves the reply setting as it was" do
+      for bad_reply <- [{:reply, :a}, {:reply, 1}],
+          {options, sent?} <- [
+            {[bad_reply], true},
+            {[bad_reply, {:reply, :no}], false},
+            {[{:reply, :no}, bad_reply], false},
+            {[bad_reply, {:reply, :error_only}], true},
+            {[{:reply, :error_only}, bad_reply], true},
+            {[bad_reply, {:reply, :success_only}], false},
+            {[{:reply, :success_only}, bad_reply], false}
+          ] do
+        ref = request(options)
+
+        assert is_reference(ref)
+
+        if sent? do
+          assert receive_messages(1) == [{:spawn_reply, ref, :error, :badopt}]
+        end
+
+        refute_more_messages()
+      end
+    end
+
+    test "sends badopt for a bad option, and starts nothing" do
+      for options <- [
+            [:unknown],
+            [:unknown, :link, :monitor],
+            [:link, :monitor, :unknown],
+            [link: [:unknown]],
+            [monitor: [:unknown]],
+            [priority: :unknown],
+            [min_heap_size: 1000, max_heap_size: 500]
+          ] do
+        ref = :erts_internal.spawn_request(:erlang, :send, [self(), :ran], options)
+
+        assert receive_messages(1) == [{:spawn_reply, ref, :error, :badopt}]
+        refute_more_messages()
+        assert Process.info(self(), :links) == {:links, []}
+        assert Process.info(self(), :monitors) == {:monitors, []}
+      end
+    end
+
+    test "links the new process before it runs, and its EXIT comes after the reply" do
+      Process.flag(:trap_exit, true)
+
+      ref = :erts_internal.spawn_request(:erlang, :exit, [:boom], [:link])
+
+      assert [{:spawn_reply, ^ref, :ok, pid}, {:EXIT, pid, :boom}] = receive_messages(2)
+    end
+
+    test "monitors the new process with the request's reference, and its DOWN comes after the reply" do
+      for {option, tag} <- [{:monitor, :DOWN}, {{:monitor, [tag: :my_tag]}, :my_tag}] do
+        ref = request([option])
+
+        assert [{:spawn_reply, ^ref, :ok, pid}, {^tag, ^ref, :process, pid, :normal}] =
+                 receive_messages(2)
+
+        refute :erlang.unalias(ref)
+      end
+    end
+
+    test "with link and monitor gives the reply, the EXIT and the DOWN in this order" do
+      Process.flag(:trap_exit, true)
+
+      for options <- [[:link, :monitor], [:monitor, :link]] do
+        ref = request(options)
+
+        assert [
+                 {:spawn_reply, ^ref, :ok, pid},
+                 {:EXIT, pid, :normal},
+                 {:DOWN, ^ref, :process, pid, :normal}
+               ] = receive_messages(3)
+      end
+    end
+
+    test "makes an alias of the caller with the request's reference, which the reply doesn't take away" do
+      for {mode, kept?} <- [explicit_unalias: true, demonitor: false, reply_demonitor: false] do
+        options = [monitor: [alias: mode]]
+
+        # It sleeps, so the monitor is still there when the alias is used.
+        sleeping_ref = :erts_internal.spawn_request(:timer, :sleep, [:infinity], options)
+
+        assert [{:spawn_reply, ^sleeping_ref, :ok, pid}] = receive_messages(1)
+        on_exit(fn -> Process.exit(pid, :kill) end)
+
+        send(sleeping_ref, :via_alias)
+        assert receive_messages(1) == [:via_alias]
+        :erlang.demonitor(sleeping_ref, [:flush])
+
+        ref = request(options)
+
+        assert [{:spawn_reply, ^ref, :ok, _pid}, {:DOWN, ^ref, :process, _down_pid, :normal}] =
+                 receive_messages(2)
+
+        assert :erlang.unalias(ref) == kept?
+      end
+    end
+
+    test "priority puts the EXIT and the DOWN ahead of the messages, and not the reply" do
+      Process.flag(:trap_exit, true)
+
+      for {name, build_signal} <- [
+            link: fn _ref, pid -> {:EXIT, pid, :normal} end,
+            monitor: fn ref, pid -> {:DOWN, ref, :process, pid, :normal} end
+          ] do
+        send(self(), :ordinary)
+        ref = request([{name, [:priority]}])
+
+        wait_for_message_count(3)
+        [signal, ordinary, reply] = receive_messages(3)
+
+        assert {:spawn_reply, ^ref, :ok, pid} = reply
+        assert ordinary == :ordinary
+        assert signal == build_signal.(ref, pid)
+      end
+    end
+
+    test "the other options become flags of the new process" do
+      test_pid = self()
+      read = fn -> send(test_pid, {:priority, Process.info(self(), :priority)}) end
+
+      :erts_internal.spawn_request(:erlang, :apply, [read, []], priority: :high, reply: :no)
+
+      assert_receive {:priority, {:priority, :high}}
+    end
+
+    test "returns badarg for a bad module, function or args, whatever the options are" do
+      for {module, fun, args} <- [
+            {1, :is_atom, [:a]},
+            {:erlang, 1, [:a]},
+            {:erlang, :is_atom, 1},
+            {:erlang, :is_atom, [1 | 2]}
+          ],
+          options <- [[], [:link, :monitor], [:unknown], 1, [1 | 2]] do
+        assert :erts_internal.spawn_request(module, fun, args, options) == :badarg
+      end
+
+      refute_more_messages()
+    end
+
+    test "returns badopt for options that are not a proper list, also behind a bad option" do
+      for options <- [
+            :link,
+            [:link | :monitor],
+            [:unknown | :monitor],
+            [{:link, :unknown} | :monitor]
+          ] do
+        assert :erts_internal.spawn_request(:erlang, :send, [self(), :ran], options) == :badopt
+      end
+
+      refute_more_messages()
     end
   end
 

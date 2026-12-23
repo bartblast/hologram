@@ -4,12 +4,14 @@ import {
   assert,
   assertBoxedError,
   buildArgumentErrorMsg,
+  collectGarbage,
   contextFixture,
   DEEP_NESTING,
   DEEP_TERM_SHAPES,
   deepTermFixture,
   defineRuntimeGlobals,
   nativeRecordFixture,
+  resetNodeTable,
   sinon,
 } from "./support/helpers.mjs";
 
@@ -1004,6 +1006,29 @@ describe("Deserializer", () => {
             ERTS.etsTables.reset();
           }
         });
+
+        it("keeps the native object after the first reference is gone", async () => {
+          const object = {a: 1};
+
+          const copy = (() =>
+            deserialize(serialize(ERTS.registerNativeObject(object))))();
+
+          await collectGarbage();
+
+          assert.strictEqual(ERTS.nativeObjectRegistry.get(copy), object);
+        });
+
+        it("doesn't keep the references it read", async () => {
+          ERTS.nativeObjectRegistry.clear();
+
+          (() => {
+            deserialize(serialize(ERTS.registerNativeObject({a: 1})));
+          })();
+
+          await collectGarbage();
+
+          assert.equal(ERTS.nativeObjectRegistry.size, 0);
+        });
       });
 
       describe("Regex struct", () => {
@@ -1345,6 +1370,33 @@ describe("Deserializer", () => {
             Type.tuple([
               Type.atom("match"),
               Type.list([Type.tuple([Type.integer(0), Type.integer(2)])]),
+            ]),
+          );
+        });
+
+        it("keeps a pattern read before the struct runnable after the struct is gone", async () => {
+          const pattern = (() => {
+            const rePattern = buildRePattern(buildRef(106));
+            const struct = buildRegexStruct(rePattern, "a(b+)", Type.list());
+
+            return Type.tupleGet(
+              deserialize(serialize(Type.tuple([rePattern, struct]))),
+              0,
+            );
+          })();
+
+          await collectGarbage();
+
+          const result = Erlang_Re["run/2"](Type.bitstring("abbc"), pattern);
+
+          assert.deepEqual(
+            result,
+            Type.tuple([
+              Type.atom("match"),
+              Type.list([
+                Type.tuple([Type.integer(0), Type.integer(3)]),
+                Type.tuple([Type.integer(1), Type.integer(2)]),
+              ]),
             ]),
           );
         });
@@ -1844,7 +1896,7 @@ describe("Deserializer", () => {
     describe("terms the server serializes", () => {
       // Looking a reference up registers its node in the node table, which other tests read.
       afterEach(() => {
-        NodeTable.reset();
+        resetNodeTable();
       });
 
       it("pid", () => {

@@ -1,0 +1,64 @@
+defmodule HologramFeatureTests.CompiledElixirTest do
+  use HologramFeatureTests.TestCase, async: true
+
+  alias Hologram.Commons.KernelUtils
+  alias HologramFeatureTests.CompiledElixirPage
+
+  feature "String.upcase/2 gives the server's results in each mode", %{session: session} do
+    expected = KernelUtils.inspect(CompiledElixirPage.upcase_modes_result())
+
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run upcase modes"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "String.downcase/2 gives the server's results in each mode", %{session: session} do
+    expected = KernelUtils.inspect(CompiledElixirPage.downcase_modes_result())
+
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run downcase modes"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  feature "a binary comprehension of the standard library", %{session: session} do
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run URI encode"))
+    |> assert_text(css("#result"), ~s/"a%20%C3%A9\/%C5%BC"/)
+  end
+
+  feature "comprehensions that build a binary and a bitstring", %{session: session} do
+    expected = KernelUtils.inspect(CompiledElixirPage.binary_comprehensions_result())
+
+    session
+    |> visit(CompiledElixirPage)
+    |> click(button("Run binary comprehensions"))
+    |> assert_text(css("#result"), expected)
+  end
+
+  describe "dot without parentheses" do
+    feature "reads a map's field", %{session: session} do
+      session
+      |> visit(CompiledElixirPage)
+      |> click(button("Read field"))
+      |> assert_text(css("#result"), "{:read, 7}")
+    end
+
+    feature "raises KeyError for a missing key", %{session: session} do
+      assert_client_error session, KeyError, build_key_error_msg(:message, %{a: 1}), fn ->
+        session
+        |> visit(CompiledElixirPage)
+        |> click(button("Read missing field"))
+      end
+    end
+
+    feature "waits for a module's function that awaits a task", %{session: session} do
+      session
+      |> visit(CompiledElixirPage)
+      |> click(button("Read awaiting function"))
+      |> assert_text(css("#result"), "{:read, 42}")
+    end
+  end
+end

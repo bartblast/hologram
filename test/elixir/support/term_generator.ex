@@ -768,11 +768,14 @@ defmodule Hologram.Test.TermGenerator do
 
   # The BEAM lists a map's atom keys in the order of its atom table, which the client can't see, so
   # two atom keys could come out in another order there. An optional atom key is left out when the
-  # map already holds another one, unless the type names the key itself.
+  # map already holds another one, unless the type names the key itself. The map is listed by :maps,
+  # since one with a drawn __struct__ key isn't enumerable.
   defp put_entry(map, {key, value}, _kind, {:literal, _key}), do: Map.put(map, key, value)
 
   defp put_entry(map, {key, value}, :assoc, _key_gen) when is_atom(key) do
-    if Enum.any?(map, fn {held_key, _value} -> is_atom(held_key) and held_key != key end),
+    held_keys = :maps.keys(map)
+
+    if Enum.any?(held_keys, &(is_atom(&1) and &1 != key)),
       do: map,
       else: Map.put(map, key, value)
   end

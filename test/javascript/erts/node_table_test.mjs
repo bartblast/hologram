@@ -131,6 +131,34 @@ describe("NodeTable", () => {
     });
   });
 
+  describe("hasLocalIncarnationId()", () => {
+    it("returns true for client node with this page load's creation", () => {
+      assert.isTrue(
+        NodeTable.hasLocalIncarnationId(
+          "hologram_client",
+          NodeTable.clientCreation,
+        ),
+      );
+    });
+
+    it("returns true for a node and creation that have an ID", () => {
+      NodeTable.getLocalIncarnationId("server1", 5);
+
+      assert.isTrue(NodeTable.hasLocalIncarnationId("server1", 5));
+    });
+
+    it("returns false for a node or creation that has no ID, without giving it one", () => {
+      NodeTable.getLocalIncarnationId("server1", 5);
+
+      assert.isFalse(NodeTable.hasLocalIncarnationId("hologram_client", 0));
+      assert.isFalse(NodeTable.hasLocalIncarnationId("server1", 6));
+      assert.isFalse(NodeTable.hasLocalIncarnationId("server2", 5));
+
+      assert.equal(NodeTable.data.size, 1);
+      assert.equal(NodeTable.sequence, 1);
+    });
+  });
+
   describe("isLocal()", () => {
     it("returns true for client node with this page load's creation", () => {
       assert.isTrue(

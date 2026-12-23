@@ -116,6 +116,8 @@ import {defineClientOnlyModule9Fixture} from "./support/fixtures/renderer/client
 import {defineClientOnlyModule10Fixture} from "./support/fixtures/renderer/client_only/module_10.mjs";
 
 import ActionQueue from "../../assets/js/action_queue.mjs";
+import ActionRunner from "../../assets/js/action_runner.mjs";
+import ActionScheduler from "../../assets/js/action_scheduler.mjs";
 import Bitstring from "../../assets/js/bitstring.mjs";
 import CallStack from "../../assets/js/erts/call_stack.mjs";
 import ComponentRegistry from "../../assets/js/component_registry.mjs";
@@ -129,6 +131,7 @@ import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
 import Interpreter from "../../assets/js/interpreter.mjs";
 import NodeTable from "../../assets/js/erts/node_table.mjs";
 import Once from "../../assets/js/once.mjs";
+import PageEpochs from "../../assets/js/page_epochs.mjs";
 import Renderer from "../../assets/js/renderer.mjs";
 import Type from "../../assets/js/type.mjs";
 import Vdom, {TRUSTED_HTML_SEL} from "../../assets/js/vdom.mjs";
@@ -9419,6 +9422,187 @@ describe("Renderer", () => {
     });
   });
 
+  describe("dynamic tag node, line break right after the start tag", () => {
+    const dynamicTag = (tagName, children) =>
+      Type.tuple([
+        Type.atom("dynamic_tag"),
+        Type.tuple([Type.bitstring(tagName)]),
+        Type.list(),
+        Type.list(children),
+      ]);
+
+    const expression = (value) =>
+      Type.tuple([
+        Type.atom("expression"),
+        Type.tuple([Type.bitstring(value)]),
+      ]);
+
+    const text = (value) =>
+      Type.tuple([Type.atom("text"), Type.bitstring(value)]);
+
+    const render = (node, ancestors = []) =>
+      Renderer.renderDom(
+        node,
+        context,
+        slots,
+        defaultTarget,
+        parentTagName,
+        null,
+        null,
+        null,
+        ancestors,
+      );
+
+    // eslint-disable-next-line hologram/no-term-field-access -- not a term
+    const childTexts = (vnode) => vnode.children.map((child) => child.text);
+
+    const renderedTexts = (tagName, children) =>
+      childTexts(render(dynamicTag(tagName, children)));
+
+    it("dropped from the text", () => {
+      // <{"pre"}>\nx</{"pre"}>
+      for (const tagName of ["listing", "pre", "textarea"]) {
+        for (const lineBreak of ["\n", "\r\n", "\r"]) {
+          assert.deepStrictEqual(
+            render(dynamicTag(tagName, [text(`${lineBreak}x`)])),
+            vnode(tagName, {attrs: {}, on: {}}, ["x"]),
+          );
+        }
+      }
+    });
+
+    it("only the first one is dropped", () => {
+      assert.deepStrictEqual(renderedTexts("pre", [text("\n\nx\n")]), [
+        "\nx\n",
+      ]);
+
+      assert.deepStrictEqual(renderedTexts("pre", [text("\r\n\r\nx")]), [
+        "\r\nx",
+      ]);
+
+      assert.deepStrictEqual(renderedTexts("pre", [text("\n"), text("\nx")]), [
+        "\nx",
+      ]);
+    });
+
+    it("text that is only a line break leaves no node", () => {
+      // <{"pre"}>\n</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text("\n")]), []);
+
+      // <{"pre"}>\n{"\nx"}</{"pre"}>
+      assert.deepStrictEqual(
+        renderedTexts("pre", [text("\n"), expression("\nx")]),
+        ["\nx"],
+      );
+    });
+
+    it("no children", () => {
+      // <{"pre"}></{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", []), []);
+    });
+
+    it("kept in a value", () => {
+      // <{"pre"}>{"\nx"}</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [expression("\nx")]), [
+        "\nx",
+      ]);
+    });
+
+    it("kept after other content", () => {
+      // <{"pre"}> \nx</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text(" \nx")]), [" \nx"]);
+
+      // <{"pre"}>{%if false}{/if}\nx</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [Type.nil(), text("\nx")]), [
+        "\nx",
+      ]);
+    });
+
+    it("kept in an element other than pre, textarea and listing", () => {
+      // <{"div"}>\nx</{"div"}>
+      assert.deepStrictEqual(renderedTexts("div", [text("\nx")]), ["\nx"]);
+    });
+
+    it("kept in textarea in SVG", () => {
+      // <svg><{"textarea"}>\nx</{"textarea"}></svg>
+      const node = Type.tuple([
+        Type.atom("element"),
+        Type.bitstring("svg"),
+        Type.list(),
+        Type.list([dynamicTag("textarea", [text("\nx")])]),
+      ]);
+
+      assert.deepStrictEqual(childTexts(render(node).children[0]), ["\nx"]);
+    });
+
+    it("dropped when the elements it sits in aren't known", () => {
+      // <hologram-fill><{"pre"}>\nx</{"pre"}></hologram-fill>
+      const result = render(dynamicTag("pre", [text("\nx")]), null);
+
+      assert.deepStrictEqual(childTexts(result), ["x"]);
+    });
+
+    it("kept in a tree the server rendered", () => {
+      const node = Type.tuple([
+        Type.atom("tree_element"),
+        Type.bitstring("pre"),
+        Type.list(),
+        Type.list([text("\nx")]),
+      ]);
+
+      assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
+    });
+
+    // The name isn't known when the template compiles, so these three differ from a static tag.
+
+    it("an if block's text loses it in slot content, and keeps it elsewhere", () => {
+      // <{"pre"}>{%if true}\nx{/if}</{"pre"}>
+      const node = dynamicTag("pre", [Type.list([text("\nx")])]);
+
+      assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
+
+      // <Module8><{"pre"}>{%if true}\nx{/if}</{"pre"}></Module8>
+      const componentNode = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module8"),
+        Type.list(),
+        Type.list([node]),
+      ]);
+
+      assert.deepStrictEqual(render(componentNode), [
+        "abc",
+        vnode("pre", {attrs: {}, on: {}}, ["x"]),
+        "xyz",
+      ]);
+    });
+
+    it("text after an empty block loses it in slot content, and keeps it elsewhere", () => {
+      // <{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}>
+      const node = dynamicTag("pre", [Type.list(), text("\nx")]);
+
+      assert.deepStrictEqual(childTexts(render(node)), ["\nx"]);
+
+      // <Module8><{"pre"}>{%for item <- []}{item}{/for}\nx</{"pre"}></Module8>
+      const componentNode = Type.tuple([
+        Type.atom("component"),
+        Type.alias("Hologram.Test.Fixtures.Template.Renderer.Module8"),
+        Type.list(),
+        Type.list([node]),
+      ]);
+
+      assert.deepStrictEqual(render(componentNode), [
+        "abc",
+        vnode("pre", {attrs: {}, on: {}}, ["x"]),
+        "xyz",
+      ]);
+    });
+
+    it("an encoded carriage return is dropped, since the compiled template holds it decoded", () => {
+      // <{"pre"}>&#13;x</{"pre"}>
+      assert.deepStrictEqual(renderedTexts("pre", [text("\rx")]), ["x"]);
+    });
+  });
+
   describe("dynamic tag node, component branch", () => {
     const dynamicTag = (
       value,
@@ -10222,7 +10406,7 @@ describe("Renderer", () => {
       beforeEach(() => {
         clock = sinon.useFakeTimers({shouldClearNativeTimers: true});
         ActionQueue.entries = [];
-        executeActionStub = sinon.stub(Hologram, "executeAction");
+        executeActionStub = sinon.stub(ActionRunner, "execute");
 
         container = document.createElement("div");
         vdom = document.createElement("div");
@@ -16780,6 +16964,39 @@ describe("Renderer", () => {
       );
     });
 
+    it("prints a line feed before content starting with a line break in pre, textarea and listing elements", () => {
+      // <noscript><pre>{"\nx"}</pre></noscript>
+      for (const tagName of ["listing", "pre", "textarea"]) {
+        for (const text of ["\nx", "\r\nx", "\rx"]) {
+          const result = render(
+            noscript([
+              elementWith(tagName, [], [expressionNode(Type.bitstring(text))]),
+            ]),
+          );
+
+          assert.deepStrictEqual(
+            result,
+            noscriptVnode([`<${tagName}>\n${text}</${tagName}>`]),
+          );
+        }
+      }
+    });
+
+    it("prints no line feed before content not starting with a line break in a pre element, or starting with one in another element", () => {
+      // <noscript><pre>{"x\n"}</pre><div>{"\nx"}</div></noscript>
+      const result = render(
+        noscript([
+          elementWith("pre", [], [expressionNode(Type.bitstring("x\n"))]),
+          elementWith("div", [], [expressionNode(Type.bitstring("\nx"))]),
+        ]),
+      );
+
+      assert.deepStrictEqual(
+        result,
+        noscriptVnode(["<pre>x\n</pre><div>\nx</div>"]),
+      );
+    });
+
     it("prints a controlled value and a checked checkbox", () => {
       // <noscript><input value={"a&b"} /><input type="checkbox" checked={true} /><input value="" /></noscript>
       const result = render(
@@ -20144,7 +20361,7 @@ describe("Renderer", () => {
         Type.bitstring("custom_target_from_init"),
       );
 
-      assert.equal(ActionQueue.entries[0].epoch, Hologram.registryEpoch);
+      assert.equal(ActionQueue.entries[0].epoch, PageEpochs.registryEpoch);
     });
 
     it("sets the current component as the target when init/2 sets next action that doesn't have target specified", () => {
@@ -20256,7 +20473,7 @@ describe("Renderer", () => {
 
     // A delay in init/2 means "this long after the render", and an entry runs as soon as it can.
     it("schedules a delayed action instead of queueing it", () => {
-      const scheduleActionStub = sinon.stub(Hologram, "scheduleAction");
+      const scheduleActionStub = sinon.stub(ActionScheduler, "schedule");
 
       try {
         const cid = Type.bitstring("my_component");
@@ -20291,7 +20508,7 @@ describe("Renderer", () => {
           cid,
         );
 
-        assert.equal(epoch, Hologram.registryEpoch);
+        assert.equal(epoch, PageEpochs.registryEpoch);
         assert.strictEqual(ActionQueue.entries.length, 0);
       } finally {
         scheduleActionStub.restore();

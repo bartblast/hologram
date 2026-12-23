@@ -1,12 +1,17 @@
 defmodule Hologram.Framework do
   @moduledoc false
 
+  alias Hologram.Commons.PLT
   alias Hologram.Commons.TaskUtils
   alias Hologram.Compiler
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
   alias Hologram.Compiler.Digraph
   alias Hologram.Reflection
+
+  # The call graph needs a dir of ports to build a module. For an Elixir module it has no effect, as only
+  # Erlang modules have port files, so the dir erlang_funs_availability/1 is given isn't needed there.
+  @erlang_js_dir Path.expand("../../assets/js/erlang", __DIR__)
 
   @type erlang_funs_availability :: %{mfa => :available | :partial | :missing}
 
@@ -159,22 +164,23 @@ defmodule Hologram.Framework do
   @stdlib_status_opts [
     in_progress_erlang_funs: [],
     overrides: %{
-      # Goes when Process is compiled from bytecode (#2298). Until then it's compiled from IR, as code
-      # that can't pause, where :erlang.hibernate/3 always raises.
+      # Goes when pausable execution is on by default. Without it :erlang.hibernate/3 always raises.
       {Process, :hibernate, 3} => {:todo, 0},
-      # Both go when the client supports receive, which Process.sleep/1 is built on
-      {Kernel.SpecialForms, :receive, 1} => {:todo, 0},
-      {Process, :sleep, 1} => {:todo, 0}
+      # Goes when the client supports receive. A function that uses it needs no override, as the bytecode
+      # compiler refuses it.
+      {Kernel.SpecialForms, :receive, 1} => {:todo, 0}
     }
   ]
 
   @doc """
-  Builds a call graph for Elixir standard library.
+  Builds a call graph for Elixir standard library, from its modules' BEAM files, as the client's code
+  is built.
 
   ## Returns
 
   A directed graph containing call relationships between Elixir stdlib functions and their dependencies.
-  Macros aren't in it, as the IR has no macro definitions.
+  A macro is in it only under the name its BEAM file has for it, like `:"MACRO-to_string"`, which no
+  function calls. A function the bytecode compiler refuses has a vertex with no outgoing edges.
   Only includes functions from Elixir stdlib modules (`:elixir` OTP app) and Erlang modules.
   Non-stdlib Elixir modules (e.g., from `:ecto`, `:phoenix`) are filtered out.
   """
@@ -228,9 +234,9 @@ defmodule Hologram.Framework do
              erlang_overview_stats: map
            }, [String.t()]}
   def client_runtime_status(erlang_js_dir) do
-    opts = stdlib_status_opts()
+    %{erlang_deps: stdlib_deps, refused_deps: refused_deps} = stdlib_deps()
+    opts = Keyword.put(stdlib_status_opts(), :refused_deps, refused_deps)
 
-    stdlib_deps = elixir_stdlib_erlang_deps()
     availability = erlang_funs_availability(erlang_js_dir)
 
     elixir_funs_info = elixir_funs_info(availability, stdlib_deps, opts)
@@ -264,13 +270,18 @@ defmodule Hologram.Framework do
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
       status is one of `:done`, `:in_progress`, or `:todo` and progress is
       an integer between 0 and 100. Both values override the calculated status and progress.
+    - `:refused_deps` - Precomputed refused dependencies from `elixir_stdlib_refused_deps/0`
 
   The status of a function is, in this order of precedence:
 
   - its status in `:overrides`,
-  - `:done` - when all its Erlang dependencies are done (see `erlang_funs_info/3`),
+  - `:done` - when all its Erlang dependencies are done (see `erlang_funs_info/3`) and it has no
+    refused dependencies,
   - `:in_progress` - when some of its Erlang dependencies are done or in progress,
-  - `:todo` - otherwise.
+  - `:todo` - otherwise. A function the bytecode compiler refuses is always here, as it raises on the
+    client.
+
+  A refused dependency counts in the progress like an Erlang dependency that isn't done.
 
   A macro without an override is always `:done`, as it has no dependencies (see
   `elixir_stdlib_erlang_deps/0`).
@@ -291,6 +302,7 @@ defmodule Hologram.Framework do
   def elixir_funs_info(availability, stdlib_deps, opts) do
     in_progress_erlang_funs = Keyword.fetch!(opts, :in_progress_erlang_funs)
     overrides = Keyword.fetch!(opts, :overrides)
+    refused_deps = Keyword.fetch!(opts, :refused_deps)
 
     erlang_funs_info =
       erlang_funs_info(availability, stdlib_deps,
@@ -304,6 +316,7 @@ defmodule Hologram.Framework do
         resolve_elixir_fun_status_and_progess(
           elixir_mfa,
           erlang_deps,
+          Map.get(refused_deps, elixir_mfa, []),
           erlang_funs_info,
           overrides
         )
@@ -333,6 +346,7 @@ defmodule Hologram.Framework do
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
       status is one of `:done`, `:in_progress`, or `:todo` and progress is
       an integer between 0 and 100. Both values override the calculated status and progress.
+    - `:refused_deps` - Precomputed refused dependencies from `elixir_stdlib_refused_deps/0`
 
   The status of a module is, in this order of precedence:
 
@@ -359,11 +373,13 @@ defmodule Hologram.Framework do
   def elixir_modules_info(availability, stdlib_deps, opts) do
     in_progress_erlang_funs = Keyword.fetch!(opts, :in_progress_erlang_funs)
     overrides = Keyword.fetch!(opts, :overrides)
+    refused_deps = Keyword.fetch!(opts, :refused_deps)
 
     elixir_funs_info =
       elixir_funs_info(availability, stdlib_deps,
         in_progress_erlang_funs: in_progress_erlang_funs,
-        overrides: overrides
+        overrides: overrides,
+        refused_deps: refused_deps
       )
 
     elixir_stdlib_module_groups = elixir_stdlib_module_groups()
@@ -374,10 +390,8 @@ defmodule Hologram.Framework do
       group = module_to_group[module]
 
       funs_and_macros =
-        :functions
-        |> module.__info__()
-        |> Enum.concat(module.__info__(:macros))
-        |> filter_out_internal()
+        module
+        |> documented_funs_and_macros()
         |> Enum.sort()
 
       module_funs_info =
@@ -415,6 +429,7 @@ defmodule Hologram.Framework do
     - `:overrides` - Map of Elixir MFA tuples to `{status, progress}` tuples where
       status is one of `:done`, `:in_progress`, or `:todo` and progress is
       an integer between 0 and 100. Both values override the calculated status and progress.
+    - `:refused_deps` - Precomputed refused dependencies from `elixir_stdlib_refused_deps/0`
   """
   @spec elixir_overview_stats(
           erlang_funs_availability(),
@@ -472,28 +487,7 @@ defmodule Hologram.Framework do
       []
   """
   @spec elixir_stdlib_erlang_deps :: %{module => %{{fun, arity} => [mfa]}}
-  def elixir_stdlib_erlang_deps do
-    graph = build_stdlib_call_graph()
-
-    # Now query the graph for each documented stdlib function
-    elixir_stdlib_module_groups()
-    |> Enum.flat_map(fn {_group, modules} -> modules end)
-    |> Enum.reduce(%{}, fn module, modules_acc ->
-      funs_and_macros =
-        :functions
-        |> module.__info__()
-        |> Enum.concat(module.__info__(:macros))
-        |> filter_out_internal()
-
-      module_map =
-        for {fun, arity} <- funs_and_macros, into: %{} do
-          reachable_erlang_mfas = reachable_erlang_mfas(graph, {module, fun, arity})
-          {{fun, arity}, reachable_erlang_mfas}
-        end
-
-      Map.put(modules_acc, module, module_map)
-    end)
-  end
+  def elixir_stdlib_erlang_deps, do: stdlib_deps().erlang_deps
 
   @doc """
   Returns grouped Elixir standard library modules.
@@ -512,6 +506,25 @@ defmodule Hologram.Framework do
   end
 
   @doc """
+  Returns the functions the bytecode compiler refuses that each function of the selected Elixir
+  standard library modules depends on, directly or not. Such a function raises on the client, and it
+  depends on itself. Only the functions with such a dependency are in the map.
+
+  What a protocol can dispatch to counts, as for the Erlang dependencies, so a function that calls
+  `Enumerable` depends on the refused functions of all its implementations.
+
+  ## Example
+
+      iex> refused_deps = elixir_stdlib_refused_deps()
+      iex> refused_deps[{Process, :sleep, 1}]
+      [{Process, :sleep, 1}]
+      iex> {Task, :yield_receive, 3} in refused_deps[{Task, :yield, 2}]
+      true
+  """
+  @spec elixir_stdlib_refused_deps :: %{mfa => [mfa]}
+  def elixir_stdlib_refused_deps, do: stdlib_deps().refused_deps
+
+  @doc """
   Returns whether each Erlang function of the Elixir standard library's call graph runs on the
   client, on the running Elixir and Erlang/OTP versions.
 
@@ -522,10 +535,11 @@ defmodule Hologram.Framework do
   - `:missing` - when it is neither ported by hand in the given Erlang JS dir nor compiled from its
     BEAM file,
   - `:partial` - when it is ported or compiled, but some function it calls, directly or not,
-    through Erlang or Elixir functions, is missing,
+    through Erlang or Elixir functions, is missing, or is an Elixir function the bytecode compiler
+    refuses,
   - `:available` - otherwise.
 
-  Dynamic calls the compiler can't resolve aren't followed. Elixir functions are never missing.
+  Dynamic calls the compiler can't resolve aren't followed. Elixir functions have no entry.
 
   ## Parameters
 
@@ -545,6 +559,7 @@ defmodule Hologram.Framework do
   @spec erlang_funs_availability(Path.t()) :: erlang_funs_availability()
   def erlang_funs_availability(erlang_js_dir) do
     call_graph = start_stdlib_call_graph()
+    refused_mfas = refused_elixir_mfas(call_graph)
     built_modules = grow_erlang_modules(call_graph, erlang_js_dir, %{})
     graph = CallGraph.get_graph(call_graph)
     CallGraph.stop(call_graph)
@@ -565,7 +580,7 @@ defmodule Hologram.Framework do
 
     reaching_missing_set =
       graph
-      |> Digraph.reaching(missing_mfas)
+      |> Digraph.reaching(missing_mfas ++ refused_mfas)
       |> MapSet.new()
 
     Map.new(erlang_mfas, fn mfa ->
@@ -741,14 +756,15 @@ defmodule Hologram.Framework do
   @doc """
   Returns the hand-written labels of the Elixir standard library's status, as the opts that
   `elixir_funs_info/3`, `elixir_modules_info/3`, `elixir_overview_stats/3`, `erlang_funs_info/3` and
-  `erlang_overview_stats/3` take.
+  `erlang_overview_stats/3` take. The ones for Elixir also need `:refused_deps`, which isn't
+  hand-written (see `elixir_stdlib_refused_deps/0`).
 
   ## Example
 
       iex> stdlib_status_opts()
       [
         in_progress_erlang_funs: [],
-        overrides: %{{Process, :sleep, 1} => {:todo, 0}, ...}
+        overrides: %{{Process, :hibernate, 3} => {:todo, 0}, ...}
       ]
   """
   @spec stdlib_status_opts :: keyword()
@@ -823,28 +839,16 @@ defmodule Hologram.Framework do
     )
   end
 
-  defp build_stdlib_ir_plt do
-    # Build the IR of the :elixir OTP app modules only, which keeps edges from non-stdlib modules out
-    # of the call graph. This includes both documented stdlib modules AND internal implementation
-    # modules that are part of the Elixir stdlib (e.g., String.Break, Enum.EmptyError).
-    stdlib_modules =
-      Enum.filter(Reflection.list_elixir_modules(), fn module ->
-        :application.get_application(module) == {:ok, :elixir}
-      end)
+  defp calculate_elixir_fun_progress([], [], _erlang_funs_info), do: 100
 
-    Compiler.build_ir_plt(modules: stdlib_modules)
-  end
-
-  defp calculate_elixir_fun_progress([], _erlang_funs_info), do: 100
-
-  defp calculate_elixir_fun_progress(erlang_deps, erlang_funs_info) do
+  defp calculate_elixir_fun_progress(erlang_deps, refused_deps, erlang_funs_info) do
     done_dep_count = Enum.count(erlang_deps, &(erlang_funs_info[&1].status == :done))
-    round(done_dep_count * 100 / length(erlang_deps))
+    round(done_dep_count * 100 / (length(erlang_deps) + length(refused_deps)))
   end
 
-  defp calculate_elixir_fun_status(erlang_deps, erlang_funs_info) do
+  defp calculate_elixir_fun_status(erlang_deps, refused_deps, erlang_funs_info) do
     cond do
-      Enum.all?(erlang_deps, &(erlang_funs_info[&1].status == :done)) ->
+      refused_deps == [] and Enum.all?(erlang_deps, &(erlang_funs_info[&1].status == :done)) ->
         :done
 
       Enum.any?(erlang_deps, &(erlang_funs_info[&1].status in [:done, :in_progress])) ->
@@ -914,6 +918,13 @@ defmodule Hologram.Framework do
     end
   end
 
+  defp documented_funs_and_macros(module) do
+    :functions
+    |> module.__info__()
+    |> Enum.concat(module.__info__(:macros))
+    |> filter_out_internal()
+  end
+
   defp elixir_fun_method(elixir_mfa) do
     if elixir_mfa in CallGraph.manually_ported_elixir_mfas() do
       :manual
@@ -939,6 +950,25 @@ defmodule Hologram.Framework do
   end
 
   defp erlang_otp_vertex?(_vertex), do: false
+
+  # The call graph's functions of Erlang modules that exist, built from their BEAM files or not.
+  defp existing_erlang_mfas(graph) do
+    mfas =
+      graph.vertices
+      |> Map.keys()
+      |> Enum.filter(&erlang_fun_vertex?/1)
+
+    erlang_modules =
+      mfas
+      |> Enum.map(fn {module, _fun, _arity} -> module end)
+      |> Enum.uniq()
+      |> Enum.filter(&Reflection.erlang_module?/1)
+      |> MapSet.new()
+
+    mfas
+    |> Enum.filter(fn {module, _fun, _arity} -> MapSet.member?(erlang_modules, module) end)
+    |> MapSet.new()
+  end
 
   # The port files are the library's own. A ported module may not be loaded yet, so its name may not
   # exist as an atom.
@@ -1029,20 +1059,29 @@ defmodule Hologram.Framework do
     end)
   end
 
-  defp reachable_erlang_mfas(graph, source_mfa) do
-    graph
-    |> CallGraph.unbounded_reachable_mfas([source_mfa])
-    |> Enum.filter(fn {module, _fun, _arity} -> Reflection.erlang_module?(module) end)
+  # The functions of the call graph's Elixir modules that the bytecode compiler refuses. A hand-ported
+  # one is skipped too, but runs on the client.
+  defp refused_elixir_mfas(call_graph) do
+    manually_ported_mfas = MapSet.new(CallGraph.manually_ported_elixir_mfas())
+
+    for {module, info} <- PLT.get_all(call_graph.erlang_info_plt),
+        {fun, arity} <- info.skipped,
+        mfa = {module, fun, arity},
+        not MapSet.member?(manually_ported_mfas, mfa),
+        do: mfa
   end
 
   defp resolve_elixir_fun_status_and_progess(
          elixir_mfa,
          erlang_deps,
+         refused_deps,
          erlang_funs_info,
          overrides
        ) do
-    calculated_status = calculate_elixir_fun_status(erlang_deps, erlang_funs_info)
-    calculated_progress = calculate_elixir_fun_progress(erlang_deps, erlang_funs_info)
+    calculated_status = calculate_elixir_fun_status(erlang_deps, refused_deps, erlang_funs_info)
+
+    calculated_progress =
+      calculate_elixir_fun_progress(erlang_deps, refused_deps, erlang_funs_info)
 
     # Apply status and progress overrides if present
     case Map.get(overrides, elixir_mfa) do
@@ -1056,12 +1095,22 @@ defmodule Hologram.Framework do
     Map.new(funs_info, fn {mfa, info} -> {mfa, Map.update!(info, key, &Enum.sort/1)} end)
   end
 
-  # Builds the call graph of the Elixir standard library without the vertices of non-stdlib
-  # Elixir modules (keeps only :elixir app and Erlang modules).
+  # Builds the call graph of the Elixir standard library from the BEAM files of its modules, without
+  # the vertices of non-stdlib Elixir modules (keeps only :elixir app and Erlang modules). The modules
+  # include the internal ones (e.g. String.Break), besides the documented ones.
   defp start_stdlib_call_graph do
+    stdlib_modules = Reflection.list_std_lib_elixir_modules()
+
     call_graph =
-      build_stdlib_ir_plt()
-      |> Compiler.build_call_graph()
+      [
+        beam_elixir_modules: MapSet.new(stdlib_modules),
+        erlang_info_plt: PLT.start(),
+        erlang_js_dir: @erlang_js_dir,
+        module_info_plt: Compiler.build_module_info_plt!(PLT.start(), nil)
+      ]
+      |> CallGraph.start()
+      |> Compiler.patch_erlang_modules!(PLT.start(), stdlib_modules)
+      |> CallGraph.add_non_discoverable_edges()
       |> CallGraph.remove_manually_ported_mfas()
 
     non_stdlib_elixir_mfas =
@@ -1070,5 +1119,63 @@ defmodule Hologram.Framework do
       |> Enum.filter(&non_stdlib_elixir_mfa?/1)
 
     CallGraph.remove_vertices(call_graph, non_stdlib_elixir_mfas)
+
+    # The build gives a refused function a vertex only when another function calls it.
+    call_graph
+    |> refused_elixir_mfas()
+    |> Enum.each(&CallGraph.add_vertex(call_graph, &1))
+
+    call_graph
+  end
+
+  # The Erlang and the refused dependencies of each documented function and macro (see
+  # elixir_stdlib_erlang_deps/0 and elixir_stdlib_refused_deps/0), from one call graph, since it takes
+  # seconds to build.
+  defp stdlib_deps do
+    call_graph = start_stdlib_call_graph()
+
+    refused_mfas =
+      call_graph
+      |> refused_elixir_mfas()
+      |> MapSet.new()
+
+    graph = CallGraph.get_graph(call_graph)
+    CallGraph.stop(call_graph)
+
+    # Listed once, since asking the code server about every function each one reaches takes most of
+    # a minute.
+    erlang_mfas = existing_erlang_mfas(graph)
+
+    deps =
+      for {_group, modules} <- elixir_stdlib_module_groups(),
+          module <- modules,
+          {fun, arity} <- documented_funs_and_macros(module) do
+        mfa = {module, fun, arity}
+        reachable_vertices = Digraph.reachable(graph, [mfa])
+        reachable_erlang_mfas = Enum.filter(reachable_vertices, &MapSet.member?(erlang_mfas, &1))
+
+        reachable_refused_mfas =
+          Enum.filter(reachable_vertices, &MapSet.member?(refused_mfas, &1))
+
+        {mfa, reachable_erlang_mfas, reachable_refused_mfas}
+      end
+
+    # A module with no functions has an entry too.
+    no_deps =
+      for {_group, modules} <- elixir_stdlib_module_groups(), module <- modules, into: %{} do
+        {module, %{}}
+      end
+
+    erlang_deps =
+      Enum.reduce(deps, no_deps, fn {{module, fun, arity}, erlang_mfas, _refused_mfas}, acc ->
+        put_in(acc[module][{fun, arity}], erlang_mfas)
+      end)
+
+    refused_deps =
+      for {mfa, _erlang_mfas, [_mfa | _rest] = refused_mfas} <- deps,
+          into: %{},
+          do: {mfa, refused_mfas}
+
+    %{erlang_deps: erlang_deps, refused_deps: refused_deps}
   end
 end

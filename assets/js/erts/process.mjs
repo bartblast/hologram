@@ -48,12 +48,17 @@
 // - timers: the set of the scheduler's entries for the active message timers that send to it. Null
 //   until the first one is set, and once it has ended.
 // - registeredName: the atom it's registered under. Null when it has no name, and once it has ended.
+// - groupLeader: the PID its output goes to, inherited from the process that spawned it. The PID can be
+//   of a process that has ended.
 // - frames: its call stack (erts/call_stack.mjs) while it's switched out. Null while it runs and once
 //   it has ended. The root process's is here only while another process is switched in, since it's the
 //   one installed outside the scheduler loop.
 // - dictionary: its dictionary (erts/process_dictionary.mjs) while it's switched out. Null while
 //   it's empty, while the process runs and once it has ended. The root process's is here only while
 //   another process is switched in, like its call stack.
+// - handler: null, or for a native process, which has no Erlang code, the JS function that is called
+//   at once with each message sent to it. Such a process never runs or ends, and its mailbox stays
+//   empty.
 export default class Process {
   constructor(pid, id, entry, args) {
     this.pid = pid;
@@ -80,7 +85,9 @@ export default class Process {
     this.timeoutNext = null;
     this.timers = null;
     this.registeredName = null;
+    this.groupLeader = null;
     this.frames = [];
     this.dictionary = null;
+    this.handler = null;
   }
 }

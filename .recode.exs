@@ -7,6 +7,7 @@
   inputs: [
     "{.formatter,mix}.exs",
     "{benchmarks,config,lib}/**/*.{ex,exs}",
+    "test/conformance/**/*.{ex,exs}",
     "test/elixir/**/*.{ex,exs}",
     "test/features/{.formatter,mix}.exs",
     "test/features/{app,config,lib,test}/**/*.{ex,exs}"

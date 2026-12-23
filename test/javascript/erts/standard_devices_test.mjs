@@ -395,18 +395,15 @@ describe("StandardDevices", () => {
       const badPrint = tuple([atom("put_chars"), unicode, atom("x")]);
 
       it("runs them in order and gives the last reply", () => {
-        const request = tuple([
-          atom("requests"),
-          list([printA, printB, atom("getopts")]),
-        ]);
-
         assertBoxedStrictEqual(
-          requestUser(request),
-          requestUser(atom("getopts")),
+          requestUser(tuple([atom("requests"), list([printA, printB])])),
+          ok,
         );
 
         assertBoxedStrictEqual(
-          requestStandardError(request),
+          requestStandardError(
+            tuple([atom("requests"), list([printA, printB, atom("getopts")])]),
+          ),
           requestStandardError(atom("getopts")),
         );
 
@@ -525,6 +522,34 @@ describe("StandardDevices", () => {
         );
 
         assert.deepStrictEqual(calls, []);
+      });
+
+      it("stops on user at a request that doesn't print", () => {
+        for (const other of [
+          atom("getopts"),
+          tuple([atom("setopts"), list([])]),
+          tuple([atom("get_geometry"), atom("rows")]),
+          tuple([atom("get_line"), unicode, bin("> ")]),
+          tuple([atom("get_chars"), unicode, bin("> "), int(3)]),
+          tuple([atom("get_password"), unicode]),
+        ]) {
+          const inner = tuple([atom("requests"), list([other])]);
+
+          for (const item of [other, inner]) {
+            calls = [];
+
+            assertBoxedStrictEqual(
+              requestUser(
+                tuple([atom("requests"), list([printA, item, printB])]),
+              ),
+              error(atom("request")),
+            );
+
+            clock.runAll();
+
+            assert.deepStrictEqual(calls, [["log", "a"]]);
+          }
+        }
       });
 
       it("gives ok for no requests", () => {
@@ -675,6 +700,32 @@ describe("StandardDevices", () => {
 
         assertBoxedStrictEqual(requestUser(atom("getopts")), before);
       });
+    });
+
+    it("requests for input are unknown to user when the sender isn't given by a PID", () => {
+      for (const request of [
+        tuple([atom("get_line"), unicode, bin("> ")]),
+        tuple([atom("get_line"), bin("> ")]),
+        tuple([atom("get_chars"), unicode, bin("> "), int(3)]),
+        tuple([
+          atom("get_until"),
+          unicode,
+          bin("> "),
+          atom("erl_scan"),
+          atom("tokens"),
+          list([int(1)]),
+        ]),
+        tuple([atom("get_password"), unicode]),
+      ]) {
+        assertBoxedStrictEqual(
+          StandardDevices.request(StandardDevices.userPid, request, false),
+          tuple([atom("error"), atom("request")]),
+        );
+      }
+
+      clock.runAll();
+
+      assert.deepStrictEqual(calls, []);
     });
 
     describe("get_line, get_chars and get_until", () => {

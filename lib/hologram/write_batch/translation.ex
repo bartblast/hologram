@@ -28,6 +28,7 @@ defmodule Hologram.WriteBatch.Translation do
   alias Hologram.WriteBatch.Translation.Cast
   alias Hologram.WriteBatch.Translation.Fill
   alias Hologram.WriteBatch.Translation.Moved
+  alias Hologram.WriteBatch.Translation.Past
   alias Hologram.WriteBatch.Translation.Unchanged
 
   # The ops of a write that is dropped when what it acts on is gone.
@@ -56,6 +57,7 @@ defmodule Hologram.WriteBatch.Translation do
           leads: %{non_neg_integer => non_neg_integer},
           filled: %{String.t() => list(String.t())},
           holds: %{String.t() => %{String.t() => list(String.t())}},
+          late_edits: list(%{String.t() => any}),
           made: %{non_neg_integer => %{String.t() => String.t()}},
           made_for: %{
             non_neg_integer => %{
@@ -67,6 +69,8 @@ defmodule Hologram.WriteBatch.Translation do
           moved: %{String.t() => %{String.t() => list(String.t())}},
           names: %{String.t() => %{String.t() => String.t()}},
           positions: list(non_neg_integer),
+          settled: %{String.t() => %{String.t() => pos_integer}},
+          superseded: %{String.t() => list(String.t())},
           unchanged: %{String.t() => list(String.t())},
           untranslated_values: %{String.t() => %{String.t() => any}},
           unwritten: %{String.t() => %{String.t() => any}}
@@ -89,6 +93,10 @@ defmodule Hologram.WriteBatch.Translation do
   - `holds` - per write a fill gave a field, each of its fields under its current name, mapped to the
     fields the write sent that it holds or was made from, spelled as it spelled them, without those a
     link of the write holds, as a link is never kept out by a newer edit
+  - `late_edits` - the settled fields, each by its row's type and id and its name, with the edits of deleted
+    fields the batch made it from as `sources` (see `Hologram.WriteBatch.Translation.Past.late_edit/3`)
+    and the version of the file filling it as `filled_by`. They're recorded for an old batch that lands
+    later and fills the same field, to weigh its own values against and to fill the others from
   - `made` - per rewritten write making a row a create backfill made, or updating the row a value moved
     to, by its own index, each of its fields made from a single field of the write it came of, mapped to
     the name that write spelled it by
@@ -100,6 +108,12 @@ defmodule Hologram.WriteBatch.Translation do
   - `moved` - per rewritten write updating the row a value moved to, or a link of that row, by its own
     index as a string, each of its fields, or the relationship, mapped to the fields the write it came of
     sent that it holds, spelled as it spelled them
+  - `settled` - per rewritten update, by its own index as a string, each field a fill gave it that wins over
+    the revision the row holds of it, mapped to that revision, as the row held what the migration gave it
+    and what the value was made from has already been weighed against newer edits
+  - `superseded` - per update as it arrived, the fields it sent that a newer edit had replaced before
+    they were deleted, and those it sent as nil to be filled from one, when nothing is known to fill them
+    with, spelled as it spelled them
   - `untranslated_values` - per write as it arrived, the fields and values it carried that no current
     write can, spelled as it spelled them, its operations on attributes under `"$attribute_ops"`, and
     for a link added to a relationship deleted since, the target under the relationship, or what the
@@ -118,6 +132,20 @@ defmodule Hologram.WriteBatch.Translation do
   more, as a merge of two fields reads the one left as it was. The `unchanged` of an earlier
   translation of the batch can be given, and is taken out as it is then, since the rows may have
   changed.
+
+  An update's value of a field deleted since fills nothing in its row when the oplog has a newer edit of
+  the field and the acting user may read the row (see `Hologram.WriteBatch.Translation.Fill`). One that
+  goes to the row it lives in now still goes there, as its merge there decides. A nil to be filled from
+  such a value is filled from what the field held when it was deleted, and is left out when that isn't
+  known.
+
+  A field an update is filled for that still holds what the migration gave it, by the oplog, is filled from
+  what the deleted fields the batch doesn't give held when they were deleted, so an update of one field of a
+  merge keeps the others. One that only nils are filled of is filled then too when the update sends
+  another value the fill reads. That takes the oplog to say of each value the batch has for the fill that no
+  newer edit replaced it. The settled fields of an earlier translation of the batch, by the
+  index of the update as it arrived, can be given, and count as such whatever changed since. With nil in
+  their place, no field settles, and an update is filled as if it held no such value.
 
   A write left with nothing to write is dropped, and so is a delete or a cancel of a type deleted
   since, or a revocation of a role deleted since. Any other write of a deleted type, or grant of a
@@ -157,7 +185,9 @@ defmodule Hologram.WriteBatch.Translation do
   the write and at its index, with the write's stamp and the revision the value is based on, and is
   checked and merged like any other write of the row. Its row is the one the reference names once the
   batch's writes so far are made. The value is left out when there is none, the acting user may not read
-  it, or the reference was changed after the write.
+  it, or the reference was changed after the write. So it is when `most_common` moved the values there and
+  the oplog has a row that stopped pointing at that one after the write and before the move, as the value
+  there is newer than the write then.
 
   With such a reference nil at rest, and set by no write of the batch, an update carrying a value of
   it that isn't nil makes the row instead, as a create would, and sets the reference to it. Any other value
@@ -213,19 +243,32 @@ defmodule Hologram.WriteBatch.Translation do
   parsed, and a `same_call` marker is judged by the rewritten batch: one after a dropped write is
   taken off, and so is one on a link of a create that can't follow it.
 
-  The steps of the history before the batch's point are asked for only when they can matter.
+  The steps of the history before the batch's point are asked for only when they can matter, and so is
+  what `Hologram.Migration.History.points_since/1` answers for the point.
   """
   @spec translate(
           map,
           list(History.step()),
           Entity.id() | nil,
           %{String.t() => list(String.t())} | nil,
-          (-> list(History.step()))
+          (-> list(History.step())),
+          (-> :current
+              | :unknown
+              | {:ok, %{earlier: list(String.t()), points: list(History.point())}}),
+          %{String.t() => list(String.t())} | nil
         ) ::
           {:ok, map, info}
           | {:rejected, non_neg_integer,
              :backfill_failed | :deleted_entity_type | :deleted_role | %{atom => list}}
-  def translate(raw, steps, actor_id, unchanged \\ nil, earlier_steps \\ fn -> [] end) do
+  def translate(
+        raw,
+        steps,
+        actor_id,
+        unchanged \\ nil,
+        earlier_steps \\ fn -> [] end,
+        points \\ fn -> :unknown end,
+        as_filled \\ %{}
+      ) do
     case Map.get(raw, "writes") do
       sent when is_list(sent) ->
         unchanged = unchanged || Unchanged.find(raw, actor_id)
@@ -234,6 +277,7 @@ defmodule Hologram.WriteBatch.Translation do
 
         walked = %{
           actor_id: actor_id,
+          as_filled: as_filled,
           batch_id: raw["batch_id"],
           chunk: nil,
           chunk_start: nil,
@@ -243,36 +287,33 @@ defmodule Hologram.WriteBatch.Translation do
           hidden: %{},
           holds: %{},
           later: steps,
+          left_out: %{},
+          log: past_log(raw, entries, steps, points),
           made: MapSet.new(),
           moves: moves(entries, steps, earlier_steps),
           originals: List.to_tuple(entries),
+          outdated: %{},
           read: %{},
           refused: nil,
           relocated: MapSet.new(),
           renamed: %{},
+          settled: %{},
           step: -1,
+          superseded: %{},
           taken_read: %{},
           uncast: %{},
           unchanged: unchanged,
           unfillable: %{},
           unfilled: %{},
+          unsure: false,
           untranslated_values: %{},
+          unsettled: %{},
           unwritten: %{},
           widened: MapSet.new(),
           writes: Enum.with_index(entries)
         }
 
-        walked =
-          steps
-          |> Enum.reduce(make_rows_before(walked, steps), fn step, acc ->
-            step(step, enter_chunk(%{acc | later: tl(acc.later), step: acc.step + 1}, step))
-          end)
-          |> take_withheld_fills()
-          |> leave_out_withheld(steps)
-          |> drop_partial_rows()
-          |> leave_out_unheld()
-          |> put_refused()
-          |> order_writes(call_starts)
+        walked = walk(walked, steps, call_starts)
 
         case walked.refused do
           {index, reason} ->
@@ -292,12 +333,15 @@ defmodule Hologram.WriteBatch.Translation do
          %{
            filled: %{},
            holds: %{},
+           late_edits: [],
            leads: %{},
            made: %{},
            made_for: %{},
            moved: %{},
            names: %{},
            positions: [],
+           settled: %{},
+           superseded: %{},
            unchanged: %{},
            untranslated_values: %{},
            unwritten: %{}
@@ -310,6 +354,62 @@ defmodule Hologram.WriteBatch.Translation do
     if Enum.any?(entries, &match?(%{"op" => "update"}, &1)),
       do: Moved.find(steps, earlier_steps),
       else: Moved.none()
+  end
+
+  # What the oplog says can leave the batch without a value it's refused without, or a nil in place of one,
+  # and so can a value that settles a field. It's rewritten without settling any then, and when that's no
+  # better, without the oplog.
+  defp walk(start, steps, call_starts) do
+    walked =
+      steps
+      |> Enum.reduce(make_rows_before(start, steps), fn step, acc ->
+        step(step, enter_chunk(%{acc | later: tl(acc.later), step: acc.step + 1}, step))
+      end)
+      |> take_withheld_fills()
+      |> leave_out_withheld(steps)
+      |> drop_partial_rows()
+      |> leave_out_unheld()
+      |> put_refused()
+      |> order_writes(call_starts)
+
+    cond do
+      start.log == nil or not (walked.unsure or walked.refused != nil) -> walked
+      start.as_filled != nil -> walk(%{start | as_filled: nil}, steps, call_starts)
+      true -> walk(%{start | log: nil}, steps, call_starts)
+    end
+  end
+
+  # The oplog is asked only about fields an update sets that a step deletes.
+  defp past_log(_raw, _entries, [], _points), do: nil
+
+  defp past_log(raw, entries, [{_op, point_model, _post, _chunk} | _later] = steps, points) do
+    types = types_by_label(point_model)
+
+    set =
+      for %{"op" => "update", "new_data" => %{} = new_data} = entry <- entries,
+          {:ok, entity_type} <- [Map.fetch(types, type_label(entry))],
+          {field, _value} <- new_data,
+          uniq: true,
+          do: {entity_type, field}
+
+    with true <- Enum.any?(set, fn {type, field} -> Past.deleted?(steps, type, field) end),
+         {:ok, found} <- points.() do
+      Past.log(found, steps, %{
+        copy: raw["copy"],
+        replica_id: raw["replica_id"],
+        seq: raw["seq"]
+      })
+    else
+      _none_or_unknown -> nil
+    end
+  end
+
+  # The update without its value of the given field.
+  defp take_value(entry, field) do
+    entry
+    |> drop_old_data(field)
+    |> drop_revision(field)
+    |> Map.update!("new_data", &Map.delete(&1, field))
   end
 
   # What is taken out stays beside the write through the walk, for the fills to read, under a key no
@@ -340,12 +440,7 @@ defmodule Hologram.WriteBatch.Translation do
     else
       values
       |> Map.keys()
-      |> Enum.reduce(entry, fn name, acc ->
-        acc
-        |> drop_old_data(name)
-        |> drop_revision(name)
-      end)
-      |> Map.put("new_data", Map.drop(new_data, names))
+      |> Enum.reduce(entry, &take_value(&2, &1))
       |> Map.put(:unchanged, values)
     end
   end
@@ -401,16 +496,50 @@ defmodule Hologram.WriteBatch.Translation do
     %{
       filled: filled_fields(walked),
       holds: held_fields(walked),
+      late_edits: late_edits(walked),
       leads: leads,
       made: made_names(walked),
       made_for: made_for(walked),
       moved: moved_names(walked),
       names: names,
       positions: Enum.map(walked.writes, fn {_entry, index} -> arrival(index) end),
+      settled: settled_fields(walked),
+      superseded: walked.superseded,
       unchanged: walked.unchanged,
       untranslated_values: walked.untranslated_values,
       unwritten: walked.unwritten
     }
+  end
+
+  defp settled_fields(walked) do
+    for {{%{"op" => "update", "new_data" => %{} = new_data}, key}, place} <-
+          Enum.with_index(walked.writes),
+        fields =
+          for(
+            {field, revision, _landing} <- settled(walked, key, new_data),
+            do: {field, revision}
+          ),
+        fields != [],
+        into: %{},
+        do: {Integer.to_string(place), Map.new(fields)}
+  end
+
+  defp late_edits(walked) do
+    for {%{"op" => "update", "new_data" => %{} = new_data} = entry, key} <- walked.writes,
+        {field, _revision, landing} <- settled(walked, key, new_data),
+        do:
+          Map.merge(landing, %{
+            "entity_type" => type_label(entry),
+            "field" => field,
+            "id" => entry["entity_id"]
+          })
+  end
+
+  # The settled fields the write with the given key and data still sets.
+  defp settled(walked, key, new_data) do
+    for {field, {revision, landing}} <- Map.get(walked.settled, key, %{}),
+        is_integer(revision) and is_map_key(new_data, field),
+        do: {field, revision, landing}
   end
 
   defp made_names(walked) do
@@ -1028,8 +1157,10 @@ defmodule Hologram.WriteBatch.Translation do
   defp taken_from?(walked, index) do
     position = Integer.to_string(index)
 
-    Map.has_key?(walked.untranslated_values, position) or Map.has_key?(walked.unchanged, position) or
-      Map.has_key?(walked.unwritten, position) or index in walked.widened or
+    Enum.any?(
+      [walked.superseded, walked.unchanged, walked.untranslated_values, walked.unwritten],
+      &is_map_key(&1, position)
+    ) or index in walked.widened or
       index in walked.relocated
   end
 
@@ -1338,14 +1469,21 @@ defmodule Hologram.WriteBatch.Translation do
   defp fill_context(walked, {op, pre_model, _post_model, _chunk_model}, before, batch_rows) do
     %{
       actor_id: walked.actor_id,
+      as_filled: [],
       batch: batch_rows,
       current: walked.current,
       entity: op.entity_type,
       hidden: before.hidden,
       index: nil,
       later: walked.later,
+      log: walked.log,
       model: pre_model,
-      unreadable: MapSet.new()
+      settled: before.settled,
+      settles?: false,
+      step: max(walked.step, 0),
+      superseded: MapSet.new(),
+      unreadable: MapSet.new(),
+      unsettled: before.unsettled
     }
   end
 
@@ -1456,13 +1594,7 @@ defmodule Hologram.WriteBatch.Translation do
        )
        when is_map_key(new_data, field) and :erlang.map_get(field, new_data) == nil do
     if type_label(entry) == label and row(entry) in rows do
-      taken =
-        entry
-        |> drop_old_data(field)
-        |> Map.put("new_data", Map.delete(new_data, field))
-        |> drop_revision(field)
-
-      {{taken, key},
+      {{take_value(entry, field), key},
        walked
        |> put_unwritten_nil(write, reference)
        |> forget_field(key, field)}
@@ -1522,11 +1654,11 @@ defmodule Hologram.WriteBatch.Translation do
     made_key = made_key(walked, key, reference.member)
 
     case made_values(write, walked, made_key, created, context) do
-      :none ->
-        {[write], walked}
+      {:none, outdated} ->
+        {[write], %{walked | outdated: outdated}}
 
-      :unreadable ->
-        {[write], put_unfilled(walked, key, reference.field)}
+      {:unreadable, outdated} ->
+        {[write], put_unfilled(%{walked | outdated: outdated}, key, reference.field)}
 
       {values, read, walked} ->
         id = made_id(walked.batch_id, made_key)
@@ -1606,14 +1738,24 @@ defmodule Hologram.WriteBatch.Translation do
   # The values the create backfill gives the row, with the names of the write's fields they were made
   # from. With an optional reference, no row is made when every value given is nil, and whether one
   # would be can't be known when no value is, but one couldn't be read. An update makes one for the values
-  # it carries, whatever else can't be read.
+  # it carries, whatever else can't be read. What a newer edit had replaced is known without a row too.
   defp made_values({%{"op" => op} = entry, _key} = write, walked, made_key, created, context) do
     start = %{given: MapSet.new(), read: MapSet.new(), values: %{}, walked: walked}
 
     made =
       Enum.reduce(created.columns, start, fn %{fill: fill, given: given?} = column, acc ->
-        case column_value(column, entry, context) do
+        {result, superseded} = column_value(column, entry, context)
+        acc = Map.update!(acc, :walked, &put_outdated(&1, write, superseded))
+
+        case result do
           {:ok, value, fields, hidden?} ->
+            acc =
+              Map.update!(
+                acc,
+                :walked,
+                &put_unsure(&1, value == nil and Fill.required?(fill, context))
+              )
+
             held = held_by(walked, write, fill, fields, context)
             withheld? = withheld_fill?(fill, context)
 
@@ -1635,19 +1777,21 @@ defmodule Hologram.WriteBatch.Translation do
 
     cond do
       not created.optional or true in made.given -> {made.values, made.read, made.walked}
-      :unreadable in made.given -> :unreadable
-      true -> :none
+      :unreadable in made.given -> {:unreadable, made.walked.outdated}
+      true -> {:none, made.walked.outdated}
     end
   end
 
   # An enum value the column has no label for is as good as unread, so the write's field isn't held by the row.
   defp column_value(%{fill: fill, labels: labels}, entry, context) do
     case Fill.value(fill, entry, context) do
-      {:ok, value, fields, hidden?} when is_map_key(labels, value) ->
-        if label = labels[value], do: {:ok, label, fields, hidden?}, else: :unreadable
+      {{:ok, value, fields, hidden?}, superseded, _settled} when is_map_key(labels, value) ->
+        if label = labels[value],
+          do: {{:ok, label, fields, hidden?}, superseded},
+          else: {:unreadable, superseded}
 
-      result ->
-        result
+      {result, superseded, _settled} ->
+        {result, superseded}
     end
   end
 
@@ -1660,7 +1804,10 @@ defmodule Hologram.WriteBatch.Translation do
       %{
         acc
         | values: Map.put(acc.values, fill.field, nil),
-          walked: put_filled(acc.walked, made_key, fill.field)
+          walked:
+            acc.walked
+            |> put_filled(made_key, fill.field)
+            |> put_unsure(Fill.required?(fill, context))
       }
     end
   end
@@ -2404,24 +2551,108 @@ defmodule Hologram.WriteBatch.Translation do
   defp batch_rows(walked), do: BatchRows.new(walked.writes, &unreadable(walked, &1))
 
   defp fill_write({entry, index} = write, walked, fill, context) do
-    context = %{context | index: index, unreadable: unreadable(walked, write)}
+    context = %{
+      context
+      | index: index,
+        superseded: left_out(walked, write, context),
+        unreadable: unreadable(walked, write)
+    }
 
-    case fill_data(entry, fill, context) do
-      %{} = new_data ->
-        case Fill.value(fill, entry, context) do
-          {:ok, value, read, hidden?} ->
-            walked = put_hidden(walked, index, fill.field, hidden?)
+    settling = %{
+      context
+      | as_filled: Map.get(walked.as_filled || %{}, "#{arrival(index)}", []),
+        settles?:
+          walked.as_filled != nil and is_integer(index) and is_map(entry) and
+            entry["op"] == "update"
+    }
 
-            put_fill({entry, index}, walked, {fill, new_data, value, read}, context)
+    with %{} = new_data <- fill_data(entry, fill, context),
+         {result, superseded, settled} when result != :not_filled <-
+           Fill.value(fill, entry, settling) do
+      {filled, given} =
+        put_result(
+          write,
+          put_outdated(walked, write, superseded),
+          {fill, new_data, result},
+          context
+        )
 
-          failed ->
-            {write, put_failed_fill(walked, index, failed, fill, context)}
-        end
-
+      {filled, put_settled(given, index, fill.field, {result, settled})}
+    else
       _not_to_fill ->
-        fill_unchanged(write, walked, fill, context)
+        fill_unchanged(write, put_left_out(walked, write, fill, context), fill, context)
     end
   end
+
+  # A value that didn't settle its field can't settle one made from it either.
+  defp put_settled(walked, index, field, {result, nil}),
+    do: if(is_tuple(result), do: put_member(walked, :unsettled, index, field), else: walked)
+
+  defp put_settled(walked, index, field, {_result, settled}),
+    do: update_in(walked.settled[index], &Map.put(&1 || %{}, field, settled))
+
+  # The fields no write of the row was given, as what they'd be filled from was replaced by a newer edit.
+  defp left_out(%{left_out: left_out}, _write, _context) when left_out == %{}, do: MapSet.new()
+
+  defp left_out(walked, {entry, index}, context) do
+    life = BatchRows.of_write(context.batch, type_label(entry), entry["entity_id"], index)
+
+    for {_entry, key, _unreadable} <- life.changes,
+        field <- Map.get(walked.left_out, key, []),
+        into: MapSet.new(),
+        do: field
+  end
+
+  # A field filled from one left out is as left out, for a nil filled from it later.
+  defp put_left_out(walked, {entry, index}, %{field: field} = fill, context) do
+    with %{"op" => "update", "new_data" => %{} = new_data} when not is_map_key(new_data, field) <-
+           entry,
+         true <- Fill.reads_superseded?(fill, context) do
+      put_member(walked, :left_out, index, field)
+    else
+      _given_or_not_left_out -> walked
+    end
+  end
+
+  defp put_result({_entry, index} = write, walked, {fill, _new_data, :superseded}, _context),
+    do: {write, put_member(walked, :left_out, index, fill.field)}
+
+  # The nil would refuse the batch, or wipe what's stored. Without one of a field gone since, what other
+  # fills read of it is unknown.
+  defp put_result(
+         {entry, index} = write,
+         walked,
+         {%{field: field} = fill, _new_data, :unsourced},
+         context
+       ) do
+    walked =
+      walked
+      |> put_superseded(arrival(index), sent_names(walked, write, field))
+      |> forget_field(index, field)
+      |> put_member(:left_out, index, field)
+      |> put_unsure(Fill.forward(fill, context) == :error)
+
+    {{take_value(entry, field), index}, walked}
+  end
+
+  defp put_result({_entry, index} = write, walked, {fill, new_data, result}, context) do
+    case result do
+      {:ok, value, read, hidden?} ->
+        walked =
+          walked
+          |> put_hidden(index, fill.field, hidden?)
+          |> put_unsure(value == nil and Fill.required?(fill, context))
+
+        put_fill(write, walked, {fill, new_data, value, read}, context)
+
+      failed ->
+        walked = put_unsure(walked, fill.nulls_only)
+
+        {write, put_failed_fill(walked, index, failed, fill, context)}
+    end
+  end
+
+  defp put_unsure(walked, unsure?), do: %{walked | unsure: walked.unsure or unsure?}
 
   # A field made from one the write sent back unchanged is as unchanged. It's kept with those, for the
   # fills after it to read once it's gone, and lands nowhere. A nil that should have been filled and
@@ -2430,7 +2661,7 @@ defmodule Hologram.WriteBatch.Translation do
     with %{unchanged: %{} = values} <- entry,
          true <- fills_unchanged?(entry, fill, context) do
       case Fill.value(fill, entry, context) do
-        {:ok, value, _read, hidden?} ->
+        {{:ok, value, _read, hidden?}, _superseded, _settled} ->
           filled = %{entry | unchanged: Map.put(values, fill.field, value)}
 
           {{filled, index}, put_hidden(walked, index, {:unchanged, fill.field}, hidden?)}
@@ -2533,7 +2764,8 @@ defmodule Hologram.WriteBatch.Translation do
 
   # The values of a write the fill gives the field to: a create not carrying it, or carrying nil
   # when only nils are filled, an update setting it to nil then, and an update carrying a field the
-  # fill reads that no current write can.
+  # fill reads that no current write can. When only nils are filled, that's only when it settles the field,
+  # which `Hologram.WriteBatch.Translation.Fill.value/3` tells from the oplog.
   defp fill_data(%{"op" => "create"} = entry, fill, _context) do
     case Map.get(entry, "new_data", %{}) do
       %{} = new_data ->
@@ -2551,7 +2783,7 @@ defmodule Hologram.WriteBatch.Translation do
       fill.nulls_only and Map.has_key?(new_data, fill.field) and new_data[fill.field] == nil ->
         new_data
 
-      fill.nulls_only or Map.has_key?(new_data, fill.field) ->
+      Map.has_key?(new_data, fill.field) or (fill.nulls_only and context.log == nil) ->
         nil
 
       Fill.reads_gone_field?(fill, entry, context) ->
@@ -2673,7 +2905,17 @@ defmodule Hologram.WriteBatch.Translation do
     walked
     |> delete_member(:unfilled, index, field)
     |> delete_member(:unfillable, index, field)
+    |> delete_member(:left_out, index, field)
+    |> delete_member(:unsettled, index, field)
+    |> forget_settled(index, field)
   end
+
+  # A value given later is none its row's revision was weighed for.
+  defp forget_settled(%{settled: settled} = walked, index, field)
+       when is_map_key(settled, index),
+       do: update_in(walked.settled[index], &Map.delete(&1, field))
+
+  defp forget_settled(walked, _index, _field), do: walked
 
   defp delete_member(walked, key, index, field) do
     case walked[key] do
@@ -2729,7 +2971,10 @@ defmodule Hologram.WriteBatch.Translation do
     |> move_member(:hidden, index, {:unchanged, from}, {:unchanged, to})
     |> move_member(:unfilled, index, from, to)
     |> move_member(:unfillable, index, from, to)
+    |> move_member(:left_out, index, from, to)
+    |> move_member(:unsettled, index, from, to)
     |> move_key(:holds, index, from, to)
+    |> move_key(:settled, index, from, to)
     |> move_key(:uncast, index, from, to)
   end
 
@@ -2863,11 +3108,22 @@ defmodule Hologram.WriteBatch.Translation do
        ) do
     with true <- is_map(entry) and type_label(entry) == label,
          true <- movable?(write, walked, field),
-         {:ok, id} <- Moved.target(write, done, route, context) do
-      move_value(write, {done, walked}, {field, route, last_values}, id)
+         {:ok, ids} <- Moved.target(write, done, route, context),
+         false <- left_since?(walked.log, entry["stamp"], route.fills, ids) do
+      move_value(write, {done, walked}, {field, route, last_values}, List.last(ids))
     else
       _not_moved -> {[write | done], walked}
     end
+  end
+
+  # The value `most_common` gave a row counts as newer than the edit when a row stopped pointing at that one
+  # in between.
+  defp left_since?(nil, _stamp, _fills, _ids), do: false
+
+  defp left_since?(log, stamp, fills, ids) do
+    fills
+    |> Enum.zip(ids)
+    |> Enum.any?(fn {fill, id} -> fill != nil and Past.left_since?(log, fill, id, stamp) end)
   end
 
   # A value a fill gave is one to move when it holds something the write sent, and no other row may tell of
@@ -2884,7 +3140,8 @@ defmodule Hologram.WriteBatch.Translation do
 
   # The writes done are the last one first. A row the write made itself takes the value, unless it was made
   # from it. One made for an earlier write was made from the last value of the batch, so it needs none of
-  # those before that one either, which could only be refused.
+  # those before that one either, which could only be refused. No row the batch made takes a value a newer
+  # edit had replaced, which it was made without.
   defp move_value({entry, key} = write, {done, walked}, {field, route, last_values}, id) do
     label = Codec.encode_enum_value(route.target)
     held = holds_of(walked, key, type_label(entry), field)
@@ -2894,6 +3151,9 @@ defmodule Hologram.WriteBatch.Translation do
     {put_done, put_walked} =
       cond do
         made != nil and holds?(walked, made, route.field, held) ->
+          {done, walked}
+
+        outdated?(walked, key, held) and Enum.any?(done, &made?(&1, {label, id})) ->
           {done, walked}
 
         made_before != nil ->
@@ -2914,15 +3174,16 @@ defmodule Hologram.WriteBatch.Translation do
     {[write | put_done], moved}
   end
 
-  defp made_for?(
-         {%{"op" => "create", "entity_type" => label, "entity_id" => id}, key},
-         {label, id},
-         index
-       )
-       when is_tuple(key),
-       do: arrival(key) == index
+  defp made_for?({_entry, key} = write, row, index),
+    do: made?(write, row) and arrival(key) == index
 
-  defp made_for?(_write, _row, _index), do: false
+  defp made?(
+         {%{"op" => "create", "entity_type" => label, "entity_id" => id}, key},
+         {label, id}
+       ),
+       do: is_tuple(key)
+
+  defp made?(_write, _row), do: false
 
   # The key of the row the batch makes with the last value it has for the field, when no other write sets
   # the field so far.
@@ -2952,6 +3213,10 @@ defmodule Hologram.WriteBatch.Translation do
     MapSet.subset?(names, MapSet.new(made_from(walked, key, field)))
   end
 
+  defp outdated?(walked, key, names) do
+    MapSet.subset?(names, Map.get(walked.outdated, arrival(key), MapSet.new()))
+  end
+
   defp moved_update(entry, key, label, id) do
     update =
       entry
@@ -2978,6 +3243,7 @@ defmodule Hologram.WriteBatch.Translation do
       |> put_held(target_key, to, held)
       |> then(&if target["op"] == "create", do: put_filled(&1, target_key, to), else: &1)
       |> copy_uncast(key, from, target_key, to)
+      |> copy_unsettled(key, from, target_key, to)
 
     {done, walked}
   end
@@ -3015,6 +3281,13 @@ defmodule Hologram.WriteBatch.Translation do
 
   defp put_part(entry, part, field, value),
     do: Map.update(entry, part, %{field => value}, &Map.put(&1, field, value))
+
+  # A value that didn't settle its field can't settle one of the other row either.
+  defp copy_unsettled(walked, key, from, target_key, to) do
+    if from in Map.get(walked.unsettled, key, []),
+      do: put_member(walked, :unsettled, target_key, to),
+      else: walked
+  end
 
   # A value no cast took is as wrong in the other row.
   defp copy_uncast(walked, key, from, target_key, to) do
@@ -3331,6 +3604,10 @@ defmodule Hologram.WriteBatch.Translation do
   defp put_untranslated_values(walked, key, _values) when is_tuple(key), do: walked
 
   defp put_untranslated_values(walked, index, values) do
+    outdated = Map.get(walked.outdated, index, MapSet.new())
+    {superseded, values} = Map.split_with(values, fn {name, _value} -> name in outdated end)
+    walked = put_superseded(walked, index, Map.keys(superseded))
+
     case elem(walked.originals, index) do
       %{"op" => "create"} ->
         put_values(walked, index, Map.reject(values, fn {_name, value} -> value == nil end))
@@ -3338,6 +3615,35 @@ defmodule Hologram.WriteBatch.Translation do
       _other ->
         put_values(walked, index, values)
     end
+  end
+
+  # The fields of the given write's row a fill found replaced by a newer edit, by the names the write setting
+  # each sent it, or what it was made from, under. Each goes with the answer unless something holding it lands.
+  defp put_outdated(walked, _write, []), do: walked
+
+  defp put_outdated(walked, {entry, _key}, fields) do
+    Enum.reduce(fields, walked, fn {field, key}, acc ->
+      names = MapSet.new(sent_names(acc, {entry, key}, field))
+
+      update_in(acc.outdated[arrival(key)], &MapSet.union(&1 || MapSet.new(), names))
+    end)
+  end
+
+  defp put_superseded(walked, _index, []), do: walked
+
+  defp put_superseded(walked, index, names) do
+    position = Integer.to_string(index)
+
+    %{
+      walked
+      | superseded: Map.update(walked.superseded, position, names, &Enum.uniq(&1 ++ names))
+    }
+  end
+
+  defp sent_names(walked, {entry, key}, field) do
+    walked
+    |> holds_of(key, type_label(entry), field)
+    |> Enum.filter(&is_binary/1)
   end
 
   defp put_unwritten(walked, index, values) do

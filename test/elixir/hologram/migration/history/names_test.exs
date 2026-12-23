@@ -48,6 +48,73 @@ defmodule Hologram.Migration.History.NamesTest do
         do: Map.merge(op, %{from: from, to: to})
   end
 
+  describe "follow/2" do
+    test "returns what the ops leave a member as, through renames of it and of its type" do
+      ops = [
+        %{op: :rename_attribute, entity_type: Module39, from: :left, to: :top},
+        %{op: :rename_entity_type, from: Module39, to: Module40},
+        %{op: :rename_attribute, entity_type: Module40, from: :top, to: :upper}
+      ]
+
+      assert follow({:attribute, Module39, :left}, ops) == {:attribute, Module40, :upper}
+      assert follow({:entity, Module39}, ops) == {:entity, Module40}
+    end
+
+    test "returns nil for a deleted member, also when its name is added again" do
+      ops = [
+        %{op: :delete_attribute, entity_type: Module39, name: :left},
+        %{op: :add_attribute, entity_type: Module39, name: :left, type: :integer, opts: []}
+      ]
+
+      assert follow({:attribute, Module39, :left}, ops) == nil
+    end
+  end
+
+  describe "trace_back/2" do
+    test "returns what a member was before the ops, through renames of it and of its type" do
+      ops = [
+        %{op: :rename_attribute, entity_type: Module39, from: :left, to: :top},
+        %{op: :rename_relationship, entity_type: Module39, from: :owner, to: :holder},
+        %{op: :rename_entity_type, from: Module39, to: Module40},
+        %{op: :rename_attribute, entity_type: Module40, from: :top, to: :upper}
+      ]
+
+      assert trace_back({:attribute, Module40, :upper}, ops) == {:attribute, Module39, :left}
+
+      assert trace_back({:relationship, Module40, :holder}, ops) ==
+               {:relationship, Module39, :owner}
+
+      assert trace_back({:entity, Module40}, ops) == {:entity, Module39}
+    end
+
+    test "follows two attributes swapping names" do
+      ops = swap(%{op: :rename_attribute, entity_type: Module39}, :left, :right)
+
+      assert trace_back({:attribute, Module39, :left}, ops) == {:attribute, Module39, :right}
+      assert trace_back({:attribute, Module39, :right}, ops) == {:attribute, Module39, :left}
+    end
+
+    test "returns nil for what the ops added" do
+      ops = [
+        %{op: :create_entity_type, entity_type: Module39},
+        %{op: :add_attribute, entity_type: Module40, name: :left, type: :integer, opts: []},
+        %{
+          op: :add_relationship,
+          entity_type: Module40,
+          name: :owner,
+          type: Module39,
+          opts: []
+        }
+      ]
+
+      assert trace_back({:entity, Module39}, ops) == nil
+      assert trace_back({:attribute, Module39, :left}, ops) == nil
+      assert trace_back({:attribute, Module40, :left}, ops) == nil
+      assert trace_back({:relationship, Module40, :owner}, ops) == nil
+      assert trace_back({:attribute, Module40, :right}, ops) == {:attribute, Module40, :right}
+    end
+  end
+
   describe "kept?/2" do
     test "holds when nothing is renamed" do
       assert kept?(@model, [%{op: :delete_role_grants}])

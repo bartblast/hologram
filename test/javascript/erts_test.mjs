@@ -1,6 +1,11 @@
 "use strict";
 
-import {assert, defineRuntimeGlobals} from "./support/helpers.mjs";
+import {
+  assert,
+  collectGarbage,
+  defineRuntimeGlobals,
+  resetNodeTable,
+} from "./support/helpers.mjs";
 
 import ERTS from "../../assets/js/erts.mjs";
 import HologramRuntimeError from "../../assets/js/errors/runtime_error.mjs";
@@ -36,6 +41,82 @@ describe("ERTS", () => {
       assert.strictEqual(oldPid.segments[2], clientCreation);
       assert.strictEqual(newPid.segments[2], ERTS.nodeTable.clientCreation);
       assert.strictEqual(ERTS.INIT_PID, newPid);
+    });
+  });
+
+  describe("copiedReference()", () => {
+    beforeEach(() => {
+      resetNodeTable();
+    });
+
+    it("builds a reference", () => {
+      assert.deepStrictEqual(
+        ERTS.copiedReference("my_node@my_host", 4, [3, 2, 1]),
+        Type.reference("my_node@my_host", 4, [3, 2, 1]),
+      );
+    });
+
+    for (const registryName of [
+      "binaryPatternRegistry",
+      "nativeObjectRegistry",
+      "promiseRegistry",
+      "regexPatternRegistry",
+    ]) {
+      it(`keeps the entry of an equal reference in ${registryName}`, async () => {
+        const registry = ERTS[registryName];
+
+        const copy = (() => {
+          const ref = ERTS.uniqueReference();
+          registry.put(ref, "dummy");
+
+          return ERTS.copiedReference(ref.node, ref.creation, ref.idWords);
+        })();
+
+        await collectGarbage();
+
+        assert.equal(registry.size, 1);
+        assert.equal(registry.get(copy), "dummy");
+      });
+    }
+
+    it("keeps the entry of an equal reference of another node", async () => {
+      const copy = (() => {
+        const ref = Type.reference("my_node@my_host", 4, [3, 2, 1]);
+        ERTS.regexPatternRegistry.put(ref, "dummy");
+
+        return ERTS.copiedReference("my_node@my_host", 4, [3, 2, 1]);
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.regexPatternRegistry.get(copy), "dummy");
+    });
+
+    it("returns the original object for the reference of an ETS table", () => {
+      const ref = ERTS.etsTables.create({
+        heir: null,
+        isNamed: false,
+        keypos: 1,
+        name: Type.atom("my_table"),
+        protection: "protected",
+        type: "set",
+      }).id;
+
+      try {
+        assert.strictEqual(
+          ERTS.copiedReference(ref.node, ref.creation, ref.idWords),
+          ref,
+        );
+      } finally {
+        ERTS.etsTables.reset();
+      }
+    });
+
+    it("gives an unseen node no local incarnation ID", () => {
+      ERTS.copiedReference("my_node@my_host", 4, [3, 2, 1]);
+
+      // eslint-disable-next-line hologram/no-term-field-access -- not a term
+      assert.equal(ERTS.nodeTable.data.size, 0);
     });
   });
 
@@ -302,6 +383,24 @@ describe("ERTS", () => {
 
       assert.isFalse(Interpreter.isEqual(ref1, ref2));
     });
+
+    it("releases the promises whose Task structs are no longer in memory", async () => {
+      ERTS.promiseRegistry.clear();
+
+      const heldPromise = Promise.resolve(42);
+      const heldTask = ERTS.registerPromise(heldPromise);
+
+      (() => {
+        for (let i = 0; i < 100; i++) {
+          ERTS.registerPromise(Promise.resolve(i));
+        }
+      })();
+
+      await collectGarbage();
+
+      assert.equal(ERTS.promiseRegistry.size, 1);
+      assert.strictEqual(ERTS.takePromise(heldTask), heldPromise);
+    });
   });
 
   describe("takePromise()", () => {
@@ -319,6 +418,21 @@ describe("ERTS", () => {
       ERTS.takePromise(task);
 
       assert.isNull(ERTS.takePromise(task));
+    });
+
+    it("returns null for a copy of a Task struct that was taken", () => {
+      const task = ERTS.registerPromise(Promise.resolve(42));
+      const ref = Type.mapGet(task, Type.atom("ref"));
+
+      const copiedTask = Type.taskStruct(
+        "dummy_mfa",
+        "dummy_owner",
+        ERTS.copiedReference(ref.node, ref.creation, ref.idWords),
+      );
+
+      ERTS.takePromise(task);
+
+      assert.isNull(ERTS.takePromise(copiedTask));
     });
 
     it("returns null when the ref is not in the registry", () => {

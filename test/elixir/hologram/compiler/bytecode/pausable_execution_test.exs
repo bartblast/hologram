@@ -4,13 +4,18 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   import Hologram.Compiler.Bytecode
   import Hologram.Test.BytecodeRunner, only: [compile_erlang: 1]
 
+  alias Hologram.Commons.PLT
+  alias Hologram.Compiler
   alias Hologram.Compiler.Bytecode.BeamFile
   alias Hologram.Compiler.Bytecode.Instructions.Receives
   alias Hologram.Compiler.Bytecode.UnsupportedError
   alias Hologram.Compiler.CallGraph
   alias Hologram.Compiler.CompiledErlang
+  alias Hologram.Compiler.PausableFunctions
   alias Hologram.Framework
   alias Hologram.Reflection
+
+  @erlang_js_dir Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
   @module :bytecode_pausable_execution_test
 
@@ -232,6 +237,25 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
   end
 
   describe "CallGraph" do
+    @posix_edge {{:io, :execute_request, 3}, {:erl_posix_msg, :message, 1}}
+
+    defp has_posix_edge?(call_graph) do
+      {source, target} = @posix_edge
+      CallGraph.has_edge?(call_graph, source, target)
+    end
+
+    test "add_non_discoverable_edges/1 adds the edge to erl_posix_msg only when pausable execution is on" do
+      off_call_graph = CallGraph.start()
+      CallGraph.add_non_discoverable_edges(off_call_graph)
+
+      enable_pausable_execution()
+      on_call_graph = CallGraph.start()
+      CallGraph.add_non_discoverable_edges(on_call_graph)
+
+      refute has_posix_edge?(off_call_graph)
+      assert has_posix_edge?(on_call_graph)
+    end
+
     test "start/1 takes the setting" do
       refute CallGraph.start().pausable_execution?
 
@@ -292,10 +316,9 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
     @tag timeout: 300_000
     test "erlang_funs_availability/1 with pausable execution on" do
       enable_pausable_execution()
-      erlang_js_dir = Path.join([Reflection.root_dir(), "assets", "js", "erlang"])
 
       mfas =
-        erlang_js_dir
+        @erlang_js_dir
         |> Framework.erlang_funs_availability()
         |> Map.keys()
 
@@ -303,6 +326,68 @@ defmodule Hologram.Compiler.Bytecode.PausableExecutionTest do
 
       # Only prim_tty names this module, in a call that adds it as a handler to a gen_event.
       assert {:prim_tty_sighandler, :handle_event, 2} in mfas
+    end
+  end
+
+  # The hand port of io:execute_request/3 can't wait for the reply of a process, so it's used only
+  # without pausable execution.
+  describe "io:execute_request/3" do
+    @execute_request {:io, :execute_request, 3}
+
+    # The page script that holds the function, and the functions of :io that can pause.
+    defp build_io do
+      plt = PLT.start(items: [{:io, CompiledErlang.info(:io, @erlang_js_dir)}])
+      pausable_mfas = PausableFunctions.list(plt, MapSet.new())
+
+      mfa_sets = %{
+        async_mfas: MapSet.new(),
+        copy_mfas: MapSet.new(),
+        pausable_mfas: pausable_mfas
+      }
+
+      js =
+        Compiler.build_page_js([@execute_request], PLT.start(), PLT.start(), mfa_sets,
+          erlang_info_plt: plt,
+          js_dir: Path.dirname(@erlang_js_dir)
+        )
+
+      {js, pausable_mfas}
+    end
+
+    test "is ported when pausable execution is off" do
+      info = CompiledErlang.info(:io, @erlang_js_dir)
+      {js, pausable_mfas} = build_io()
+
+      assert {:execute_request, 3} in CompiledErlang.hand_ported_functions(:io, @erlang_js_dir)
+      assert {:execute_request, 3} in info.skipped
+      refute CompiledErlang.compiled?(info, {:execute_request, 3})
+
+      refute @execute_request in pausable_mfas
+      assert js =~ "ERTS.standardDevices.request("
+      refute js =~ ~s'definePausableFunction(m, "execute_request", 3,'
+    end
+
+    test "is compiled when pausable execution is on" do
+      off_ports = CompiledErlang.hand_ported_functions(:io, @erlang_js_dir)
+      enable_pausable_execution()
+      on_ports = CompiledErlang.hand_ported_functions(:io, @erlang_js_dir)
+
+      info = CompiledErlang.info(:io, @erlang_js_dir)
+      {js, pausable_mfas} = build_io()
+
+      assert MapSet.difference(off_ports, on_ports) == MapSet.new(execute_request: 3)
+      refute {:execute_request, 3} in info.skipped
+      assert CompiledErlang.compiled?(info, {:execute_request, 3})
+      assert info.pause_targets[{:execute_request, 3}] == :pauses
+
+      callers = [format: 3, nl: 1, put_chars: 2, requests: 2, write: 2]
+
+      for {name, arity} <- [{:execute_request, 3} | callers] do
+        assert {:io, name, arity} in pausable_mfas
+      end
+
+      assert js =~ ~s'definePausableFunction(m, "execute_request", 3,'
+      refute js =~ "ERTS.standardDevices.request("
     end
   end
 end
